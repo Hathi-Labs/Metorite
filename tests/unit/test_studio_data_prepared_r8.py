@@ -598,14 +598,15 @@ def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(w
     async def go() -> Any:
         await _install(world, "org")
         bid = (await _export(world))["backup_id"]
-        sha = await _draft(world, lambda d: d.update(exports=[{"object": "invoice", "fields": ["title"]}]))
+        sha = await _draft(world, lambda d: d.update(exports=[{"object": "invoice", "fields": ["title"], "copy": True}]))
         _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
         _ok(await _publish(world, sha, bid))
         seen = _ok(await _read(world, bid))
         _ok(await _press(world, bid, seen))
         return seen
 
-    assert _run(world, go)["sync"] == {"exported": [["invoice", "title"]], "chat_readers": []}
+    assert _run(world, go)["sync"] == {
+        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
 
 
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811

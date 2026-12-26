@@ -24,7 +24,7 @@ export type ChangeKind =
   | "page-add" | "page-remove" | "page-other"
   | "workflow-add" | "workflow-remove" | "workflow-other"
   | "order" | "other-parts"
-  | "export-add" | "export-remove"
+  | "export-add" | "export-remove" | "copy-add" | "copy-remove"
   | "part";
 
 export interface Change {
@@ -174,14 +174,16 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
 const EXPORT_PART = "list of what other apps can read";
 
 /**
- * BRAIN-9d. What the app gives to other apps: one line for each record type, with each field that comes or goes. These
+ * BRAIN-9d. What the app gives to other apps: one line for each record type, with each field that comes or goes, and one
+ * for the fields that they can keep a copy of (`copy: true`, BRAIN-9c). These
  * lines stand with the ones of `diffOpened`, before the rest, and no cut hides a new one (`OPENS`). The twin on an install is
  * `_export_lines` of `studio_consent.py`.
  */
 function diffExports(before: Record<string, unknown> | null, after: Record<string, unknown>): Change[] {
-  const given = (m: Record<string, unknown> | null) => {
+  const given = (m: Record<string, unknown> | null, copy = false) => {
     const out = new Map<string, Set<string>>();
     for (const e of list(m?.exports)) {
+      if (copy && e.copy !== true) continue;
       const held = out.get(str(e.object)) ?? new Set<string>();
       for (const k of Array.isArray(e.fields) ? e.fields : []) held.add(str(k));
       out.set(str(e.object), held);
@@ -191,7 +193,7 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
   const was = given(before);
   const now = given(after);
   /** A line for the fields of `one` that `other` does not hold, with the labels of `m`. */
-  const lines = (kind: "export-add" | "export-remove", one: typeof was, other: typeof was, m: Record<string, unknown> | null): Change[] =>
+  const lines = (kind: "export-add" | "export-remove" | "copy-add" | "copy-remove", one: typeof was, other: typeof was, m: Record<string, unknown> | null): Change[] =>
     [...one].flatMap(([object, keys]) => {
       const fresh = [...keys].filter((k) => !other.get(object)?.has(k));
       if (fresh.length === 0) return [];
@@ -201,10 +203,15 @@ function diffExports(before: Record<string, unknown> | null, after: Record<strin
       const held = byKey(fields, "key");
       return [{ kind, name: told(objects, o, "name"), fields: fresh.map((k) => told(fields, held.get(k) ?? { key: k }, "key")) }];
     });
-  const out = [...lines("export-add", now, was, after), ...lines("export-remove", was, now, before)];
+  const kept = given(before, true);
+  const keeps = given(after, true);
+  /** The copy that ends for a field that other apps still read. For a field that goes, `export-remove` says it. */
+  const ends = new Map([...kept].map(([o, keys]) => [o, new Set([...keys].filter((k) => now.get(o)?.has(k)))] as const));
+  const out = [...lines("export-add", now, was, after), ...lines("copy-add", keeps, kept, after),
+    ...lines("export-remove", was, now, before), ...lines("copy-remove", ends, keeps, before)];
   // Another property of an export that both hold.
   const rest = (m: Record<string, unknown> | null, held: typeof was) =>
-    list(m?.exports).filter((e) => held.has(str(e.object))).map((e) => ({ ...e, fields: 0 }));
+    list(m?.exports).filter((e) => held.has(str(e.object))).map((e) => ({ ...e, fields: 0, copy: e.copy === true ? undefined : e.copy }));
   if (before && !same(rest(before, now), rest(after, was))) out.push({ kind: "part", name: EXPORT_PART });
   return out;
 }
@@ -381,12 +388,14 @@ export function changeLine(c: Change, first = false): string {
     case "other-parts": return "changes other parts of the app";
     case "export-add": return `lets other apps read ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
     case "export-remove": return `stops other apps from reading ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
+    case "copy-add": return `lets other apps keep a copy of ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
+    case "copy-remove": return `stops new copies of ${(c.fields ?? []).map(q).join(", ")} in ${n} by other apps`;
     case "part": return `changes the ${c.name}`;
   }
 }
 
 /** The changes that can let somebody read more. {@link shownCount} hides none of them. Add each new kind that opens data. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add"]);
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"]);
 
 /** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
 export const shownCount = (changes: Change[], limit: number): number =>

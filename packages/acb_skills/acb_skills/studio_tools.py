@@ -9262,6 +9262,8 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         fields = _pand([_pname(f) for f in _plist(row.get("fields"))])
         sees.append(f"Other apps can read: {fields} in {_pname(row['object'])}, with the access of "
                     "the person who uses them.")
+        if "copy" in row:
+            sees.append(f"Other apps can keep a copy of: {fields} in {_pname(row['object'])}. {_COPY_HOW}")
     sensitive = [f"{_pname(r['field'])} in {noun(r['object'])}"
                  for r in (consent.get("sensitive_fields") or [])
                  if isinstance(r, dict) and isinstance(r.get("object"), str)
@@ -9314,7 +9316,8 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
 
     return [row("does", does), row("reads", read_lines),
             row("changes", changes, "Nothing. It does not change records."), row("sees", sees),
-            row("sends", out, "Nothing leaves this app."), row("runs", runs)]
+            row("sends", out, "Nothing, except what other apps can read." if consent.get("exports")
+                else "Nothing leaves this app."), row("runs", runs)]
 
 
 # ── STU-UX-1: the detail in words (owner decision 2026-12-23, "Detail in words") ──
@@ -9506,13 +9509,19 @@ def _wapp_reads(value: Any) -> list[str]:
     return _wlist(value, each)
 
 
+#: BRAIN-9c. The words of an entry with the mark, the twin of ``COPY_HOW`` of the screen.
+_COPY_HOW = "The owner of such an app can read the copy, and that app can give it to other apps."
+
+
 def _wexports(value: Any) -> list[str]:
-    """``exports`` (BRAIN-9a): what other apps read of this app."""
+    """``exports`` (BRAIN-9a): what other apps read of this app, and copy (BRAIN-9c)."""
     def each(row: Any) -> str:
         if not isinstance(row, dict) or "object" not in row or "fields" not in row:
             return _wsent(f"other apps can read {_wval(row, True)}")
-        return _wsent(f"other apps can read {_wval(row['fields'])} of {_wrecords(row['object'])}"
-                      f"{_wrest(row, 'object', 'fields', table=True)}")
+        copies = row.get("copy") is True
+        return _wsent(f"other apps can read {'and keep a copy of ' if copies else ''}"
+                      f"{_wval(row['fields'])} of {_wrecords(row['object'])}"
+                      f"{_wrest(row, 'object', 'fields', *(('copy',) if copies else ()), table=True)}")
 
     return _wlist(value, each)
 
@@ -15978,11 +15987,11 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     if not isinstance(sync, dict) or not isinstance(labels, dict):
         return None
     parts = (sync.get("revealed", []), sync.get("lowered", []), raw.get("more_roles", []),
-             sync.get("chat_readers", []), sync.get("exported", []))
+             sync.get("chat_readers", []), sync.get("exported", []), sync.get("copied", []))
     closed = raw.get("closed_objects", [])
     if not all(isinstance(p, list) and all(
             isinstance(r, (list, tuple)) and len(r) == size and all(isinstance(x, str) for x in r)
-            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2), strict=True)):
+            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2, 2), strict=True)):
         return None
     if not isinstance(closed, list) or not all(isinstance(t, str) for t in closed):
         return None
@@ -16005,9 +16014,10 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
     out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
             + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
-    # BRAIN-9d. Only a prepared version names it.
+    # BRAIN-9d and BRAIN-9c. Only a prepared version names them.
     out += [f"Other apps can read {field(table, key)}, with the access of the person who uses them."
             for table, key in parts[4]]
+    out += [f"Other apps can keep a copy of {field(table, key)}. {_COPY_HOW}" for table, key in parts[5]]
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
                   for t in closed]
 

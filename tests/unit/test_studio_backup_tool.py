@@ -375,15 +375,28 @@ async def test_a_prepared_version_is_read_and_the_member_presses(gw, card) -> No
 
 
 async def test_a_prepared_version_names_the_ai_chat_and_what_other_apps_can_read(gw, card) -> None:
-    """Task 6886 and BRAIN-9d. Mutation: no ``exported`` in ``_bkp_change`` -> red."""
+    """Task 6886, BRAIN-9d and BRAIN-9c. Mutation: no ``exported`` or no ``copied`` in ``_bkp_change`` -> red."""
     gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "chat_readers": [["wage", "hr", "bonus"]],
-                                  "exported": [["visit", "title"]]})
+                                  "exported": [["visit", "title"]], "copied": [["visit", "site"]]})
     said = _block((await _call("prepared"))["prepared"])
     for words in ("The role «hr» will read the field «bonus» in «Pay» («wage») in the AI chat too.",
-                  "Other apps can read the field «title» in «Visits» («visit»), with the access of the person"):
+                  "Other apps can read the field «title» in «Visits» («visit»), with the access of the person",
+                  "Other apps can keep a copy of the field «site» in «Visits» («visit»)."):
         assert words in said, words
     gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "exported": [["visit"]]})
     assert (await _call("prepared"))["ok"] is False
+
+
+def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
+    """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
+    key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""
+    from gateway.routes.studio import backups
+    asked = set(re.findall(r'sync\.get\("(\w+)"', inspect.getsource(st._bkp_change)))
+    source = inspect.getsource(backups)
+    [kept] = re.findall(r'if k in \(([^)]*)\)', source)
+    given = set(re.findall(r'"(\w+)"', kept)) | {"chat_readers"}
+    assert {"revealed", "lowered", "exported"} <= given and '"chat_readers": ' in source
+    assert given == asked
 
 
 @pytest.mark.parametrize(("over", "words"), [
