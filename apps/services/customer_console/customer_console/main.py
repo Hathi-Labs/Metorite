@@ -1464,6 +1464,21 @@ def _seat_grid(conn, org_id: str) -> list[SeatPlanView]:
     return grid
 
 
+def _tier_lists(
+    conn, org_id: str, plans: list[SeatPlanView]
+) -> tuple[list[SeatTierView], list[TierChangeView]]:
+    """The seat tiers that ``plans`` has a row for, and each change that waits.
+
+    ONE function for the customer's overview (PLN-5a) and the operator's summary
+    (PLN-5b), so the two pages cannot show two answers about one organization.
+    """
+    held = {p.plan_slug for p in plans}
+    return (
+        [SeatTierView(**t) for t in store.seat_tier_names(conn) if t["plan_slug"] in held],
+        [TierChangeView(**c) for c in store.waiting_tier_changes(conn, org_id=org_id)],
+    )
+
+
 #: Methods that CHANGE something. A refused GET is a permission probe or a
 #: stale link, and recording every one would bury the writes under noise.
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -7189,10 +7204,16 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
     The seat COUNTS remain ``_seat_grid`` → ``seat_counts``'s, the one seat
     vocabulary (§3.3, D32.5) — this route surfaces membership facts beside them,
     it does not compute a second set.
+
+    **``tiers`` and ``tier_changes`` (PLN-5b)** are the two lists of the
+    customer's own seat read, from the same :func:`_tier_lists`. **``tier_offers``**
+    is every seat tier with ``on_sale``, for the operator's seat count only.
     """
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug)
         seats = _seat_grid(conn, org_id)
+        tiers, tier_changes = _tier_lists(conn, org_id, seats)
+        tier_offers = store.seat_tier_offers(conn)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
         roster = store.org_members(conn, org_id=org_id)
         held = store.live_seats_by_email(conn, org_id=org_id)
@@ -7223,6 +7244,9 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
             for lot in lots
         ],
         "members": [{**row, "seats": held.get(row["email"], [])} for row in roster],
+        "tiers": tiers,
+        "tier_changes": tier_changes,
+        "tier_offers": tier_offers,
     }
 
 
@@ -9059,16 +9083,12 @@ def seat_overview_admin(
             conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
         )
         plans = _seat_grid(conn, org_id)
-        held = {p.plan_slug for p in plans}
+        tiers, changes = _tier_lists(conn, org_id, plans)
         return SeatOverviewView(
             plans=plans,
             members=_member_rows(conn, org_id),
-            tiers=[
-                SeatTierView(**t) for t in store.seat_tier_names(conn) if t["plan_slug"] in held
-            ],
-            tier_changes=[
-                TierChangeView(**c) for c in store.waiting_tier_changes(conn, org_id=org_id)
-            ],
+            tiers=tiers,
+            tier_changes=changes,
         )
 
 

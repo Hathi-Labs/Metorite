@@ -2676,8 +2676,15 @@ sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
 org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
 org, and the default is empty. Empty means that a publish with a new
 `sensitivity` or `reveal` is refused. Its one reader is
-`acb_common.studio_flags.field_sensitivity_on`. The object store asks it at each
-publish, so a reload applies to the next one.
+`acb_common.studio_flags.field_sensitivity_on`.
+
+The object store asks it at each publish, and the build prompt at each turn. So a
+reload applies to the next one.
+
+⚠️ **It depends on `STUDIO_APP_ROLES_ORGS`.** With no roles, no grant gives a value to a
+person, and only the owner reads it. So open the roles first, for the same orgs. The window
+"Who can use this app" (SHARE-1g-2) must be on each box too. Mira sends the owner to
+"the sharing of the app", and that window is the place.
 
 A stored level binds with the flag on or off, and no publish without the flag
 changes it. When you close the flag, each stored level stays. The flip stays
@@ -2698,12 +2705,18 @@ has `reveal`.
 - A publish refuses a filter, sort, group or measure over a `restricted` field in a view. A
   view of a draft from before the raise stops the publish that raises the level. Remove it first.
 - The publish answer, the publish cards and the consent of an install name each role that can now
-  read a sensitive field, and each level that goes down. An object that turns open shows its
+  read a sensitive field. They also name each level that goes down. An object that turns open shows its
   `personal` fields to every member who reaches the app, and they name that too.
 
-⚠️ **SHARE-2c-2c must be on each box too.** It is open. The build prompt of Mira in the product
-then explains `sensitivity`, `reveal` and `access`. The answer of `studio_publish` to an outside
-agent then names what the publish opened.
+⚠️ **SHARE-2c-2c must be on each box too.** It is built (task 6729). For an org on both lists, the build
+prompt of Mira explains `sensitivity`, `reveal` and `access`, from her next turn. She marks a
+salary or a bank account, and she says who can read it. She asks one question before she closes
+an open object of a published app.
+
+For each other org, her prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
+
+⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
+agent then names what the publish opened. Until then, that agent does not see it.
 
 ⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
 direct proof. The app then reads `[restricted]`, and an open object shows no

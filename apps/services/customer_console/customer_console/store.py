@@ -466,6 +466,23 @@ def seat_tier_names(conn: Connection) -> list[dict[str, Any]]:
     ]
 
 
+def seat_tier_offers(conn: Connection) -> list[dict[str, Any]]:
+    """EVERY seat tier, the lowest first, and whether the catalog sells it now.
+
+    For the operator's seat count (PLN-5b). A pilot may hold a tier before it is
+    on sale (``seat_plans.md`` §9.7), so the sales catalog is not the list.
+    """
+    return [
+        dict(r)
+        for r in conn.execute(
+            text(
+                "SELECT t.plan_slug, t.display_name, t.rank, p.active AS on_sale "
+                "FROM seat_tier t JOIN plan_catalog p ON p.slug = t.plan_slug ORDER BY t.rank"
+            )
+        ).mappings()
+    ]
+
+
 def live_seat_tier(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
     """The tier of the member's live seat, or None. Migration 042 allows only one."""
     return conn.execute(
