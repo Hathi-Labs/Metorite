@@ -19,6 +19,10 @@ Mutations this suite catches (R7):
 * ``room_is_org_readable`` True for each room: the same test goes red.
 * the route passes no ``org_readable``:
   ``test_the_stream_route_passes_the_audience_of_the_chat`` goes red.
+* task 6172, ``_open_chat`` out of ``memory_tools.save_episode``, or True for
+  each run: ``test_the_episode_tool_follows_the_audience`` goes red.
+* ``_bind_org_room`` keeps the parent's value for a run that states its own
+  room: ``test_a_run_inside_an_open_chat_states_its_own_audience`` goes red.
 
 Run::
 
@@ -159,3 +163,75 @@ def test_the_stream_route_passes_the_audience_of_the_chat() -> None:
     src = _ROUTE.read_text(encoding="utf-8")
     call = src[src.index("await _extract_run_memory("):][:500]
     assert "org_readable=room_is_org_readable(room)," in call
+
+
+async def _tool_in_run(name: str, **kw: Any) -> str:
+    """``save_episode`` inside a batch run with the kwargs *kw*. The body of
+    the run stands in, and each binding of ``run_agent`` is real."""
+    from acb_skills.memory_tools import save_episode
+    from orchestrator import executor
+
+    async def body(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        return {"result": await save_episode(name, f"words of {name}")}
+
+    real, executor._run_agent_inner = executor._run_agent_inner, body
+    try:
+        return (await executor.run_agent("orchestrator", {}, **kw))["result"]
+    finally:
+        executor._run_agent_inner = real
+
+
+@_DB_GATE
+def test_the_episode_tool_follows_the_audience(
+        graph_as_app, monkeypatch, stores):  # noqa: F811
+    """Task 6172. The model can write an episode itself, and that write asks
+    who may read the chat, as the write at the run end does."""
+    from acb_skills.memory_tools import NOT_OPEN_CHAT
+    from gateway.rooms import resolve_room_access, room_is_org_readable, room_is_solo
+    from orchestrator import executor
+
+    monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "true")
+    a = graph_as_app.org_a
+    chats = {
+        "own": _seed(graph_as_app, a, _ALICE, "private"),
+        "named": _seed(graph_as_app, a, _ALICE, "private", others=(_BOB,)),
+        "company": _seed(graph_as_app, a, _ALICE, "org"),
+    }
+
+    async def turn(name: str, sid: str) -> str:
+        room = resolve_room_access(sid, _ALICE, organization_id=a)
+        token = executor._bind_org_room(room_is_solo(room), room_is_org_readable(room))
+        try:
+            return await _tool_in_run(name)  # a delegation keeps the audience
+        finally:
+            executor._release_org_room(token)
+
+    answers = {n: asyncio.run(turn(n, sid)) for n, sid in chats.items()}
+    assert [e["name"] for e in stores["episodes"]] == ["company"]
+    assert answers == {"own": NOT_OPEN_CHAT, "named": NOT_OPEN_CHAT,
+                       "company": "Episode recorded."}
+
+
+def test_a_run_inside_an_open_chat_states_its_own_audience(stores) -> None:
+    """A task run, a workflow and a headless turn pass ``solo_room=False``.
+    They have readers of their own, so an open chat around them says nothing."""
+    from orchestrator import executor
+
+    async def inside() -> bool:
+        token = executor._bind_org_room(False, True)
+        try:
+            await _tool_in_run("task", solo_room=False)
+            await _tool_in_run("alone", solo_room=True)
+            return executor.run_is_org_readable()
+        finally:
+            executor._release_org_room(token)
+
+    assert asyncio.run(inside()) is True, "the outer run gets its value back"
+    assert asyncio.run(_tool_in_run("no run around")) and stores["episodes"] == []
+    assert executor.run_is_org_readable() is False
+
+
+def test_the_stream_route_states_the_audience_of_the_run() -> None:
+    """Source fence. No database."""
+    src = _ROUTE.read_text(encoding="utf-8")
+    assert "        org_room=room_is_org_readable(room),\n" in src

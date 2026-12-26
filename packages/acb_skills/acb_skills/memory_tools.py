@@ -386,6 +386,24 @@ async def recall_timeline(entity_name: str, query: str) -> str:
 MEMORY_OFF = "(memory is off — nothing was saved)"
 
 
+#: Task 6172: the answer of ``save_episode`` in a chat that not every member
+#: of the organization may read.
+NOT_OPEN_CHAT = ("The timeline is shared with the whole organization, and not "
+                 "everyone may read this chat. Nothing was recorded.")
+
+
+def _open_chat() -> bool:
+    """True when every member of the organization may read the chat of this run
+    (``executor.run_is_org_readable``). A run that cannot say reads False.
+    Fence: ``tests/unit/test_chat_episode_audience_r8.py``."""
+    try:
+        from orchestrator.executor import run_is_org_readable
+
+        return run_is_org_readable() is True
+    except Exception:
+        return False
+
+
 def _mem0_on() -> bool:
     """True when Mem0 is on. The same switch that ``MemoryClient._get_client``
     reads, so the tool and the client cannot disagree."""
@@ -468,6 +486,11 @@ async def save_episode(
         source:  Origin label, e.g. "agent-sales", "agent-delivery".
                  Defaults to "agent".
     """
+    # Every member's ``recall_timeline`` searches this store, so it takes only
+    # what they may all read, as the write at the run end does (task 6098).
+    if not _open_chat():
+        _log.info("memory_tools.save_episode_refused_audience")
+        return NOT_OPEN_CHAT
     try:
         from acb_memory import add_episode  # noqa: PLC0415
 
