@@ -1258,14 +1258,19 @@ async def test_the_writers_and_the_learner_never_deadlock(
         for removed in (False, True)}
 
 
-@pytest.mark.parametrize("on", [False, True])
-async def test_the_status_writers_never_deadlock(db, monkeypatch, provider, on):
-    """(16) Four threads of three mails. A sync, a rules job, the sweep and
-    each kind of status writer run on them at the same time, in random orders.
-    All of it is the real code. The database counts no deadlock, and nobody
-    logs a fault of a note."""
-    import structlog
-    from acb_common import get_settings
+def _an_open_act_again(db, tid: str) -> None:
+    """The sweep takes the thread: its act is open, and 21 minutes old."""
+    _sql(db, "UPDATE email_messages SET created_at = received_at "
+             "WHERE thread_id = :t", t=tid)
+    _sql(db, "UPDATE email_thread_status SET labels_before = '{Newsletter}', "
+             "labels_tried_at = NULL, "
+             "classified_at = now() - interval '21 minutes', "
+             "labels_pushed_at = now() - interval '21 minutes' "
+             "WHERE thread_id = :t", t=tid)
+
+
+def _busy_jobs(db, w: Any, tids: list[str], ran: dict[str, int]) -> list[Any]:
+    """The jobs of the stress run. *ran* counts what each one did."""
     from gateway.routes.email.automation import (
         label_sweep,
         mark_done,
@@ -1273,15 +1278,7 @@ async def test_the_status_writers_never_deadlock(db, monkeypatch, provider, on):
         runner,
     )
 
-    w = _status_world(db, monkeypatch, "gmail", "converge", on=on)
-    monkeypatch.setattr(get_settings(), _DONE_FLAG, db.org_b)
-    dice, tids = random.Random(6680), []
-    for _ in range(4):
-        pids = [w.arrive("Newsletter") for _ in range(3)]
-        tids.append(_tid(pids[0]))
-        for pid in pids:
-            w.server.mails[pid] = (tids[-1], *w.server.mails[pid][1:])
-    ran = dict.fromkeys(("sync", "rule", "sweep", "fix", "done", "bg"), 0)
+    dice = random.Random(6680)
 
     async def _syncs() -> None:
         for pid in dice.sample(w.pids, len(w.pids)):
@@ -1298,46 +1295,64 @@ async def test_the_status_writers_never_deadlock(db, monkeypatch, provider, on):
             ran["rule"] += 1
 
     async def _sweeper() -> None:
-        for _ in range(6):
-            for tid in dice.sample(tids, 4):
-                _sql(db, "UPDATE email_messages SET created_at = received_at "
-                         "WHERE thread_id = :t", t=tid)
-                _sql(db, "UPDATE email_thread_status SET labels_before = "
-                         "'{Newsletter}', labels_tried_at = NULL, "
-                         "classified_at = now() - interval '21 minutes', "
-                         "labels_pushed_at = now() - interval '21 minutes' "
-                         "WHERE thread_id = :t", t=tid)
-            ran["sweep"] += await label_sweep.push_again(w.box)
+        for _ in range(8):
+            for tid in dice.sample(tids, len(tids)):
+                # In a thread: a job of this loop can hold the row.
+                await asyncio.to_thread(_an_open_act_again, db, tid)
+                ran["sweep"] += await label_sweep.push_again(w.box)
 
     async def _each(name: str, act: Any) -> None:
         for _ in range(3):
-            for tid in dice.sample(tids, 4):
+            for tid in dice.sample(tids, len(tids)):
                 await act(tid)
                 ran[name] += 1
 
-    async def _fixes(tid: str) -> None:
+    async def _fix_it(tid: str) -> None:
         got = await replyzero.apply_thread_status_correction(
             w.box, tid, dice.choice(["REPLY", "FYI"]))
-        assert got["ok"]
+        assert got["ok"], got
 
-    async def _dones(tid: str) -> None:
+    async def _done_it(tid: str) -> None:
         await _resolve(db, w.box, tid)
         await mark_done.recheck_in_own_block(w.server.provider(), w.box, [tid])
 
-    async def _bg(tid: str) -> None:
+    async def _old_job(tid: str) -> None:
         await replyzero._reconcile_labels_bg(w.box, tid, "FYI")
 
+    return [_syncs(), _rules(), _sweeper(), _each("fix", _fix_it),
+            _each("done", _done_it), _each("old_job", _old_job)]
+
+
+@pytest.mark.parametrize("on", [False, True])
+async def test_the_status_writers_never_deadlock(db, monkeypatch, provider, on):
+    """(16) Four threads of three mails. A sync, a rules job, the sweep and
+    each kind of status writer run on them at the same time, in random orders.
+    All of it is the real code. The database counts no deadlock, and nobody
+    logs a fault of a note."""
+    import structlog
+    from acb_common import get_settings
+
+    w = _status_world(db, monkeypatch, "gmail", "converge", on=on)
+    monkeypatch.setattr(get_settings(), _DONE_FLAG, db.org_b)
+    tids = []
+    for _ in range(4):
+        pids = [w.arrive("Newsletter") for _ in range(3)]
+        tids.append(_tid(pids[0]))
+        for pid in pids:
+            w.server.mails[pid] = (tids[-1], *w.server.mails[pid][1:])
+    ran = dict.fromkeys(("sync", "rule", "sweep", "fix", "done", "old_job"), 0)
     async with _as_member(db, db.org_b):
         await w.sync()
         before = _deadlocks(db)
         with structlog.testing.capture_logs() as logs:
-            await asyncio.wait_for(asyncio.gather(
-                _syncs(), _rules(), _sweeper(), _each("fix", _fixes),
-                _each("done", _dones), _each("bg", _bg)), 240)
+            await asyncio.wait_for(
+                asyncio.gather(*_busy_jobs(db, w, tids, ran)), 240)
     assert _deadlocks(db) == before
     assert min(ran.values()) > 0, ran
-    assert not [e for e in logs if e["event"].startswith("email.own_label")]
-    assert not [e for e in logs if "eadlock" in str(e)]
+    assert not [e for e in logs if e["event"].startswith("email.own_label")
+                or "eadlock" in str(e)]
+    if not on:
+        assert w.notes() == set()
 
 
 def test_the_table_is_tenant_scoped_and_locks_no_mailbox(db):
