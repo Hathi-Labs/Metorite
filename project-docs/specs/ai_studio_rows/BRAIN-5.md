@@ -6,7 +6,7 @@
 
 **5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. 5f-3b and 5f-3c are 📋 SPEC'D.
 
-**5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. It is the server part, so no screen offers a link yet. 5g-2 and 5g-3 are 📋 SPEC'D.
+**5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. **5g-2, the picker of a link, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6883).** 5g-3 is 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -46,7 +46,7 @@ Task: 6538
 | **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
 | **5g-1** | 6882 | HIGH | 🔨 BUILT, dark. The step copies a link to a CRM record. The card names the record, and the yes writes exactly that one. Server only |
-| **5g-2** | 6883 | STANDARD, UI | 📋 SPEC'D. The editor lets the owner pick a field that links. It needs 5g-1 |
+| **5g-2** | 6883 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a field that links to a CRM record |
 | **5g-3** | 6884 | HIGH | 📋 SPEC'D. The workflow helper offers a copied link. It needs 5g-1 |
 
 The flag flip waits for 5f-3b. Task 6850, the race of two first cards of one person, is on `main` (330ce52f66).
@@ -485,7 +485,7 @@ Verified against code on 2026-12-26. This section is slice 5g-1, task 6882. `rou
 7. In a list of 3 links with one closed link, nothing is written. 101 links give no card.
 8. The CRM reader runs while no session is open.
 9. No log, run row or audit row holds the id or the name.
-10. The editor and the helper offer no link. A step with no link asks no CRM.
+10. The helper offers no link. 5g-2 gives the link to the editor. A step with no link asks no CRM.
 
 ### Commands
 
@@ -508,3 +508,25 @@ uv run mypy apps/services/gateway/gateway/routes/workflows/record_links.py
 **Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
 
 **Fence**: `test_studio_workflow_write_links_r8.py` (R8 and hermetic).
+
+## 5g-2, the picker of a link
+
+Verified against code on 2026-12-26. This section is slice 5g-2, task 6883. `lib/recordValues.ts` holds the rule, and `RecordValues.tsx` draws it in the form of the step. The gateway still decides at the card and at the write.
+
+**What a person does.** The owner opens the list beside "Payer". The list holds "Customer", and under it "The same company. The card shows the name." The owner picks it. The form then says "Customer (the same company)", and that the approval card shows the name of the company before the yes.
+
+1. **One source of the rule.** `GET /workflows/catalog` sends it as `record_write.values.links`, from `record_links.offer`. The key holds the type, and the kind of each name that a field can hold, an older name too. So the editor holds no list of kinds and no list of older names. An old editor ignores the key. A new editor without the key offers no link.
+2. **The list** holds a link when both fields link to the same kind and have the same `many`. The rules of 5d-2 for a computed, sensitive, secret-named or unread field stay the same.
+3. **A stored link that no longer fits** shows its reason at its field. The form names the two kinds, or says that one field holds only one record. The form saves nothing until the owner repairs it.
+4. **What the form says under a link.** The card shows the name before the yes. If the owner cannot open the record in the CRM, the step stops. The name shows only to a person who may open it in the CRM.
+5. **What the step stores** is the value of 5d-2, `{{trigger.record.<key>}}`. It holds no id and no name.
+6. **Another member** reads the text of 5d-2, with the key of the field. This view shows no id.
+7. **The helper** offers no link. 5g-3 builds that.
+8. **The flag off.** The catalog has no `record_write`, so each screen is as before.
+
+**The limits that stay.**
+
+- The form does not know if the CRM is on, or if the owner may open it. The run says it.
+- The word of a kind, as "company", is a word of the editor. A new kind reads "CRM record" until the editor has a word for it.
+
+**Fences**: `recordValues.test.ts`, `RecordLinks.live.test.tsx`, `test_workflows_node_offer.py` and `test_workflows_record_offer.py`. The `links` cases of `recordValues.json` hold the two sides equal. One R8 test in `test_studio_workflow_write_links_r8.py` joins 5f-3a and 5g-1. A closed customer before the card gives the owner one task, with no id and no name.
