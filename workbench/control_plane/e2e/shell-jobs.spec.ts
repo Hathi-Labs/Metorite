@@ -379,6 +379,32 @@ test("phone: a refused name of the member's own row comes back, and only Enter s
   await expect.poll(() => sent).toBe(2);
 });
 
+test("a new press after a refusal starts an empty row, and a blur sends nothing", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page);
+  let sent = 0;
+  await page.route("**/api/projects/nodes", (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    sent += 1;
+    return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "boom" }) });
+  });
+  await page.goto("/projects?do=new-project");
+  const name = page.getByRole("textbox", { name: "New space" });
+  await expect(name).toBeFocused({ timeout: 15_000 });
+  await name.fill("Ops");
+  await name.press("Enter");
+  await expect.poll(() => sent).toBe(1);
+  await expect(name).toBeEditable();
+  await expect(name).toHaveValue("Ops");
+  await page.getByRole("button", { name: "New space" }).first().click();
+  await expect(name).toHaveValue("");
+  await expect(name).toBeFocused();
+  await name.blur();
+  await page.waitForTimeout(500);
+  expect(sent).toBe(1);
+});
+
 test("Escape in the command bar still gives the focus back to its opener", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });

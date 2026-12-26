@@ -192,9 +192,18 @@ export interface CreatingDraft {
   suggested?: boolean;
   /** The name of the last create that was sent. The row starts with it when the phone sheet opens again. */
   refused?: string;
+  /** Which press opened the row. It is in the key of the row (`draftKey`). */
+  opened?: number;
   /** The create of this row runs. The name is fixed until it answers. */
   busy?: boolean;
 }
+
+/**
+ * A new press of the member's own act starts a new, empty row, so the name of a
+ * refused create never stays to be sent again (task 6823). The same link of the
+ * chat keeps its row, so an edit of the filled name is not lost.
+ */
+const draftKey = (d: CreatingDraft) => (d.suggested ? `chat|${d.name ?? ""}` : `own|${d.opened ?? 0}`);
 
 /**
  * The row a node is being named ON, at the position it will occupy.
@@ -904,6 +913,7 @@ function Node({
           {/* LAST, so the new row lands where a new row lands. */}
           {draftHere && onCommitCreate && onCancelCreate ? (
             <DraftRow
+              key={draftKey(creating!)}
               draft={creating!}
               depth={depth + 1}
               onCommit={onCommitCreate}
@@ -1039,7 +1049,7 @@ export function ProjectTree({
       ))}
       {draftAtRoot && onCommitCreate && onCancelCreate ? (
         <DraftRow
-          key={`${creating!.suggested ? "chat" : "own"}|${creating!.name ?? ""}`}
+          key={draftKey(creating!)}
           draft={creating!}
           depth={0}
           onCommit={onCommitCreate}

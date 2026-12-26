@@ -1453,15 +1453,18 @@ function ProjectsWorkspace() {
         suggested?: boolean;
         /** The name of the last create that was sent. The row starts with it again. */
         refused?: string;
+        /** Which press opened the row. A new press of the member starts an empty row. */
+        opened?: number;
       }
     | undefined
   >(undefined);
+  const draftsOpened = useRef(0);
   /** True while the create of a node runs (`submitProject`). */
   const nodeSaving = useRef(false);
   const [nodeBusy, setNodeBusy] = useState(false);
   /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
   const changeDraft = (next: typeof creating) => {
-    if (!nodeSaving.current) setCreating(next);
+    if (!nodeSaving.current) setCreating(next && { ...next, opened: ++draftsOpened.current });
   };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
@@ -5228,6 +5231,7 @@ function ProjectsWorkspace() {
         name: creating.name,
         suggested: creating.suggested,
         refused: creating.refused,
+        opened: creating.opened,
         busy: nodeBusy,
       }
     : null;

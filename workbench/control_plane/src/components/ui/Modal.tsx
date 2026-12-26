@@ -310,6 +310,8 @@ export type ModalProps = {
    * **Focus that already left the dialog stays where it is**, unless you pass
    * `finalFocus` (task 6823). A job of the command bar opens a field on the
    * page while the bar closes. The return took the cursor out of that field.
+   * The check runs in the close cleanup, so it sees only a focus that moved
+   * before then. A field that takes the focus later keeps it by itself.
    *
    * ⚠️ **Step 3 exists because the substrate has no fallback at all**, contrary
    * to what this file used to claim. `FloatingFocusManager.js:476` drops
@@ -418,13 +420,16 @@ export default function Modal({
   const keepPopup = useCallback((el: HTMLDivElement | null) => {
     if (el) popup.current = el;
   }, []);
+  // The last focus in the dialog or in a panel that it opened. React sends the focus event of a
+  // portal to its React parent, so a picker outside the popup counts as a part of the dialog.
+  const ownFocus = useRef<Element | null>(null);
 
   /** The order documented on `finalFocus`. Runs in Base UI's close cleanup. */
   const returnFocus = () => {
     if (finalFocus === false) return false;
     const explicit = finalFocus?.current;
     if (explicit?.isConnected) return explicit;
-    if (focusMovedOn(popup.current)) return false;
+    if (focusMovedOn(popup.current) && document.activeElement !== ownFocus.current) return false;
     if (opener?.isConnected) return opener;
     const landmark = document.querySelector<HTMLElement>(LANDMARK);
     if (landmark) focusLandmark(landmark);
@@ -463,6 +468,7 @@ export default function Modal({
         <Dialog.Viewport className={`fixed inset-0 ${LAYERS[layer]} flex ${PLACEMENT[placement]}`}>
           <Dialog.Popup
             ref={keepPopup}
+            onFocusCapture={(e) => { ownFocus.current = e.target; }}
             aria-label={title ? undefined : label}
             // Base UI does not set this. It is a hint for assistive tech that
             // predates `inert` — and here it is doing real work, because the
