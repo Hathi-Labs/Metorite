@@ -2450,6 +2450,14 @@ INSTALLS_BEHIND = ("The organization or a group installed this app, and that ins
                    "{scopes}.")
 
 
+async def _no_install_behind(db: Any, pid: str, version: int) -> None:
+    """The install rule of a migration and of a restore, until S3d."""
+    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
+    if behind:
+        raise data_publish.Refused("installs_behind", INSTALLS_BEHIND.format(
+            scopes=", ".join(scope for scope, _ in behind[:20])))
+
+
 async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration | None,
                       objects: Sequence[Any], live_version: int | None,
                       version: int) -> data_publish.Plan | None:
@@ -2459,10 +2467,7 @@ async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration
     if migration is None:
         return None
     await data_publish.limit_time(db, migration.deadline)
-    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
-    if behind:
-        raise data_publish.Refused("installs_behind", INSTALLS_BEHIND.format(
-            scopes=", ".join(scope for scope, _ in behind[:20])))
+    await _no_install_behind(db, pid, version)
     backup = await data_backups.read(db, pid, migration.backup_id)
     if backup is None or backup.state != data_backups.READY:
         raise data_publish.Refused("no_backup", "This app has no such backup that is ready.")
@@ -2670,11 +2675,6 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
     org of the caller. It never raises, but for a cancel: a refusal goes on the
     row of the backup, and the next call reads it."""
     seconds = data_publish.MIGRATE_TIMEOUT_MS / 1000
-    slow = HTTPException(status_code=409, detail={
-        "code": "too_slow", "message": MOVE_SLOW.format(seconds=int(seconds))})
-    busy = HTTPException(status_code=503, detail={
-        "code": STORE_BUSY, "message": "The migration stopped, and nothing was published. "
-        "Try again."})
     token = mark_background()
     try:
         async with (data_publish.turn(str(user.organization_id), backup_id, job),
@@ -2685,29 +2685,40 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
         return
     except data_backups.Lost:
         return  # another call took the job, or the backup went
-    except HTTPException as exc:
-        failed = exc
-    except data_publish.Refused as exc:
-        failed = _move_refused(exc)
-    except objects_store.MoveRefused as exc:
-        failed = HTTPException(status_code=409, detail={
-            "code": "records_do_not_fit", "message": MOVE_MISFIT, "problems": exc.problems,
-            "problem_count": exc.count})
-    except BackgroundSlotTimeout:
-        failed = busy
-    except (TimeoutError, QueryError):
-        failed = slow
-    except objects_store.ObjectStoreError as exc:
-        failed = HTTPException(status_code=409, detail={
-            "code": "not_published", "message": str(exc)})
     except Exception as exc:
-        _log.warning("studio.data_migrate.failed", backup=backup_id, error=type(exc).__name__)
-        failed = slow if data_publish.timed_out(exc) else busy
+        failed = _job_failed(exc, "migration", MOVE_SLOW, "nothing was published", backup_id)
     finally:
         release_background(token)
     async with _tenant_session() as db:
         await data_publish.fail(db, backup_id, job, {
             "status": failed.status_code, "detail": jsonable_encoder(failed.detail)})
+
+
+def _job_failed(exc: Exception, what: str, slow_text: str, outcome: str,
+                backup_id: str) -> HTTPException:
+    """The answer for a fault of the migration job or of the restore job. An unknown
+    fault goes to the log with its type, and its text goes nowhere."""
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, data_publish.Refused):
+        return _move_refused(exc)
+    if isinstance(exc, objects_store.MoveRefused):
+        return HTTPException(status_code=409, detail={
+            "code": "records_do_not_fit", "message": MOVE_MISFIT, "problems": exc.problems,
+            "problem_count": exc.count})
+    slow = isinstance(exc, TimeoutError | QueryError) or data_publish.timed_out(exc)
+    if slow and not isinstance(exc, BackgroundSlotTimeout):
+        return HTTPException(status_code=409, detail={
+            "code": "too_slow",
+            "message": slow_text.format(seconds=data_publish.MIGRATE_TIMEOUT_MS // 1000)})
+    if isinstance(exc, objects_store.ObjectStoreError):
+        return HTTPException(status_code=409, detail={
+            "code": "not_published", "message": str(exc)})
+    if not isinstance(exc, BackgroundSlotTimeout):
+        _log.warning("studio.data_job.failed", job=what, backup=backup_id,
+                     error=type(exc).__name__)
+    return HTTPException(status_code=503, detail={
+        "code": STORE_BUSY, "message": f"The {what} stopped, and {outcome}. Try again."})
 
 
 @router.post("/packages/{package_id}/versions", status_code=201)

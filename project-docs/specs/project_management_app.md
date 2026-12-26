@@ -13,6 +13,7 @@
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
 > `PROJECTS_AGENT_DISPATCH` stays OFF. The owner confirms the three defaults (task 4693). Gaps 2 to 5 stay open.
@@ -2578,7 +2579,9 @@ never defaulted; a blank one raises `TenantUnbound` (the seam's own exception, n
 second vocabulary) **before any statement is issued**, and the roots query is now
 `WHERE parent_project_id IS NULL AND organization_id = CAST(:org AS uuid)`. The fence is
 on the roots query alone because everything below reaches its rows through `project.id`.
-`workflows/service._pm_lifecycle_sweeper` resolves the tenant on an unbound session
+Since task 566 S4 (2026-12-25), `workflows/service._pm_lifecycle_sweeper` takes the org of
+the run, and a run with no org raises `TenantUnbound`. The rest of this
+paragraph and the next one tell the shape of 2026-08-10, which is gone. It resolved the tenant on an unbound session
 (`SELECT au.organization_id FROM workflows w JOIN app_user au ON lower(au.email) =
 lower(w.owner_email) WHERE w.id = CAST(:wid AS uuid)`) and then opens
 `tenant_session(org)` for the sweep — auto_lead's shape, re-derived, not a second one.
@@ -2586,8 +2589,8 @@ lower(w.owner_email) WHERE w.id = CAST(:wid AS uuid)`) and then opens
 ⚠️ **The tenant source is the workflow OWNER, not the workflow row.** Verified against
 `infra/postgres/132_workflows.sql` *and* a live catalog: `workflows` has **no
 `organization_id` column** — it exists only in the unapplied `generated/01_add_columns.sql`
-(H3 phase 1). `live_ws27aa.py` asserts that absence, so the day phase 1 lands this script
-goes red and `_workflow_organization` becomes a one-column read.
+(H3 phase 1). Task 566 S4 removed the resolver `_workflow_organization` and
+the check of `live_ws27aa.py` that asserted that absence.
 
 ⚠️ **MT-1d's "it needs a per-tenant loop" is wrong and is struck.** A loop inside the
 sweep would be one tenant's scheduled workflow acting for every other tenant — the
@@ -9056,6 +9059,10 @@ two existing mechanisms and no new one:
 
 1. `POST /projects/my/project` creates (or adopts) the caller's personal project.
 2. The task is written with `visibility = private` — D12's model, unchanged.
+
+**Two first captures at once make one project (task 6850).** The unique index of migration 191
+decides the race. The later request waits, inserts nothing, and reads the project of the first.
+Its own rows stay. Fence: `tests/unit/test_personal_project_race_r8.py`.
 
 **Promotion is a move, not a publish.** Deciding a personal task *should* be on the
 company board is `PATCH` of `project_id` + `visibility`. The row keeps its id, its

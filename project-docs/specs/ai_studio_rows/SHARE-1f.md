@@ -37,7 +37,7 @@ A code screen of such a member opens no approval card, because the server refuse
 **A member who does not read an object (SHARE-1g-2, 2026-12-25).** No screen tells this member that the object is empty. `hidesRecords` of `memberCan.ts` asks `mayRead`, the same question as the rail.
 
 - With no page in the address, the app opens on the first page that the rail shows to this member. This holds with a menu and with none (`landingPage`). The owner and the flag off keep the rule of task 6781.
-- A member who reads nothing gets one sentence: "You cannot see the records of this app yet. Ask its owner for a role." The bar says no other sentence. In an app that uses CRM or project data, a page with a code screen still draws. That data needs no role of the app.
+- A member who reads nothing gets one sentence: "You cannot see the records of this app yet. Ask its owner for a role." The bar says no other sentence. In an app that uses CRM or project data, or what another app exports, a page with a code screen still draws. That data needs no role of this app.
 - Each block of such an object says: "You cannot see these records. Ask the owner of the app for a role." It makes no read. So it draws no filter, no count and no "yet". This holds for a table, a board, a chart, a stat, a detail, a calendar, a tree and a PDF block. It holds also for a related table and a sheet of lines.
 - The activity of a record leaves out the comments that the member does not read.
 - **A link that the member cannot pick (SHARE-1i, task 6851).** No form asks a member for the id of a record. A stored link shows as text, or as "Restricted" or "Hidden". With no link, the field says "You cannot see Customers, so you cannot pick one here." It then says whom to ask for what.

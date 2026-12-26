@@ -99,7 +99,8 @@ function packagePaths(): Map<string, string[]> {
 // `revisions` (G17, ONE-1c): the history of a draft is owner-only.
 // STU-ART-4: `assets/{name}` with no query makes, uploads and deletes a graphic. The route is the owner's only.
 // STU-FILE Q2 (task 5774): the upload of a file (`objects/<name>/files?field=`) refuses a viewer with 403 `read_only`.
-const OWNER_ROUTES = /^\/(assets\/\$\{[^}]+\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}(\/approval)?|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$|install\/roles(\?scope=|$)|audience(\?after=|$)|share$|share\/check$|share\/\$\{[^}]+\}$)/;
+// `backups` (STU-MCP S3c): `_owned` of `routes/studio/backups.py` gives each caller but the owner the one 404.
+const OWNER_ROUTES = /^\/(backups\$\{rest\}$|assets\/\$\{[^}]+\}$|objects\/\$\{[^}]+\}\/files\?field=|draft\?|files$|files\/check$|layout-report$|logo$|versions|versions\/\$\{[^}]+\}(\/approval)?|delete-preview|lifetime|keep|restore|revisions|connections|install\/consent\?|install$|install\/roles(\?scope=|$)|audience(\?after=|$)|share$|share\/check$|share\/\$\{[^}]+\}$)/;
 
 /**
  * The routes that a viewer reaches on purpose. `views` (AF-10a) answers each member who reaches the
