@@ -1237,7 +1237,7 @@ async def _tag_thread_task_category(
     if not (target.provider_message_id and user_email):
         return
     try:
-        from gateway.routes.email.automation import own_labels  # noqa: PLC0415
+        from gateway.routes.email.automation import own_labels
         from gateway.routes.email.core import (  # noqa: PLC0415
             _persist_rotated_creds,
             _provider_for_account,
