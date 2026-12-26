@@ -2161,7 +2161,7 @@ RANGE_TZ = "Asia/Kolkata"
 
 
 #: The caller stopped a stream before the provider sent its usage (migration
-#: 046, task 3638). Normal traffic, and never an alarm. ⚠️ A report that counts
+#: 046, task 3638). Mostly normal traffic, and never an alarm. ⚠️ A report that counts
 #: broken meters must leave it out and count it apart.
 FAULT_CLIENT_LEFT = "client_left"
 
@@ -2197,7 +2197,7 @@ def unbilled_fleet_total(
     provider. One number cannot say which, and they need different people.
 
     ⚠️ **``client_left`` is a count of its own** (migration 046, task 3638). A
-    caller who stops a stream is normal traffic. In ``calls`` it would raise
+    caller who stops a stream is mostly normal traffic. In ``calls`` it would raise
     the operator's alarm for a broken provider each day.
     """
     row = conn.execute(

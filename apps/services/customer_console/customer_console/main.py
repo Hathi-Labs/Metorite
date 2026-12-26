@@ -10389,7 +10389,9 @@ def _record_completion(
     #
     # ⚠️ **A caller who stopped the stream is not a broken provider** (migration
     # 046, task 3638). The usage frame comes last, so it never came. INFO and
-    # not ERROR, because it is normal traffic. The row is what counts it.
+    # not ERROR, because each closed composer makes one. ⚠️ The Console sets no
+    # log level, so this INFO line reaches no journal. The row and
+    # `clientLeftCalls` are the evidence, and never the log.
     if metering_fault is None and quantity is None and usage.prompt_tokens == 0:
         metering_fault = store.FAULT_CLIENT_LEFT if client_left else "usage_unreadable"
         _log.log(
@@ -11054,9 +11056,20 @@ def _stream_unavailable() -> HTTPException:
     return HTTPException(status_code=503, detail={"reason": STREAM_UNAVAILABLE})
 
 
-#: How long a provider gets to close its stream. The close is shielded from the
-#: cancel of a caller who left, so it needs a bound of its own.
+#: How long a response waits for the provider to close its stream. A bound on
+#: the WAIT, and not on the close: see :func:`_release_and_close`.
 STREAM_CLOSE_SECONDS = 5.0
+
+#: The closes that run now. The loop holds a task by a weak reference only, so
+#: a close that outlives its wait needs an owner here.
+_STREAM_CLOSES: set[asyncio.Task[None]] = set()
+
+
+def _stream_close_ended(task: asyncio.Task[None]) -> None:
+    """Drop a finished close, and read its error so asyncio prints none."""
+    _STREAM_CLOSES.discard(task)
+    if not task.cancelled():
+        task.exception()
 
 
 def _meter_stream(
@@ -11100,16 +11113,30 @@ def _meter_stream(
     )
 
 
-async def _close_and_release(source: Any, *, org_id: str, request_id: str | None) -> None:
-    """Close the provider stream, then give the hold back. Never raises.
+async def _release_and_close(source: Any, *, org_id: str, request_id: str | None) -> None:
+    """Give the hold back, then close the provider stream.
 
-    The caller runs this inside a shielded scope. ⚠️ The close has a bound, so
-    a provider that hangs cannot keep the hold.
+    🔴 **The release comes FIRST.** A provider that is slow to close must never
+    keep a customer's credits.
+
+    🔴 **The close runs in a task of its own, and no cancel scope bounds it.**
+    ``CustomStreamWrapper.aclose`` of litellm opens its own shielded scope, so
+    an outer ``anyio.move_on_after`` cannot end it. ``asyncio.wait`` ends the
+    WAIT and leaves the task alone. A slow close then finishes later, and the
+    socket still goes back.
+
+    At a server shutdown, asyncio cancels each task that is left. That cancel
+    goes through an anyio shield, so a close that hangs does not hold the
+    process.
     """
-    with anyio.move_on_after(STREAM_CLOSE_SECONDS):
-        await router_mod.aclose_quietly(source)
-    if request_id:
-        await asyncio.to_thread(_release_call_hold, org_id, request_id)
+    try:
+        if request_id:
+            await asyncio.to_thread(_release_call_hold, org_id, request_id)
+    finally:
+        closing = asyncio.create_task(router_mod.aclose_quietly(source))
+        _STREAM_CLOSES.add(closing)
+        closing.add_done_callback(_stream_close_ended)
+        await asyncio.wait({closing}, timeout=STREAM_CLOSE_SECONDS)
 
 
 async def _streamed_completion(
@@ -11139,7 +11166,7 @@ async def _streamed_completion(
     phantom-row defect which produced the 501, closed by construction
     (done-when 4).
 
-    🔴 **The ``finally`` meters, CLOSES THE WINNER and gives the hold back, in
+    🔴 **The ``finally`` meters, gives the hold back and CLOSES THE WINNER, in
     that order.** It runs on each exit: the last frame, a caller who left, a
     provider that died. Starlette never calls ``aclose`` on a body iterator, so
     :class:`_StreamedResponse` does it. Nothing waits for the loop's
@@ -11180,11 +11207,11 @@ async def _streamed_completion(
             # close is what tells the relay, and its `finally` writes the row.
             # On each other exit the relay has ended, and this is a no-op.
             await relay.aclose()
-            # `aclose_quietly` is the ONE close, shared with the walk's loser
-            # path, and it is safe on a stream that already finished. The
-            # settle released the hold with the row, so the release is a no-op
-            # unless the stream wrote no row.
-            await _close_and_release(source, org_id=org_id, request_id=request_id)
+            # The settle released the hold with the row, so the release is a
+            # no-op unless the stream wrote no row. `aclose_quietly` is the ONE
+            # close, shared with the walk's loser path, and it is safe on a
+            # stream that already finished.
+            await _release_and_close(source, org_id=org_id, request_id=request_id)
 
 
 async def _settle_unstarted_stream(
@@ -11195,7 +11222,7 @@ async def _settle_unstarted_stream(
     request_id: str | None = None,
     **call: Any,
 ) -> None:
-    """Settle a stream whose body never started: one row, one close, one release.
+    """Settle a stream whose body never started: one row, one release, one close.
 
     The caller left before Starlette pulled the first item. The provider had
     already sent the chunk in ``head``, so the call served and it writes its
@@ -11218,7 +11245,7 @@ async def _settle_unstarted_stream(
         )
     finally:
         # Also after a chunk that we cannot read.
-        await _close_and_release(source, org_id=org_id, request_id=request_id)
+        await _release_and_close(source, org_id=org_id, request_id=request_id)
 
 
 class _StreamedResponse(StreamingResponse):
@@ -14196,7 +14223,7 @@ class OrgUsageRow(BaseModel):
     #: the signal that the provider's SHAPE broke and not our arithmetic.
     unbilledTokens: int = 0
     #: Streams the caller stopped before the provider sent its usage (migration
-    #: 046). Billed zero, normal traffic, and never in `unbilledCalls`. No
+    #: 046). Billed zero, mostly normal traffic, and never in `unbilledCalls`. No
     #: page draws it yet.
     clientLeftCalls: int = 0
     #: 🔴 **What the customer PAID for, of the credits they spent** (migration

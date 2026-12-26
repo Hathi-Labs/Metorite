@@ -630,28 +630,69 @@ class TestABodyThatNeverStarted:
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
+class _Hangs(_Source):
+    """A close that never ends, SHIELDED as ``CustomStreamWrapper.aclose`` is.
+
+    🔴 Without the shield this fake proved nothing: an outer cancel scope could
+    end it, and it cannot end litellm's."""
+
+    async def aclose(self):
+        self.closed += 1
+        with anyio.CancelScope(shield=True):
+            await _forever()
+
+
+class _SlowInner:
+    """The provider's own stream, under litellm's wrapper. It waits, and its
+    close takes *seconds*."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self.closed = 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await _forever()
+
+    async def aclose(self):
+        await asyncio.sleep(self.seconds)
+        self.closed += 1
+
+
+def _litellm_stream(inner):
+    """The REAL class that a provider call returns."""
+    from litellm.litellm_core_utils.litellm_logging import Logging
+    from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
+
+    log = Logging(
+        model="deepseek/x", messages=[], stream=True, call_type="acompletion",
+        start_time=None, litellm_call_id="t", function_id="t")
+    return CustomStreamWrapper(
+        completion_stream=inner, model="deepseek/x", logging_obj=log,
+        custom_llm_provider="deepseek")
+
+
 @r8
 class TestTheCleanupSurvivesTheCancel:
+    """🔴 anyio sends a cancel again at each ``await``, so the cleanup is
+    shielded. A shield needs a bound, and litellm's own shield defeats a bound
+    that is a cancel scope."""
 
-    def test_a_close_that_hangs_does_not_keep_the_hold(self, org, db, monkeypatch):
-        """🔴 anyio sends a cancel again at each ``await``, so the cleanup is
-        shielded. A shield needs a bound, or one dead provider holds it."""
+    @staticmethod
+    def _leave(db, org, source, *, after=None):
+        """Reserve, start the body and leave in the wait for the first chunk.
+
+        The head is empty, so no row settles the hold. Only the release can.
+        Returns how long the caller waited. *after* runs on the same loop."""
         from customer_console import main
         from customer_console.auth import Caller
 
-        monkeypatch.setattr(main, "STREAM_CLOSE_SECONDS", 0.1)
         request_id = f"rtr-{uuid.uuid4().hex}"
         with db.begin() as c:
             store.place_hold(c, org_id=org["id"], request_id=request_id,
                              credits=Decimal(5))
-
-        class _Hangs(_Source):
-            async def aclose(self):
-                self.closed += 1
-                await _forever()
-
-        # An empty head: no row settles the hold, so only the release can.
-        source = _Hangs([None])
 
         async def _go():
             body = main._streamed_completion(
@@ -660,12 +701,60 @@ class TestTheCleanupSurvivesTheCancel:
                 resolved=router_mod.ResolvedTier(
                     tier="tier-balanced", model="deepseek/x", task="chat"),
                 client_ref=None)
-            with anyio.move_on_after(0.2):
+            began = time.monotonic()
+            with anyio.move_on_after(0.1):
                 async for _ in body:
                     pass
+            took = time.monotonic() - began
+            if after is not None:
+                await after()
+            return took
 
-        asyncio.run(asyncio.wait_for(_go(), 20))
+        return asyncio.run(asyncio.wait_for(_go(), 8))
+
+    def test_a_close_that_hangs_keeps_neither_the_hold_nor_the_server(
+            self, org, db, monkeypatch):
+        """``asyncio.run`` cancels what is left, as a server shutdown does. It
+        returns here, so a hung close does not hold the process."""
+        from customer_console import main
+
+        monkeypatch.setattr(main, "STREAM_CLOSE_SECONDS", 0.2)
+        source = _Hangs([None])
+        assert self._leave(db, org, source) < 3
         _assert_settled(db, org, source, fault=None, rows=0)
+        assert not main._STREAM_CLOSES, "a finished close stays in the set"
+
+    def test_the_real_litellm_stream_closes_late_and_the_hold_does_not_wait(
+            self, org, db, monkeypatch):
+        from customer_console import main
+
+        monkeypatch.setattr(main, "STREAM_CLOSE_SECONDS", 0.2)
+        inner = _SlowInner(2.0)
+
+        async def _after():
+            # The wait ended, and the close still runs with an owner.
+            assert (inner.closed, len(main._STREAM_CLOSES)) == (0, 1)
+            assert len(_ledger(db, org).get("release", [])) == 1
+            await asyncio.wait(set(main._STREAM_CLOSES), timeout=5)
+
+        took = self._leave(db, org, _litellm_stream(inner), after=_after)
+        assert took < 1.5, f"the response waited {took:.2f} s for the close"
+        _assert_settled(db, org, inner, fault=None, rows=0)
+        assert not main._STREAM_CLOSES
+
+    def test_the_hold_comes_back_before_the_close_starts(self, org, db):
+        """A provider that is slow to close never keeps a customer's credits."""
+        seen: list[dict] = []
+
+        class _Looks(_Source):
+            async def aclose(self):
+                seen.append(_ledger(db, org))
+                self.closed += 1
+
+        source = _Looks([None])
+        self._leave(db, org, source)
+        _assert_settled(db, org, source, fault=None, rows=0)
+        assert len(seen[0].get("release", [])) == 1, "the close came first"
 
 
 # ── The closed vocabulary and the operator's report ─────────────────────────

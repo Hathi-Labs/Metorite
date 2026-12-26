@@ -141,7 +141,7 @@ call that happened to be free. The partition case at least writes a log line.
 | `usage_unreadable` | The provider ended or broke, and it reported nothing we recognise |
 | `client_left` | The caller stopped the stream before the provider sent its usage |
 
-**The third fault is normal traffic** (migration 046, task 3638). A provider
+**The third fault is mostly normal traffic** (migration 046, task 3638). A provider
 sends the usage counts last. A member who closes a composer stops the stream
 before that frame, so no count exists. Rules 1 to 3 above bind this call too.
 
@@ -153,8 +153,13 @@ before that frame, so no count exists. Rules 1 to 3 above bind this call too.
 3. **The provider's end wins too.** A caller may stop reading at `[DONE]`. A
    provider that ended with no usage keeps `usage_unreadable`. So does a
    provider that broke in the middle of the stream.
-4. **No alarm.** `usage_unreadable` logs an ERROR, and `client_left` logs an
-   INFO line. `store.unbilled_fleet_total` and `store.usage_by_org` return it
+4. **No alarm, and not always the member.** `usage_unreadable` logs an ERROR.
+   `client_left` logs an INFO line, and the Console sets no log level, so that
+   line reaches no journal. The row and `clientLeftCalls` are the evidence.
+   ⚠️ A provider that stalls or sends a malformed stream can also read as
+   `client_left`. The gateway client then gives up and leaves, and the Console
+   sees only that. So a sudden rise of the count can mean a bad provider.
+   `store.unbilled_fleet_total` and `store.usage_by_org` return it
    as `client_left_calls`, and never in `unbilled_calls`. The door
    `/admin/usage/orgs` sends `clientLeftCalls` and `clientLeftCallsTotal`. No
    page draws them yet, because the operator pages do not list the codes.

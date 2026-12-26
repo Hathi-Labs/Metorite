@@ -1614,18 +1614,22 @@ they hit.
    start, and Starlette 1.7.0 also calls `aclose` on a body iterator nowhere.
    `main._StreamedResponse` closes the body on each exit.
 
-   - A body that started settles itself in its `finally`: one row, one close and
-     one release of the hold.
+   - A body that started settles itself in its `finally`: one row, one release
+     of the hold and one close, in that order.
    - A body that never started runs no line. `main._settle_unstarted_stream`
      does the same three acts for it. The provider had sent its first chunk, so
      the call served. The row says `client_left`, or it bills the counts when
      the first chunk held them. An empty `head` writes no row.
 
    Below ASGI spec 2.4, Starlette cancels the response task at a disconnect.
-   uvicorn 0.54.0 reports 2.3 for HTTP, and its `send` stays quiet for a gone
-   client. So the body usually starts there. From spec 2.4, `send` raises
+   The server, uvicorn 0.54.0, reports 2.3 for HTTP. Its `send` stays quiet for
+   a gone client. So the body usually starts there. From spec 2.4, `send` raises
    `OSError` at the start message, and the body never starts. Both cleanups are
-   shielded, because anyio sends a cancel again at each `await`. Fence:
+   shielded, because anyio sends a cancel again at each `await`.
+
+   The hold never waits on the provider. The release comes first, and the close
+   runs in a task of its own. The response waits for it for 5 seconds at most
+   (`main._release_and_close`). A slow close goes on after that. Fence:
    `test_customer_console_stream_left.py` (R8), on a real uvicorn socket. The
    hold sweeper stays as the backstop for a process that stops.
 2. **A keepalive comment is never the first chunk.** litellm parses the
