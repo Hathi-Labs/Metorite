@@ -118,6 +118,12 @@ BOX_SWITCHES: dict[str, str] = {
     "EMAIL_HELD_CARD_SEND": "true",
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
+    # The box switch of the MCP OAuth routes (IN-8c, D98). Without it, each
+    # route answers 404, and MCP_OAUTH_OWN_CLIENT_ORGS=* does nothing: an
+    # admin cannot connect Salesforce hosted MCP (docs/salesforce_connect.md).
+    # Metorite production has it on: its gateway log shows
+    # `mcp.oauth_refreshed`. Ishaan, 2026-12-26, task 6873.
+    "MCP_OAUTH_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
     # The chat switches of Metorite production (task 6410). The values are
     # those of evals/one_assistant_measure/prod_flags.json, which the nightly
