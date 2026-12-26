@@ -768,9 +768,15 @@ jobs:
     name: "Unit tests"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
     needs: [test, changes]
-    # `always()`, so a failed shard turns THIS check red instead of skipping
-    # it. A skipped required check counts as satisfied (#1077).
-    if: always()
+    # `!cancelled()`: a failed or skipped shard still starts this job, and it
+    # goes red. With no `if:`, the job would skip, and a skipped required check
+    # counts as satisfied (#1077).
+    # NOT `always()` (task 6761). A newer push cancels this run, and `always()`
+    # then still asks for a runner. The run stays open until it gets one, and it
+    # holds the concurrency group, so the new run cannot start (7 to 60 minutes,
+    # measured 2026-12-25). With `!cancelled()` GitHub ends the job at once with
+    # the result "cancelled", which never counts as satisfied.
+    if: ${{ !cancelled() }}
     steps:
       # CIV-17. `test` is `skipped` ONLY for an empty selection: `changes`
       # succeeded and said `shards` is `[]`. Any other skip (a cancelled run, a

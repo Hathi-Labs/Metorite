@@ -109,7 +109,7 @@ def test_the_required_check_name_is_the_aggregator() -> None:
     assert named == ["unit-tests"]
     # `changes` joins `needs` so the guard knows a selection run (CIV-3).
     assert jobs["unit-tests"]["needs"] == ["test", "changes"]
-    assert jobs["unit-tests"]["if"] == "always()"
+    assert jobs["unit-tests"]["if"] == "${{ !cancelled() }}"
     run = "\n".join(s.get("run", "") for s in jobs["unit-tests"]["steps"])
     assert "scripts/ci_unit_guard.py check" in run
     # CIV-33c-2: the disarmed reasons are the `r8` key of tests/fences.json.

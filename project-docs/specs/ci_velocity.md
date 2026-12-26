@@ -287,8 +287,11 @@ scanners, so the heuristics are gone.
   must not leave it with none.
 - The step that writes the measured timings runs only on a FULL run. A
   selection run must not publish part of the timings.
-- The aggregate job `Unit tests` keeps `if: always()`. It is never skipped,
-  because GitHub counts a skipped job as a pass. The 7 required check names
+- The aggregate job `Unit tests` has `if: ${{ !cancelled() }}`. It runs after a
+  red or a skipped shard, because GitHub counts a skipped job as a pass. In a
+  cancelled run it ends at once as "cancelled", which is no pass. `always()`
+  kept a replaced run open, and the new run waited up to 60 minutes (task
+  6761). Fence: `test_fence_lists.py`. The 7 required check names
   do not change. No filter at the trigger (`test_pr_check_triggers`).
 - The shard step keeps `fences.py pytest-ignore`, `--reruns 1`, and no `-x`
   (`test_the_shards_skip_the_process_fences_and_report_every_failure`).
@@ -1624,7 +1627,7 @@ shard jobs still started for an empty selection.
   '[1,2,3,4,5,6]')`, so a failed `changes` job runs all six. `--splits` comes
   from the pick step, which calls the same function.
 - The `test` job does not start for `[]`, because GitHub fails a matrix with
-  no values. `Unit tests` still runs (`if: always()`). It passes a skipped
+  no values. `Unit tests` still runs (`if: ${{ !cancelled() }}`). It passes a skipped
   `test` job ONLY when `changes` succeeded and `shards` is `[]`. Any other skip
   stays red (#1077).
 - Drafts are NOT skipped. The first design skipped the heavy jobs on a draft.
