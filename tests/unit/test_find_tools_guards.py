@@ -995,8 +995,7 @@ async def test_a_pack_that_gets_no_schema_leaves_the_search_alone(
     live = _dummies(40)
     with _in_run(record):
         finder = _finder(record, await _setup(record, live))
-        query, ranked = _query(finder, live, record, STUDIO_ON, limit=2 * tp.FIND_LIMIT)
-        monkeypatch.setattr(tp, "FIND_LIMIT", len(ranked))
+        query, _ = _query(finder, live, record, STUDIO_ON, every=True)
         monkeypatch.setattr(tp, "_sendable", boom)
         answer = await _find(finder, query, live)
     assert len(seen) == 2, f"non-vacuity: the query ranks tools of two packs: {answer}"
