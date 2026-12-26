@@ -92,7 +92,7 @@ _REPAIR_DELAYS: tuple[float, ...] = (0, 0.2, 0.5, 1)
 _REPAIR_TOTAL_S = 5.0
 
 #: The waits, in seconds, between the tries of :func:`open_again`. Each try
-#: waits for the status row too, so all of them take 13 s at most.
+#: waits for the status row too, so all of them take 15 s at most.
 _OPEN_DELAYS: tuple[float, ...] = (0, 1, 2, 4)
 
 _CLEANUP_LOWER = frozenset(lab.lower() for lab in CLEANUP_CATEGORIES)
@@ -230,6 +230,27 @@ def act_time_sql(classified_expr: str) -> str:
             f"AND {s}.labels_pushed_at = {s}.classified_at "
             "AND COALESCE(EXCLUDED.reason, '') NOT LIKE '%· auto' "
             f"THEN {s}.classified_at ELSE {classified_expr} END")
+
+
+def last_write_sql(p: str) -> str:
+    """The time of the last WRITE of the status row *p*. It is
+    ``classified_at``, except on a Done whose act kept its time
+    (:func:`act_time_sql`). That later write has no time of its own. It stores
+    the message that it read, and a rules job stamps that message in the same
+    transaction. So the newer of those two times stands for it. A reason of the
+    member says that no such write came. With the flag off it is the column."""
+    if not stale_label_on():
+        return f"{p}.classified_at"
+    from gateway.routes.email.automation import mark_done
+
+    own = ", ".join(f"'{r}'" for r in sorted(mark_done.STATUS_REASONS_WITH_LABELS))
+    return (f"CASE WHEN {p}.status = 'DONE' "
+            f"AND {p}.labels_pushed_at = {p}.classified_at "
+            f"AND COALESCE({p}.reason, '') NOT IN ({own}) "
+            f"THEN GREATEST({p}.classified_at, "
+            "(SELECT GREATEST(l.received_at, l.rules_processed_at) "
+            f"FROM email_messages l WHERE l.id = {p}.last_message_id)) "
+            f"ELSE {p}.classified_at END")
 
 
 def carry_sql(classified_expr: str) -> str:
@@ -588,13 +609,24 @@ async def _act_of(db: Any, account_id: str, thread_id: str) -> Any:
         "aid": account_id, "tid": thread_id})).fetchone()
 
 
-async def act_is_open(db: Any, account_id: str, thread_id: str) -> bool:
-    """True when the last write of the status is an act whose push did not
-    finish. With the flag off it reads nothing."""
+async def may_wear(
+    db: Any, account_id: str, thread_id: str,
+) -> tuple[set[str], set[str]] | None:
+    """What an open act leaves at the mail server when a write that is no act
+    ends it (the label learner): the messages that the act changed, by provider
+    id, and the status labels that they can still wear there. None when no act
+    is open. With the flag off it reads nothing."""
     if not stale_label_on():
-        return False
+        return None
+    from gateway.routes.email.automation import mark_done
+
     act = await _act_of(db, account_id, thread_id)
-    return act is not None and bool(act.open)
+    if act is None or not act.open:
+        return None
+    return ({r.provider_message_id
+             for r in await rows_of(db, account_id, thread_id, act)
+             if not r.after_act},
+            {*mark_done._CONVERSATION_LABELS} & set(act.labels_before or ()))
 
 
 async def _repair(db: Any, account_id: str, thread_id: str, act: Any) -> None:

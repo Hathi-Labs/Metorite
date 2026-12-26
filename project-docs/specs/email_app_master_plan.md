@@ -810,8 +810,8 @@ Limits that stay:
 - **An act can stay open although nobody refused it.** Two acts come quickly, or a
   second Fix comes while the late label job of the first one waits (task 6488). A
   restart, or a flip off, between a whole push and its mark has the same end. So has a
-  rule that keeps the Done while the push still runs. The sweep reads the mail server
-  and closes such an act.
+  guess ("· auto") that keeps the Done while the push still runs. The sweep reads the mail
+  server and closes such an act.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
   sweep reads it again. Gmail does so only after another change of that mail.
@@ -822,6 +822,12 @@ Limits that stay:
 - An act that is still open keeps its own time when a rule keeps its Done (task 6797).
   So the app still knows which mail came after the act. A guess of the backfill
   ("· auto") moves the time, because the backfill asks again 6 hours after that time.
+  The next Mark done must know which mail the later write read. It takes the times of
+  the message that this write stored (`last_write_sql`). A mail that came between the
+  read of that write and its commit can then still wait for the rules.
+- A rule keeps the Done and puts a status label, such as "FYI", on a new mail at the mail
+  server. A sync can read it before the app stores it. The learner takes it for a choice of
+  the member, and the Done is lost. It needs that sync in a window of about a second.
 - A whole act ends when a rule writes the status and keeps the Done. A sync that
   read the mail before the push can then still undo the Done. The other choice hides
   a label that the member set after the push.
@@ -982,9 +988,12 @@ The cases that stay:
   an old label after the send to that mail, while the sweep still sends to others. When
   a sync starts in that time too, it takes the label for a stale one.
 - **A learned status on a thread whose act is open.** Closed, for a server that answers.
-  The sync learns a label of the member, and that ends the act. The learner then sends
-  the labels of each message (`converge`), so no refused label stays. When the mail
-  server refuses that too, the next read of that mail can teach the old label.
+  The sync learns a label of the member, and that ends the act. The learner then takes the
+  replaced status labels off the messages that the act changed (`may_wear`). It sends
+  nothing else, so a label that the member just set on a newer mail stays, and the
+  next sync learns it. When the member sets a replaced label on an older mail in that moment,
+  it goes off. When the mail server refuses the call, the next read of that mail can teach
+  the old label.
 - **The member goes back in the app.** A Fix was refused, a new mail came, and the member
   sets the first status again. The old mail can still wear that label at the mail server,
   and the app shows it on the new mail only. It names the right status. After the next Fix,

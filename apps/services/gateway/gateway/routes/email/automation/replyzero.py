@@ -102,6 +102,8 @@ async def _upsert_thread_status(
     genuinely NEEDS A REPLY (→ NEEDS_REPLY); any other determined status keeps it
     DONE. Explicit user actions (Mark Done / Reopen / Fix) and the user's own
     reply (``_mark_thread_replied``) leave it False, so their intent still wins.
+    ⚠️ With ``EMAIL_STALE_LABEL_ORGS`` on, a Done that this keeps can keep its
+    ``classified_at`` too (``stale_labels.act_time_sql``).
 
     ``guard`` (WS-17 EM-T4a-2 item 6) is for a write after a model call.
     ``seen_at`` is the newest non-NULL ``received_at`` that the read step
@@ -2865,8 +2867,8 @@ async def apply_thread_status_correction(
                     db, account_id, thread_id, rz_status))
             # Task 6797: the write of the learner ends an open act. An older mail
             # can still wear a label at the server that the app does not show.
-            ends_open = automated and await stale_labels.act_is_open(
-                db, account_id, thread_id)
+            refused = await stale_labels.may_wear(
+                db, account_id, thread_id) if automated else None
             wrote = await _upsert_thread_status(
                 db, account_id, thread_id, rz_status,
                 latest.id if latest else None,
@@ -2895,7 +2897,7 @@ async def apply_thread_status_correction(
             problem = await _swap_labels(
                 account_id, thread_id, acc, status=rz_status, label=label,
                 written_at=written_at, automated=automated,
-                act_at=memory.written_at, each_message=ends_open)
+                act_at=memory.written_at, refused=refused)
             changed = problem is None
     except Exception as exc:
         _log.warning("email.apply_status_labels_failed",
@@ -2982,7 +2984,7 @@ async def _account_row(account_id: str) -> Any:
 async def _swap_labels(
     account_id: str, thread_id: str, acc: Any, *, status: str, label: str,
     written_at: Any, automated: bool, member_waits: bool | None = None,
-    act_at: Any = None, each_message: bool = False,
+    act_at: Any = None, refused: tuple[set[str], set[str]] | None = None,
 ) -> str | None:
     """The labels of a status correction, and of a closed task. It opens no
     block across I/O. *member_waits* defaults to "not automated". When
@@ -2993,8 +2995,8 @@ async def _swap_labels(
     The act of a member then stores that its push is whole, when no message
     refused a label (task 6501). *act_at* is the stamp of
     ``stale_labels.before_act``, and None stores nothing. The learner is no act.
-    *each_message*: tell the provider the labels of each message too, and not
-    only what changed here (``mark_done.converge``)."""
+    *refused* is ``stale_labels.may_wear``: tell the provider these labels of
+    these messages too, and not only what changed here."""
     from acb_llm.key_store import get_key_store
 
     store = get_key_store()
@@ -3006,8 +3008,9 @@ async def _swap_labels(
     changed = await settle_thread(
         mailbox, thread_id, status=status, label=label, written_at=written_at,
         member_waits=not automated if member_waits is None else member_waits)
-    if each_message and changed:
-        await mark_done.converge(mailbox.provider, account_id, thread_id)
+    if refused and changed:
+        await mark_done.converge(
+            mailbox.provider, account_id, thread_id, only=refused)
     if automated:
         # A click during the provider I/O ends Done.
         await mark_done.recheck_in_own_block(
