@@ -48,7 +48,6 @@ import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
 import CardMenu from "@/components/studio/CardMenu";
 import BackupsSheet, { useDataBackups } from "@/components/studio/BackupsPanel";
-import { freshPrepared } from "@/lib/studio/dataBackups";
 import { usePackageDelete } from "@/components/studio/usePackageDelete";
 import { invalidate } from "@/lib/dataCache";
 import RecordsStatus from "@/components/studio/RecordsStatus";
@@ -183,11 +182,14 @@ function Ide({ pkg }: { pkg: string }) {
   const [backupsOpen, setBackupsOpen] = useState(false);
   /** The prepared version that the Publish box shows (S3d). Read at the press, and undefined while that read runs, so the draft never shows first. */
   const [prepared, setPrepared] = useState<string | null | undefined>(null);
+  const publishSeq = useRef(0);
   const openPublish = () => {
     setPublishProblems([]);
     setPrepared(undefined);
     setPublishOpen(true);
-    void freshPrepared(backups.list, backups.load).then(setPrepared);
+    // The newest press wins, so an older read never swaps the box.
+    const mine = ++publishSeq.current;
+    void backups.fresh().then((id) => { if (mine === publishSeq.current) setPrepared(id); });
   };
   const backupItems = backups.shown ? [{ label: "Backups", icon: "DatabaseBackup", onSelect: () => setBackupsOpen(true) }] : [];
   const params = useSearchParams();

@@ -14,27 +14,29 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Modal from "@/components/ui/Modal";
 import {
-  EMPTY_LINE, LIST_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, listBackups,
+  EMPTY_LINE, LIST_FAILED, canRestoreRow, countsLine, deleteBackup, deleteCopy, doneLine, expiryLine, freshPrepared, listBackups,
   readRestore, restoreBackup, restoreCopy, titleLine, type BackupList, type DataBackup, type RestoreChange,
 } from "@/lib/studio/dataBackups";
 
 /** The backups of an app. `shown` is false until the list says that this member may see them. */
 export function useDataBackups(pkg: string) {
-  const [list, setList] = useState<BackupList | null>(null);
-  const [shown, setShown] = useState(false);
+  const [{ list, shown }, setState] = useState<{ list: BackupList | null; shown: boolean }>({ list: null, shown: false });
+  const good = useRef<BackupList | null>(null);
   const seq = useRef(0);
   const load = useCallback(async () => {
     const mine = ++seq.current;
     const got = await listBackups(pkg);
     if (mine === seq.current) {
-      setList(got);
       // A failed read says nothing about the right, so the menu entry stays.
-      if (got.kind !== "failed") setShown(got.kind === "rows");
+      setState((was) => ({ list: got, shown: got.kind === "failed" ? was.shown : got.kind === "rows" }));
+      if (got.kind !== "failed") good.current = got;
     }
     return got;
   }, [pkg]);
   useEffect(() => { void load(); return () => { seq.current += 1; }; }, [load]);
-  return { list, load, shown };
+  /** The prepared version of now. A failed read falls back to the last good list, however many reads failed. */
+  const fresh = useCallback(() => freshPrepared(good.current, load), [load]);
+  return { list, load, shown, fresh };
 }
 
 type Asked = { act: "restore" | "delete"; row: DataBackup; key: string };
