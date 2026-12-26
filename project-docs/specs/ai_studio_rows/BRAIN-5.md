@@ -4,6 +4,8 @@
 
 **5f-1 is 🔨 BUILT, dark behind the same flag (2026-12-25, task 6821).** It has no migration. 5f-2, 5f-3a, 5f-3b and 5f-3c are 📋 SPEC'D.
 
+**5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. It is the server part, so no screen offers a link yet. 5g-2 and 5g-3 are 📋 SPEC'D.
+
 Tier: HIGH
 
 Gate: AGENT-SAFE. The flip is OWNER-GATE
@@ -41,6 +43,9 @@ Task: 6538
 | **5f-3a** | 6855 | HIGH | 📋 SPEC'D, first of the three. The owner is told of each match that ends with no card |
 | **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
+| **5g-1** | 6882 | HIGH | 🔨 BUILT, dark. The step copies a link to a CRM record. The card names the record, and the yes writes exactly that one. Server only |
+| **5g-2** | 6883 | STANDARD, UI | 📋 SPEC'D. The editor lets the owner pick a field that links. It needs 5g-1 |
+| **5g-3** | 6884 | HIGH | 📋 SPEC'D. The workflow helper offers a copied link. It needs 5g-1 |
 
 The flag flip waits for 5f-3a and 5f-3b. It also waits for task 6850, the race of two first cards that make the personal project of one person.
 
@@ -114,7 +119,7 @@ The scheduler process must run too (`WORKFLOW_SCHEDULER_ENABLED`), because its s
 - When the owner left before the event, no run starts, and only the log says so. When the owner left after the start, the run stops with a plain reason.
 - Three facts have no lock. The right to use Studio and a missing connection are read directly before the write transaction, and the membership is read in it. A change in that instant comes too late for this write.
 - A schedule run still writes after a disable, unless `WORKFLOW_STOP_ORGS` lists the org. 5b does not change schedule runs.
-- A relation to a record outside the app, as `crm.company`, shows a warning and no name.
+- A fixed relation to a record outside the app, as `crm.company`, shows a warning and no name. 5g-1 names a copied one.
 - A dangling relation gets a warning on the card, and a yes writes it. The store takes such an id.
 - The card does not check a required field. The write does, so a yes can end in a plain refusal.
 - The card collapses white space, and a date and time shows no seconds.
@@ -168,7 +173,7 @@ The offer is no security boundary. The save, the publish and the run keep their 
 3. **The triggers.** Only a created record and an updated record give values. A deleted record gives none. A schedule run with a `{{` in its write step ends with a plain reason. It shows no card, with the flag on or off.
 4. **The reader is the owner of the workflow.** The row rules and the hidden fields of that person hold, at the card and again at the write. The right to use Studio is read before the card. A record that the owner cannot open ends the run.
 5. **The fields that a step may not take.** No step takes a field with a sensitivity level or with a secret word in its key. No step takes a computed, unknown or hidden field. The code refuses them before it reads the record. So a hidden value never reads as an empty one. The owner of the app gets the same refusal.
-6. **The types.** Source and target have the same type and the same `many`. `COPIES` in `record_values.py` lists the 15 types that copy. A relation, a file, a person and each other type gets no card. The check of the target field must pass. Nothing converts.
+6. **The types.** Source and target have the same type and the same `many`. `COPIES` in `record_values.py` lists the 15 types that copy. A file, a person and each other type gets no card. 5g-1 copies a relation to a CRM record, and each other relation gets no card. The check of the target field must pass. Nothing converts.
 7. **An empty value** leaves its field out, so an update clears nothing. The card says "(empty, not set)". An empty value for a required field gets no card. An update whose values are all empty gets no card.
 8. **The card** shows each value, its field and its app. It says who can read the values after the write. The limit of 8000 characters stays, and nothing is cut.
 9. **No stored value outside the card.** The write reads the record again in its own transaction and compares the digest. A difference writes nothing, and the run says that a value changed. The code resolves one time, so a `{{` inside a value stays text.
@@ -355,3 +360,63 @@ The R8 files need the test database (`scripts/dev_db.sh`). A skip is no pass.
 **Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
 
 **Fences**: `test_workflows_record_condition.py` and `test_workflows_record_condition_r8.py` (R8).
+
+## 5g-1, a link to a CRM record
+
+Verified against code on 2026-12-26. This section is slice 5g-1, task 6882. `routes/workflows/record_links.py` holds the rule of the kinds and the read of the CRM. `record_values.py` reads the record, as in 5d.
+
+**What a person gets.** A claim gives its customer to the payment record. The card shows the name of the customer, and the yes writes exactly that customer.
+
+```json
+{"package_id": "<app B>", "action": "add",
+ "source": {"package_id": "<app A>", "object": "claim"},
+ "data": {"payer": "{{trigger.record.customer}}"}}
+```
+
+1. **The links.** A relation to `crm.lead`, `crm.contact`, `crm.company` or `crm.deal` copies. An older name counts as its new name, so `crm.account` copies to `crm.company`. The two fields have the same kind and the same `many`.
+2. **Each other link gets no card.** Examples are a person, a task, a project, a product and a file. A lines field, an old target and a list of a Studio app are out too. The text is the one of 5d for two kinds of value.
+3. **The reader is the owner of the workflow.** The code asks the open reader of the CRM as that person. So the feature, the switch of the CRM and its access rule hold. "Not found" and "not permitted" give one text.
+4. **The place of the read.** `RecordValues.prepare` runs directly before the session of the card. It runs again directly before the transaction of the write. The CRM reader opens its own sessions, and no other session is open then. The read has a limit of 5 seconds.
+5. **The refusals come first.** A sensitive, secret-named, computed or hidden field ends the run. The code then never asks the CRM. This holds for the source and for the target.
+6. **The card** shows the name and the hint of each copied link, as `Acme` (`Company · Pumps`). It shows no id. A record with no name gets no card.
+7. **All links or none.** One closed link stops the step. A step copies at most 100 links.
+8. **The yes binds the id.** A new name of the same customer does not stop the write.
+9. **The write asks again.** It reads the record in its own transaction. Another customer gives `record_values_changed`. A link that `prepare` did not open ends the run. So does a customer that the owner cannot open now.
+10. **A fault is no refusal.** The run ends as `failed`, and nothing is written. No text says that the record is gone.
+11. **No id and no name in another place.** The question, the notification, the log, the audit row and the run hold none. The card is a task of the owner, and it keeps its text, as in 5d.
+12. **What a reader of app B learns.** The copied value is an id. The app names it only for a person who may open the CRM record.
+
+### Acceptance
+
+1. A claim with a customer gives a payment with the same id after the yes.
+2. `crm.account` copies to `crm.company`. A contact does not copy to a company.
+3. A `task` never copies, as a list of an app or as the core task. A list of app A never copies to app B.
+4. Two customers with one name show a hint each, and the write keeps each id.
+5. An owner without the CRM gets no card. The same holds for a customer of another organization, with the same text.
+6. An owner who loses the CRM after the card writes nothing. The same holds for a customer that is deleted or merged. A renamed one is written.
+7. In a list of 3 links with one closed link, nothing is written. 101 links give no card.
+8. The CRM reader runs while no session is open.
+9. No log, run row or audit row holds the id or the name.
+10. The editor and the helper offer no link. A step with no link asks no CRM.
+
+### Commands
+
+```bash
+uv run pytest tests/unit/test_studio_workflow_write_links_r8.py tests/unit/test_studio_workflow_write_values_r8.py -q
+uv run pytest tests/unit/test_studio_workflow_write_r8.py tests/unit/test_workflows_node_offer.py tests/unit/test_workflows_record_offer.py -q
+uv run mypy apps/services/gateway/gateway/routes/workflows/record_links.py
+```
+
+**The limits that stay.**
+
+- A merge of two customers between `prepare` and the commit leaves the old id. A merge after the write does the same, and task 6846 owns the repair.
+- The hint of a company is its industry. Two companies with one name and one industry look the same.
+- A step that takes values reads the source record one time more, also when it copies no link.
+- A refusal at the write of a closed link names no field.
+- The CRM reader shows "(untitled)" for a record with no name. So a customer with that exact name gets no card.
+
+**Out of scope:** a person. A person field can give access to a record, and the owner decides that.
+
+**Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
+
+**Fence**: `test_studio_workflow_write_links_r8.py` (R8 and hermetic).
