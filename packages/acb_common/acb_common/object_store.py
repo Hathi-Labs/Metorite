@@ -474,15 +474,16 @@ async def put_bytes(
     """Store *data* under a new key of the caller's tenant, and return it.
 
     A put can fail after the store took the bytes. A caller that must then
-    delete the object makes the *key* first, with :func:`new_key`."""
+    delete the object makes the *key* first, with :func:`new_key`. The key
+    holds its suffix already, and it must be a key of *app*."""
     if not enabled():
         raise ObjectStoreDisabled("the object store is off")
     if len(data) > _cap(max_bytes):
         raise ObjectTooLarge(f"{len(data)} bytes is over the cap")
     if key is None:
         key = new_key(app, suffix=suffix, organization_id=organization_id)
-    else:
-        check_key(key, organization_id=organization_id)
+    elif check_key(key, organization_id=organization_id).split("/")[1] != app:
+        raise ObjectKeyRefused("the key belongs to another app")
     return await _run(_sync_put_bytes, key, data, content_type)
 
 

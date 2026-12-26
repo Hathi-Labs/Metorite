@@ -19,7 +19,8 @@ Rules that must stay true:
   other file later.
 * **A place** holds one file for each org and :data:`PLACES` in the process,
   because a file is about 48 MB in memory while its form is read.
-* **No log line holds a name, a person, a group, a message or a key.**
+* **No log line holds a name of a file, a sender or a key.** The audit line alone
+  names the admin, the group and the message.
 
 Fence: ``tests/unit/test_team_chats_files_export_r8.py``.
 """

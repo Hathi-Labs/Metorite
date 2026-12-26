@@ -1262,7 +1262,7 @@ FILES-6 is in §7.15.9.
     - The steps, the notice of the group and the end line of the tab change with the flag.
     - The proxy passes the new POST as an upload, with a cap and words of its own. `chat_parity.py` gets its row.
 12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
-13. **No log line** holds a name, a person, a group or a key.
+13. **No log line** holds a name of a file, a sender or a key. The audit line alone names the admin, the group and the message.
 
 ⚠️ **One question for the owner.** An admin unlinks a group, or disconnects the number. Do the files that came from an export stay? The code of today deletes each file of the group. The recommendation is that they stay, because their messages stay and a person brought them. 6a can start before the answer.
 

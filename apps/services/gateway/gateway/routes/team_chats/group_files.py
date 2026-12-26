@@ -160,7 +160,7 @@ async def _give_to_sweep(org: str, key: str) -> None:
     try:
         async with tenant_session(org) as db:
             await files.drop_key(db, key)
-    except (SQLAlchemyError, TeamChannelError) as exc:  # then it is an orphan
+    except (SQLAlchemyError, TeamChannelError, OSError) as exc:  # then it is an orphan
         _log.warning("team_chats.files_drop_failed", organization_id=org,
                      error=type(exc).__name__)
 
