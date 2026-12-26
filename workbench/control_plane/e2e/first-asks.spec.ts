@@ -119,6 +119,8 @@ test.describe("the three first asks (OB-10)", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test("My Day shows the asks of the welcome answer. A click sends one, and they leave for good", async ({ page }) => {
+    // The first page of a cold server is slow, and the waits below need more than the 45 s default.
+    test.setTimeout(120_000);
     const { sent, mark } = await setup(page);
     await page.goto("/");
     await expect(asks(page)).toHaveText(SALES, { timeout: 60_000 });

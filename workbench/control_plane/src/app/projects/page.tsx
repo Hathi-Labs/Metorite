@@ -22,6 +22,7 @@ import Button from "@/components/ui/Button";
 import AssistantToggle from "@/components/AssistantToggle";
 import { AppSearchButton, AppTopBar } from "@/components/AppTopBar";
 import { ShellJob } from "@/lib/shell/doJob";
+import { visibleName } from "@/components/inviteAddresses";
 import { CHAT_HREF, OPEN_CHAT_JOB } from "@/lib/runActivity";
 import { askRailSession } from "@/lib/railSessions";
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
@@ -1446,9 +1447,22 @@ function ProjectsWorkspace() {
         label: string;
         /** The level the new node will occupy — it picks the row's glyph. */
         level: NodeLevel;
+        /** A name that the chat filled in (OB-5). */
+        name?: string;
+        /** The chat or a filled link opened the row (OB-5). */
+        suggested?: boolean;
+        /** The name of the last create that was refused. */
+        refused?: string;
       }
     | undefined
   >(undefined);
+  /** True while the create of a node runs (`submitProject`). */
+  const nodeSaving = useRef(false);
+  const [nodeBusy, setNodeBusy] = useState(false);
+  /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
+  const changeDraft = (next: typeof creating) => {
+    if (!nodeSaving.current) setCreating(next);
+  };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   // The subtree roll-up for the current selection, and the space whose
@@ -2613,20 +2627,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
             }}
             onOpenSettings={setSettingsFor}
             onMove={setMovingNode}
             onDropNode={dropNode}
             onNewSpace={() => {
-              setCreating({
+              changeDraft({
                 parent: null, kind: "project",
                 label: "New space", level: "space",
               });
             }}
             creating={treeDraft}
             onCommitCreate={(name) => void submitProject(name)}
-            onCancelCreate={() => setCreating(undefined)}
+            onCancelCreate={() => changeDraft(undefined)}
             onPicked={() => setSheet(null)}
             actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
@@ -2654,7 +2668,9 @@ function ProjectsWorkspace() {
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
     // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
     // and `homeView.navEntry` re-inject the Dashboard entry and its state.
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
+    // `nodeBusy` re-injects when a create starts and ends, or the row in the
+    // drawer never says "Saving…", and it stays locked after a refusal.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, nodeBusy, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -4217,7 +4233,10 @@ function ProjectsWorkspace() {
    * keep a half-typed value after a cancel.
    */
   async function submitProject(name: string) {
-    if (!creating) return;
+    // One create at a time: a second press before the answer made a second node.
+    if (!creating || nodeSaving.current) return;
+    nodeSaving.current = true;
+    setNodeBusy(true);
     setError(null);
     try {
       const created = await projectsApi.createProject({
@@ -4254,6 +4273,10 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
+      setCreating((draft) => draft && { ...draft, refused: name });
+    } finally {
+      nodeSaving.current = false;
+      setNodeBusy(false);
     }
   }
 
@@ -5197,6 +5220,10 @@ function ProjectsWorkspace() {
         kind: creating.kind,
         label: creating.label,
         level: creating.level,
+        name: creating.name,
+        suggested: creating.suggested,
+        refused: creating.refused,
+        busy: nodeBusy,
       }
     : null;
 
@@ -6423,9 +6450,15 @@ function ProjectsWorkspace() {
       />
       <ShellJob
         id="new-project"
-        ready={!loading && mountSettled}
-        onOpen={() => {
-          setCreating({ parent: null, kind: "project", label: "New space", level: "space" });
+        ready={!loading && mountSettled && !nodeBusy}
+        onOpen={(f) => {
+          // OB-5: the chat may fill the name. The member saves the row.
+          // The chat's link says `fill.by=chat`, so a link with no name counts too.
+          const name = visibleName(f.name) || undefined;
+          const suggested = f.by !== undefined || f.name !== undefined;
+          // The link always opens a new row, also in place of a refused one: a row that
+          // is out of sight must never make "New project" do nothing.
+          changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}
@@ -6996,20 +7029,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
               }}
               onOpenSettings={setSettingsFor}
               onMove={setMovingNode}
               onDropNode={dropNode}
               onNewSpace={() => {
-                setCreating({
+                changeDraft({
                   parent: null, kind: "project",
                   label: "New space", level: "space",
                 });
               }}
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
-              onCancelCreate={() => setCreating(undefined)}
+              onCancelCreate={() => changeDraft(undefined)}
               actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}

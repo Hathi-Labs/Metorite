@@ -186,6 +186,14 @@ export interface CreatingDraft {
   label: string;
   /** The level the new node will occupy, for its glyph. */
   level: NodeLevel;
+  /** A name that the chat or a link filled in (OB-5). The member checks it and saves it. */
+  name?: string;
+  /** The chat or a filled link opened the row, with a name or with none (OB-5). */
+  suggested?: boolean;
+  /** The name that the server refused. The row starts with it when the phone sheet opens again. */
+  refused?: string;
+  /** The create of this row runs. The name is fixed until it answers. */
+  busy?: boolean;
 }
 
 /**
@@ -215,13 +223,17 @@ function DraftRow({
   onCommit: (name: string) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(draft.refused ?? draft.name ?? "");
   // One commit path for Enter and for blur, so the two cannot diverge.
   const commit = () => {
     const trimmed = name.trim();
     if (trimmed) onCommit(trimmed);
     else onCancel();
   };
+  // OB-5: what the chat opens is a suggestion, never an act (navigation_shell.md
+  // §6.4 rule 2). The row can open while the member types in the chat, so it takes
+  // no focus, and leaving the field saves nothing, edited or not. Save and Enter do.
+  const filled = Boolean(draft.suggested);
   return (
     <li>
       <RailRow
@@ -242,7 +254,9 @@ function DraftRow({
             className={`${MARKER_SIZE} shrink-0 text-muted-foreground`}
           />
           <Input
-            autoFocus
+            autoFocus={!filled}
+            readOnly={draft.busy}
+            aria-busy={draft.busy || undefined}
             inputSize="sm"
             value={name}
             // The placeholder is the level's word ALONE. It does not name
@@ -253,7 +267,7 @@ function DraftRow({
             aria-label={draft.label}
             className="min-w-0 flex-1"
             onChange={(e) => setName(e.target.value)}
-            onBlur={commit}
+            onBlur={filled ? undefined : commit}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               // The substrate binds Escape on `document`, above React's
@@ -267,6 +281,22 @@ function DraftRow({
         </form>
         }
       />
+      {/* The rail is narrow, so a long name shows in full below its field: the
+          member checks all of a name that they did not type. */}
+      {filled && name.length > 20 ? (
+        <p className="px-3 pt-1 text-xs break-words text-foreground">{name}</p>
+      ) : null}
+      {draft.busy && !filled ? (
+        <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Saving…</p>
+      ) : null}
+      {filled ? (
+        <div className="flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground">
+          <Icon name="Sparkles" size={13} className="shrink-0 text-primary" />
+          <span className="min-w-0 flex-1">{draft.busy ? "Saving…" : draft.name ? "Filled by AI" : "Opened by AI"}</span>
+          <Button variant="ghost" size="icon-xs" icon="Check" onClick={commit} disabled={!name.trim() || draft.busy} aria-label={`Save ${draft.label.toLowerCase()}`} />
+          <Button variant="ghost" size="icon-xs" icon="X" onClick={onCancel} disabled={draft.busy} aria-label={`Cancel ${draft.label.toLowerCase()}`} />
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -1005,6 +1035,7 @@ export function ProjectTree({
       ))}
       {draftAtRoot && onCommitCreate && onCancelCreate ? (
         <DraftRow
+          key={`${creating!.suggested ? "chat" : "own"}|${creating!.name ?? ""}`}
           draft={creating!}
           depth={0}
           onCommit={onCommitCreate}

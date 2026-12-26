@@ -87,6 +87,7 @@ import type {
 } from "@/app/settings/members/types";
 import { AppTopBar } from "@/components/AppTopBar";
 import InviteForm from "@/components/InviteForm";
+import { inviteFill, NO_FILL, type InviteFill } from "@/components/inviteAddresses";
 
 const STATUS_STYLES: Record<Member["status"], string> = {
   active: "text-success",
@@ -301,6 +302,18 @@ export default function OrganizationAdmin() {
   }, [search]);
   const [filter, setFilter] = useState("all");
   const [inviting, setInviting] = useState(false);
+  // OB-5: what the chat filled in. It only starts the form, and the admin presses Invite.
+  const [filled, setFilled] = useState<InviteFill>(NO_FILL);
+  // While a send runs, the dialog neither closes nor starts again, so each result shows.
+  const [inviteBusy, setInviteBusy] = useState(false);
+  // After a send, the form holds its results. A job link waits until it closes.
+  const [inviteSent, setInviteSent] = useState(false);
+  const closeInvite = () => {
+    setInviteBusy(false);
+    setInviteSent(false);
+    setInviting(false);
+    setFilled(NO_FILL);
+  };
   // ORG-USAGE-1: for a holder of `admin:audit:read` only, the page asks the
   // check of the report, and draws the Usage tab only on its 200 (§12.7). The
   // report itself reads only when the tab opens. A link to `?tab=usage` waits
@@ -572,9 +585,10 @@ export default function OrganizationAdmin() {
           reaches this far, and the gateway authorizes the invite itself. */}
       <ShellJob
         id="invite"
-        ready={access.is_admin && !loading}
-        onOpen={() => {
+        ready={access.is_admin && !loading && !inviteSent}
+        onOpen={(f) => {
           setTab("members");
+          setFilled(inviteFill(f.emails, f.name));
           setInviting(true);
         }}
       />
@@ -799,10 +813,17 @@ export default function OrganizationAdmin() {
 
       {inviting && (
         <InviteDialog
+          key={`${filled.text}|${filled.name}`}
           roles={roles}
-          onClose={() => setInviting(false)}
-          onDone={async () => {
-            setInviting(false);
+          fill={filled}
+          busy={inviteBusy}
+          onBusy={(busy) => {
+            setInviteBusy(busy);
+            if (busy) setInviteSent(true);
+          }}
+          onClose={closeInvite}
+          onDone={async (keepOpen) => {
+            if (!keepOpen) closeInvite();
             await load();
           }}
         />
@@ -1404,17 +1425,24 @@ function RequestRow({
  */
 function InviteDialog({
   roles,
+  fill,
+  busy,
+  onBusy,
   onClose,
   onDone,
 }: {
   roles: Role[];
+  fill: InviteFill;
+  /** A send runs. The frame waits, as the form's own Close does. */
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
   onClose: () => void;
-  onDone: () => Promise<void>;
+  onDone: (keepOpen: boolean) => Promise<void>;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl">
+      <div className="absolute inset-0 bg-black/60" onClick={busy ? undefined : onClose} />
+      <div className="relative max-h-full w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl">
         <div className="mb-4 flex items-start justify-between">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
@@ -1427,13 +1455,24 @@ function InviteDialog({
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1 text-muted-foreground hover:bg-secondary"
+            disabled={busy}
+            className="rounded-lg p-1 text-muted-foreground hover:bg-secondary disabled:opacity-50"
             aria-label="Close"
           >
             <Icon name="X" size={15} />
           </button>
         </div>
-        <InviteForm roles={roles} onSent={onDone} onClose={onClose} />
+        <InviteForm
+          roles={roles}
+          multi={fill.many}
+          initialText={fill.text}
+          initialName={fill.name}
+          aiFilled={fill.text !== "" || fill.name !== ""}
+          onBusy={onBusy}
+          // With many addresses, a refused one stays on the form for the admin to read.
+          onSent={({ clean }) => onDone(fill.many && !clean)}
+          onClose={onClose}
+        />
       </div>
     </div>
   );
