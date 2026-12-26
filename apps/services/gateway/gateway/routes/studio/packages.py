@@ -1444,8 +1444,10 @@ async def get_package(
             rows = await objects_store.list_objects(db, pid)
             shown = [app.project(o) for o in rows if o.name in names]
             who = viewer.row_viewer(user.email, app, user.organization_id)
-            # With the roles flag off, ``can_do`` answers None and asks no version.
-            core = who.installed is not None and await viewer.core_app(db, app)
+            # With the roles flag off, ``can_do`` answers None. A viewer who writes no object
+            # gets no write verb, so neither one reads a version (BRAIN-9c).
+            core = (any(viewer.may_write(who, name) for name in names)
+                    and await viewer.core_app(db, app, user.email))
             can = viewer.can_do(app, who, rows, core)
             return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":

@@ -66,10 +66,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from acb_common import get_logger
+from acb_common.db import current_tenant
 from acb_common.studio_access import (
     EDITOR,
     AccessChanged,
@@ -78,8 +79,8 @@ from acb_common.studio_access import (
     Viewer,
     stored_access,
 )
-from acb_common.studio_flags import app_roles_on
-from acb_common.studio_manifest import manifest_hash, parse_uses, reads_core
+from acb_common.studio_flags import app_exports_on, app_roles_on
+from acb_common.studio_manifest import OutsideReads, manifest_hash, outside_reads, parse_uses
 from acb_common.studio_rules import ROLLUP, ConstraintError, Rule, parse_rules, stored_rules
 
 from gateway.package_host import resolve
@@ -91,7 +92,7 @@ from gateway.studio.objects_store import (
     source_scopes,
     unread_keys,
 )
-from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, ever_reads_core
+from gateway.studio.packages_store import MAX_APP_SKILLS, AppSkill, CopyTerms, copy_terms, ever_reads
 
 _log = get_logger(__name__)
 
@@ -277,16 +278,68 @@ def may_write(viewer: Viewer, object_name: str) -> bool:
     return any(g.write and g.role in viewer.roles - {EDITOR} for g in grants)
 
 
-async def core_app(db: Any, app: InstalledApp) -> bool:
-    """BRAIN-8b. True when the installed version of *app*, or any other version of
-    it, reads CRM records or tasks. A tab can stay open on an old version after an
-    upgrade, so each version counts. The ONE source of *core* for :func:`may_save`."""
-    return reads_core(app.manifest) or await ever_reads_core(db, app.id)
+async def reads_outside(db: Any, app: InstalledApp) -> OutsideReads:
+    """BRAIN-8b. What the installed version of *app*, or any other version of it, reads
+    outside the app: CRM records, tasks and exports. A tab can stay open on an old version
+    after an upgrade, so each version counts."""
+    now = outside_reads(app.manifest)
+    return now if now.core else now | await ever_reads(db, app.id)
+
+
+@dataclass(frozen=True)
+class CopyRule:
+    """BRAIN-9c. The part of :func:`core_app` that is the same for each member. *closed*
+    stops a save of each member who does not own the app. Else *exports* are the reads of
+    other apps, and *terms* say what each of those apps allows."""
+
+    closed: bool
+    exports: frozenset[tuple[str, str]] = frozenset()
+    terms: Mapping[str, CopyTerms] = field(default_factory=dict)
+
+
+async def copy_rule(db: Any, app: InstalledApp) -> CopyRule:
+    """The :class:`CopyRule` of *app*. A core read always closes it. A read of an export
+    closes it, unless the flag holds the bound org and the live version of the other app
+    allows a copy. One statement reads all the other apps."""
+    reads = await reads_outside(db, app)
+    if reads.core or not reads.exports:
+        return CopyRule(closed=reads.core)
+    if not app_exports_on(current_tenant()):
+        return CopyRule(closed=True)
+    terms = await copy_terms(db, {package for package, _name in reads.exports})
+    if not all(package in terms and terms[package].allows(terms[package].live, name)
+               for package, name in reads.exports):
+        return CopyRule(closed=True)
+    return CopyRule(False, reads.exports, terms)
+
+
+async def core_app(db: Any, app: InstalledApp, member: str, rule: CopyRule | None = None) -> bool:
+    """BRAIN-8b. True when *app* saves nothing for *member*, who does not own it: it reads
+    CRM records or tasks, or an export that may not be copied (BRAIN-9c). The ONE source of
+    *core* for :func:`may_save`.
+
+    The live version of the other app closes (:func:`copy_rule`). The version of it that
+    *member* reads opens: it must allow the copy too, so a mark waits for the approval of
+    the install. A member who sees no install follows the live version alone, and so does
+    the owner of that app, who reads it (``app_exports.reach``). *member* comes from the
+    session. *rule* is the :func:`copy_rule` of *app* for a caller that asks for more than
+    one member. The answer is a yes or a no, and it names nothing of the other app."""
+    rule = await copy_rule(db, app) if rule is None else rule
+    if rule.closed or not rule.exports:
+        return rule.closed
+    for row in await resolve.visible_installs(db, viewer=member):
+        names = [name for package, name in rule.exports if package == row.app_id]
+        if not names or resolve.owns(row, member):
+            continue
+        given = (_manifest(row.manifest) or {}).get("exports")
+        if row.version is None or not all(rule.terms[row.app_id].allows(given, n) for n in names):
+            return True
+    return False
 
 
 def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
-    """SHARE-1f. :func:`may_write`, less an app that reads CRM records or tasks:
-    the door saves nothing for a viewer of such an app (BRAIN-8a). The action
+    """SHARE-1f. :func:`may_write`, less an app that :func:`core_app` closes: the
+    door saves nothing for a viewer of such an app (BRAIN-8a, BRAIN-9c). The action
     door (``invoke._check``), the upload and :func:`can_do` ask it, so a new
     condition here binds the three. *core* is the answer of :func:`core_app`. It has
     no default, so no caller can forget it. Pure."""
@@ -295,10 +348,10 @@ def may_save(viewer: Viewer, object_name: str, core: bool) -> bool:
 
 async def door_saves(db: Any, app: InstalledApp, viewer: Viewer, object_name: str) -> bool:
     """BRAIN-8b. :func:`may_save` for one object, for the action door and the upload.
-    It reads the versions only when the roles write the object, so a refused write of
+    It reads the versions, also those of another app, only when the roles write the object, so a refused write of
     a viewer with no such role costs no query."""
     return may_write(viewer, object_name) and may_save(
-        viewer, object_name, await core_app(db, app))
+        viewer, object_name, await core_app(db, app, viewer.email))
 
 
 def _declared_verbs(app: InstalledApp) -> dict[str, set[str]]:

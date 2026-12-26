@@ -18,7 +18,7 @@ from acb_common import app_manifests as m
 from acb_common import get_settings
 from acb_common.app_manifests import base
 from acb_common.env_guard import PLATFORM_ENV_NAMES
-from acb_common.studio_manifest import parse_uses, reads_core
+from acb_common.studio_manifest import OutsideReads, outside_reads, parse_uses
 from acb_skills import studio_tools as st
 from gateway.routes.agent_apps import args_schema
 from gateway.routes.crm.core import ListResponse as CrmListResponse
@@ -167,13 +167,13 @@ def _manifest(*uses: str) -> dict:
 @pytest.mark.parametrize(("uses", "core"), [
     (("object:claim.create", "crm.get_deal"), True), (("projects.list_tasks",), True),
     (("object:claim.create", "knowledge.get_page"), False), (("crm.nope",), False), ((), False)])
-def test_reads_core_names_each_app_with_a_core_read(uses, core):
-    assert reads_core(_manifest(*uses)) is core
+def test_outside_reads_names_each_app_with_a_core_read(uses, core):
+    assert outside_reads(_manifest(*uses)) == OutsideReads(core=core)
 
 
 @pytest.mark.parametrize("bad", [None, [], {"actions": None}, {"actions": ["x", {"uses": 3}]}])
-def test_reads_core_never_raises(bad):
-    assert reads_core(bad) is False
+def test_outside_reads_never_raises(bad):
+    assert outside_reads(bad) == OutsideReads()
 
 
 @pytest.mark.parametrize("verb", ["create", "update", "delete"])
@@ -204,9 +204,9 @@ async def test_a_viewer_never_saves_in_an_app_that_reads_the_core(
 
     async def _ever(_db, pid):
         assert pid == "p"
-        return ever
+        return OutsideReads(core=ever)
 
-    monkeypatch.setattr(invoke._viewer, "ever_reads_core", _ever)
+    monkeypatch.setattr(invoke._viewer, "ever_reads", _ever)
     monkeypatch.setattr(invoke.packages_store, "get_package", _owned)
     monkeypatch.setattr(invoke, "live_package", _live)
     monkeypatch.setattr(invoke, "package_host_allowed", lambda _o: True)

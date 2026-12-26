@@ -21,7 +21,7 @@ from acb_common import app_manifests as m
 from acb_common import get_settings
 from acb_common.app_manifests import base
 from acb_common.env_guard import PLATFORM_ENV_NAMES
-from acb_common.studio_manifest import parse_uses, reads_core
+from acb_common.studio_manifest import outside_reads, parse_uses
 from gateway import app_requests
 from gateway.routes.agent_apps import args_schema
 from gateway.routes.crm.core import DealIn
@@ -110,7 +110,7 @@ def test_no_executor_set_holds_a_core_write():
 
 
 def test_a_write_is_not_a_read_of_the_core():
-    assert not reads_core({"actions": [{"uses": n} for n in EXPECTED]})
+    assert not outside_reads({"actions": [{"uses": n} for n in EXPECTED]})
     for name in EXPECTED:
         assert not actions.is_core_read(name)
         assert actions.is_core_write(name) and actions.only_for_apps(name)

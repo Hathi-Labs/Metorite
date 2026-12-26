@@ -548,9 +548,11 @@ export interface AssetRef {
 
 // BRAIN-9a. One object that other apps may read, and the fields that they get. The server
 // holds the check (`_check_exports`): a relation, lines and a file never leave the app.
+// BRAIN-9c. `copy` is true or absent. With it, another app may keep a copy of the fields.
 export interface ExportDef {
   object: string;
   fields: string[];
+  copy?: true;
 }
 
 export interface StudioManifest {

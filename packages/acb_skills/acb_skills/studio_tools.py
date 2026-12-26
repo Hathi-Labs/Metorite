@@ -9253,6 +9253,8 @@ def _plain_rows(consent: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
         fields = _pand([_pname(f) for f in _plist(row.get("fields"))])
         sees.append(f"Other apps can read: {fields} in {_pname(row['object'])}, with the access of "
                     "the person who uses them.")
+        if "copy" in row:
+            sees.append(f"Other apps can keep a copy of: {fields} in {_pname(row['object'])}. {_COPY_HOW}")
     sensitive = [f"{_pname(r['field'])} in {noun(r['object'])}"
                  for r in (consent.get("sensitive_fields") or [])
                  if isinstance(r, dict) and isinstance(r.get("object"), str)
@@ -9497,13 +9499,19 @@ def _wapp_reads(value: Any) -> list[str]:
     return _wlist(value, each)
 
 
+#: BRAIN-9c. The words of an entry with the mark, the twin of ``COPY_HOW`` of the screen.
+_COPY_HOW = "The owner of such an app can read the copy, and that app can give it to other apps."
+
+
 def _wexports(value: Any) -> list[str]:
-    """``exports`` (BRAIN-9a): what other apps read of this app."""
+    """``exports`` (BRAIN-9a): what other apps read of this app, and copy (BRAIN-9c)."""
     def each(row: Any) -> str:
         if not isinstance(row, dict) or "object" not in row or "fields" not in row:
             return _wsent(f"other apps can read {_wval(row, True)}")
-        return _wsent(f"other apps can read {_wval(row['fields'])} of {_wrecords(row['object'])}"
-                      f"{_wrest(row, 'object', 'fields', table=True)}")
+        copies = row.get("copy") is True
+        return _wsent(f"other apps can read {'and keep a copy of ' if copies else ''}"
+                      f"{_wval(row['fields'])} of {_wrecords(row['object'])}"
+                      f"{_wrest(row, 'object', 'fields', *(('copy',) if copies else ()), table=True)}")
 
     return _wlist(value, each)
 

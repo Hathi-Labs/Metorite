@@ -250,6 +250,19 @@ def test_the_card_says_what_an_app_gives_and_what_it_reads_of_another_app() -> N
     assert with_none == {"version": 1, "consent": {"reads": []}, "widens": None}
 
 
+def test_the_card_says_that_other_apps_can_keep_a_copy() -> None:
+    """BRAIN-9c. The one case of the screen fence too. The limit of the row stands on the card:
+    the owner of the other app reads the copy, and that app can export it. Mutation: drop the
+    copy line of ``_plain_rows``, or the words of ``_wexports`` -> red."""
+    case = CASES["export_copy"]
+    rows = {k: lines for k, _label, lines in st._plain_rows(case["consent"])}
+    assert rows["sees"] == case["sees"]
+    assert {k: lines for k, _label, lines in st._words_sections(case["consent"])} == {
+        "exports": case["detail"]}
+    raw = [t for _k, t in st._consent_rows(case["consent"])[0]]
+    assert raw == [f"{label}: \u00ab{lead} {text}\u00bb" for label, lead, text in case["raw"]]
+
+
 def test_an_approver_judges_an_export_as_a_read() -> None:
     """BRAIN-9a. An approver who cannot open the other app still gets the card: the catalog
     of the approver has no row, and the grammar says that an export is a read."""

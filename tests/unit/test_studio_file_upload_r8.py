@@ -2629,8 +2629,8 @@ async def _exporter(w: Any) -> str:
 
 def test_r8_an_app_that_reads_an_export_takes_no_upload(shared, monkeypatch) -> None:
     """BRAIN-9b: the twin of the case above, for a read of another app. The owner still
-    uploads. Mutation: ``studio_manifest.reads_core`` counts no ``app_export`` read
-    (``_reads_export`` answers False) -> red, because Ana uploads and saves."""
+    uploads. Mutation: ``studio_manifest.outside_reads`` gives no exports
+    -> red, because Ana uploads and saves."""
     w = shared
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", w.a)
 

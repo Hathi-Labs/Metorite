@@ -511,12 +511,14 @@ function checkSensitivity(objects: Record<string, unknown>[], err: (path: string
  * BRAIN-9a and SHARE-2a. No export gives a field with a level, the twin of
  * `studio_sensitivity.export_problems`. A computed field takes the level of its inputs (`packageLevels`). The
  * server also checks the stored levels, which a draft can leave out.
+ * BRAIN-9c: `copy` is true or absent, the twin of the validator of `ExportDef`.
  */
 function checkExports(
   manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void,
 ): void {
   const levels = packageLevels(objects);
   list(manifest.exports).forEach((e, i) => {
+    if (Object.hasOwn(e, "copy") && e.copy !== true) err(`$.exports[${i}].copy`, "The copy key of an export takes the value true only. For no copy, leave the key out.");
     (Array.isArray(e.fields) ? e.fields : []).forEach((raw, j) => {
       const level = levels[text(e.object)]?.[text(raw)];
       if (level !== "personal" && level !== "restricted") return;
