@@ -1664,9 +1664,9 @@ read. No changed scan reads a Python file there today. The new floor comes from 
 `tests/unit/test_service_identity_and_webhook_auth.py`.
 
 **The goldens of the chat text (built 2026-12-26, task 5471).** Two suites hold a hash of
-the tool list and the system text of a chat turn. A docstring edit changes the hash. The
+the system text of a chat turn, and one also holds a hash of the tool list. A text edit changes a hash. The
 import graph reaches the suites only through `_tool_injection`, a hub, and lost them. So a pull request
-stayed green and `main` went red. A change in a folder of `CHAT_TEXT_FOLDERS` now always runs
+stayed green and `main` went red. A change at a path of `CHAT_TEXT_PATHS` now always runs
 `CHAT_TEXT_GOLDENS` (about 16 seconds). **Fence:**
 `test_a_change_to_the_chat_text_runs_its_goldens` in `tests/unit/test_affected_tests_real_tree.py`.
 
