@@ -59,6 +59,9 @@ describe("the read", () => {
     expect(parsed().opens).toEqual([]);
     expect(parsed({ sync: { revealed: [["visit", "sales", "phone"]], lowered: [["visit", "notes", "personal", "normal"]] } }).opens)
       .toEqual(["The role «sales» will read the field «phone» in «Visit».", "The field «notes» in «Visit» goes from personal to normal."]);
+    // Task 6886.
+    expect(parsed({ sync: { chat_readers: [["visit", "sales", "phone"], ["visit", "+", "sum"]] } }).opens)
+      .toEqual(["The role «sales» will read the field «phone» in «Visit» in the AI chat too.", "A member with more than one role will read the field «sum» in «Visit» in the AI chat too."]);
   });
   it("names each open table that takes roles, by its label", () => {
     expect(parsed().closes).toEqual([]);

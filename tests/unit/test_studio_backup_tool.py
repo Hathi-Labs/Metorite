@@ -208,7 +208,8 @@ async def test_a_restore_shows_one_card_and_sends_the_marks_of_the_read(gw, card
 async def test_no_cap_hides_who_gets_or_reads_the_app(gw, card) -> None:
     gw.answers = [(200, DONE)]
     gw.opens |= {"ends_prepared": [6], "installs": ["org", *(f"group:team-{i}" for i in range(13))], "shared_people": 7,
-                 "sync": {"revealed": [["wage", "*", "pay"]], "lowered": [["wage", "tax", "restricted", "normal"]]},
+                 "sync": {"revealed": [["wage", "*", "pay"]], "lowered": [["wage", "tax", "restricted", "normal"]],
+                          "chat_readers": [["wage", "hr", "bonus"], ["wage", "+", "net"]]},
                  "more_roles": [["wage", "sum"]], "closed_objects": ["visit"]}
     await _call("restore")
     text = card.shown[0]["context"]
@@ -216,6 +217,8 @@ async def test_no_cap_hides_who_gets_or_reads_the_app(gw, card) -> None:
                   "Every member who reaches the app will read the field «pay»",
                   "The field «tax» in «Pay» («wage») goes from restricted to normal.",
                   "A member with more than one role will read the field «sum»",
+                  "The role «hr» will read the field «bonus» in «Pay» («wage») in the AI chat too.",
+                  "A member with more than one role will read the field «net» in «Pay» («wage») in the AI chat too.",
                   "«Visits» («visit») closes: a person with no role",
                   st._BKP_RESTORE_ENDS.format(n=6)):
         assert words in text, words

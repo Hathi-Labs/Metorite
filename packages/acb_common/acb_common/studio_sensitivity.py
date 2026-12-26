@@ -16,7 +16,8 @@ rules, the grants or the other objects of the package.
   ``restricted`` field, because the door refuses that read for every person.
 * **What a publish opens** (:func:`readers`, :func:`opened`, :func:`raw_opened`): who reads a
   sensitive field now and did not before, and each level that went down. The sync and each card ask it.
-  :func:`more_roles` finds a right that only two roles together get.
+  :func:`more_roles` finds a right that only two roles together get. :func:`chat_opened` finds a field
+  that a member read in the app only, and now reads in the AI chat too (task 6886).
 * **What a publish closes** (:func:`closed_objects`): an open object that takes an ``access``.
 * **What a restore opens** (:func:`reach`, BRAIN-4b). It has the one rule of the readers, :func:`_needs`.
 * **The levels of an old version** (:func:`levels_over`): each version on top of the one before it.
@@ -280,6 +281,8 @@ EVERY = "*"
 #: The line of a card for a new right of :func:`more_roles`. The publish dialog
 #: writes it as an item of its list, with no capital and no full stop (``manifestDiff.ts``).
 MORE_ROLES = "A member with more than one role can read more."
+#: The role of a row of :func:`chat_opened` for a right that only two roles or more give together.
+MORE = "+"
 #: The words of a card for an object of :func:`closed_objects`, after its name. The twin is there too.
 NO_ROLE_LOSES = "a person with no role for it no longer sees its records"
 
@@ -351,15 +354,17 @@ def _has_level(levels: Levels) -> bool:
     return any(level != NORMAL for own in levels.values() for level in own.values())
 
 
-def readers(objects: Sequence[LevelObject], levels: Levels) -> dict[str, set[tuple[str, str]]]:
+def readers(objects: Sequence[LevelObject], levels: Levels,
+            surface: str = SURFACE_APP) -> dict[str, set[tuple[str, str]]]:
     """Who, beside the owner, reads a sensitive field: each pair of a role and a field key, by object, for a
     member with that ONE role in the app (:func:`_seen`). *levels* holds the level of each field
     (:func:`package_levels`, or the stored ones). A member with no role is :data:`EVERY`, and a role has no
-    pair for a key that EVERY reads. :func:`more_roles` covers a member with more than one role."""
+    pair for a key that EVERY reads. :func:`more_roles` covers a member with more than one role. *surface* is
+    the app, or the AI chat for :func:`chat_opened`."""
     out: dict[str, set[tuple[str, str]]] = {o.name: set() for o in objects}
     if not _has_level(levels):
         return out
-    needs = _needs(objects, levels, SURFACE_APP)
+    needs = _needs(objects, levels, surface)
     for role in (EVERY, *_roles(objects)):
         for name, keys in _seen(needs, () if role == EVERY else (role,)).items():
             out[name] |= {(role, k) for k in keys
@@ -386,7 +391,7 @@ def reach(objects: Sequence[LevelObject], levels: Levels) -> dict[str, dict[str,
 
 
 def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[LevelObject],
-               now: Levels) -> set[tuple[str, str]]:
+               now: Levels, surface: str = SURFACE_APP) -> set[tuple[str, str]]:
     """The sensitive fields that some member with more than one role reads in *after* and not in *before*, when
     no line of :func:`opened` names a role of that member. Each row is an object and a field key. *was* and
     *now* hold the level of each field.
@@ -397,7 +402,7 @@ def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[Level
     in *after*, no smaller one does. An equal app gives nothing: the same need is still empty."""
     if len(roles := _roles(after)) < 2 or not _has_level(now):
         return set()
-    old, new = (_needs(o, levels, SURFACE_APP) for o, levels in ((before, was), (after, now)))
+    old, new = (_needs(o, levels, surface) for o, levels in ((before, was), (after, now)))
     out: set[tuple[str, str]] = set()
     for name, own in new.items():
         for key, needs in own.items():
@@ -408,6 +413,29 @@ def more_roles(before: Sequence[LevelObject], was: Levels, after: Sequence[Level
             if any(EVERY not in q and _shows(needs, [r for r in rest if r not in q])
                    for q in old.get(name, {}).get(key, [frozenset()])):
                 out.add((name, key))
+    return out
+
+
+def chat_opened(before: Sequence[LevelObject], was: Levels, after: Sequence[LevelObject],
+                now: Levels) -> dict[str, list[tuple[str, str]]]:
+    """Task 6886. The sensitive fields that the AI chat of a member reads in *after* and not in *before*, by
+    object: each pair of a role and a field key, sorted. The role is :data:`MORE` when only two roles or more
+    give the right together.
+
+    An open object gives no sensitive value to the chat (``withheld_keys``). So its first ``access`` opens a
+    ``personal`` field to the chat of a role that read it in the app all along, and no line of :func:`opened`
+    says so. A row of :func:`opened` says that the role reads the field now, so no pair of it is here too."""
+    out: dict[str, list[tuple[str, str]]] = {o.name: [] for o in after}
+    if not _has_level(now):
+        return out
+    app_was, app_now = readers(before, was), readers(after, now)
+    chat_was, chat_now = readers(before, was, SURFACE_CHAT), readers(after, now, SURFACE_CHAT)
+    both = more_roles(before, was, after, now, SURFACE_CHAT) - more_roles(before, was, after, now)
+    for name in out:
+        said = set(opened(app_was.get(name, set()), app_now[name]))
+        out[name] = [p for p in opened(chat_was.get(name, set()), chat_now[name])
+                     if p not in said and (EVERY, p[1]) not in said]
+        out[name] += sorted((MORE, key) for obj, key in both if obj == name)
     return out
 
 
@@ -519,6 +547,14 @@ def raw_more_roles(old: Any, new: Any) -> set[tuple[str, str]]:
     """:func:`more_roles` of two manifests that carry their stored levels (:func:`with_levels`)."""
     was, now = _raw_objects(old), _raw_objects(new)
     return more_roles(was, package_levels(was), now, package_levels(now))
+
+
+def raw_chat_opened(old: Any, new: Any) -> list[tuple[str, str, str]]:
+    """Each object, role and field of :func:`chat_opened`, for two manifests that carry their stored levels
+    (:func:`with_levels`), sorted by object."""
+    was, now = _raw_objects(old), _raw_objects(new)
+    found = chat_opened(was, package_levels(was), now, package_levels(now))
+    return [(name, role, key) for name in sorted(found) for role, key in found[name]]
 
 
 def raw_opened(old: Any, new: Any) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str, str]]]:

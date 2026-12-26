@@ -77,9 +77,11 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_sensitivity import (
     EVERY,
+    MORE,
     MORE_ROLES,
     Levels,
     raw_levels,
+    raw_chat_opened,
     raw_more_roles,
     raw_opened,
     with_levels,
@@ -897,6 +899,10 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
             for obj, key, was, now in lowered]
     if raw_more_roles(old, new):
         out.append(MORE_ROLES)
+    # Task 6886: a role that read the field in the app before, and now in the AI chat too.
+    out += [f"Shows the field `{obj}.{key}` in the AI chat of " + (
+        "a member with more than one role." if role == MORE else f"the role `{role}`.")
+        for obj, role, key in raw_chat_opened(old, new)]
     _shape_lines(a["shapes"], b["shapes"], out)
     for key, value in b["unclassified"].items():
         if a["unclassified"].get(key) != value:

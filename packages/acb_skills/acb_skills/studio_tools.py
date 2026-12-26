@@ -154,6 +154,7 @@ from acb_common.studio_runtime import RUNTIME_KINDS, SANDBOX_MODULES
 from acb_common.studio_sensitive_rules import SENSITIVE_EXAMPLE, SENSITIVE_RULES
 from acb_common.studio_sensitivity import (
     EVERY,
+    MORE,
     MORE_ROLES,
     NO_ROLE_LOSES,
     Levels,
@@ -5558,6 +5559,9 @@ def _opened(sync: Any) -> dict[str, Any]:
     said = [f"{'Every member who reaches the app' if role == _title_name(EVERY) else f'Role {role}'} reads {obj}.{key} now."
             for obj, role, key in rows("revealed", 3)]
     said += [f"{obj}.{key} went from {was} to {now}." for obj, key, was, now in rows("lowered", 4)]
+    # Task 6886. The role read the field in the app before. Now its AI chat reads it too.
+    said += [f"{'A member with more than one role' if role == _title_name(MORE) else f'Role {role}'} reads "
+             f"{obj}.{key} in the AI chat now." for obj, role, key in rows("chat_readers", 3)]
     return {"opened": said} if said else {}
 
 
@@ -15968,11 +15972,12 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     sync, labels = raw.get("sync"), raw.get("labels")
     if not isinstance(sync, dict) or not isinstance(labels, dict):
         return None
-    parts = (sync.get("revealed", []), sync.get("lowered", []), raw.get("more_roles", []))
+    parts = (sync.get("revealed", []), sync.get("lowered", []), raw.get("more_roles", []),
+             sync.get("chat_readers", []))
     closed = raw.get("closed_objects", [])
     if not all(isinstance(p, list) and all(
             isinstance(r, (list, tuple)) and len(r) == size and all(isinstance(x, str) for x in r)
-            for r in p) for p, size in zip(parts, (3, 4, 2), strict=True)):
+            for r in p) for p, size in zip(parts, (3, 4, 2, 3), strict=True)):
         return None
     if not isinstance(closed, list) or not all(isinstance(t, str) for t in closed):
         return None
@@ -15993,6 +15998,8 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"{field(table, key)[0].upper()}{field(table, key)[1:]} {goes} from {was} to {now}."
             for table, key, was, now in parts[1]]
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
+    out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
+            + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
                   for t in closed]
 

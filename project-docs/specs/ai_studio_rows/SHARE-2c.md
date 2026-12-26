@@ -29,6 +29,15 @@ This row has five parts. **The flag goes on only when all five are on each box.*
 
 More roles never show less, so no smaller set of roles can escape the rule. The rule is exact, and an equal app gives no sentence. The R8 test compares it with the door over each set of four roles.
 
+**What a publish opens to the AI chat (task 6886, BUILT 2026-12-26).** An open object gives the value of a `personal` field in the app only. So its first `access` with a `reveal` gives the value to the AI chat of a role that read it in the app before. A `restricted` field that goes down to `personal` does the same for a role with a `reveal`. No line said so.
+
+- **The rule.** `studio_sensitivity.chat_opened` compares the readers on the surface `chat` of both versions. It leaves out each right that a line of the app names already, so one new right gives one line. The role `+` is a member with more than one role. `chatOpenedOf` in `packageLevels.ts` is its twin, and `tests/fixtures/studio_readers_cases.json` binds the two.
+- **The places.** The publish cards and the install consent read it through `widens`. The publish dialog reads the twin. The sync answer, the prepared version and the restore read it as `sync.chat_readers`, and so do the MCP tools and the audit row.
+- **The hash.** The consent hash of an install does not change, so no install asks again by itself.
+- **Not here.** The owner of the app has each right, so no line names the owner's own chat.
+- **The flag.** It has no flag of its own. A line shows only for a field with a level, so `STUDIO_FIELD_SENSITIVITY_ORGS` keeps it dark.
+- **Tests.** `tests/unit/test_studio_readers_r8.py` compares it with the door on 180 random publishes (R8). `tests/unit/test_studio_data_restore_r8.py` holds `test_r8_a_restore_says_who_reads_a_sensitive_field_in_the_chat` (R8).
+
 **What a publish closes (2c-2c).** A version can give `access` to an open object. Then the publish card, the publish dialog and the plan card say: "a person with no role for it no longer sees its records". The plan card compares with the live version.
 
 The line shows only for an app with a level, so each other card stays the same. The install consent does not have it, because a loss asks for no new consent. The restore card said it before this slice.

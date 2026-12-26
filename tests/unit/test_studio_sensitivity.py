@@ -37,6 +37,7 @@ from acb_common.studio_sensitivity import (
     levels_over,
     package_levels,
     raw_levels,
+    raw_chat_opened,
     raw_more_roles,
     raw_readers,
     with_levels,
@@ -507,8 +508,16 @@ def test_a_field_opens_with_no_new_reveal_too() -> None:
     assert shows(_doc([_hr("iban")]), opens) == [every]
     assert shows(_doc([_hr("iban", hide=("iban",))]), _doc([_hr("iban")])) == [role]  # (b)
     assert shows(closed, _doc([_hr("iban", hide=("iban",))])) == []
-    # Who had the right as a member of an open app gets nothing new.
-    assert shows(opens, _doc([_hr("iban")])) == shows(opens, opens) == []
+    # Who had the right as a member of an open app gets nothing new in the app. The AI chat of an open object
+    # gives no sensitive value, so there it is new (task 6886). A right that is new in both gets one line.
+    chat = "Shows the field `pay.iban` in the AI chat of the role `hr`."
+    assert shows(opens, _doc([_hr("iban")])) == [chat] and shows(opens, opens) == []
+    assert shows(closed, _doc([_hr("iban")])) == [role]
+    # A restricted value goes to no chat, so a lower level opens it there. An open object holds no restricted one.
+    top = _doc([_hr("iban")], "restricted")
+    assert shows(opens, top) == [] and shows(top, _doc([_hr("iban")])) == [chat]
+    # The consent that the member agreed to does not change, so no install asks again by itself.
+    assert "AI chat" not in str(consent(_doc([_hr("iban")])))
     # A `reveal` of a normal field is no right to a sensitive one.
     assert shows(closed, _doc([_hr("note")])) == [] and raw_readers(_doc([_hr("note")])) == []
     # The manifest leaves the level out, and the stored one says it.
@@ -535,6 +544,14 @@ def test_the_readers_of_the_shared_table(case: dict[str, Any]) -> None:
     old = {"objects": case["before"]} if "before" in case else None
     assert sorted(list(x) for x in raw_more_roles(old, case)) == case["more"]
     assert raw_more_roles(case, case) == set()
+    # Mutations: ``SURFACE_APP`` in ``chat_opened``, or no ``both`` -> red.
+    assert [list(x) for x in raw_chat_opened(old, case)] == case["chat"]
+    assert raw_chat_opened(case, case) == [] and raw_chat_opened(None, case) == []
+
+
+def test_the_shared_table_holds_a_right_of_the_chat_alone() -> None:
+    found = [row for case in READERS for row in case["chat"]]
+    assert sum(r[1] == "+" for r in found) >= 2 and sum(r[1] != "+" for r in found) >= 4
 
 
 def _pair(*extra: Any, a: str = "hr", b: str = "boss", total_to: str = "hr") -> dict[str, Any]:
@@ -825,6 +842,15 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
     every = _opened({"revealed": [["pay", "*", "iban"]]})["opened"]
     assert every[0].startswith("Every member who reaches the app reads")
     assert "hr" in said and "went from" in said and _opened({"revealed": [3, ["a"]], "lowered": 3}) == {}
+    # Task 6886. The AI chat too.
+    assert "chat_readers" not in none and "chat_readers" not in packages._sync_audit(1, one)
+    chat = SyncResult(chat_readers=(("pay", "hr", "iban"), ("pay", "+", "total")))
+    out = packages._sync_out(chat)
+    assert out["chat_readers"] == [["pay", "hr", "iban"], ["pay", "+", "total"]] and "revealed" not in out
+    assert packages._sync_audit(1, chat)["chat_readers"] == ["pay.hr.iban", "pay.+.total"]
+    assert _opened(out)["opened"] == [
+        "Role «hr» reads «pay».«iban» in the AI chat now.",
+        "A member with more than one role reads «pay».«total» in the AI chat now."]
 
 
 def test_the_consent_lists_a_sensitive_field() -> None:

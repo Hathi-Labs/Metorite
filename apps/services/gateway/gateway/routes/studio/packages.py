@@ -1005,6 +1005,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         # SHARE-2c-2: what the publish opens, by name. With nothing, the answer of before.
         **({"revealed": [list(row) for row in result.revealed]} if result.revealed else {}),
         **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
+        # Task 6886: who reads a sensitive field in the AI chat now, and read it in the app before.
+        **({"chat_readers": [list(row) for row in result.chat_readers]} if result.chat_readers else {}),
     }
 
 
@@ -1048,6 +1050,8 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         # SHARE-2c-2: who reads a sensitive field now, as the object, the role and the field.
         **({"revealed": [".".join(row) for row in result.revealed][:MAX_AUDIT_NAMES]}
            if result.revealed else {}),
+        **({"chat_readers": [".".join(row) for row in result.chat_readers][:MAX_AUDIT_NAMES]}
+           if result.chat_readers else {}),
     }
 
 
