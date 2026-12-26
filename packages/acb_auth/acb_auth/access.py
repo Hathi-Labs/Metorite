@@ -2294,7 +2294,9 @@ async def resolve_session_access(
     * Each member resolves through :func:`resolve_access` (shared 60s cache);
       a suspended member resolves inactive, which zeroes the intersection —
       the room is capped until they are removed, which is the visible act.
-    * Fail-open to actor-only on any lookup error, matching
+    * A room of more people than :data:`_MAX_PARTICIPANT_EXPANSION` holds
+      nothing (task 6173).
+    * Fail-open to actor-only on any other lookup error, matching
       :func:`resolve_access`'s posture: the sharing feature must not become
       a new way for a solo run to lose its authority. (Pre-133 databases land
       here via the missing-table branch.)

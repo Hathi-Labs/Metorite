@@ -152,6 +152,13 @@ not after:
   intersected set's hash, not the full set). Replay to any participant
   filters: a message produced under clearance the new participant doesn't
   hold renders as a redaction stub, not content.
+- **BUILT, dark** (task 6875, 2026-12-26), flag `CHAT_REPLY_LABEL_ORGS`. The label of a
+  reply holds what the run held: its grants and its denials for apps and agents
+  (`acb_auth.access_label`). A later reader gets the stub when `acb_auth.label_missing`
+  names something. A label from before this date names nothing, so its reply stays
+  readable. **Fence:** `tests/unit/test_reply_label_r8.py`. A reply
+  from the time when the chat had one person has no label, so a later reader sees it. The
+  task lists the steps before the flip.
 - Because the room runs at intersection from the moment it *becomes* shared,
   redaction stubs only ever appear for messages that predate a
   participant's joining — the "declare shared mid-conversation" flow
