@@ -9,7 +9,8 @@ fence (R7):
 1. The Aroh manifest names Aroh hosts only, and asks for §13.2.
 2. No secret, a part of the six, or a bad key keeps the feature OFF, and the
    render still succeeds. No value reaches the output.
-3. Six good secrets give each setting, and the key file with mode 0640.
+3. Six good secrets give each setting, and the key file with mode 0640. Only a
+   404 of the key secret removes that file, because all releases share it.
 4. ``*`` and a typo are refused. Only the word ``all`` opens every org.
 5. ``infra.sh github-app`` sends each value on stdin only, refuses an App of
    another host, and writes nothing in a refusal.
@@ -407,7 +408,8 @@ def test_the_task_link_host_is_the_host_of_this_stack(vm: Vm) -> None:
 
 @needs_bash4
 @pytest.mark.parametrize("gone", [*PLAIN, KEY_ID])
-def test_a_part_of_the_six_is_off_and_removes_the_old_key(vm: Vm, gone: str) -> None:
+def test_a_part_of_the_six_is_off_and_only_a_deleted_key_goes(vm: Vm, gone: str) -> None:
+    """The live .env may still name the key file, so a 404 of a setting keeps it."""
     vm.six()
     vm.switch("on", "all")
     assert vm.render().returncode == 0
@@ -415,7 +417,10 @@ def test_a_part_of_the_six_is_off_and_removes_the_old_key(vm: Vm, gone: str) -> 
     (vm.fake / "secrets" / f"aroh-prod-{gone}").unlink()
     r = vm.render()
     vm.assert_off(r)
-    assert not vm.key.exists()
+    if gone == KEY_ID:
+        assert not vm.key.exists()
+    else:
+        assert _read(vm.key) == PEM
     # Only the missing id is named.
     assert f"missing or bad: aroh-prod-{gone}(HTTP 404)" in r.stdout
     assert r.stdout.count("aroh-prod-github-app-") == 1
@@ -423,16 +428,31 @@ def test_a_part_of_the_six_is_off_and_removes_the_old_key(vm: Vm, gone: str) -> 
 
 @needs_bash4
 @pytest.mark.parametrize("bad", sorted(BAD_PEMS))
-def test_a_bad_key_is_off_and_removes_the_old_key(vm: Vm, bad: str) -> None:
+def test_a_bad_key_is_off_and_keeps_the_old_key(vm: Vm, bad: str) -> None:
     vm.six()
     vm.switch("on", "all")
     assert vm.render().returncode == 0
     vm.secret(KEY_ID, BAD_PEMS[bad])
     r = vm.render()
     vm.assert_off(r)
-    assert not vm.key.exists()
+    assert _read(vm.key) == PEM
+    assert stat.S_IMODE(vm.key.stat().st_mode) == 0o640
     assert "aroh-prod-github-app-private-key(not an RSA private key)" in r.stdout
     _assert_no_leak(r.stdout + r.stderr, BAD_PEMS[bad])
+
+
+@needs_bash4
+@pytest.mark.parametrize("sid", ["github-app-slug", KEY_ID])
+@pytest.mark.parametrize("code", ["403", "503"])
+def test_a_secret_that_nobody_could_read_keeps_the_old_key(vm: Vm, sid: str, code: str) -> None:
+    vm.six()
+    vm.switch("on", "all")
+    assert vm.render().returncode == 0
+    (vm.fake / "secrets" / f"aroh-prod-{sid}.code").write_text(f"{code}\n" * 3, encoding="utf-8")
+    r = vm.render()
+    vm.assert_off(r)
+    assert f"aroh-prod-{sid}(HTTP {code})" in r.stdout
+    assert _read(vm.key) == PEM
 
 
 @needs_bash4
@@ -589,6 +609,7 @@ class Mac:
         self.bin = tmp / "bin"
         self.bin.mkdir()
         _exe(self.bin / "gcloud", _GCLOUD)
+        _exe(self.bin / "mktemp", '#!/bin/bash\necho "$*" >> "$FAKE/mktemp"\nexec /usr/bin/mktemp "$@"\n')
         self.files()
 
     def files(self, pem: str = PEM, **over: str) -> None:
@@ -761,6 +782,28 @@ def test_the_env_file_is_data_and_no_role_is_given() -> None:
     assert "add-iam-policy-binding" not in code
     # bash 3.2 writes a temp file for a here-string: only the list of names.
     assert re.findall(r"<<<? *(\S+)", code) == ['"$names";']
+
+
+@needs_bash4
+def test_no_value_goes_to_a_temp_file(mac: Mac) -> None:
+    """A temp file outlives a command that stops, and nobody deletes it."""
+    temp = mac.tmp / "tmpdir"
+    temp.mkdir()
+    for words in ((), ("replace",)):
+        r = mac.run(*words, TMPDIR=str(temp))
+        assert r.returncode == 0, r.stderr
+    assert mac.log("mktemp") == "" and not list(temp.iterdir())
+    # A file that the command writes and removes again leaves no trace, so the
+    # text is checked too: each redirect goes to /dev/null or to a stream.
+    infra, envfile = _read(GCP / "infra.sh"), _read(GCP / "envfile.sh")
+    check = envfile[envfile.index("\nrsa_private_key_ok() {"):]
+    for body in (infra[infra.index("\ngithub_app() {"):infra.index("# ── dbuser:")], check[:check.index("\n}\n")]):
+        code = "\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+        code = re.sub(r"<[a-z]+>", "", code)  # a placeholder in a message
+        targets = re.findall(r">[>|]?\s*([^\s;)]+)", code)
+        assert set(targets) <= {"/dev/null", "&1", "&2"}, targets
+        assert "/dev/null" in targets  # the reader finds the redirects
+        assert not re.search(r"\b(mktemp|tee|dd|cp|install|mv)\b", code)
 
 
 def _plan(tmp: Path, conf: str, *lines: str) -> subprocess.CompletedProcess[str]:

@@ -695,7 +695,8 @@ github_app() {  # [replace]
     note "$name: written"
   done
   say "Done. $SA_EMAIL must hold roles/secretmanager.secretAccessor on the six secrets. We never give it."
-  note "The next release renders the settings, with the flag as $conf says (GITHUB_APP.md)."
+  note "The VM does not hold them yet. A release of a commit that is NOT live renders them (GITHUB_APP.md §2)."
+  note "A release of the live commit renders nothing. For that commit: infra.sh redeploy <sha>, which resets the VM (downtime)."
 }
 
 # ── dbuser: the Cloud SQL user of the stack ─────────────────────────────────

@@ -34,24 +34,38 @@ The six count only together. The render accepts the characters `A-Z`, `a-z`,
 **What the render does with the six.**
 
 - **All six are good.** It writes the settings and the key file, also with the flag off.
-- **One is missing or bad.** It writes the settings blank and `GITHUB_APP_ENABLED=false`, and it removes the key file. The release goes on, and a line names the secret id.
-- **Secret Manager gives no clear answer after three tries.** The feature is off in that release, and the key file stays. Release again.
+- **One is missing or bad.** It writes the settings blank and `GITHUB_APP_ENABLED=false`, and a line names the secret id. The release goes on.
+- **Secret Manager gives no clear answer after three tries.** The feature is off in that release. Release again, as the rule below says.
+
+The render removes the key file only when `github-app-private-key` itself
+answers 404. In each other case the old file stays, because all releases share
+it. After a refused release or a rollback, the old `.env` can still name it.
+
+⚠️ **A release of the live commit renders nothing.** `infra.sh release` then
+prints `is live already` and stops before the render. The render runs in a
+release of a commit that is **not** live. When the commit is live already, do one of these:
+
+- Release a newer commit. This has no downtime.
+- Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh redeploy <sha>`. It
+  resets the VM, and the boot renders. The app is down until the boot ends.
 
 ## 2. Set it up, with the flag off
 
 Do the steps in order. The person who owns the App does steps 1 to 4 on their own Mac.
 
 1. Run `uv run python scripts/github_app_manifest.py --env aroh --owner <github org>`.
-2. Click **Create GitHub App** on the GitHub page. If the name "Aroh" is taken,
-   edit the name on that page. The slug comes from the answer of GitHub, so a new
-   name needs no other change.
+2. The script opens a local page at `http://127.0.0.1:<port>/`. Click
+   **Continue to GitHub** there. Then click **Create GitHub App** on the GitHub
+   page. If the name "Aroh" is taken, edit it on the GitHub page. The slug comes
+   from the answer of GitHub, so a new name needs no other change.
 3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh github-app`. It checks
    the two files, then it writes the six secrets. It prints no value. It gives no
    role: the account of the VM reads each `aroh-prod-*` secret through its project role.
-4. Save the private key in a password manager. Then delete
+4. Save BOTH files in a password manager, because a rotation needs both:
    `~/.metorite/secrets/github-app-aroh.env` and
-   `~/.metorite/secrets/github-app-aroh.pem`.
-5. Release a commit that has this page (`RELEASE.md` §9.2). The flag stays off.
+   `~/.metorite/secrets/github-app-aroh.pem`. Then delete the two local files.
+5. Release a commit that has this page and that is **not** live (`RELEASE.md`
+   §9.2). If it is live already, §1 gives the two ways. The flag stays off.
 
 **The evidence.**
 
@@ -92,12 +106,17 @@ back the flag of the older release.
 GitHub accepts the old and the new private key at the same time.
 
 1. Make the new value on the settings page of the App on GitHub.
-2. Put the two files of §2 in the drop folder again, with the new value.
+2. Get both files of §2 step 4 from the password manager, and put them in
+   `~/.metorite/secrets/` again. The command needs both, with all values.
+   Then put the new value in. A new private key replaces the whole `.pem` file.
 3. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh github-app replace`.
    Without `replace`, the command stops before it writes. It names each secret
    that differs.
-4. Release a new commit. The gateway reads the key once for each process.
-5. Delete the old value on GitHub, and the two local files.
+4. Release a commit that is **not** live. A release of the live commit stops
+   before the render, so the VM keeps the old value. §1 gives the other way.
+   The gateway reads the key once for each process.
+5. Delete the old value on GitHub. Save both files in the password manager
+   again. Then delete the two local files.
 
 ⚠️ An App has one webhook secret. From its change until the end of the release,
 the gateway answers `401` to each delivery. The reconcile poll repairs the pull

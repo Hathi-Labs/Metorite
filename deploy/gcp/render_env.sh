@@ -270,7 +270,7 @@ gh_read() {
   if [ "$1" = github-app-private-key ]; then fetch "$1"
   else load "$1" 1; printf '%s' "${cache[$1]}"; fi
 }
-gh_bad=""; gh_none=0; gh_unclear=false
+gh_bad=""; gh_none=0; gh_key_gone=false
 for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
              github-app-webhook-secret github-app-private-key; do
   # An answer that is not 200, 403 or 404 is a blip of Secret Manager. Two more
@@ -287,9 +287,9 @@ for gh_id in github-app-id github-app-slug github-app-client-id github-app-clien
   [ -z "$gh_v" ] || continue
   gh_bad="$gh_bad $prefix-$gh_id(${gh_code:+HTTP }${gh_code:-bad value})"
   case "$gh_code" in
-    404) gh_none=$((gh_none + 1)) ;;
+    404) gh_none=$((gh_none + 1)); [ "$gh_id" != github-app-private-key ] || gh_key_gone=true ;;
     ""|403) ;;
-    *) gh_unclear=true; break ;;
+    *) break ;;
   esac
 done
 if [ -z "$gh_bad" ]; then
@@ -320,10 +320,11 @@ else
   for gh_id in github-app-id github-app-slug github-app-client-id github-app-client-secret \
                github-app-webhook-secret; do cache[$gh_id]=""; done
   rm -f "$gh_pem.tmp"
-  # A key whose secret is gone or bad goes. After a blip the key stays: the
-  # secret still exists, and the live release may read this file until the
-  # switch. The feature is off in this render in each case.
-  [ "$gh_unclear" = true ] || rm -f "$gh_pem"
+  # The key file goes ONLY when its own secret answers 404: a person deleted
+  # it. All releases share this file, and the .env of the live one may still
+  # name it with the flag on. A refused release or a rollback restarts on that
+  # .env. In each case this render is off, and its .env names no key file.
+  [ "$gh_key_gone" != true ] || rm -f "$gh_pem"
   if [ "$gh_none" = 6 ]; then gh_bad="no github-app-* secret exists"; else gh_bad="missing or bad:$gh_bad"; fi
   if [ "${gh_app:-off}" = on ]; then note "!! aroh-github-app is on, but the GitHub App stays off: $gh_bad"
   else note "the GitHub App is off: $gh_bad"; fi
