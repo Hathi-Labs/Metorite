@@ -31,8 +31,8 @@ import {
   DraftConfidence, KnowledgeEntry, LearnedPattern,
   LearnedRulePattern, RuleGuidance, VoiceProfile, WEEKDAYS,
 } from "../../../lib/types";
-import { keepSignatureForms } from "../../../lib/signature";
-import { cardSignature } from "../../../lib/signatureForm";
+import { dropSignatureForms, keepSignatureForms } from "../../../lib/signature";
+import { cardSignature, withSignatureOf } from "../../../lib/signatureForm";
 import { SignatureEditor } from "../../SignatureEditor";
 import { SignatureSetup } from "../../SignatureSetup";
 import { DigestSettingsDialog } from "../DigestSettingsDialog";
@@ -360,10 +360,12 @@ export function SettingsTab({
     return result;
   };
   // A layout signature is not in the settings row (SG-3b). So the card and the
-  // composers read the texts of the server again after a save of the form.
+  // composers read the texts of the server again after a save of the form. The
+  // composers forget the old signature first, so a failed read leaves none.
   const signatureChanged = () => {
+    dropSignatureForms(accountId);
     void getAssistantSettings(accountId).then((next) => {
-      setSettings(withoutAutoRunChoice(next));
+      setSettings((now) => (now ? withSignatureOf(now, next) : now));
       keepSignatureForms(accountId, next);
     }, () => {});
   };

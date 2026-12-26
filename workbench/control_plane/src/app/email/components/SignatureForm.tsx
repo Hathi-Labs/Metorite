@@ -145,6 +145,7 @@ function LayoutCard({ id, name, note, fields, picked, onPick }: {
         <Button
           variant="ghost" size="none" radius="keep" layout="block"
           className="h-full w-full rounded-xl" aria-label={`${name}. ${note}`}
+          aria-current={picked || undefined}
           onClick={() => onPick(id)} data-signature-layout={id}
         />
       </div>
@@ -255,29 +256,44 @@ function TextRow({ field, label, fields, onChange, hint, error, action, ...input
   );
 }
 
-/** The logo or the photo. The server hosts it (SG-1), and a refusal shows the
- *  server's sentence, which names the next step. */
-function PictureRow({ kind, fields, onChange, accountId, available }: {
-  kind: "logo" | "photo"; fields: SignatureFields; onChange: Change;
-  accountId: string; available: boolean;
+export type PictureKind = "logo" | "photo";
+export interface PictureUploads {
+  busy: boolean;
+  of: (kind: PictureKind) => { busy: boolean; error: string | null };
+  start: (kind: PictureKind, file: File) => Promise<void>;
+}
+
+/** The uploads of the window. The state lives above the form, so a change of
+ *  the layout loses neither the picture nor its error. The server hosts the
+ *  picture (SG-1), and a refusal shows its sentence, which names the next step. */
+export function usePictureUploads(accountId: string, onChange: Change): PictureUploads {
+  const [state, setState] = useState<Partial<Record<PictureKind, { busy: boolean; error: string | null }>>>({});
+  const put = (kind: PictureKind, busy: boolean, error: string | null) =>
+    setState((s) => ({ ...s, [kind]: { busy, error } }));
+  return {
+    busy: Object.values(state).some((s) => s.busy),
+    of: (kind) => state[kind] ?? { busy: false, error: null },
+    start: async (kind, file) => {
+      put(kind, true, null);
+      try {
+        const { url, width, height } = await uploadSignatureImage(accountId, file, kind);
+        onChange({ [kind]: { url, width, height } });
+        put(kind, false, null);
+      } catch (e) {
+        put(kind, false, failureWords(e, "That picture did not upload. Try again, or use a PNG or a JPEG."));
+      }
+    },
+  };
+}
+
+/** The logo or the photo. */
+function PictureRow({ kind, fields, onChange, uploads, available }: {
+  kind: PictureKind; fields: SignatureFields; onChange: Change;
+  uploads: PictureUploads; available: boolean;
 }) {
   const file = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { busy, error } = uploads.of(kind);
   const label = kind === "logo" ? "Logo" : "Photo";
-  const pick = async (f: File | undefined) => {
-    if (!f) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const { url, width, height } = await uploadSignatureImage(accountId, f, kind);
-      onChange({ [kind]: { url, width, height } });
-    } catch (e) {
-      setError(failureWords(e, "That picture did not upload. Try again, or use a PNG or a JPEG."));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className="space-y-1.5" data-signature-picture={kind}>
       <span className={LABEL}>{label}</span>
@@ -294,7 +310,11 @@ function PictureRow({ kind, fields, onChange, accountId, available }: {
       </div>
       <input ref={file} type="file" accept="image/png,image/jpeg,image/gif" className="hidden"
         aria-label={`Upload a ${kind}`}
-        onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          if (picked) void uploads.start(kind, picked);
+          e.target.value = "";
+        }} />
       {error ? (
         <p role="alert" className="text-xs text-destructive">{error}</p>
       ) : (
@@ -343,7 +363,7 @@ function LinkRows({ fields, onChange }: { fields: SignatureFields; onChange: Cha
 /** The fields that the layout draws. The three that a member always wants come
  *  first, and the rest folds under "More details". */
 export function SignatureFieldsForm({
-  layout, fields, onChange, phone, mailbox, accountId, uploadAvailable, nameError, html,
+  layout, fields, onChange, phone, mailbox, uploads, uploadAvailable, nameError, html,
 }: {
   layout: SignatureLayout;
   fields: SignatureFields;
@@ -351,7 +371,7 @@ export function SignatureFieldsForm({
   /** The phone of the member's profile, or "" (SG-Q3). */
   phone: string;
   mailbox: string;
-  accountId: string;
+  uploads: PictureUploads;
   uploadAvailable: boolean;
   nameError: string | null;
   /** The last preview, which holds the colour that the server picked. */
@@ -381,7 +401,7 @@ export function SignatureFieldsForm({
         )}
       </div>
       {picture && (
-        <PictureRow key={picture} kind={picture} {...row} accountId={accountId}
+        <PictureRow key={picture} kind={picture} {...row} uploads={uploads}
           available={uploadAvailable} />
       )}
       {more && (
@@ -426,7 +446,11 @@ export function SignatureFieldsForm({
           </div>
         </CollapsibleSection>
       )}
-      {!more && <p className={HINT}>{layoutName(layout)} shows only these four details.</p>}
+      {!more && (
+        <p className={HINT}>
+          {layoutName(layout)} shows only these details, with one number. It takes Mobile when Phone is empty.
+        </p>
+      )}
     </div>
   );
 }

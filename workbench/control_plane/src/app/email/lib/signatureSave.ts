@@ -16,7 +16,8 @@ import type { AssistantSettings, SignatureRemoved } from "./types";
 
 export type SignatureSave =
   | { ok: true; settings: AssistantSettings }
-  | { ok: false; error: string };
+  /** `status` is the HTTP status of a refusal, when there is one. */
+  | { ok: false; error: string; status?: number };
 
 /** The sentence of a server with no https address to host an image
  *  (§23.3.9). The server's 503 says the same words (`NOT_SET_UP`). */
@@ -43,6 +44,7 @@ export async function saveSignature(
     return {
       ok: false,
       error: (e as Error).message || "The signature was not saved. Try again.",
+      status: (e as { status?: number }).status,
     };
   }
 }

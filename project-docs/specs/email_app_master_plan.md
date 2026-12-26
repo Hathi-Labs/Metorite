@@ -25853,7 +25853,8 @@ already holds each column and CHECK.
   starts empty. SG-Q3 (answered): the form leaves Phone empty, with a "Use my profile phone"
   button.
 - "Edit as HTML" saves the HTML through `PUT /email/assistant/settings` first. Only then does it
-  set `custom`. A cancel then loses no layout signature.
+  set `custom`. A cancel then loses no STORED signature. An edit that is not saved ends with the
+  window.
 - For a `custom` row, the `html` of the SG-3a PUT answer is the render of the kept layout. The
   send uses the stored HTML. So the form must not show that `html` as the live signature of a
   `custom` row.
@@ -26055,14 +26056,35 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 - For free HTML the reply choice shows Full and None. The free HTML has no short form, so the server
   sends the full one for `short`.
 - "Edit as HTML" starts from the drawn layout. The editor cannot hold each style of a layout, so an
-  edit can change the spacing and the colours. The window says so. A save with no edit keeps the
-  drawn HTML byte for byte.
-- The save replaces the stored free signature. When one exists, the window says so and offers
-  "Use my earlier signature".
+  edit can change the spacing and the colours. A save with no edit keeps the drawn HTML byte for
+  byte.
+- The line above the editor says what the mail carries now, by the stored mode, and what a save does.
+  When a free signature exists, it says that Save replaces it, and offers "Use my earlier signature".
 - "Dark" is an estimate. It inverts the colours and keeps the pictures, as some mail apps do.
 - The editor dropped `width` and `height` of an image at load, because DOMPurify held each attribute
   to the list of schemes. SG-3b repaired that. The repair also runs with the flag off.
 - The flag reads `*` in the snapshot of 23.5. So the form can be live at the release, and not dark.
+
+**SG-3b fix round 1 (2026-12-26).** The diff review found these points:
+
+- `signatureWindow.ts` holds the steps of the window as pure functions. A change of a field builds on
+  the state of now, so an upload that ends late erases no text. The uploads live above the form, so a
+  change of the layout loses neither the picture nor its error. Save waits for the upload.
+- The saved view draws and saves the stored signature only. When the member leaves changes in the
+  form, the view says so, keeps them for Edit, and offers "Drop my changes". A save of the reply
+  choice there keeps the window open while such changes exist.
+- The member's own text and the text drawn from a layout are two drafts. Back brings the own text
+  back. When a changed detail replaces an edit of the drawing, the window says so.
+- After a save of the HTML, the window has no layout view to go back to.
+- A drag of an image in the editor writes the width and a height that keeps the ratio. This repair
+  also runs with the flag off.
+- A member who may only send from a shared mailbox reads the next step at a save of the HTML too.
+- A save drops the forms of the composer first, and then reads them again. A read that began before
+  the save does not put the old forms back. The settings page takes the signature only from that
+  read.
+- `compact` draws Mobile when Phone is empty, so its form shows both fields and says so.
+- **Known limit.** Escape, the close button and a click outside the window end an edit that is not
+  saved. The shared `Modal` does this in each window of the assistant.
 
 **SG-3a fix round 1 (2026-11-22).** The verifier and the diff review found these points:
 
@@ -26464,8 +26486,9 @@ person who flips it names the flag and the box in the same message.
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
 | With the flag off, the window sends one probe and draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
 | The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
+| The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
 | The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
-| The editor keeps the size of an image when it loads the HTML | `src/app/email/components/SignatureEditor.test.ts` (SG-3b) |
+| The editor keeps the size of an image when it loads the HTML, and its ratio after a drag | `src/app/email/components/SignatureEditor.test.ts` (SG-3b) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |

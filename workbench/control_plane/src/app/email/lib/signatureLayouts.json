@@ -4,7 +4,7 @@
     "stacked": ["name", "title", "company", "phone", "mobile", "email", "website", "links", "address", "legal", "logo"],
     "minimal": ["name", "title", "company", "phone", "mobile", "email", "website", "legal"],
     "photo": ["name", "title", "company", "phone", "mobile", "email", "website", "links", "address", "legal", "photo"],
-    "compact": ["name", "title", "company", "phone"]
+    "compact": ["name", "title", "company", "phone", "mobile"]
   },
   "caps": {
     "name": 80, "title": 100, "company": 100, "phone": 40, "mobile": 40,

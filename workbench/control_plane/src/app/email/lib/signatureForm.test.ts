@@ -9,10 +9,10 @@ import {
   LAYOUTS, canLink, cardSignature, cleanFields, customBody, customReply, firstView, galleryFields,
   layoutBody,
   openSignature, prefill, previewDocument, profileLinks, profilePhone, saveAsHtml, saveError,
-  shownAccent, shows, startFields, startReply,
+  shownAccent, shows, startFields, startReply, withSignatureOf,
   type SignatureFields, type SignatureProfile, type SignatureSettings,
 } from "./signatureForm";
-import type { SignatureSave } from "./signatureSave";
+import { saveSignature, type SignatureSave } from "./signatureSave";
 import type { AssistantSettings } from "./types";
 
 const PROFILE: SignatureProfile = {
@@ -96,6 +96,8 @@ describe("the states (§23.3.9)", () => {
     for (const l of LAYOUTS) expect(shows(l.id, "name")).toBe(true);
     expect(shows("minimal", "logo")).toBe(false);
     expect(shows("compact", "website")).toBe(false);
+    // One line draws Mobile when Phone is empty, so the form offers it.
+    expect(shows("compact", "mobile")).toBe(true);
   });
 });
 
@@ -140,7 +142,7 @@ describe('"Edit as HTML" saves the HTML first, and only then sets custom', () =>
 
   it("runs the two saves in that order", async () => {
     const order: string[] = [];
-    const result = await saveAsHtml("<p>New</p>", body, {
+    const result = await saveAsHtml("<p>New</p>", body, "template", {
       saveHtml: async (html) => { order.push(`html ${html}`); return saved; },
       saveSignatureSettings: async (b) => { order.push(`mode ${b.mode}`); return { ...LAYOUT_ROW, ...b }; },
     });
@@ -150,7 +152,7 @@ describe('"Edit as HTML" saves the HTML first, and only then sets custom', () =>
 
   it("does not touch the mode when the HTML is refused", async () => {
     const mode = vi.fn();
-    const result = await saveAsHtml("<p>New</p>", body, {
+    const result = await saveAsHtml("<p>New</p>", body, "template", {
       saveHtml: async () => ({ ok: false, error: "This image is a WebP file. Upload it again as a PNG." }),
       saveSignatureSettings: mode,
     });
@@ -161,7 +163,7 @@ describe('"Edit as HTML" saves the HTML first, and only then sets custom', () =>
   });
 
   it("says that the mail does not use the text when only the second save fails", async () => {
-    const result = await saveAsHtml("<p>New</p>", body, {
+    const result = await saveAsHtml("<p>New</p>", body, "template", {
       saveHtml: async () => saved,
       saveSignatureSettings: async () => { throw refused("Another save ran at the same time. Try again.", 409); },
     });
@@ -171,12 +173,34 @@ describe('"Edit as HTML" saves the HTML first, and only then sets custom', () =>
     });
   });
 
+  it("does not say that the mail waits, when the mailbox uses its own text already", async () => {
+    const reply = customBody(NO_ROW, { layout: null, fields: {}, reply: "none" });
+    const fail = (e: unknown) => saveAsHtml("<p>New</p>", reply, "custom", {
+      saveHtml: async () => saved, saveSignatureSettings: async () => { throw e; },
+    });
+    expect(await fail(refused("Gateway error 500", 500))).toMatchObject({
+      ok: false, error: "Your text is saved, but your choice for replies is not. Try again.",
+    });
+    expect(await fail(refused("Account not found", 404))).toMatchObject({
+      error: expect.stringMatching(/^Your text is saved, .* is not\. Only a person .* Ask the owner of the mailbox\.$/),
+    });
+  });
+
+  it("names the next step when a member may only send from the mailbox", async () => {
+    const saveHtml = (html: string) => saveSignature(settings("<p>Old</p>"), html, async () => {
+      throw refused("Account not found", 404);
+    });
+    const result = await saveAsHtml("<p>New</p>", null, "custom", { saveHtml, saveSignatureSettings: vi.fn() });
+    expect(result).toMatchObject({ ok: false, html: null, error: expect.stringMatching(/Ask the owner of the mailbox\.$/) });
+    expect(result).not.toMatchObject({ error: expect.stringContaining("Account not found") });
+  });
+
   it("makes one save, as before, for a free signature that keeps its reply choice", async () => {
     expect(customBody(NO_ROW, { layout: null, fields: {}, reply: "full" })).toBeNull();
     // A new mailbox starts at Short for a layout. For a free text that is Full.
     expect(customBody(NO_ROW, { layout: null, fields: {}, reply: "short" })).toBeNull();
     const mode = vi.fn();
-    await saveAsHtml("<p>New</p>", null, { saveHtml: async () => saved, saveSignatureSettings: mode });
+    await saveAsHtml("<p>New</p>", null, "custom", { saveHtml: async () => saved, saveSignatureSettings: mode });
     expect(mode).not.toHaveBeenCalled();
   });
 
@@ -236,6 +260,20 @@ describe("the settings card", () => {
   });
 });
 
+describe("the refresh after a save", () => {
+  it("changes the signature only, so a late answer keeps a newer setting", () => {
+    const now = settings("<p>Old</p>", { draft_replies: true, about: "new" });
+    const read = settings("<p>New</p>", { draft_replies: false, about: "old", signature_text: "New", signature_texts_held: ["New"] });
+    expect(withSignatureOf(now, read)).toMatchObject({
+      draft_replies: true, about: "new", signature: "<p>New</p>", signature_text: "New", signature_texts_held: ["New"],
+    });
+  });
+  it("changes nothing for another mailbox", () => {
+    const now = settings("<p>Mine</p>");
+    expect(withSignatureOf(now, { ...settings("<p>B</p>"), account_id: "acc-2" })).toBe(now);
+  });
+});
+
 describe("the preview frame", () => {
   it("forbids each script and loads https pictures only", () => {
     for (const look of ["light", "dark", "phone"] as const) {
@@ -273,15 +311,12 @@ describe("the window is wired to the rules", () => {
     expect(setup).toContain('if (open?.kind === "off") return <>{classic}</>;');
   });
   it("saves HTML through the one order, and has one editor", () => {
-    expect(setup).toMatch(/await saveAsHtml\(draft, customBody\(row,/);
+    expect(setup).toMatch(/await saveAsHtml\(\s*draft, customBody\(row,/);
     expect(setup.match(/<SignatureEditor\b/g)).toHaveLength(1);
     expect(form).not.toMatch(/useEditor\(|contentEditable/);
   });
   it("sends the grey box of the gallery to no save", () => {
     expect(setup).not.toContain("galleryFields");
-  });
-  it("takes a change of the editor only after the member acts in it", () => {
-    expect(setup).toContain("if (touched.current) setDraft(html);");
   });
   it("gives the frame no script", () => {
     expect(form).toContain('sandbox="allow-same-origin"');

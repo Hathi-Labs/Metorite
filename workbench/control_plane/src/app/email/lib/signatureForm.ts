@@ -236,13 +236,14 @@ export function customBody(
   };
 }
 
-const NOT_YOURS =
-  "Your signature was not saved. Only a person who manages this mailbox can change it. Ask the owner of the mailbox.";
+const ASK_OWNER = "Only a person who manages this mailbox can change it. Ask the owner of the mailbox.";
+const NOT_YOURS = `Your signature was not saved. ${ASK_OWNER}`;
+const isNotYours = (e: unknown): boolean => (e as { status?: number } | null)?.status === 404;
 
 /** The words of a refused save. The server's sentence names the next step. A
  *  404 is a mailbox that the member may only send from (`shared_mailbox.md`). */
 export function saveError(e: unknown): string {
-  if ((e as { status?: number } | null)?.status === 404) return NOT_YOURS;
+  if (isNotYours(e)) return NOT_YOURS;
   return failureWords(e, "Your signature was not saved. Try again.");
 }
 
@@ -252,21 +253,26 @@ export type HtmlSave =
   | { ok: false; error: string; html: (SignatureSave & { ok: true }) | null };
 
 /** "Edit as HTML": the HTML goes in first. Only then does `custom` go in. So a
- *  refused HTML leaves the layout in use, and no mail goes out with an old text. */
+ *  refused HTML leaves the layout in use, and no mail goes out with an old text.
+ *  `stored` is the mode in use before the save, for the words of a failure. */
 export async function saveAsHtml(
-  html: string, body: SignatureSettingsBody | null,
+  html: string, body: SignatureSettingsBody | null, stored: SignatureSettings["mode"],
   api: {
     saveHtml(html: string): Promise<SignatureSave>;
     saveSignatureSettings(body: SignatureSettingsBody): Promise<SignatureSettings>;
   },
 ): Promise<HtmlSave> {
   const first = await api.saveHtml(html);
-  if (!first.ok) return { ok: false, error: first.error, html: null };
+  if (!first.ok) return { ok: false, error: isNotYours(first) ? NOT_YOURS : first.error, html: null };
   if (!body) return { ok: true, html: first, row: null };
   try {
     return { ok: true, html: first, row: await api.saveSignatureSettings(body) };
   } catch (e) {
-    return { ok: false, html: first, error: `Your text is saved, but your mail does not use it yet. ${saveError(e)}` };
+    // A mailbox in `custom` uses the new text already. Only the reply choice failed.
+    const left = stored === "template" ? "but your mail does not use it yet"
+      : "but your choice for replies is not";
+    const next = isNotYours(e) ? ASK_OWNER : failureWords(e, "Try again.");
+    return { ok: false, html: first, error: `Your text is saved, ${left}. ${next}` };
   }
 }
 
@@ -279,6 +285,22 @@ export function cardSignature(s: AssistantSettings): string {
   const text = (s.signature_text ?? "").trim();
   const layout = !!text && (!storedHtml(s) || (s.signature_texts_held?.length ?? 0) > 1);
   return layout ? text : s.signature;
+}
+
+/** The settings of now with the signature of a later read. The read can end
+ *  after another save, so it changes the signature only, and only of the same
+ *  mailbox. */
+export function withSignatureOf(now: AssistantSettings, read: AssistantSettings): AssistantSettings {
+  if (now.account_id !== read.account_id) return now;
+  return {
+    ...now,
+    signature: read.signature,
+    signature_text: read.signature_text,
+    signature_text_reply: read.signature_text_reply,
+    signature_text_forward: read.signature_text_forward,
+    signature_texts_held: read.signature_texts_held,
+    signature_texts_earlier: read.signature_texts_earlier,
+  };
 }
 
 /** The colour that the server gave the name, so the picker starts on it. No
@@ -307,8 +329,9 @@ export function galleryFields(layout: SignatureLayout, fields: SignatureFields):
 }
 
 /** The document of a preview frame. It has no script and it loads https pictures
- *  only. `data:` is for the grey box of the gallery. Its ground is the browser's own page colour. A dark mail app turns the
- *  text and leaves the pictures, and the filter does the same. */
+ *  only. `data:` is for the grey box of the gallery. Its ground is the browser's
+ *  own page colour. A dark mail app turns the text and leaves the pictures, and
+ *  the filter does the same. */
 export function previewDocument(html: string, look: PreviewLook): string {
   const turn = "filter:invert(1) hue-rotate(180deg)";
   const dark = look === "dark" ? `html{${turn}}img{${turn}}` : "";

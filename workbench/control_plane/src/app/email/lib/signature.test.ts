@@ -31,7 +31,7 @@ const api = vi.hoisted(() => ({ getAssistantSettings: vi.fn() }));
 vi.mock("./api", () => api);
 
 import {
-  appendSignature, createSignatureTurns, getSignatureForms, heldSignature, kindFrom, moveSignature,
+  appendSignature, createSignatureTurns, dropSignatureForms, getSignatureForms, heldSignature, kindFrom, moveSignature,
   NO_FORMS, openingBody, seedReply, stripSignature, type SignatureForms,
 } from "./signature";
 import type { MailKind } from "./types";
@@ -100,6 +100,27 @@ describe("the read of the forms", () => {
     expect(await getSignatureForms("a-down")).toEqual(NO_FORMS);
     api.getAssistantSettings.mockResolvedValue({ signature: "", signature_text: FULL });
     expect((await getSignatureForms("a-down")).new).toBe(FULL);
+  });
+
+  it("keeps no old signature after a save, when the refresh fails (SG-3b)", async () => {
+    api.getAssistantSettings.mockResolvedValue({ signature_text: "Old" });
+    expect((await getSignatureForms("a-saved")).new).toBe("Old");
+    dropSignatureForms("a-saved");
+    api.getAssistantSettings.mockRejectedValue(new Error("down"));
+    expect(await getSignatureForms("a-saved")).toEqual(NO_FORMS);
+    api.getAssistantSettings.mockResolvedValue({ signature_text: FULL });
+    expect((await getSignatureForms("a-saved")).new).toBe(FULL);
+  });
+
+  it("does not cache a read that began before the save (SG-3b)", async () => {
+    let answer: (s: unknown) => void = () => {};
+    api.getAssistantSettings.mockReturnValue(new Promise((done) => { answer = done; }));
+    const late = getSignatureForms("a-race");
+    dropSignatureForms("a-race");
+    answer({ signature_text: "Old" });
+    await late;
+    api.getAssistantSettings.mockResolvedValue({ signature_text: FULL });
+    expect((await getSignatureForms("a-race")).new).toBe(FULL);
   });
 });
 

@@ -256,14 +256,18 @@ _FORM_TABLE = json.loads(
 
 def test_the_form_shows_each_field_that_the_layout_draws() -> None:
     """The form hides a field that its layout does not draw. So one more field
-    must change the HTML of a layout exactly when the table names it."""
-    base = {"name": "Jane Doe", "phone": "+91 98450 12345"}
+    must change the HTML of a layout exactly when the table names it.
+
+    ``compact`` draws the mobile only with no phone. So each field runs on a
+    base with a phone and on a base with none."""
+    bases = ({"name": "Jane Doe", "phone": "+91 98450 12345"}, {"name": "Jane Doe"})
     assert set(_FORM_TABLE["layouts"]) == set(sr.LAYOUTS)
     for layout in sr.LAYOUTS:
         drawn = {"name", "phone"}
-        for field in set(_FULL) - {"name", "phone", "accent"}:
-            if sr.render(layout, {**base, field: _FULL[field]}) != sr.render(layout, base):
-                drawn.add(field)
+        for base in bases:
+            for field in set(_FULL) - {"name", "phone", "accent"}:
+                if sr.render(layout, {**base, field: _FULL[field]}) != sr.render(layout, base):
+                    drawn.add(field)
         assert drawn == set(_FORM_TABLE["layouts"][layout]), layout
 
 

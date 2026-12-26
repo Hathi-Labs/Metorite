@@ -30,6 +30,10 @@ export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held:
 // Signatures rarely change within a session; cache per account so every
 // composer open doesn't re-fetch the settings row.
 const _cache = new Map<string, SignatureForms>();
+// One number for each account. A save adds one, so a read that began before the
+// save never puts the old forms back in the cache.
+const _saves = new Map<string, number>();
+const savesOf = (accountId: string) => _saves.get(accountId) ?? 0;
 
 /** Client-side fallback rendering for older gateways that don't return
  *  `signature_text` — mirrors the server's html_to_text (br/block tags →
@@ -61,8 +65,16 @@ function formsOf(s: AssistantSettings | undefined): SignatureForms {
   };
 }
 
-/** Put the forms of a settings answer in the cache. A save in the signature
- *  window calls it, so the next composer opens with the new signature (SG-3b). */
+/** Drop the forms of a mailbox. A saved signature calls it at once, so a refresh
+ *  that fails leaves no old signature behind (SG-3b). */
+export function dropSignatureForms(accountId: string): void {
+  _cache.delete(accountId);
+  _saves.set(accountId, savesOf(accountId) + 1);
+}
+
+/** Put the forms of a settings answer in the cache. The refresh after a save in
+ *  the signature window calls it, so the next composer opens with the new
+ *  signature (SG-3b). */
 export function keepSignatureForms(accountId: string, s: AssistantSettings): void {
   _cache.set(accountId, formsOf(s));
 }
@@ -79,10 +91,11 @@ export async function getSignatureForms(
   if (!accountId) return NO_FORMS;
   const hit = fresh ? undefined : _cache.get(accountId);
   if (hit !== undefined) return hit;
+  const saves = savesOf(accountId);
   try {
     const s = await getAssistantSettings(accountId);
     const forms = formsOf(s);
-    _cache.set(accountId, forms);
+    if (saves === savesOf(accountId)) _cache.set(accountId, forms);
     return forms;
   } catch {
     // A failed read keeps the forms that the session knows. With none, no

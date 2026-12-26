@@ -12,17 +12,22 @@ import {
   getMyProfile, getSignatureSettings, previewSignature, saveSignatureSettings,
 } from "../lib/api";
 import {
-  customBody, firstView, layoutBody, layoutName, openSignature, profilePhone, saveAsHtml,
-  saveError, startFields, startReply,
-  type ReplyMode, type SignatureFields, type SignatureLayout, type SignatureOpen,
-  type SignatureProfile, type SignatureSettings, type SignatureView,
+  cleanFields, customBody, layoutBody, layoutName, openSignature, profilePhone, saveAsHtml,
+  saveError, startFields,
+  type ReplyMode, type SignatureFields, type SignatureOpen, type SignatureProfile,
+  type SignatureView,
 } from "../lib/signatureForm";
 import { dialogAfterSave, shownError, type SignatureSave } from "../lib/signatureSave";
+import {
+  changeFields, draftOf, dropChanges, editDraft, editorLine, goBack, goTo, hasOpenChanges,
+  htmlHalfSaved, htmlSaved, keepRow, openDrawing, openOwnText, openWindow, pickLayout,
+  replacesOwnText, savedBody, touchDraft, viewOf, withOwnText,
+} from "../lib/signatureWindow";
 import type { AssistantSettings } from "../lib/types";
 import { Modal } from "./automation/ui";
 import { SignatureEditor } from "./SignatureEditor";
 import {
-  LayoutGallery, PreviewPanel, ReplyChoice, SignatureFieldsForm, useSignaturePreview,
+  LayoutGallery, PreviewPanel, ReplyChoice, SignatureFieldsForm, usePictureUploads, useSignaturePreview,
 } from "./SignatureForm";
 
 /**
@@ -98,64 +103,64 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     company: access.organization.display_name,
   };
   const accountId = settings.account_id;
-  const [row, setRow] = useState<SignatureSettings>(open.row);
-  const [views, setViews] = useState<SignatureView[]>(() => [firstView(open.row, settings)]);
-  const view = views[views.length - 1];
-  const [layout, setLayout] = useState<SignatureLayout | null>(open.row.layout);
-  // Null until the member changes a field, so a profile that is still loading
-  // fills the form when it comes.
-  const [edited, setEdited] = useState<SignatureFields | null>(null);
-  const fields = edited ?? startFields(row, profile);
-  const [reply, setReply] = useState<ReplyMode>(() => startReply(open.row, settings));
-  const [draft, setDraft] = useState(settings.signature || "");
-  // The editor rewrites the HTML when it loads it, and it reports that as a
-  // change. So a change counts only after the member acts in the editor. Then a
-  // save of the reply choice alone sends the HTML as it was.
-  const touched = useRef(false);
-  const load = (html: string) => {
-    touched.current = false;
-    setDraft(html);
-  };
-  const touch = () => { touched.current = true; };
-  // True when the text of the editor came from a layout and not from the store.
-  const [fromLayout, setFromLayout] = useState(false);
+  // Each step and each edit is a pure function of `signatureWindow.ts`.
+  const [w, setW] = useState(() => openWindow(open.row, settings));
+  const { row, views, layout, reply } = w;
+  const view = viewOf(w);
+  const start = startFields(row, profile);
+  const fields = w.edited ?? start;
+  const openChanges = hasOpenChanges(w);
+  const draft = draftOf(w).html;
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const drawn = useSignaturePreview(layout, fields);
+  // The form draws what the member types. The saved view draws the store.
+  const formDrawn = useSignaturePreview(view === "form" ? layout : null, fields);
+  const savedDrawn = useSignaturePreview(view === "saved" ? row.layout : null, row.fields);
   // Each step takes the focus, so Tab goes to its first control and not to the
   // page behind the window.
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => { body.current?.focus(); }, [view]);
 
-  const go = (next: SignatureView) => {
-    setError(null);
-    setNotice(null);
-    setViews((v) => [...v, next]);
-  };
-  const back = () => {
-    setError(null);
-    setNotice(null);
-    setViews((v) => v.slice(0, -1));
-  };
+  const clear = () => { setError(null); setNotice(null); };
+  const go = (next: SignatureView) => { clear(); setW((now) => goTo(now, next)); };
+  const back = () => { clear(); setW(goBack); };
+  const setReply = (next: ReplyMode) => setW((now) => ({ ...now, reply: next }));
+  // An upload calls this when it ends, some renders later. So the change builds
+  // on the state of now, and the start fields come from the last render.
+  const startNow = useRef(start);
+  useEffect(() => { startNow.current = start; });
   const change = (patch: SignatureFields) => {
-    setNameError(null);
-    setEdited({ ...fields, ...patch });
+    if ("name" in patch) setNameError(null);
+    setW((now) => changeFields(now, startNow.current, patch));
   };
+  const uploads = usePictureUploads(accountId, change);
 
-  const pick = (id: SignatureLayout) => {
-    setLayout(id);
-    // From the form, a pick goes back to the form, so Back never loops.
-    setViews((v) => (v[v.length - 2] === "form" ? v.slice(0, -1) : [...v, "form"]));
+  // The saved view saves the reply choice on the stored signature. Changes that
+  // the member left in the form keep the window open, so they are not lost.
+  const saveReply = async () => {
+    const next = savedBody(w);
+    if (!next || busy) return;
+    setBusy(true);
+    clear();
+    try {
+      const saved = await saveSignatureSettings(next);
+      onChanged();
+      if (!openChanges) return onClose();
+      setW((now) => keepRow(now, saved));
+      setNotice("Your choice for replies is saved.");
+    } catch (e) {
+      setError(saveError(e));
+    }
+    setBusy(false);
   };
 
   const saveLayout = async () => {
     if (!layout || busy) return;
     if (!fields.name?.trim()) {
       setNameError("Add your name. A signature needs one.");
-      if (view !== "form") go("form");
-      else document.querySelector<HTMLElement>('[data-signature-field="name"]')?.focus();
+      document.querySelector<HTMLElement>('[data-signature-field="name"]')?.focus();
       return;
     }
     setBusy(true);
@@ -170,16 +175,19 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     }
   };
 
-  // The editor starts from the HTML of the layout on screen. Nothing saves
-  // here, so Back returns to the layout with each field as it was.
+  // The editor starts from the signature on screen. Nothing saves here. Back
+  // keeps each field, and an edit of the text waits for the next "Edit as HTML".
   const editAsHtml = async () => {
-    if (!layout || busy) return;
+    const from = view === "saved" ? row : { layout, fields };
+    if (!from.layout || busy) return;
     setBusy(true);
-    setError(null);
+    clear();
     try {
-      load((await previewSignature(layout, layoutBody(accountId, layout, fields, reply).fields)).html);
-      setFromLayout(true);
-      go("html");
+      const sent = cleanFields(from.fields);
+      const { html } = await previewSignature(from.layout, sent);
+      const { next, again } = openDrawing(w, JSON.stringify([from.layout, sent]), html);
+      setW(next);
+      if (again) setNotice("You changed the details, so the editor starts from the new drawing. Your earlier edit of the text is gone.");
     } catch (e) {
       setError(failureWords(e, "The editor did not open. Try again."));
     } finally {
@@ -190,39 +198,37 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
   const saveHtml = async () => {
     if (busy) return;
     setBusy(true);
-    setError(null);
-    setNotice(null);
-    const result = await saveAsHtml(draft, customBody(row, { layout, fields: layout ? fields : row.fields, reply }), {
-      saveHtml: onSaveHtml, saveSignatureSettings,
-    });
+    clear();
+    const result = await saveAsHtml(
+      draft, customBody(row, { layout, fields: layout ? fields : row.fields, reply }), row.mode,
+      { saveHtml: onSaveHtml, saveSignatureSettings },
+    );
     setBusy(false);
     if (result.html) onChanged();
-    if (result.ok && result.row) setRow({ ...row, ...result.row });
     if (!result.ok) {
       setError(result.error);
-      if (result.html) load(result.html.settings.signature ?? "");
+      const kept = result.html?.settings.signature;
+      if (result.html) setW((now) => htmlHalfSaved(now, kept ?? ""));
       return;
     }
     const next = dialogAfterSave(draft, result.html);
-    load(next.draft);
+    setW((now) => htmlSaved(now, next.draft, result.row));
     setNotice(next.notice);
     if (!next.open) onClose();
   };
 
+  const touch = () => setW(touchDraft);
   const uploadAvailable = open.row.image_upload !== false;
   const stored = (settings.signature ?? "").trim();
   const errorText = view === "html" ? shownError(error, !uploadAvailable) : error;
   const words = view === "gallery" && (stored || row.mode === "template")
     ? { ...WORDS.gallery, title: "Choose a layout" } : WORDS[view];
   const width = { gallery: "max-w-4xl", form: "max-w-4xl", saved: "max-w-2xl", html: "max-w-3xl" }[view];
-  // The free signature that a save of the editor would write over.
-  const replaces = fromLayout && !!stored && stored !== draft.trim();
-
   const backButton = views.length > 1 && (
     <Button variant="ghost" size="lg" onClick={back} disabled={busy}>Back</Button>
   );
   const htmlButton = (
-    <Button variant="ghost" size="lg" icon="Code2" onClick={() => void editAsHtml()} disabled={busy}>
+    <Button variant="ghost" size="lg" icon="Code2" onClick={() => void editAsHtml()} disabled={busy || uploads.busy}>
       Edit as HTML
     </Button>
   );
@@ -236,7 +242,7 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
       <>
         {views[0] !== "html" && !stored && row.mode !== "template" && (
           <Button variant="ghost" size="lg" icon="PenLine"
-            onClick={() => { setFromLayout(false); go("html"); }}>
+            onClick={() => { clear(); setW(openOwnText); }}>
             Write my own
           </Button>
         )}
@@ -248,14 +254,14 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
     form: (
       <>
         {htmlButton}
-        <div className="ml-auto flex gap-2">{backButton}{saveButton(saveLayout)}</div>
+        <div className="ml-auto flex gap-2">{backButton}{saveButton(saveLayout, uploads.busy)}</div>
       </>
     ),
     saved: (
       <>
         {htmlButton}
         <div className="ml-auto flex gap-2">
-          {saveButton(saveLayout, reply === row.reply_mode)}
+          {saveButton(saveReply, reply === row.reply_mode)}
         </div>
       </>
     ),
@@ -274,14 +280,14 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
           <p role="status" data-signature-removed className="text-xs text-muted-foreground">{notice}</p>
         )}
         {view === "gallery" && (
-          <LayoutGallery fields={fields} onPick={pick}
+          <LayoutGallery fields={fields} onPick={(id) => { clear(); setW((now) => pickLayout(now, id)); }}
             picked={row.mode === "template" || views.includes("form") ? layout : null} />
         )}
         {view === "form" && layout && (
           <div className="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
             {/* The preview comes first on a phone, where the two stand in one column. */}
             <div className="space-y-5 md:order-2">
-              <PreviewPanel drawn={drawn} />
+              <PreviewPanel drawn={formDrawn} />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs text-muted-foreground">Layout: {layoutName(layout)}</p>
                 <Button variant="secondary" size="sm" icon="LayoutTemplate"
@@ -292,13 +298,25 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
               <ReplyChoice value={reply} onChange={setReply} />
             </div>
             <SignatureFieldsForm layout={layout} fields={fields} onChange={change}
-              phone={profilePhone(profile)} mailbox={mailbox} accountId={accountId}
-              uploadAvailable={uploadAvailable} nameError={nameError} html={drawn.html} />
+              phone={profilePhone(profile)} mailbox={mailbox} uploads={uploads}
+              uploadAvailable={uploadAvailable} nameError={nameError} html={formDrawn.html} />
           </div>
         )}
         {view === "saved" && (
           <>
-            <PreviewPanel drawn={drawn} />
+            {openChanges && (
+              <div data-signature-open-changes
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2">
+                <p className="min-w-0 flex-1 basis-64 text-xs text-foreground">
+                  You have changes that are not saved. Your mail still carries the signature below. Press Edit to go on.
+                </p>
+                <Button variant="secondary" size="sm" icon="Undo2" disabled={uploads.busy}
+                  onClick={() => { clear(); setW(dropChanges); }}>
+                  Drop my changes
+                </Button>
+              </div>
+            )}
+            <PreviewPanel drawn={savedDrawn} />
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="secondary" icon="Pencil" onClick={() => go("form")}>Edit</Button>
               <Button variant="secondary" icon="LayoutTemplate" onClick={() => go("gallery")}>
@@ -312,27 +330,24 @@ function Setup({ settings, mailbox, onSaveHtml, onChanged, onClose, open }: Prop
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="min-w-0 flex-1 basis-64 text-xs text-muted-foreground">
-                {!fromLayout ? "Or pick a layout, and we draw it with your name and company."
-                  : replaces
-                    ? "Your mail keeps the layout until you save here. Save replaces the earlier signature that you wrote."
-                    : "Your mail keeps the layout until you save here. An edit can change its spacing and colours."}
+                {editorLine(w, stored)}
               </p>
-              {!fromLayout ? (
+              {w.editing === "own" ? (
                 <Button variant="secondary" size="sm" icon="LayoutTemplate"
                   onClick={() => (views.length > 1 ? back() : go("gallery"))}>
                   Try a layout
                 </Button>
-              ) : replaces && (
+              ) : replacesOwnText(w) && (
                 <Button variant="secondary" size="sm" icon="Undo2"
-                  onClick={() => load(settings.signature)}>
+                  onClick={() => setW(withOwnText)}>
                   Use my earlier signature
                 </Button>
               )}
             </div>
             <div onKeyDownCapture={touch} onPointerDownCapture={touch} onPasteCapture={touch}
               onDropCapture={touch} onInputCapture={touch}>
-              <SignatureEditor value={draft} accountId={accountId} uploadAvailable={uploadAvailable}
-                onChange={(html) => { if (touched.current) setDraft(html); }} />
+              <SignatureEditor key={w.editing} value={draft} accountId={accountId} uploadAvailable={uploadAvailable}
+                onChange={(html) => setW((now) => editDraft(now, html))} />
             </div>
             <ReplyChoice custom value={reply} onChange={setReply} />
           </>
