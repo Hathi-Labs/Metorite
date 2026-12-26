@@ -2100,11 +2100,12 @@ class FlagRegistry(BaseSettings):
     # leaves alone an old label that a sync read before the label push of the
     # member's own act ended, or `*` for each one. Empty means off, the
     # default: the learner acts as before. Then no act reads or writes the
-    # two columns of the rule. The one reader is
+    # columns of the rule. The same list turns on the sweep that sends a
+    # refused label again (`automation/label_sweep.py`). The one reader is
     # `gateway.routes.email.automation.stale_labels.stale_label_on`, and it
     # fails closed. The name ends in `_orgs`, so a SIGHUP applies a change with
     # no restart. A value on a box is an `enforcement-flip`.
-    # Fence: tests/unit/test_email_mark_done_r8.py, section 9.
+    # Fence: tests/unit/test_email_mark_done_r8.py, sections 9 to 11.
     email_stale_label_orgs: str = ""
 
     # ── The counterpart of each mail thread (MIQ-9a, task 5663) ─────────────
@@ -3397,6 +3398,18 @@ class FlagRegistry(BaseSettings):
     # (owner answer of 2026-12-23, `studio_manifest.reads_core`).
     # Fences: tests/unit/test_studio_core_reads.py and its R8 half.
     studio_core_reads_orgs: str = ""
+
+    # STU BRAIN-8c (task 6612): STUDIO_CORE_WRITES_ORGS lists the org ids where
+    # a Studio app asks to change a CRM deal or to add a project task
+    # (`crm.update_deal`, `projects.create_task`), as the member who uses it.
+    # The member approves a card each time. `*` opens every org. Empty, the
+    # default, opens none, and the catalog and the door answer as before. Its
+    # reader also needs STUDIO_CORE_READS_ORGS, STUDIO_DOOR_OPS_ORGS and
+    # APP_REQUESTS_ORGS. Reader: `gateway.routes.studio.flags.core_writes_allowed`.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). The OWNER approves
+    # the flip, and reads the accepted risk of ai_studio_rows/BRAIN-8c.md first.
+    # Fences: tests/unit/test_studio_core_writes.py and its R8 half.
+    studio_core_writes_orgs: str = ""
 
     # STU-MCP S3a (task 6507): STUDIO_DATA_HANDOVER_ORGS lists the org ids where
     # the owner of a Studio app may back up its records and files, and where an
