@@ -65,6 +65,32 @@ def graphiti_group_id(organization_id: str | None = None) -> str:
     return f"{GROUP_PREFIX}{org}" if org else ""
 
 
+def router_embedder() -> Any:
+    """The embedder of Graphiti: the AI Router, in process, as the run's member.
+
+    PLN-6c (task 6801). Graphiti awaits it on the event loop of the run, so the
+    run context gives the member and the proof. ``embed_on_router`` checks that
+    each vector has 1536 dimensions. The graph stores the first
+    ``embedding_dim`` of them, as the OpenAI embedder of graphiti-core did, so
+    a stored vector and a new one keep one size.
+
+    A function, because graphiti-core loads only when Graphiti is on, and
+    Graphiti takes only a subclass of its ``EmbedderClient``.
+    """
+    from acb_llm.routed import embed_on_router
+    from graphiti_core.embedder.client import EMBEDDING_DIM, EmbedderClient
+
+    class RouterEmbedder(EmbedderClient):
+        async def create(self, input_data: Any) -> list[float]:
+            texts = [input_data] if isinstance(input_data, str) else list(input_data)
+            return (await self.create_batch(texts[:1]))[0]
+
+        async def create_batch(self, input_data_list: list[str]) -> list[list[float]]:
+            return [v[:EMBEDDING_DIM] for v in await embed_on_router(list(input_data_list))]
+
+    return RouterEmbedder()
+
+
 class GraphitiClient:
     """Thin async wrapper around graphiti-core.Graphiti.
 
@@ -123,20 +149,16 @@ class GraphitiClient:
 
         try:
             from graphiti_core import Graphiti
-            from graphiti_core.embedder.openai import (
-                OpenAIEmbedder,
-                OpenAIEmbedderConfig,
-            )
             from graphiti_core.llm_client.config import LLMConfig
             from graphiti_core.llm_client.openai_client import (
                 OpenAIClient as _GOpenAI,
             )
 
-            # Reuse gateway /v1 (litellm SDK) for both LLM and embeddings so
-            # no separate API key or model config is needed.  The gateway
-            # routes tier aliases → actual providers via config.yaml.
+            # The chat model goes through the gateway /v1, so no separate API key
+            # or model config is needed.  The embeddings go to the Router in
+            # process (`router_embedder`).
             #
-            # Build the OpenAI clients with provider-override env vars removed
+            # Build the OpenAI client with provider-override env vars removed
             # (OPENROUTER_API_KEY etc.) so graphiti-core honours the base_url we
             # pass instead of diverting to OpenRouter and rejecting the
             # ``tier-fast`` alias — the same hijack mem0 hit.  See gateway_only_env.
@@ -161,26 +183,12 @@ class GraphitiClient:
                     client=openai_client,
                 )
 
-                # Embedding model: prefer OpenAI text-embedding-3-small when an
-                # OPENAI_API_KEY is configured; otherwise fall back to Gemini
-                # embedding through the gateway (GEMINI_API_KEY is always set).
-                _embed_model = "text-embedding-3-small"
-                if not os.environ.get("OPENAI_API_KEY", "").strip():
-                    _embed_model = "gemini-embedding"
-                embedder = OpenAIEmbedder(
-                    config=OpenAIEmbedderConfig(
-                        embedding_model=_embed_model,
-                        api_key=litellm_key,
-                        base_url=litellm_url,
-                    )
-                )
-
             self._graphiti = Graphiti(
                 neo4j_url,
                 neo4j_user,
                 neo4j_password,
                 llm_client=llm_client,
-                embedder=embedder,
+                embedder=router_embedder(),
             )
             await self._graphiti.build_indices_and_constraints()
             _log.info("graphiti.ready", neo4j_url=neo4j_url)

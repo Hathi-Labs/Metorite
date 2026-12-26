@@ -528,6 +528,7 @@ async def acompletion_stream_text(
     idle_s: float | None = None,
     total_s: float | None = None,
     job: str | None = None,
+    source: str | None = None,
     **extra: Any,
 ) -> tuple[str, str]:
     """Streaming counterpart of :func:`acompletion_with_fallback` for callers
@@ -553,6 +554,8 @@ async def acompletion_stream_text(
     :func:`_routed_text`), and the Console meters it.
 
     ``feature`` names the call, as :func:`acompletion_with_fallback` takes it.
+    ``source`` names the app and beats the one that the call stack gives, as
+    there too.
 
     ``job`` names the kind of work (:mod:`acb_llm.jobs`, task 1128), as on
     :func:`acompletion_with_fallback`. It sets thinking and the cap floor,
@@ -564,7 +567,7 @@ async def acompletion_stream_text(
     takes the module constant. A stream past a bound raises a
     :class:`StreamTimeout` subclass, and the caller decides what to do.
     """
-    _source = _infer_app_source()
+    _source = source or _infer_app_source()
     bounds = {"first_chunk_s": first_chunk_s, "idle_s": idle_s, "total_s": total_s}
     if not feature:
         return await _stream_text(

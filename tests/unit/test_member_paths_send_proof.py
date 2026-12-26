@@ -9,7 +9,9 @@ allowance. So this file scans the source and finds each door to the Router:
 * a call of a Console client of ``acb_auth.console_resolve``. It must pass
   ``member_proven``, by name or in the attribution that it splats;
 * a client that dials the gateway's ``/v1`` with the box key. It must be
-  ``attributed_openai``, which stamps the signed proof on each request;
+  ``attributed_openai`` or its sync twin, which stamp the signed proof on each
+  request;
+* a config of Mem0 that names an address, or that holds the key of the box;
 * a provider dict of the Copilot SDK, which ``_copilot_session`` stamps;
 * a direct call of a vendor library, and each OpenAI client;
 * a raw post to one of the six doors, in Python. In the web app it reads the
@@ -50,9 +52,6 @@ KNOWN_GAPS: dict[tuple[str, str], tuple[int, int]] = {
     (f"{WEB}/app/api/agent/chat/route.ts", "web"): (1, 6800),
     (f"{WEB}/app/api/chat/suggestions/route.ts", "web"): (1, 6800),
     (f"{WEB}/app/api/chat/sessions/[sessionId]/compact/route.ts", "web"): (1, 6800),
-    ("packages/acb_memory/acb_memory/mem0_client.py", "mem0 config"): (2, 6801),
-    ("packages/acb_memory/acb_memory/graphiti_client.py", "OpenAIEmbedderConfig"): (1, 6801),
-    (f"{_GW}/routes/tasks/capability.py", "aembedding"): (1, 6801),
 }
 
 #: AI outside the Router: a vendor gets the call, and no usage row exists. Task
@@ -75,6 +74,8 @@ CONSOLE_CALLS: dict[tuple[str, str], int] = {
     ("packages/acb_llm/acb_llm/routed.py", "stream_completion_on_console"): 1,
     ("packages/acb_llm/acb_llm/routed.py", "chat_completion_on_console"): 1,
     ("packages/acb_llm/acb_llm/routed.py", "images_on_console"): 1,
+    # The embeddings of Mem0 and Graphiti, in process (PLN-6c).
+    ("packages/acb_llm/acb_llm/routed.py", "embeddings_on_console"): 1,
     ("packages/acb_llm/acb_llm/decide.py", "decide_on_console"): 1,
     # `acb_llm.decide`, the function over that client.
     (f"{_GW}/routes/shell/intent.py", "decide"): 1,
@@ -103,12 +104,13 @@ SPLATS_A_PARAMETER: dict[tuple[str, str], int] = {
 #: holds, and the reason.
 NOT_A_MEMBER_PATH: dict[tuple[str, str], tuple[int, str]] = {
     ("packages/acb_llm/acb_llm/attribution.py", "AsyncOpenAI"): (1, "the body of attributed_openai itself"),
+    ("packages/acb_llm/acb_llm/attribution.py", "OpenAI"): (1, "the body of attributed_openai_sync itself"),
     ("packages/acb_memory/acb_memory/graphiti_client.py", "LLMConfig"): (1, "its client is the attributed_openai that the same file builds"),
     (f"{_GW}/main.py", "acompletion"): (1, "the cache prewarm: operator spend, and no member asked"),
     (f"{_GW}/routes/v1_compat.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
     ("packages/acb_llm/acb_llm/client.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
     ("packages/acb_llm/acb_llm/context.py", "acompletion"): (2, "the direct arm that a box without the Router uses. It writes no usage row"),
-    ("packages/acb_llm/acb_llm/routed.py", "raw post"): (1, "the picture arm of a dev box without the Router"),
+    ("packages/acb_llm/acb_llm/routed.py", "raw post"): (2, "the picture arm and the embedding arm of a dev box without the Router"),
     (f"{_GW}/routes/settings.py", "raw post"): (1, "the health ping"),
     (f"{_GW}/routes/v1_compat.py", "raw post"): (2, "the route itself"),
     (f"{_GW}/main.py", "raw post"): (3, "the route itself"),
@@ -152,6 +154,8 @@ _VENDOR_CALLS = {
     "transcription", "aimage_generation", "image_generation", "aspeech",
 }
 _OPENAI_CLIENTS = {"AsyncOpenAI", "OpenAI"}
+#: The two clients that stamp the proof themselves.
+_STAMPED_CLIENTS = {"attributed_openai", "attributed_openai_sync"}
 _DOOR = re.compile(
     r"/(?:chat/completions|embeddings|images/generations|audio/(?:transcriptions|speech)|v1/decide)$")
 _WEB_DOOR = re.compile(r"/(?:chat/completions|v1/embeddings)[`\"']")
@@ -262,6 +266,14 @@ def _literal_trues(tree: ast.AST) -> int:
         and isinstance(v, ast.Constant) and v.value is True for k, v in pairs)
 
 
+def _holds_the_box_key(value: ast.expr | None) -> bool:
+    """A dict whose ``api_key`` reads ``litellm_master_key`` itself. A provider
+    dict of the Copilot SDK holds a variable, and its ``type`` names it."""
+    return value is not None and any(
+        _name(n) == "litellm_master_key" for n in ast.walk(value)
+        if isinstance(n, ast.Name | ast.Attribute))
+
+
 def _docstrings(tree: ast.AST) -> set[int]:
     return {
         id(n.value) for n in ast.walk(tree)
@@ -281,7 +293,7 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             name, given = _name(n.func), {k.arg for k in n.keywords}
-            if name == "attributed_openai":
+            if name in _STAMPED_CLIENTS:
                 pass  # it stamps the proof itself
             elif name in clients or _calls_decide(n.func, deciders):
                 name = name if name in clients else "decide"
@@ -307,7 +319,7 @@ def scan_python(path: str, source: str, clients: set[str]) -> tuple[
             keys = {k.value: v for k, v in zip(n.keys, n.values, strict=True)
                     if isinstance(k, ast.Constant)}
             kind = keys.get("type")
-            if "openai_base_url" in keys:
+            if "openai_base_url" in keys or _holds_the_box_key(keys.get("api_key")):
                 doors.append((path, "mem0 config"))
             elif ({"base_url", "api_key"} <= set(keys)
                     and isinstance(kind, ast.Constant) and kind.value == "openai"):
@@ -417,6 +429,12 @@ def test_the_copilot_session_stamps_its_provider():
     ("await http.post(f'{base}/v1/chat/completions', json=b)", "raw post", False),
     ("P = {'type': 'openai', 'base_url': b, 'api_key': k}", "provider dict", False),
     ("AsyncOpenAI(**kw)", "AsyncOpenAI", False),
+    ("attributed_openai(base_url=b, api_key=k)", None, False),
+    ("attributed_openai_sync(base_url=b, api_key=k)", None, False),
+    ("C = {'model': m, 'api_key': k, 'openai_base_url': b}", "mem0 config", False),
+    ("C = {'model': m, 'api_key': settings.litellm_master_key}", "mem0 config", False),
+    ("OpenAIEmbedderConfig(api_key=k, base_url=b)", "OpenAIEmbedderConfig", False),
+    ("await embeddings_on_console(p, timeout=t)", "embeddings_on_console", True),
     ("OpenAI(base_url=b)", "OpenAI", False),
     ("await http.post(f'{base}/v1/images/generations')", "raw post", False),
     ("await http.post(f'{base}/v1/audio/transcriptions')", "raw post", False),

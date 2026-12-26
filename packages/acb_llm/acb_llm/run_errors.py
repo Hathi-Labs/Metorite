@@ -52,6 +52,7 @@ __all__ = [
     "classify_run_error",
     "classify_status",
     "known_refusal",
+    "refusal_code",
     "run_error_event",
     "run_ref",
 ]
@@ -282,6 +283,20 @@ def known_refusal(status: int, body: Any) -> str:
     if isinstance(detail, str):
         return next((t for t in _LOG_ONLY_TEXTS if detail.startswith(t)), "other")
     return "other"
+
+
+def refusal_code(status: int, body: Any) -> str:
+    """The code of a Router refusal, from its status and its body.
+
+    A 403 has more than one cause: a credit cap, no seat, a closed organization.
+    The ``reason`` or the fixed text of the body names the cause. A caller that
+    holds a ``routed.RoutedRefusal`` passes its ``status`` and its ``body``.
+    """
+    if status == 403:
+        cap = _CAP_CODES.get(_reason_in(body) or "")
+        found = _refusal_text(body)
+        return cap or (found[1] if found else classify_status(status))
+    return classify_status(status)
 
 
 def _code_of(exc: BaseException) -> str | None:

@@ -43,8 +43,8 @@ baseline fails too, so a PR that removes a call lowers the baseline in the
 same PR. So the list only goes down.
 
 ``_ROUTER_SEAMS`` is not part of the ratchet. It names the one file that
-builds an OpenAI SDK client on purpose, to point it at OUR gateway. Its
-entry must match exactly, so a second client in that file fails too.
+builds the OpenAI SDK clients on purpose, to point them at OUR gateway. Its
+entry must match exactly, so one more client in that file fails too.
 
 A file that does not parse FAILS the test. It never skips. A skipped file is
 a file the fence does not read.
@@ -54,7 +54,7 @@ What the test cannot see (advisory)
 A call through ``getattr(litellm, name)``, a host built from parts at run
 time, and a third-party library that builds its own vendor client (mem0,
 graphiti-core). ``acb_memory._gateway_env`` holds the two libraries on the
-gateway, and ``test_background_ai_member.py`` holds their attribution.
+gateway, and ``test_memory_calls_send_proof.py`` holds their attribution.
 """
 
 from __future__ import annotations
@@ -159,16 +159,11 @@ _BASELINE: dict[str, _Entry] = {
     # ── Embeddings (§2.10 row 2). S5 step 2 moves them. The gateway's
     # /v1/embeddings door left this list in task 3553 (2449 S2, 2026-11-16):
     # it calls the Router through kb_index.embed.relay, and the OpenAI client
-    # and the openai import of main.py are gone.
+    # and the openai import of main.py are gone. capability.py left it in task
+    # 6801 (PLN-6c): it calls kb_index.embed.embed.
     "apps/services/gateway/gateway/main.py": _Entry(
         {"litellm verb acompletion": 1, "sdk litellm": 1},
         "The prompt-cache warm-up calls litellm, behind PROMPT_CACHE_PREWARM [2449 S2 and S3]",
-    ),
-    "apps/services/gateway/gateway/routes/tasks/capability.py": _Entry(
-        {"litellm verb aembedding": 1, "sdk litellm": 1},
-        "Capability embeddings call litellm.aembedding with the LLM key "
-        "against the gateway /v1/embeddings door, and the gate refuses that "
-        "key (S5 step 2) [2449 S2]",
     ),
     # ── Transcription (§2.10 rows 3 and 4). S5 steps 1 and 4.
     "packages/acb_stt/acb_stt/litellm_provider.py": _Entry(
@@ -308,11 +303,12 @@ _BASELINE: dict[str, _Entry] = {
 #: gateway. Not a ratchet: each entry must match exactly.
 _ROUTER_SEAMS: dict[str, _Entry] = {
     "packages/acb_llm/acb_llm/attribution.py": _Entry(
-        {"client AsyncOpenAI": 1, "sdk openai": 1},
+        {"client AsyncOpenAI": 1, "client OpenAI": 1, "sdk openai": 2},
         "attributed_openai builds the AsyncOpenAI client that every MAF agent "
-        "hands to OpenAIChatCompletionClient. Its base_url is a required "
-        "argument, and every caller passes the gateway /v1. The one "
-        "import openai serves that client",
+        "hands to OpenAIChatCompletionClient. attributed_openai_sync builds "
+        "the sync one for the chat model of Mem0 (PLN-6c, task 6801). The "
+        "base_url of each is a required argument, and every caller passes the "
+        "gateway /v1. Each import openai serves one client",
     ),
 }
 

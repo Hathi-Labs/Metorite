@@ -45,6 +45,7 @@ __all__ = [
     "BUILD",
     "attributed_copilot_provider",
     "attributed_openai",
+    "attributed_openai_sync",
     "attribution_headers",
     "build_key",
     "build_scope",
@@ -295,8 +296,8 @@ def attributed_copilot_provider(provider: dict[str, Any] | None) -> dict[str, An
     return {**provider, "headers": {**kept, **attribution_headers()}}
 
 
-async def _stamp(request: httpx.Request) -> None:
-    """The request hook. Adds what is missing and never overwrites.
+def _stamp_now(request: httpx.Request) -> None:
+    """The request hook of the sync client. Adds what is missing and never overwrites.
 
     ⚠️ **Never overwrites**, because a caller that set a header on purpose knows
     something the run context does not. The agents set ``X-CC-Agent`` to their
@@ -312,6 +313,11 @@ async def _stamp(request: httpx.Request) -> None:
                 request.headers[name] = value
     except Exception:
         pass
+
+
+async def _stamp(request: httpx.Request) -> None:
+    """The request hook of the async client. :func:`_stamp_now` is the rule."""
+    _stamp_now(request)
 
 
 async def _learn_served(response: httpx.Response) -> None:
@@ -385,4 +391,30 @@ def attributed_openai(
         api_key=api_key,
         default_headers=headers,
         http_client=http_client,
+    )
+
+
+def attributed_openai_sync(*, base_url: str, api_key: str) -> Any:
+    """The sync twin of :func:`attributed_openai`, for a library with sync code.
+
+    Mem0 is the one caller (PLN-6c, task 6801). Its chat model holds a sync
+    ``OpenAI`` client, and one Mem0 client serves the whole process. So the
+    member is never on the client. The hook reads the run context for EACH
+    request, as the async client does, on the thread that sends it.
+
+    ⚠️ **The thread must hold the run context.** ``asyncio.to_thread`` copies
+    it, and ``MemoryClient`` uses only that. A bare ``Thread`` or a
+    ``ThreadPoolExecutor`` does not copy it, and then the call names nobody.
+
+    ⚠️ **It has no ride-through and no budget stop.** Both are async transports
+    for an agent turn. A memory call is a background call, and a refusal ends it.
+
+    Fence: ``tests/unit/test_memory_calls_send_proof.py``.
+    """
+    import openai
+
+    return openai.OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        http_client=openai.DefaultHttpxClient(event_hooks={"request": [_stamp_now]}),
     )
