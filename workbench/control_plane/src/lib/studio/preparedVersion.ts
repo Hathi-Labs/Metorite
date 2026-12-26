@@ -180,7 +180,7 @@ export function staleLine(p: Pick<PreparedVersion, "staleViews" | "staleWorkflow
   const parts = [
     p.staleViews.length > 0 ? `Check these saved views: ${p.staleViews.join(", ")}.` : "",
     p.staleWorkflows.length > 0 ? `Check these workflows of yours: ${p.staleWorkflows.join(", ")}.` : "",
-    p.otherWorkflows > 0 ? `${plural(p.otherWorkflows, "workflow")} of other members ${p.otherWorkflows === 1 ? "starts" : "start"} on a table that goes.` : "",
+    p.otherWorkflows > 0 ? `${plural(p.otherWorkflows, "workflow")} of other members ${p.otherWorkflows === 1 ? "starts" : "start"} on something that goes.` : "",
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(" ") : null;
 }

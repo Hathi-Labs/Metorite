@@ -32,7 +32,7 @@ describe("the read", () => {
     expect(parsed({ labels: null }).removedTables).toEqual(["old"]);
     expect(p.installs.map((i) => installLine(i, p.version))).toEqual([
       "Your organization moves from version 3 to version 4.", "The group ops moves from version 2 to version 4."]);
-    expect(staleLine(p)).toBe("Check these saved views: My view. Check these workflows of yours: Mine. 1 workflow of other members starts on a table that goes.");
+    expect(staleLine(p)).toBe("Check these saved views: My view. Check these workflows of yours: Mine. 1 workflow of other members starts on something that goes.");
     // No label stands in a line of the consent: a label could hide what the app reaches.
     const wide = parsed({ labels: { gmail: "Notes", "gmail.send": "Notes: Text" },
       installs: [{ scope: "org", version: 3, widens: ["Sends through `gmail.send`.", "Needs the connection `gmail` with the org account."] }] });

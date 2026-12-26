@@ -135,6 +135,19 @@ def _unfit(when: Mapping[str, Any], fields: Iterable[FieldSpec]) -> str | None:
     return None
 
 
+def gone(when: Any, obj: Any) -> bool:
+    """True when no value of a record of *obj* can meet *when* (STU-MCP S3g). *obj* is the stored
+    list of the app. The field is not there, a rule fills it, a condition may not show it, or the
+    value does not fit it. The rights of the workflow owner are not a part of it. Pure."""
+    from gateway.routes.workflows.record_write import _must_hide
+
+    if not isinstance(when, Mapping) or set(when) != {"field", "value"}:
+        return True
+    field = next((f for f in obj.fields if f.key == when["field"]), None)
+    return (field is None or _must_hide(field, field.key) or field.key in obj.computed
+            or _unfit(when, obj.fields) is not None)
+
+
 async def save_problem(db: Any, *, member: str, org: str, config: dict[str, Any]) -> str | None:
     """Why *member* may not store the trigger *config* with its ``when``, or
     None. *member* is the owner of the workflow, who reads the app at each event

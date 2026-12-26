@@ -530,7 +530,7 @@ def _counts(plan: Plan) -> dict[str, dict[str, int]]:
 #: Each trigger of a workflow that names a table of the app.
 _TRIGGERS_SQL = (
     "SELECT w.name, lower(w.owner_email) = lower(:me), t.config->'filter'->>'object', "
-    "t.config->'filter'->>'timer' FROM workflow_triggers t JOIN workflows w "
+    "t.config->'filter'->>'timer', t.config->'filter'->'when' FROM workflow_triggers t JOIN workflows w "
     "ON w.id = t.workflow_id AND w.organization_id = t.organization_id "
     f"WHERE t.organization_id = {_BOUND_ORG} AND t.enabled AND w.status = 'published' "
     "AND t.config->'filter'->>'package_id' = :pid "
@@ -540,14 +540,20 @@ _TRIGGERS_SQL = (
 
 async def stale_triggers(db: Any, member: str, package_id: str,
                          objects: Sequence[Any]) -> list[dict[str, str | None]]:
-    """The workflows that start on a table or a timer that *objects* does not hold,
-    each as its table and its name (S3d). The name is None for a workflow of another
-    member. It reads only."""
+    """The workflows that start on a table or a timer that *objects* does not hold, or on a
+    value of a field that the stored tables cannot give (S3g). Each is its table and its name
+    (S3d). The name is None for a workflow of another member. The caller moved the tables
+    before. It reads only."""
+    from gateway.routes.workflows import record_condition
+
     rules = {str(o["name"]): {str(r.get("name")) for r in o.get("rules") or []} for o in objects}
+    rows = (await db.execute(text(_TRIGGERS_SQL), {"pid": package_id, "me": member})).all()
+    stored = ({o.name: o for o in await objects_store.list_objects(db, package_id)}
+              if any(when is not None for *_, when in rows) else {})
     return [{"object": str(obj), "name": str(name) if mine else None}
-            for name, mine, obj, timer in (await db.execute(
-                text(_TRIGGERS_SQL), {"pid": package_id, "me": member})).all()
-            if obj not in rules or (timer is not None and timer not in rules[obj])]
+            for name, mine, obj, timer, when in rows
+            if obj not in rules or (timer is not None and timer not in rules[obj])
+            or (when is not None and record_condition.gone(when, stored[obj]))]
 
 
 async def use(db: Any, backup_id: str, job: str, answer: Mapping[str, Any]) -> None:
