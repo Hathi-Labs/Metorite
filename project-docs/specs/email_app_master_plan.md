@@ -1046,7 +1046,8 @@ sends one SELECT, and one DELETE when a note ends.
   removal. The other direction still teaches, and so does each other label of the mail.
 - A note ends at the first read that shows its state. "Added" means that the mail wears the
   label. "Removed" means that it does not.
-- When the newest note of a label ends, the older note of that label ends too.
+- When a sync that began after the newest note of a label shows it, the older note of that
+  label ends too. An older read ends neither of the two.
 - A note also ends after the judgement of a sync that began more than 10 minutes after it.
   When the newest note of a label is that old, only that one judges.
 - Each note of the mailbox ends after 30 days.

@@ -20,6 +20,8 @@ Mutations this file catches (R7):
 * the end by age goes -> ``test_the_note_of_a_refused_push_ends_by_age``;
 * an older note outlives the newest one ->
   ``test_the_older_note_of_a_label_ends_with_the_newest``;
+* a read from before two changes ends both notes ->
+  ``test_two_opposite_changes_and_an_old_read_teach_nothing``;
 * the DELETE waits for a writer -> ``test_the_learner_waits_for_no_writer``;
 * the flag fails open, or a read or write runs with the flag off ->
   ``test_with_the_flag_off_no_statement_changes``;
@@ -415,6 +417,44 @@ async def test_an_old_removal_hides_no_later_add_of_the_member(
         w.member(pid, add=["Newsletter"])
         await w.sync()
         assert (w.patterns(), w.notes()) == (_ADDED, set())
+
+
+@_KINDS
+async def test_two_opposite_changes_and_an_old_read_teach_nothing(
+    db, monkeypatch, provider, kind,
+):
+    """(3) A sync reads the mail. The member takes the label off in Metorite
+    and puts it on again. The old read shows the label, so it looks like the
+    end of both changes. But the next sync reads between the two pushes."""
+    w = _world(db, monkeypatch, kind)
+    pid = w.arrive("Newsletter")
+    entered, release = asyncio.Event(), asyncio.Event()
+    cls = type(w.server.provider())
+    push = cls.set_labels
+
+    async def _slow(self: Any, *a: Any, **kw: Any) -> None:
+        entered.set()
+        await release.wait()
+        await push(self, *a, **kw)
+
+    async with _as_member(db, db.org_b):
+        await w.sync()
+        w.reads(pid)
+        async with _old_read(w):
+            await _patch(w, pid, remove_labels=["Newsletter"])
+            monkeypatch.setattr(cls, "set_labels", _slow)
+            late = asyncio.create_task(
+                _patch(w, pid, add_labels=["Newsletter"]))
+            await asyncio.wait_for(entered.wait(), 30)
+        try:
+            await w.sync()
+            assert (w.stored(pid), w.patterns()) == (set(), set())
+        finally:
+            release.set()
+            await asyncio.wait_for(late, 30)
+        await w.sync()
+        assert (w.stored(pid), w.patterns()) == ({"Newsletter"}, set())
+    assert w.notes() == set()
 
 
 # ── A note that nothing shows (criterion 7) ──────────────────────────────────

@@ -113,18 +113,20 @@ async def note(
 #: The open notes of the mails of a sync, oldest first, and each note of the
 #: mailbox that is 30 days old, with no ``pid``. ``old``: the sync began more
 #: than 10 minutes after the note, so its push landed long ago, or it never
-#: will. Two halves, because one OR read each mail of the mailbox.
+#: will. ``before``: the sync began after the note. Two halves, because one OR
+#: read each mail of the mailbox.
 _OPEN = text("""
     SELECT n.message_id, n.label, n.removed, n.created_at,
            m.provider_message_id AS pid,
            COALESCE(n.created_at < CAST(:started AS timestamptz)
-                                   - interval '10 minutes', false) AS old
+                                   - interval '10 minutes', false) AS old,
+           COALESCE(n.created_at <= CAST(:started AS timestamptz), true) AS before
       FROM email_messages m
       JOIN email_own_label_changes n ON n.message_id = m.id
      WHERE m.account_id = CAST(:aid AS uuid)
        AND m.provider_message_id = ANY(CAST(:pids AS text[]))
      UNION ALL
-    SELECT n.message_id, n.label, n.removed, n.created_at, NULL, true
+    SELECT n.message_id, n.label, n.removed, n.created_at, NULL, true, true
       FROM email_own_label_changes n
      WHERE n.account_id = CAST(:aid AS uuid)
        AND n.created_at < now() - interval '30 days'
@@ -151,9 +153,13 @@ def _judge(message: Any, label: str, notes: list[Any]) -> list[Any]:
     """Take *label* out of the moves of *message* in each direction that a note
     of *notes* names, oldest first. Returns the notes that end.
 
-    When the newest note is old, both changes landed long ago. A label that is
-    in the OLDER state then came from the member, so only the newest judges.
-    When the newest note ends, no older one can still show."""
+    *notes* holds one row, or one of each direction. When the newest one is
+    old, both changes landed long ago. A label in the OLDER state then came from
+    the member, so only the newest judges, and both end.
+
+    Both also end when a read from after the newest one shows it. An older read
+    shows the state from before BOTH, and the next read can still show the
+    state between them. So it ends neither."""
     newest = notes[-1]
     moves = getattr(message, "label_moves", None)
     if moves is not None:
@@ -161,9 +167,13 @@ def _judge(message: Any, label: str, notes: list[Any]) -> list[Any]:
         message.label_moves = tuple(
             names - {label} if removed in mute else names
             for removed, names in enumerate(moves))
-    wears = label in _names(getattr(message, "categories", None))
-    if newest.old or newest.removed != wears:
+    if newest.old:
         return notes
+    wears = label in _names(getattr(message, "categories", None))
+    if newest.removed != wears:
+        if len(notes) == 1 or newest.before:
+            return notes
+        return [n for n in notes if n.old]
     return [n for n in notes if n.old or n.removed != wears]
 
 
