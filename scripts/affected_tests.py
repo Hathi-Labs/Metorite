@@ -786,7 +786,8 @@ def r8_files(root: Path = ROOT) -> list[str]:
     """The unit test files that need a real database or a real Redis (R8).
 
     A file is an R8 file when its text holds ``_DB_GATE``, names an R8
-    variable, or names a ``tests/unit/_*.py`` helper that names one.
+    variable, or names a ``tests/unit/_*.py`` helper that names one. So is a
+    file that takes its skip from another test file (``_imported_gate_users``).
 
     Measured 2026-11-05 on a deploy.yml run with no database: 454 files
     skipped because an R8 variable was unset. ``_DB_GATE`` alone found 348
@@ -802,7 +803,134 @@ def r8_files(root: Path = ROOT) -> list[str]:
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
-    return sorted(t for t, body in tests.items() if found.search(body))
+    picked = {t for t, body in tests.items() if found.search(body)}
+    return sorted(picked | _imported_gate_users(tests, picked, found))
+
+
+_TEST_IMPORT = re.compile(r"\btests\.unit\b.*\btest_|^\s*from\s+\.|^\s*import\s+tests\.unit\.test_", re.MULTILINE)
+
+
+class _Names:
+    """What the top level of one test file defines and imports."""
+
+    def __init__(self, body: str) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            try:
+                tree = ast.parse(body.lstrip(chr(0xFEFF)))
+            except SyntaxError:
+                tree = ast.Module(body=[], type_ignores=[])
+        self.lines = body.splitlines()
+        self.defs: dict[str, ast.stmt] = {}
+        # Local name -> (test module, its name there). The name is None for a whole module.
+        self.imports: dict[str, tuple[str, str | None]] = {}
+        for node in tree.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                self.defs |= {t.id: node for t in targets if isinstance(t, ast.Name)}
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.defs[node.name] = node
+            elif isinstance(node, ast.Import):
+                self.imports |= {
+                    a.asname: (a.name.rsplit(".", 1)[1], None)
+                    for a in node.names
+                    if a.asname and a.name.startswith("tests.unit.test_")
+                }
+            elif isinstance(node, ast.ImportFrom):
+                full = node.module or ""
+                if node.level:
+                    full = "tests.unit" + (f".{full}" if full else "")
+                if full == "tests.unit":
+                    self.imports |= {
+                        a.asname or a.name: (a.name, None) for a in node.names if a.name.startswith("test_")
+                    }
+                elif full.startswith("tests.unit.test_"):
+                    module = full.rsplit(".", 1)[1]
+                    self.imports |= {a.asname or a.name: (module, a.name) for a in node.names}
+        self.attributes = (
+            {(n.value.id, n.attr) for n in ast.walk(tree)
+             if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in self.imports}
+            if any(name is None for _, name in self.imports.values()) else set()
+        )
+
+
+class _Gates:
+    """Finds the names of the test files that skip for an R8 reason."""
+
+    def __init__(self, tests: dict[str, str], picked: set[str], found: re.Pattern[str]) -> None:
+        self.tests, self.picked, self.found = tests, picked, found
+        self.files: dict[str, _Names] = {}
+        self.memo: dict[tuple[str, str], tuple[bool, bool]] = {}
+
+    def names_of(self, path: str) -> _Names:
+        if path not in self.files:
+            self.files[path] = _Names(self.tests[path])
+        return self.files[path]
+
+    def may_hold(self, path: str) -> bool:
+        """False when the text shows that the file holds and passes on no gate.
+        Then nobody parses it, because a parse of each test file is slow."""
+        return path in self.tests and (path in self.picked or bool(_TEST_IMPORT.search(self.tests[path])))
+
+    def state(self, path: str, name: str) -> tuple[bool, bool]:
+        """(the name reaches an R8 mark, the name is a gate)."""
+        key = (path, name)
+        if key not in self.memo:
+            self.memo[key] = (False, False)  # A cycle ends here.
+            if self.may_hold(path):
+                self.memo[key] = self._read(path, name)
+        return self.memo[key]
+
+    def _read(self, path: str, name: str) -> tuple[bool, bool]:
+        mod = self.names_of(path)
+        if name in mod.imports:
+            module, there = mod.imports[name]
+            return self.state(_test_path(module), there) if there is not None else (False, False)
+        node = mod.defs.get(name)
+        if node is None:
+            return False, False
+        # A class is a gate through its decorators and its bases, not its body.
+        nodes = [*node.decorator_list, *node.bases] if isinstance(node, ast.ClassDef) else [
+            *getattr(node, "decorator_list", []), node]
+        text = "\n".join("\n".join(mod.lines[n.lineno - 1 : n.end_lineno]) for n in nodes)
+        seen = [x for n in nodes for x in ast.walk(n)]
+        uses = {x.id for x in seen if isinstance(x, ast.Name)} | {x.arg for x in seen if isinstance(x, ast.arg)}
+        below = [self.state(path, u) for u in uses - {name}]
+        r8 = bool(self.found.search(text)) or any(r for r, _ in below)
+        skips = any(w in text for w in ("skipif", "pytest.skip(", "mark.skip"))
+        return r8, (r8 and skips) or any(g for _, g in below)
+
+    def used_by(self, path: str) -> bool:
+        """True when the file takes a gate from another test file."""
+        body = self.tests[path]
+        if not _TEST_IMPORT.search(body):
+            return False
+        near = {_test_path(m) for m in re.findall(r"\btest_\w+", body)}
+        if not any(self.may_hold(n) for n in near - {path}):
+            return False
+        mod = self.names_of(path)
+        wanted = {(m, n) for m, n in mod.imports.values() if n is not None}
+        wanted |= {(mod.imports[local][0], attr) for local, attr in mod.attributes}
+        return any(self.state(_test_path(m), n)[1] for m, n in wanted)
+
+
+def _test_path(module: str) -> str:
+    return f"{TESTS.as_posix()}/{module}.py"
+
+
+def _imported_gate_users(tests: dict[str, str], picked: set[str], found: re.Pattern[str]) -> set[str]:
+    """The test files that skip through a gate of ANOTHER test file (task 6892).
+
+    ``from tests.unit.test_x import pytestmark`` skips the whole file, and the
+    file names no R8 mark. On 2026-12-26 one such file was not in the list, so
+    each batch of main was red until a docstring named the variable.
+
+    A gate is a name that skips for an R8 reason: a ``skipif`` mark, a function
+    that calls ``pytest.skip``, or a class or a fixture that uses one of these.
+    A name that only holds text or a helper is no gate, so an import of it adds
+    nothing to the release. This follows an import over more than one file."""
+    gates = _Gates(tests, picked, found)
+    return {t for t in tests if t not in picked and gates.used_by(t)}
 
 
 def r8_gate_files(root: Path = ROOT) -> list[str]:

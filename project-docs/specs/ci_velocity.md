@@ -422,6 +422,10 @@ nowhere before production.
 - `r8_files()` in `affected_tests.py` is the one rule for an R8 file. The
   file holds `_DB_GATE`, names an R8 variable, or names a
   `tests/unit/_*.py` helper that names one.
+- A file that takes its skip from ANOTHER test file is an R8 file too, over any
+  number of steps (task 6892, 2026-12-26). An example is
+  `from tests.unit.test_x import pytestmark`. An import of a helper or a text
+  adds no file. Fence: `test_r8_files_follow_a_gate_that_another_test_file_holds`.
 - That rule found all 454 files that skipped for an unset R8 variable in
   deploy run 41951395371. `_DB_GATE` alone found 348.
 - `r8_gate_files()` leaves out the process fences. pytest's `--ignore` does
