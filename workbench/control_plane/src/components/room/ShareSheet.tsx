@@ -374,7 +374,8 @@ export function ShareSheet({
                       <span className="font-medium text-foreground">
                         {capabilityLabel(c.capability)}
                       </span>{" "}
-                      — {c.missingFor.map((m) => m.split("@")[0]).join(", ")}{" "}
+                      — {c.missingFor.slice(0, 5).map((m) => m.split("@")[0]).join(", ")}
+                      {c.missingFor.length > 5 ? ` +${c.missingFor.length - 5} more` : ""}{" "}
                       {c.missingFor.length === 1 ? "does not" : "do not"} have it
                     </li>
                   ))}
