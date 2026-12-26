@@ -708,8 +708,9 @@ async def read_prepared(package_id: str, backup_id: str,
             "installs": installs, "app_reads": reads, "apps": apps, "shared_people": shared,
             "removed_objects": waits["remove_objects"],
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
-            # SHARE-2c-2: what the press opens, as the answer of a publish names it.
-            "sync": {**{k: v for k, v in waits["answer"]["sync"].items() if k in ("revealed", "lowered")},
+            # SHARE-2c-2: what the press opens, as the answer of a publish names it (`exported`: BRAIN-9d).
+            "sync": {**{k: v for k, v in waits["answer"]["sync"].items()
+                        if k in ("revealed", "lowered", "exported")},
                      # Task 6886: computed now, because an older gateway stored no such list.
                      "chat_readers": [list(r) for r in raw_chat_opened(*sides)]},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.

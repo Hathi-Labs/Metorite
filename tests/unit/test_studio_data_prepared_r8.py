@@ -592,6 +592,22 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
     assert folds == []
 
 
+def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(world) -> None:  # noqa: F811
+    """BRAIN-9d. The owner sees a new export before the press. Mutations: no ``exported`` in the
+    read, or the prepared version stands for the live one in ``_land`` -> red."""
+    async def go() -> Any:
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: d.update(exports=[{"object": "invoice", "fields": ["title"]}]))
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        seen = _ok(await _read(world, bid))
+        _ok(await _press(world, bid, seen))
+        return seen
+
+    assert _run(world, go)["sync"] == {"exported": [["invoice", "title"]], "chat_readers": []}
+
+
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811
     """BRAIN-9a. The owner agrees to a read of another app, so the box gets its name and owner."""
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)

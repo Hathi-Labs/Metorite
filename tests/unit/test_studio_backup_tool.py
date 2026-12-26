@@ -374,6 +374,18 @@ async def test_a_prepared_version_is_read_and_the_member_presses(gw, card) -> No
     assert card.shown == [] and gw.writes() == []
 
 
+async def test_a_prepared_version_names_the_ai_chat_and_what_other_apps_can_read(gw, card) -> None:
+    """Task 6886 and BRAIN-9d. Mutation: no ``exported`` in ``_bkp_change`` -> red."""
+    gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "chat_readers": [["wage", "hr", "bonus"]],
+                                  "exported": [["visit", "title"]]})
+    said = _block((await _call("prepared"))["prepared"])
+    for words in ("The role «hr» will read the field «bonus» in «Pay» («wage») in the AI chat too.",
+                  "Other apps can read the field «title» in «Visits» («visit»), with the access of the person"):
+        assert words in said, words
+    gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "exported": [["visit"]]})
+    assert (await _call("prepared"))["ok"] is False
+
+
 @pytest.mark.parametrize(("over", "words"), [
     ({"data_changed": True}, st._BKP_MOVED), ({"can_install": False}, st._BKP_NO_RIGHT),
     ({"needs_approval": True}, st._BKP_ASKS)])

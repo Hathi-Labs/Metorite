@@ -15978,11 +15978,11 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     if not isinstance(sync, dict) or not isinstance(labels, dict):
         return None
     parts = (sync.get("revealed", []), sync.get("lowered", []), raw.get("more_roles", []),
-             sync.get("chat_readers", []))
+             sync.get("chat_readers", []), sync.get("exported", []))
     closed = raw.get("closed_objects", [])
     if not all(isinstance(p, list) and all(
             isinstance(r, (list, tuple)) and len(r) == size and all(isinstance(x, str) for x in r)
-            for r in p) for p, size in zip(parts, (3, 4, 2, 3), strict=True)):
+            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2), strict=True)):
         return None
     if not isinstance(closed, list) or not all(isinstance(t, str) for t in closed):
         return None
@@ -16005,6 +16005,9 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
     out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
             + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
+    # BRAIN-9d. Only a prepared version names it.
+    out += [f"Other apps can read {field(table, key)}, with the access of the person who uses them."
+            for table, key in parts[4]]
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
                   for t in closed]
 
