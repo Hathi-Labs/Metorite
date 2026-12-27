@@ -112,6 +112,7 @@ import {
   waitingLine,
   type SeatWords,
 } from "./lib/seatTiers";
+import { NOBODY_WAITS, waitsFor, type SeatWaiting } from "./lib/seatWaiting";
 
 /** The read, in one place. Any failure to answer is `error`, never a throw. */
 export async function readSeats(fetchImpl: typeof fetch = fetch): Promise<SeatRead> {
@@ -165,7 +166,7 @@ export default function SeatsTab({
   members,
   loading,
   onChanged,
-  waiting = 0,
+  waiting = NOBODY_WAITS,
   onOpenMembers = () => {},
 }: {
   /** The gateway roster the parent already loaded. One read, two tabs. */
@@ -173,8 +174,8 @@ export default function SeatsTab({
   loading: boolean;
   /** Refetch the parent's roster after a write. */
   onChanged: () => Promise<void> | void;
-  /** SGN-7: how many members wait for a seat. It comes from the tenant plane. */
-  waiting?: number;
+  /** SGN-7: who waits for a seat. It comes from the tenant plane. */
+  waiting?: SeatWaiting;
   /** Open the Members tab, where Remove frees a seat. */
   onOpenMembers?: () => void;
 }) {
@@ -286,7 +287,7 @@ export function SeatsView({
   onRetry,
   onDismiss,
   onWrite,
-  waiting = 0,
+  waiting = NOBODY_WAITS,
   onOpenMembers = () => {},
 }: {
   plane: SeatPlane;
@@ -306,13 +307,17 @@ export function SeatsView({
     body: unknown,
     words: (status: number, payload: unknown) => SeatWords,
   ) => void;
-  waiting?: number;
+  waiting?: SeatWaiting;
   onOpenMembers?: () => void;
 }) {
   return (
     <div className="flex flex-col gap-4">
       {/* SGN-7: above each state of the seat plane. Most admins read the 403. */}
-      <SeatWaitingNotice count={waiting} onOpenMembers={onOpenMembers} />
+      <SeatWaitingNotice
+        count={waiting.count}
+        seatsHidden={plane.view === "restricted"}
+        onOpenMembers={onOpenMembers}
+      />
       <SeatsBody
         view={plane.view}
         data={plane.data}
@@ -324,6 +329,7 @@ export function SeatsView({
         canManage={canManage}
         onRetry={onRetry}
         onWrite={onWrite}
+        waiting={waiting}
       />
       {/* Under the rows, so a result never moves them (M1). It sticks to the
           foot of the page, so a member far down the list still reads it. The two
@@ -382,9 +388,11 @@ function SeatsBody({
   canManage,
   onRetry,
   onWrite,
+  waiting,
 }: {
   view: SeatPlane["view"];
   data: SeatPlane["data"];
+  waiting: SeatWaiting;
 } & Pick<
   React.ComponentProps<typeof SeatsView>,
   "members" | "loading" | "busy" | "zone" | "listRef" | "canManage" | "onRetry" | "onWrite"
@@ -544,6 +552,7 @@ function SeatsBody({
             const row = tierRow(all, tiers);
             const change = changeFor(row, data?.changes ?? []);
             const who = row.displayName;
+            const waits = waitsFor(waiting, row.email);
             return (
               <SeatRowCard
                 key={row.email}
@@ -563,7 +572,8 @@ function SeatsBody({
                     releaseWriteWords(s, p, who, slug, plan, tiers, change),
                   );
                 }}
-                badge={seatBadge(all, tiers)}
+                badge={seatBadge(all, tiers, waits)}
+                waitsForSeat={waits}
                 waiting={change ? waitingLine(change, tiers, day, data?.readAt ?? 0) : null}
                 blocked={change?.blocked ?? false}
                 moves={tierOptions(row, tiers, change, canManage, grid)}
@@ -596,6 +606,7 @@ export function SeatRowCard({
   onAssign,
   onRelease,
   badge,
+  waitsForSeat = false,
   waiting,
   blocked,
   moves,
@@ -611,8 +622,10 @@ export function SeatRowCard({
   locked: boolean;
   onAssign: () => void;
   onRelease: () => void;
-  /** "Unassigned", "Seated" or the name of the tier. */
+  /** "Unassigned", "Waits for a seat", "Seated" or the name of the tier. */
   badge: string;
+  /** SGN-7: this member signed in, and no seat was free for them. */
+  waitsForSeat?: boolean;
   /** The line of the tier change that waits, or null. */
   waiting: string | null;
   /** The change is due and the lower tier is full. */
@@ -686,7 +699,9 @@ export function SeatRowCard({
         className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${
           seated
             ? "border-primary/40 text-primary"
-            : "border-border text-muted-foreground"
+            : waitsForSeat
+              ? "border-warning/40 text-warning"
+              : "border-border text-muted-foreground"
         }`}
         title={seated && badge === "Seated" ? row.seats.join(", ") : undefined}
       >

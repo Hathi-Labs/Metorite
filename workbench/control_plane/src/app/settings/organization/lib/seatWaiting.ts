@@ -5,23 +5,27 @@
  *
  * Fence: `seatWaiting.test.tsx`.
  */
-export type SeatWaiting = { count: number; emails: ReadonlySet<string> };
+/** Each person who waits: the address in lower case, and the ISO time of the first refusal. */
+export type SeatWaiting = { count: number; since: ReadonlyMap<string, string> };
 
 /** Nobody waits, the flag is off, or the first read did not answer. */
-export const NOBODY_WAITS: SeatWaiting = { count: 0, emails: new Set() };
+export const NOBODY_WAITS: SeatWaiting = { count: 0, since: new Map() };
 
 export const WAITING_URL = "/api/admin/members/waiting";
+
+/** The mark of a person who waits, on their row of the Seat assignments tab. */
+export const WAITS_LABEL = "Waits for a seat";
 
 /** The answer of the route, or null for a shape that this build cannot read. */
 export function readWaiting(payload: unknown): SeatWaiting | null {
   const people = (payload as { people?: unknown } | null)?.people;
   if (!Array.isArray(people)) return null;
-  const emails = new Set<string>();
-  for (const p of people) {
-    const email = (p as { email?: unknown } | null)?.email;
-    if (typeof email === "string" && email) emails.add(email.toLowerCase());
+  const since = new Map<string, string>();
+  for (const p of people as ({ email?: unknown; waiting_since?: unknown } | null)[]) {
+    if (typeof p?.email !== "string" || !p.email) continue;
+    since.set(p.email.toLowerCase(), typeof p.waiting_since === "string" ? p.waiting_since : "");
   }
-  return { count: emails.size, emails };
+  return { count: since.size, since };
 }
 
 /**
@@ -38,7 +42,12 @@ export async function fetchWaiting(): Promise<SeatWaiting | null> {
 }
 
 export function waitsFor(waiting: SeatWaiting, email: string): boolean {
-  return waiting.emails.has(email.toLowerCase());
+  return waiting.since.has(email.toLowerCase());
+}
+
+/** The ISO time from which this person waits, or "" when the answer has none. */
+export function waitingSince(waiting: SeatWaiting, email: string): string {
+  return waiting.since.get(email.toLowerCase()) ?? "";
 }
 
 /** "1 person waits for a seat", "2 people wait for a seat". */

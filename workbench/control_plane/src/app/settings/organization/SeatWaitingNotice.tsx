@@ -8,7 +8,9 @@
  * `SeatsTab` draws it above every state of the seat plane, because most admins
  * read the 403 state there. The words hold for each tier: a person on Pro waits
  * while a Standard seat is free. "Add seats" opens the billing page and promises
- * no purchase. The act that frees a seat is Remove, on the Members tab.
+ * no purchase. The act that frees a seat is Remove, on the Members tab, and it
+ * helps only when that member holds a seat on the same plan. An admin who reads
+ * the 403 cannot see who holds a seat, so `seatsHidden` names who can.
  *
  * Fence: `seatWaiting.test.tsx`.
  */
@@ -18,7 +20,16 @@ import { statusAccent } from "@/lib/statusAccent";
 
 import { waitingTitle } from "./lib/seatWaiting";
 
-export default function SeatWaitingNotice({ count, onOpenMembers }: { count: number; onOpenMembers: () => void }) {
+export default function SeatWaitingNotice({
+  count,
+  seatsHidden = false,
+  onOpenMembers,
+}: {
+  count: number;
+  /** The seat plane answered 403, so this admin cannot see who holds a seat. */
+  seatsHidden?: boolean;
+  onOpenMembers: () => void;
+}) {
   if (count < 1) return null;
   return (
     <section
@@ -36,10 +47,15 @@ export default function SeatWaitingNotice({ count, onOpenMembers }: { count: num
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-foreground">{waitingTitle(count)}</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            They signed in, and no seat on their plan was free. Add a seat, or remove a member to
-            free the seat of that member. Each person who waits can then check again on the sign-in
+            They signed in, and no seat on their plan was free. Add a seat, or remove a member who
+            holds a seat on the same plan. Each person who waits can then check again on the sign-in
             page.
           </p>
+          {seatsHidden && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Only the founder of this organization can see which members hold a seat.
+            </p>
+          )}
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">

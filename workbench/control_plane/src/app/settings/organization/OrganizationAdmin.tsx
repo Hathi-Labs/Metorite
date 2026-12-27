@@ -45,7 +45,7 @@
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import FilterPills from "@/components/FilterPills";
 import Tabs from "@/components/Tabs";
@@ -76,7 +76,14 @@ import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
 import { orgTabFromSearch } from "./lib/orgTab";
-import { NOBODY_WAITS, fetchWaiting, waitingTitle, waitsFor, type SeatWaiting } from "./lib/seatWaiting";
+import {
+  NOBODY_WAITS,
+  fetchWaiting,
+  waitingSince,
+  waitingTitle,
+  waitsFor,
+  type SeatWaiting,
+} from "./lib/seatWaiting";
 import { USAGE_CAPABILITY } from "./lib/usageTable";
 import { useUsageReport } from "./lib/useUsageReport";
 import { hasCapability } from "@/lib/access";
@@ -378,19 +385,31 @@ export default function OrganizationAdmin() {
    */
   const viewerEmail = access.email;
 
+  /** The number of the newest waiting read. The answer of an older one is dropped. */
+  const waitingRead = useRef(0);
+  /**
+   * SGN-7: the waiting list, read apart from the roster. It goes to the tenant
+   * plane by its own route, so a slow or a failed read must not hold the
+   * members back. `fetchWaiting` never throws.
+   */
+  const loadWaiting = useCallback(async () => {
+    const mine = (waitingRead.current += 1);
+    const answer = await fetchWaiting();
+    if (answer && mine === waitingRead.current) setSeatWaiting(answer);
+  }, []);
+
   const load = useCallback(async () => {
+    void loadWaiting();
     try {
       // The fetch goes first so no setState runs synchronously in the mount
       // effect — clearing the error afterwards is equivalent and avoids a
       // cascading render.
-      const [m, r, q, w] = await Promise.all([
+      const [m, r, q] = await Promise.all([
         fetch(ROSTER_URL, { cache: "no-store" }),
         fetch("/api/admin/roles", { cache: "no-store" }),
         fetch("/api/admin/members/requests", { cache: "no-store" }),
-        fetchWaiting(),
       ]);
       setError("");
-      if (w) setSeatWaiting(w);
       if (!m.ok) {
         const body = await m.json().catch(() => ({}));
         throw new Error(body.detail ?? `Failed to load members (${m.status})`);
@@ -418,7 +437,7 @@ export default function OrganizationAdmin() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadWaiting]);
 
   useEffect(() => {
     // Wrapped rather than called directly: the effect must not reach a
@@ -794,7 +813,7 @@ export default function OrganizationAdmin() {
             members={members}
             loading={loading}
             onChanged={load}
-            waiting={seatWaiting.count}
+            waiting={seatWaiting}
             onOpenMembers={() => {
               setFilter("all");
               setTab("members");
@@ -820,6 +839,7 @@ export default function OrganizationAdmin() {
                 key={m.email}
                 member={m}
                 waitsForSeat={waitsFor(seatWaiting, m.email)}
+                waitsSince={waitingSince(seatWaiting, m.email)}
                 roles={roles}
                 viewerEmail={viewerEmail}
                 setStatus={setStatus}
@@ -889,6 +909,7 @@ export default function OrganizationAdmin() {
 function MemberRow({
   member,
   waitsForSeat,
+  waitsSince,
   roles,
   viewerEmail,
   setStatus,
@@ -898,6 +919,8 @@ function MemberRow({
   member: Member;
   /** SGN-7: this member signed in, and no seat was free for them. */
   waitsForSeat: boolean;
+  /** The ISO time from which they wait, or "". */
+  waitsSince: string;
   roles: Role[];
   /** The signed-in member's address, from `/auth/me`. */
   viewerEmail: string;
@@ -961,7 +984,9 @@ function MemberRow({
           }
         >
           {/* "never signed in" is not true of a person who waits. */}
-          {waitsForSeat ? "waits for a seat" : STATUS_LABELS[member.status]}
+          {waitsForSeat
+            ? `waits for a seat${waitsSince ? ` since ${when(waitsSince)}` : ""}`
+            : STATUS_LABELS[member.status]}
         </span>
       </div>
 

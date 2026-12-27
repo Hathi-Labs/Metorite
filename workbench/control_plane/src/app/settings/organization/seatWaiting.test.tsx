@@ -12,27 +12,37 @@ vi.mock("@/components/AccessProvider", () => ({
 
 import SeatWaitingNotice from "./SeatWaitingNotice";
 import { SeatsView } from "./SeatsTab";
-import type { SeatPlane } from "./lib/seatPlane";
+import { FIRST_LOAD, afterRead, seatData, type SeatPlane } from "./lib/seatPlane";
 import {
   NOBODY_WAITS,
   WAITING_URL,
   fetchWaiting,
   readWaiting,
+  waitingSince,
   waitingTitle,
   waitsFor,
+  type SeatWaiting,
 } from "./lib/seatWaiting";
+import { seatBadge } from "./lib/seatTiers";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 const PLANES = ["loading", "ready", "unconfigured", "restricted", "ambiguous", "error"] as const;
 
-const tab = (view: string, waiting?: number) =>
+/** `n` people who wait. */
+const waits = (n: number): SeatWaiting => ({
+  count: n,
+  since: new Map(Array.from({ length: n }, (_, i) => [`p${i}@example.com`, "2026-12-27T09:00:00Z"])),
+});
+const FOUNDER_LINE = "Only the founder of this organization can see which members hold a seat.";
+
+const tab = (view: string | SeatPlane, waiting?: SeatWaiting, members: never[] = []) =>
   renderToStaticMarkup(
     createElement(SeatsView, {
-      plane: { view, data: null, stale: false } as unknown as SeatPlane,
+      plane: (typeof view === "string" ? { view, data: null, stale: false } : view) as SeatPlane,
       said: null,
-      members: [],
+      members,
       loading: false,
       busy: "",
       zone: "UTC",
@@ -47,11 +57,13 @@ const tab = (view: string, waiting?: number) =>
 // `restricted` is the 403 that most admins read. `unconfigured` is the 503.
 describe.each(PLANES)("the Seat assignments tab with the seat plane %s", (view) => {
   it("shows the count, Add seats and Free a seat", () => {
-    const html = tab(view, 2);
+    const html = tab(view, waits(2));
     const words = text(html);
     expect(words).toContain("2 people wait for a seat");
     expect(words).toContain("no seat on their plan was free");
-    expect(words).toContain("remove a member to free the seat of that member");
+    expect(words).toContain("remove a member who holds a seat on the same plan");
+    // Only the 403 hides who holds a seat from this admin.
+    expect(words.includes(FOUNDER_LINE)).toBe(view === "restricted");
     expect(html).toMatch(/<a[^>]*href="\/settings\/billing"[^>]*>Add seats<\/a>/);
     expect(html).toMatch(/<a[^>]*href="\/settings\/organization\?tab=members"[^>]*>Free a seat<\/a>/);
     // It comes first, and it does not name Suspend: that act frees no seat.
@@ -60,10 +72,11 @@ describe.each(PLANES)("the Seat assignments tab with the seat plane %s", (view) 
   });
 
   // The gateway answers zero with the flag off, so this is the page of today.
-  it.each([0, undefined])("draws nothing more with %s waiting", (count) => {
-    expect(tab(view, count)).toBe(tab(view));
-    expect(tab(view, count)).not.toContain("wait for a seat");
-    expect(tab(view, count)).not.toContain("data-seat-waiting-notice");
+  it.each([["zero", NOBODY_WAITS], ["nothing", undefined]])("draws nothing more with %s waiting", (_name, who) => {
+    expect(tab(view, who)).toBe(tab(view));
+    expect(tab(view, who)).not.toContain("wait for a seat");
+    expect(tab(view, who)).not.toContain(FOUNDER_LINE);
+    expect(tab(view, who)).not.toContain("data-seat-waiting-notice");
   });
 });
 
@@ -84,13 +97,44 @@ it("counts in plain words", () => {
   expect(waitingTitle(2)).toBe("2 people wait for a seat");
 });
 
+describe("the badge of a row on the Seat assignments tab", () => {
+  const row = (...seats: string[]) => ({ email: "a@b.c", displayName: "A", status: "invited", seats }) as never;
+  const TIERS = [
+    { plan_slug: "core", display_name: "Standard", rank: 1 },
+    { plan_slug: "pro", display_name: "Pro", rank: 2 },
+  ];
+  it.each([[[]], [TIERS]])("says that the person waits, until a seat is assigned (%#)", (tiers) => {
+    expect(seatBadge(row(), tiers, true)).toBe("Waits for a seat");
+    expect(seatBadge(row(), tiers)).toBe("Unassigned");
+    expect(seatBadge(row("core"), tiers, true)).toBe(seatBadge(row("core"), tiers));
+  });
+});
+
+it("marks the row of the person who waits, and no other row", () => {
+  const person = (email: string, display_name: string) =>
+    ({ id: email, email, display_name, status: "invited", roles: [], groups: [], overrides: [] }) as never;
+  const plan = { plan_slug: "core", purchased: 5, assigned: 5, available: 0, oversubscribed: false };
+  const plane = afterRead(FIRST_LOAD, { state: "ready", data: seatData({ plans: [plan], members: [] }, 0) });
+  const html = tab(plane, waits(1), [person("p0@example.com", "Pia"), person("kim@example.com", "Kim")]);
+  const [pia, kim] = html.split("data-seat-row=").slice(1).map(text);
+  expect(pia).toContain("Waits for a seat");
+  expect(pia).not.toContain("Unassigned");
+  expect(kim).toContain("Unassigned");
+  expect(kim).not.toContain("Waits for a seat");
+});
+
 describe("the read", () => {
   it("takes the addresses, and matches a member in any case", () => {
-    const got = readWaiting({ count: 2, people: [{ email: "Dana@Example.com" }, { email: "lee@example.com" }] })!;
+    const got = readWaiting({
+      count: 2,
+      people: [{ email: "Dana@Example.com", waiting_since: "2026-12-27T09:00:00Z" }, { email: "lee@example.com" }],
+    })!;
     expect(got.count).toBe(2);
     expect(waitsFor(got, "dana@example.com")).toBe(true);
     expect(waitsFor(got, "kim@example.com")).toBe(false);
     expect(waitsFor(NOBODY_WAITS, "dana@example.com")).toBe(false);
+    expect(waitingSince(got, "DANA@example.com")).toBe("2026-12-27T09:00:00Z");
+    expect(waitingSince(got, "lee@example.com")).toBe("");
   });
 
   it.each([null, undefined, "x", {}, { count: 3 }, { people: "x" }])("is null for the shape %j", (body) => {
