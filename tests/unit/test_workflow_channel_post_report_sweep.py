@@ -18,6 +18,15 @@ the sweep files that text. Done-when → test:
 | 3. The migration applies and runs again | ``test_migration_795_adds_one_nullable_text_and_no_grant`` | ``test_3d_dw3_digest_text_is_a_nullable_text_and_795_runs_again`` |
 | 4. The column widens no reader | ``test_only_the_sweep_read_names_digest_text`` | ``test_3d_dw4_digest_text_has_the_readers_of_its_table`` |
 
+CH-TEAM-3e (task 6450) clears the text of a row older than the lookback,
+with no migration. Done-when → test:
+
+| # | Here | R8 file |
+|---|---|---|
+| 1. A row older than 24 h has no text after one pass | ``test_3e_the_clear_takes_the_complement_of_the_lookback``, ``test_3e_the_sweep_clears_each_open_org_after_its_reports`` | ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
+| 2. A row inside the lookback keeps its text for the report | ``test_3e_the_clear_takes_the_complement_of_the_lookback`` | ``test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report`` |
+| Dark, and a fault | ``test_3e_an_org_off_the_lists_gets_no_clear``, ``test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org``, ``test_3e_a_fault_of_the_read_still_clears_the_org`` | ``test_3e_an_org_off_the_lists_keeps_its_text`` |
+
 This file needs no database. The R8 half, with a real run, the real claim
 under FORCE RLS and a second org, is
 ``tests/unit/test_workflow_channel_post_report_sweep_r8.py``.
@@ -43,6 +52,11 @@ the named tests red. Then it was reverted.
 | F14 | ``_RECENT_SQL`` reads ``digest_text`` | ``test_only_the_sweep_read_names_digest_text``, ``test_open_reports_reads_the_stored_text`` |
 | F15 | ``_CLAIM_REPORT_SQL`` keeps ``digest_text`` after the report | ``test_the_claim_is_one_conditional_update_of_the_run_and_the_node``, ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep``. The digest R8 ``test_act_and_report_*`` |
 | F16 | ``_FINISH_SQL`` keeps ``digest_text`` on a ``failed`` row | ``test_only_the_sweep_read_names_digest_text``. R8 ``test_3d_a_failed_send_clears_the_text`` |
+| F17 | ``_CLEAR_STALE_TEXT_SQL`` takes ``<`` for ``<=`` | ``test_3e_the_clear_takes_the_complement_of_the_lookback``. No R8 test sits on the exact bound |
+| F18 | ``_CLEAR_STALE_TEXT_SQL`` drops the lookback bound | ``test_3e_the_clear_takes_the_complement_of_the_lookback``. R8 ``test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report`` |
+| F19 | ``scan_channel_reports`` drops the call of ``_clear_stale_texts`` | ``test_3e_the_sweep_clears_each_open_org_after_its_reports``. R8 ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
+| F20 | ``_clear_stale_texts`` drops its ``try`` | ``test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org`` |
+| F21 | The call of ``_clear_stale_texts`` moves into ``_report_org``, after the reports | ``test_3e_a_fault_of_the_read_still_clears_the_org`` |
 """
 
 from __future__ import annotations
@@ -243,14 +257,18 @@ def test_migration_795_adds_one_nullable_text_and_no_grant() -> None:
 def test_only_the_sweep_read_names_digest_text() -> None:
     """The text holds the task titles that the owner's scope reads. In
     ``posts.py`` only the INSERT of the claim and the read of the sweep give
-    it a value or read it. The claim of the report and the finish only set
-    it to NULL. In the gateway, only ``posts.py`` and ``channel_post.py``
+    it a value or read it. The claim of the report, the finish and the
+    clear of an old row (CH-TEAM-3e) only set it to NULL. In the gateway, only ``posts.py`` and ``channel_post.py``
     name it, so no route, export or node result reads it. Mutant F14 goes
     red here."""
     named = sorted(name for name, value in vars(posts).items()
                    if name.endswith("_SQL") and isinstance(value, str)
                    and "digest_text" in value)
-    assert named == ["_CLAIM_REPORT_SQL", "_FINISH_SQL", "_INSERT_SQL", "_OPEN_REPORTS_SQL"]
+    assert named == ["_CLAIM_REPORT_SQL", "_CLEAR_STALE_TEXT_SQL", "_FINISH_SQL",
+                     "_INSERT_SQL", "_OPEN_REPORTS_SQL"]
+    clear = " ".join(posts._CLEAR_STALE_TEXT_SQL.split())
+    assert clear.count("digest_text") == 2
+    assert "SET digest_text = NULL WHERE" in clear and "digest_text IS NOT NULL" in clear
     claim = " ".join(posts._CLAIM_REPORT_SQL.split())
     assert claim.count("digest_text") == 1 and "digest_text = NULL" in claim
     finish = " ".join(posts._FINISH_SQL.split())
@@ -303,12 +321,14 @@ def test_open_reports_reads_the_stored_text() -> None:
 
 def _sweep(monkeypatch: pytest.MonkeyPatch, *, allowed: set[str],
            rows: dict[str, list[Any]], faults: set[str] | None = None,
-           org_fault: set[str] | None = None) -> dict[str, Any]:
+           org_fault: set[str] | None = None,
+           clear_fault: set[str] | None = None) -> dict[str, Any]:
     """``scheduler.scan_channel_reports`` with fake sessions. *rows* gives
     the open rows of each org. *faults* names the row ids whose report
-    raises. *org_fault* names the orgs whose read raises."""
+    raises. *org_fault* names the orgs whose read raises. *clear_fault*
+    names the orgs whose text clear (CH-TEAM-3e) raises."""
     seen: dict[str, Any] = {"events": [], "reads": [], "filed": [], "bumped": [],
-                            "warned": []}
+                            "warned": [], "cleared": []}
 
     async def _orgs() -> list[str]:
         return [ORG, ORG_B]
@@ -327,6 +347,13 @@ def _sweep(monkeypatch: pytest.MonkeyPatch, *, allowed: set[str],
         if db.org in (org_fault or set()):
             raise RuntimeError("the read failed")
         return list(rows.get(db.org, []))
+
+    async def _clear(db: Any, **kw: Any) -> int:
+        seen["events"].append(("clear", db.org))
+        if db.org in (clear_fault or set()):
+            raise RuntimeError("the clear failed")
+        seen["cleared"].append((db.org, kw))
+        return 1
 
     async def _report(db: Any, row: Any) -> bool:
         if row.id in (faults or set()):
@@ -348,6 +375,7 @@ def _sweep(monkeypatch: pytest.MonkeyPatch, *, allowed: set[str],
     monkeypatch.setattr(channel_post, "org_allowed", _allowed)
     monkeypatch.setattr(scheduler, "_tenant_session", _session)
     monkeypatch.setattr(posts, "open_reports", _open)
+    monkeypatch.setattr(posts, "clear_stale_texts", _clear)
     monkeypatch.setattr(channel_post, "report_open_post", _report)
     monkeypatch.setattr(park, "bump_owner_my_day", _bump)
     monkeypatch.setattr(scheduler, "_log", _Log())
@@ -375,8 +403,8 @@ def test_the_sweep_passes_the_grace_and_the_lookback(monkeypatch) -> None:
 def test_each_row_gets_its_own_session_and_a_bump_after_it(monkeypatch) -> None:
     seen = _sweep(monkeypatch, allowed={ORG},
                   rows={ORG: [_row(rid="row-1"), _row(rid="row-2")]})
-    # One session reads, then one session for each row.
-    assert [e for e in seen["events"] if e[0] == "session"] == [("session", ORG)] * 3
+    # One session reads, one session for each row, then one clears (3e).
+    assert [e for e in seen["events"] if e[0] == "session"] == [("session", ORG)] * 4
     assert seen["filed"] == [(ORG, "row-1"), (ORG, "row-2")]
     assert seen["bumped"] == [(ORG, OWNER), (ORG, OWNER)]
 
@@ -590,3 +618,73 @@ def test_a_refused_claim_of_the_run_files_and_bumps_nothing(monkeypatch) -> None
     seen = _run_report(monkeypatch, claim=False)
     assert seen["events"] == [("session", ORG), ("claim", RUN, "post")]
     assert seen["bumped"] == []
+
+
+# ── CH-TEAM-3e: the text of a row older than the lookback (task 6450) ─────
+
+
+def test_3e_the_clear_takes_the_complement_of_the_lookback() -> None:
+    """The clear and the read of the sweep take the same bound, the clear
+    with ``<=`` and the read with ``>``, so no row is in both. The clear
+    names the bound org beside RLS, and it leaves ``updated_at`` as it is,
+    so a cleared row never comes back into the window. Mutants F17 and F18
+    go red here."""
+    clear = " ".join(posts._CLEAR_STALE_TEXT_SQL.split())
+    assert clear.startswith(
+        "UPDATE team_channel_posts SET digest_text = NULL WHERE "
+        f"organization_id = {posts._BOUND_ORG} AND digest_text IS NOT NULL ")
+    assert "AND updated_at <= now() - make_interval(secs => :lookback) RETURNING id" in clear
+    assert clear.count("updated_at") == 1, "the clear writes updated_at"
+    assert clear.count("UPDATE ") == 1
+    read = " ".join(posts._OPEN_REPORTS_SQL.split())
+    assert "updated_at > now() - make_interval(secs => :lookback)" in read
+
+
+def test_3e_clear_stale_texts_passes_the_lookback_and_counts_the_rows() -> None:
+    db = _Db(rows=[SimpleNamespace(id="row-1"), SimpleNamespace(id="row-2")])
+    assert asyncio.run(posts.clear_stale_texts(db, lookback=86400)) == 2
+    [(sql, params)] = db.seen
+    assert params == {"lookback": 86400.0}
+    assert "SET digest_text = NULL" in sql
+
+
+def test_3e_the_sweep_clears_each_open_org_after_its_reports(monkeypatch) -> None:
+    """Each org that the gate opens gets one clear with the lookback of the
+    sweep, after its reports, also when it has no open row. Mutant F19 goes
+    red here."""
+    seen = _sweep(monkeypatch, allowed={ORG, ORG_B}, rows={ORG: [_row(rid="row-1")]})
+    assert seen["cleared"] == [(ORG, {"lookback": scheduler.REPORT_LOOKBACK}),
+                               (ORG_B, {"lookback": scheduler.REPORT_LOOKBACK})]
+    of_org = [e for e in seen["events"] if e[1] == ORG]
+    assert of_org[-1] == ("clear", ORG) and of_org[-2] == ("session", ORG)
+    assert seen["filed"] == [(ORG, "row-1")]
+
+
+def test_3e_an_org_off_the_lists_gets_no_clear(monkeypatch) -> None:
+    """The clear is dark too: an org that ``channel_post.org_allowed`` does
+    not open gets no session and no clear."""
+    seen = _sweep(monkeypatch, allowed={ORG_B}, rows={})
+    assert seen["cleared"] == [(ORG_B, {"lookback": scheduler.REPORT_LOOKBACK})]
+    assert ("session", ORG) not in seen["events"]
+
+
+def test_3e_a_fault_of_the_clear_keeps_the_reports_and_the_next_org(monkeypatch) -> None:
+    """A fault of the clear logs ``workflows.channel_text_clear_failed``.
+    The reports of the org stay filed and counted, and the next org still
+    gets its clear. Mutant F20 goes red here."""
+    seen = _sweep(monkeypatch, allowed={ORG, ORG_B}, clear_fault={ORG},
+                  rows={ORG: [_row(rid="row-1")]})
+    assert seen["filed"] == [(ORG, "row-1")] and seen["filed_count"] == 1
+    assert seen["bumped"] == [(ORG, OWNER)]
+    [(event, kw)] = seen["warned"]
+    assert event == "workflows.channel_text_clear_failed" and kw["organization_id"] == ORG
+    assert seen["cleared"] == [(ORG_B, {"lookback": scheduler.REPORT_LOOKBACK})]
+
+
+def test_3e_a_fault_of_the_read_still_clears_the_org(monkeypatch) -> None:
+    """A read that raises each pass must not keep old texts with no end
+    date. The org logs ``workflows.channel_reports_org_failed``, and its
+    clear still runs, in its own session. Mutant F21 goes red here."""
+    seen = _sweep(monkeypatch, allowed={ORG}, org_fault={ORG}, rows={})
+    assert [e for e, _ in seen["warned"]] == ["workflows.channel_reports_org_failed"]
+    assert seen["cleared"] == [(ORG, {"lookback": scheduler.REPORT_LOOKBACK})]

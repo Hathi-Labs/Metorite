@@ -15987,11 +15987,15 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     if not isinstance(sync, dict) or not isinstance(labels, dict):
         return None
     parts = (sync.get("revealed", []), sync.get("lowered", []), raw.get("more_roles", []),
-             sync.get("chat_readers", []), sync.get("exported", []), sync.get("copied", []))
+             sync.get("chat_readers", []), sync.get("exported", []), sync.get("copied", []),
+             sync.get("copy_blocked", []))
     closed = raw.get("closed_objects", [])
     if not all(isinstance(p, list) and all(
             isinstance(r, (list, tuple)) and len(r) == size and all(isinstance(x, str) for x in r)
-            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2, 2), strict=True)):
+            for r in p) for p, size in zip(parts, (3, 4, 2, 3, 2, 2, 4), strict=True)):
+        return None
+    if any(cause not in ("level", "older") or effect not in ("stops", "waits")
+           for _table, _key, cause, effect in parts[6]):
         return None
     if not isinstance(closed, list) or not all(isinstance(t, str) for t in closed):
         return None
@@ -16014,12 +16018,24 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
     out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
             + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
-    # BRAIN-9d and BRAIN-9c. Only a prepared version names them.
+    # BRAIN-9d and BRAIN-9c. A prepared version and a restore name them (BRAIN-9f).
     out += [f"Other apps can read {field(table, key)}, with the access of the person who uses them."
             for table, key in parts[4]]
     out += [f"Other apps can keep a copy of {field(table, key)}. {_COPY_HOW}" for table, key in parts[5]]
+    out += [_bkp_blocked(named(table), [r[1:] for r in parts[6] if r[0] == table])
+            for table in dict.fromkeys(r[0] for r in parts[6])]
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
                   for t in closed]
+
+
+def _bkp_blocked(table: str, rows: list[list[str]]) -> str:
+    """BRAIN-9e. Why the copy mark of one *table* gives no copy, in the words of ``copyBlocked.ts``. Each
+    row is a field, its cause and its effect. A level stops each version, so it wins over ``older``."""
+    fixed = any(cause == "level" for _key, cause, _effect in rows)
+    keys = ", ".join(_shown(_clip(key, 60)) for key, cause, _effect in rows if (cause == "level") is fixed)
+    start = (f"New copies of the records in {table} stop" if any(r[2] == "stops" for r in rows)
+             else f"Other apps cannot keep a copy of the records in {table}{'' if fixed else ' yet'}")
+    return f"{start}, because {'this app now protects' if fixed else 'an older version also gave'} {keys}."
 
 
 def _bkp_reach(raw: Any) -> list[str] | None:
