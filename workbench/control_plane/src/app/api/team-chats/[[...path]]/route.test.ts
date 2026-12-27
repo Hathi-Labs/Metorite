@@ -179,6 +179,36 @@ describe("/api/team-chats", () => {
     expect(await other.text()).not.toContain("<b>");
   });
 
+  it("a tab that opens a file shows our words, and never the ones of the gateway", async () => {
+    const inTab = { headers: { "sec-fetch-dest": "document" } };
+    const path = [ID, "files", ID, "content"];
+    for (const [status, code, words] of [
+      [503, "busy", "Many files open right now."],
+      [404, "no_file", "This file is not here any more."],
+      [404, "no_chat", "This file is not here any more."],
+      [500, "other", "This file did not open."],
+    ] as const) {
+      gateway.answer = () => new Response(JSON.stringify({ detail: { code, message: "SECRET" } }), { status });
+      const res = await call("GET", path, "", inTab);
+      const text = await res.text();
+      expect([res.status, res.headers.get("content-type")]).toEqual([status, "text/plain; charset=utf-8"]);
+      expect(text).toContain(words);
+      expect(text).not.toMatch(/SECRET|[{}]/);
+    }
+    gateway.answer = () => Promise.reject(new Error("http://gw.test/secret"));
+    const res = await call("GET", path, "", inTab);
+    expect([res.status, await res.text()]).toEqual([502, "This file did not open. Try again in a minute."]);
+  });
+
+  it("a photo that the page stops also stops the call to the gateway, and no other call does", async () => {
+    const page = new AbortController();
+    await call("GET", [ID, "files", ID, "content"], "", { signal: page.signal });
+    await call("PATCH", [ID], "", { signal: page.signal });
+    expect(gateway.calls.map((c) => c.init.signal!.aborted)).toEqual([false, false]);
+    page.abort();
+    expect(gateway.calls.map((c) => c.init.signal!.aborted)).toEqual([true, false]);
+  });
+
   it("gives an error that holds no URL and no word of the search", async () => {
     gateway.answer = () => Promise.reject(new Error("connect http://gw.test/?q=secret"));
     const res = await call("POST", ["search"], "", { body: '{"q":"secret"}' });

@@ -1013,7 +1013,7 @@ def test_the_private_saved_views_go_and_the_shared_ones_stay() -> None:
 
 _STUDIO_OBJECT_TABLES = frozenset({
     "studio_objects", "studio_object_fields", "studio_records", "studio_record_hot",
-    "studio_record_changes"})
+    "studio_record_changes", "studio_record_vectors"})
 
 
 def test_the_records_of_studio_objects_stay() -> None:

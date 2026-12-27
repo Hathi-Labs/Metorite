@@ -1,14 +1,29 @@
 # Metorite — CI/CD pipeline for Hostinger VPS deployment.
 #
 # Trigger: push to main, the DAILY RELEASE, or manual dispatch.
-# Flow on a push:     lint → test (a signal) → publish `staging`. NO deploy.
+# Flow on a push:     test (a signal), beside the workbench type check. NO deploy.
 #                     A green `test` moves `green/main` to the commit that it
 #                     tested (CIV-30, D218). Fast-forward only.
-# Flow on a release:  release-commit → lint → test + r8-suite → release-gate
+# Flow on a release:  release-commit → test + r8-suite + types → release-gate
 #                     (the unit checks, the R8 guard, then the window) →
 #                     publish `release` → SSH to VPS → apply that exact
 #                     commit → verify by the serving SHA. `r8-suite` and
 #                     `release-gate` do not run on a push (CIV-4b, task 6915).
+#
+# ⚠️ ONE LINE FOR THIS FILE (task 6921, 2026-12-27). GitHub gives this account
+# 20 jobs at once. The jobs that wait start in turn within one workflow FILE,
+# and each file has its own line. GitHub does not document this. We measured
+# it from 2026-12-26: 416 jobs of this
+# file, 10 out of turn. On 12-27 a job of this file waited 98 min (median),
+# and a job of unit-batch.yml waited 23 min. So a job that a PUSH adds here
+# stands in front of the RELEASE, and a release joins the line at each step
+# of its flow. Two rules, with the fence tests/unit/test_release_line.py:
+#   1. A push adds three jobs here: the release commit, the type check and the
+#      mark of a green batch. It added five before. Put a new push job in
+#      unit-batch.yml, or run it on a release only.
+#   2. No job stands between `release-commit` and the suites. `lint` stood
+#      there. Its ruff and mypy steps were "info only". Its `uv sync` could
+#      fail, and each suite runs the same command.
 #
 # ⚠️ CIV-30 (D218 point 3), 2026-11-13: a SLOT release ships `green/main`,
 # the newest commit that passed the full suite of a push batch. It does not
@@ -58,7 +73,8 @@
 # day, each one ending every live agent run. Production now moves THREE TIMES
 # A DAY, at 05:30, 13:30 and 21:30 UTC (11:00, 19:00, 03:00 IST, CIV-21,
 # D194). A hotfix is a manual dispatch of this file.
-# `staging` takes every merge. No box polls it yet (spec §5.6, phase 4).
+# No job moves the ref `staging` since task 6921: D144 retired staging, and no
+# box polls the ref.
 # Fence: tests/unit/test_daily_release.py.
 #
 # ⚠️ CIV-13 (D178), 2026-11-05: the HOME BOX starts the daily release. Its
@@ -120,8 +136,7 @@ on:
     #      run was ever queued for it — "no failed run" read as "nothing to do"
     #      rather than "never attempted".
     # Converging the box on main matters more than saving four minutes.
-    # ⚠️ WS-38: "the box" above now means the STAGING box. A push publishes
-    # `staging` and deploys nothing. Production converges on `release`.
+    # ⚠️ WS-38: a push deploys nothing. Production converges on `release`.
   # ── THE RELEASE SLOTS (WS-38 spec §4.1, CIV-21, D194) ───────────────────
   # Three slots a day: 05:30, 13:30 and 21:30 UTC (11:00, 19:00 and 03:00
   # IST). One restart lands at each slot. GitHub starts a scheduled run
@@ -210,9 +225,13 @@ jobs:
   # just before the slot land. `picked_at` gives the pick time to
   # `release-gate`, which holds a run that picked before its slot.
   #
-  # It runs on EVERY event, because `lint` and `test` need it. On a push it
-  # only writes GITHUB_SHA and touches no network. No group: nothing may
-  # cancel the first job of a release.
+  # It runs on EVERY event, because `test` and `workbench-types` need it. On a
+  # push it only writes GITHUB_SHA and touches no network. No group: nothing
+  # may cancel the first job of a release.
+  # ⚠️ Do not skip it on a push to save its place in the line (task 6921). GitHub
+  # skips a job when any job before it in the chain skipped, also through a job
+  # that ran (actions/runner issue 2205). Nobody has shown what the inner jobs
+  # of unit-batch.yml do then. A batch that skips marks no green/main.
   # Fence: tests/unit/test_green_pointer.py, tests/unit/test_green_slot.py.
   release-commit:
     name: "Release commit"
@@ -437,44 +456,15 @@ jobs:
           fi
           echo "sha=${pick}" >> "$GITHUB_OUTPUT"
 
-  # ── Gate 1: Lint + Type Check ──────────────────────────────────────────
-  # CIV-30: it lints the release commit. On a push that is GITHUB_SHA.
-  lint:
-    name: "Lint & type-check"
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    needs: release-commit
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.release-commit.outputs.sha }}
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v8.3.0
-        with:
-          enable-cache: true
-
-      - name: Install Python
-        run: uv python install 3.12
-
-      - name: Sync deps
-        run: uv sync
-
-      - name: Ruff lint (info-only, not blocking)
-        continue-on-error: true
-        run: uv run ruff check . || echo "ruff found issues (non-blocking — see log)"
-
-      - name: Mypy (info-only, not blocking)
-        continue-on-error: true
-        run: uv run mypy apps packages --ignore-missing-imports || echo "mypy found issues"
-
   # ── Task 6303 (2026-12-13): the type check of the release commit ───────
   # The box build skips the type check of the workbench (NEXT_SKIP_TYPECHECK=1
   # in scripts/vps_apply.sh), because its second Node process got the build
   # killed. So THIS job type-checks the commit that the run ships. pr-check
-  # checked each PR alone, not the merged commit. `publish-release`
-  # and `publish-staging` need it, with no `skip_tests` way past. `mark-green`
-  # does not, and its comment says why.
+  # checked each PR alone, not the merged commit. `publish-release` needs it,
+  # with no `skip_tests` way past. `mark-green` does not, and its comment says
+  # why. On a push it checks the pushed commit. ⚠️ It joins no group: a fold
+  # would cancel it, and scripts/batch_verdict.py reads a cancelled type check
+  # as a red gate that stops the merge line.
   # `test` and `r8-suite` do not need it, so a type error stops no suite.
   # `next typegen` writes the route types that `next build` checked.
   # Fence: tests/unit/test_deploy_next_build_swap.py.
@@ -590,7 +580,7 @@ jobs:
   # Fence: tests/unit/test_deploy_pipeline.py, tests/unit/test_green_pointer.py.
   test:
     name: "Unit tests (a signal on a push, a gate on a release)"
-    needs: [lint, release-commit]
+    needs: release-commit
     if: ${{ !inputs.skip_tests }}
     concurrency:
       group: ${{ github.event_name == 'push' && github.run_attempt == 1 && 'main-full-suite' || format('release-{0}', github.run_id) }}
@@ -640,7 +630,7 @@ jobs:
   r8-suite:
     name: "R8 suites (release gate, shard ${{ matrix.shard }}/6)"
     runs-on: ubuntu-24.04
-    needs: [lint, release-commit]
+    needs: release-commit
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests) }}
     # Task 6183. A shard takes 32 to 55 minutes, and on 2026-12-11 shard 3 hit
     # 60 at 96%, so the 21:30 release shipped nothing. 90 gives the slow shard
@@ -824,31 +814,6 @@ jobs:
           path: junit/
           retention-days: 7
 
-  # ── Publish the ref the STAGING box will poll (WS-38) ─────────────────
-  # Every green merge fast-forwards `staging`. A push only: a scheduled run
-  # carries a sha that a later merge may already have passed, and its push
-  # would then be a non-fast-forward. Nothing polls `staging` until the
-  # staging box exists (spec §5.6 phase 4), and that is harmless.
-  publish-staging:
-    name: "Publish staging ref"
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    needs: [lint, workbench-types]
-    if: ${{ always() && needs.lint.result == 'success' && needs.workbench-types.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
-    permissions:
-      contents: write
-    steps:
-      # fetch-depth: 0 for the reason publish-release gives.
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Fast-forward staging to this commit
-        run: |
-          set -euo pipefail
-          echo "publishing ${GITHUB_SHA} to refs/heads/staging"
-          git push origin "${GITHUB_SHA}:refs/heads/staging"
-
   # ── A green push batch marks its commit (CIV-30, D218 point 3) ─────────
   # `green/main` is the newest commit of main that passed the full suite of
   # a push batch. A slot release ships it (the job `release-commit`), so a
@@ -892,12 +857,11 @@ jobs:
   mark-green:
     name: "Mark green/main"
     runs-on: ubuntu-26.04
-    needs: [lint, test]
+    needs: test
     if: >-
       ${{ always()
       && github.event_name == 'push'
       && github.ref == 'refs/heads/main'
-      && needs.lint.result == 'success'
       && needs.test.result == 'success' }}
     timeout-minutes: 45
     permissions:
@@ -1497,7 +1461,7 @@ jobs:
   # here. Without it, `gh workflow run deploy.yml --ref <branch>` would publish
   # a branch that never passed pr-check.
   #
-  # Gated on lint and
+  # Gated on the checks above and
   # DELIBERATELY NOT on the deploy job. That looks wrong
   # until you remember what this is for: when GitHub cannot reach the VPS, the
   # deploy job FAILS. Gating the ref on deploy success would withhold it exactly
@@ -1512,16 +1476,16 @@ jobs:
     name: "Publish release ref"
     runs-on: ubuntu-26.04
     timeout-minutes: 45
-    # CIV-30: `lint` needs `release-commit`, so a green `lint` means the
-    # release commit was picked. The step checks the sha again.
-    needs: [lint, workbench-types, test, release-gate, release-commit]
+    # CIV-30: a green `release-commit` means that the commit was picked. The
+    # step checks the sha again.
+    needs: [workbench-types, test, release-gate, release-commit]
     if: >-
       ${{ !cancelled()
       && github.ref == 'refs/heads/main'
       && github.event_name != 'push'
       && !((github.event_name == 'schedule' || inputs.nightly) && vars.RELEASE_HOLD == '1')
       && (!(github.event_name == 'schedule' || inputs.nightly) || needs.release-gate.outputs.open == 'true')
-      && needs.lint.result == 'success'
+      && needs.release-commit.result == 'success'
       && needs.workbench-types.result == 'success'
       && (needs.test.result == 'success'
           || (github.event_name == 'workflow_dispatch' && inputs.skip_tests && !inputs.nightly && needs.test.result == 'skipped'))
@@ -1598,7 +1562,7 @@ jobs:
     # started, `release` frozen at 00fb8db0 while `main` moved four commits past
     # it. The serialisation meant to protect delivery had quietly stopped it.
     #
-    # `lint`, `test` and `publish-release` never touch the box, so they have no
+    # `test` and `publish-release` never touch the box, so they have no
     # reason to queue behind a deploy and every reason not to: publishing the
     # ref is how a box that CANNOT be reached inbound still converges.
     #
@@ -1637,7 +1601,7 @@ jobs:
     # failed to reach, the box's own pull timer would read `release` five
     # minutes later and apply the OLDER commit: a rollback that nobody chose.
     # CIV-30: `release-commit` names the commit that `release` moved to.
-    needs: [lint, publish-release, release-commit]
+    needs: [publish-release, release-commit]
     # `always()` keeps the old hotfix lesson: a dependent guarded by plain
     # success() is skipped when an ancestor is skipped, and the deploy then
     # silently does nothing. `test` and `release-gate` are ancestors through
