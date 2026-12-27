@@ -27,6 +27,8 @@ from gateway.routes.email.automation import insights
 from gateway.routes.email.transport import search
 from gateway.routes.projects import plan_order
 from gateway.routes.workflows import record_condition
+from gateway.studio import objects_store
+from sqlalchemy.exc import DBAPIError
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NOW = 100.0
@@ -163,8 +165,35 @@ async def test_the_count_of_unread_mail_gets_the_floor(clock, monkeypatch) -> No
 
     db.execute = execute  # type: ignore[method-assign]
     monkeypatch.setattr(insights, "count_unread", count)
-    await insights._count_boxes(db, "FROM x", {})
-    assert db.limits == [str(insights.UNREAD_BUDGET_MS), "50"]
+    got = await insights._in_budget(
+        db, "x", lambda limit: insights._count_boxes(db, "FROM x", {}, limit))
+    assert got is not None
+    assert db.limits == [str(insights.UNREAD_BUDGET_MS), "50", "0"], "the last one is the old limit"
+
+
+async def test_a_guard_that_lost_its_connection_does_not_read_as_not_ready(monkeypatch) -> None:
+    """``_warm_f8`` keeps a slow guard as "not ready", and the query goes on.
+    With a dead session the query cannot go on, so the first error goes up.
+    Mutation: drop the raise. Then nothing raises and the org is cached."""
+    ready: dict[str, Any] = {}
+    monkeypatch.setattr(objects_store, "num_f8_org", lambda: "o")
+    monkeypatch.setattr(objects_store, "_F8_READY", ready)
+
+    def fault(lost: bool) -> Any:
+        @contextlib.asynccontextmanager
+        async def limit(*_: Any) -> Any:
+            raise DBAPIError("SELECT 1", {}, Exception("x"), connection_invalidated=lost)
+            yield
+
+        return limit
+
+    monkeypatch.setattr(objects_store, "_time_limit", fault(lost=True))
+    with pytest.raises(DBAPIError):
+        await objects_store._warm_f8(_Db(), objects_store._clock() + 5)
+    assert not ready
+    monkeypatch.setattr(objects_store, "_time_limit", fault(lost=False))
+    await objects_store._warm_f8(_Db(), objects_store._clock() + 5)
+    assert ready["o"][0] is False
 
 
 def _raw_limits(source: str) -> list[int]:
@@ -187,8 +216,11 @@ def _raw_limits(source: str) -> list[int]:
 
 
 def test_no_source_file_gives_a_statement_a_raw_rest_of_time() -> None:
-    """It reads the bind itself. A value that a file first puts in another
-    name is not seen, so the tests above hold the places that exist."""
+    """It reads the bind itself, and only for the names of ``_raw_limits``. A
+    value that a file first puts in another name is not seen, so the tests
+    above hold the places that exist. The one with no test of its own is the
+    sweep of the graph. It skips a form with less than ``STUDIO_MIN_S`` left,
+    so its limit is never near the floor."""
     bad, seen = [], 0
     for root in ("apps", "packages"):
         for path in sorted((_ROOT / root).rglob("*.py")):

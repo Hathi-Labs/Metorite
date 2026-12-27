@@ -4207,7 +4207,8 @@ async def _warm_f8(db: Any, deadline: float) -> None:
     The guard runs inside the call's *deadline*, and it gets at most
     :data:`_F8_GUARD_CAP_S` of what is left, so it never eats the query's
     budget. A slow or failed guard is cached as "not ready" for the short
-    time of a not-ready answer, and the query then uses the exact SQL. The
+    time of a not-ready answer, and the query then uses the exact SQL. A lost
+    connection goes to the caller, because the session is dead. The
     answer is stored under the org that the statement itself counted (the GUC),
     and only when that equals the org of the tenant seam. Otherwise nothing is
     cached."""
@@ -4220,7 +4221,9 @@ async def _warm_f8(db: Any, deadline: float) -> None:
     try:
         async with _time_limit(db, _clock() + limit) as timed:
             row = (await timed.execute(text(_F8_READY_SQL), {})).one()
-    except (DBAPIError, QueryError):
+    except (DBAPIError, QueryError) as exc:
+        if getattr(exc, "connection_invalidated", False):
+            raise  # The session is dead, so the query cannot run after this.
         _F8_READY[org] = (False, time.monotonic())
         return
     if str(row[0] or "").strip().lower() != org:

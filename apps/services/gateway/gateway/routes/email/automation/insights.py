@@ -36,6 +36,14 @@ from the bound tenant, never from the request (R5, R11).
   :data:`MAX_DOUBTFUL` of them, the newest first, for the filters of the request.
   So a scan outside the page is still named. A total with a fact that needs a
   check gets the count of them as ``check``. With none, the answer has neither key.
+* A mail with more files than the job reads at one time (WS-MIQ MIQ-9q,
+  ``mail_intelligence.md`` §6.2) is named in ``more_files``: the count of such mails
+  and at most five of them, the newest first, each with its id and the number of its
+  files. An order in another file can be missing, so a total can be too low. It reads
+  the fold of the facts, so it holds the owner scope and each filter. It changes no
+  row and no sum. With no such mail the key is absent. The read gets
+  :data:`UNREAD_BUDGET_MS` too. Past it, ``count`` is None and the totals still come.
+  Each other fault raises.
 * The window uses UTC dates. The period uses the days of the member.
 
 **The period (WS-MIQ MIQ-9c, ``mail_intelligence.md`` §6.2).** ``since`` and
@@ -54,7 +62,7 @@ due date or the time of the import. Both days count.
   ``total_count`` of each period plus ``undated`` is the ``total_count`` with
   no dates.
 * The keys ``period``, ``undated`` and ``unread`` come only with a date. With
-  no date the route runs the statements of before and no other one.
+  no date the route runs none of their statements.
 
 **The mail that waits (WS-MIQ MIQ-9d, ``mail_intelligence.md`` §6.2).**
 ``unread`` is ``{waiting, more, gave_up, off}``, for the days of the period.
@@ -66,7 +74,8 @@ due date or the time of the import. Both days count.
   It holds the mail that waits for its text (MIQ-9h) and the mail with a late
   file (MIQ-9i). ``gave_up`` is the mail that failed for good, also when it is
   in the trash or from a newsletter now, and the mail with nothing to read after
-  14 days. A file above the third one of a mail is in no number.
+  14 days. A file above the third one of a mail is in no number of ``unread``
+  (``more_files`` names the mail when it gave a fact).
   ``off`` is the number of the mailboxes with Insights off, and their mail is
   in no other number.
 * No filter of the request changes the numbers. A mail that nobody read has no
@@ -108,7 +117,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -121,7 +130,7 @@ from fastapi import Depends, HTTPException, Query
 from gateway.db import current_tenant
 from gateway.kb_entities import visibility
 from gateway.routes.email.account_ref import resolve_account_filter
-from gateway.routes.email.automation.insights_job import UNREAD_CAP, count_unread
+from gateway.routes.email.automation.insights_job import UNREAD_CAP, count_unread, more_files
 from gateway.routes.email.automation.insights_store import (
     CHECK_BELOW,
     DOMAINS,
@@ -328,13 +337,17 @@ def _of_period(
             f"WHERE {' AND '.join(parts)}")
 
 
-#: The time of the count of the mail that waits, in ms, for all the mailboxes
-#: together. The chat tool waits 30 seconds for the whole answer. With old
-#: statistics, such as right after a large import, the count can be slow.
+#: The time of ONE side read, in ms: the count of the mail that waits, for all the
+#: mailboxes together, and the read of the mails with more files (MIQ-9q). So the two
+#: take 4 seconds at most. The chat tool waits 30 seconds for the whole answer. With
+#: old statistics, such as right after a large import, each of them can be slow.
 UNREAD_BUDGET_MS = 2000
 
 #: LOCAL, so the limit ends with the transaction. ``set_config`` takes a bind.
 _LIMIT_SQL = "SELECT set_config('statement_timeout', :ms, true)"
+
+
+_Limit = Callable[[], Awaitable[None]]
 
 
 def _undated_sql(folded: str) -> str:
@@ -343,15 +356,28 @@ def _undated_sql(folded: str) -> str:
             "WHERE dm.received_at IS NULL")
 
 
-async def _unread(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any] | None:
-    """:func:`_count_boxes` in a savepoint, inside :data:`UNREAD_BUDGET_MS`.
-    None when the time ran out. The time limit of the session comes back, so
-    the reads of the facts keep their own.
+async def _in_budget(
+    db: Any, event: str, read: Callable[[_Limit], Awaitable[dict[str, Any]]],
+) -> dict[str, Any] | None:
+    """*read* in a savepoint, inside :data:`UNREAD_BUDGET_MS`. None when the time ran
+    out, with *event* in the log. Each other fault raises. *read* awaits its argument
+    before each statement: that gives the statement the time that is left.
+
+    The one time limit of the two side reads, ``unread`` and ``more_files``. The time
+    limit of the session comes back, so the reads of the facts keep their own.
 
     ⚠️ It comes back INSIDE the savepoint. That statement runs in the time
-    that the count left, so it can time out too. Then the savepoint rolls
+    that the read left, so it can time out too. Then the savepoint rolls
     back, and Postgres puts the old limit back by itself."""
     from gateway.retrieval.names import _cancelled
+
+    ends = time.monotonic() + UNREAD_BUDGET_MS / 1000
+
+    async def limit() -> None:
+        left = ends - time.monotonic()
+        if left <= 0:
+            raise _OutOfTime
+        await db.execute(text(_LIMIT_SQL), {"ms": statement_ms(left)})
 
     # The cost that the planner gives the skip filter starts JIT where it is on.
     # JIT then takes 500 ms of a count of 50 ms (56,000 mails). Production has
@@ -361,32 +387,26 @@ async def _unread(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any]
         {})).scalar())
     try:
         async with db.begin_nested():
-            unread = await _count_boxes(db, boxes, params)
+            got = await read(limit)
             await db.execute(text(_LIMIT_SQL), {"ms": saved})
     except Exception as exc:
         if not (isinstance(exc, _OutOfTime) or _cancelled(exc)):
             raise
-        _log.warning("email.insights.unread_timeout", budget_ms=UNREAD_BUDGET_MS)
-        unread = None
-    return unread
+        _log.warning(event, budget_ms=UNREAD_BUDGET_MS)
+        return None
+    return got
 
 
 class _OutOfTime(Exception):
-    """The budget of the count ended between two statements."""
+    """The budget of a side read ended between two statements."""
 
 
-async def _count_boxes(db: Any, boxes: str, params: dict[str, Any]) -> dict[str, Any]:
+async def _count_boxes(
+    db: Any, boxes: str, params: dict[str, Any], limit: _Limit,
+) -> dict[str, Any]:
     """The key ``unread``. *boxes* is the FROM and the owner scope of the
     mailboxes, as ``enabled`` reads them, and *params* hold the two bounds that
     :func:`_of_period` made for the facts."""
-    ends = time.monotonic() + UNREAD_BUDGET_MS / 1000
-
-    async def limit() -> None:
-        left = ends - time.monotonic()
-        if left <= 0:
-            raise _OutOfTime
-        await db.execute(text(_LIMIT_SQL), {"ms": statement_ms(left)})
-
     waiting = gave_up = off = 0
     await limit()
     for box in (await db.execute(text(
@@ -401,6 +421,17 @@ async def _count_boxes(db: Any, boxes: str, params: dict[str, Any]) -> dict[str,
         gave_up += got.gave_up
     return {"waiting": min(waiting, UNREAD_CAP), "more": waiting > UNREAD_CAP,
             "gave_up": gave_up, "off": off}
+
+
+async def _more_files(db: Any, folded: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The key ``more_files`` (MIQ-9q). ⚠️ A count of None says that the time ran out.
+    It is not a count of 0, so it never reads as "no such mail"."""
+    async def read(limit: _Limit) -> dict[str, Any]:
+        await limit()
+        return await more_files(db, folded, params)
+
+    return await _in_budget(db, "email.insights.more_files_timeout", read) or {
+        "count": None, "rows": []}
 
 
 def _like(value: str) -> str:
@@ -474,7 +505,8 @@ async def list_insights(
     each mailbox of the member that is not kept separate. The answer is
     ``{available, enabled, rows, total_count, truncated, totals}``. A row holds
     ``customer`` only while the org has MIQ-9b on (module docstring). ``doubtful``
-    comes only with a scan that no total holds (MIQ-9k).
+    comes only with a scan that no total holds (MIQ-9k), and ``more_files`` only
+    with a mail that has more files than the job reads at one time (MIQ-9q).
 
     ``since`` and ``until`` are days as ``YYYY-MM-DD``, and both count. One
     alone leaves the other end open. With one of them the answer also holds
@@ -556,7 +588,9 @@ async def list_insights(
             f"SELECT COALESCE(bool_or({opt_in_sql('s')}), false) {boxes}"),
             params)).scalar()
         # MIQ-9d: before the totals (module docstring).
-        unread = await _unread(db, boxes, params) if zone else None
+        unread = await _in_budget(
+            db, "email.insights.unread_timeout",
+            lambda limit: _count_boxes(db, boxes, params, limit)) if zone else None
         total = (await db.execute(text(
             f"WITH folded AS ({folded}) SELECT count(*) FROM folded"),
             params)).scalar() or 0
@@ -586,6 +620,9 @@ async def list_insights(
             f"WHERE {_COUNTS_SQL} AND f.confidence < {DOUBT_BELOW} "
             f"ORDER BY f.created_at DESC, f.id LIMIT {MAX_DOUBTFUL}"),
             params)).fetchall()
+        # MIQ-9q: after the totals. So a mail that the job finishes between the two
+        # is named with no fact in them, and never the other way round.
+        more = await _more_files(db, folded, params) if total else None
         of_facts = [] if not linked else (await db.execute(text(
             f"SELECT em.id, c.id AS company, c.name {_FACT_CUSTOMER_SQL}"
             "em.id = ANY(CAST(:facts AS uuid[]))"),
@@ -618,5 +655,6 @@ async def list_insights(
             for t in totals
         ],
         **({"doubtful": _doubtful(in_doubt, doubts)} if in_doubt else {}),
+        **({"more_files": more} if more and more["count"] != 0 else {}),
         **period,
     }

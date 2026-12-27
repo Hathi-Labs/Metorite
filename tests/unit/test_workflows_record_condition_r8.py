@@ -550,10 +550,11 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             return await real(db, **k)
 
         monkeypatch.setattr(record_condition, "_read", read)
+        monkeypatch.setattr(record_condition, "BUDGET_S", 8.0)
         _save(v, app, "request", {"state": "Shut"}, _write(
             v, app, "request", {"state": "Open"})[1])
         assert _statuses(v, wid) == ["paused"]
-        assert len(seen) == 1 and 0 < seen[0] <= record_condition.BUDGET_S * 1000
+        assert len(seen) == 1 and 0 < seen[0] <= 8_000
 
     def test_a_trigger_with_no_condition_costs_no_statement_more(self, v, monkeypatch):  # noqa: F811
         """The event, the card and the write, with the calls of 5f and without them."""
