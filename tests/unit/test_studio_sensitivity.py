@@ -854,9 +854,75 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
     out = packages._sync_out(chat)
     assert out["chat_readers"] == [["pay", "hr", "iban"], ["pay", "+", "total"]] and "revealed" not in out
     assert packages._sync_audit(1, chat)["chat_readers"] == ["pay.hr.iban", "pay.+.total"]
+    # Task 6900. What other apps can read and copy now is in the row too.
+    row = packages._sync_audit(1, one, {"exported": [["pay", "name"]], "copied": [["pay", "name"]]})
+    assert row["exported"] == row["copied"] == ["pay.name"] and "exported" not in packages._sync_audit(1, one, {})
     assert _opened(out)["opened"] == [
         "Role «hr» reads «pay».«iban» in the AI chat now.",
         "A member with more than one role reads «pay».«total» in the AI chat now."]
+    # Task 6907. Mira's answer says it as the page does. Mutation: ``_opened`` reads no ``exported`` -> red.
+    gives = {"exported": [["pay", "name"], ["pay", "site"], ["odd"]], "copied": [["pay", "name"]]}
+    assert _opened(gives)["opened"] == [
+        "Other apps can read «name», «site» in «pay», with the access of the person who uses them.",
+        "Other apps can keep a copy of «name» in «pay». The owner of such an app can read the copy, and that app can "
+        "give it to other apps."]
+
+
+def _case_of(*grants: dict[str, Any]) -> dict[str, Any]:
+    """One table with `pay`, `iban` and their `sum`. No grant: an open table."""
+    return {"objects": [{"name": "case", "fields": [
+        {"key": "name", "type": "text"}, *({"key": k, "type": "number", "sensitivity": "personal"}
+                                           for k in ("pay", "iban", "sum"))],
+        "rules": [{"name": "sum", "kind": "formula", "target": "sum", "rounding": "half_up",
+                   "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "iban"}]}}],
+        **({"access": [{"read": "all", **g} for g in grants]} if grants else {})}]}
+
+
+HR, SALES = {"role": "hr", "reveal": ["pay"]}, {"role": "sales"}
+PAY, IBAN = {"role": "a", "reveal": ["pay", "sum"]}, {"role": "b", "reveal": ["iban", "sum"]}
+
+
+@pytest.mark.parametrize(("live", "installed", "back", "key", "rows"), [
+    # The live version and the installed one both let `hr` read `pay`. The door still gives the older
+    # install nothing, because its grants are not the live ones.
+    ((HR, SALES), (HR,), (HR,), "revealed", [["case", "hr", "pay"]]),
+    ((HR,), (HR,), (HR,), "revealed", []),
+    # Only a member with both roles reads `sum`, of `pay` and `iban`.
+    ((PAY, IBAN, SALES), (PAY, IBAN), (PAY, IBAN), "more_roles", [["case", "sum"]]),
+    ((PAY, IBAN), (PAY, IBAN), (PAY, IBAN), "more_roles", []),
+    # The older install reads no record of its open table when the live one takes roles, so nothing closes.
+    ((HR,), (), (HR,), "closed_objects", []),
+    ((), (), (HR,), "closed_objects", ["case"]),
+])
+def test_a_restore_compares_with_what_an_older_install_reads(live, installed, back, key, rows) -> None:
+    """Task 6901. The install reads by the rule of the door (``scope_for``), and not by its own manifest.
+    Mutation: ``_opens`` takes the installed manifest itself -> red."""
+    from gateway.routes.studio.backups import _opens
+    from gateway.studio.packages_store import CopyTerms
+
+    out = _opens(_case_of(*live), [], _case_of(*back), [], [_case_of(*installed)], CopyTerms(None, (), frozenset()))
+    assert ({**out["sync"], **out})[key] == rows
+
+
+def test_a_restore_reads_the_fields_and_the_exports_of_an_older_install() -> None:
+    """Tasks 6901 and 6927. An install that does not declare `pay` shows it to nobody. An export of a table that
+    the door refuses to the install gives other apps nothing. Mutations: ``as_installed`` keeps each field, or
+    ``newly_open`` reads the installed manifest itself, or the exports of the live version -> red."""
+    from gateway.routes.studio.backups import _opens
+    from gateway.studio.packages_store import CopyTerms
+
+    def opens(live: Any, installed: Any) -> Any:
+        back = {**_case_of(HR), "exports": gives}
+        return _opens(live, [], back, [], [installed], CopyTerms(None, (gives,), frozenset()))["sync"]
+
+    gives = [{"object": "case", "fields": ["name"], "copy": True}]
+    live, wide = ({**_case_of(*g), "exports": gives} for g in ((HR,), (HR, SALES)))
+    short = {**live, "objects": [{**live["objects"][0], "rules": [], "fields": live["objects"][0]["fields"][:1]}]}
+    assert opens(live, short)["revealed"] == [["case", "hr", "pay"]]
+    assert not {"exported", "copied"} & opens(live, live).keys()
+    for held in (wide, {**live, "exports": []}):
+        found = opens(live, held)
+        assert found["exported"] == found["copied"] == [["case", "name"]]
 
 
 def test_the_consent_lists_a_sensitive_field() -> None:

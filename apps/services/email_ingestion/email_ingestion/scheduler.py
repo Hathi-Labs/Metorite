@@ -2355,7 +2355,9 @@ async def _sync_cycle(
     provider, deep or shallow (WS-17 EM-T6a, ``import_window.sync_floor``).
     With no ``since``, the floor is ``import_since``, the range that the member
     chose. ``window_policy.window_max_days(row)`` bounds every floor: 180
-    days, or the chosen window of the mailbox (D-EM-54, WS-17 HIST-1).
+    days, or the chosen window of the mailbox (D-EM-54, WS-17 HIST-1). Those
+    days count from now. For a first import and a history run they count from
+    the day of the choice (EM-T6g part A, ``import_window.choice_anchor``).
     """
     org = organization_id or current_tenant()
     if not org:
@@ -2482,6 +2484,16 @@ async def _sync_cycle(
         # member act, after the first import, while the phase is
         # ``history``. With ``EMAIL_HISTORY_EXTEND`` off, no cycle runs one.
         history_run = _runs_history(row, deep=deep, first_import=first_import)
+        # The days of an import that is not finished count from the day of the
+        # choice, so a pause loses no month (EM-T6g part A). The IMAP import
+        # clamps again with the same anchor. ``floor`` above still rolls, for
+        # the sweep and for a member act.
+        anchor = (import_window.choice_anchor(row)
+                  if since is None and (first_import or history_run) else None)
+        provider.import_anchor = anchor
+        import_floor = import_window.sync_floor(
+            since=since, import_since=getattr(row, "import_since", None),
+            max_days=max_days, anchor=anchor)
         # The recurring sweep stays above the old start of an extend. Only
         # the history run and a deep sync read below it (§14.4.5b).
         swept = import_window.sweep_floor(
@@ -2499,7 +2511,7 @@ async def _sync_cycle(
             # share, and the sweep of new mail runs after it.
             imported, import_error, stopped_at_limit, import_stop = (
                 await _import_in_batches(
-                    org, account_id, provider, row, floor=floor,
+                    org, account_id, provider, row, floor=import_floor,
                     progress=first_import, history=history_run))
 
         # The recurring sweep runs in every call, after an import too, and

@@ -2,7 +2,14 @@
   "values": {
     "types": ["checkbox", "date", "datetime", "duration", "email", "longText", "money", "multiSelect", "number", "percent", "phone", "rating", "select", "text", "url"],
     "events": ["studio.record.created", "studio.record.updated"],
-    "computing": ["formula", "lookup", "rollup"]
+    "computing": ["formula", "lookup", "rollup"],
+    "links": {
+      "types": ["relation"],
+      "kinds": {
+        "crm.account": "crm.company", "crm.company": "crm.company", "crm.contact": "crm.contact",
+        "crm.deal": "crm.deal", "crm.lead": "crm.lead"
+      }
+    }
   },
   "forms": [
     { "value": "{{trigger.record.need}}", "key": "need" },
@@ -52,5 +59,40 @@
       { "why": "a secret pair in the name", "key": "api_key", "takes": false },
       { "why": "a list of values", "not": ["multiSelect", "checkbox"], "field": { "many": true }, "takes": false }
     ]
-  }
+  },
+  "links": [
+    { "why": "a lead", "from": { "to": "crm.lead" }, "into": { "to": "crm.lead" }, "takes": true },
+    { "why": "a contact", "from": { "to": "crm.contact" }, "into": { "to": "crm.contact" }, "takes": true },
+    { "why": "a company", "from": { "to": "crm.company" }, "into": { "to": "crm.company" }, "takes": true },
+    { "why": "a deal", "from": { "to": "crm.deal" }, "into": { "to": "crm.deal" }, "takes": true },
+    { "why": "the old name of a company as the source", "from": { "to": "crm.account" }, "into": { "to": "crm.company" }, "takes": true },
+    { "why": "the old name of a company as the target", "from": { "to": "crm.company" }, "into": { "to": "crm.account" }, "takes": true },
+    { "why": "the old name on both sides", "from": { "to": "crm.account" }, "into": { "to": "crm.account" }, "takes": true },
+    { "why": "more than one company on both sides", "from": { "to": "crm.account", "many": true }, "into": { "to": "crm.company", "many": true }, "takes": true },
+    { "why": "a required target", "from": { "to": "crm.company" }, "into": { "to": "crm.company", "required": true }, "takes": true },
+    { "why": "a contact against a company", "from": { "to": "crm.contact" }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "a contact against the old name of a company", "from": { "to": "crm.contact" }, "into": { "to": "crm.account" }, "takes": false },
+    { "why": "more than one against one", "from": { "to": "crm.company", "many": true }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "one against more than one", "from": { "to": "crm.company" }, "into": { "to": "crm.company", "many": true }, "takes": false },
+    { "why": "a bare task", "from": { "to": "task" }, "into": { "to": "task" }, "takes": false },
+    { "why": "a bare project", "from": { "to": "project" }, "into": { "to": "project" }, "takes": false },
+    { "why": "a bare person", "from": { "to": "person" }, "into": { "to": "person" }, "takes": false },
+    { "why": "a list of app A", "from": { "to": "claim" }, "into": { "to": "claim" }, "takes": false },
+    { "why": "a list with the word of a CRM record", "from": { "to": "company" }, "into": { "to": "company" }, "takes": false },
+    { "why": "the name of a method, and no target", "from": { "to": "constructor" }, "into": { "to": "constructor" }, "takes": false },
+    { "why": "a product", "from": { "to": "crm.product" }, "into": { "to": "crm.product" }, "takes": false },
+    { "why": "an old target with no record", "from": { "to": "crm.organization" }, "into": { "to": "crm.organization" }, "takes": false },
+    { "why": "a lines relation as the source", "from": { "to": "crm.company", "lines": "claim" }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "a lines relation as the target", "from": { "to": "crm.company" }, "into": { "to": "crm.company", "lines": "claim" }, "takes": false },
+    { "why": "a person", "from": { "type": "person" }, "into": { "type": "person" }, "takes": false },
+    { "why": "a file", "from": { "type": "file" }, "into": { "type": "file" }, "takes": false },
+    { "why": "a text into a link", "from": { "type": "text" }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "a link into a text", "from": { "to": "crm.company" }, "into": { "type": "text" }, "takes": false },
+    { "why": "a computed source", "from": { "to": "crm.company", "rule": "lookup" }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "a computed target", "from": { "to": "crm.company" }, "into": { "to": "crm.company", "rule": "lookup" }, "takes": false },
+    { "why": "a sensitive source", "from": { "to": "crm.company", "sensitivity": "personal" }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "a sensitive target", "from": { "to": "crm.company" }, "into": { "to": "crm.company", "sensitivity": "restricted" }, "takes": false },
+    { "why": "a secret word in the source", "from": { "to": "crm.company", "key": "door_token" }, "into": { "to": "crm.company" }, "takes": false },
+    { "why": "a secret pair in the target", "from": { "to": "crm.company" }, "into": { "to": "crm.company", "key": "api_key" }, "takes": false }
+  ]
 }

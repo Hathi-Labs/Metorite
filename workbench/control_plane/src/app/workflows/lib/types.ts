@@ -261,7 +261,11 @@ export type RecordWrite = {
 };
 
 /** The rules of `record_values.py`: the types that copy, the events with values, the rule kinds that compute a field. */
-export type RecordValueRules = { types: string[]; events: string[]; computing: string[] };
+export type RecordValueRules = {
+  types: string[]; events: string[]; computing: string[];
+  /** BRAIN-5g-2. The types whose value is a link that copies, and the kind of each target name, an old one too. Absent: no link copies. */
+  links?: { types: string[]; kinds: Record<string, string> };
+};
 
 /** The rules of `record_condition.py`: the types that a condition can test, and the events that can meet one. */
 export type RecordConditionRules = { types: string[]; events: string[] };

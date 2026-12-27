@@ -208,7 +208,7 @@ export function AccountSidebar({
   // "Folders", EM-T8f-3).
   const shownFolders = viewAll ? allInboxesFolders(folders, folderSums) : folders;
   // The account menu: which account, and where to draw it.
-  const [menu, setMenu] = useState<{ account: EmailAccount; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ account: EmailAccount; x: number; y: number; from: HTMLElement } | null>(null);
   // CE-10h: the mailbox menu offers "Sync its calendar…" from the same cached list.
   const calendars = useCalendarConnections();
   const { connect: connectCalendar, error: connectError } = useConnect();
@@ -359,7 +359,7 @@ export function AccountSidebar({
                     onClick={(e) => {
                       e.stopPropagation();
                       const r = e.currentTarget.getBoundingClientRect();
-                      setMenu({ account, x: r.left, y: r.bottom + 4 });
+                      setMenu({ account, x: r.left, y: r.bottom + 4, from: e.currentTarget });
                     }}
                     aria-label={`Account menu for ${account.emailAddress}`}
                     aria-haspopup="menu"
@@ -388,7 +388,11 @@ export function AccountSidebar({
           items={accountMenuItems(menu.account, accounts, {
             onEditMailbox, onImportOlder, onSetDefault, onToggleSeparate, onDisconnect, historyLine,
             calendarOffer: (a) => offerFor(calendars.data, a.emailAddress),
-            onSyncCalendar: (o) => void connectCalendar(o.provider, o.address),
+            onSyncCalendar: (o) => {
+              // The item goes with the menu, so the panel gives the focus back to the button (OB-16c).
+              menu.from.focus();
+              void connectCalendar(o.provider, o.address);
+            },
           })}
           onClose={() => setMenu(null)}
         />

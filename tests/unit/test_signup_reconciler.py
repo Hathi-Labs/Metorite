@@ -500,6 +500,46 @@ class TestReconcilerCannotHijack:
         assert refused and refused[0]["cause"] == "slug_taken"
         assert "SHAPE" not in refused[0]["detail"]
 
+    async def test_a_customer_that_left_keeps_its_tenant_org(
+        self, tenant_db, console_db, wired, clean_sweep, monkeypatch
+    ):
+        """SGN-8: a cancelled customer meets the same bare 409, and its tenant
+        org is its own, in the export window. The line must order no act on it."""
+        from acb_auth import console_resolve
+
+        errors: list[tuple[str, dict]] = []
+
+        class _Log:
+            def error(self, event, **kw):
+                errors.append((event, kw))
+
+            def __getattr__(self, _name):
+                return lambda *_a, **_k: None
+
+        monkeypatch.setattr(console_resolve, "_log", _Log())
+        slug, owner = _new_org()
+        await provision_org_on_console(slug, "Acme Inc", owner)
+        with console_db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'cancelled' WHERE slug = :s"),
+                      {"s": slug})
+        async with tenant_engine_scope(_TENANT_URL):
+            await provision_local_organization(slug, "Acme Inc", owner)
+            await persist_org_billing_profile(
+                slug, gstin=VALID_GSTIN, billing_state=STATE
+            )
+            summary = await reconcile()
+
+        assert summary.mirrored == 0 and summary.unavailable >= 1
+        assert _tenant_marker(tenant_db, slug) is None
+        said = [kw for ev, kw in errors
+                if ev == "console_resolve.reconcile_refused" and kw.get("slug") == slug]
+        assert len(said) == 1
+        detail = said[0]["detail"]
+        assert "this customer left" in detail
+        assert "Read the org on the Console before any act" in detail
+        for order in ("rename", "remove", "delete"):
+            assert order not in detail.lower()
+
 
 # ══ done-when 5 · signup marker on success; NULL on failure, then swept ══════
 

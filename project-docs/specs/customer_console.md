@@ -5257,6 +5257,9 @@ overrule any numbered item)*:
    (`_undo_tenant_org`), and the founder resubmits. Fences:
    `test_signup_provision_route.py::TestTheTenantPlaneConverges` and
    `test_signup_reconciler.py::TestSignupConsoleFailureLeavesMarkerNull`.
+   ⚠️ Since SGN-8 the same bare 409 also means that the customer left, or that
+   no seat is free for the owner. So the reconciler tells a person to read the
+   Console first. It orders no act on the tenant org.
 
    ⚠️ **Adjudicated 2026-08-19 (D46.6, after slice 4's NO-GO
    audit): the provision route has TWO arms, and each ticket owns exactly
@@ -6040,6 +6043,21 @@ case** between an operator creating a customer and that customer being able to
 sign in. The Operator Console therefore names the symptom and the remedy, and
 promises no duration, because it cannot read a gateway flag.
 `scripts/bootstrap_placed_orgs.py` runs one pass by hand.
+
+**SGN-8 (task 6621, 2026-12-27) adds a direct road, and the sweep stays as the
+repair.** The rules are in `signin_and_joining.md` §4.6.
+
+- The gateway door `POST /internal/operator/organizations/{slug}/provision` makes
+  one company at once. It reads the same roster, and it shares
+  `create_placed_org` with the sweep.
+- The operator create calls that door through `tenantDoor.ts`, the one exception
+  to the first rule above. It does so only behind `OPERATOR_PROVISION_BOTH_PLANES`,
+  which is OFF by default. With the flag OFF, this section stays the full story.
+- `POST /orgs/provision` now refuses an organization that `can_be_provisioned`
+  denies, on both arms. A repeat on a complete organization writes nothing.
+- The body of that door gains `created`. The owner seat passes `decide_assignment`.
+- The sweep logs the type of a refusal and never its text, because the text of
+  the database names the other organization.
 
 **The self-serve seat bound is TEN. Owner-ruled 2026-09-15.** An agent proposed
 fifty and the owner set it, so it is a decision rather than a default now. Every
@@ -9679,7 +9697,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a AND 2a BUILT 2026-12-26
+### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a AND 2b BUILT
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9708,7 +9726,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
 | 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
-| 2b | A Re-transcribe button on a failed meeting that has a recording | Open. It must land before the flip |
+| 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
 | 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Open. Gateway only, and the worker does not change |
 
 **The flag of Notes.** `STT_LIFECYCLE_ORGS`, default empty. The flip is OWNER-GATE
@@ -9735,6 +9753,12 @@ click starts a run. A meeting whose run stopped with a gateway restart shows it 
 because no code repairs such a run. The recorder shows the words of the 403, because
 today it drops them and only hides the captions.
 
+**A stopped run (2b).** `core.run_is_stalled` names an active run that is older than two
+hours. A vendor call ends in about 40 minutes on the usual paths. The local speaker pass
+has no hard limit, so a shorter time could pay the vendor twice. Before that time,
+`POST /notes/meetings/{id}/retranscribe` answers 409. After it, the route closes the
+dead run and starts one new run.
+
 **Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
 the worker opens no stream, and it closes an open one at its next question. For
 `unknown`, a payer who left, or no payer, the answer does not change.
@@ -9757,7 +9781,9 @@ download and no vendor call, and the note stays `pending`. A later click works.
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
 button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
-`tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+
+In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+`tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)
 
