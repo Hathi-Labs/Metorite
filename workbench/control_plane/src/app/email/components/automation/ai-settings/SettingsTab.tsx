@@ -21,7 +21,8 @@ import {
 } from "../../../lib/api";
 import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
-  settingsSaveBody, withoutAutoRunChoice,
+  INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice,
+  settingsSaveBody, withInsightsChoice, withoutAutoRunChoice,
 } from "../../../lib/assistantSettings";
 import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
@@ -265,6 +266,34 @@ function AlwaysCopyCard({ accountId }: { accountId: string }) {
   );
 }
 
+/** The Insights switch of one mailbox (task 6933, EM-T14d-2a). */
+export function InsightsCard({
+  enabled,
+  busy,
+  error = null,
+  onChange,
+}: {
+  enabled: boolean;
+  busy: boolean;
+  /** The reason of a refused save, shown on this row. */
+  error?: string | null;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <SettingCard
+      title="Insights"
+      description={INSIGHTS_DESCRIPTION}
+      right={<Toggle enabled={enabled} onChange={onChange} disabled={busy} label="Insights" />}
+    >
+      {error && (
+        <p className="text-[11px] text-destructive" role="alert" data-insights-error="">
+          {error}
+        </p>
+      )}
+    </SettingCard>
+  );
+}
+
 export function SettingsTab({
   accountId,
   mailbox = "",
@@ -296,6 +325,8 @@ export function SettingsTab({
     | null
   >(null);
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
+  const [insightsBusy, setInsightsBusy] = useState(false);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!accountId) return;
@@ -315,6 +346,7 @@ export function SettingsTab({
     }
     let cancelled = false;
     setLoading(true);
+    setInsightsError(null);
     getAssistantSettings(accountId)
       .then((s) => !cancelled && setSettings(s))
       .catch((e) => !cancelled && setError(e.message || "Failed to load settings"))
@@ -343,6 +375,23 @@ export function SettingsTab({
     } finally {
       setSaving(false);
     }
+  };
+
+  // Task 6933: the Insights switch moves only after the server answers. It
+  // then changes its one field, so it keeps each change of another setting.
+  const chooseInsights = async (on: boolean) => {
+    if (!settings) return;
+    const id = settings.account_id;
+    setInsightsBusy(true);
+    setInsightsError(null);
+    setSaved(false);
+    const result = await saveInsightsChoice(settings, on, saveAssistantSettings);
+    setSettings((now) => withInsightsChoice(now, id, result.enabled));
+    setInsightsBusy(false);
+    setInsightsError(result.error);
+    if (result.error) return;
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
   };
 
   if (!accountId) return <Empty>Select an account first.</Empty>;
@@ -537,6 +586,14 @@ export function SettingsTab({
               />
             }
           />
+          {insightsRowShown(s) && (
+            <InsightsCard
+              enabled={s.insights_enabled === true}
+              busy={insightsBusy}
+              error={insightsError}
+              onChange={(v) => void chooseInsights(v)}
+            />
+          )}
           <SettingCard
             title="Multi-rule execution"
             description="When on, the AI applies every rule that matches an email (inbox-zero multi-rule). Off = only the single best-matching rule runs."
@@ -617,7 +674,7 @@ export function SettingsTab({
 
         {/* Each setting saves on its own (toggle / dialog) — show live status. */}
         <div className="flex items-center gap-2 pb-2 h-5">
-          {saving && (
+          {(saving || insightsBusy) && (
             <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <Icon name="Loader2" className="animate-spin" size={12} /> Saving…
             </span>

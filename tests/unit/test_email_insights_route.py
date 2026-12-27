@@ -457,6 +457,11 @@ class TestTheTool:
         out = await agents.query_insights("finance", account_id=AID)
         assert out.startswith("Insights is off for this mailbox.")
         assert "query_inbox" in out
+        # Task 6933: the place is the row of the AI settings, and the person
+        # is one who can manage the mailbox.
+        assert ("A member who can manage a mailbox can turn it on: in the Email app, "
+                "open AI Settings, then Advanced Settings, and use the Insights "
+                "switch.") in out
 
     async def test_all_inboxes_with_no_opt_in_does_not_say_this_mailbox(self, gw):
         """Review round 1: in All inboxes the text names All inboxes."""
