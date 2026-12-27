@@ -9408,7 +9408,6 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
         # PERM-1 (task 5527): the same flag fact as the gate, so a granted
         # read is never named ``asks_each_call``. Off, nothing changes.
         grant_on = read_grant_on(org)
-        whatsapp = _maf_mcp._own_whatsapp_reads(org)
         by_name = {str(getattr(t, "name", "")): t for t in tools or []}
         for srv in maf_servers:
             if str(srv.name) not in names:
@@ -9433,8 +9432,6 @@ async def _mcp_reasons(org: str, maf_servers: list[Any], attached: Any, failures
             hints = [getattr(m, "hints", None) for k, m in meta.items() if k in shown]
             if not member_present and all(needs_card(h, marked) for h in hints):
                 out[str(srv.name)] = "no_card"
-            elif whatsapp:
-                continue  # task 6815: no card on WhatsApp, so no line promises one
             elif marked and any(needs_card(h, True) and not needs_card(h, False) for h in hints):
                 out[str(srv.name)] = "asks_each_call"
         return out

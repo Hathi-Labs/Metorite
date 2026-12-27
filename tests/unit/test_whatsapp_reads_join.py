@@ -60,7 +60,7 @@ READ, WRITE = PERM.READ, PERM.WRITE
 #: The real lookahead, taken before a fixture replaces it.
 _REAL_MAY = ti._mcp_may_attach
 #: Each case that keeps the rule of before.
-OFF = ["flag-off", "shared", "unverified", "no-person", "other-org", "batch"]
+OFF = ["flag-off", "shared", "unverified", "no-user", "no-person", "other-org", "batch"]
 
 
 @contextlib.contextmanager
@@ -69,7 +69,8 @@ def _wa(monkeypatch: pytest.MonkeyPatch, org: str, why: str = "on", *,
     """The frame of a WhatsApp turn, as ``bot_run`` and the executor bind it."""
     PERM._flag(monkeypatch, "" if why == "flag-off" else org)
     clear_run_context()
-    bind_run_context(user=R.MEMBER, member_verified=why != "unverified")
+    bind_run_context(user="" if why == "no-user" else R.MEMBER,
+                     member_verified=why != "unverified")
     if why == "batch":
         monkeypatch.setattr(eg, "_bound_context", lambda: {"batch_thread": True})
     try:
@@ -151,8 +152,8 @@ async def test_a_read_after_a_mail_runs_only_in_the_own_turn(monkeypatch, why) -
 @pytest.mark.parametrize(("case", "hints", "keys"), _REFUSED, ids=[r[0] for r in _REFUSED])
 async def test_each_other_call_after_a_mail_is_refused(
         monkeypatch, case, hints, keys, writes) -> None:
-    """No card, no park, no call. Mutation: ``_refuses_cards`` is False for the
-    member's own WhatsApp turn -> the gate waits on a card -> red."""
+    """No card, no park, no call. ``_card_refusal`` reads the WhatsApp run
+    itself, so it holds this apart from the member fact."""
     fn = PERM._function("books_pay_bill", "pay_bill")
     with _wa(monkeypatch, PERM.ORG, writes=writes) as run:
         ran, ctx, _logs, cards = await PERM._gate_call(
@@ -161,8 +162,23 @@ async def test_each_other_call_after_a_mail_is_refused(
     assert _maf_mcp.NO_CARD_CHANNEL_TEXT.format(tool="books_pay_bill") in ctx.result
 
 
+@pytest.mark.usefixtures("marked")
+@pytest.mark.parametrize("why", ["on", *OFF])
+async def test_the_read_only_key_of_the_admin_counts_as_on_the_web(monkeypatch, why) -> None:
+    """The admin said that the key of this server can only read. Then a call
+    runs after a mail whatever its hints say, as before a mail and as in the
+    web chat. "Always confirm" still wins over the key."""
+    fn = PERM._function("books_pay_bill", "pay_bill")
+    with _wa(monkeypatch, PERM.ORG, why):
+        ran, *_ = await PERM._gate_call(fn, PERM._server({fn: WRITE}, _mcpc2_read_only_key=True))
+        locked, *_ = await PERM._gate_call(fn, PERM._server(
+            {fn: WRITE}, _mcpc2_read_only_key=True, _ws8c_always_confirm=True))
+    assert (ran.count, locked.count) == (int(why == "on"), 0)
+
+
 async def test_with_no_mail_the_rules_of_whatsapp_stay(monkeypatch) -> None:
-    """A write with no mark is refused as before, and a read runs as before."""
+    """A write with no mark is refused as before, and a read runs as before.
+    Mutation: ``_refuses_cards`` is False for the own turn -> red."""
     read = PERM._function("books_list_invoices", "list_invoices")
     write = PERM._function("books_pay_bill", "pay_bill")
     with _wa(monkeypatch, PERM.ORG):
@@ -178,9 +194,8 @@ async def test_with_no_mail_the_rules_of_whatsapp_stay(monkeypatch) -> None:
 @pytest.mark.parametrize("why", ["on", *OFF])
 async def test_a_turn_with_mail_gets_its_servers(monkeypatch, mail_run, why) -> None:
     """Each server attaches whole and counts as marked from the start, so the
-    gate refuses a write before a mail tool ran. No line of the brief promises
-    a card that WhatsApp cannot show. Mutation: ``_mail_servers_open`` asks
-    ``_refuses_cards`` alone, or the brief keeps ``asks_each_call`` -> red."""
+    gate refuses a write before a mail tool ran. Mutation:
+    ``_mail_servers_open`` asks ``_refuses_cards`` alone -> red."""
     run, seen = mail_run
     with _wa(monkeypatch, PERM.ORG, why):
         agent, logs = await run()
@@ -190,7 +205,6 @@ async def test_a_turn_with_mail_gets_its_servers(monkeypatch, mail_run, why) -> 
     if why == "on":
         assert sorted(t.name for t in tools) == ["books", "console", "console-key", "locked"]
         assert all(_maf_mcp.server_after_mail(t) for t in tools)
-        assert "asks_each_call" not in seen["briefs"]["reasons"].values()
         assert "withheld" not in seen
     else:
         assert tools == []
