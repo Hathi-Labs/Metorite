@@ -55,7 +55,7 @@ from acb_skills.ask_tools import (
     card_outcome_head,
     card_outcome_text,
 )
-from acb_skills.untrusted import UntrustedFrame
+from acb_skills.untrusted import UntrustedFrame, defang_trusted
 
 # H-236: every tool states ``open_world``, and a tool that omits it counts as
 # a send (``acb_skills.egress`` fails closed). A ``no_egress`` run keeps only
@@ -3571,6 +3571,52 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
             "give no facts."]
 
 
+#: The most mailboxes that the line of :func:`_insight_import_start` names. A member
+#: connects 5 at most, and shared mailboxes come on top.
+_INSIGHT_STARTS_MAX = 10
+
+
+def _insight_import_start(data: dict[str, Any]) -> list[str]:
+    """The mailboxes whose imported mail starts later than the period (MIQ-9s,
+    D-EM-82), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a day and the address
+    of a mailbox, and never its label. The text says "can be missing", because no
+    column says if the provider holds older mail. A None is a check that ran out of
+    time, and it is not "no such mailbox". A gateway from before the key gives no line."""
+    if "import_start" not in data:
+        return []
+    found = data["import_start"]
+    if found is None:
+        return ["Insights could not check how far back the imported mail goes. A total of "
+                "this period can be too low. Say so."]
+    until = _one_line((data.get("period") or {}).get("until"))
+    named, dated = [], False
+    for r in found if isinstance(found, list) else []:
+        address = defang_trusted(_one_line(r.get("address"))) if isinstance(r, dict) else ""
+        day = r.get("complete_from") if address else ""
+        if day is not None and not _INSIGHT_DAY.fullmatch(str(day)):
+            continue
+        parts = ["start not known"]
+        if day is not None:
+            dated = True
+            parts = [f"complete from {day}"]
+            if until and until < day:
+                parts.append("after this whole period")
+        state = {"running": "and the import is not finished",
+                 "limit": "and the import stopped at the storage limit"}.get(str(r.get("state")))
+        named.append(f"{address} ({', '.join([*parts, *([state] if state else [])])})")
+    if not named:
+        return []
+    more = len(named) - _INSIGHT_STARTS_MAX
+    which = ", ".join(named[:_INSIGHT_STARTS_MAX]) + (f", and {more} more" if more > 0 else "")
+    return [
+        f"The imported mail starts later than this period: {which}. "
+        f"Mail {'before these days' if dated else 'of this period'} can be missing, so a "
+        "total can be too low, and an empty answer does not prove none. A mailbox can also "
+        f"have no older mail. Say so{', with the days' if dated else ''}."]
+
+
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
     """The lines that say which mail the totals cover (MIQ-9c).
 
@@ -3584,7 +3630,8 @@ def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]
         days = f"mail of {since} to {until}"
     else:
         days = f"mail from {since} on" if since else f"mail up to {until}"
-    lines = [f"Period: {days} ({zone}).", *_insight_unread(data), _INSIGHT_COVER[1]]
+    lines = [f"Period: {days} ({zone}).", *_insight_unread(data),
+             *_insight_import_start(data), _INSIGHT_COVER[1]]
     if data.get("undated"):
         lines.append(
             f"Facts whose mail has no date: {data['undated']}. No period holds them, so "
