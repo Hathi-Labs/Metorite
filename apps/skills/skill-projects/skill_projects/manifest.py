@@ -1077,6 +1077,11 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-64 PF-3 (one_projects_app.md §9f.5 item 7).
+    ("POST", "/projects/my/tasks"): {
+        "filed": "The capture line of the app says what the member did with its guess. It is one "
+                 "word for the log. The chat makes no guess of this kind, so it has no word.",
+    },
     # PJM-4 (one_projects_app.md §9g.3 rule 10).
     ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
         "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
@@ -1831,6 +1836,8 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-64 PF-3: the capture line asks which project a line belongs to.
+    "projectsApi.guessProject": _x_reason("POST", "/projects/my/guess"),
     # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.
     "projectsApi.setScope": _x_reason("PUT", "/projects/my/scope"),
     "agentRunsApi.releaseSession": (

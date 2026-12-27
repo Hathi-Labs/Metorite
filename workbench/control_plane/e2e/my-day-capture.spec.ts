@@ -122,6 +122,8 @@ async function setup(page: Page): Promise<Store> {
         used_llm: true,
       });
     }
+    // PLAIN_FLOW_ORGS is off, so the capture line does not show (WS-64 PF-3).
+    if (path === "/api/projects/my/guess") return json({ detail: "Not Found" }, 404);
     if (path === "/api/projects/my/summary") {
       return json({ tasks: store.inbox, by_category: {}, by_disposition: { inbox: store.inbox } });
     }
