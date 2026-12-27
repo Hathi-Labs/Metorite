@@ -872,7 +872,7 @@ Limits that stay:
   - A mail wears a third status label at the mail server. The next sync learns it, when the
     app does not show it.
 - **After the sweep gave up (task 6905).** It stops after 6 tries, and a new status of a job
-  starts no new count. A job with a label step still tries once. A job with none (Auto-run
+  starts no new count. A job with a label step still tries each such mail once. A job with none (Auto-run
   off) only carries the act on. The replaced label by hand on an old mail then teaches
   nothing, until a job with a label step repairs the thread, or a new act of the member ends
   whole.
