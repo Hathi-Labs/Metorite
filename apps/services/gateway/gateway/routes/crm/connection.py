@@ -284,6 +284,15 @@ async def _read_mode(db: Any, org: str) -> str | None:
     return getattr(row, "mode", None) if row is not None else None
 
 
+async def works_native(org: str) -> bool:
+    """True when *org* works in the CRM of Metorite. It then connects no Zoho.
+
+    "Connect your work" (OB-15a) asks it, so its row never leads to the 409
+    ``mode_is_native`` of the connect route."""
+    async with _tenant_session() as db:
+        return await _read_mode(db, org) == "native"
+
+
 async def _adopt_mirror(db: Any, org: str, connection_id: str, email: str) -> None:
     row = (await db.execute(text(_ADOPT_SQL), {
         "org": org, "connection_id": connection_id, "updated_by": email or None,

@@ -25,6 +25,7 @@ import InviteForm from "@/components/InviteForm";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 
+import ConnectWorkPanel from "./ConnectWorkPanel";
 import { loadFeedPrefs, saveFeedPref } from "./feed";
 import {
   EMPTY_PREF,
@@ -100,22 +101,29 @@ function MenuButton({ label, items }: { label: string; items: CtxItem[] }) {
   );
 }
 
-/** The step whose act is a form in the card (OB-1c). Every other act is a link. */
+/** The steps whose act opens in the card (OB-1c, OB-15a). Every other act is a link. */
 const INVITE_STEP = "invite_team";
+const CONNECT_STEP = "connect_surfaces";
+/** The id of what each one opens, for `aria-controls`. */
+const OPENS: Readonly<Record<string, string>> = {
+  [INVITE_STEP]: "get-started-invite",
+  [CONNECT_STEP]: "get-started-connect",
+};
 
 function OpenRow({
   step,
   onSkip,
-  formOpen,
-  onToggleForm,
+  openHere,
+  onToggle,
 }: {
   step: SetupStep;
   onSkip: (id: string) => void;
-  formOpen: boolean;
-  onToggleForm: (open: boolean) => void;
+  /** The steps whose form or panel is open now. */
+  openHere: Readonly<Record<string, boolean>>;
+  onToggle: (id: string, open: boolean) => void;
 }) {
   const copy = STEP_COPY[step.id];
-  const hasForm = step.id === INVITE_STEP;
+  const opens = OPENS[step.id];
   return (
     <li className="min-w-0 py-2.5" data-testid={`get-started-step-${step.id}`}>
       <div className="flex min-w-0 items-start gap-3">
@@ -124,14 +132,14 @@ function OpenRow({
           <div className="text-sm font-medium text-foreground">{copy.title}</div>
           <p className="text-xs text-muted-foreground">{copy.why}</p>
         </div>
-        {hasForm ? (
+        {opens ? (
           <Button
             size="sm"
             variant="secondary"
-            aria-expanded={formOpen}
-            aria-controls="get-started-invite"
+            aria-expanded={Boolean(openHere[step.id])}
+            aria-controls={opens}
             data-testid={`get-started-act-${step.id}`}
-            onClick={() => onToggleForm(!formOpen)}
+            onClick={() => onToggle(step.id, !openHere[step.id])}
           >
             {copy.act}
           </Button>
@@ -170,6 +178,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const [setUp, setSetUp] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const alive = useRef(true);
   // Where focus goes after the next render. A menu pick drops its own row or
   // the whole card, and the menu would hand focus to a button that is gone.
@@ -337,6 +346,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     // The form goes with the card. A send in flight may end after this: its
     // late result changes nothing on screen, and Undo brings the card back with no form.
     setInviteOpen(false);
+    setConnectOpen(false);
     commit(hide(prefRef.current ?? EMPTY_PREF, new Date()));
     // Undo brings the card back through the same queue. Help does too (HLP-1).
     toast.show({
@@ -354,6 +364,15 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     const stillOpen = [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].some((s) => s.id === INVITE_STEP);
     focusNext.current = stillOpen ? { kind: "act", id: INVITE_STEP } : stepsView || sayingSetUp ? { kind: "heading" } : null;
   };
+  const toggleConnect = (open: boolean) => {
+    setConnectOpen(open);
+    if (!open) focusNext.current = { kind: "act", id: CONNECT_STEP };
+  };
+  const openHere = { [INVITE_STEP]: inviteOpen, [CONNECT_STEP]: connectOpen };
+  const toggle = (id: string, open: boolean) => (id === INVITE_STEP ? toggleInvite(open) : toggleConnect(open));
+  // The panel goes with its step: a step that ticked or was skipped has no act to give the focus back to.
+  const connectShows =
+    connectOpen && [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].some((s) => s.id === CONNECT_STEP);
   /**
    * A send made a member. Read the steps. A clean send closes the form. A send
    * with a refusal or a failed mail keeps the form, so the member reads the
@@ -371,6 +390,7 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   };
   const skipStep = (id: string) => {
     if (id === INVITE_STEP) setInviteOpen(false);
+    if (id === CONNECT_STEP) setConnectOpen(false);
     // Focus goes to the act of the next open row, else the one before it, else the heading.
     const open = [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].map((s) => s.id);
     const at = open.indexOf(id);
@@ -411,11 +431,11 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       {/* The tour names this list of open steps while it is on the page (GD-5b). "You're set up" and a form with a result draw no list. */}
       <ul data-guide="home.get-started" className="mt-1 divide-y divide-border">
         {stepsView.shown.map((s) => (
-          <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} />
+          <OpenRow key={s.id} step={s} onSkip={skipStep} openHere={openHere} onToggle={toggle} />
         ))}
         {moreOpen
           ? stepsView.more.map((s) => (
-              <OpenRow key={s.id} step={s} onSkip={skipStep} formOpen={inviteOpen} onToggleForm={toggleInvite} />
+              <OpenRow key={s.id} step={s} onSkip={skipStep} openHere={openHere} onToggle={toggle} />
             ))
           : null}
       </ul>
@@ -439,6 +459,11 @@ export default function GetStartedCard({ className = "" }: { className?: string 
         </ul>
       ) : null}
         </>
+      ) : null}
+      {connectShows ? (
+        <div id="get-started-connect" className="mt-3 border-t border-border pt-3">
+          <ConnectWorkPanel onClose={() => toggleConnect(false)} />
+        </div>
       ) : null}
       {/* The form sits at the card level, so a step that ticks never unmounts a result that is on screen. */}
       {inviteOpen ? (
