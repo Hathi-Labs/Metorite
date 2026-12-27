@@ -90,13 +90,14 @@ export function SeatWaitingActs({ last, callbackUrl }: { last: LastSignIn | unde
       >
         Sign out
       </OnboardingAct>
-      <p className="break-words pt-1 text-center text-xs text-muted-foreground">
+      {/* The card gives the alignment: left in the frame, centred in the classic card. */}
+      <p className="break-words pt-1 text-xs text-muted-foreground">
         {byMail
           ? `We send a new code to ${byMail}. When a seat is free, the code signs you in.`
           : "When a seat is free, Check again signs you in."}
       </p>
       {error && (
-        <p role="alert" className="text-center text-xs text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           {error}
         </p>
       )}
@@ -132,7 +133,7 @@ export function SeatWaitingCard({
   return (
     <div data-seat-waiting="" className="flex min-h-dvh items-center justify-center p-4 sm:p-8">
       <ClassicCard icon="Hourglass" heading={SEAT_WAITING_TITLE} lead={lead}>
-        {acts}
+        <div className="text-center">{acts}</div>
       </ClassicCard>
     </div>
   );

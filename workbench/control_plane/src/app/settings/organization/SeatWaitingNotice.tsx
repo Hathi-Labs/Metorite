@@ -37,7 +37,8 @@ export default function SeatWaitingNotice({ count, onOpenMembers }: { count: num
           <h2 className="text-sm font-semibold text-foreground">{waitingTitle(count)}</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             They signed in, and no seat on their plan was free. Add a seat, or remove a member to
-            free the seat of that member. Then they can check again on the sign-in page.
+            free the seat of that member. Each person who waits can then check again on the sign-in
+            page.
           </p>
         </div>
       </div>

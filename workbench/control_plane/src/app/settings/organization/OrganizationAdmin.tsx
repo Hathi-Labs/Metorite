@@ -76,7 +76,7 @@ import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
 import { orgTabFromSearch } from "./lib/orgTab";
-import { NOBODY_WAITS, fetchWaiting, waitsFor, type SeatWaiting } from "./lib/seatWaiting";
+import { NOBODY_WAITS, fetchWaiting, waitingTitle, waitsFor, type SeatWaiting } from "./lib/seatWaiting";
 import { USAGE_CAPABILITY } from "./lib/usageTable";
 import { useUsageReport } from "./lib/useUsageReport";
 import { hasCapability } from "@/lib/access";
@@ -677,7 +677,9 @@ export default function OrganizationAdmin() {
             label: "Seat assignments",
             icon: "UserCheck",
             count: seatWaiting.count || undefined,
-            note: "Who holds a paid seat, and who is unassigned",
+            note: seatWaiting.count
+              ? waitingTitle(seatWaiting.count)
+              : "Who holds a paid seat, and who is unassigned",
           },
           {
             id: "branding",
