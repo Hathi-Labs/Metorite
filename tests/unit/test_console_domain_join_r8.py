@@ -212,6 +212,19 @@ class TestTheKey:
         assert r.status_code == 403, r.text
         assert _identities(db, who) == 0
 
+    @pytest.mark.parametrize("role", ["viewer", "editor", "admin"])
+    def test_a_signed_in_operator_reads_the_sentence_and_gains_nothing(
+        self, client, db, role
+    ):
+        from tests.unit.test_customer_console_member_write import _staff_session
+
+        org, who = _org(client), _who()
+        token, _staff = _staff_session(db, role=role)
+        r = _join(client, token, org["slug"], who)
+        assert r.status_code == 403, r.text
+        assert "an operator does not join for a person" in r.json()["detail"]
+        assert _identities(db, who) == 0
+
     def test_no_credential_is_401(self, client):
         r = client.post(PATH, json={"org_slug": "x", "member_email": _who()})
         assert r.status_code == 401, r.text
@@ -322,6 +335,26 @@ class TestTheWrite:
     def test_a_text_that_is_not_one_address_is_422(self, client, key, bad):
         assert _join(client, key, _org(client)["slug"], bad).status_code == 422
 
+    @pytest.mark.parametrize("code", [
+        0x00, 0x07, 0x7F, 0x85, 0x09, 0x0A, 0xA0, 0x3000,  # control and white space
+        0xAD, 0x200B, 0x200D, 0x200E, 0x202E, 0x2060, 0xFEFF,  # zero width and format
+        0x034F, 0x3164, 0xFE0F,  # ignored on the screen, but not of the format class
+    ])
+    def test_an_unseen_character_is_422_and_writes_nothing(self, client, db, key, code):
+        """A NUL was a 500. The others make a second person who looks like the first."""
+        org, unseen = _org(client), chr(code)
+        everybody = "SELECT count(*) FROM org_membership WHERE organization_id = :o"
+        before = _count(db, everybody, o=org["id"])
+        local, domain = _who().split("@")
+        for bad in (f"{local}{unseen}@{domain}", f"{local}@{domain}{unseen}"):
+            r = _join(client, key, org["slug"], bad)
+            assert r.status_code == 422, r.text
+        assert _join(client, key, org["slug"] + unseen, _who()).status_code == 422
+        assert _count(db, everybody, o=org["id"]) == before
+
+    def test_an_address_in_another_script_still_joins(self, client, key):
+        assert _join(client, key, _org(client)["slug"], f"जया.é{_who()}").status_code == 200
+
     @pytest.mark.parametrize("held", ["invited", "active"])
     def test_a_member_already_is_a_success_that_writes_nothing(self, client, db, key, held):
         org, who = _org(client), _who()
@@ -395,6 +428,67 @@ class TestTheWrite:
         assert sorted(a.json()["outcome"] for a in answers) == ["added"] + ["already"] * (n - 1)
         assert len(_rows(db, org["id"], who)) == 1
         assert len(_audits(db, org["id"])) == 1
+
+
+# ── A plus tag is not a second person ────────────────────────────────────────
+
+
+class TestAPlusTagDoesNotGetRoundARemoval:
+    @pytest.mark.parametrize("status", ["removed", "suspended"])
+    @pytest.mark.parametrize("held, joins", [
+        ("{n}@x.example", "{n}+1@x.example"),
+        ("{n}+1@x.example", "{n}@x.example"),
+        ("{n}+1@x.example", "{n}+2@x.example"),
+        ("{n}+1@x.example", "{n}+@x.example"),
+        ("{n}@x.example", "{n}+1+2@x.example"),
+        ("{n}+Tag@X.example", "{N}@x.Example"),
+        ("{N}@X.EXAMPLE", "{n}+a@x.example"),
+    ])
+    def test_the_same_mailbox_is_refused(self, client, db, key, held, joins, status):
+        org, n = _org(client), f"ada{uuid.uuid4().hex[:8]}"
+        held, joins = (t.format(n=n, N=n.upper()) for t in (held, joins))
+        _hold(db, org["id"], held, status)
+        r = _join(client, key, org["slug"], joins)
+        assert (r.status_code, r.json()) == (409, {"detail": {"reason": f"member_{status}"}})
+        assert _rows(db, org["id"], joins) == []
+        assert _identities(db, joins) == 0
+
+    @pytest.mark.parametrize("held, joins", [
+        ("{n}@x.example", "{n}x+1@x.example"),  # another person
+        ("{n}@x.example", "{n}+1@y.example"),  # another domain
+        ("+{n}@x.example", "+other{n}@x.example"),  # nothing before the plus
+        ("+{n}@x.example", "@x.example"),
+    ])
+    def test_another_mailbox_is_not_refused(self, client, db, key, held, joins):
+        org, n = _org(client), f"ada{uuid.uuid4().hex[:8]}"
+        _hold(db, org["id"], held.format(n=n), "removed")
+        joins = joins.format(n=n)
+        if joins.startswith("@"):
+            joins = f"{n}{joins}"
+        r = _join(client, key, org["slug"], joins)
+        assert (r.status_code, r.json()["outcome"]) == (200, "added")
+
+    def test_a_removal_in_another_org_does_not_block(self, client, db, key):
+        org, other, who = _org(client), _org(client), _who()
+        _hold(db, other["id"], who, "removed")
+        r = _join(client, key, org["slug"], who.replace("@", "+1@"))
+        assert (r.status_code, r.json()["outcome"]) == (200, "added")
+
+    @pytest.mark.parametrize("status", ["invited", "active"])
+    def test_the_exact_row_of_the_joiner_wins(self, client, db, key, status):
+        org, who = _org(client), _who()
+        _hold(db, org["id"], who, "removed")
+        tagged = who.replace("@", "+1@")
+        _hold(db, org["id"], tagged, status)
+        r = _join(client, key, org["slug"], tagged)
+        assert (r.status_code, r.json()) == (200, {"outcome": "already", "status": status})
+
+    @pytest.mark.parametrize("status", ["invited", "active"])
+    def test_a_member_with_the_same_mailbox_does_not_block(self, client, db, key, status):
+        org, who = _org(client), _who()
+        _hold(db, org["id"], who, status)
+        r = _join(client, key, org["slug"], who.replace("@", "+1@"))
+        assert (r.status_code, r.json()["outcome"]) == (200, "added")
 
 
 # ── The record ───────────────────────────────────────────────────────────────
@@ -475,7 +569,7 @@ class TestTheRealClientSpeaksThisWire:
             out = press(org["slug"], person)
             assert (out.outcome, out.reason) == ("refused", f"member_{held}")
         out = press(f"no-such-{uuid.uuid4().hex[:8]}", gone)
-        assert (out.outcome, out.reason) == ("refused", "unknown_org")
+        assert (out.outcome, out.reason) == ("unavailable", "unknown_org")
         _lifecycle(client, org["slug"], "suspended")
         out = press(org["slug"], gone)
         assert (out.outcome, out.reason) == ("refused", "org_locked")

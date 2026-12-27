@@ -3648,9 +3648,10 @@ def add_invited_member(
         return bool(row[1]), str(row[0])
 
     # The conflict path that rewrote nothing (`active`, `suspended` or
-    # `invited`, and `removed` when `reinstate` is False). Re-read rather than assume: what the row says now is exactly
-    # the thing the caller could not know, and inventing 'invited' here would
-    # report a demotion that did not happen.
+    # `invited`, and `removed` when `reinstate` is False). Re-read rather than
+    # assume: what the row says now is exactly the thing the caller could not
+    # know, and inventing 'invited' here would report a demotion that did not
+    # happen.
     existing = conn.execute(
         text(
             "SELECT status FROM org_membership "
@@ -3711,6 +3712,46 @@ def membership_status(conn: Connection, *, org_id: str, identity_id: str) -> str
             "WHERE organization_id = :org AND user_identity_id = :i"
         ),
         {"org": org_id, "i": identity_id},
+    ).first()
+    return None if row is None else str(row[0])
+
+
+def _untagged_sql(address: str) -> str:
+    """SQL for *address* in lower case and without its plus tag.
+
+    An address that starts with ``+`` has nothing before the tag. It stays
+    whole, or it would match every other address of that kind.
+    """
+    return (
+        f"CASE WHEN {address} LIKE '+%' THEN lower({address}) "
+        f"ELSE regexp_replace(lower({address}), '[+][^@]*@', '@') END"
+    )
+
+
+#: The operands are the two literals here, never request input.
+_BARRED_BY_BASE_ADDRESS_SQL = f"""
+    SELECT m.status
+      FROM org_membership m
+      JOIN user_identity ui ON ui.id = m.user_identity_id
+     WHERE m.organization_id = :org
+       AND m.status IN ('removed', 'suspended')
+       AND {_untagged_sql("CAST(ui.email AS text)")}
+         = {_untagged_sql("CAST(:email AS text)")}
+     ORDER BY m.status
+     LIMIT 1
+"""
+
+
+def barred_status_by_base_address(conn: Connection, *, org_id: str, email: str) -> str | None:
+    """``removed`` or ``suspended`` when this org took out the same mailbox (SGN-4b).
+
+    ``ada+1@x`` and ``ada@x`` are one mailbox, so a plus tag must not get round
+    a removal. After a purge the tenant plane holds no row, and this registry is
+    the only record. The primary key of ``org_membership`` starts with the org,
+    so the read stays inside the rows of one org.
+    """
+    row = conn.execute(
+        text(_BARRED_BY_BASE_ADDRESS_SQL), {"org": org_id, "email": email}
     ).first()
     return None if row is None else str(row[0])
 

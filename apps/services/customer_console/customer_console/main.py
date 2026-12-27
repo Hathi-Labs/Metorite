@@ -717,6 +717,13 @@ class MemberAdminRequest(AdminSchemeRequest):
     display_name: str | None = None
 
 
+#: White space, the "other" class (control, format and unassigned) and each
+#: character that Unicode says to ignore on the screen (a zero-width joiner).
+_UNSEEN = r"\s\p{C}\p{Default_Ignorable_Code_Point}"
+_VISIBLE_SLUG = rf"^[^{_UNSEEN}]+$"
+_VISIBLE_ADDRESS = rf"^[^@{_UNSEEN}]+@[^@{_UNSEEN}]+$"
+
+
 class DomainJoinRequest(BaseModel):
     """The body of ``POST /registry/members/domain-join`` (SGN-4b).
 
@@ -731,10 +738,11 @@ class DomainJoinRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     #: The Console slug of the company that the person picked.
-    org_slug: str = Field(min_length=1, max_length=200)
-    #: The address that the box proved at this sign-in. One ``@`` and no space,
-    #: because a stray space would be a second identity beside a removed one.
-    member_email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+$")
+    org_slug: str = Field(max_length=200, pattern=_VISIBLE_SLUG)
+    #: The address that the box proved at this sign-in. One ``@`` and no
+    #: character that a person cannot see, because such a character would be a
+    #: second identity beside a removed one.
+    member_email: str = Field(max_length=320, pattern=_VISIBLE_ADDRESS)
 
 
 class MemberRemoveRequest(AdminSchemeRequest):
@@ -9325,8 +9333,9 @@ def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str
       the same transaction. The actor is the joiner, because no admin acted.
     * 200 ``{"outcome": "already", "status": "invited" | "active"}``. It writes
       nothing, and no audit row.
-    * 409 ``{"reason": "member_removed" | "member_suspended"}``. An admin took the person out,
-      so only an admin takes them back.
+    * 409 ``{"reason": "member_removed" | "member_suspended"}``. An admin took
+      the person out, so only an admin takes them back. A plus tag does not
+      help (``store.barred_status_by_base_address``).
     * 403 ``{"reason": "org_locked"}`` when the lifecycle locks seat writes.
     * 404 ``{"reason": "unknown_org"}``.
     """
@@ -9355,6 +9364,11 @@ def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str
             if identity_id is None
             else store.membership_status(conn, org_id=org_id, identity_id=identity_id)
         )
+        if status_now is None:
+            # Only for a person with no row of their own: an exact row wins.
+            status_now = store.barred_status_by_base_address(
+                conn, org_id=org_id, email=req.member_email
+            )
         created = False
         if status_now is None:
             identity_id = store.ensure_identity(conn, email=req.member_email)

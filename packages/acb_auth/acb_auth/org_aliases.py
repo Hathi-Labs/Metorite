@@ -58,6 +58,9 @@ def console_slug_for_org(*, organization_id: str, tenant_slug: str) -> str | Non
     """The Console slug of one tenant org: the reverse of the map above.
 
     With no alias the two planes have one slug, so the answer is *tenant_slug*.
+    🔴 Equal slugs are TRUSTED here, not proved. The Console can hold another
+    company with that slug. So the caller must first require that the org has a
+    ``console_mirrored_at``, or an alias in this map.
 
     None means that no slug is safe to send, and the caller must stop. That is
     so when two Console slugs name this org. It is also so when *tenant_slug* is

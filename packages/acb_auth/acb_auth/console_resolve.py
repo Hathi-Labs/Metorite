@@ -1103,9 +1103,13 @@ class DomainJoinResult:
 
     * ``added``: the Console now lists the person as ``invited``.
     * ``already``: it listed the person before. ``status`` is the Console's
-      word for the row. It is for a log line, and nothing may branch on it.
+      word for the row.
+      🔴 ``already`` with ``active`` is NOT a yes for a person who has no
+      tenant row. An admin can purge a person while the Console does not
+      answer, and the Console then still says ``active``. The caller must
+      refuse that person, or send them to an admin.
     * ``refused``: a verdict. ``reason`` is one word: ``member_removed``,
-      ``member_suspended``, ``org_locked`` or ``unknown_org``.
+      ``member_suspended`` or ``org_locked``.
     * ``unavailable``: no verdict, so the caller may try again. ``reason`` is
       for a log line only.
     """
@@ -1118,14 +1122,14 @@ class DomainJoinResult:
 #: Each refusal of the join door: the HTTP status, and how its reason starts.
 #: Any other pair is not a verdict that this client knows. A 409 is about the
 #: person, and the Console owns the word after ``member_`` (§6(d)).
-_DOMAIN_JOIN_REFUSALS = {404: "unknown_org", 403: "org_locked", 409: "member_"}
+_DOMAIN_JOIN_REFUSALS = {403: "org_locked", 409: "member_"}
 
 
 async def join_by_domain_on_console(
     *,
-    organization_id: str,
-    organization_slug: str,
-    member_email: str,
+    organization_id: str | None,
+    organization_slug: str | None,
+    member_email: str | None,
 ) -> DomainJoinResult:
     """Tell the Console that a person joined a company by its domain (SGN-4b).
 
@@ -1138,11 +1142,15 @@ async def join_by_domain_on_console(
     address from the session, never from request input (R11).
 
     It allocates no seat and never calls :func:`resolve_for_signin`. It never
-    raises: an outage, an unwired box, a key without the capability and an
-    answer that it cannot read are all ``unavailable``.
+    raises: an outage, an unwired box, a missing value, a key without the
+    capability and an answer that it cannot read are all ``unavailable``.
     """
     if not is_wired():
         return DomainJoinResult("unavailable", reason="unwired")
+    address = (member_email or "").strip()
+    if not organization_id or not organization_slug or not address:
+        _log.error("domain_join.missing_value")
+        return DomainJoinResult("unavailable", reason="missing_value")
     slug = console_slug_for_org(
         organization_id=organization_id, tenant_slug=organization_slug
     )
@@ -1152,7 +1160,7 @@ async def join_by_domain_on_console(
     try:
         code, body = await _post_deployment_door(
             "/registry/members/domain-join",
-            {"org_slug": slug, "member_email": member_email.strip()},
+            {"org_slug": slug, "member_email": address},
             unavailable=ConsoleMemberWriteUnavailable,
         )
     except ConsoleMemberWriteUnavailable as exc:
@@ -1167,6 +1175,10 @@ async def join_by_domain_on_console(
     refusal = _DOMAIN_JOIN_REFUSALS.get(code)
     if refusal and isinstance(reason, str) and reason.startswith(refusal):
         return DomainJoinResult("refused", reason=reason)
+    if code == 404 and reason == "unknown_org":
+        # It can pass: a sign-up during a Console outage is mirrored later.
+        _log.warning("domain_join.unknown_org", organization_id=organization_id)
+        return DomainJoinResult("unavailable", reason="unknown_org")
     # A key without the capability lands here too: a setting of this box, and
     # never a fact about the person.
     # Only a plain text goes to the log: a 422 list repeats the address.

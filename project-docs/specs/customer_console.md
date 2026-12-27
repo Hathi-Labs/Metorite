@@ -6778,20 +6778,32 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 |---|---|---|
 | 200 `added`, status `invited` | The org has no row for the person | The row, with the role `member` and no seat, and one audit row |
 | 200 `already`, status `invited` or `active` | The org has the person already | Nothing |
-| 409, reason `member_removed` or `member_suspended` | An admin took the person out | Nothing. The join never moves the row back |
+| 409, reason `member_removed` or `member_suspended` | An admin took the person out, with or without a plus tag | Nothing. The join never moves the row back |
 | 403, reason `org_locked` | The lifecycle state locks seat writes | Nothing |
 | 404, reason `unknown_org` | The org is unknown, or it is on another box | Nothing. The two cases have one answer |
 
 - The write is `store.add_invited_member(reinstate=False)`. The invite door
   keeps `reinstate=True`, because there an admin takes the person back.
+- 🔴 **`already` with `active` is not a yes for a person who has no tenant
+  row.** An admin can purge a person while the Console does not answer. The
+  Console then still says `active`. The caller refuses that person, or it sends
+  them to an admin.
+- A plus tag does not get round a removal. `ada+1@` and `ada@` are one mailbox.
+  An exact row of the joiner wins. An address that starts with `+` matches only
+  itself.
+- Nothing on the Console writes `suspended` to a member today. A suspend of a
+  person stays on the tenant plane. So `member_suspended` is a guard for later.
 - The audit row is `member.domain_join`. Its actor is the joiner, and never
   `operator`. It commits in the transaction of the write.
 - The client is `console_resolve.join_by_domain_on_console`. It returns
   `added`, `already`, `refused` or `unavailable`, and it never raises. SGN-4c
   is its first caller.
+- The client reports `unknown_org` as `unavailable`. A sign-up during a Console
+  outage reaches the Console later, so a later press can pass.
 - The Console slug and the tenant slug can differ. Only
   `org_aliases.console_slug_for_org` translates them. When no slug is safe, the
-  client sends nothing.
+  client sends nothing. It trusts equal slugs, so the caller first requires
+  `console_mirrored_at` or an alias.
 - Fences: `test_console_domain_join_r8.py` (R8) and
   `test_console_domain_join.py`.
 
@@ -12578,6 +12590,10 @@ surface, against fixtures.
    `{resolve, provision}` keys in tests, and fencing both flag positions is
    AGENT-SAFE. **Added 2026-12-27 (SGN-4b):** `domain_join` is in this class.
    A name in `deploy/gcp/cc_key.sh` or in `AROH_CAPABILITIES` is a grant too.
+   ⚠️ On Aroh the word that the owner added can go away with no signal.
+   `cc_key.sh` mints a new key from its own list when sign-up goes off, when
+   the live key lacks a word of that list, or when the key file is lost. Each
+   join then answers `unavailable`, and the owner adds the word again.
 9. **The `decide` vendor account, its live key, and the first real tenant
    content sent to it** (CP-13, added 2026-09-23 by D75). The vendor is
    TypeSafe, directly or through AI/ML API *(widened 2026-09-24 by CP-13h)*.

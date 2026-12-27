@@ -154,7 +154,8 @@ def test_the_body_holds_the_org_and_the_address_only(wire) -> None:
     (409, {"detail": {"reason": "member_suspended"}},
      ("refused", "", "member_suspended")),
     (403, {"detail": {"reason": "org_locked"}}, ("refused", "", "org_locked")),
-    (404, {"detail": {"reason": "unknown_org"}}, ("refused", "", "unknown_org")),
+    # It can pass: a sign-up during a Console outage is mirrored later.
+    (404, {"detail": {"reason": "unknown_org"}}, ("unavailable", "", "unknown_org")),
 ])
 def test_each_verdict(wire, code, body, expected) -> None:
     out = wire(code, body)
@@ -191,6 +192,17 @@ def test_a_body_that_is_not_json_is_unavailable(wire) -> None:
 def test_an_unwired_box_makes_no_call(wire, monkeypatch) -> None:
     monkeypatch.setattr(cr, "is_wired", lambda: False)
     assert wire(200, {}) == cr.DomainJoinResult("unavailable", reason="unwired")
+    assert wire.sent == []
+
+
+@pytest.mark.parametrize("missing", [
+    {"organization_id": None}, {"organization_slug": None}, {"member_email": None},
+    {"organization_slug": ""}, {"member_email": "  "},
+])
+def test_a_missing_value_is_unavailable_and_makes_no_call(wire, missing) -> None:
+    values = {"organization_id": ORG, "organization_slug": "acme", "member_email": "a@x.example"}
+    out = asyncio.run(cr.join_by_domain_on_console(**{**values, **missing}))
+    assert out == cr.DomainJoinResult("unavailable", reason="missing_value")
     assert wire.sent == []
 
 

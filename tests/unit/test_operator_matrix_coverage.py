@@ -33,6 +33,7 @@ OPERATOR_DOORS = {
     "ProvisionCaller",
     "SeatAdminCaller",
     "MemberAdminCaller",
+    "DomainJoinCaller",
 }
 
 
