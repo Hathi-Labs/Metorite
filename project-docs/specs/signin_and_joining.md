@@ -1,12 +1,16 @@
 # Sign-in and joining: a person signs in and lands in the right company (WS-SGN)
 
-**Status: ACTIVE for SGN-1 and SGN-2 only, 2026-12-24. The rest is PROPOSED, and it
-waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
+**Status: ACTIVE for SGN-1 to SGN-7, 2026-12-27. SGN-8 and SGN-9 are PROPOSED,
+and SGN-9 waits for Q4 of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
 built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
 
 SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
+
+**The owner answered Q1, Q2, Q3 and Q5 on 2026-12-27** (Vijay, epic task 6610,
+09:09 UTC): "Approve all: 1A, 2A, 3A and both exceptions". §6.2 records each
+answer. SGN-3 (task 6616) is the first slice that uses them.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
@@ -447,6 +451,17 @@ Vijay. Each row is one question on task 6610.
 | Q4 | Tasks 6348 and 6438: an operator assigns a seat that makes a member, and makes an owner. `launch_surface.md` §7: "we are not adding a door that creates people inside a customer's organization." | SGN-9 turns both doors OFF on each deployment, after the demo of SGN-8 passes. A later slice removes the code | Ishaan |
 | Q5 | `building_blocks.md` §4.9: a member or role write is one of "the four acts that always ask". `customer_console.md` R11: under a deployment key "the org is DERIVED, never named" | Record one exception to each rule, for a join by a domain that the owner of the company turned on. The join writes the member role with a notice to each admin. One Console door lets the gateway name an org that is placed on its own deployment. The owner then adds the new key capability on each box by hand | Vijay. Ishaan adds the capability on Aroh |
 
+**The answers.** Vijay, the owner, answered on epic task 6610 on 2026-12-27 at
+09:09 UTC: "Approve all: 1A, 2A, 3A and both exceptions".
+
+| # | The answer | What it says |
+|---|---|---|
+| Q1 | **1A, approved** | A person joins at once by the domain, with the role `member`. The join is ON for a new company. It is OFF for a company that exists, until its owner turns it on |
+| Q2 | **2A, approved** | Any address that Google, Microsoft or the email code checked can join. A company takes at most 10 joins a day, and never more than its seat limit |
+| Q3 | **3A, approved** | A new company starts with 5 Standard seats (tier `core`), on both products. At the limit the person gets the waiting card. Nobody buys a seat by code. A company that exists keeps its seats |
+| Q4 | No answer | SGN-9 waits for Ishaan |
+| Q5 | **Both exceptions approved** | `building_blocks.md` §4.9: a join by a domain that the owner of the company turned on needs no new question. `customer_console.md` R11: one Console door may name an org, and only an org on that deployment |
+
 **Not a question, and a point for the reviewer of SGN-3.** The table
 `organization_domain` is the first table that any session reads and only its
 tenant writes. R5 (a) asks for a reason, and §4.2 gives it. If the reviewer of
@@ -479,7 +494,8 @@ exists and holds the hand doors of SGN-9.
 
 ## 8. The slices
 
-Each slice is AGENT-SAFE to build. A flip on production is not part of a
+Each slice is AGENT-SAFE to build. The owner answered Q1, Q2, Q3 and Q5 on 2026-12-27 (§6.2),
+so SGN-3 to SGN-7 wait for no answer. A flip on production is not part of a
 slice, and it is OWNER-GATE: Ishaan for Aroh (D270), the owner for Metorite. A
 migration takes the next free number at build time (R1), and each one only
 adds (R6). "R8" means that the test runs on a real database. "Needs" names
