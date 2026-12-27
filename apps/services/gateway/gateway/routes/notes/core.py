@@ -13,6 +13,7 @@ project-docs/specs/note_taker_app.md §3.6).
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,8 @@ class SummaryRunModel(BaseModel):
     error: str | None = None
     created_at: str | None = None
     finished_at: str | None = None
+    #: The run still reads queued or running, and no job works on it any more.
+    stalled: bool = False
 
 
 class MeetingListItem(BaseModel):
@@ -139,6 +142,8 @@ class MeetingDetail(MeetingListItem):
     recordings: list[RecordingModel] = []
     segments: list[SegmentModel] = []
     runs: list[SummaryRunModel] = []
+    #: The transcription is done, and its notes start in a moment.
+    notes_due: bool = False
 
 
 class CreateMeetingRequest(BaseModel):
@@ -262,12 +267,46 @@ def row_to_recording(r: Any) -> RecordingModel:
     )
 
 
+#: Task 6836: a gateway restart kills a job and leaves its run "running" for ever.
+#: A vendor call ends in about 40 minutes on the usual paths. The local speaker pass
+#: and a slow AssemblyAI poll have no hard limit, so this keeps a wide margin. A
+#: shorter time could pay for one recording twice.
+RUN_STALLED_AFTER = timedelta(hours=2)
+
+#: The transcription ends, then a model names the speakers, then the notes start. No
+#: run is active in that gap, and a page that stops reading there shows no notes.
+NOTES_DUE_WITHIN = timedelta(minutes=3)
+
+
+def run_is_stalled(status: str, created_at: Any) -> bool:
+    """Whether a run is active by its row and too old for a job to still work on it."""
+    return (
+        status in ("queued", "running")
+        and created_at is not None
+        and datetime.now(UTC) - created_at > RUN_STALLED_AFTER
+    )
+
+
+def notes_are_due(runs: Any) -> bool:
+    """Whether the notes of a finished transcription start soon. *runs* are the rows
+    of one meeting, the newest first. A transcript with no words gets no notes."""
+    newest = runs[0] if runs else None
+    return (
+        newest is not None
+        and (newest.kind, newest.status) == ("transcribe", "done")
+        and newest.finished_at is not None
+        and datetime.now(UTC) - newest.finished_at < NOTES_DUE_WITHIN
+        and bool((newest.result if isinstance(newest.result, dict) else {}).get("segments"))
+    )
+
+
 def row_to_run(r: Any) -> SummaryRunModel:
     return SummaryRunModel(
         id=str(r.id), kind=r.kind, status=r.status, stage=r.stage,
         chunk_done=r.chunk_done or 0, chunk_total=r.chunk_total or 0,
         model=r.model, error=r.error, created_at=_iso(r.created_at),
         finished_at=_iso(r.finished_at),
+        stalled=run_is_stalled(r.status, r.created_at),
     )
 
 

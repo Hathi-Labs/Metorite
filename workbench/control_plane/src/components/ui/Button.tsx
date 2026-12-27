@@ -323,7 +323,8 @@ export default function Button({
   if (href !== undefined && !disabled && !loading) {
     // A download is a plain <a>. A Next <Link> prefetches its address, so it would fetch the
     // file each time the page opens (ONE-6, the Studio app kit and the agent kit of KIT-4b).
-    if (rest.download !== undefined) {
+    // So is an address of the API: it is a file and no page (FILES-4a, the PDF of a team chat).
+    if (rest.download !== undefined || href.startsWith("/api/")) {
       return (
         <a {...anchorAttributes(rest)} href={href} className={classes} data-variant={variant}>
           {content}

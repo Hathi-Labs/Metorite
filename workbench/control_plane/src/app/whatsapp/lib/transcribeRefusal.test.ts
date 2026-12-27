@@ -24,6 +24,7 @@ describe("a refused voice note", () => {
   it.each([
     ["an empty body", () => new Response("{}", { status: 500 })],
     ["a page of a proxy", () => new Response("<html>", { status: 502 })],
+    ["a proxy with no gateway", () => new Response('{"detail":"gateway unreachable"}', { status: 502 })],
     ["no answer", () => { throw new Error("down"); }],
   ])("shows a sentence and no technical word for %s", async (_name, make) => {
     expect(await answer(make as () => Response)).toBe(NOT_TRANSCRIBED);

@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import inspect
 import json
 import random
@@ -257,6 +258,18 @@ async def _as_app(p, org: str):
             yield
     finally:
         release_tenant(token)
+
+
+def _in_one_scope(test):
+    """Hold ONE ``_as_app`` of org A around a test with many steps (task 6893).
+
+    Each ``_as_app`` builds a new engine and makes new connections. A random test
+    took most of its time for that, because it opened one for each mail."""
+    @functools.wraps(test)
+    async def _run(self, w, *args, **kwargs):
+        async with _as_app(w.p, w.p.org_a):
+            await test(self, w, *args, **kwargs)
+    return _run
 
 
 def _box(p, org: str, tag: str, **kw: Any) -> SimpleNamespace:
@@ -2715,6 +2728,7 @@ class TestTheStoredText:
         assert not re.search(r"ar@|(acme|brown)\.test", out + repr(w.log))
 
     @pytest.mark.parametrize("seed", range(16))
+    @_in_one_scope
     async def test_random_forwards_lose_no_order(self, w, monkeypatch, seed):
         """Two vendors, two colleagues and the vendors themselves, in few threads and with
         one amount, so the rules meet often. A mail can have no header, and a bill can have
@@ -2805,8 +2819,7 @@ class TestTheStoredText:
             for mid, row, files in mails:
                 me = truth[mid]
                 given["name"] = me.name if read == 1 or rng.random() < 0.6 else None
-                async with _as_app(w.p, w.p.org_a):
-                    await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+                await job._one_message(w.box.aid, row, files, None, job.BatchStats())
                 before, rows = rows, stored()
                 if read == 1 and seed % 2 == 0 and mid == pair[1]:
                     assert not any(r.mid == pair[0] and r.no is None for r in rows.values())
@@ -2839,6 +2852,7 @@ class TestTheStoredText:
     @pytest.mark.parametrize(("near", "forms"), [
         (True, False), (False, False), (True, True), (False, True)],
         ids=["near", "far", "near-forms", "far-forms"])
+    @_in_one_scope
     async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart, near,
                                                        forms):
         """Mails with files, scans and text, with and without numbers. Some of
@@ -2951,8 +2965,7 @@ class TestTheStoredText:
                     plain = {o for o in plain if o[0] != mid} | {
                         (mid, *o) for o in _alone(clear, {
                             f: n for f, (m, n) in first.items() if m == mid})}
-                async with _as_app(w.p, w.p.org_a):
-                    await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+                await job._one_message(w.box.aid, row, files, None, job.BatchStats())
                 rows = _facts(w.p.admin_engine, w.box.aid)
                 if not apart and rows and rng.random() < 0.3:
                     hit, state = rng.choice(rows)["id"], rng.choice(["done", "dismissed"])
