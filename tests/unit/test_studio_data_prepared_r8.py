@@ -457,6 +457,38 @@ def test_r8_a_restore_names_an_export_that_an_older_install_gets(world, monkeypa
     assert _installs(world) == {"org": version}
 
 
+def test_r8_a_restore_names_a_role_right_that_an_older_install_gets(world, monkeypatch) -> None:  # noqa: F811
+    """Task 6901. Each version from the backup to the live one gives `hr` the salary, but the org stays on the
+    one that does not. The restore moves the org, so its members read the salary again. Mutation:
+    ``_opens`` compares ``revealed`` with the live version only -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def give(on: bool, first: bool = False) -> None:
+        def edit(d: Any) -> None:
+            if first:
+                _case(d)
+            _hr(d, on)
+        _ok(await _publish(world, await _draft(world, edit), None))
+
+    async def go() -> Any:
+        await give(True, first=True)
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        await give(False)
+        await _install(world, "org")
+        await give(True)
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        after = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        return early["restore"], done, after["restore"]
+
+    early, done, after = _run(world, go)
+    assert early["sync"]["revealed"] == done["sync"]["revealed"] == [["case", "hr", "pay"]]
+    assert early["sync"]["lowered"] == done["sync"]["lowered"] == []
+    assert after["sync"]["revealed"] == [], "each install has the right now"
+    assert _installs(world) == {"org": done["version"]["version"]}
+
+
 def test_r8_a_later_publish_takes_the_place_of_a_prepared_version(world) -> None:  # noqa: F811
     """S3f. The owner publishes the draft and not the prepared version. No press can publish that
     version any more, so the list stops to offer it. Mutation: the list gives each number -> red."""
@@ -638,6 +670,50 @@ def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(w
 
     assert _run(world, go)["sync"] == {
         "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
+
+
+def test_r8_the_read_counts_the_version_that_the_org_has_now(world) -> None:  # noqa: F811
+    """BRAIN-9e. The live version gives a field that the version of the org does not. The press moves
+    the org, so its other apps get the field then. Mutation: ``_land`` gives no installs to
+    ``_newly_given`` -> red."""
+    gives = [{"object": "invoice", "fields": ["title"], "copy": True}]
+
+    async def go() -> Any:
+        await _install(world, "org")
+        _ok(await _publish(world, await _draft(world, lambda d: d.update(exports=gives)), None))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: d.update(exports=gives, name="Next"))
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        return _ok(await _read(world, bid))
+
+    assert _run(world, go)["sync"] == {
+        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
+
+
+def test_r8_no_copy_stops_when_only_the_version_of_the_org_had_the_mark(world) -> None:  # noqa: F811
+    """BRAIN-9e. The live version has no mark, so no copy works. The mark of the version that the org
+    has opens nothing alone. Mutation: ``effect`` asks each version of *before* -> red."""
+    def gives(*fields: str, **mark: bool) -> Any:
+        def change(d: Any) -> None:
+            [own] = [o["fields"] for o in d["objects"] if o["name"] == "invoice"]
+            if not any(f["key"] == "amount" for f in own):
+                own.append({"key": "amount", "type": "number"})
+            d["exports"] = [{"object": "invoice", "fields": list(fields), **mark}]
+        return change
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, gives("title", "amount", copy=True)), None))
+        await _install(world, "org")
+        _ok(await _publish(world, await _draft(world, gives("title", "amount")), None))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, gives("title", copy=True))
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        return _ok(await _read(world, bid))
+
+    assert _run(world, go)["sync"] == {
+        "copy_blocked": [["invoice", "amount", "older", "waits"]], "chat_readers": []}
 
 
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811

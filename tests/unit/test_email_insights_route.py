@@ -2522,7 +2522,7 @@ class TestTheStartOfTheImport:
         from gateway.routes.email.transport import import_history as hist
 
         chosen = datetime(2025, 12, 1, 9, tzinfo=UTC)
-        day = (chosen - timedelta(days=180)).date() + timedelta(days=1)
+        day = chosen.date() + timedelta(days=1)
         s.columns(s.box, import_since=datetime(2024, 12, 1, tzinfo=UTC), import_phase="history",
                   import_reached_at=None, window_chosen_at=chosen)
         assert await s.starts() == [("a", None, "running")]

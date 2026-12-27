@@ -362,6 +362,16 @@ async def _run_manual_sync(
     return {"ok": True, "messages_synced": synced, "messages_skipped": 0}
 
 
+#: Hard resync is off until its repair, EM-T6h (owner answer, 2026-12-27, task
+#: 6919). It deletes the stored mail, drafts included, before the sign-in at the
+#: provider, and its read keeps no resume point. EM-T6h removes this switch.
+HARD_RESYNC_READY = False
+
+HARD_RESYNC_OFF_TEXT = (
+    "Hard resync is off while we repair it. Nothing was deleted. "
+    "Use Resync mailbox. It deletes nothing first.")
+
+
 @router.post("/accounts/{account_id}/resync")
 async def resync_account(
     account_id: str,
@@ -378,10 +388,9 @@ async def resync_account(
     deep backfill on an account whose
     ``initial_sync_done`` is already set (the recurring poll and a plain sync
     stay shallow), so it's how an account connected before deep-sync shipped
-    pulls its history back to the floor. With ``purge=true`` it first DELETES
-    the account's local messages (cascades attachments) before re-fetching —
-    use this when
-    local data is corrupt or badly out of sync. Returns the sync result."""
+    pulls its history back to the floor. ``purge=true`` (Hard resync) answers
+    409 and changes nothing while :data:`HARD_RESYNC_READY` is false. Returns
+    the sync result."""
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -391,6 +400,9 @@ async def resync_account(
         ), {"id": account_id, "uid": user.email or "anonymous"})).fetchone()
         if not own:
             raise HTTPException(status_code=404, detail="Account not found")
+    if purge and not HARD_RESYNC_READY:
+        # Here, and not only in the UI: an old browser tab still sends it.
+        raise HTTPException(status_code=409, detail=HARD_RESYNC_OFF_TEXT)
     # The purge and the cursor reset run inside the sync cycle, under the
     # mailbox lock (EM-T4f fix round 2). Here, before the lock, a running
     # tick could write the old cursor back, and the resync then fetched

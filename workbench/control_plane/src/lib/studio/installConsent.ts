@@ -16,6 +16,7 @@
  *
  * Pure of React. Fence: `installConsent.test.ts` and `InstallConsent.test.tsx`.
  */
+import { copyBlockedLines } from "./copyBlocked";
 
 /** The consent route answer, as the gateway sends it. */
 export interface ConsentAnswer {
@@ -28,6 +29,8 @@ export interface ConsentAnswer {
   consent_hash: string;
   /** What the live version adds to the installed one. Null when the scope holds no install. */
   widens: string[] | null;
+  /** BRAIN-9e. Why other apps cannot keep a copy yet, in words. No part of what the installer agrees to. */
+  copy_blocked: string[];
   /** The hash of the files of the live version (STU-CF-1a). Null for no files, or an older gateway. */
   files_sha256: string | null;
 }
@@ -106,6 +109,7 @@ export function parseConsent(body: unknown): ConsentAnswer | null {
     consent: named.consent,
     consent_hash: hash,
     widens: named.widens,
+    copy_blocked: copyBlockedLines(body.copy_blocked),
     files_sha256: typeof body.files_sha256 === "string" && /^[0-9a-f]{64}$/.test(body.files_sha256)
       ? body.files_sha256 : null,
   };

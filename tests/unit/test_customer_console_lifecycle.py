@@ -496,6 +496,192 @@ class TestProvisioningPlacesTheOrganization:
             ).scalar_one() == 0
 
 
+def _rows(db) -> dict[str, list[str]]:
+    """Every row of every Console table, as text. A count agrees with an
+    update in place, so "writes nothing" compares the rows themselves."""
+    out: dict[str, list[str]] = {}
+    with db.connect() as c:
+        tables = c.execute(text(
+            "SELECT quote_ident(tablename) FROM pg_tables "
+            "WHERE schemaname = 'public' ORDER BY 1")).scalars().all()
+        for table in tables:
+            out[table] = list(c.execute(
+                text(f"SELECT t::text FROM {table} t ORDER BY 1")).scalars())
+    return out
+
+
+def _org_sql(db, sql: str, slug: str) -> None:
+    """Run *sql* with ``:org`` bound to the id of *slug*."""
+    with db.begin() as c:
+        c.execute(text(sql.replace(
+            ":org", "(SELECT id FROM organization WHERE slug = :s)")), {"s": slug})
+
+
+@pytestmark_db
+class TestACreateWritesOnceOrRefuses:
+    """SGN-8 (task 6621, ``signin_and_joining.md`` §4.6): the Console half.
+
+    It is NOT dark. Both products get it at the release, on both arms.
+    """
+
+    @pytest.fixture
+    def arm(self, request, client, db, box):
+        """``press(slug, **body)`` on one arm. The deployment key is on *box*,
+        so the two arms act on the same organization."""
+        if request.param == "operator":
+            return lambda slug, **kw: _provision(client, slug, box, **kw)
+        with db.begin() as c:
+            token = mint_deployment_key(
+                c, deployment_id=ensure_deployment(c),
+                capabilities=[auth.PROVISION_CAPABILITY])
+        return lambda slug, **kw: _provision_as(client, token, slug=slug, **kw)
+
+    both = pytest.mark.parametrize("arm", ["operator", "deployment"], indirect=True)
+
+    @both
+    def test_a_repeat_writes_nothing_and_says_so(self, arm, db):
+        slug = f"once-{uuid.uuid4().hex[:8]}"
+        first = arm(slug)
+        assert first.status_code == 200, first.text
+        assert first.json()["created"] is True
+        before = _rows(db)
+
+        again = arm(slug, name="Another Name", core_seats=9)
+
+        assert again.status_code == 200, again.text
+        assert again.json() == {
+            "organization_id": first.json()["organization_id"],
+            "slug": slug, "created": False}
+        assert _rows(db) == before
+
+    @both
+    @pytest.mark.parametrize("state", ["cancelled", "deleted"])
+    def test_a_customer_that_left_is_refused_and_nothing_is_written(self, arm, db, state):
+        slug = f"gone-{uuid.uuid4().hex[:8]}"
+        assert arm(slug).status_code == 200
+        _org_sql(db, f"UPDATE organization SET status = '{state}' WHERE id = :org", slug)
+        # The row that a resume would write again.
+        _org_sql(db, "DELETE FROM org_subscription WHERE organization_id = :org", slug)
+        before = _rows(db)
+        r = arm(slug)
+        assert r.status_code == 409, r.text
+        after = _rows(db)
+        # A refused staff act leaves its one `refused` row (CP-12c). A box
+        # that is refused leaves none.
+        new = set(after.pop("control_audit")) - set(before.pop("control_audit"))
+        assert after == before
+        if len(new) == 1:
+            assert f"'{state}'" in r.json()["detail"]
+        else:
+            assert new == set()
+            assert r.json() == {"detail": "slug unavailable"}
+
+    def test_a_second_address_never_becomes_a_co_owner(self, client, org, db, box):
+        """Before SGN-8 the operator arm wrote a second owner in silence."""
+        before = _members(db, org)
+        other = f"second@{org}.com"
+        r = _provision(client, org, box, owner_email=other)
+        assert r.status_code == 409, r.text
+        assert "already has an owner" in r.json()["detail"]
+        # The refusal is kept in the audit trail, and it holds no typed address.
+        assert other not in r.text
+        assert _members(db, org) == before
+
+    def test_each_of_two_owners_may_repeat_on_the_operator_arm(self, client, org, db, box):
+        """"Make owner" (task 6438) gives an org a second owner. It is not a
+        conflict, and the match ignores case (CITEXT)."""
+        with db.begin() as c:
+            c.execute(text(
+                "WITH i AS (INSERT INTO user_identity (email) VALUES (:e) RETURNING id) "
+                "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+                "SELECT o.id, i.id, 'owner', 'active' FROM organization o, i WHERE o.slug = :s"),
+                {"e": f"co@{org}.com", "s": org})
+        before = _rows(db)
+        for who in (f"o@{org}.com", f"CO@{org}.com"):
+            r = _provision(client, org, box, owner_email=who)
+            assert r.status_code == 200, r.text
+            assert r.json()["created"] is False
+        assert _rows(db) == before
+
+    @both
+    @pytest.mark.parametrize("missing", [
+        "org_placement", "org_membership", "seat_grant", "org_subscription", "provisioning_run"])
+    def test_a_half_made_org_is_completed(self, arm, db, missing):
+        slug = f"half-{uuid.uuid4().hex[:8]}"
+        assert arm(slug).status_code == 200
+        _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", slug)
+        _org_sql(db, f"DELETE FROM {missing} WHERE organization_id = :org", slug)
+        r = arm(slug)
+        assert r.status_code == 200, r.text
+        assert r.json()["created"] is False
+        assert _placement_rows(db, slug) == 1
+        assert _owner_emails(db, slug) == [f"o@{slug}.com"]
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+        before = _rows(db)
+        assert arm(slug).status_code == 200
+        assert _rows(db) == before, "the resume left the org incomplete"
+
+    @both
+    def test_a_full_pool_refuses_the_owner_as_the_seat_doors_do(self, arm, db, request):
+        """The owner seat passes ``decide_assignment``. The one seat is taken
+        by another person, so the owner cannot take a second one."""
+        slug = f"full-{uuid.uuid4().hex[:8]}"
+        assert arm(slug, core_seats=1).status_code == 200
+        with db.begin() as c:
+            taker = c.execute(text(
+                "INSERT INTO user_identity (email) VALUES (:e) RETURNING id"),
+                {"e": f"taker@{slug}.com"}).scalar_one()
+            c.execute(text(
+                "UPDATE seat_assignment SET user_identity_id = :i WHERE organization_id = "
+                "(SELECT id FROM organization WHERE slug = :s)"), {"i": taker, "s": slug})
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", slug)
+        r = arm(slug)
+        assert r.status_code == 409, r.text
+        assert _live_seat_emails(db, slug) == [f"taker@{slug}.com"]
+        with db.begin() as c:
+            assert c.execute(text(
+                "SELECT count(*) FROM provisioning_run WHERE idempotency_key = :k"),
+                {"k": f"provision:{slug}"}).scalar_one() == 0, "a refusal left a write"
+        if request.node.callspec.params["arm"] == "operator":
+            detail = r.json()["detail"]
+            assert detail["reason"] == "seat_cap_exceeded"
+            assert (detail["buy_more"]["purchased"], detail["buy_more"]["assigned"]) == (1, 1)
+        else:
+            assert r.json() == {"detail": "slug unavailable"}
+
+    @pytest.mark.parametrize(("held", "seat"), [
+        ("removed", []), ("suspended", []), ("active", ["o"])])
+    def test_a_removed_or_suspended_owner_gets_no_seat(self, client, org, db, box, held, seat):
+        _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", org)
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", org)
+        _org_sql(db, f"UPDATE org_membership SET status = '{held}' WHERE organization_id = :org",
+                 org)
+        assert _provision(client, org, box).status_code == 200
+        assert [e.split("@")[0] for e in _live_seat_emails(db, org)] == seat
+
+    def test_a_suspended_org_is_resumed_with_no_seat_write(self, client, org, db, box):
+        """``suspended`` may be provisioned and may not write seats."""
+        _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", org)
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", org)
+        _org_sql(db, "UPDATE organization SET status = 'suspended' WHERE id = :org", org)
+        assert _provision(client, org, box).status_code == 200
+        assert _live_seat_emails(db, org) == []
+
+    def test_a_complete_org_with_no_live_key_gets_the_key_and_nothing_else(
+        self, client, org, db, box
+    ):
+        _org_sql(db, "UPDATE llm_api_key SET revoked_at = now() WHERE organization_id = :org", org)
+        before = _rows(db)
+        r = _provision(client, org, box)
+        assert r.json()["created"] is False
+        prefix = r.json()["key"]["prefix"]
+        after = _rows(db)
+        changed = {t: set(after[t]) - set(before[t]) for t in after if after[t] != before[t]}
+        assert set(changed) == {"llm_api_key", "control_audit"}
+        assert all(len(rows) == 1 and prefix in next(iter(rows)) for rows in changed.values())
+        assert "key.issue" in next(iter(changed["control_audit"]))
+
+
 @pytestmark_db
 class TestTheDeploymentKeyProvisionArm:
     """WS-31 CP-2c slice 1 — the SECOND arm of ``POST /orgs/provision``.

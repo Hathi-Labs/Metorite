@@ -155,6 +155,8 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD",
       // OB-1b (task 1342): the Get started card at the top of My Day.
       "NEXT_PUBLIC_GET_STARTED_CARD",
+      // OB-16c (task 1357): the plain panel before the page of a provider, dark until the owner reads its words.
+      "NEXT_PUBLIC_CONSENT_PANEL",
       // Task 6341: Aroh's one-field sign-up form. Metorite builds without it.
       "NEXT_PUBLIC_SIGNUP_ONE_FIELD",
       // WS-66 PN-1 has NO build-time flag: the Notifications section asks the
