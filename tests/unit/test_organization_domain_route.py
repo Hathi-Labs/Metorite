@@ -150,3 +150,27 @@ async def test_both_routes_carry_the_settings_gate() -> None:
         with pytest.raises(HTTPException) as err:
             await gate(member)
         assert err.value.status_code == 403
+
+
+async def test_the_doors_over_http(world) -> None:
+    """The real router: the prefix, the gate, the body rule and the flag, by HTTP."""
+    import httpx
+    from acb_auth import get_current_user
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: _user()
+    path = "/admin/organization/domain-join"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://test") as http:
+        _flag(world, "")
+        assert (await http.get(path)).status_code == 404
+        assert (await http.put(path, json={"join": True})).status_code == 404
+        _flag(world, "*")
+        assert (await http.put(path, json={"join": True, "domain": "rival.com"})).status_code == 422
+        with pytest.raises(_Reached):
+            await http.put(path, json={"join": True})
+        app.dependency_overrides[get_current_user] = lambda: _user(
+            access=build_access(["admin:members:read"], roles=["manager"]))
+        assert (await http.put(path, json={"join": True})).status_code == 403
