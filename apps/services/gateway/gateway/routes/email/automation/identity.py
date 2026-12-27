@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from uuid import uuid4
 
 from gateway.routes.email.core import IN_ALL_INBOXES_SQL, NOT_A_COPY_FOLDERS
 from gateway.routes.email.mailbox_access import _bound_org, private_predicate
@@ -238,6 +239,20 @@ async def also_in_by_message(
     return out
 
 
+#: The four parts that name one mail of one member, as text. The try-lock and
+#: the claim of an automatic draft both hash it (see the two notes below).
+_DRAFT_KEY_SQL = """jsonb_build_array(
+               'email-draft',
+               CAST(box.organization_id AS text),
+               LOWER(box.user_id),
+               LOWER(m.from_address->>'email'),
+               m.internet_message_id)::text"""
+
+#: The mail ``:mid`` of ``:aid``, when it can have a copy in a paired mailbox.
+_PAIRED_MAIL_SQL = f"""m.id = :mid AND m.account_id = :aid
+       AND COALESCE(m.internet_message_id, '') <> ''
+       AND EXISTS ({PAIRED_MAILBOX_IDS_SQL})"""
+
 #: The try-lock of an automatic draft (EM-T8g-3 item 5). The key holds four
 #: parts: the organization, the member, the sender address and the
 #: Message-ID. So the two runs for the two copies of one mail ask for ONE
@@ -245,23 +260,17 @@ async def also_in_by_message(
 #: two keys run together. The sender is in the key since review round 1 (F3),
 #: so a forged mail with the same Message-ID from another address never holds
 #: off the real draft. The lock is transaction-scoped: it holds until the block
-#: of the run commits, after the provider draft and its local copy. No row
+#: commits: the whole run for a caller that keeps one block, and the claim for
+#: the rules job (:class:`DraftClaim`). No row
 #: means no pair: the Message-ID is empty, the member has no paired mailbox,
 #: or ``:aid`` is separate. Then the run takes no lock.
 _DRAFT_LOCK_SQL = f"""
     SELECT pg_try_advisory_xact_lock(hashtextextended(
-             jsonb_build_array(
-               'email-draft',
-               CAST(box.organization_id AS text),
-               LOWER(box.user_id),
-               LOWER(m.from_address->>'email'),
-               m.internet_message_id)::text, 0)
+             {_DRAFT_KEY_SQL}, 0)
            ) AS got
       FROM email_messages m
       JOIN email_accounts box ON box.id = m.account_id
-     WHERE m.id = :mid AND m.account_id = :aid
-       AND COALESCE(m.internet_message_id, '') <> ''
-       AND EXISTS ({PAIRED_MAILBOX_IDS_SQL})"""
+     WHERE {_PAIRED_MAIL_SQL}"""
 
 #: The question of the draft dedupe (EM-T8g-3 item 3, §11.6 edge case 11).
 #: Does a paired mailbox hold a copy of ``:mid`` whose thread holds a draft or
@@ -271,8 +280,7 @@ _DRAFT_LOCK_SQL = f"""
 #: A copy with no thread id has no thread to read. Measured on 40,000 rows
 #: after ANALYZE: migration 89's partial index serves the copy and
 #: ``idx_email_messages_thread`` (migration 17) serves the thread read.
-_ANSWERED_IN_PAIR_SQL = f"""
-    SELECT EXISTS (
+_ANSWERED_SQL = f"""EXISTS (
       SELECT 1
         FROM email_messages m
         JOIN email_messages c ON c.internet_message_id = m.internet_message_id
@@ -288,6 +296,50 @@ _ANSWERED_IN_PAIR_SQL = f"""
                   AND LOWER(COALESCE(t.folder, '')) IN ('drafts', 'sent')
                   AND t.received_at > c.received_at)
     ) AS answered"""
+_ANSWERED_IN_PAIR_SQL = f"SELECT {_ANSWERED_SQL}"
+
+#: The claim of an automatic draft (EM-T4a-3 PR 4b, §10.4.6). The rules job
+#: drafts with no session open, so it cannot hold the try-lock. Its claim is a
+#: row of ``email_ai_drafts`` under ``claim:`` and the hash of the lock parts,
+#: in the lowest mailbox of the pair, so each run for the mail meets ONE primary
+#: key. ``draft_text`` holds the token of the run. No reader of that table looks
+#: up such a key: each one names a thread id or ``template:`` and a thread id.
+DRAFT_CLAIM_PREFIX = "claim:"
+#: A claim that is older is free, so a stop never holds a mail for good. The
+#: clock is the one of the database. The run renews it before it saves.
+_CLAIM_LIVE_SQL = "created_at > now() - interval '15 minutes'"
+_CLAIM_KEY_SQL = (f"'{DRAFT_CLAIM_PREFIX}' || encode(sha256(convert_to("
+                  f"{_DRAFT_KEY_SQL}, 'UTF8')), 'hex')")
+_CLAIM_BOX_SQL = (f"LEAST(m.account_id, (SELECT p.id FROM ({PAIRED_MAILBOX_IDS_SQL}) "
+                  "AS p (id) ORDER BY p.id LIMIT 1))")
+#: Take the claim. No row means that another run holds it.
+_TAKE_CLAIM_SQL = f"""
+    INSERT INTO email_ai_drafts AS k (account_id, thread_id, draft_text)
+    SELECT {_CLAIM_BOX_SQL}, {_CLAIM_KEY_SQL}, CAST(:token AS text)
+      FROM email_messages m
+      JOIN email_accounts box ON box.id = m.account_id
+     WHERE {_PAIRED_MAIL_SQL}
+    ON CONFLICT (account_id, thread_id) DO UPDATE
+       SET draft_text = EXCLUDED.draft_text, created_at = now()
+     WHERE k.draft_text = EXCLUDED.draft_text OR NOT (k.{_CLAIM_LIVE_SQL})
+    RETURNING k.account_id, k.thread_id"""
+_OWN_CLAIM_SQL = "account_id = :box AND thread_id = :key AND draft_text = :token"
+_RENEW_CLAIM_SQL = (f"UPDATE email_ai_drafts SET created_at = now() "
+                    f"WHERE {_OWN_CLAIM_SQL} AND {_CLAIM_LIVE_SQL} RETURNING thread_id")
+_DROP_CLAIM_SQL = f"DELETE FROM email_ai_drafts WHERE {_OWN_CLAIM_SQL}"
+
+#: The two questions of a caller that keeps one block, in ONE statement. The
+#: rules job writes its draft and drops its claim in one commit, so one
+#: snapshot always shows the claim or the draft.
+_ANSWERED_OR_CLAIMED_SQL = f"""
+    SELECT {_ANSWERED_SQL}, EXISTS (
+      SELECT 1
+        FROM email_messages m
+        JOIN email_accounts box ON box.id = m.account_id
+        JOIN email_ai_drafts k ON k.account_id = {_CLAIM_BOX_SQL}
+                              AND k.thread_id = {_CLAIM_KEY_SQL}
+       WHERE {_PAIRED_MAIL_SQL} AND k.{_CLAIM_LIVE_SQL}
+    ) AS claimed"""
 
 
 async def draft_skip_in_pair(
@@ -297,7 +349,8 @@ async def draft_skip_in_pair(
     start, or None to draft (EM-T8g-3 items 3 and 5).
 
     - ``"busy"``: another run holds the try-lock on the member and the
-      Message-ID. Two overlapping runs for one mail make one draft at most.
+      Message-ID, or the rules job holds a live claim on it
+      (:class:`DraftClaim`). Two overlapping runs make one draft at most.
     - ``"answered"``: a paired mailbox holds a copy, and the thread of that
       copy holds a draft or a sent mail, newer than the copy.
 
@@ -318,9 +371,73 @@ async def draft_skip_in_pair(
         return None
     if getattr(lock, "got", None) is False:
         return "busy"
-    row = (await db.execute(text(_ANSWERED_IN_PAIR_SQL), {
+    row = (await db.execute(text(_ANSWERED_OR_CLAIMED_SQL), {
         **params, "not_a_copy": list(NOT_A_COPY_FOLDERS)})).fetchone()
+    if getattr(row, "claimed", None) is True:
+        return "busy"
     return "answered" if getattr(row, "answered", None) is True else None
+
+
+@dataclass
+class DraftClaim:
+    """The right of ONE run to draft the reply of a mail that sits in two
+    mailboxes of the member (EM-T4a-3 PR 4b, §10.4.6). The rules job holds it
+    with no session open. Each method runs in a short block of the caller.
+
+    ``take`` and ``renew`` answer as :func:`draft_skip_in_pair` does: a reason
+    to end the draft, or None to go on. A mail with no pair takes no claim."""
+
+    account_id: str
+    message_id: str
+    token: str = field(default_factory=lambda: uuid4().hex)
+    #: The mailbox and the key of the row that this run wrote.
+    _row: tuple[str, str] | None = None
+
+    @property
+    def held(self) -> bool:
+        return self._row is not None
+
+    @property
+    def _own(self) -> dict[str, str]:
+        box, key = self._row or ("", "")
+        return {"box": box, "key": key, "token": self.token}
+
+    async def take(self, db: Any) -> str | None:
+        """Take the claim under the try-lock, and ask the pair after it. The
+        lock keeps out a caller that holds it for its whole run."""
+        params = {"aid": self.account_id, "mid": self.message_id}
+        lock = (await db.execute(text(_DRAFT_LOCK_SQL), params)).fetchone()
+        if lock is None:
+            return None
+        if lock.got is False:
+            return "busy"
+        row = (await db.execute(
+            text(_TAKE_CLAIM_SQL), {**params, "token": self.token})).fetchone()
+        if row is None:
+            return "busy"
+        self._row = (str(row.account_id), row.thread_id)
+        return await self._answered(db)
+
+    async def renew(self, db: Any) -> str | None:
+        """Start the 15 minutes again. A claim that ended, or that never
+        landed, is taken again when it is free."""
+        if self._row and (await db.execute(
+                text(_RENEW_CLAIM_SQL), self._own)).fetchone() is not None:
+            return await self._answered(db)
+        return await self.take(db)
+
+    async def drop(self, db: Any) -> None:
+        """Delete the row, while it still holds the token of this run."""
+        if self._row:
+            await db.execute(text(_DROP_CLAIM_SQL), self._own)
+
+    async def _answered(self, db: Any) -> str | None:
+        """In a statement after the claim, so it sees each draft that a run
+        committed before it dropped its own claim."""
+        row = (await db.execute(text(_ANSWERED_IN_PAIR_SQL), {
+            "aid": self.account_id, "mid": self.message_id,
+            "not_a_copy": list(NOT_A_COPY_FOLDERS)})).fetchone()
+        return "answered" if row.answered else None
 
 
 def recipient_lists_sql(alias: str) -> str:

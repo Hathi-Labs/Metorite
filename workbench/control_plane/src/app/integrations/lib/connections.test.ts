@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import { NO_ACCESS, type Access } from "@/lib/access";
 import {
   appPills,
-  approvalLine,
   consoleAccess,
   detailRows,
   orgKeyConfigured,
@@ -139,7 +138,7 @@ describe("the panel", () => {
     expect(parseView(query.get("view"))).toBe("keys");
     expect(query.get(SERVICE_PARAM)).toBe("whatsapp");
     const mine = panelPlan({ ...base, setup_href: sent }, true, "Dana@x.test");
-    expect(mine.openLabel).toBe("Disconnect in API keys");
+    expect(mine.openLabel).toBe("Manage this number");
     expect(mine.href).toBe(sent);
     expect(mine.memberNote).toBe("You manage this connection.");
     expect(mine.disconnect).toBe(false);
@@ -164,7 +163,7 @@ describe("the panel", () => {
     );
     // A row with no owner and a viewer with no address never reads "You".
     expect(managesLine({ ...row, owner: null }, "")).toBe("The owner manages this connection.");
-    expect(openAppLabel("whatsapp")).toBe("Disconnect in API keys");
+    expect(openAppLabel("whatsapp")).toBe("Manage this number");
     expect(openAppLabel("email")).toBe("Open in Email");
   });
 
@@ -333,26 +332,6 @@ describe("IN-2 visual fixes", () => {
     expect(orgKeyConfigured(rows, "serpapi", true)).toBe(false);
     expect(orgKeyConfigured(null, "serpapi", true)).toBe(true);
     expect(orgKeyConfigured([], "apollo", true)).toBe(false);
-  });
-});
-
-describe("an API row whose template gained ops (API-10a)", () => {
-  const row: Connection = {
-    id: "api:zoho_books:1", kind: "oauth", provider: "api:zoho_books", label: "Zoho Books",
-    owning_app: "integrations", scope: "org", owner: null, status: "needs_reconnect",
-    last_sync_at: null, last_error: "operations_changed", setup_href: "/integrations",
-    can_disconnect: true, detail: {},
-  };
-
-  it("takes the one muted line, and a manager may connect again", () => {
-    expect(approvalLine(row)).toBe("Zoho Books has new reads. Connect again to approve them.");
-    expect(panelPlan(row, true).reconnect).toBe(true);
-    expect(panelPlan(row, false).reconnect).toBe(false);
-  });
-
-  it("says nothing for another code, or a row that is not an API", () => {
-    expect(approvalLine({ ...row, last_error: "invalid_grant" })).toBe("");
-    expect(approvalLine({ ...row, provider: "zoho" })).toBe("");
   });
 });
 

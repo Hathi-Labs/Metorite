@@ -245,14 +245,18 @@ _CARD_TS = REPO / "workbench" / "control_plane" / "src" / "components" / "Confir
 def parse_card_body(context: str) -> list[tuple[str, str]] | None:
     """The rows of a card body, or ``None`` when the client draws it as raw text.
 
-    The twin of ``ConfirmationCard.parseCardBody``: at most ONE note line
+    The twin of ``ConfirmationCard.parseCardBody``: one note line (two when the
+    first is the card note)
     before the first field, and then every line a field (or the truncation
     marker). Any other body is drawn as text, with its marks and keys.
     """
+    from skill_projects.writes import CARD_NOTE, CARD_NOTE_PLAIN
+
     lines = [line.rstrip() for line in (context or "").split("\n") if line.strip()]
     first = next((i for i, line in enumerate(lines) if _CARD_FIELD.match(line)), -1)
     rest = lines[first:] if first >= 0 else []
-    if not (0 <= first <= 1 and all(
+    fixed = 0 <= first <= 1 or (first == 2 and lines[0] in (CARD_NOTE, CARD_NOTE_PLAIN))
+    if not (fixed and all(
             _CARD_FIELD.match(line) or _CARD_TRUNCATED.match(line.strip()) for line in rest)):
         return None
     return [(m.group(1).strip(), m.group(2).strip())
@@ -298,7 +302,7 @@ class TestTheCard:
         source = _CARD_TS.read_text(encoding="utf-8")
         assert "const FIELD = /^([^:«»]{1,48}):\\s(.*)$/;" in source
         assert "const TRUNCATED = /^…\\s*\\[truncated/;" in source
-        assert "first >= 0 && first <= 1 &&" in source
+        assert "first <= 1 || (first === 2 && CARD_NOTES.has(lines[0]))" in source
 
     async def test_a_first_contract_draws_as_labelled_rows(self, monkeypatch) -> None:
         from skill_projects import writes

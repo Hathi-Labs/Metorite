@@ -77,6 +77,12 @@ describe("StudioCalendar: a sensitive title (SHARE-2c-2)", () => {
     expect(html).toContain("v1 Visit");
     expect(html).not.toContain("Pump check");
   });
+  it("names only the event with no title, when a role hides a title with no level on some records (SHARE-1f-2)", () => {
+    seed([...ROWS, { ...ROWS[0], id: "v9", title: undefined }]);
+    const html = draw({ ...MODEL, titleWithheld: { key: "title", type: "text", record: "Visit", reads: false } });
+    expect(html).toContain("Pump check");
+    expect(html).toContain("v9 Visit");
+  });
 });
 
 describe("StudioCalendar: the states", () => {

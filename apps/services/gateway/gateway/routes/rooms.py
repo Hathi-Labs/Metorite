@@ -236,19 +236,22 @@ async def _capability_cap(session_id: str, members: list[str]) -> dict[str, Any]
     inactive = sorted(e for e, a in resolved.items() if not a.is_active)
 
     #: Only scoped capabilities are worth naming — "this room lost Zoho" is
-    #: actionable, "this room lost some permission pattern" is not.
-    interesting = {
-        cap
-        for access in resolved.values()
-        for cap in access.allowed
-        if cap.startswith(("integrations:use:", "agents:run:"))
-    }
+    #: actionable, "this room lost some permission pattern" is not. Task 6875:
+    #: the two functions of the reply label name them, so a system role and a
+    #: denial count, and not only a personal allow. A suspended person has a
+    #: line of their own.
+    from acb_auth import access_label, label_missing
 
-    capped: list[dict[str, Any]] = []
-    for cap in sorted(interesting):
-        missing = sorted(e for e, a in resolved.items() if not a.has(cap))
-        if missing:
-            capped.append({"capability": cap, "missingFor": missing})
+    active = {e: a for e, a in resolved.items() if a.is_active}
+    labels = {(tuple(x["caps"]), tuple(x["denied"]))
+              for x in map(access_label, active.values())}
+    missing: dict[str, set[str]] = {}
+    for email, access in active.items():
+        for caps, denied in labels:
+            for cap in label_missing(caps, denied, access):
+                missing.setdefault(cap, set()).add(email)
+    capped = [{"capability": cap, "missingFor": sorted(who)}
+              for cap, who in sorted(missing.items())]
 
     return {"capped": capped, "inactive": inactive, "degraded": False}
 

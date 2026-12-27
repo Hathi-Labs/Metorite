@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"time"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
@@ -46,7 +47,7 @@ func openStore(ctx context.Context, path, key string, log waLog.Logger) (*sessio
 		if err := c.Exec("PRAGMA hexkey='" + key + "'"); err != nil {
 			return err
 		}
-		return c.Exec("PRAGMA temp_store=memory; PRAGMA foreign_keys=on; PRAGMA journal_mode=wal")
+		return c.Exec("PRAGMA temp_store=memory; PRAGMA foreign_keys=on; PRAGMA journal_mode=wal; PRAGMA synchronous=FULL")
 	})
 	if err != nil {
 		return nil, errStoreOpen
@@ -77,6 +78,9 @@ func (s *sessionStore) prepare(ctx context.Context) error {
 		return err
 	}
 	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS stopped_groups (group_id TEXT PRIMARY KEY)`); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS answered (group_id TEXT NOT NULL, message_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (group_id, message_id))`); err != nil {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS device_org (one INTEGER PRIMARY KEY CHECK (one = 1), org TEXT NOT NULL)`)
@@ -156,6 +160,21 @@ func (s *sessionStore) stoppedGroups(ctx context.Context) (map[string]bool, erro
 		out[group] = true
 	}
 	return out, rows.Err()
+}
+
+// markAnswered writes that Mira answers a message, before the answer goes. It
+// gives true for the first time only. synchronous=FULL makes the mark outlive a
+// loss of power. A mark goes after a day, long after the message is too old.
+func (s *sessionStore) markAnswered(ctx context.Context, group, message string, now time.Time) (bool, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM answered WHERE at < ?`, now.Add(-answeredFor).Unix()); err != nil {
+		return false, err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT INTO answered VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, group, message, now.Unix())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // isPlain says whether the file starts as an ordinary sqlite file does.

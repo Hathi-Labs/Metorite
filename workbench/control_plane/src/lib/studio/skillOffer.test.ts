@@ -268,7 +268,11 @@ describe("rule 3: each call needs the success mark of its tool", () => {
     { tool: "run_workflow", source: WORKFLOW, text: "Workflow run lookup failed: no such run", inSource: "Workflow run lookup failed: " },
     { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): failed. Error: the step timed out`, inSource: "Error: " },
     { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): cancelled.`, inSource: "cancelled" },
-    { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): paused. It is waiting for human approval in the approvals inbox.`, inSource: "It is waiting for human approval in the approvals inbox" },
+    { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): paused. It waits for a person to approve its next step in the approvals inbox.`, inSource: "It waits for a person to approve its next step in the approvals inbox." },
+    { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): paused. It waits for a set time. It goes on by itself.`, inSource: "It waits for a set time. It goes on by itself." },
+    { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): paused. It waits for a person to finish a task. It goes on after that.`, inSource: "It waits for a person to finish a task. It goes on after that." },
+    { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): paused. It waits for the next message of the chat.`, inSource: "It waits for the next message of the chat." },
+    { tool: "run_workflow", source: WORKFLOW, text: `Run ${WF2} ('Weekly digest'): paused. It paused just now. Ask again in a moment to read what it waits for.`, inSource: "It paused just now. Ask again in a moment to read what it waits for." },
   ];
 
   it.each(REFUSALS)("$tool: \"$text\" gives no offer", ({ tool, text, source, inSource }) => {
@@ -321,7 +325,7 @@ describe("rule 3: each call needs the success mark of its tool", () => {
     // A failed run whose OUTPUT holds the words of success.
     expect(workflowSucceeded(`Run ${WF2} ('Digest'): failed. Output: {"note": "'): succeeded."}`)).toBe(false);
     // A paused run: its note follows the status.
-    expect(workflowSucceeded(`Run ${WF2} ('Digest'): paused. It is waiting for human approval in the approvals inbox; it will resume when an operator approves.`)).toBe(false);
+    expect(workflowSucceeded(`Run ${WF2} ('Digest'): paused. It waits for a person to approve its next step in the approvals inbox.`)).toBe(false);
     // The run ended well, with an output: a success.
     expect(workflowSucceeded(`Run ${WF2} ('Digest'): succeeded. Output: {"rows": 3}`)).toBe(true);
     // A refusal never starts like the started answer.
@@ -331,7 +335,7 @@ describe("rule 3: each call needs the success mark of its tool", () => {
   it("a status part with more words after succeeded gives none", () => {
     // The status part must END with the status. Words after it, before any
     // " Output: ", are a note that the answer has no rule for: fail closed.
-    expect(workflowSucceeded(`Run ${WF2} ('Digest'): succeeded. It is waiting for human approval.`)).toBe(false);
+    expect(workflowSucceeded(`Run ${WF2} ('Digest'): succeeded. It waits for a person to approve its next step in the approvals inbox.`)).toBe(false);
     expect(workflowSucceeded(`Run ${WF2} ('Digest'): succeeded.`)).toBe(true);
   });
 

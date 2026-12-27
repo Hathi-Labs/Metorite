@@ -44,6 +44,7 @@ from acb_common.app_manifests.base import (
     route_for,
     scopes_of,
     studio_view,
+    studio_write_view,
 )
 from acb_common.app_manifests.base import door_routes as _door_routes
 from acb_common.app_manifests.connections import CONNECTIONS_DOOR
@@ -133,6 +134,28 @@ def studio_read_op(app_id: object, op: object) -> DoorOp | None:
     if not isinstance(app_id, str) or not isinstance(op, str):
         return None
     return next((found for one in STUDIO_APPS if one.id == app_id
+                 and (found := door_ops(one).get(op)) is not None), None)
+
+
+# ── The core writes of a Studio app (BRAIN-8c) ──────────────────────────────
+#
+# A Studio app asks to change a CRM deal or to add a project task. The member
+# approves a card for each call. These views are apart from
+# :data:`STUDIO_APPS`, because each reader of that tuple takes a row for a
+# read, and they are not in :data:`APPS`. Fence:
+# ``tests/unit/test_studio_core_writes.py`` holds the two pairs by hand.
+
+#: The apps whose ``studio_write`` rows a Studio app changes, as views.
+STUDIO_WRITE_APPS: tuple[App, ...] = (
+    studio_write_view(CRM), studio_write_view(PROJECTS_DOOR))
+
+
+def studio_write_op(app_id: object, op: object) -> DoorOp | None:
+    """The core write *op* of the app *app_id* for a Studio app, or ``None``.
+    The caller checks ``STUDIO_CORE_WRITES_ORGS`` first."""
+    if not isinstance(app_id, str) or not isinstance(op, str):
+        return None
+    return next((found for one in STUDIO_WRITE_APPS if one.id == app_id
                  and (found := door_ops(one).get(op)) is not None), None)
 
 
@@ -260,6 +283,7 @@ __all__ = [
     "SANDBOX_WRITE_ROUTES",
     "SANDBOX_WRITE_SCOPES",
     "STUDIO_APPS",
+    "STUDIO_WRITE_APPS",
     "TOOL_APPS",
     "UUID_PATTERN",
     "VERSION_ARG",
@@ -284,5 +308,6 @@ __all__ = [
     "sandbox_scope",
     "sandbox_write_scope",
     "studio_read_op",
+    "studio_write_op",
 ]
 

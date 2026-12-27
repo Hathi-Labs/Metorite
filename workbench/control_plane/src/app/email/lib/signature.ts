@@ -10,7 +10,7 @@
  */
 
 import { getAssistantSettings } from "./api";
-import { splitTrailingQuote, trailingQuoteStart } from "./quoting";
+import { canHoldAQuote, earlierEnd, splitTrailingQuote, trailingQuoteStart } from "./quoting";
 import type { MailKind } from "./types";
 
 /** The text of the signature for each kind of mail (WS-17 SG-5b). "" means
@@ -19,6 +19,10 @@ export interface SignatureForms extends Record<MailKind, string> {
   /** Each form that a text of this mailbox can hold, in any reply mode. So a
    *  compact draft reads as signed after the mode changed to `full`. */
   held: string[];
+  /** Each form from before the last edits, the longest first (SG-3d). A draft
+   *  from before an edit holds one. `earlierAt` is its rule, and not the one
+   *  of `held`. */
+  earlier?: string[];
 }
 
 export const NO_FORMS: SignatureForms = { new: "", reply: "", forward: "", held: [] };
@@ -63,7 +67,10 @@ export async function getSignatureForms(
     const reply = s?.signature_text_reply?.trim() ?? text;
     const forward = s?.signature_text_forward?.trim() ?? text;
     const known = [text, reply, forward, ...(s?.signature_texts_held ?? []).map((t) => t.trim())];
-    const forms = { new: text, reply, forward, held: [...new Set(known.filter(Boolean))] };
+    const forms: SignatureForms = {
+      new: text, reply, forward, held: [...new Set(known.filter(Boolean))],
+      earlier: s?.signature_texts_earlier?.filter(Boolean),
+    };
     _cache.set(accountId, forms);
     return forms;
   } catch {
@@ -130,6 +137,38 @@ const signsAQuote = (body: string, start: number, at: number, sig: string) =>
  *  the trailing quote does not count (`_held_at` in `signature.py`). */
 export function heldSignature(body: string, forms: SignatureForms): string {
   const text = body || "";
+  const now = heldNow(text, forms);
+  return earlierHeld(text, forms, now)?.form ?? now;
+}
+
+/** What JavaScript and Python do not both read as white space. */
+const ODD_SPACE = /[\ufeff\u0085\u001c-\u001f]/;
+
+/** The place of an earlier form that ends the new text, or -1. The copy of
+ *  `_earlier_place` in `signature.py`. A wrong match would drop the signature
+ *  of now, so in doubt it is -1: words beside the form, no blank line above
+ *  it, or a line above it that can be the header of a quote. */
+function earlierAt(body: string, sig: string): number {
+  if (!sig || ODD_SPACE.test(body)) return -1;
+  const text = body.slice(0, earlierEnd(body)).trimEnd();
+  if (!text.endsWith(sig)) return -1;
+  const above = text.slice(0, text.length - sig.length);
+  const certain = (!above.trim() || /\n[^\S\n]*\n[^\S\n]*$/.test(above)) && !canHoldAQuote(above);
+  return certain ? above.length : -1;
+}
+
+/** The earlier form that `body` ends with, or null. A form of now (`now`)
+ *  wins, but not when it is only a part of the earlier one. */
+function earlierHeld(body: string, forms: SignatureForms, now: string) {
+  for (const form of forms.earlier ?? []) {
+    const at = now && !form.includes(now) ? -1 : earlierAt(body, form);
+    if (at >= 0) return { form, at };
+  }
+  return null;
+}
+
+/** The form of now that the server counts as held by `text`, or "". */
+function heldNow(text: string, forms: SignatureForms): string {
   const start = forms.held.length > 1 ? trailingQuoteStart(text) : Infinity;
   const holds = (sig: string) => {
     const at = firstHeld(text, sig);
@@ -138,7 +177,14 @@ export function heldSignature(body: string, forms: SignatureForms): string {
   return [...forms.held].sort((a, b) => b.length - a.length).find(holds) ?? "";
 }
 
-/** The signature that a change of From replaces, and its place, or null.
+/** The signature that a change of From replaces, and its place, or null: the
+ *  form of now (`placeNow`), or the earlier one that the text ends with. */
+function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
+  const now = placeNow(body, forms);
+  return earlierHeld(body, forms, now?.form ?? "") ?? now;
+}
+
+/** The place of the form of now, or null.
  *
  *  A mailbox with one form: the first match that counts (`firstHeld`). A name
  *  in the middle of a line stays, because the server adds a signature to that
@@ -154,7 +200,7 @@ export function heldSignature(body: string, forms: SignatureForms): string {
  *    above the signature, makes the signature read as quoted. With words after
  *    it, the form is a part of that earlier mail, so it stays.
  *  - At the end of the last line of the new text: "Thanks <form>". */
-function placeOf(body: string, forms: SignatureForms): { form: string; at: number } | null {
+function placeNow(body: string, forms: SignatureForms): { form: string; at: number } | null {
   if (forms.held.length <= 1) {
     const form = forms.held[0] ?? "";
     const at = firstHeld(body, form);

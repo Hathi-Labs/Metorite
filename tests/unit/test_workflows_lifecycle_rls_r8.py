@@ -18,7 +18,7 @@ BYPASSRLS. Nothing here patches ``_get_db`` or ``tenant_session``.
 * a module node and a Projects node run to the end in the run's own org;
 * org B's run never reads org A's workflow, module or task;
 * the ambient tenant never chooses the org of a node;
-* a run with no org keeps the old path, and inherits nothing;
+* a run with no org is refused, and inherits nothing;
 * an agent reaches no Projects node, at the start or through a resume.
 
 **The Projects nodes enter at ``start_run``.** ``run_published_workflow`` refuses
@@ -77,7 +77,7 @@ from tests.unit.r8_roles import alter_role
 
 pytest.importorskip("sqlalchemy")
 
-from acb_common.db import bind_tenant, release_tenant
+from acb_common.db import TenantUnbound, bind_tenant, release_tenant
 from fastapi import HTTPException
 from gateway.routes.workflows import scheduler, service, unattended
 from gateway.routes.workflows.engine import handlers
@@ -763,27 +763,26 @@ def test_the_owner_of_another_orgs_workflow_is_never_read(promoted):
         _on_app_role(promoted, None, body)
 
 
-# ── 5. A run with no org keeps today's path, and inherits nothing ────────────
+# ── 5. A run with no org is refused, and inherits nothing ────────────────────
 
 
-def test_a_run_with_no_org_keeps_the_old_path_and_inherits_nothing(promoted):
-    """Org A is bound in the context, and the run carries no org. The services
-    stay unbound, as they were. So they read nothing and write nothing. A later
-    part of H-328 gives these runs an org. Until then a member's tenant in the
-    context must not leak into them."""
+def test_a_run_with_no_org_is_refused_and_inherits_nothing(promoted):
+    """Org A is bound in the context, and the run carries no org. A member's
+    tenant in the context must not leak into the run, so each service raises
+    before it opens a session (task 566 S4)."""
 
     async def body():
         services = service.build_node_services("t", promoted.wf["Task in A"], None)
-        code = await services.get_module_code(promoted.work_a["module"])
-        with pytest.raises(HTTPException, match="Task not found"):
+        with pytest.raises(TenantUnbound):
+            await services.get_module_code(promoted.work_a["module"])
+        with pytest.raises(TenantUnbound):
             await services.update_task(promoted.work_a["task"], {"title": "Unbound"})
-        with pytest.raises(NodeExecutionError, match="no resolvable organization"):
+        with pytest.raises(TenantUnbound):
             await services.run_lifecycle_sweep()
-        with pytest.raises(NodeExecutionError, match="no resolvable organization"):
+        with pytest.raises(TenantUnbound):
             await services.run_tool("notify.whatsapp", {"title": "x"}, "t")
-        return code
 
-    assert _on_app_role(promoted, promoted.org_a, body) is None
+    _on_app_role(promoted, promoted.org_a, body)
     assert _task_row(promoted, promoted.work_a["task"]).title != "Unbound"
 
 
@@ -1334,7 +1333,7 @@ def test_the_health_policy_counts_only_a_listed_org(promoted, monkeypatch):
     _list_orgs(monkeypatch, promoted.org_a)
     assert _health(promoted, "Health in B", promoted.org_b) is False
     assert _workflow_status(promoted, "Health in B") == "published"
-    # A run with no org keeps the old unbound read, and RLS gives it no row.
+    # A run with no org is refused, so it disables nothing.
     assert _health(promoted, "Health in A", None) is False
     assert _workflow_status(promoted, "Health in A") == "published"
 

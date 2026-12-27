@@ -116,7 +116,6 @@ from typing import Any
 from acb_common.studio_fields import (
     MAX_FIELDS_PER_OBJECT,
     NAME_PATTERN,
-    NORMAL,
     RESTRICTED,
     FieldSpec,
     storable_text,
@@ -565,6 +564,12 @@ class Scope:
             return frozenset()
         return writers[0].intersection(*writers[1:])
 
+    def write_hides(self) -> frozenset[str]:
+        """The keys that EACH write grant of the viewer hides. Empty for an open
+        scope, and for a viewer with no write grant."""
+        writers = [frozenset(g.hide) for g in self.grants if g.write]
+        return frozenset() if self.open or not writers else writers[0].intersection(*writers[1:])
+
     def closed_keys(self) -> frozenset[str]:
         """SHARE-1f. The keys that no write of the viewer sets, on any record: the
         keys of :meth:`maybe_hidden`, the keys that EACH write grant hides, and
@@ -572,10 +577,7 @@ class Scope:
         scope. A form leaves them out, and an upload to one is refused."""
         if self.open:
             return frozenset()
-        writers = [frozenset(g.hide) for g in self.grants if g.write]
-        out = self.maybe_hidden()
-        if writers:
-            out |= writers[0].intersection(*writers[1:])
+        out = self.maybe_hidden() | self.write_hides()
         return out if self.write_all else out | (self.guarded - set(self.write_keys))
 
     def create_widens(self, data: Mapping[str, Any]) -> bool:
@@ -645,24 +647,6 @@ def withheld_keys(levels: Mapping[str, str], surface: str | None, *, owner: bool
     return frozenset(levels)
 
 
-def reach_by_role(grants: Collection[Grant] | None,
-                  levels: Mapping[str, str]) -> dict[str, dict[str, int]]:
-    """BRAIN-4b. The fields that each role of *grants* reads, by *levels* (the level of
-    EACH field): 1 in the app only, 2 in the chat also. The name "" is each person with
-    the app, for an open object. It compares two versions of an app for the card of a
-    restore. It reads no record and gives no value, and it builds no :class:`Viewer`."""
-    secret = {k: v for k, v in levels.items() if v != NORMAL}
-
-    def seen(keys: Collection[str], is_open: bool) -> dict[str, int]:
-        app = set(keys) - withheld_keys(secret, SURFACE_APP, owner=False, is_open=is_open)
-        chat = app - withheld_keys(secret, SURFACE_CHAT, owner=False, is_open=is_open)
-        return {k: 2 if k in chat else 1 for k in app}
-
-    if grants is None:
-        return {"": seen(set(levels), True)}
-    return {g.role: seen(set(levels) - set(_bound(g, frozenset(secret)).hide), False) for g in grants}
-
-
 def marked_keys(levels: Mapping[str, str], surface: str | None, *, is_open: bool) -> frozenset[str]:
     """SHARE-2c. The keys of :func:`withheld_keys` that read :data:`MARK` and are
     not absent: the ``restricted`` keys of an object with ``access``, on ``chat``."""
@@ -679,12 +663,21 @@ def quiet_keys(levels: Mapping[str, str], surface: str | None) -> frozenset[str]
 
 def holds_mark(value: Any) -> bool:
     """SHARE-2c. True when *value* is :data:`MARK`, or holds it in a list or an
-    object. A write that sends it would store the mark over the value."""
-    if isinstance(value, str):
-        return value.strip() == MARK
-    if isinstance(value, Mapping):
-        return any(holds_mark(v) for v in value.values())
-    return isinstance(value, (list, tuple)) and any(holds_mark(v) for v in value)
+    object. A write that sends it would store the mark over the value.
+
+    Task 6776. It is a loop, never a call to itself: it reads the body of a
+    caller before any limit, so a very deep body must give an answer."""
+    rest = [value]
+    while rest:
+        item = rest.pop()
+        if isinstance(item, str):
+            if item.strip() == MARK:
+                return True
+        elif isinstance(item, Mapping):
+            rest.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            rest.extend(item)
+    return False
 
 
 def scope_for(grants: Sequence[Grant] | None, viewer: Viewer, *, owner: bool,

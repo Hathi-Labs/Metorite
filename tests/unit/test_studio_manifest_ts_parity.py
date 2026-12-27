@@ -108,6 +108,7 @@ def test_typed_union_fields_name_their_union_in_ts():
         "ViewDef.block": "BlockName",
         "RuntimeDef.kind": "RuntimeKind",
         "AssetRef.kind": "AssetKind",
+        "ExportDef.copy": "true",
     }
     found = 0
     for name, defn in schema["$defs"].items():

@@ -4,14 +4,15 @@
  *
  * **Which buttons.** A button follows a typed action (D1) that the app declares. `object:<o>.create`
  * gives "New <Object>" in the page toolbar. `object:<o>.update` gives "Edit", and `object:<o>.delete`
- * gives "Delete", both on the record page. A button shows only when the viewer may write (J2a), so a
- * viewer sees none, and an app that declares no such action shows none. An action with a `set` is not
+ * gives "Delete", both on the record page. A button shows only when the member may write (J2a, and `can` of
+ * SHARE-1f-2), so a viewer with no write role sees none, and an app that declares no such action shows none. An action with a `set` is not
  * a plain verb (`verbMap`), so it gives no button.
  *
  * **One write path.** The dialog holds the Form block, and the Form block sends through `door.run`.
  * A second press while a send is pending does nothing (`pressOnce` in `formModel.sendRecord`), so a
  * double press makes one record. A refusal of the door (422) shows under its field (`afterSend`).
  */
+import { type Rights, mayWrite } from "./memberCan";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
 export interface DialogObject {
@@ -35,15 +36,15 @@ const declared = (actions: readonly DeclaredAction[], verb: string): boolean => 
 
 /**
  * The "New" buttons of a page: one for each object that the page shows and that the app can create.
- * `shown` lists the object names of the page in order. A name twice gives one button. A viewer gets none.
+ * `shown` lists the object names of the page in order. A name twice gives one button.
  */
 export function newButtons(
   shown: readonly (string | null | undefined)[],
   objects: readonly DialogObject[],
   actions: readonly DeclaredAction[],
   owner: boolean,
+  can?: Rights["can"],
 ): NewButton[] {
-  if (!owner) return [];
   const out: NewButton[] = [];
   const seen = new Set<string>();
   for (const name of shown) {
@@ -51,7 +52,7 @@ export function newButtons(
     seen.add(name);
     const object = objects.find((o) => o.name === name);
     const action = `object:${name}.create`;
-    if (!object || !declared(actions, action)) continue;
+    if (!object || !mayWrite({ owner, can }, name, "create") || !declared(actions, action)) continue;
     const label = nameOf(object);
     out.push({ object: name, label: `New ${label}`, action, title: `New ${label}` });
   }
@@ -63,16 +64,17 @@ export interface RecordButtons {
   remove: boolean;
 }
 
-/** Edit and Delete of the record page. A viewer gets neither. */
+/** Edit and Delete of the record page, for a member who may do them. */
 export function recordButtons(
   object: string,
   actions: readonly DeclaredAction[],
   owner: boolean,
+  can?: Rights["can"],
 ): RecordButtons {
-  if (!owner) return { edit: false, remove: false };
+  const who = { owner, can };
   return {
-    edit: declared(actions, `object:${object}.update`),
-    remove: declared(actions, `object:${object}.delete`),
+    edit: mayWrite(who, object, "update") && declared(actions, `object:${object}.update`),
+    remove: mayWrite(who, object, "delete") && declared(actions, `object:${object}.delete`),
   };
 }
 

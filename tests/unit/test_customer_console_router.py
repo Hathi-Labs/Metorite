@@ -1396,7 +1396,7 @@ class TestTheRelayItself:
                 yield f
 
         gen = router_mod.relay_stream(
-            _src(), on_finish=lambda u, s: finished.append((u, s)))
+            _src(), on_finish=lambda u, s, left: finished.append((u, s, left)))
         got = []
         try:
             async for frame in gen:
@@ -1412,16 +1412,18 @@ class TestTheRelayItself:
             self._drive(PROVIDER_FRAMES, stop_after=1))
 
         assert got == PROVIDER_FRAMES[:1]
-        # EXACTLY once, and it did start, so the provider call is charged.
+        # EXACTLY once, and it did start, so the call writes its row. No usage
+        # frame came, so the row bills zero and says that the caller left
+        # (task 3638, `test_customer_console_stream_left.py`).
         assert len(finished) == 1
-        assert finished[0][1] is True
+        assert finished[0][1:] == (True, True)
 
     def test_a_completed_stream_reports_finish_exactly_once(self):
         got, finished = asyncio.run(self._drive(PROVIDER_FRAMES))
 
         assert got == PROVIDER_FRAMES
         assert len(finished) == 1
-        usage, started = finished[0]
+        usage, started, _left = finished[0]
         assert started is True
         assert (usage.prompt_tokens, usage.completion_tokens) == (1200, 40)
 
@@ -1444,7 +1446,7 @@ class TestTheRelayItself:
         )
         _, finished = asyncio.run(self._drive([partial, final]))
 
-        usage, started = finished[0]
+        usage, started, _left = finished[0]
         assert started is True
         assert usage.completion_tokens == 40, (
             "the LAST report is the whole call; the first is only a prefix"
@@ -1466,7 +1468,7 @@ class TestTheRelayItself:
 
         async def _run():
             gen = router_mod.relay_stream(
-                _src(), on_finish=lambda u, s: finished.append((u, s)))
+                _src(), on_finish=lambda u, s, left: finished.append((u, s, left)))
             got = []
             with pytest.raises(RuntimeError):
                 async for frame in gen:
@@ -2251,6 +2253,62 @@ class TestTheBuildCap:
         _, key = org_key
         r = _complete(client, key, build_id=self.KEY)
         assert r.status_code == 422, r.text
+
+
+# ── PLN-6a: the usage row says if the member was proved (migration 045) ─────
+
+
+class TestTheUsageRowKeepsTheProof:
+    """``seat_plans.md`` §4 rule 9 (task 1285). R8.
+
+    An allowance may draw on a proven member only, so a name with no proof
+    must never read as proved.
+    """
+
+    @staticmethod
+    def _proven(db, org_id):
+        with db.begin() as c:
+            return [r.member_proven for r in c.execute(text(
+                "SELECT member_proven FROM usage_event "
+                "WHERE organization_id = :o ORDER BY created_at"), {"o": org_id})]
+
+    @pytest.mark.parametrize(("headers", "proven"), [
+        ({"X-CC-Member": "a@x.example", "X-CC-Member-Proven": "1"}, True),
+        ({"X-CC-Member": "a@x.example"}, False),
+        ({"X-CC-Member": "a@x.example", "X-CC-Member-Proven": "0"}, False),
+        ({"X-CC-Member": "a@x.example", "X-CC-Member-Proven": "true"}, False),
+        ({"X-CC-Member-Proven": "1"}, False),
+        ({"X-CC-Member": " ", "X-CC-Member-Proven": "1"}, False),
+        ({}, False),
+    ])
+    def test_the_org_key_arm(self, client, org_key, org_id, db, headers, proven):
+        _, key = org_key
+        r = _complete(client, key, headers=headers)
+        assert r.status_code == 200, r.text
+        assert self._proven(db, org_id) == [proven]
+
+    def test_the_deployment_key_arm(self, client, org_key, org_id, db):
+        slug, _ = org_key
+        r = client.post("/v1/chat/completions", headers={
+            "Authorization": f"Bearer {_deployment_key(db)}",
+            "X-CC-Member": f"o@{slug}.com", "X-CC-Member-Proven": "1",
+        }, json={"model": "tier-balanced",
+                 "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 200, r.text
+        assert self._proven(db, org_id) == [True]
+
+    @pytest.mark.parametrize("sent", ["1", "0"])
+    def test_a_refusal_row_keeps_it_too(
+            self, client, org_key, org_id, db, gate_on, sent):
+        _, key = org_key
+        r = _complete(client, key, headers={
+            "X-CC-Member": "a@x.example", "X-CC-Member-Proven": sent})
+        assert r.status_code == 402, r.text
+        assert self._proven(db, org_id) == [sent == "1"]
+
+    def test_a_writer_that_does_not_say_stores_null(self, client, org_key, org_id, db):
+        _charge(client, org_id, "1")
+        assert self._proven(db, org_id) == [None]
 
 
 # ── A5 slice 5: the meter records the WALL (§8.1, migration 020) ────────────

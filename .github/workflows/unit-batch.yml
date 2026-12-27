@@ -3,13 +3,18 @@
 # deploy.yml's job `test` calls this file. That caller job keeps the id
 # `test`, the concurrency group of a push batch (CIV-4), `needs`, `if` and
 # `permissions`. So `needs.test.result` and `needs.test.outputs.tested` keep
-# their meaning for `mark-green`, `release-window` and `publish-release`.
+# their meaning for `mark-green`, `release-gate` and `publish-release`.
 #
 # Why not a matrix on `test`: a group is on a job. Eight shards in one group
 # cancel each other, because GitHub keeps one running and one pending job in
 # a group. A group for each shard lets two runs fold out of step, so one run
 # can lose some of its shards. A caller job holds ONE group for the whole
 # set: the tip job, the 8 shards and the aggregate fold together, or not.
+#
+# Task 6915 (2026-12-27): the aggregate runs on a push batch only. On a release
+# and on a dispatch, the job `release-gate` of deploy.yml does the same checks
+# through the same file, scripts/ci_batch_checks.sh. That saves one wait for a
+# runner between the last shard and the clock of the release.
 #
 # ⚠️ NO concurrency key in this file. The group is on the caller alone
 # (fence: test_deploy_pipeline.py). A group here would meet the caller's.
@@ -44,6 +49,14 @@ on:
         description: "The pytest paths of each shard. deploy.yml leaves it at tests/unit/."
         type: string
         default: tests/unit/
+      # Task 6915. On a release, each job waits 20 to 60 min for a runner. So
+      # the job `release-gate` of deploy.yml does the checks of `aggregate`,
+      # and deploy.yml passes false. ⚠️ With false, `needs.test.result` does
+      # not prove the shards by itself. The caller must read them (see there).
+      aggregate:
+        description: "Run the aggregate job. False only when a job of the caller does the same checks."
+        type: boolean
+        default: true
     outputs:
       tested:
         description: "The ONE commit that every shard tested."
@@ -58,7 +71,7 @@ jobs:
   # the steps of the old single `test` job, unchanged.
   tip:
     name: "Unit batch (tested commit)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Read only. The range step reads the Actions API (`actions: read`) and
     # the notice of the last green batch (`checks: read`). The caller's
@@ -278,7 +291,7 @@ jobs:
   # min with the conclusion `cancelled`, and the aggregate turns red.
   shard:
     name: "Unit batch (shard ${{ matrix.shard }}/8)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [tip]
     timeout-minutes: 45
     permissions:
@@ -370,11 +383,12 @@ jobs:
   # instead of skipping it. A skipped job reads as no failure (the #1077
   # trap of pr-check). The caller's `needs.test.result` is `success` only
   # when this job and every job before it passed.
+  # Task 6915: a release and a dispatch skip it (`inputs.aggregate` is false).
   aggregate:
     name: "Unit batch (every shard)"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: [tip, shard]
-    if: always()
+    if: ${{ always() && inputs.aggregate }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -419,41 +433,18 @@ jobs:
           overwrite: true
           retention-days: 7
 
-      # A shard that wrote no report would leave its tests out of the R8
-      # check below. So each of the 8 reports must be there.
+      # The three checks below are in scripts/ci_batch_checks.sh, which also
+      # says why each one exists. `release-gate` of deploy.yml runs the same
+      # three (task 6915). No `if:` on any of them: they run only after a green
+      # batch, and a red one stays red.
       - name: Each shard left its report
-        run: |
-          set -euo pipefail
-          for n in 1 2 3 4 5 6 7 8; do
-            if [ ! -s "junit/shard-${n}.xml" ]; then
-              echo "::error title=Shard report missing::junit/shard-${n}.xml is not there. The R8 check cannot read shard ${n}."
-              exit 1
-            fi
-          done
+        run: bash scripts/ci_batch_checks.sh reports junit
 
-      # ── Every R8 skip here runs in the release gate (CIV-4c) ───────────
-      # The shards have no database, so each R8 suite skips there. The R8
-      # gate runs only the `affected_tests.py --r8` list. A file that skips
-      # for an R8 reason and is not in the list runs nowhere, so this step
-      # fails. It reads the reports of all 8 shards. No `if:`: it runs only
-      # after a green batch, and a red one stays red. An empty list or a
-      # report with no test fails it too.
+      # CIV-4c.
       - name: Every R8 skip is in the release gate's R8 list
-        run: |
-          set -euo pipefail
-          python3 scripts/affected_tests.py --r8 > r8_files.txt
-          if ! grep -q . r8_files.txt; then
-            echo "::error title=R8 list empty::affected_tests.py --r8 found no file. The check stops."
-            exit 1
-          fi
-          python3 scripts/ci_unit_guard.py r8-covered --junit junit --list r8_files.txt
+        run: bash scripts/ci_batch_checks.sh r8-skips junit
 
-      # ── Each test file ran in one shard (CIV-4g, task 6477) ─────────────
-      # Each shard picks its own files. When that cut breaks, a shard is
-      # green and a file runs nowhere. So this step compares the 8 reports
-      # with the files of the tested commit. For a file with no test case,
-      # it asks pytest whether the file holds a test. That needs the deps.
-      # An older tested commit has no such check, and it passes.
+      # CIV-4g (task 6477). It can ask pytest about a file, so it needs uv.
       # Fence: test_deploy_pipeline.py, test_ci_unit_guard.py.
       - name: Install uv for the file check
         uses: astral-sh/setup-uv@v8.3.0
@@ -463,20 +454,7 @@ jobs:
       - name: Each test file ran in one shard
         env:
           PYTEST_PATHS: ${{ inputs.paths }}
-        run: |
-          set -euo pipefail
-          if [ "$PYTEST_PATHS" != "tests/unit/" ]; then
-            echo "::notice::the batch ran $PYTEST_PATHS and not the suite, so no file check"
-            exit 0
-          fi
-          if ! grep -q -e '"batch-complete"' scripts/ci_unit_guard.py; then
-            echo "::notice::the tested commit has no file check (CIV-4g)"
-            exit 0
-          fi
-          IGNORED="$(python3 scripts/fences.py pytest-ignore)"
-          uv python install 3.12
-          uv sync
-          uv run python scripts/ci_unit_guard.py batch-complete --junit junit "--ignored=$IGNORED"
+        run: bash scripts/ci_batch_checks.sh files junit
 
       # The range step of the next batch reads this notice. It is the
       # notice of the job that the range step finds green.

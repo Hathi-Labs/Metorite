@@ -647,7 +647,10 @@ def _settle_stopped(
     })
     _log.error("action_broker.handler_failed", action=action, action_id=action_id,
                error_type=type(exc).__name__, code_site=code_site_of(exc))
-    if cause == "error" and not db_busy.is_db_unavailable(exc):
+    # A refused connection is an outage and no error of the code. A connection
+    # that closed on the way can hide an act that ran, so its record stays.
+    outage = db_busy.is_db_unavailable(exc) and not db_busy.is_connection_closed(exc)
+    if cause == "error" and not outage:
         # The surface comes from the rule of the door. The approvals page sends no actor.
         record_tool_failure(exc, source="door_5xx", error_code="unhandled_500",
                             tool=action, surface=door_surface(""))

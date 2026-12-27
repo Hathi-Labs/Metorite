@@ -8,9 +8,8 @@ email package. As the app role under FORCE RLS, that session has no
 ``app.tenant_id``. So ``_default_email_account`` fails on the cast of ``""``
 to uuid, or reads no rows. The member clicks "send email", and nothing sends.
 
-The fix: ``_dispatch_email`` takes ``bound`` and opens
-``_dispatch_session(bound)``. The background path (``bound=False``) keeps its
-unbound session. Slice B2 of task 4778 owns that path.
+The fix: ``_dispatch_email`` opens ``_tenant_session()``, as every step of the
+dispatch does. Task 566 S5 removed the unbound path.
 
 The suite runs the real ``dispatch_action`` on the phase-4 promoted two-org
 catalog of ``test_h3_rls_promotion_rehearsal``, as the NON-privileged app

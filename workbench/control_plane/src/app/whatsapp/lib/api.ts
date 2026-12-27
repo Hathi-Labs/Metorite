@@ -193,8 +193,20 @@ export function fetchTemplates(accountId: string): Promise<WaTemplate[]> {
   );
 }
 
+/** The answer of a send. `recorded` is false when the message went out and its
+ *  row could not be saved, so the chat does not show it (task 6754). */
+export interface SendAnswer {
+  wa_message_id: string;
+  send_regime: string;
+  recorded?: boolean;
+}
+
+/** The words for a message that went out and that the chat does not show. */
+export const SENT_NOT_SHOWN =
+  "Your message was sent, but this chat could not save it. Do not send it again.";
+
 export function sendText(chatId: string, text: string) {
-  return postJSON<{ wa_message_id: string; send_regime: string }>(
+  return postJSON<SendAnswer>(
     `chats/${chatId}/send`,
     { text }
   );
@@ -205,7 +217,7 @@ export function sendTemplate(
   templateName: string,
   language: string
 ) {
-  return postJSON<{ wa_message_id: string; send_regime: string }>(
+  return postJSON<SendAnswer>(
     `chats/${chatId}/send`,
     { template_name: templateName, template_language: language }
   );

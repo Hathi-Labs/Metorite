@@ -855,6 +855,18 @@ ALTER TABLE email_contacts ADD CONSTRAINT email_contacts_org_fk
     FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS email_contacts_org_idx ON email_contacts (organization_id);
 
+-- email_embedding_bits
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM email_embedding_bits WHERE organization_id IS NULL) THEN
+        RAISE EXCEPTION 'MT-1b: email_embedding_bits still has unowned rows — run phase 2 (backfill) to completion first';
+    END IF;
+END $$;
+ALTER TABLE email_embedding_bits ALTER COLUMN organization_id SET NOT NULL;
+ALTER TABLE email_embedding_bits ADD CONSTRAINT email_embedding_bits_org_fk
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS email_embedding_bits_org_idx ON email_embedding_bits (organization_id);
+
 -- email_embeddings
 DO $$
 BEGIN

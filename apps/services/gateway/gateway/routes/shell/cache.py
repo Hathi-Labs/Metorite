@@ -80,8 +80,10 @@ logger = logging.getLogger(__name__)
 MAX_TTL_S = 600
 #: The longest life of an answer that holds a countdown (§8.4 item 3).
 COUNTDOWN_TTL_S = 60
-#: The why keys that count down (§8.4 item 3).
-COUNTDOWN_WHY_KEYS = frozenset({"starts_in"})
+#: The why keys that count down (§8.4 item 3). BRAIN-11: ``record_late`` too. No
+#: ``pm.*`` event says that somebody closed a Studio record, so the short life is
+#: what takes its card away.
+COUNTDOWN_WHY_KEYS = frozenset({"starts_in", "record_late"})
 #: A folded kind that adds a countdown clause to the why line of its card
 #: ("Its block starts in 20 min."). Item 3 names only the why keys, and a
 #: folded ``block_soon`` counts down too.

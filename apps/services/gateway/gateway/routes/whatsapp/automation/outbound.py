@@ -16,6 +16,7 @@ AGENTS.md non-negotiable #4).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from uuid import uuid4
 
@@ -24,13 +25,13 @@ from acb_common import get_logger
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import (
-    _get_db,
     _provider_for_account,
     _tenant_session,
     router,
 )
 from pydantic import BaseModel
 from sqlalchemy import text
+from whatsapp_ingestion.providers.failure import SEND_UNSURE, send_failure
 
 _log = get_logger("gateway.whatsapp.outbound")
 
@@ -39,78 +40,143 @@ WA_BROADCAST = "whatsapp.broadcast"
 
 # ── broker handlers (the ONLY place a real WhatsApp send happens) ─────────────
 
+#: Two tries of each row write, and the time after which a try is cancelled. A write
+#: can wait on a database that died, and the other people wait behind it. ⚠️ On a dead
+#: network link the driver can need up to a minute more to end the cancelled try.
+_WRITE_TRIES = 2
+_WRITE_SECS = 5.0
+
+WORDS_WINDOW_CLOSED = (
+    "Nothing was sent. WhatsApp takes a free text only within 24 hours of the last "
+    "message of a person, and nobody in this broadcast wrote in that time."
+)
+WORDS_NOBODY = "Nothing was sent. WhatsApp did not take the message for anybody in this broadcast."
+WORDS_UNSURE = (
+    "WhatsApp gave no clear answer, so some people can have this message. "
+    "Check the chats before you send it again."
+)
+
+
 async def _record_outbound(
-    db: Any, account_id: str, chat_id: str | None, wamid: str, body: str,
-) -> None:
-    if not chat_id:
-        return
-    await db.execute(
-        text("""INSERT INTO wa_messages
-                  (id, account_id, chat_id, wa_message_id, direction, sender,
-                   kind, body_text, send_regime, sent_at)
-                VALUES (:id, :aid, :cid, :wamid, 'out', '{}'::jsonb, 'text',
-                        :body, 'session', now())
-                ON CONFLICT (account_id, wa_message_id) DO NOTHING"""),
-        {"id": str(uuid4()), "aid": account_id, "cid": chat_id,
-         "wamid": wamid, "body": body},
-    )
+    account_id: str, chat_id: str, wamid: str, body: str,
+) -> bool:
+    """Store one sent message, in its own short session. False when it did not
+    store. It never raises, because the message is gone already (task 6760)."""
+    params = {"id": str(uuid4()), "aid": account_id, "cid": chat_id,
+              "wamid": wamid, "body": body}
+
+    async def write() -> None:
+        async with _tenant_session() as db:
+            await db.execute(
+                text("""INSERT INTO wa_messages
+                          (id, account_id, chat_id, wa_message_id, direction, sender,
+                           kind, body_text, send_regime, sent_at)
+                        VALUES (:id, :aid, :cid, :wamid, 'out', '{}'::jsonb, 'text',
+                                :body, 'session', now())
+                        ON CONFLICT (account_id, wa_message_id) DO NOTHING"""),
+                params)
+
+    for _ in range(_WRITE_TRIES):
+        try:
+            await asyncio.wait_for(write(), _WRITE_SECS)
+            return True
+        except Exception as exc:  # the class only: a database text can hold the message
+            _log.error("whatsapp.broadcast.not_recorded", chat_id=chat_id,
+                       error_class=type(exc).__name__)
+    return False
 
 
-def _nothing_sent(words: str, total: int) -> dict[str, Any]:
+def _nothing_sent(words: str, total: int, **more: int) -> dict[str, Any]:
     """The refusal that the broker reads: the row ends ``failed``."""
-    return {"ok": False, "error": words, "sent": 0, "failed": total, "total": total}
+    return {"ok": False, "error": words, "sent": 0, "failed": total, "total": total, **more}
+
+
+async def _open_chats(db: Any, account_id: str, targets: list[dict[str, Any]]) -> set[str]:
+    """The chats of *targets* whose 24-hour window is open now."""
+    from gateway.routes.whatsapp.transport.send import window_is_open
+
+    rows = (await db.execute(
+        text("""SELECT id, service_window_expires_at FROM wa_chats
+                WHERE account_id = :aid AND id::text = ANY(:ids)"""),
+        {"aid": account_id, "ids": [str(t.get("chat_id") or "") for t in targets]},
+    )).fetchall()
+    return {str(r.id) for r in rows if window_is_open(r.service_window_expires_at)}
 
 
 async def _wa_broadcast_handler(proposal: Any) -> dict[str, Any]:
     """Perform an approved broadcast: send the message to each target chat.
 
     Runs at approval time (or auto-apply, which broadcast never is). One failed
-    recipient never aborts the rest — the result reports per-target outcomes.
+    recipient never aborts the rest. The result counts each target once:
+
+    * ``sent``: Meta took the message. A lost row changes nothing here, and
+      ``not_recorded`` counts it. A person never sends it again for that.
+    * ``unsure``: Meta may have the message (a timeout or a 5xx).
+    * ``failed``: the message did not go out. ``window_closed`` says how many of
+      them had a closed 24-hour window.
+
+    ``not_recorded``, ``unsure`` and ``window_closed`` are there only above zero.
+
     One case stops the rest (WS-20 WA-C4a): Meta refuses the token of the
     number. Each other target would fail the same way, so they count as failed.
-    With nothing sent, the result says ``ok: False``, and the broker marks the
-    row ``failed``. ⚠️ Raise nothing for that case: ``broker.execute`` has no
-    ``try``, so a raise leaves the row ``approved`` for ever.
+    With nobody in ``sent``, the result says ``ok: False`` with words for the
+    approver, and the broker marks the row ``failed``. ⚠️ Raise nothing for a refusal: the approver of a raise reads
+    "It may have run".
+
+    Each step has its own session of the bound tenant (WA-C1b). ``_tenant_session``
+    raises with no bound tenant, and row security hides the number of another
+    company. No session stays open while Meta answers.
     """
     payload = proposal.payload or {}
     account_id = payload["account_id"]
     text_body = payload["text"]
     targets = payload.get("targets", [])  # [{wa_chat_id, chat_id}]
+    total = len(targets)
 
-    # H4: Action Broker handler — runs at approval/apply time, outside the
-    # proposing request; no ambient tenant may be inherited. H4 threads an
-    # explicit tenant through the proposal payload (or the wa_accounts row).
-    refused: Exception | None = None
-    db = await _get_db()
     try:
-        try:
+        async with _tenant_session() as db:
             provider, _store, _row = await _provider_for_account(db, account_id)
-        except reauth.NumberNeedsReauth:
-            return _nothing_sent(reauth.WORDS_SEND, len(targets))
-        sent, failed = 0, 0
-        for t in targets:
-            try:
-                wamid = await provider.send_text(t["wa_chat_id"], text_body)
-                await _record_outbound(
-                    db, account_id, t.get("chat_id"), wamid, text_body)
-                sent += 1
-            except Exception as exc:
-                if reauth.is_refusal(exc, provider):
-                    refused, failed = exc, len(targets) - sent
-                    break
-                _log.warning("whatsapp.broadcast.target_failed",
-                             target=t.get("wa_chat_id"), error=str(exc)[:120])
-                failed += 1
-        await db.commit()
-    finally:
-        await db.close()
+            reachable = await _open_chats(db, account_id, targets)
+    except reauth.NumberNeedsReauth:
+        return _nothing_sent(reauth.WORDS_SEND, total)
+    except HTTPException as exc:  # the number is gone or retired
+        return _nothing_sent(str(exc.detail), total)
+    if total and not reachable:
+        return _nothing_sent(WORDS_WINDOW_CLOSED, total, window_closed=total)
+
+    refused: Exception | None = None
+    sent = unsure = closed = not_recorded = 0
+    for t in targets:
+        chat_id = str(t.get("chat_id") or "")
+        if chat_id not in reachable:
+            closed += 1
+            continue
+        try:
+            wamid = await provider.send_text(t["wa_chat_id"], text_body)
+        except Exception as exc:
+            if reauth.is_refusal(exc, provider):
+                refused = exc
+                break
+            why = send_failure(exc)
+            unsure += why == SEND_UNSURE
+            _log.warning("whatsapp.broadcast.target_failed", chat_id=chat_id,
+                         reason=why, error_class=type(exc).__name__)
+            continue
+        sent += 1
+        if not await _record_outbound(account_id, chat_id, wamid, text_body):
+            not_recorded += 1
     if refused is not None:
         outcome = await reauth.note_refusal(refused, provider)
-        if not sent:
+        if not sent and not unsure:
             return _nothing_sent(
                 reauth.WORDS_SEND_STALE if outcome == reauth.STALE
-                else reauth.WORDS_SEND, len(targets))
-    return {"sent": sent, "failed": failed, "total": len(targets)}
+                else reauth.WORDS_SEND, total)
+    more = {"unsure": unsure, "window_closed": closed, "not_recorded": not_recorded}
+    out = {"sent": sent, "failed": total - sent - unsure, "total": total,
+           **{k: v for k, v in more.items() if v}}
+    if total and not sent:
+        return {"ok": False, "error": WORDS_UNSURE if unsure else WORDS_NOBODY, **out}
+    return out
 
 
 def register_whatsapp_handlers() -> None:

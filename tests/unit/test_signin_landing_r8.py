@@ -747,6 +747,27 @@ def box(world, console_db, monkeypatch):
     return SimpleNamespace(org=org, run=run, dep=dep, label=label, db=console_db)
 
 
+@_DB_GATE
+@_CC_GATE
+def test_the_report_counts_the_free_seats_of_the_tier_that_a_sign_in_takes(world, box) -> None:
+    """A Pro member is seated. A person invited to a full Pro pool waits, also
+    when Core has free seats (PLN-2)."""
+    from customer_console import store
+
+    held, late = world.person("active"), world.person("invited")
+    slug = box.org(world.org_a, seats=5, members={held: "active", late: "invited"})
+    with box.db.begin() as c:
+        oid = c.execute(text("SELECT id FROM organization WHERE slug = :s"),
+                        {"s": slug}).scalar_one()
+        store.grant_seats(c, org_id=oid, plan_slug="pro", quantity=1)
+        store.try_assign_seat(c, org_id=oid, plan_slug="pro",
+                              identity_id=store.ensure_identity(c, email=held))
+        c.execute(text("UPDATE org_membership SET seat_tier = 'pro' WHERE user_identity_id = :i"),
+                  {"i": store.ensure_identity(c, email=late)})
+    waits = [x for x in box.run() if x.startswith("WAITS") and (held in x or late in x)]
+    assert waits == [f"WAITS org={SLUG_A} member={late} tier=pro unseated=1 free_seats=0"]
+
+
 def _counts(engine, tables: tuple[str, ...]) -> list[tuple]:
     """A digest of each table, so a changed value counts as a write too."""
     with engine.connect() as c:
@@ -775,7 +796,7 @@ def test_the_report_lists_each_kind_and_writes_nothing(world, box) -> None:
 
     # Three people have no seat and one seat is free, so each one is listed.
     for who in (w1, w2, invited):
-        assert f"WAITS org={SLUG_A} member={who} unseated=3 free_seats=1" in lines
+        assert f"WAITS org={SLUG_A} member={who} tier=core unseated=3 free_seats=1" in lines
     assert not any(seated in line or gone in line for line in lines)
     assert f"NOT-LISTED org={SLUG_A} member={unlisted}" in lines
     assert any(line.startswith(f"ORG-REFUSED org={SLUG_B}") and "state=deleted" in line
@@ -850,7 +871,7 @@ def test_the_report_agrees_with_the_real_resolve(world, box, monkeypatch) -> Non
     assert err.value.status_code == 409
     after = box.run()
     assert [x for x in after if x.startswith("WAITS")] == [
-        f"WAITS org={SLUG_A} member={b} unseated=1 free_seats=0"]
+        f"WAITS org={SLUG_A} member={b} tier=core unseated=1 free_seats=0"]
 
 
 @_DB_GATE
@@ -869,3 +890,59 @@ def test_the_report_stops_on_an_app_box_and_on_an_unknown_box(
     out = io.StringIO()
     assert _tool().report(console_db, world.ns.admin_engine,
                           deployment_label="no-such-box", out=out) == -1
+
+
+# ── SGN-2: ``GET /auth/me`` says why no company opens (task 6615) ────────────
+
+
+async def _who_am_i(world, email: str) -> dict:
+    """``GET /auth/me`` behind the real auth dependency, in its own scope."""
+    from acb_auth import deps
+    from acb_common.db import clear_tenant
+    from gateway.routes.admin import me
+
+    access_mod.invalidate(email)
+    async with tenant_engine_scope(world.dsn):
+        try:
+            user = await deps._with_resolved_access(
+                UserContext(email=email, role=UserRole.EMPLOYEE))
+            return await me.get_me(user)
+        finally:
+            clear_tenant()
+
+
+@_DB_GATE
+@pytest.mark.parametrize("status", ["invited", "suspended", "removed"])
+async def test_who_am_i_names_the_state_and_the_company(world, cutover, status) -> None:
+    email = world.person(status)
+    before = world.tenant_facts(email)
+    with world.ns.admin_engine.connect() as c:
+        name = c.execute(text("SELECT display_name FROM organization WHERE id = CAST(:o AS uuid)"),
+                         {"o": world.org_a}).scalar()
+    out = await _who_am_i(world, email)
+    assert (out["membership_state"], out["membership_company"]) == (status, name)
+    assert name and out["is_active"] is False
+    assert world.asked == 0, "a read of your own access asks the Console nothing"
+    assert world.tenant_facts(email) == before
+
+
+@_DB_GATE
+async def test_who_am_i_for_an_active_member_and_for_a_stranger(world, cutover) -> None:
+    member = await _who_am_i(world, world.person("active"))
+    # An active row never names a state, on both legs.
+    assert (member["membership_state"], member["membership_company"]) == (None, None)
+    # This database has FORCE RLS on `app_user`. With the cutover off, the
+    # identity leg reads it with no tenant and sees no row (`resolve_identity`),
+    # so each member is `no_membership`. That is the lockout the cutover repairs, and not
+    # an answer of this slice. `test_no_membership.py` holds the cutover-off answer.
+    assert member["no_membership"] is not access_mod.identity_cutover_enabled()
+    stranger = await _who_am_i(world, world.person(None))
+    assert (stranger["no_membership"], stranger["membership_state"],
+            stranger["membership_company"]) == (True, "none", None)
+
+
+@_DB_GATE
+async def test_who_am_i_with_the_flag_off_names_no_state(world, cutover, monkeypatch) -> None:
+    _wire(monkeypatch, flag="")
+    out = await _who_am_i(world, world.person("suspended"))
+    assert (out["membership_state"], out["membership_company"]) == (None, None)

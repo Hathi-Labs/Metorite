@@ -738,6 +738,38 @@ def _texts(groups: list[dict[str, Any]], *, reach: bool | None = None) -> dict[s
             for g in groups}
 
 
+def test_the_card_names_the_role_that_can_now_change_the_records() -> None:
+    """Task 6814. Mutation: drop the pattern of ``Lets the role`` from ``access_line`` -> red, because the
+    card then says the internal name of the table."""
+    table = {"name": "leave_request", "label": "Leave requests", "fields": [{"key": "t", "type": "text"}]}
+    old = {"roles": ["hr"], "objects": [table]}
+    new = {"roles": ["hr"], "objects": [{**table, "access": [{"role": "hr", "read": "all", "write": "all"}]}]}
+    names = pc._Names(new)
+    assert [pc.access_line(line, names) for line in widens(old, new)] == [
+        f"The role hr can now change the records of {names.of('table', 'leave_request')}"]
+    assert "leave_request" not in names.of("table", "leave_request")
+
+
+def test_the_card_names_the_role_whose_chat_reads_a_field() -> None:
+    """Task 6886. The table was open, so each member read the field in the app and in no AI chat. Mutation: no
+    pattern of the chat in ``access_line`` -> red, because the card then says the internal names."""
+    rule = {"name": "t", "kind": "formula", "target": "total", "rounding": "half_up",
+            "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}}
+    table = {"name": "leave_request", "label": "Leave requests", "rules": [rule], "fields": [
+        {"key": k, "label": k.title(), "type": "number", **({} if k == "total" else {"sensitivity": "personal"})}
+        for k in ("a", "b", "total")]}
+    old = {"roles": ["hr", "boss"], "objects": [table]}
+    new = {"roles": ["hr", "boss"], "objects": [{**table, "access": [
+        {"role": "hr", "read": "all", "reveal": ["a", "total"]}, {"role": "boss", "read": "all", "reveal": ["b"]}]}]}
+    names = pc._Names(new)
+    said = [x for line in widens(old, new) if "AI chat" in (x := pc.access_line(line, names))]
+    assert len(said) == 3 and not any("leave_request" in x for x in said)
+    assert sum(x.startswith("In the AI chat, the role hr can now read the sensitive field") for x in said) == 1
+    assert sum(x.startswith("In the AI chat, a member with more than one role can now read") for x in said) == 1
+    rows = [r["text"] for g in pc.groups_of(old, new, {}, {}, first=False) for r in g["rows"]]
+    assert set(said) <= set(rows)
+
+
 def test_each_line_of_new_reach_is_a_row() -> None:
     """Each line of ``studio_consent.widens`` is a row that no count can hide. Mutation: drop ``reach`` from
     a row of ``_data_rows`` or of ``_other_rows`` -> red."""

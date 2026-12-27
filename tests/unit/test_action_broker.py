@@ -761,6 +761,11 @@ def test_a_cancel_and_a_busy_database_write_no_failure_record(
     res = asyncio.run(approve(_queue_one(_fake_db, _busy), "user:vijay"))
     assert res["error"] == _STOPPED and recorded == []
 
+    # A connection that closed on the way can hide an act that ran.
+    monkeypatch.setattr(broker.db_busy, "is_connection_closed", lambda exc: True)
+    asyncio.run(approve(_queue_one(_fake_db, _busy), "user:vijay"))
+    assert len(recorded) == 1
+
 
 def test_a_short_fault_of_the_final_mark_keeps_the_result(_fake_db, broker_log, monkeypatch):
     """The first final write fails and the second one lands, with the value."""

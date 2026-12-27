@@ -47,7 +47,8 @@ export interface StepCopy {
 /**
  * The steps whose slice has shipped. A step id that the server sends and this
  * table lacks stays out of the list. The `invite_team` act is the shared
- * `InviteForm` in the card (OB-1c). Its `href` stays as the fallback place.
+ * `InviteForm` in the card (OB-1c), and the `connect_surfaces` act is its panel
+ * (OB-15a). The `href` of the two stays as the fallback place.
  */
 export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
   connect_email: {
@@ -56,6 +57,13 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     act: "Connect email",
     href: "/email",
     icon: "Mail",
+  },
+  connect_surfaces: {
+    title: "Connect your work",
+    why: "Your calendar and your documents, in one place.",
+    act: "Choose",
+    href: "/integrations",
+    icon: "Plug",
   },
   invite_team: {
     title: "Invite your team",
@@ -102,9 +110,10 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
 };
 
 /**
- * The order of the card (D-OB-5, the founder's order). `company_context` and
- * `connect_surfaces` are not in the server registry yet. They hold their place
- * for the day they land, and `STEP_COPY` keeps them out until then.
+ * The order of the card (D-OB-5, the founder's order). `company_context` is not
+ * in the server registry yet. It holds its place for the day it lands, and
+ * `STEP_COPY` keeps it out until then. The server sends `connect_surfaces` only
+ * to an org that `CONNECT_SURFACES_ORGS` names (OB-15a).
  */
 export const STEP_ORDER: readonly string[] = [
   "company_context",
@@ -233,12 +242,31 @@ export function putBody(pref: SetupPref): { key: string; value: SetupPref } {
 
 /** The words of the one toast after "Hide this list". */
 export const HIDE_TOAST = "Get started list hidden.";
+/**
+ * Its second line (§6): where the list opens again (HLP-1). It names the row and
+ * not the Help group, because the phone menu is one list with no groups.
+ */
+export const HIDE_TOAST_HELP = "Get started in the account menu opens it again.";
+/** The toast when Help asked for the list and a read of it failed (HLP-1). */
+export const OPEN_FAILED = "The Get started list did not load. Try again.";
 /** The label of the one action of that toast. It brings the card back. */
 export const UNDO_LABEL = "Undo";
 
 /** The pref after Undo on the hide toast: the card comes back. */
 export function unhide(pref: SetupPref): SetupPref {
   return { ...pref, hidden_at: null };
+}
+
+/**
+ * What Help → Get started does (HLP-1). It clears `hidden_at`, and a skipped
+ * step stays skipped. With a step open, it clears `done_seen_at` too: the member
+ * asked, so D-OB-4 (the card does not come back by itself) does not apply. With
+ * no step open, `said` is true and the card says "You're set up", so the press
+ * always shows something.
+ */
+export function reopen(steps: readonly SetupStep[], pref: SetupPref): { next: SetupPref; said: boolean } {
+  const open = { ...unhide(pref), done_seen_at: null };
+  return cardView(steps, open)?.mode === "steps" ? { next: open, said: false } : { next: unhide(pref), said: true };
 }
 
 const later = (a: string | null, b: string | null): string | null => {
@@ -250,6 +278,32 @@ const later = (a: string | null, b: string | null): string | null => {
   if (Number.isNaN(tb)) return a;
   return tb > ta ? b : a;
 };
+
+/** The marks that the member cleared in this tab, with Undo or with Help. */
+export type ClearedMarks = Pick<SetupPref, "hidden_at" | "done_seen_at">;
+
+/** Add the marks of `from` that `next` no longer holds. */
+export function noteCleared(cleared: ClearedMarks, from: SetupPref, next: SetupPref): ClearedMarks {
+  return {
+    hidden_at: next.hidden_at ? cleared.hidden_at : later(cleared.hidden_at, from.hidden_at),
+    done_seen_at: next.done_seen_at ? cleared.done_seen_at : later(cleared.done_seen_at, from.done_seen_at),
+  };
+}
+
+/**
+ * The server's pref without the marks that this tab cleared. When the save of
+ * the clear failed, the server still holds the old mark, and `mergePref` would
+ * bring it back. A NEWER mark is the word of another tab or device, so it stays.
+ * The skip marks always stay. No clock of this device is compared.
+ */
+export function withoutCleared(remote: SetupPref, cleared: ClearedMarks): SetupPref {
+  const keep = (mark: string | null, old: string | null) => (old && later(old, mark) === old ? null : mark);
+  return {
+    ...remote,
+    hidden_at: keep(remote.hidden_at, cleared.hidden_at),
+    done_seen_at: keep(remote.done_seen_at, cleared.done_seen_at),
+  };
+}
 
 /**
  * Join the state of this tab with a fresh read of the server (two tabs). The
@@ -311,15 +365,17 @@ export function createSaveQueue(save: (value: SetupPref) => Promise<unknown>) {
 /**
  * Run one read of the server and give its pref to `apply`, only when it is
  * still the newest word. A save that was queued while the read ran makes the
- * read stale, even when that save has ended by the time the read answers.
+ * read stale, even when that save has ended by the time the read answers. So
+ * does a save that still ran when the read started.
  */
 export async function readAndMerge(
   queue: Pick<ReturnType<typeof createSaveQueue>, "idle" | "count">,
   read: () => Promise<SetupPref | null>,
   apply: (remote: SetupPref) => void,
 ): Promise<void> {
+  const idle = queue.idle();
   const before = queue.count();
   const remote = await read();
-  if (remote === null || !queue.idle() || queue.count() !== before) return;
+  if (remote === null || !idle || !queue.idle() || queue.count() !== before) return;
   apply(remote);
 }

@@ -21,13 +21,46 @@
 import { useMemo } from "react";
 
 import CardFieldValue from "@/components/CardFieldValue";
+import Icon from "@/components/Icon";
 import CollapsibleSection from "@/components/ui/Collapsible";
 import type { AppRequestCall, AppRequestFile, FileRow, PayloadRow } from "@/lib/appRequest";
 import { EXACT_LABEL, FILE_ID_LINE, studioChange, type ChangeLine, type ChangeRow } from "@/lib/appRequestChange";
 
 const LIST_CLASS = "space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2";
 
-/** One row of the call: a label and a value, whole. A file row has one bullet for each file. */
+/** BRAIN-8c. A text with more characters than this, or with a line break, stacks as "Was" and "Now". */
+const LONG_VALUE = 48;
+const isLong = (v: string) => v.length > LONG_VALUE || v.includes("\n");
+
+/**
+ * BRAIN-8c. The old value and the new value, in the pattern of `CardFieldValue`: the old value muted, an arrow, the
+ * new value. A long text stacks. Both show whole, as text.
+ */
+function ChangeValues({ row }: { row: PayloadRow & { old: string } }) {
+  if (isLong(row.old) || isLong(row.value)) {
+    return (
+      <span className="flex min-w-0 flex-col gap-1.5">
+        <span className="text-muted-foreground">
+          <span className="block text-[11px]">Was</span>
+          <CardFieldValue value={row.old} fenced={false} />
+        </span>
+        <span>
+          <span className="block text-[11px] text-muted-foreground">Now</span>
+          <CardFieldValue value={row.value} fenced={false} />
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
+      <span className="min-w-0 break-words text-muted-foreground">{row.old}</span>
+      <Icon name="ArrowRight" size={12} className="shrink-0 text-muted-foreground" aria-label="changes to" />
+      <CardFieldValue value={row.value} fenced={false} />
+    </span>
+  );
+}
+
+/** One row of the call: a label and a value, whole. A file row has one bullet for each file. A row with `old` shows both values. */
 export function AppRequestRow({ row }: { row: PayloadRow }) {
   return (
     <div className="flex gap-3 text-xs" data-app-request-field={row.key}>
@@ -46,9 +79,12 @@ export function AppRequestRow({ row }: { row: PayloadRow }) {
               </li>
             ))}
           </ul>
+        ) : row.old !== undefined ? (
+          <ChangeValues row={{ ...row, old: row.old }} />
         ) : (
           <CardFieldValue value={row.value} fenced={false} />
         )}
+        {row.hint ? <span className="mt-0.5 block text-[11px] text-muted-foreground">{row.hint}</span> : null}
       </dd>
     </div>
   );

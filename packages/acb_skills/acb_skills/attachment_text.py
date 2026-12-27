@@ -143,6 +143,7 @@ __all__ = [
     "Extracted",
     "FontsRefused",
     "ReaderBusy",
+    "ReaderGaveUp",
     "check_legacy_office",
     "extract_slides",
     "extract_table",
@@ -412,6 +413,16 @@ class ReaderStopped(ReaderBusy):
 
     The file or the server can be the cause. So a background caller tries again,
     and it bounds how often.
+    """
+
+
+class ReaderGaveUp(str):
+    """The refusal of a read that the time limit or a fault of ours stopped
+    (WS-MIQ MIQ-9r). The file or the server can be the cause.
+
+    ⚠️ It is no :class:`ReaderBusy`, so each caller that asks for that one says
+    and stores what it did before. A background caller can ask for this kind,
+    and try again later. It then bounds how often.
     """
 
 

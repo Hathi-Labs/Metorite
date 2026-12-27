@@ -108,8 +108,8 @@ def _action_risk(slug: str, action: dict[str, Any]) -> dict[str, bool]:
     """Risk hints for one action — DERIVED, never the manifest's own
     (untrusted) ``readonly`` field. Mirrors ``actions.py``'s own authority
     derivation: ``storage.list``/``storage.get`` are read-only by
-    construction; ``storage.set`` touches only the app's own sandboxed
-    storage (never open-world); ``tool.call`` inherits the REAL wrapped
+    construction; ``storage.set`` is not destructive, but other people read
+    what it writes, so it is open-world; ``tool.call`` inherits the REAL wrapped
     tool's registered risk from ``_TOOL_REGISTRY`` (an unrecognised/removed
     tool is treated as destructive + open-world — fail conservative, not
     permissive).
@@ -119,8 +119,11 @@ def _action_risk(slug: str, action: dict[str, Any]) -> dict[str, bool]:
         return {"read_only": True, "destructive": False,
                 "idempotent": True, "open_world": False}
     if kind == "storage.set":
+        # Open world (task 566): each viewer of the app, and a later run, reads
+        # these rows. So a run that holds mail or other outside text treats the
+        # write as a way out (``acb_skills.egress.is_egress_tool``).
         return {"read_only": False, "destructive": False,
-                "idempotent": False, "open_world": False}
+                "idempotent": False, "open_world": True}
     try:
         from gateway.routes.apps.tools import _TOOL_REGISTRY  # noqa: PLC0415
         spec = _TOOL_REGISTRY.get(str(action.get("tool") or ""))
@@ -131,6 +134,20 @@ def _action_risk(slug: str, action: dict[str, Any]) -> dict[str, bool]:
                 "idempotent": False, "open_world": True}
     return {"read_only": spec.read_only, "destructive": spec.destructive,
             "idempotent": False, "open_world": spec.open_world}
+
+
+def _most_careful(old: Any, new: dict[str, Any]) -> dict[str, Any]:
+    """The stricter value of each hint. A slug is unique in one org only, so two
+    orgs can share a tool name, and a reader of the bare name must not get the
+    softer risk of the other org."""
+    if not isinstance(old, dict):
+        return new
+    return {
+        "read_only": bool(old.get("read_only")) and new["read_only"],
+        "destructive": bool(old.get("destructive", True)) or new["destructive"],
+        "idempotent": bool(old.get("idempotent")) and new["idempotent"],
+        "open_world": bool(old.get("open_world", True)) or new["open_world"],
+    }
 
 
 def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any:
@@ -160,7 +177,11 @@ def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any
                 f"Sent for human review (action_id={result.get('action_id')}) "
                 "— this action reaches an external system and needs approval."
             )
-        return str(result.get("result"))
+        # A person or another run wrote these rows, so the text is data.
+        from acb_skills.untrusted import UntrustedFrame  # noqa: PLC0415
+        frame = UntrustedFrame.new()
+        return (frame.note(f"The data of the app {slug} follows.") + "\n"
+                + frame.wrap("APP DATA", str(result.get("result"))))
 
     _run.__name__ = tool_name
     _run.__doc__ = f"[Custom App: {slug}] {description}"
@@ -180,6 +201,10 @@ def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any
     _run.__annotations__ = annotations
     _run.__signature__ = inspect.Signature(sig_params, return_annotation=str)
 
+    # The risk of THIS action sits on the callable, and ``egress._risk_of``
+    # reads it first. The registry below is one dict for all orgs.
+    risk = _action_risk(slug, action)
+    _run.__tool_risk__ = risk
     try:
         from acb_skills.tool_annotations import TOOL_ANNOTATIONS  # noqa: PLC0415
         # Registered at build time, same as any other injected tool (HH-2).
@@ -187,7 +212,7 @@ def _make_action_tool(slug: str, action: dict[str, Any], agent_name: str) -> Any
         # addendum's cached risk_summary_block() text may lag a newly
         # granted app until process restart / cache eviction — an accepted,
         # pre-existing tradeoff in this injection path, not new here.
-        TOOL_ANNOTATIONS[tool_name] = _action_risk(slug, action)
+        TOOL_ANNOTATIONS[tool_name] = _most_careful(TOOL_ANNOTATIONS.get(tool_name), risk)
     except ImportError:
         pass
     try:  # H-236: a platform-made tool, trusted by identity for its own name
@@ -228,6 +253,16 @@ def load_app_action_tools(agent_name: str) -> list[Any]:
                 _log.warning(
                     "app_tools.build_failed", slug=slug, action=name,
                 )
+    if tools:
+        from acb_skills.egress import (  # noqa: PLC0415
+            UNTRUSTED_INPUT_AGENTS,
+            is_egress_tool,
+            is_platform_read,
+        )
+        # The own run of such an agent always holds outside text, such as mail,
+        # and no mark covers it. So it gets no app WRITE. A read stays.
+        if agent_name in UNTRUSTED_INPUT_AGENTS:
+            tools = [t for t in tools if not is_egress_tool(t) or is_platform_read(t)]
     if tools:
         _log.info(
             "app_tools.loaded", agent=agent_name, count=len(tools),

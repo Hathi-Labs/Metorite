@@ -84,6 +84,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -114,7 +115,9 @@ SEEDS: frozenset[tuple[str, str]] = frozenset({
 
 #: The seam that binds the tenant: ``acb_common.db.tenant_session`` and its
 #: per-package alias ``_tenant_session``.
-TENANT_SEAMS = frozenset({"tenant_session", "_tenant_session"})
+#: ``rule_run.own_block`` opens ``_tenant_session`` and gives that session to its
+#: step (EM-T4a-3 PR 4b). :func:`test_own_block_is_the_seam` holds it to that.
+TENANT_SEAMS = frozenset({"tenant_session", "_tenant_session", "own_block"})
 
 #: The openers that bind no tenant. ``open_session`` counts only when it is
 #: NOT a parameter. As a parameter it is the tenant session of the caller
@@ -594,17 +597,15 @@ def _tree_modules() -> list[_Module]:
 _MIN_JUDGED = 40
 
 
-def test_the_tree_holds_no_reader_off_the_seam():
-    assert scan(_tree_modules()) == []
-
-
-def test_the_scan_finds_the_readers_it_guards():
-    """Non-vacuity, by shape and not by name: each seed resolves to a real
-    definition, each seed has a member of the set that uses it, and the scan
-    judges at least :data:`_MIN_JUDGED` readers."""
+@cache
+def _tree_facts() -> tuple[list[str], set[tuple[str, str]], set[tuple[str, str]], set[str],
+                           list[tuple[str, list[str]]]]:
+    """The one walk of the tree: the findings, the seeds that it defines, the
+    seeds that the set uses, the judged readers, and each ``own_block`` with its
+    unbound sessions. It keeps no module, because the modules of the whole tree
+    take much memory."""
     mods = _tree_modules()
     found = {(m.name, n) for m in mods for n in m.local_defs}
-    assert set(SEEDS) <= found, sorted(set(SEEDS) - found)
     s = _reader_set(mods, SEEDS)
     used: set[tuple[str, str]] = set()
     for m in mods:
@@ -614,13 +615,38 @@ def test_the_scan_finds_the_readers_it_guards():
         for f in m.funcs:
             if (m.name, f.qualname) in s.members or s.hits(f):
                 used |= f.refs | f.calls
+    own = [(m.name, f.unbound) for m in mods for f in m.funcs
+           if f.qualname.rsplit(".", 1)[-1] == "own_block"]
+    return scan(mods), SEEDS & found, SEEDS & used, judged(mods), own
+
+
+def test_own_block_is_the_seam():
+    """One function has that name, and it opens the seam and nothing else."""
+    found = _tree_facts()[4]
+    assert [name for name, _ in found] == ["gateway.routes.email.automation.rule_run"]
+    source = Path(_ROOT, "apps/services/gateway/gateway/routes/email/automation/"
+                         "rule_run.py").read_text(encoding="utf-8")
+    [node] = [n for n in ast.parse(source).body if getattr(n, "name", "") == "own_block"]
+    assert "async with _tenant_session() as db" in ast.unparse(node)
+    assert found[0][1] == []
+
+
+def test_the_tree_holds_no_reader_off_the_seam():
+    assert _tree_facts()[0] == []
+
+
+def test_the_scan_finds_the_readers_it_guards():
+    """Non-vacuity, by shape and not by name: each seed resolves to a real
+    definition, each seed has a member of the set that uses it, and the scan
+    judges at least :data:`_MIN_JUDGED` readers."""
+    _findings, found, used, got, _own = _tree_facts()
+    assert set(SEEDS) <= found, sorted(set(SEEDS) - found)
     assert set(SEEDS) <= used, sorted(set(SEEDS) - used)
-    got = judged(mods)
     assert len(got) >= _MIN_JUDGED, len(got)
 
 
 def test_each_allowed_entry_is_live_and_has_a_reason():
-    live = judged(_tree_modules()) if ALLOWED else set()
+    live = _tree_facts()[3] if ALLOWED else set()
     for where, why in ALLOWED.items():
         assert why.strip(), where
         assert where in live, f"stale ALLOWED entry: {where}"

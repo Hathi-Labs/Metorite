@@ -13,7 +13,7 @@
  */
 
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
-import { joinedNotice } from "@/lib/joinedNotice";
+import { type JoinedPerson, joinedNotice } from "@/lib/joinedNotice";
 
 /** The §3.1 half of a person that every `feature:people` holder may read. */
 export interface PersonProfileFields {
@@ -524,7 +524,7 @@ export const peopleApi = {
       );
     }
     const saved = readJsonBody(await res.text()).value as {
-      members_added?: { subject: string }[];
+      members_added?: JoinedPerson[];
     } | null;
     return joinedNotice(saved?.members_added);
   },

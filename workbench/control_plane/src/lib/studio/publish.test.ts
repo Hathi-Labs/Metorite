@@ -28,6 +28,10 @@ describe("publishDraft", () => {
     const r = await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync }));
     expect(r).toMatchObject({ opened: ["The role «hr» reads the field «iban» in «pay» now.", "Every member who reaches the app reads the field «phone» in «pay» now.", "The field «iban» in «pay» went from restricted to personal."] });
     expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: {} }))).not.toHaveProperty("opened");
+    // Task 6886. Mutation: read no `chat_readers` in `openedLines` -> red.
+    const chat = { chat_readers: [["pay", "hr", "iban"], ["pay", "+", "total"], ["bad"]] };
+    expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: chat }))).toMatchObject({ opened: [
+      "The role «hr» reads the field «iban» in «pay» in the AI chat too now.", "A member with more than one role reads the field «total» in «pay» in the AI chat too now."] });
   });
 
   it("sends files_based_on with the hash of the files that the member saw (STU-IDE-PUB)", async () => {

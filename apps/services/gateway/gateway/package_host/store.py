@@ -78,7 +78,8 @@ setter and the consent, for the consent screen and the Studio needs row.
 
 **The roles of an install (WS-STU SHARE-1a, task 6550).** :func:`set_role_map`
 writes ``role_map`` of one install under the org lock, and answers the counts
-of the old map. :func:`read_role_map` reads it with no lock. NULL gives no
+of the old map. :func:`read_role_map` reads it with no lock. Each one answers
+the ``map_hash`` that a save sends back as *based_on* (SHARE-1g-1). NULL gives no
 role. A key is a role that the INSTALLED version declares, or the reserved
 role ``+editor``. A subject passes ``normalize_grant_subject`` (D12), and a
 group must exist in the bound org (``org_groups``, the group list of the grant
@@ -235,6 +236,7 @@ copy. The store adds only the depth cap, because no manifest check runs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -1149,16 +1151,21 @@ class AudienceCursorUnknown(ValueError):
 AUDIENCE_PAGE = 50
 
 
-def _group_members_sql() -> str:
+def _group_members_sql(ids: str = "") -> str:
     """Each ACTIVE member of each group of the bound org, as ``subject`` and
     ``user_id``. It is ``core._MY_GROUPS_SQL`` with the member in the answer
-    and not in the filter, so the store keeps no copy of its rule."""
+    and not in the filter, so the store keeps no copy of its rule.
+
+    *ids* is an SQL query of member ids of the bound org, for the groups of these
+    members alone. An array of them takes the index on the member of a team, also
+    with ``enable_nestloop`` off, so 500,000 memberships cost no scan."""
     one, subject = "lower(au.email) = :email AND ", "AS subject"
     if _MY_GROUPS_SQL.count(one) != 1 or _MY_GROUPS_SQL.count(subject) != 1:
         raise RuntimeError("routes/projects/core._MY_GROUPS_SQL changed shape. It must hold "
                            f"{one!r} and {subject!r} once.")
     body = _MY_GROUPS_SQL.replace(one, "").replace(subject, f"{subject}, au.id AS user_id")
-    return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}"
+    mine = f" AND m.user_id = ANY(ARRAY({ids}))" if ids else ""
+    return f"{body.strip()} AND g.organization_id = {_BOUND_ORG}{mine}"
 
 
 #: The plan of :func:`_audience_sql`, for this transaction only. A new org has
@@ -1170,6 +1177,11 @@ def _group_members_sql() -> str:
 #: a new type, and it restores only a value that was on. After a local ``off``
 #: the pooled connection keeps ``off`` for each later request.
 _AUDIENCE_PLAN_SQL = "SELECT set_config('enable_nestloop', 'off', true)"
+
+#: The end of :data:`_AUDIENCE_PLAN_SQL`, for a caller that runs more statements
+#: in the transaction. A later statement that needs a nested loop has the price
+#: 1e10 without it, and Postgres then compiles it for 0.1 s (SHARE-3a-3a).
+AUDIENCE_PLAN_END_SQL = "SET LOCAL enable_nestloop TO DEFAULT"
 
 
 def _groups_of_org_sql() -> str:
@@ -1183,8 +1195,12 @@ def _groups_of_org_sql() -> str:
 
 
 @cache
-def _audience_sql() -> str:
+def _audience_sql(named: bool = False) -> str:
     """The ONE statement of :func:`read_audience`.
+
+    With *named*, each part reads the addresses ``:only`` alone, and each active
+    one of them is on the page (SHARE-3a-3a). The card of a share runs it under
+    the org lock, so it never sorts out each person of the app. Without *named*, the text holds no part of this.
 
     It gives five sorts of rows, by ``part``: the ``app``, each ``install``,
     each ``reach`` (one private install and one address), each ``person`` of
@@ -1215,6 +1231,16 @@ def _audience_sql() -> str:
             " AND package_install.state <> 'archived'")
     private = f"{mine} AND package_install.scope_kind = 'private'"
     owned = "EXISTS (SELECT 1 FROM app)"
+    asked = "= ANY(CAST(:only AS text[]))"
+    pins = f" AND package_install.scope_subject {asked}" if named else ""
+    shares = f" AND lower(g.subject) {asked}" if named else ""
+    # A row for each named person, with a share or with none.
+    more = (" UNION SELECT CAST(NULL AS uuid), named.email, false"
+            " FROM unnest(CAST(:only AS text[])) AS named(email)" if named else "")
+    who = f"lower(u.email) {asked}" if named else (
+        "(lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE")
+    on_page = "true" if named else "p.shared"
+    teams = _group_members_sql("SELECT person.id FROM person" if named else "")
     cursor = ("(SELECT lower(c.email) FROM app_user AS c"
               f" WHERE c.organization_id = {_BOUND_ORG} AND c.id = CAST(:after AS uuid))")
     return (
@@ -1230,17 +1256,17 @@ def _audience_sql() -> str:
         f" FROM package_install WHERE {mine}),"
         " reached AS MATERIALIZED (SELECT package_install.id AS install_id,"
         " package_install.scope_subject AS email, false AS shared"
-        f" FROM package_install WHERE {private}"
+        f" FROM package_install WHERE {private}{pins}"
         " UNION SELECT package_install.id, lower(g.subject), true"
         f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
-        f" AND {SHARE_ROW} WHERE {private}),"
+        f" AND {SHARE_ROW} WHERE {private}{shares}{more}),"
         " person AS MATERIALIZED (SELECT u.id, lower(u.email) AS email, u.display_name, u.status,"
         " (lower(u.email) IN (SELECT r.email FROM reached AS r WHERE r.shared)) IS TRUE AS shared"
         f" FROM app_user AS u WHERE u.organization_id = {_BOUND_ORG}"
         " AND u.status <> 'removed'"
-        " AND (lower(u.email) IN (SELECT r.email FROM reached AS r)) IS TRUE),"
-        " page AS MATERIALIZED (SELECT p.id FROM person AS p WHERE p.shared"
-        " AND p.status = 'active' AND p.email <> :owner"
+        f" AND {who}),"
+        " page AS MATERIALIZED (SELECT p.id FROM person AS p"
+        f" WHERE {on_page} AND p.status = 'active' AND p.email <> :owner"
         f" AND p.email COLLATE \"C\" > COALESCE({cursor}, '')"
         " ORDER BY p.email COLLATE \"C\" LIMIT :page)"
         # The columns: part, id, kind, subject, version, state, ends_at,
@@ -1267,7 +1293,7 @@ def _audience_sql() -> str:
         " UNION ALL SELECT 'member', CAST(gm.user_id AS text), NULL, NULL, NULL, NULL, NULL,"
         " NULL, NULL, NULL, NULL, NULL, NULL, min(inst.n), array_agg(CAST(inst.n AS text))"
         " FILTER (WHERE (gm.user_id IN (SELECT page.id FROM page)) IS TRUE)"
-        f" FROM inst JOIN ({_group_members_sql()}) AS gm"
+        f" FROM inst JOIN ({teams}) AS gm"
         " ON lower(gm.subject) = inst.scope_subject"
         " WHERE inst.live AND inst.scope_kind = 'group'"
         " AND (gm.user_id IN (SELECT person.id FROM person)) IS TRUE"
@@ -1275,8 +1301,23 @@ def _audience_sql() -> str:
     )
 
 
-async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None
-                        ) -> AudienceRows | None:
+#: The address of one member of the bound org, in any status.
+_MEMBER_ADDRESS_SQL = (
+    "SELECT lower(email) AS email FROM app_user "
+    f"WHERE organization_id = {_BOUND_ORG} AND id = CAST(:id AS uuid)"
+)
+
+
+async def member_address(db: Any, user_id: str) -> str | None:
+    """The folded address of the member *user_id* of the bound org, or None.
+
+    The status does not matter, because an unshare takes a right from a
+    suspended person too (SHARE-3a-3b). *db* is a tenant session."""
+    return (await db.execute(text(_MEMBER_ADDRESS_SQL), {"id": user_id})).scalar()
+
+
+async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None = None,
+                        only: Sequence[str] | None = None) -> AudienceRows | None:
     """Who the installs of *app_id* reach, for its owner (WS-STU SHARE-3a-1).
 
     *db* is a session that the caller opened with ``tenant_session(org)``, and
@@ -1289,12 +1330,21 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
     *after* is the ``user_id`` of the last person of the page before, as a
     UUID. A page holds :data:`AUDIENCE_PAGE` people by address. The person may
     have lost the share since, but an id with no member in the bound org raises
-    :class:`AudienceCursorUnknown`."""
+    :class:`AudienceCursorUnknown`.
+
+    *only* holds folded addresses. The page then holds these people alone, and
+    each of them comes back, with a share or with none. ``install_id`` is then
+    empty in one row of the person. An archived install drops its shares here, so
+    without that row a person of the org install would be lost. The card of a
+    share sends it (SHARE-3a-3a), and the reach of a role map (SHARE-1g-1)."""
     app = _app_id(app_id)
     await db.execute(text(_AUDIENCE_PLAN_SQL))
-    rows = (await db.execute(text(_audience_sql()), {
-        "app": app, "owner": (owner or "").strip().lower(), "after": after,
-        "page": AUDIENCE_PAGE})).all()
+    bind: dict[str, Any] = {"app": app, "owner": (owner or "").strip().lower(), "after": after,
+            "page": AUDIENCE_PAGE}
+    if only is not None:
+        # Only a person on the page has each team, and a role map names 200 people.
+        bind |= {"only": list(only), "page": max(AUDIENCE_PAGE, len(only))}
+    rows = (await db.execute(text(_audience_sql(only is not None)), bind)).all()
     mine = next((r for r in rows if r.part == "app"), None)
     if mine is None:
         return None
@@ -1314,17 +1364,118 @@ async def read_audience(db: Any, *, app_id: str, owner: str, after: str | None =
             team=None if r.name is None else str(r.name))
             for r in rows if r.part == "install"),
         people=tuple(AudiencePerson(
-            install_id=str(r.id), user_id=str(who.id), email=str(who.email),
+            install_id="" if r.id is None else str(r.id), user_id=str(who.id), email=str(who.email),
             name=None if who.name is None else str(who.name), status=str(who.state),
             shared=bool(r.flag), on_page=bool(who.flag), teams=teams.get(str(who.id), ()))
             for r in rows if r.part == "reach"
             and (who := members.get(str(r.email))) is not None))
 
 
+async def group_names(db: Any) -> dict[str, str | None]:
+    """The display name of each group of the bound org, by its folded
+    ``group:<slug>`` subject (SHARE-1g-1). One plain read of the one group list."""
+    rows = (await db.execute(text(_groups_of_org_sql()))).all()
+    return {f"group:{str(r.slug).lower()}": r.display_name for r in rows}
+
+
+@dataclass(frozen=True)
+class RolePerson:
+    """One active person, for the count of a role map (SHARE-1g-1). ``mine`` says if
+    the install of the map reaches the person, and ``front`` if an install in front of
+    it does. ``asked`` holds the places of the teams of the person in the ``teams`` of
+    the read, in order. So people in the same teams have one text."""
+
+    email: str
+    asked: str
+    mine: bool
+    front: bool
+
+
+def _role_people_sql() -> str:
+    """The ONE statement of :func:`read_role_people`. The people of a team come from
+    :func:`_group_members_sql`, and the ones of a share from ``SHARE_ROW``. Each part
+    is one pass over a table, and only an install id or a slug tells the parts apart."""
+    mine = f"package_install.organization_id = {_BOUND_ORG} AND package_install.scope_kind = 'private'"
+    ids = "CAST(package_install.id AS text) = ANY(CAST(:privates AS text[]))"
+    return (
+        # The facts of a team stand in ``asked``, so a membership folds its slug once.
+        "WITH asked AS MATERIALIZED (SELECT a.subject, a.subject = :mine AS mine,"
+        " a.subject = ANY(CAST(:front AS text[])) AS front,"
+        " CASE WHEN a.subject = ANY(CAST(:teams AS text[])) THEN a.n END AS n"
+        " FROM unnest(CAST(:read AS text[])) WITH ORDINALITY AS a(subject, n)),"
+        " team AS (SELECT gm.user_id, string_agg(CAST(asked.n AS text), ' ' ORDER BY asked.n)"
+        " AS asked, bool_or(asked.mine) AS mine, bool_or(asked.front) AS front"
+        f" FROM ({_group_members_sql()}) AS gm"
+        " JOIN asked ON asked.subject = lower(gm.subject) GROUP BY gm.user_id),"
+        " private AS (SELECT p.email, bool_or(p.id = :mine) AS mine, bool_or(p.id <> :mine) AS front"
+        " FROM (SELECT CAST(package_install.id AS text) AS id, package_install.scope_subject AS email"
+        f" FROM package_install WHERE {mine} AND {ids}"
+        " UNION ALL SELECT CAST(package_install.id AS text), lower(g.subject)"
+        f" FROM package_install JOIN app_grants AS g ON g.organization_id = {_BOUND_ORG}"
+        f" AND {SHARE_ROW} WHERE {mine} AND {ids} AND package_install.version IS NOT NULL) AS p"
+        " GROUP BY p.email)"
+        " SELECT lower(u.email) AS email, team.asked,"
+        " COALESCE(team.mine, false) OR COALESCE(private.mine, false) AS mine,"
+        " COALESCE(team.front, false) OR COALESCE(private.front, false) AS front"
+        " FROM app_user AS u LEFT JOIN team ON team.user_id = u.id"
+        " LEFT JOIN private ON private.email = lower(u.email)"
+        f" WHERE u.organization_id = {_BOUND_ORG} AND u.status = 'active'"
+        " AND lower(u.email) <> :owner AND (CAST(:everyone AS boolean) OR team.asked IS NOT NULL)"
+    )
+
+
+async def read_role_people(db: Any, *, install: AudienceInstall | None,
+                           front: Sequence[AudienceInstall], teams: Sequence[str],
+                           everyone: bool, owner: str) -> list[RolePerson]:
+    """The active people of *teams*, or of the bound org with *everyone*, and never the
+    owner (SHARE-1g-1). One plain read.
+
+    *install* is the open install of the map, or None when it shows to nobody. *front*
+    holds the open installs that win against it, by ``resolve.order_key``
+    (``audience.in_front``), so this statement holds no order. Run it after
+    :data:`_AUDIENCE_PLAN_SQL`, so before :data:`AUDIENCE_PLAN_END_SQL`."""
+    kinds = {i.scope_kind for i in front}
+    ahead = [i.scope_subject for i in front if i.scope_kind == "group"]
+    mine = "" if install is None else (
+        install.scope_subject if install.scope_kind == "group" else install.id)
+    rows = (await db.execute(text(_role_people_sql()), {
+        "teams": list(teams), "mine": mine, "front": ahead, "read": list(dict.fromkeys([*teams, *ahead, mine])),
+        "privates": [i.id for i in (*front, *([install] if install else []))
+                     if i.scope_kind == "private"],
+        "everyone": everyone, "owner": owner})).all()
+    whole = install is not None and install.scope_kind == "org"
+    return [RolePerson(email=str(r.email), asked=r.asked or "", mine=whole or bool(r.mine),
+                       front="org" in kinds or bool(r.front)) for r in rows]
+
+
+async def read_groups_of(db: Any, emails: Sequence[str]) -> dict[str, frozenset[str]]:
+    """The ``group:<slug>`` subjects of each active member of *emails* in the
+    bound org, folded as ``crm/access.my_groups`` folds them (SHARE-3a-3a). One
+    plain read. *emails* are folded. A person with no group is not in it.
+
+    Run it after :data:`_AUDIENCE_PLAN_SQL`, so before
+    :data:`AUDIENCE_PLAN_END_SQL`. With nested loops and no table statistics it
+    reads the members once for each membership."""
+    ids = (f"SELECT n.id FROM app_user AS n WHERE n.organization_id = {_BOUND_ORG}"
+           " AND lower(n.email) = ANY(CAST(:emails AS text[]))")
+    rows = (await db.execute(text(
+        "SELECT lower(u.email) AS email, gm.subject FROM app_user AS u"
+        f" JOIN ({_group_members_sql(ids)}) AS gm ON gm.user_id = u.id"
+        f" WHERE u.organization_id = {_BOUND_ORG}"
+        " AND lower(u.email) = ANY(CAST(:emails AS text[]))"), {"emails": list(emails)})).all()
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r.email), set()).add(str(r.subject).lower())
+    return {email: frozenset(found) for email, found in out.items()}
+
+
 async def install_at_scope(
-    db: Any, *, app_id: str, scope_kind: str, scope_subject: str,
+    db: Any, *, app_id: str, scope_kind: str, scope_subject: str, lock: bool = True,
 ) -> Install | None:
     """The install of *app_id* at one scope of the bound org, or None.
+
+    With *lock* False it takes no lock, for a read that writes nothing
+    (SHARE-1g-1). The rest of this text is for a writer.
 
     *db* is a session that the caller opened with ``tenant_session(org)``.
     The read takes the org lock of :func:`install` first. So the install
@@ -1348,7 +1499,8 @@ async def install_at_scope(
         raise ScopeRefused(
             "scope_kind_mismatch",
             f"The scope {subject!r} is a {kind} scope. Ask for the {kind} kind.")
-    await _lock_org(db, "a removal")
+    if lock:
+        await _lock_org(db, "a removal")
     row = (await db.execute(text(_INSTALL_ROW_AT_SCOPE_SQL), {
         "app": app, "kind": kind, "subject": subject})).first()
     if row is None:
@@ -1427,6 +1579,16 @@ async def locked_install(db: Any, install: str, act: str) -> tuple[Any, ...]:
     """
     await _lock_org(db, act)
     row = (await db.execute(text(_INSTALL_FOR_UPDATE_SQL), {"install": install})).first()
+    if row is None:
+        raise InstallNotFound("install_not_found", "No install has this id.")
+    return tuple(row)
+
+
+async def read_install_row(db: Any, install: str) -> tuple[Any, ...]:
+    """The row of :func:`locked_install`, with no lock and no write. The check
+    of a share reads it (SHARE-3a-3a)."""
+    row = (await db.execute(
+        text(_INSTALL_FOR_UPDATE_SQL.removesuffix(" FOR UPDATE")), {"install": install})).first()
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
     return tuple(row)
@@ -2166,16 +2328,47 @@ def _reads_as_role(role: str) -> bool:
     return role == EDITOR or re.fullmatch(NAME_PATTERN, role, re.ASCII) is not None
 
 
+class RolesChanged(InstallError):
+    """SHARE-1g-1. The roles or the version of the install are not the ones that
+    the caller read (409). Nothing is written."""
+
+    status = 409
+
+
 @dataclass(frozen=True)
 class RoleMap:
     """The roles of one install (SHARE-1a). ``roles`` are the names that a map
     of the installed version may hold, ``+editor`` last. ``role_map`` is the
-    stored map, and ``{}`` when the install gives no role."""
+    stored map, and ``{}`` when the install gives no role. ``map_hash`` is
+    :func:`_map_hash` of the row (SHARE-1g-1)."""
 
     install_id: str
     version: int | None
     roles: tuple[str, ...]
     role_map: dict[str, tuple[str, ...]]
+    map_hash: str
+
+    @property
+    def gone(self) -> tuple[str, ...]:
+        """The stored roles that the installed version does not have."""
+        return tuple(r for r in self.role_map if r not in self.roles)
+
+
+def _map_hash(kind: str, subject: str, version: int | None,
+              role_map: Mapping[str, Sequence[str]]) -> str:
+    """The hash of a scope, its installed version and its STORED map (SHARE-1g-1).
+    The order of the roles and of the subjects is no part of it."""
+    raw = json.dumps([kind, subject, version,
+                      {r: sorted(role_map[r]) for r in sorted(role_map)}], ensure_ascii=True)
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()
+
+
+def _role_map(install: str, row: Sequence[Any],
+              role_map: dict[str, tuple[str, ...]]) -> RoleMap:
+    """*role_map* on the install of *row*, a row of :data:`_ROLE_MAP_SQL`."""
+    version = None if row[1] is None else int(row[1])
+    return RoleMap(install, version, _map_roles(row[2]), role_map,
+                   _map_hash(str(row[3]), str(row[4]), version, role_map))
 
 
 def _stored_map(raw: Any) -> dict[str, tuple[str, ...]]:
@@ -2299,13 +2492,16 @@ async def _check_map_people(db: Any, raw: Any, role_map: Mapping[str, tuple[str,
             "organization. Remove that person, then save again.", role=role, position=place)
 
 
-async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[RoleMap, dict[str, int]]:
+async def set_role_map(db: Any, *, install_id: str, role_map: Any,
+                       based_on: str | None = None) -> tuple[RoleMap, dict[str, int]]:
     """Set the role map of the install *install_id*, and answer the new map and
     the count of the subjects of each old role (SHARE-1a).
 
     *db* is a session that the caller opened with ``tenant_session(org)``.
-    None or ``{}`` clears the map. The function checks the shape before the
-    first statement. Then it takes the org lock and the row lock, and checks
+    None or ``{}`` clears the map. The function takes the org lock and the row
+    lock. SHARE-1g-1: it then compares *based_on*, the ``map_hash`` that the
+    caller read, before each other check. A difference raises
+    :class:`RolesChanged`. None compares nothing. Then it checks the shape, and
     each role against the version that the install runs. A draft install has no
     version, so it takes no map. Under the same lock it refuses an unknown group
     and an address that is no member (SHARE-1d). SHARE-1f: an install at a group
@@ -2315,12 +2511,17 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
 
     The store does not check who calls. The route owns that check."""
     install = _install_id(install_id)
-    clean = clean_role_map(role_map)
     await _lock_org(db, "a role map change")
     row = (await db.execute(text(_ROLE_MAP_LOCK_SQL), {"install": install})).first()
     if row is None:
         raise InstallNotFound("install_not_found", "No install has this id.")
-    roles = _map_roles(row[2])
+    before = _role_map(install, row, _stored_map(row[0]))
+    if based_on is not None and based_on != before.map_hash:
+        raise RolesChanged(
+            "roles_changed", "The roles of this app changed after you read them, so nothing was "
+            "saved. Read them again, then save.")
+    clean = clean_role_map(role_map)
+    roles = before.roles
     if clean and row[1] is None:
         raise RoleMapRefused("no_version", "This install runs no published version, so it "
                              "takes no roles.")
@@ -2338,8 +2539,7 @@ async def set_role_map(db: Any, *, install_id: str, role_map: Any) -> tuple[Role
     await db.execute(text(_SET_ROLE_MAP_SQL), {
         "install": install,
         "map": json.dumps({r: list(s) for r, s in clean.items()}) if clean else None})
-    was = {role: len(subjects) for role, subjects in _stored_map(row[0]).items()}
-    return RoleMap(install, None if row[1] is None else int(row[1]), roles, clean), was
+    return _role_map(install, row, clean), _counts(before.role_map)
 
 
 #: WS-STU SHARE-1d. The installs of the bound org, or the one install
@@ -2470,5 +2670,4 @@ async def read_role_map(db: Any, *, install_id: str) -> RoleMap | None:
     row = (await db.execute(text(_ROLE_MAP_SQL), {"install": install})).first()
     if row is None:
         return None
-    return RoleMap(install, None if row[1] is None else int(row[1]), _map_roles(row[2]),
-                   _stored_map(row[0]))
+    return _role_map(install, row, _stored_map(row[0]))

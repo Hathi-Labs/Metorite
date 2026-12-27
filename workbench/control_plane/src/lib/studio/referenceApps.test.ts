@@ -50,12 +50,18 @@ interface LostFile {
 }
 const lostFiles = import.meta.glob<LostFile>("../../../../../packages/acb_common/acb_common/studio_templates/*/screens/*/lost.ts", { eager: true });
 
-/** `movedOn` of the spares app and of the shipments app: it knows the refusal of a change that lost the race. */
+/** `movedOn` of the spares app, of the shipments app and of the visits app: it knows the refusal of a change that lost the race. */
 const sparesData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/spare_parts/screens/parts/data.ts", { eager: true },
 );
 const shipmentsData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/shipments/screens/shipments/data.ts", { eager: true },
+);
+const deskData = import.meta.glob<{ placeTaken: (message: string | undefined) => boolean }>(
+  "../../../../../packages/acb_common/acb_common/studio_templates/helpdesk/screens/tickets/data.ts", { eager: true },
+);
+const visitsData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
+  "../../../../../packages/acb_common/acb_common/studio_templates/visits/screens/visits/data.ts", { eager: true },
 );
 
 type TestKit = { test: typeof it; expect: typeof expect };
@@ -88,7 +94,7 @@ const APPS = apps();
 
 describe("the reference apps (task 5554)", () => {
   it("finds the reference apps and a test file in each", () => {
-    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting", "shipments", "spare_parts"]));
+    expect(APPS.map((a) => a.name)).toEqual(expect.arrayContaining(["expenses", "helpdesk", "leave_planner", "purchasing", "quote_builder", "recruiting", "shipments", "spare_parts", "visits"]));
     for (const app of APPS) {
       expect(Object.keys(app.files).some((p) => /^screens\/[^/]+\/tests\/[^/]+\.test\.ts$/.test(p)), app.name).toBe(true);
     }
@@ -251,7 +257,7 @@ describe("one save makes one record (task 6499)", () => {
     const w = world({ drop: [1], rows: [{ id: "b", ...CLAIM, claimant_email: "b@example.com" }] as unknown as Row[] });
     const mine = create({ ...CLAIM, claimant_email: "a@example.com" });
     expect((await sendOnce(w.door, new Map(), "new-1", mine, [...KEYS, "claimant_email"], [])).unsure).toBe(true);
-    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"], ["spare_parts", "added_by_email"], ["shipments", "added_by_email"]]) {
+    for (const [app, author] of [["expenses", "claimant_email"], ["purchasing", "requester_email"], ["helpdesk", "opened_by_email"], ["recruiting", "added_by_email"], ["spare_parts", "added_by_email"], ["shipments", "added_by_email"], ["visits", "added_by_email"]]) {
       const files = APPS.find((a) => a.name === app)!.files;
       const send = Object.entries(files).find(([p]) => /\/index\.tsx$/.test(p))![1].split("sendOnce(door,")[1].slice(0, 400);
       expect(send, app).toContain(`"${author}"`);
@@ -269,12 +275,35 @@ describe("one save makes one record (task 6499)", () => {
   });
 });
 
-// Tasks 6678 and 6713. The store refuses the second of two changes of one stock, or of one shipment. The app then reads the part again, so it must know
+// Tasks 6735 and 6888. A record from before the rule of the store can hold one file twice. A write names each file once, so a
+// compare with the stored record holds. Mutation: map the files with no Set in one of the apps.
+const fileData = import.meta.glob<{ filesValue: (files: readonly { key: string; id: string | null; name: string; mime: string; size: number }[]) => { id: string }[] }>([
+  "../../../../../packages/acb_common/acb_common/studio_templates/{spare_parts,shipments,visits,helpdesk}/screens/*/data.ts",
+], { eager: true });
+it("Spares, Shipments, Field visits and Support desk send each file once, in its first place", () => {
+  const file = (id: string | null, key: string) => ({ key, id, name: "sign.jpg", mime: "image/jpeg", size: 1 });
+  expect(Object.keys(fileData).length).toBe(4);
+  for (const [at, mod] of Object.entries(fileData)) {
+    expect(mod.filesValue([file("a", "1"), file("b", "2"), file("a", "3"), file(null, "4")]), at).toEqual([{ id: "a" }, { id: "b" }]);
+  }
+});
+
+// Task 6735. A lost reply of the Support desk and its second try name one place, and the store refuses the second.
+it("the Support desk knows a taken place by the words of its rule", () => {
+  const manifest = JSON.parse(readFileSync(path.join(TEMPLATES, "helpdesk.json"), "utf8")) as { objects: { name: string; rules?: { name: string; message: string }[] }[] };
+  const rule = manifest.objects.find((o) => o.name === "ticket_reply")!.rules!.find((r) => r.name === "one_entry_at_a_time")!;
+  const body = { detail: { code: "rule_refused", rule: rule.name, message: `Line 1 of \`replies\`: Rule \`${rule.name}\` of object \`ticket_reply\`: ${rule.message}`, fieldErrors: [] } };
+  const words = memberMessage("door_refused", askRefusalSentence({ ...mapAnswer(422, body), status: 422 }));
+  expect([words, Object.values(deskData)[0].placeTaken(words)]).toEqual([rule.message, true]);
+});
+
+// Tasks 6678, 6713 and 6730. The store refuses the second of two changes of one stock, of one shipment, or of one visit. The app then reads the part again, so it must know
 // the refusal by the words that reach a screen. Mutations: reword the rule in the manifest; drop `ruleSentence`.
 describe.each([
   { file: "spare_parts.json", lines: "part_move", field: "moves", data: sparesData },
   { file: "shipments.json", lines: "shipment_event", field: "events", data: shipmentsData },
-])("a change that lost the race in $file (tasks 6678 and 6713)", ({ file, lines, field, data }) => {
+  { file: "visits.json", lines: "visit_line", field: "lines", data: visitsData },
+])("a change that lost the race in $file (tasks 6678, 6713 and 6730)", ({ file, lines, field, data }) => {
   const manifest = JSON.parse(readFileSync(path.join(TEMPLATES, file), "utf8")) as { objects: { name: string; rules?: { name: string; message: string }[] }[] };
   const rule = manifest.objects.find((o) => o.name === lines)!.rules!.find((r) => r.name === "one_change_at_a_time")!;
   const movedOn = Object.values(data)[0].movedOn;

@@ -11,8 +11,7 @@ monkeypatched so every test stays hermetic and fast).
 
 H2 note: the handlers' seam is the package's ``_tenant_session`` alias
 (``acb_common.db.tenant_session``), swapped in via an ``asynccontextmanager``
-that commits on clean exit — so one-transaction contracts stay observable —
-while ``_common._get_db`` keeps its plain-coroutine patch. The audit row goes
+that commits on clean exit, so one-transaction contracts stay observable. The audit row goes
 through ``record_app_audit_bound`` (task 1317).
 """
 from __future__ import annotations
@@ -25,7 +24,7 @@ from typing import Any
 import pytest
 from acb_auth import UserContext, UserRole
 from fastapi import HTTPException
-from gateway.routes.apps import _common, grants, lifecycle
+from gateway.routes.apps import grants, lifecycle
 from gateway.routes.apps.grants import (
     ConsentRequest,
     GrantCreate,
@@ -188,12 +187,8 @@ def _patch_grants(
     ) -> Any:
         return row, (caller_grants or [])
 
-    async def _common_get_db() -> _FakeGrantsDB:
-        return _FakeGrantsDB()  # keeps record_app_audit best-effort + DB-free
-
     monkeypatch.setattr(grants, "_tenant_session", _tenant_session)
     monkeypatch.setattr(grants, "get_app_or_404", _get_app_or_404)
-    monkeypatch.setattr(_common, "_get_db", _common_get_db)
     return row, db
 
 

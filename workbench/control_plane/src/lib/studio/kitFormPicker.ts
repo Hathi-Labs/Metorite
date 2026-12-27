@@ -30,3 +30,6 @@ export const RELATIONS_READ_ONLY: boolean = true;
 export const NATIVE_SUBMIT: boolean = false;
 
 export const SAVE_WAITS_FOR_APPROVAL: boolean = true;
+
+/** The door of the frame holds `pickFile` only when the org may upload, so the door decides (task 6781). */
+export const useFormUploads = (): boolean => true;

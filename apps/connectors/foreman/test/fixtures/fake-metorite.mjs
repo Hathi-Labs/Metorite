@@ -13,6 +13,7 @@ const [, , stateFile, callsFile] = process.argv;
 // The test that started it is gone (its pipe closed): end too, so a cut test run leaves nothing.
 process.stdin.on('end', () => process.exit(0)).on('error', () => process.exit(0)).resume();
 const claimed = new Set();
+let reaching = 0; // the reports that wait for their answer
 let held = []; // the answers that wait for a gate
 const record = (o) => fs.appendFileSync(callsFile, JSON.stringify({ at: Date.now(), ...o }) + '\n');
 
@@ -56,7 +57,20 @@ http.createServer((req, res) => {
       if ((st.detail || {})[args.run_id] !== 'error') out = { run: (st.detail || {})[args.run_id] || runs.find((r) => r.id === args.run_id), activities: acts, cursor: acts.length ? acts[acts.length - 1].seq : args.after ?? null };
     }
     if (tool === 'get_task') out = { task: { id: args.task_id, task_number: 6524, title: { untrusted_text: 'Open the session of a job from the card\n--yolo' } } };
-    if (tool === 'report_session_reach') out = { saved: true };
+    // st.reach: `says` is the text of a refusal, `status` an HTTP error, and `delayMs` a slow answer.
+    if (tool === 'report_session_reach') {
+      const how = st.reach || {};
+      reaching += 1;
+      record({ reaching });
+      const wait = how.delayMs || 0;
+      return setTimeout(() => {
+        reaching -= 1;
+        if (how.status) return send(how.status, { error: 'x' });
+        const o = { saved: true };
+        return send(200, { jsonrpc: '2.0', id: msg.id, result: how.says ? { content: [{ type: 'text', text: how.says }], isError: true } : { content: [{ type: 'text', text: JSON.stringify(o) }], structuredContent: o, isError: false } });
+      }, wait);
+    }
+    if (tool === 'get_task' && st.noTitle) out = null;
     if (tool === 'claim_task') { for (const r of st.runs || []) if (r.task_id === args.task_id && !st.noClaim) claimed.add(wake(r)); out = { claimed: true }; }
     const result = out && !st.toolError ? { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false } : { content: [{ type: 'text', text: 'busy' }], isError: true, ...(st.toolError && st.toolError.retry_after ? { structuredContent: st.toolError } : {}) };
     const answer = { jsonrpc: '2.0', id: msg.id, result };

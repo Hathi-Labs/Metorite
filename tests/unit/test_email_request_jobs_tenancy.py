@@ -22,6 +22,11 @@ of §10.4.2).
 * The compose-assist stream runs the job in a task that it creates inside the
   response. That task keeps the organization of its request.
 
+**EM-T4a-4 slice 2.** ``TestTheFolderRoutesHoldNoSession`` runs the folder
+routes, the label routes and the label restore. No session is open at the
+provider. Mutation: indent the ``signed_in_provider`` block of a route into
+its ``async with _tenant_session()`` block, and that case goes red.
+
 **R8.** The real SQL against the phase-4-promoted two-org catalog of
 ``test_h3_rls_promotion_rehearsal``, as the non-privileged role
 ``acb_app_h3rls``. Each job runs for organization B, writes in B, and
@@ -41,6 +46,7 @@ from __future__ import annotations
 import ast
 import json
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +58,7 @@ pytest.importorskip("sqlalchemy")
 
 from acb_common import db as common_db
 from acb_common.db import TenantUnbound, clear_tenant, current_tenant, release_tenant
+from email_ingestion.providers.base import FolderCheckIncomplete
 from fastapi import HTTPException
 from gateway.routes.email import core as email_core
 from gateway.routes.email.automation import cleanup as cleanup_mod
@@ -60,6 +67,7 @@ from gateway.routes.email.automation import replyzero as replyzero_mod
 from gateway.routes.email.automation import runner as runner_mod
 from gateway.routes.email.automation import senders as senders_mod
 from gateway.routes.email.automation import voice_profile as voice_mod
+from gateway.routes.email.transport import folders as folders_mod
 from sqlalchemy import text
 
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -946,3 +954,213 @@ class TestTheSwallowedWritesKeepTheBlock:
                        "SELECT learned_writing_style FROM "
                        f"email_assistant_settings {_BY_ACCOUNT}",
                        {"a": acc}) is None
+
+
+# ── EM-T4a-4 slice 2: the folder and label routes ──────────────────────────
+
+
+class _FolderBox:
+    """The provider of the folder routes. It fails each call that comes with a
+    session open, and each call rotates the token."""
+
+    SUPPORTS_LABEL_READBACK = True
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.open_sessions = 0
+        self.signed_in = True
+        self.error: BaseException | None = None
+        self.assignments: dict[str, list[str]] = {}
+
+    def _call(self, name: str) -> None:
+        assert self.open_sessions == 0, f"a session is open across {name}"
+        self.calls.append(name)
+        if name != "authenticate" and self.error is not None:
+            raise self.error
+
+    async def authenticate(self) -> bool:
+        self._call("authenticate")
+        return self.signed_in
+
+    async def list_folders(self):
+        self._call("list_folders")
+        return [self._folder("Clients")]
+
+    async def create_folder(self, name: str):
+        self._call("create_folder")
+        return self._folder(name)
+
+    async def list_labels(self):
+        self._call("list_labels")
+        return [{"name": "Finance", "color": None}]
+
+    async def set_label_color(self, _name: str, _color: str) -> None:
+        self._call("set_label_color")
+
+    async def fetch_label_assignments(self) -> dict[str, list[str]]:
+        self._call("fetch_label_assignments")
+        return self.assignments
+
+    @staticmethod
+    def _folder(name: str) -> SimpleNamespace:
+        return SimpleNamespace(provider_folder_id=f"pf-{name}", name=name, type="user",
+                               message_count=0, unread_count=0)
+
+    def credentials_dirty(self) -> bool:
+        return bool(self.calls)
+
+    def export_credentials(self) -> dict:
+        return {"access_token": "rotated"}
+
+
+async def _run_list_folders(acc, member):
+    return await folders_mod.list_folders(acc, user=member)
+
+
+async def _run_create_folder(acc, member):
+    return await folders_mod.create_folder(
+        acc, folders_mod.CreateFolderRequest(name="Clients"), user=member)
+
+
+async def _run_list_labels(acc, member):
+    return await folders_mod.list_labels(acc, user=member)
+
+
+async def _run_set_label_color(acc, member):
+    return await folders_mod.set_label_color(
+        acc, folders_mod.SetLabelColorRequest(name="Finance", color="preset1"), user=member)
+
+
+async def _run_restore(acc, member):
+    return await cleanup_mod.restore_labels(
+        cleanup_mod.RestoreLabelsRequest(account_id=acc), user=member)
+
+
+#: Each request of slice 2, by the name of its one provider call.
+_FOLDER_ROUTES = {
+    "list_folders": _run_list_folders,
+    "create_folder": _run_create_folder,
+    "list_labels": _run_list_labels,
+    "set_label_color": _run_set_label_color,
+    "fetch_label_assignments": _run_restore,
+}
+
+
+@pytest.fixture
+def folder_box(promoted, app_engine, monkeypatch):  # noqa: F811
+    """One mailbox of a member of org B, and the count of the open sessions."""
+    _assert_non_priv(app_engine)
+    box = _FolderBox()
+    _patch_providers(monkeypatch, box)
+    for module in (folders_mod, cleanup_mod, email_core):
+        monkeypatch.setattr(module, "_instantiate_provider", lambda _n, _c: box)
+        real = module._tenant_session
+
+        @asynccontextmanager
+        async def _counted(*a, _real=real, **kw):
+            async with _real(*a, **kw) as db:
+                box.open_sessions += 1
+                try:
+                    yield db
+                finally:
+                    box.open_sessions -= 1
+
+        monkeypatch.setattr(module, "_tenant_session", _counted)
+    acc = _seed_account(promoted.admin_engine, org=promoted.org_b, owner=_B_OWNER)
+    return SimpleNamespace(p=promoted, box=box, acc=acc, patch=monkeypatch)
+
+
+async def _folder_request(w, name: str, *, org: str | None = None):
+    async with tenant_engine_scope(_app_dsn(w.p)):
+        with _bound(org or w.p.org_b):
+            return await _FOLDER_ROUTES[name](w.acc, SimpleNamespace(email=_B_OWNER))
+
+
+def _stored_token(w) -> str:
+    return _scalar(w.p.admin_engine, "SELECT credentials_encrypted FROM email_accounts "
+                   "WHERE id = CAST(:a AS uuid)", {"a": w.acc})
+
+
+@_DB_GATE
+@pytest.mark.parametrize("name", _FOLDER_ROUTES)
+class TestTheFolderRoutesHoldNoSession:
+
+    async def test_no_session_is_open_at_the_provider(self, folder_box, name):
+        """The fake raises on a call with a session open."""
+        got = await _folder_request(folder_box, name)
+        assert not (isinstance(got, dict) and got.get("error")), got
+        assert folder_box.box.calls == ["authenticate", name]
+        assert "rotated" in _stored_token(folder_box)
+
+    async def test_a_failed_call_still_stores_the_token(self, folder_box, name):
+        folder_box.box.error = RuntimeError("the provider is down")
+        if name == "fetch_label_assignments":
+            got = await _folder_request(folder_box, name)
+            assert got["error"] == "the provider is down"
+        else:
+            with pytest.raises(HTTPException) as err:
+                await _folder_request(folder_box, name)
+            assert err.value.status_code == 500
+        assert "rotated" in _stored_token(folder_box)
+
+    async def test_a_failed_store_never_fails_the_request(self, folder_box, name):
+        async def _down(*_a, **_k):
+            raise ConnectionRefusedError("the database is away")
+
+        folder_box.patch.setattr(email_core, "_persist_rotated_creds", _down)
+        got = await _folder_request(folder_box, name)
+        assert not (isinstance(got, dict) and got.get("error")), got
+        assert _stored_token(folder_box) == "x"
+
+    async def test_a_member_bound_to_another_organization_gets_404(self, folder_box, name):
+        """RLS hides the mailbox, so nothing reaches the provider."""
+        with pytest.raises(HTTPException) as err:
+            await _folder_request(folder_box, name, org=folder_box.p.org_a)
+        assert err.value.status_code == 404
+        assert folder_box.box.calls == [] and _stored_token(folder_box) == "x"
+
+
+@_DB_GATE
+class TestTheFolderWritesStayInTheirTenant:
+
+    async def test_create_folder_writes_in_b(self, folder_box):
+        await _folder_request(folder_box, "create_folder")
+        rows = _rows(folder_box.p.admin_engine,
+                     "SELECT name, organization_id::text AS org FROM email_folders "
+                     f"{_BY_ACCOUNT}", {"a": folder_box.acc})
+        assert rows == [{"name": "Clients", "org": folder_box.p.org_b}]
+        _isolated(folder_box.p, "email_folders", folder_box.acc, expect_b=1)
+
+    async def test_an_unfinished_folder_check_writes_no_row(self, folder_box):
+        folder_box.box.error = FolderCheckIncomplete("no answer")
+        with pytest.raises(HTTPException) as err:
+            await _folder_request(folder_box, "create_folder")
+        assert err.value.status_code == 502
+        _isolated(folder_box.p, "email_folders", folder_box.acc, expect_b=0)
+
+    async def test_the_label_restore_writes_in_b(self, folder_box):
+        """A mail of org A with the same provider id keeps its label."""
+        w, admin = folder_box, folder_box.p.admin_engine
+        mine = _seed_message(admin, org=w.p.org_b, account_id=w.acc, categories=["Old"])
+        other = _seed_account(admin, org=w.p.org_a, owner="a@em-t4a4.test")
+        theirs = _seed_message(admin, org=w.p.org_a, account_id=other, categories=["Old"])
+        cats = "SELECT categories FROM email_messages WHERE id = CAST(:m AS uuid)"
+        pmid = _scalar(admin, "SELECT provider_message_id FROM email_messages "
+                       "WHERE id = CAST(:m AS uuid)", {"m": mine})
+        _insert(admin, "UPDATE email_messages SET provider_message_id = :p "
+                "WHERE id = CAST(:m AS uuid)", {"p": pmid, "m": theirs})
+        w.box.assignments = {pmid: ["Finance"]}
+        got = await _folder_request(w, "fetch_label_assignments")
+        assert (got["messages"], got["updated"]) == (1, 1), got
+        assert _scalar(admin, cats, {"m": mine}) == ["Finance"]
+        assert _scalar(admin, cats, {"m": theirs}) == ["Old"]
+
+    async def test_the_session_fence_can_fail(self, folder_box):
+        """The companion: a sign-in inside an open session goes red."""
+        w = folder_box
+        async with tenant_engine_scope(_app_dsn(w.p)):
+            with _bound(w.p.org_b):
+                async with folders_mod._tenant_session():
+                    with pytest.raises(AssertionError, match="open across authenticate"):
+                        async with email_core.signed_in_provider(w.box, None, w.acc):
+                            raise RuntimeError("the sign-in went through")

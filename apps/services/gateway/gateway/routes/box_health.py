@@ -1212,6 +1212,29 @@ async def is_seat(db: Any, seat: str) -> bool:
     return (await db.execute(text(_SEAT_SQL), {"seat": seat})).fetchone() is not None
 
 
+#: FORGE-8c (``metorite_forge.md`` §11.4). The own seats of one member. The
+#: tenant arm is FORCE RLS, and the member arm is the one of
+#: :data:`_MEMBER_SEAT_SQL`.
+_OWN_SEATS_SQL = (
+    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at"
+    "  FROM agent_box_health h"
+    " WHERE h.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND lower(h.member_email) = :me"
+    "   AND h.foreman_seen_at IS NOT NULL"
+)
+
+
+async def own_seats(me: str, connection_ids: list[str]) -> dict[str, datetime]:
+    """FORGE-8c. The last sync of the Foreman, for each connection of
+    *connection_ids* whose machine reported one. *me* is the member of the
+    session, never an input. A machine that only reports its health is not in
+    the answer."""
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_OWN_SEATS_SQL), {
+            "ids": connection_ids, "me": me.strip().lower()})).fetchall()
+    return {row.connection_id: row.foreman_seen_at for row in rows}
+
+
 def _iso_or_none(value: Any) -> str | None:
     """A TIMESTAMPTZ column as an ISO time, or ``None``."""
     return value.isoformat() if isinstance(value, datetime) else None

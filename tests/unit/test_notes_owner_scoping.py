@@ -491,10 +491,8 @@ def auto_dispatch_rig(monkeypatch):
     sent: list[tuple] = []
 
     async def _send(action, meeting, owner_email, actor, *, background=False,
-                    bound=False, done=None):
-        # EM-G11c2 (G1): auto_dispatch passes background=True. Task 4778
-        # slice B2: auto_dispatch binds the tenant and passes `bound=True`.
-        assert bound is True
+                    done=None):
+        # EM-G11c2 (G1): auto_dispatch passes background=True.
         sent.append((owner_email, actor))
         return "sent:msg-1"
 

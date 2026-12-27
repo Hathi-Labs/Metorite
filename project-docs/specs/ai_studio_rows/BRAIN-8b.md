@@ -17,7 +17,7 @@ Task: 6611
 - **No access.** A 403 of the CRM or of Projects gives one sentence: "You do not have access to these records. Ask an admin of your workspace for access."
 - **A preview** gives no row for a core read. The sample rows are visits, and they must not look like CRM records.
 
-**The no-save rule counts each version.** A tab can stay open on an old version. So a member who is not the owner saves nothing when ANY version of the app declares a core read (`packages_store.ever_reads_core`). The door, the upload and `package.can` take the one answer of `viewer.core_app`. This is stricter than the words of the owner on task 6541, and the owner can change it.
+**The no-save rule counts each version.** A tab can stay open on an old version. So a member who is not the owner saves nothing when ANY version of the app declares a core read (`packages_store.ever_reads`). The door, the upload and `package.can` take the one answer of `viewer.core_app`. This is stricter than the words of the owner on task 6541, and the owner can change it.
 
 **The tool-gap hint** of the chat offers no skill of a core read, because the skill route refuses one.
 
@@ -37,7 +37,7 @@ Task: 6611
 3. A core read with `id` or `data` sends nothing.
 4. A page that the byte cap cuts comes back whole, or the read fails with a sentence for the member.
 5. A member with no CRM access sees the sentence, and another cell of the screen still reads.
-6. A viewer has the core reads and no write. A preview shows no sample row for a core read.
+6. A viewer has the core reads and no write of the app store. BRAIN-8c adds two core writes, each after a card. A preview shows no sample row for a core read.
 7. On a real database, a member with the `+editor` role saves nothing in an app that reads the core. The rule still holds after an upgrade that takes the read out. The same app with no core read in any version saves.
 8. The compose check of a tool gap offers no core read.
 9. The captures show a code screen in light and dark, at 1440 and 390.

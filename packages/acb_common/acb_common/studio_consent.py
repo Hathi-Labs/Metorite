@@ -77,8 +77,12 @@ from acb_common.studio_manifest import (
 )
 from acb_common.studio_sensitivity import (
     EVERY,
+    MORE,
+    MORE_ROLES,
     Levels,
+    raw_chat_opened,
     raw_levels,
+    raw_more_roles,
     raw_opened,
     with_levels,
 )
@@ -88,7 +92,8 @@ RUNTIME_ORDER = ("none", "browser", "sandbox", "packages")
 
 #: The ``UsesRef.source`` values that :func:`consent` sorts. The fence holds
 #: this equal to the ``Literal`` of ``studio_manifest.UsesRef``.
-USES_SOURCES = frozenset({"object", "manifest", "integration", "workflow", "logic", "mcp"})
+USES_SOURCES = frozenset({"object", "manifest", "integration", "workflow", "logic", "mcp",
+                          "app_export"})
 
 #: Why each field with the part ``none`` can never give the app more reach.
 #: The fence pins this exact list, so a field moves here only with a reason.
@@ -205,7 +210,8 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
     "Manifest": {
         "studio": "none", "kind": "app", "id": "app", "name": "none",
         "purpose": "none", "team": "app", "connections": "connections", "logo": "app", "assets": "none",
-        "roles": "viewers", "objects": "viewers", "actions": "reads writes sends",
+        "roles": "viewers", "objects": "viewers", "actions": "reads writes sends app_reads",
+        "exports": "exports",
         "views": "reads sends", "pages": "none", "nav": "none",
         "workflows": "reads sends", "skill": "reads writes sends knowledge",
         "shell": "reads", "contributes": "hooks", "extends": "hooks",
@@ -235,7 +241,9 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "sensitivity": "sensitive_fields",
     },
     "RecordDef": {"tabs": "records"},
-    "ActionDef": {"id": "none", "uses": "reads writes sends", "title": "none",
+    # BRAIN-9a: what other apps may read of this app.
+    "ExportDef": {"object": "exports", "fields": "exports", "copy_": "exports"},
+    "ActionDef": {"id": "none", "uses": "reads writes sends app_reads", "title": "none",
                   "set": "action_sets"},
     "ViewDef": {
         "id": "none", "block": "none", "title": "none", "source": "reads sends view_sources",
@@ -347,6 +355,8 @@ class _Sink:
     def __init__(self) -> None:
         self.reads: dict[str, set[str]] = {}
         self.writes: dict[str, set[str]] = {}
+        #: BRAIN-9a. The reads of other apps: ``(package uuid, object)`` to the ops.
+        self.app_reads: dict[tuple[str, str], set[str]] = {}
         self.sends: dict[str, set[str]] = {
             k: set()
             for k in ("integrations", "mcp_tools", "workflows", "logic", "door_ops", "unknown")
@@ -377,6 +387,8 @@ class _Sink:
             self.sends["mcp_tools"].add(uses)
         elif ref.source == "manifest" and ref.app and ref.op:
             self.sends["door_ops"].add(uses)
+        elif ref.source == "app_export" and ref.package and ref.object and ref.op:
+            self.app_reads.setdefault((ref.package, ref.object), set()).add(ref.op)
         else:
             self.sends["unknown"].add(uses)
 
@@ -427,6 +439,38 @@ def _connections(m: Mapping[str, Any]) -> dict[str, Any]:
         "needs": needs,
         "unknown": _sorted(unknown),
     }
+
+
+def _exports(m: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """BRAIN-9a. ``{object, fields}`` of each export. An item of another shape gives
+    its text and the field ``?``, so it still shows and widens (fail closed).
+
+    BRAIN-9c: ``copy`` is true when the entry has the mark, and else the key is absent. So
+    the hash of a consent with no mark stays as it is. A mark of another value, which no
+    publish takes, counts too (fail closed).
+
+    SHARE-2a: a field with a level is not here, because no read of an export gives it
+    (``studio_manifest.exported_fields``)."""
+    levels = raw_levels(m)
+    raw = m.get("exports")
+    items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
+    out: dict[str, set[str]] = {}
+    copies: set[str] = set()
+    for item in items:
+        name = item.get("object") if isinstance(item, Mapping) else None
+        if isinstance(name, str) and "copy" in item:
+            copies.add(name)
+        fields = item.get("fields") if isinstance(item, Mapping) else None
+        if (isinstance(name, str) and isinstance(fields, list)
+                and all(isinstance(f, str) for f in fields)):
+            own = levels.get(name, {})
+            given = {f for f in fields if own.get(f, NORMAL) == NORMAL}
+            if given or not fields:
+                out.setdefault(name, set()).update(given)
+        else:
+            out.setdefault(_canon(item), set()).add("?")
+    return [{"object": o, "fields": _sorted(f), **({"copy": True} if o in copies else {})}
+            for o, f in sorted(out.items())]
 
 
 def _hooks(m: Mapping[str, Any]) -> dict[str, Any]:
@@ -604,7 +648,16 @@ def consent(manifest: Any, *, run_as: str | None = None) -> dict[str, Any]:
     packages = rt.get("packages") if isinstance(rt.get("packages"), Mapping) else {}
     sends = {k: _sorted(v) for k, v in sink.sends.items()}
     sends["app_workflows"] = _sorted(app_workflows)
+    # BRAIN-9a: a key shows only when it holds something, so each stored consent
+    # hash of an app with no export and no such read stays as it is.
+    shared: dict[str, Any] = {}
+    if exports := _exports(m):
+        shared["exports"] = exports
+    if sink.app_reads:
+        shared["app_reads"] = [{"app": app, "object": obj, "ops": _sorted(ops)}
+                               for (app, obj), ops in sorted(sink.app_reads.items())]
     return {
+        **shared,
         "reads": [{"object": o, "ops": _sorted(v)} for o, v in sorted(sink.reads.items())],
         "writes": [{"object": o, "ops": _sorted(v)} for o, v in sorted(sink.writes.items())],
         "links": objects["links"],
@@ -655,6 +708,27 @@ def _needs_by_name(c: dict[str, Any]) -> dict[str, tuple[set[str], set[str], boo
         scopes.update(n["scopes"] or ())
         out[n["name"]] = (accounts, scopes, undeclared or n["scopes"] is None)
     return out
+
+
+def _export_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
+    """BRAIN-9a. A new export, a new field of one, and a new read of another app
+    widen. The app is its UUID here, and an install card gives its name.
+    BRAIN-9c: a new mark and a new field of a marked entry widen too."""
+    given = {e["object"]: set(e["fields"]) for e in a.get("exports", ())}
+    kept = {e["object"]: set(e["fields"]) for e in a.get("exports", ()) if e.get("copy")}
+    for e in b.get("exports", ()):
+        added = set(e["fields"]) - given.get(e["object"], set())
+        if added:
+            out.append(f"Lets other apps read `{e['object']}`: {', '.join(sorted(added))}.")
+        copied = set(e["fields"]) - kept.get(e["object"], set()) if e.get("copy") else set()
+        if copied:
+            out.append(f"Lets other apps keep a copy of `{e['object']}`: {', '.join(sorted(copied))}.")
+    read = {(r["app"], r["object"]): set(r["ops"]) for r in a.get("app_reads", ())}
+    for r in b.get("app_reads", ()):
+        ops = set(r["ops"]) - read.get((r["app"], r["object"]), set())
+        if ops:
+            out.append(f"Reads `{r['object']}` of the app `{r['app']}`: "
+                       f"{', '.join(sorted(ops))}.")
 
 
 def _connection_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
@@ -728,6 +802,27 @@ def _viewer_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
         out.append(f"Adds the role `{item}`.")
 
 
+def _writers(manifest: Any) -> dict[str, set[str]]:
+    """The roles that write each object, by its name. A role whose ``write`` this module cannot
+    read is a writer too (fail closed). An object with no ``access`` has none: an install lets
+    only its editors write it (``studio_access.EDITOR``)."""
+    return {o["name"]: {g["role"] for g in _list(o, "access")
+                        if isinstance(g, Mapping) and isinstance(g.get("role"), str)
+                        and g.get("write") not in (None, False)}
+            for o in _list(manifest, "objects")
+            if isinstance(o, Mapping) and isinstance(o.get("name"), str)}
+
+
+def _writer_lines(old: Any, new: Any, out: list[str]) -> None:
+    """Each role that gets the right to write an object of *old* (task 6814), also with the first
+    ``access`` list of the object. A new object has a line for each of its fields. No part of the
+    consent hash holds these lines, because the hash covers the whole list."""
+    before = _writers(old)
+    for name, roles in sorted(_writers(new).items()):
+        out += [f"Lets the role `{role}` change the records of `{name}`."
+                for role in sorted(roles - before.get(name, roles))]
+
+
 def _runtime_lines(a: dict[str, Any], b: dict[str, Any], out: list[str]) -> None:
     if _rank(b["kind"]) > _rank(a["kind"]):
         out.append(f"Runs member code: the runtime goes from `{a['kind']}` to `{b['kind']}`.")
@@ -796,9 +891,11 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
 
     ops("reads", "Reads")
     ops("writes", "Writes")
+    _export_lines(a, b, out)
     _send_lines(a, b, out)
     _connection_lines(a["connections"], b["connections"], out)
     _viewer_lines(a["viewers"], b["viewers"], out)
+    _writer_lines(old, new, out)
     for item in sorted(set(b["knowledge"]) - set(a["knowledge"])):
         out.append(f"The skill reads the knowledge `{item}`.")
     _hook_lines(a["hooks"], b["hooks"], out)
@@ -813,6 +910,12 @@ def widens(old: Any, new: Any, levels: Levels | None = None,
         for obj, role, key in shown]
     out += [f"Lowers the level of the field `{obj}.{key}` from {was} to {now}."
             for obj, key, was, now in lowered]
+    if raw_more_roles(old, new):
+        out.append(MORE_ROLES)
+    # Task 6886: a role that read the field in the app before, and now in the AI chat too.
+    out += [f"Shows the field `{obj}.{key}` in the AI chat of " + (
+        "a member with more than one role." if role == MORE else f"the role `{role}`.")
+        for obj, role, key in raw_chat_opened(old, new)]
     _shape_lines(a["shapes"], b["shapes"], out)
     for key, value in b["unclassified"].items():
         if a["unclassified"].get(key) != value:

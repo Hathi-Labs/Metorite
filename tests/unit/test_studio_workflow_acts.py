@@ -172,7 +172,8 @@ class Gateway:
         return self._r(200, [{"id": str(uuid.uuid4()), "version": 3, "trigger_kind": "manual",
                               "status": "failed", "error": f"Agent said {PLANTED}",
                               "started_by": MEMBER, "started_at": "2026-11-20T10:00:00+00:00",
-                              "finished_at": None} for _ in range(30)])
+                              "run_mode": "safe" if i == 0 else None,
+                              "finished_at": None} for i in range(30)])
 
     def _get_run(self, path: str, _body: Any, _q: str) -> httpx.Response:
         return self._r(200, {
@@ -529,6 +530,8 @@ async def test_the_runs_of_a_workflow_are_one_page_in_one_frame(gw: Gateway) -> 
     token, label, body = _block(out["runs"])
     assert label == "WORKFLOW RUNS" and token in out["note"]
     assert PLANTED in body and PLANTED not in _outside(out, "runs")
+    # FO-61a: the first run is a safe test, and no other one is.
+    assert body.count('"safe_test":true') == 1 and '"safe_test":false' in body
     second = await st.studio_workflow_runs(wid, offset=25)
     assert second["shown"] == 5
 
@@ -1000,15 +1003,17 @@ ROWS = {
 }
 
 
-def test_the_18_rows_are_covered_and_the_ceiling_is_zero() -> None:
+def test_the_18_rows_are_covered_and_only_the_safe_test_is_debt() -> None:
     from acb_skills import chat_parity as cp
 
     assert len(ROWS) == 18
     for key, tool in ROWS.items():
         assert cp.COVERED[key] == tool and key not in cp.DEBT and key not in cp.EXEMPT, key
     assert cp.ALSO["PUT /api/workflows/{}"] == ("studio_workflow_build",)
-    assert not [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
-    assert cp.DEBT_CEILING["workflows"] == 0
+    # FO-61a (task 4475) added Safe test. Task 6794 pays it, and then this list is empty again.
+    left = [k for k in cp.DEBT if cp.app_of(k.split(" ", 1)[1]) == "workflows"]
+    assert left == ["POST /api/workflows/{}/safe-test"]
+    assert cp.DEBT_CEILING["workflows"] == len(left) == 1
     assert 3903 in cp.WAVES["P-6"][2]
 
 

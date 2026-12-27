@@ -12,6 +12,7 @@ itself the human in the loop.
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -20,6 +21,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import _provider_for_account, _tenant_session, router
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -62,6 +64,7 @@ def choose_regime(req: SendRequest, window_open: bool) -> str:
 
 
 @router.post("/chats/{chat_id}/send", response_model=dict)
+@keeps_the_send
 async def send_message(
     chat_id: str,
     req: SendRequest,
@@ -122,22 +125,38 @@ async def _send_in_session(
             body = req.text or ""
             template_name = None
 
-        now = datetime.now(UTC)
-        await db.execute(
-            text("""INSERT INTO wa_messages
-                      (id, account_id, chat_id, wa_message_id, direction, sender,
-                       kind, body_text, send_regime, template_name, sent_at)
-                    VALUES
-                      (:id, :aid, :cid, :wamid, 'out', '{}'::jsonb,
-                       'text', :body, :regime, :template, :sent_at)
-                    ON CONFLICT (account_id, wa_message_id) DO NOTHING"""),
-            {"id": str(uuid4()), "aid": str(chat.account_id), "cid": chat_id,
-             "wamid": wamid, "body": body, "regime": regime,
-             "template": template_name, "sent_at": now},
-        )
-        await db.execute(
-            text("""UPDATE wa_chats SET last_message_at = :now, updated_at = now()
-                    WHERE id = :cid"""),
-            {"now": now, "cid": chat_id},
-        )
-        return {"wa_message_id": wamid, "send_regime": regime}
+        # Task 6754: from here Meta has the message. The row can be written
+        # again, because a chat that does not show it invites a second send.
+        store = functools.partial(_store_sent, chat_id=chat_id, row={
+            "id": str(uuid4()), "aid": str(chat.account_id), "cid": chat_id,
+            "wamid": wamid, "body": body, "regime": regime,
+            "template": template_name, "sent_at": datetime.now(UTC)})
+        answer = {"wa_message_id": wamid, "send_regime": regime}
+        took(answer, functools.partial(_store_again, store))
+        await store(db)
+        return answer
+
+
+async def _store_again(store: Any) -> None:
+    """The same rows in their own session, after the first write was lost."""
+    async with _tenant_session() as db:
+        await store(db)
+
+
+async def _store_sent(db: Any, *, chat_id: str, row: dict[str, Any]) -> None:
+    """The row of the message that went out, and the time of its chat."""
+    await db.execute(
+        text("""INSERT INTO wa_messages
+                  (id, account_id, chat_id, wa_message_id, direction, sender,
+                   kind, body_text, send_regime, template_name, sent_at)
+                VALUES
+                  (:id, :aid, :cid, :wamid, 'out', '{}'::jsonb,
+                   'text', :body, :regime, :template, :sent_at)
+                ON CONFLICT (account_id, wa_message_id) DO NOTHING"""),
+        row,
+    )
+    await db.execute(
+        text("""UPDATE wa_chats SET last_message_at = :now, updated_at = now()
+                WHERE id = :cid"""),
+        {"now": row["sent_at"], "cid": chat_id},
+    )

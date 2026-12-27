@@ -121,9 +121,10 @@ export function planDrop<T extends PositionedTask>(
 /**
  * Where a saved view is positioned (WS-27k).
  *
- * Above the two views `tree.py` seeds on every project — "All tasks" at 100 and
- * "Board" at 200 — because the server returns views ordered by position, and
- * `orderBearingView` takes the first board it sees. A view saved below 200
+ * Above the views that the gateway seeds. Each node gets "Board" at 200
+ * (`core.seed_order_board`), and a space also gets "All tasks" at 100. The
+ * server returns views ordered by position, and `orderBearingView` takes the
+ * first board it sees. A view saved below 200
  * would quietly become the one every drag writes its order into.
  */
 export const SAVED_VIEW_POSITION = 300;
@@ -145,24 +146,49 @@ export function orderBearingView<T extends { view_type: string }>(
 }
 
 /**
- * The board view that a drop writes its order into (task 6656).
+ * The id of the order board of the OPEN project, or null while it is not known.
  *
- * The board of the task's space. When the member cannot see that space, the
- * row has no root id, so the board that is open holds the order, and then the
- * task's own project. That fallback answers null when it cannot be read: the
- * drop saved its patch, and an order that has no home is not an error.
+ * On a switch of project, *views* holds the rows of the last project until the
+ * new read lands. A read with that id asks for the order of another board, and
+ * the cards then jump. So rows of another project do not count here, and
+ * *known* gives the id that an earlier visit found (task 6725).
+ */
+export function openBoardId(
+  views: readonly { id: string; project_id: string; view_type: string }[],
+  openProjectId: string | null | undefined,
+  known: Readonly<Record<string, string | null>>
+): string | null {
+  if (!openProjectId) return null;
+  const own = views.filter((view) => view.project_id === openProjectId);
+  if (own.length) return orderBearingView(own)?.id ?? null;
+  return known[openProjectId] ?? null;
+}
+
+/**
+ * The board view that a drop writes its order into (tasks 6656 and 6725).
+ *
+ * The board that is open, because the page reads the order of that view
+ * (`boardViewId`). A write into the board of the space does not show in an
+ * open child project. With no open project, it is the board of the task's
+ * space, and then of the task's own project.
+ *
+ * It reads ONE node. When that node has no board, the answer is null, and no
+ * board of another node takes the order: the page would not read it there.
+ *
+ * A row with no root id is a task of a space that the member cannot see. For
+ * that task the answer is null when the board cannot be read: the drop saved
+ * its patch, and an order that has no home is not an error.
  */
 export async function dropBoardView<T extends { view_type: string }>(
   task: { project_id: string; root_project_id: string | null },
   openProjectId: string | null,
   read: (projectId: string) => Promise<{ rows: readonly T[] }>
 ): Promise<T | null> {
-  if (task.root_project_id) {
-    return orderBearingView((await read(task.root_project_id)).rows);
-  }
+  const home = openProjectId ?? task.root_project_id ?? task.project_id;
   try {
-    return orderBearingView((await read(openProjectId ?? task.project_id)).rows);
-  } catch {
+    return orderBearingView((await read(home)).rows);
+  } catch (err) {
+    if (task.root_project_id) throw err;
     return null;
   }
 }
