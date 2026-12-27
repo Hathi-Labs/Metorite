@@ -46,7 +46,7 @@ import {
   projectsKey,
 } from "../lib/api";
 import { type AttentionPage, LENS_LABEL } from "../lib/needsAttention";
-import { QuickAdd } from "./QuickAdd";
+import { MyTasksAdd } from "./MyTasksAdd";
 import { EMPTY_FILTERS, type Filters, type GroupBy, NO_LANES, type BoardLanes, type SubtaskMode, groupTasks, isFiltered, toQuery } from "../lib/grouping";
 import { DEFAULT_SHOWN } from "../lib/shownFields";
 import { appendTasks, nextTaskPage } from "../lib/paging";
@@ -570,7 +570,12 @@ export default function MyTasksSpace({
       ...(start ? { start_date: start } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
     });
-    if (adds.lands !== chip || filtered) {
+    added();
+    return created;
+  }
+
+  function added() {
+    if (adds && (adds.lands !== chip || filtered)) {
       const list = MY_TASKS_CHIPS.find((c) => c.id === (adds.lands === "all" ? "next" : adds.lands))?.label;
       toast.show({
         key: "my-tasks-added",
@@ -582,7 +587,6 @@ export default function MyTasksSpace({
       });
     }
     reloadAll();
-    return created;
   }
 
   /**
@@ -810,7 +814,7 @@ export default function MyTasksSpace({
       ) : null}
       {adds && listMode ? (
         <div className="border-b border-border px-3 py-1.5 glass:px-4" data-my-tasks-add={adds.disposition}>
-          <QuickAdd key={chip} label={adds.label} triggerLabel={adds.label} onAdd={async (title) => void (await addTask(title))} />
+          <MyTasksAdd key={chip} add={adds} onAdd={addTask} onAdded={added} onFiled={reloadAll} />
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-auto">

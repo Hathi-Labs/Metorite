@@ -132,7 +132,7 @@ export function PromoteDialog({
           projectName: name,
           words: filingWords(line),
           commit: () =>
-            sendFiling(item.id, name, { ...body, project_id: projectId, ...(customFields ? { custom_fields: customFields } : {}) }, line.dueAfter),
+            sendFiling(item.id, name, { ...body, project_id: projectId, ...(customFields ? { custom_fields: customFields } : {}) }, line),
         });
         return;
       }

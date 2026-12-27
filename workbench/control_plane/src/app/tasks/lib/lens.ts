@@ -708,6 +708,8 @@ export async function lensCapture(
     notes: body || null,
     due_at: dates?.dueAt ?? null,
     ...(dates?.filed ? { filed: dates.filed } : {}),
+    ...(dates?.disposition ? { disposition: dates.disposition } : {}),
+    ...(dates?.startDate ? { start_date: dates.startDate } : {}),
   });
   const id = String(created.id ?? "");
   const overlay: Record<string, unknown> = {};

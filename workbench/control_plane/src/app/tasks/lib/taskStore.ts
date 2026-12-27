@@ -28,6 +28,7 @@ import {
 } from "./statusCategory";
 import { type ReceiptPlace, doneReceipt, moveReceipt } from "./statusReceipt";
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
+import { startOfAdd } from "@/app/projects/lib/myTasks";
 import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import {
   type DeferredCommit,
@@ -40,7 +41,7 @@ import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
 import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
 import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
-import { type CaptureLineState, type Filed, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, keptManyWords, manyRefused } from "./captureLine";
+import { type CaptureLineState, type Filed, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, homeOf, keptManyWords, manyRefused } from "./captureLine";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -1124,7 +1125,7 @@ async function fileOne(
   ]);
   opts.land?.();
   if (plan instanceof Error) {
-    get().reportSyncFailure(filingRefused(project.name, plan));
+    get().reportSyncFailure(filingRefused(project.name, plan, homeOf(line)));
     return "kept";
   }
   if ((plan.required_missing ?? []).length > 0) {
@@ -1136,12 +1137,50 @@ async function fileOne(
     projectName: project.name,
     words: filingWords(line, note),
     commit: async () => {
-      const outcome = await get().sendFiling(id, project.name, body, line.dueAfter);
+      const outcome = await get().sendFiling(id, project.name, body, line);
       opts.filed?.();
       return outcome;
     },
   });
   return "filing";
+}
+
+/**
+ * PF-3c — the box of My tasks (§9f.6 item 2). The task is in its list at once,
+ * so it is never in To sort. The project comes after that, as for a capture.
+ */
+async function fileInList(
+  set: Setter,
+  get: Getter,
+  line: CaptureLineState,
+  opts?: { filed?: () => void },
+): Promise<FileResult> {
+  const { project, list } = line;
+  if (!list) return "failed";
+  let server: MyTask;
+  try {
+    server = await apiCapture(line.title, undefined, undefined, {
+      disposition: list.disposition,
+      startDate: startOfAdd(list, line.day ?? undefined),
+      ...(line.day ? { dueAt: dueInstantForDay(line.day) } : {}),
+      ...(filingBody(line) ? {} : { filed: line.filed }),
+    });
+  } catch (err) {
+    get().reportSyncFailure(err instanceof Error && err.message ? `Couldn't add it: ${err.message}` : "Couldn't add it.");
+    return "failed";
+  }
+  set((s) => ({ items: [server, ...s.items.filter((i) => i.id !== server.id)] }));
+  if (!project) return "kept";
+  if (project.kind === "project") return fileOne(get, server.id, line, { filed: opts?.filed });
+  try {
+    await apiMoveTask(server.id, { projectId: project.id });
+  } catch (err) {
+    get().reportSyncFailure(filingRefused(project.name, err, homeOf(line)));
+    return "kept";
+  }
+  void get().refreshItem(server.id);
+  void get().loadAreas();
+  return "filed";
 }
 
 /** Apply a one-tap disposition (shared by quick + bulk dispose). */
@@ -1356,7 +1395,7 @@ interface TaskState {
    */
   fileMany: (lines: readonly CaptureLineState[]) => Promise<FileResult>;
   /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
-  sendFiling: (id: string, projectName: string, body: OrganizeBody, dueAfter?: string) => Promise<PromoteOutcome>;
+  sendFiling: (id: string, projectName: string, body: OrganizeBody, line?: Pick<CaptureLineState, "dueAfter" | "list" | "person">) => Promise<PromoteOutcome>;
   /**
    * Cancel the pending promote. True when nothing was sent. With *key*, only
    * that one: a toast of an older promote must not cancel the newer one.
@@ -1388,7 +1427,7 @@ interface TaskState {
     | { key: string; taskId?: string; title: string; description?: string }
     | { key: string; failed: true }
     /** PF-3 — Undo of a filing. The task is in To sort, and the toast says so. */
-    | { key: string; kept: true }
+    | { key: string; kept: true; title?: string }
     | null;
   clearPromoteNotice: () => void;
   /** PF-4 — the tasks whose filing is on its way to the server. To sort hides them until the answer. */
@@ -1433,7 +1472,7 @@ interface TaskState {
    */
   fileCapture: (
     line: CaptureLineState,
-    opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined> },
+    opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined>; /** PF-3c — runs when the project took the task. */ filed?: () => void },
   ) => Promise<FileResult>;
   /**
    * PF-3 and PF-4 — file a task that is in To sort already, with one Undo
@@ -2056,7 +2095,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const { key, filing } = get().pendingPromote ?? {};
     set({
       pendingPromote: null,
-      promoteNotice: key ? (filing ? { key, kept: true } : { key, failed: true }) : null,
+      promoteNotice: key ? (filing ? { key, kept: true, ...(filing.kept ? { title: filing.kept } : {}) } : { key, failed: true }) : null,
     });
     hook?.();
     return true;
@@ -2140,6 +2179,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const dates = line.day ? { dueAt: dueInstantForDay(line.day), isHardDate: true } : undefined;
     const body = filingBody(line);
     if (!title) return "failed";
+    if (line.list && get().backend === "live") return fileInList(set, get, line, opts);
     // A task that no organize request files says its log word at the capture.
     const said = { ...dates, filed: line.filed };
     if (!project) {
@@ -2340,20 +2380,22 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return "filing";
   },
 
-  sendFiling: async (id, projectName, body, dueAfter) => {
+  sendFiling: async (id, projectName, body, line) => {
     try {
       let item = await apiOrganize(id, body);
-      if (dueAfter !== undefined) {
-        // The task is filed, so a refused date is no refused filing.
-        item = await apiPatchItem(id, { due_at: dueAfter }).catch(() => {
-          get().reportSyncFailure(DATE_STAYED);
+      // What organize cannot write. The task is filed, so a refusal here is no refused filing.
+      const waits = line?.list?.disposition === "WAITING" && !line.person;
+      if (line?.dueAfter !== undefined || waits) {
+        const rest = { ...(line?.dueAfter !== undefined ? { due_at: line.dueAfter } : {}), ...(waits ? { disposition: "WAITING" as const } : {}) };
+        item = await apiPatchItem(id, rest).catch(() => {
+          get().reportSyncFailure(waits ? `It is in ${projectName}, but it is not in ${VIEW_TITLES.waiting}.` : DATE_STAYED);
           return item;
         });
       }
       set((s) => ({ items: s.items.map((i) => (i.id === id ? item : i)) }));
       return { left: false, item };
     } catch (err) {
-      get().reportSyncFailure(filingRefused(projectName, err));
+      get().reportSyncFailure(filingRefused(projectName, err, homeOf(line ?? {})));
       throw err;
     }
   },
