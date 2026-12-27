@@ -146,10 +146,11 @@ _DUE_SQL = (
 )
 #: The app of a match: a run has a column for it, and a skipped row has only its payload.
 _APP = "COALESCE(CAST(r.package_id AS text), r.trigger_payload ->> 'package_id', '')"
+#: The apps come first, so the workflow is read once for each app and not for each lost row.
 _APPS_SQL = (
-    f"SELECT w.owner_email, {_APP} AS app FROM workflow_runs r "
-    "JOIN workflows w ON w.id = r.workflow_id "
-    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} GROUP BY 1, 2 ORDER BY 2"
+    f"SELECT w.owner_email, g.app FROM (SELECT {_APP} AS app FROM workflow_runs r "
+    f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_LOST} GROUP BY 1) g "
+    "JOIN workflows w ON w.id = CAST(:wid AS uuid) ORDER BY g.app"
 )
 #: The present owner may not read the app, so the row is no loss for this person. It keeps
 #: its ids and its error. Without the key it is the plain row of 5f-1, and no pass finds it.
