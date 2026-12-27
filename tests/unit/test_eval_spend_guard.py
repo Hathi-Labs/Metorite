@@ -6,6 +6,9 @@ Each test fixes the clock. Mutations are named in the docstrings.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from evals.one_assistant_measure import run, spend
 from evals.one_assistant_measure.scenarios import scenario
@@ -168,15 +171,16 @@ def test_a_run_stops_before_a_chat_that_would_start_in_a_peak_band(monkeypatch, 
     assert data["rows"] and data["stopped"] is None
 
 
-# ── the owner ceiling: USD 10, and USD 500 on the Aroh Router only (tasks 3649, 6364) ──
+# ── the owner ceiling: USD 10, and USD 500 on the two Aroh Routers only (tasks 3649, 6364, 6922) ──
 
 AROH = spend.AROH_PROD_ROUTER
+GATE = spend.AROH_DEV_GATE_ROUTER
 
 
 def test_the_owner_ceiling_is_ten_dollars_and_five_hundred_on_aroh_only() -> None:
     """Mutation: raise ``OWNER_SPEND_CEILING_USD``, or add a Router to the table -> red."""
     assert spend.OWNER_SPEND_CEILING_USD == 10.0 == run.OWNER_SPEND_CEILING_USD
-    assert spend.ROUTER_CEILINGS_USD == {"aroh-prod": 500.0}
+    assert spend.ROUTER_CEILINGS_USD == {"aroh-prod": 500.0, "aroh-dev-gate": 500.0}
     assert spend.ceiling_for("metorite") == spend.ceiling_for("") == spend.ceiling_for("x") == 10.0
 
 
@@ -206,6 +210,135 @@ def test_the_aroh_claim_holds_on_its_own_tunnel_port_only(monkeypatch, capsys) -
     monkeypatch.setattr(run, "_preflight", boom)
     code = run.main(["--live", "--router", AROH, "--budget-usd", "400", "--spent-before", "80"])
     assert code == run.EXIT_NO_GO and "18090" in capsys.readouterr().out
+
+
+# ── task 6922: the local gate Router of aroh-dev-1 ──
+
+
+def _main_live(monkeypatch, base: str, *argv: str) -> tuple[int, list[str]]:
+    """``run.main`` on a live run at *base*. Returns the exit code and the steps that ran."""
+    steps: list[str] = []
+
+    def env():
+        steps.append("credentials")
+        return (base, "k")
+
+    def preflight(*_a, **_k):
+        steps.append("preflight")
+        return False, "the test stops here"
+
+    def boom(*_a, **_k):
+        raise AssertionError("a chat ran")
+
+    monkeypatch.setattr(run, "router_env", env)
+    monkeypatch.setattr(run, "utc_now", lambda: at(2, 12))
+    monkeypatch.setattr(run, "_preflight", preflight)
+    monkeypatch.setattr(run, "run_live", boom)
+    return run.main(["--live", *argv]), steps
+
+
+def _gate_args(router: str = GATE, budget: str = "500", before: str = "415.80") -> tuple[str, ...]:
+    return ("--router", router, "--budget-usd", budget, "--spent-before", before)
+
+
+def test_the_gate_router_reaches_the_preflight_on_its_port(monkeypatch) -> None:
+    """Mutation: drop ``AROH_DEV_GATE_ROUTER`` from the ``--router`` choices, or from
+    ``ROUTER_CEILINGS_USD`` -> no preflight -> red."""
+    assert GATE == "aroh-dev-gate" and spend.ceiling_for(GATE) == 500.0
+    code, steps = _main_live(monkeypatch, "http://127.0.0.1:18161", *_gate_args())
+    assert code == run.EXIT_NO_GO and steps == ["credentials", "preflight"]
+
+
+def test_the_gate_port_is_the_default_of_the_release_gate() -> None:
+    """Mutation: change ``AROH_DEV_GATE_PORT``, or ``PORT_BASE`` in the script -> red."""
+    script = Path(__file__).resolve().parents[2] / "deploy" / "gcp" / "release_gate.sh"
+    assert spend.AROH_DEV_GATE_PORT == 18161
+    assert f'PORT_BASE="${{PORT_BASE:-{spend.AROH_DEV_GATE_PORT}}}"' in script.read_text("utf-8")
+
+
+@pytest.mark.parametrize("port", [":18090", ":18095", ":8090", ":18162", "", ":bad"])
+def test_the_gate_router_refuses_each_other_port(monkeypatch, capsys, port) -> None:
+    """Mutation: drop the port half of the ``AROH_DEV_GATE_ROUTER`` rule in
+    ``router_claim_ok`` -> the preflight runs -> red."""
+    base = f"http://127.0.0.1{port}"
+    assert spend.router_claim_ok(GATE, base)[0] is False
+    code, steps = _main_live(monkeypatch, base, *_gate_args())
+    assert code == run.EXIT_NO_GO and steps == ["credentials"]
+    assert "NO-GO" in capsys.readouterr().out
+
+
+def test_the_gate_router_must_be_on_a_loopback_host(monkeypatch) -> None:
+    """``is_local`` takes ``host.docker.internal``, and this rule does not.
+    Mutation: drop ``_is_loopback(host)`` from ``router_claim_ok`` -> red."""
+    for host in ("127.0.0.1", "localhost", "[::1]"):
+        assert spend.router_claim_ok(GATE, f"http://{host}:18161") == (True, ""), host
+    for host in ("host.docker.internal", "10.0.0.5", "metorite.com", "127.0.0.1@metorite.com"):
+        assert spend.router_claim_ok(GATE, f"http://{host}:18161")[0] is False, host
+    code, steps = _main_live(monkeypatch, "http://host.docker.internal:18161", *_gate_args())
+    assert code == run.EXIT_NO_GO and steps == ["credentials"]
+
+
+@pytest.mark.parametrize(("budget", "before"), [("500.01", "415.80"), ("500", "500.01")])
+def test_the_gate_router_stops_at_five_hundred(monkeypatch, capsys, budget, before) -> None:
+    """Mutation: raise the ``aroh-dev-gate`` value in ``ROUTER_CEILINGS_USD`` -> red."""
+    code, steps = _main_live(monkeypatch, "http://127.0.0.1:18161",
+                             *_gate_args(budget=budget, before=before))
+    assert code == run.EXIT_NO_GO and steps == []
+    assert "ceiling of USD 500.00" in capsys.readouterr().out
+
+
+def test_the_gate_router_refuses_a_forgotten_count(monkeypatch, capsys, tmp_path) -> None:
+    """The USD 500 is one total with ``aroh-prod``, so a count of 0 is never true.
+    Mutation: drop the ``s == 0`` rule in ``ceiling_gate`` -> the credentials step runs -> red."""
+    base = "http://127.0.0.1:18161"
+    forgot = ("--router", GATE, "--budget-usd", "500")
+    for argv in (forgot, (*forgot, "--spent-before", "0")):
+        code, steps = _main_live(monkeypatch, base, *argv)
+        assert code == run.EXIT_NO_GO and steps == [], argv
+        assert "--spent-before" in capsys.readouterr().out
+    # The count of --spent-before-from is enough. The rule reads the sum of the two.
+    monkeypatch.setattr(run, "spent_so_far", lambda paths: 415.8)
+    code, steps = _main_live(monkeypatch, base, *forgot, "--spent-before-from",
+                             str(tmp_path / "a.json"))
+    assert steps == ["credentials", "preflight"]
+    # The rule is for the new name only.
+    assert spend.ceiling_gate(500.0, 0.0, AROH) == (True, "")
+    assert spend.ceiling_gate(10.0, 0.0) == (True, "")
+
+
+def test_the_gate_port_gives_no_other_router_a_new_right(monkeypatch, capsys) -> None:
+    """Mutation: add ``metorite`` to ``ROUTER_CEILINGS_USD``, or accept
+    ``AROH_DEV_GATE_PORT`` for ``aroh-prod`` in ``router_claim_ok`` -> red."""
+    base = "http://127.0.0.1:18161"
+    code, steps = _main_live(monkeypatch, base, *_gate_args("metorite"))
+    assert code == run.EXIT_NO_GO and steps == []
+    assert "ceiling of USD 10.00" in capsys.readouterr().out
+    code, steps = _main_live(monkeypatch, base, *_gate_args(AROH))
+    assert code == run.EXIT_NO_GO and steps == ["credentials"]
+    assert "18095" in capsys.readouterr().out
+    # The rules of ``metorite`` stay: USD 10, and any local port.
+    code, steps = _main_live(monkeypatch, base, *_gate_args("metorite", "10", "0"))
+    assert steps == ["credentials", "preflight"]
+
+
+def test_the_results_file_names_the_gate_router(monkeypatch) -> None:
+    """Mutation: drop ``router_name=args.router`` from the ``run_live`` call in ``main``
+    -> red."""
+    seen: dict = {}
+
+    def live(*_a, **kw):
+        seen.update(kw)
+        return {}
+
+    monkeypatch.setattr(run, "router_env", lambda: ("http://127.0.0.1:18161", "k"))
+    monkeypatch.setattr(run, "utc_now", lambda: at(2, 12))
+    monkeypatch.setattr(run, "_preflight", lambda *_a, **_k: (True, "ok"))
+    monkeypatch.setattr(run, "run_live", live)
+    monkeypatch.setattr(run, "public_view", lambda data: data)
+    monkeypatch.setattr(run, "report", lambda data: "")
+    assert run.main(["--live", *_gate_args()]) == run.EXIT_PASS
+    assert seen["router_name"] == GATE
+    assert seen["budget"] == 500.0 and seen["spent_before"] == 415.8
 
 
 def test_the_gate_reads_the_budget_as_a_cumulative_cap() -> None:

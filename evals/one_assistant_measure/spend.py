@@ -19,6 +19,7 @@ expensive rate of the card (:func:`worst_card`), never the cheapest.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from collections import defaultdict
@@ -125,16 +126,26 @@ OWNER_SPEND_CEILING_USD = 10.0
 
 #: The Router of Aroh production (the box ``aroh-prod-1``), as ``--router`` names it.
 AROH_PROD_ROUTER = "aroh-prod"
+#: The local Router that ``deploy/gcp/release_gate.sh`` starts on the box ``aroh-dev-1``.
+AROH_DEV_GATE_ROUTER = "aroh-dev-gate"
 #: The Router of the ``metorite`` production box, the default of ``--router``.
 METORITE_ROUTER = "metorite"
 #: A higher ceiling, for a named Router only. Vijay decided on 2026-12-22 (task 6364,
 #: answer 82eee783) that USD 500 holds "only on a Router that D270 covers". D270 covers
 #: paid AI on Aroh production, and it does not cover ``metorite.com``. Ishaan asked for
 #: the spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
-ROUTER_CEILINGS_USD: dict[str, float] = {AROH_PROD_ROUTER: 500.0}
+#: The approval of the second name: Vijay, 2026-12-26 13:03 IST, WhatsApp to Ishaan,
+#: "Go ahead", recorded on task 6922: the USD 500 total also covers the Aroh test router
+#: on aroh-dev-1 (Gemini key of project metorite-513907).
+#: USD 500 is ONE total over both names, and not USD 500 for each. The runner cannot
+#: see that total, so ``--spent-before`` carries it.
+ROUTER_CEILINGS_USD: dict[str, float] = {AROH_PROD_ROUTER: 500.0, AROH_DEV_GATE_ROUTER: 500.0}
 #: The one local port of a tunnel to the Aroh Router (README, "Run it live"). The
 #: ``metorite`` tunnel uses 18090, and a Router on its own box uses 8090.
 AROH_TUNNEL_PORT = 18095
+#: The one local port of the gate Router: the ``PORT_BASE`` default of
+#: ``deploy/gcp/release_gate.sh``.
+AROH_DEV_GATE_PORT = 18161
 
 
 def ceiling_for(router: str) -> float:
@@ -143,17 +154,33 @@ def ceiling_for(router: str) -> float:
     return ROUTER_CEILINGS_USD.get(router, OWNER_SPEND_CEILING_USD)
 
 
+def _is_loopback(host: str) -> bool:
+    """True for ``localhost`` or a loopback address. ``host.docker.internal`` is not one."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def router_claim_ok(router: str, base: str) -> tuple[bool, str]:
     """``(ok, message)``: accept a claim of the Aroh Router on :data:`AROH_TUNNEL_PORT`
-    only. Each Router sits behind a local tunnel, so the address cannot prove more than
-    this. The person who opens the tunnel owns the rest of the claim."""
+    only, and a claim of the gate Router on a loopback host at :data:`AROH_DEV_GATE_PORT`
+    only. The address cannot prove more than this. The person who opens the tunnel, or
+    who starts the gate Router, owns the rest of the claim."""
     try:
-        port = urlsplit(base).port
+        parts = urlsplit(base)
+        host, port = (parts.hostname or "").lower(), parts.port
     except ValueError:
         return False, "NO-GO: LITELLM_BASE_URL has a port that does not read."
     if router == AROH_PROD_ROUTER and port != AROH_TUNNEL_PORT:
         return False, (f"NO-GO: --router {AROH_PROD_ROUTER} needs the Aroh tunnel on local port "
                        f"{AROH_TUNNEL_PORT}, but LITELLM_BASE_URL has port {port}.")
+    if router == AROH_DEV_GATE_ROUTER and not (_is_loopback(host) and port == AROH_DEV_GATE_PORT):
+        return False, (f"NO-GO: --router {AROH_DEV_GATE_ROUTER} needs the gate Router on this "
+                       f"machine at port {AROH_DEV_GATE_PORT}, but LITELLM_BASE_URL has host "
+                       f"{host or 'none'} and port {port}.")
     return True, ""
 
 
@@ -167,7 +194,11 @@ def ceiling_gate(budget: float, spent_before: float,
     uses: the run counts from *spent_before* and stops when the count reaches
     *budget*. So the true cumulative spend stays at or under *budget*, plus at
     most one send (task 6364). The gate reads the budget the same way. It does
-    not add the earlier spend a second time."""
+    not add the earlier spend a second time.
+
+    :data:`AROH_DEV_GATE_ROUTER` also needs an earlier spend above 0. Its ceiling is one
+    total with the spend on Aroh production, and that total is above 0 already. So a
+    count of 0 is a forgotten count (task 6922)."""
     try:
         b, s = float(budget), float(spent_before)
     except (TypeError, ValueError):
@@ -181,6 +212,10 @@ def ceiling_gate(budget: float, spent_before: float,
     if s > top:
         return False, (f"NO-GO: --spent-before {s:.2f} is above the owner ceiling of USD "
                        f"{top:.2f} of live eval spend on the Router {router}.")
+    if router == AROH_DEV_GATE_ROUTER and s == 0:
+        return False, (f"NO-GO: --router {router} needs the total of all earlier live eval spend "
+                       "in --spent-before. The ceiling is one total with aroh-prod, and that "
+                       "total is above 0.")
     return True, ""
 
 

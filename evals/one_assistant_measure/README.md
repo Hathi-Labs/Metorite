@@ -399,12 +399,19 @@ of the turn do not, and it hands a setup call to the email assistant.
 |---|---|---|
 | `metorite` (default) | USD 10 (`OWNER_SPEND_CEILING_USD`) | The owner, task 3649 |
 | `aroh-prod` | USD 500 (`ROUTER_CEILINGS_USD`) | Vijay, 2026-12-22, task 6364, answer 82eee783: only on a Router that D270 covers |
+| `aroh-dev-gate` | USD 500, the same total as `aroh-prod` | Vijay, 2026-12-26 13:03 IST, WhatsApp to Ishaan, "Go ahead", recorded on task 6922: the USD 500 total also covers the Aroh test router on aroh-dev-1 (Gemini key of project metorite-513907) |
 
-D270 covers paid AI on Aroh production. It does not cover `metorite.com` or a local Router on another key. Such a Router keeps USD 10. Ishaan asked for the higher spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
+D270 covers paid AI on Aroh production. It does not cover `metorite.com`. The approval on task 6922 covers one local Router, `aroh-dev-gate`. The script `deploy/gcp/release_gate.sh` starts it on `aroh-dev-1`. `metorite.com` and any other local Router keep USD 10. Ishaan asked for the higher spend on 2026-12-17 (task 6364, comments 4c7c104c and dfd25b65).
+
+USD 500 is one total. It counts all earlier live eval spend, on `aroh-prod` and on `aroh-dev-gate`. The runner cannot see that total. Give it in `--spent-before`, and include the spend on `aroh-prod`. The runner refuses `--router aroh-dev-gate` when the earlier spend is 0. It cannot find a total that is too low.
 
 `--budget-usd` is the cumulative cap of the run, and it counts the earlier chunks too (rule 2 below). A `--budget-usd` above the ceiling ends the run with exit 2. An earlier spend (`--spent-before` plus the chunks of `--spent-before-from`) above it does the same. The gate does not add the earlier spend to the budget, because the run already counts from it. It does this before any credential or network step. A scripted run ignores it.
 
-Each Router sits behind a local tunnel, so the runner cannot prove which one answers. It accepts `--router aroh-prod` on local port 18095 only (`spend.AROH_TUNNEL_PORT`). Open the Aroh tunnel on that port, and use that port for nothing else. The rest of the claim is advisory: the person who opens the tunnel owns it. The results file keeps the name in `router`, and a merged file keeps each name in `routers`.
+The runner reads a local address, so it cannot prove which Router answers. It accepts `--router aroh-prod` on local port 18095 only (`spend.AROH_TUNNEL_PORT`). Open the Aroh tunnel on that port, and use that port for nothing else.
+
+It accepts `--router aroh-dev-gate` on a loopback host at port 18161 only (`spend.AROH_DEV_GATE_PORT`). That port is the `PORT_BASE` default of `release_gate.sh`.
+
+The rest of the claim is advisory. The person who opens the tunnel or starts the gate Router owns it. The results file keeps the name in `router`, and a merged file keeps each name in `routers`.
 
 A live run spends credits on the Router. Open the tunnel to the Console
 first, and close it after the run. The tunnel maps local port 18090 to the
