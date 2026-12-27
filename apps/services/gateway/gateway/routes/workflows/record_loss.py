@@ -34,6 +34,9 @@ from sqlalchemy import text
 
 #: The keys that this module adds to ``trigger_payload``.
 WHY, TOLD, SINCE = "not_started", "told_at", "no_card_since"
+#: All of them. They enter the stored payload after the run took its copy, so a reader
+#: that compares the two leaves them out (``runs._event_of``, SHARE-1e).
+MARKS = frozenset({WHY, TOLD, SINCE})
 
 FULL, LIMIT, RUSH, UNREAD = "full", "limit", "rush", "unread"
 PAUSED, START, CARD, CUT = "paused", "start", "card", "cut"

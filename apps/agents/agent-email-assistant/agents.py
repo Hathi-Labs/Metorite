@@ -13351,8 +13351,8 @@ async def sync_account(
     load_older: bool = False, folder: str | None = None, pages: int = 1,
 ) -> str:
     """Sync the account with the provider now, incrementally. ``full=true``
-    re-syncs all. ``purge=true`` (implies full) first deletes local mail,
-    after a card.
+    re-syncs all and deletes nothing first. ``purge=true`` (Hard resync) is
+    off: it changes nothing.
 
     ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
     "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
@@ -13364,22 +13364,14 @@ async def sync_account(
             return "Nothing changed. A load of older mail is its own call. Ask for it alone."
         return await _load_older_mail(account_id, folder, pages)
     if purge:
-        refusal = await _card_refusal(
-            "Purge and re-download this mailbox?",
-            "Deletes all locally-stored mail for the account first, then "
-            "re-fetches it from the provider. Use only for stale/corrupt "
-            "local data.",
-            "Nothing was purged.",
-        )
-        if refusal:
-            return refusal
-    if full or purge:
+        # Task 6919: the route refuses it too. EM-T6h brings the card back.
+        return ("Hard resync is off while it is repaired. Nothing was deleted. "
+                "Offer full=true. It reads the mail again and deletes nothing "
+                "first.")
+    if full:
         res = await _post(
-            f"/email/accounts/{account_id}/resync?purge="
-            f"{'true' if purge else 'false'}", {},
-        )
-        n = res.get("messages_synced")
-        return f"Re-synced{' (purged)' if purge else ''}: {n} message(s)."
+            f"/email/accounts/{account_id}/resync?purge=false", {})
+        return f"Re-synced: {res.get('messages_synced')} message(s)."
     await _post("/email/sync", {"account_id": account_id})
     return "Sync started — new mail will appear shortly."
 
@@ -13428,7 +13420,15 @@ async def list_patterns(account_id: str, kind: str = "draft", offset: int = 0) -
     lines = ["Learned draft preferences:"]
     for p in page.items:
         scope = p.get("scope_value") or p.get("scope_type") or "global"
-        lines.append(f"• id={p.get('id')} [{scope}] {p.get('pattern')}")
+        line = f"• id={p.get('id')} [{scope}] {p.get('pattern')}"
+        if p.get("applies") is False:
+            # Task 6913: the drafter leaves a DOMAIN memory of a free mail
+            # host out. A preference still feeds the learned writing style.
+            line += f" (Drafts do not use this, because {scope} is a free mail service."
+            if p.get("kind") == "PREFERENCE":
+                line += " It can still shape your learned writing style."
+            line += ")"
+        lines.append(line)
     if page.line:
         lines.append(page.line)
     return "\n".join(lines)
@@ -13883,7 +13883,7 @@ _TOOLS = [
 #: (``_card_refusal``, or ``request_confirmation`` in the send tools) before
 #: its first write. A branch that writes nothing asks none: a dry run of the
 #: rules, a preview of ``auto_categorize_inbox``, a draft that only shows in
-#: the chat, a digest preview, a sync without a purge, a pause of a rule, a
+#: the chat, a digest preview, a sync that loads no older mail, a pause of a rule, a
 #: settings change that turns no write on. With no card channel each one
 #: answers ``_NO_CARD_CHANNEL`` and writes nothing.
 #: Fence: ``tests/unit/test_email_agent_write_cards.py``.

@@ -571,7 +571,7 @@ def _bound_org() -> str:
 
 
 async def send_plain_as_owner(
-    db: object, owner: str, account_id: str, to: str, subject: str, body_text: str,
+    owner: str, account_id: str, to: str, subject: str, body_text: str,
 ) -> str:
     """Send one plain-text mail from the private mailbox of *owner*.
 
@@ -580,12 +580,16 @@ async def send_plain_as_owner(
     purpose: one address, no Cc, no attachment, no signature and no HTML.
     ``send_email`` adds a signature and an HTML part, so the job does not use it.
 
-    It opens :func:`provider_session` with *owner*, never with no user (B1).
-    So the owner predicate of the mailbox seam runs, and the mailbox of
-    another member answers 404. A failure before the send call raises
-    :class:`PlainSendNotStarted`. A raise after the send call starts goes up
-    as it is, because the mail may have gone, and the caller never tries it
-    again (B8). Returns the provider id of the sent mail."""
+    It loads the mailbox with *owner*, never with no user (B1). So the owner
+    predicate of the mailbox seam runs, and the mailbox of another member
+    answers 404. The load has a short session of the bound tenant, and NO
+    session is open while the provider signs in and sends (EM-T4a-4 slice 4a).
+
+    A failure before the send call raises :class:`PlainSendNotStarted`. A
+    raise after the send call starts goes up as it is, because the mail may
+    have gone, and the caller never tries it again (B8). A token store that
+    fails or hangs after the send changes no answer. Returns the provider id
+    of the sent mail."""
     if not str(owner or "").strip():
         raise ValueError("a plain send needs the mailbox owner")
     from gateway.routes.email.automation.drafting import _mail_too_large
@@ -593,10 +597,15 @@ async def send_plain_as_owner(
     await sent_mark.note_send(_bound_org(), owner, subject=subject, to=[to])
     started = False
     try:
-        async with provider_session(db, owner, account_id=account_id) as sess:
+        async with _tenant_session() as db:
+            provider, store, _address = await _provider_for_account(
+                db, account_id, owner)
+        async with signed_in_provider(
+            provider, store, account_id, refused=SIGN_IN_REFUSED,
+        ):
             started = True
-            with _mail_too_large(), _mail_server_refused(sess.provider):
-                return await sess.provider.send_message(
+            with _mail_too_large(), _mail_server_refused(provider):
+                return await provider.send_message(
                     to=[to], subject=subject, body_text=body_text, body_html=None)
     except Exception as exc:
         if started:

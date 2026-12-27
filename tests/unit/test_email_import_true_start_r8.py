@@ -4,7 +4,7 @@ Spec: ``email_app_master_plan.md`` §10.4.7 (EM-T6g) and D-EM-83. The real SQL
 runs against the two-org catalog of ``test_h3_rls_promotion_rehearsal``, under
 FORCE RLS, as ``acb_app_h3rls`` (NOSUPERUSER, NOBYPASSRLS).
 
-1. An import that stood still ends with the start that it really reached: a
+1. An import that its bound cut ends with the start that it really reached: a
    first import, a resume at the storage limit and an extend, for the floor
    of the scheduler and for the floor that IMAP counts again.
 2. A floor newer than the reached point gives the reached point.
@@ -81,7 +81,10 @@ def _paused(m: SimpleNamespace, kind: str, *, start: float, reached: float,
 
     _set(m, import_phase=phase, initial_sync_done=done, stored_bytes=0,
          import_count=1, import_since=ago(start), import_reached_at=ago(reached),
-         window_chosen_at=None if chosen is None else ago(chosen))
+         window_chosen_at=ago(chosen) if chosen is not None and kind == "extend"
+         else None)
+    if chosen is not None:  # A first connect writes no day of the choice.
+        _set(m, created_at=ago(chosen))
     if kind == "extend":
         _set(m, history_before=ago(30), history_set_at=ago(chosen or 0))
 
@@ -108,12 +111,14 @@ def _cut(m: SimpleNamespace) -> bool:
 @pytest.mark.parametrize("provider", ["given", "imap"])
 async def test_an_end_above_the_start_moves_the_start(
         promoted, app_engine, monkeypatch, kind, provider):  # noqa: F811
-    """A choice of 6 months, 60 days of standstill, and then the end. The
-    run reads 180 days back from today, and the start says so."""
+    """A start of 240 days before the choice, and a bound of 180 days, because
+    the flag went off. The choice is 60 days old. The run reads 180 days and
+    the day of margin back from the choice, and the start says so."""
     _assert_non_priv(app_engine)
     monkeypatch.setattr(sched, "_storage_resume_at", None)
+    _window_flags(monkeypatch, choice=False, hot=True)
     m = _box(promoted, promoted.org_b, synced=_ago(0.01))
-    mail = _days(150, 240)
+    mail = _days(150, 300)
     if provider == "imap":
         _set(m, provider="imap")
         box: Any = _imap(DatedImap(sorted(mail.values())))
@@ -121,12 +126,12 @@ async def test_an_end_above_the_start_moves_the_start(
     else:
         box = _Mailbox(mail)
     try:
-        _paused(m, kind, start=240, reached=149, chosen=60 if kind == "extend" else None)
+        _paused(m, kind, start=300, reached=149, chosen=60)
         await _sync(m, monkeypatch, box, from_loop=True)
         row = _row(m)
         assert (row.import_phase, row.initial_sync_done) == ("done", True)
-        assert _near(row.import_since, _ago(180)), "not the day of the choice"
-        assert len(_stored(m)) == 3, "150.5, 160.5 and 170.5 days"
+        assert _near(row.import_since, _ago(241)), "not the chosen start"
+        assert len(_stored(m)) == 10, "150.5 to 240.5 days"
         if provider == "imap":
             assert row.import_since == box.import_floor, "the floor that IMAP read to"
         assert not _cut(m)
@@ -137,12 +142,14 @@ async def test_an_end_above_the_start_moves_the_start(
 @pytest.mark.parametrize("kind", ["first", "extend"])
 async def test_a_floor_newer_than_the_reached_point_gives_the_point(
         promoted, app_engine, monkeypatch, kind):  # noqa: F811
-    """The pause was so long that the last run reads nothing. The mailbox
-    still holds each mail down to the reached point."""
+    """The flag goes off after the run passed the bound of 180 days, so the
+    last run reads nothing. The mailbox still holds each mail down to the
+    reached point."""
     _assert_non_priv(app_engine)
+    _window_flags(monkeypatch, choice=False, hot=True)
     m = _box(promoted, promoted.org_b, synced=_ago(0.01))
     try:
-        _paused(m, kind, start=300, reached=200, chosen=120 if kind == "extend" else None)
+        _paused(m, kind, start=300, reached=200, chosen=10)
         await _sync(m, monkeypatch, _Mailbox(_days(210, 290)))
         row = _row(m)
         assert row.import_phase == "done" and _stored(m) == {}
@@ -153,9 +160,11 @@ async def test_a_floor_newer_than_the_reached_point_gives_the_point(
         _drop(m)
 
 
-@pytest.mark.parametrize("start", [None, 30, 90])
+@pytest.mark.parametrize("start", [None, 30, 90, 180])
 async def test_a_start_that_nothing_cut_stays(
         promoted, app_engine, monkeypatch, start):  # noqa: F811
+    """180 is a connect with 6 months. ``import_since`` is some moments older
+    than ``created_at`` less 180 days, so only the day of margin keeps it."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, since_days=start, synced=_ago(0.01))
     try:
@@ -166,7 +175,7 @@ async def test_a_start_that_nothing_cut_stays(
         assert row.import_phase == "done"
         assert row.import_since == before.import_since, "NULL stays NULL"
         assert row.window_chosen_at is None
-        assert set(_stored(m)) == ({"a", "b"} if start is None else {"a"})
+        assert set(_stored(m)) == ({"a", "b"} if start in (None, 180) else {"a"})
     finally:
         _drop(m)
 
@@ -176,21 +185,23 @@ async def test_a_start_that_nothing_cut_stays(
 
 async def test_a_chosen_window_keeps_its_length(
         promoted, app_engine, monkeypatch):  # noqa: F811
-    """12 months, chosen 40 days ago. After the end, a Resync still reads
-    365 days back, as before the end moved the start."""
+    """200 days, chosen 40 days ago, and the flag is off for the last run. When
+    it is on again, a Resync still reads 200 days back."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, synced=_ago(0.01))
     try:
-        _paused(m, "extend", start=405, reached=300, chosen=40)
-        assert window_policy.window_max_days(_row(m)) == 365
-        await _sync(m, monkeypatch, _Mailbox(_days(300, 400)))
+        _paused(m, "extend", start=240, reached=200, chosen=40)
+        assert window_policy.window_max_days(_row(m)) == 200
+        _window_flags(monkeypatch, choice=False, hot=True)
+        await _sync(m, monkeypatch, _Mailbox(_days(150, 300)))
+        _window_flags(monkeypatch, choice=True, hot=True)
         row = _row(m)
-        assert _near(row.import_since, _ago(365))
-        assert window_policy.window_max_days(row) == 365
+        assert _near(row.import_since, _ago(221))
+        assert window_policy.window_max_days(row) == 200
         assert row.window_chosen_at <= _now()
-        box = _Mailbox(_days(300, 400))
+        box = _Mailbox(_days(150, 300))
         await _sync(m, monkeypatch, box, deep=True)
-        assert _near(box.calls[0][1], _ago(365)), "the Resync lost no day"
+        assert _near(box.calls[0][1], _ago(200)), "the Resync lost no day"
     finally:
         _drop(m)
 
@@ -198,7 +209,7 @@ async def test_a_chosen_window_keeps_its_length(
 async def test_a_flag_that_cut_the_run_gives_the_true_start(
         promoted, app_engine, monkeypatch):  # noqa: F811
     """``EMAIL_SYNC_WINDOW_CHOICE`` goes off during an extend of 12 months.
-    The run stops at 180 days, and the day of the choice is not in the future."""
+    The run stops at 180 days and the day of margin, and the day of the choice is not in the future."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, synced=_ago(0.01))
     try:
@@ -206,7 +217,7 @@ async def test_a_flag_that_cut_the_run_gives_the_true_start(
         _window_flags(monkeypatch, choice=False, hot=True)
         await _sync(m, monkeypatch, _Mailbox(_days(100, 360)))
         row = _row(m)
-        assert row.import_phase == "done" and _near(row.import_since, _ago(180))
+        assert row.import_phase == "done" and _near(row.import_since, _ago(181))
         assert _near(row.window_chosen_at, _now()) and row.window_chosen_at <= _now()
     finally:
         _drop(m)

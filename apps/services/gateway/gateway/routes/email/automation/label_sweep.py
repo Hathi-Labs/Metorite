@@ -230,7 +230,9 @@ async def _sign_in(account_id: str) -> Any:
     return mailbox if await mailbox.sign_in() else None
 
 
-async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
+async def _push_thread(
+    provider: Any, account_id: str, act: Any, *, count: bool = True,
+) -> str:
     """One claimed act. Returns how it ended:
 
     - ``whole``: the act is closed. Each message answered, or it is deleted, or
@@ -248,13 +250,14 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     - ``newer``: another write owns the status now.
 
     ``refused``, ``member`` and ``left`` use a try, because the sync can miss
-    such a label (an old Outlook mail), and the sweep must end at some point."""
+    such a label (an old Outlook mail), and the sweep must end at some point. With
+    *count* False they use none: a job claimed no try (task 6905)."""
     thread_id, stamp = act.thread_id, act.classified_at
     there, unknown, faults = await _read_labels(provider, account_id, thread_id)
     plan = await _settle_here(account_id, thread_id, stamp, there,
                               unknown | faults)
     if plan == "member":
-        await _refused(account_id, act, why="member")
+        await _refused(account_id, act, why="member", count=count)
     if isinstance(plan, str):
         return plan
     sent, changed, stop = await _send(provider, plan, there, faults)
@@ -307,10 +310,11 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
             account_id, thread_id, stamp, _TALK, ended_at=ended_at)
         return "whole"
     if faults or unknown:
-        await _refused(account_id, act, why="refused" if faults else "unknown")
+        await _refused(account_id, act, why="refused" if faults else "unknown",
+                       count=count)
         return "refused"
     if plan.left:
-        await _refused(account_id, act, why="left")
+        await _refused(account_id, act, why="left", count=count)
         return "left"
     return "busy"
 
@@ -598,11 +602,16 @@ async def _show_left(account_id: str, plan: _Plan, pmids: set[str]) -> None:
                      error_type=type(exc).__name__)
 
 
-async def _refused(account_id: str, act: Any, *, why: str) -> None:
+async def _refused(
+    account_id: str, act: Any, *, why: str, count: bool,
+) -> None:
     """Count one try on the act, so the next one comes later. It names the act by
     its time, so a write that kept the Done meanwhile hides no try. The last one says
     so. It is a warning only when the mail server gave a fault: a choice of the
-    member, or a mail that moved, says nothing about the mailbox."""
+    member, or a mail that moved, says nothing about the mailbox. With *count*
+    False it does nothing."""
+    if not count:
+        return
     async with _tenant_session() as db:
         await db.execute(text(
             f"SET LOCAL lock_timeout = {stale_labels._MARK_LOCK_MS}"))
