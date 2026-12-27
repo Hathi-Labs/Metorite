@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+import structlog
 
 pytest.importorskip("agent_framework", reason="MAF not installed")
 pytest.importorskip("mcp", reason="mcp not installed")
@@ -69,8 +70,10 @@ def _wa(monkeypatch: pytest.MonkeyPatch, org: str, why: str = "on", *,
     """The frame of a WhatsApp turn, as ``bot_run`` and the executor bind it."""
     PERM._flag(monkeypatch, "" if why == "flag-off" else org)
     clear_run_context()
-    bind_run_context(user="" if why == "no-user" else R.MEMBER,
-                     member_verified=why != "unverified")
+    if why == "no-user":  # ``bind_run_context`` binds no such state, so bind it here
+        structlog.contextvars.bind_contextvars(member_verified="1")
+    else:
+        bind_run_context(user=R.MEMBER, member_verified=why != "unverified")
     if why == "batch":
         monkeypatch.setattr(eg, "_bound_context", lambda: {"batch_thread": True})
     try:
