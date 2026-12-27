@@ -528,7 +528,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10). Task 6705 paid it (10 to 9).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] == 10  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+    # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
+    assert cp.DEBT_CEILING["studio"] == 9  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
 
 
 def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
@@ -588,7 +589,8 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10). Task 6705 paid it (10 to 9).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] == 10 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
+    # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
+    assert cp.DEBT_CEILING["studio"] == 9 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -622,7 +624,8 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
     # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10). Task 6705 paid it (10 to 9).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] == 10  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
+    # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
+    assert cp.DEBT_CEILING["studio"] == 9  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
@@ -797,6 +800,9 @@ MEMBER_ONLY_ROWS = {
     # place. The gateway refuses a signed agent on both.
     "POST /api/agent-access/cloud-places": "integrations",
     "DELETE /api/agent-access/cloud-places/{}": "integrations",
+    # STU-MCP S3d (task 6516): the press of Publish on a version that an agent prepared.
+    # Owner answer 62e27de6 on task 6734, 2026-12-27: "Only my press in Studio".
+    "POST /api/studio/packages/{}/backups/{}/{}": "studio",
 }
 
 

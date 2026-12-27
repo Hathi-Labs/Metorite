@@ -987,6 +987,11 @@ the agent-access switch (EA-6h), and a model must never change its own access.
 code is a credential. WhatsApp stays under the D115 freeze, so only the label
 of the row changes.
 
+The kind also holds the yes of a person to work that an agent prepared (owner answer 62e27de6,
+task 6734, 2026-12-27: "Only my press in Studio"). The one row is the press of Publish on a
+prepared version of a Studio app (`ai_studio.md` §6.9, S3d). `studio_backups` reads that version
+for the chat. The studio ceiling goes from 10 to 9.
+
 ## 3. The fence and the ratchet (R7)
 
 **Fence:** `tests/unit/test_chat_parity.py`. Its reader is
