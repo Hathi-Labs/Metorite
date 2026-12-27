@@ -86,6 +86,8 @@ interface StubOptions {
   cached?: Layout;
   /** Turn My Day on at `/`. */
   myDay?: boolean;
+  /** Turn the Get started card on, so the first visit has one dialog (OB-4). */
+  card?: boolean;
   /** Hold `/api/auth/me` until `releaseMe()`. */
   holdMe?: boolean;
   /** Turn the one assistant and the chat-first surface on (WS-62 CF-2). */
@@ -106,11 +108,12 @@ async function stub(page: Page, start: Layout = EMPTY, opts: StubOptions = {}): 
   });
   const store: Store = { layout: start, puts: [], gets: 0, release: () => release(), releaseMe: () => releaseMe() };
   await page.addInitScript(
-    ({ cached, key, myDay, chatFirst }) => {
+    ({ cached, key, myDay, card, chatFirst }) => {
       localStorage.setItem("cc-shell-bar", "1");
       localStorage.setItem("cc-shell-nav", "1");
       localStorage.removeItem("cc-sidebar-collapsed");
       if (myDay) localStorage.setItem("cc-my-day", "1");
+      if (card) localStorage.setItem("cc-get-started-card", "1");
       if (chatFirst) {
         localStorage.setItem("cc-shell-chat", "1");
         localStorage.setItem("cc-shell-chat-first", "1");
@@ -121,7 +124,7 @@ async function stub(page: Page, start: Layout = EMPTY, opts: StubOptions = {}): 
         sessionStorage.setItem("ns7-seeded", "1");
       }
     },
-    { cached: opts.cached ?? null, key: CACHE_KEY, myDay: !!opts.myDay, chatFirst: !!opts.chatFirst },
+    { cached: opts.cached ?? null, key: CACHE_KEY, myDay: !!opts.myDay, card: !!opts.card, chatFirst: !!opts.chatFirst },
   );
   // One router, on purpose (`org-branding.spec.ts` says why).
   await page.route("**/api/**", async (route: Route) => {
@@ -149,6 +152,9 @@ async function stub(page: Page, start: Layout = EMPTY, opts: StubOptions = {}): 
     if (path === "/api/health") return json({ gateway: "up" });
     if (path === "/api/accounts") return json({ enabled: false });
     if (path === "/api/settings/branding") return json({ logo: null, updatedBy: "", updatedAt: "" });
+    if (path === "/api/shell/setup")
+      return json({ steps: [{ id: "invite_team", app: "admin", status: "open", done_at: null }] });
+    if (path === "/api/shell/feed/prefs") return json({});
     if (path === "/api/shell/needs") return json({ count: 0, total: 0, items: [], sources: {} });
     if (path.startsWith("/api/projects/my/")) return json({ rows: [], total: 0 });
     return json([]);
@@ -447,6 +453,104 @@ test.describe("a slow server never holds the founder's welcome open", () => {
     await expect(page).toHaveURL(/localhost:\d+\/$/);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await expect(founderWelcome(page)).toHaveCount(0);
+  });
+});
+
+// ── OB-4: one welcome dialog, where My Day draws the Get started card ───────
+//
+// Two mutations, and each one fails a case here. Drop `founderStep` from
+// `next`, and the founder's second dialog comes back. Drop it from
+// `inviteOpen`, and that dialog shows for a moment to a founder who answered
+// before, so that case records each dialog that ever appears.
+
+const ONE = { myDay: true, card: true };
+const oneDialog = (page: Page, org: string) => page.getByRole("dialog", { name: `Welcome to ${org}` });
+
+test.describe("one welcome dialog (OB-4)", () => {
+  const ORG = (MEMBER as { organization: { display_name: string } }).organization.display_name;
+
+  test("a founder sees one dialog, then My Day with the card that invites", async ({ page }) => {
+    const store = await stub(page, EMPTY, { me: FOUNDER, ...ONE });
+    await page.goto("/?welcome=new-org");
+    const welcome = oneDialog(page, ORG);
+    await expect(welcome).toBeVisible();
+    await expect(welcome).toContainText("What will you do most here?");
+    await expect(welcome.getByRole("button", { name: /Run the company/ })).toBeFocused();
+    await welcome.getByRole("button", { name: /Build and ship the work/ }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 1_000 });
+    await expect(page).toHaveURL(/localhost:\d+\/$/);
+    await expect(page.getByTestId("get-started-step-invite_team")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    // One write: the answer, with its default apps.
+    expect(store.puts).toHaveLength(1);
+    expect(store.puts[0]).toMatchObject({ preset: "engineer", answered: "answered" });
+    expect((store.puts[0] as { pins: string[] }).pins).toEqual(expect.arrayContaining(ENGINEER_STARS));
+  });
+
+  test("an invited member sees the same one dialog", async ({ page }) => {
+    const store = await stub(page, EMPTY, ONE);
+    await page.goto("/");
+    await oneDialog(page, ORG).getByRole("button", { name: /Build and ship the work/ }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(store.puts).toEqual([{ ...EMPTY, preset: "engineer", answered: "answered", pins: ENGINEER_DEFAULTS, known: KNOWN }]);
+  });
+
+  const ways: Array<[string, (page: Page) => Promise<void>]> = [
+    ["the header's X", (page) => oneDialog(page, ORG).getByRole("button", { name: "Close" }).click()],
+    ["Escape", (page) => page.keyboard.press("Escape")],
+    ["Skip for now", (page) => oneDialog(page, ORG).getByRole("button", { name: "Skip for now" }).click()],
+  ];
+  for (const [name, leave] of ways) {
+    test(`on a slow server, ${name} closes the founder's dialog at once`, async ({ page }) => {
+      await stub(page, EMPTY, { me: FOUNDER, ...ONE });
+      await page.goto("/?welcome=new-org");
+      await expect(oneDialog(page, ORG)).toBeVisible();
+      await page.route("**/*", (route) => (route.request().headers()["rsc"] === "1" ? undefined : route.fallback()));
+      await leave(page);
+      await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 1_000 });
+      await expect(page).toHaveURL(/localhost:\d+\/$/);
+    });
+  }
+
+  test("a founder who answered before gets no dialog, and the mark leaves the address", async ({ page }) => {
+    await stub(page, { ...EMPTY, answered: "skipped" }, { me: FOUNDER, ...ONE });
+    await page.addInitScript(() => {
+      const seen: string[] = [];
+      (window as unknown as { dialogsSeen: string[] }).dialogsSeen = seen;
+      new MutationObserver((changes) => {
+        for (const change of changes)
+          for (const node of change.addedNodes)
+            if (node instanceof Element && (node.matches('[role="dialog"]') || node.querySelector('[role="dialog"]')))
+              seen.push(node.textContent ?? "");
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto("/?welcome=new-org");
+    await expect(page.getByTestId("get-started")).toBeVisible();
+    await expect(page).toHaveURL(/localhost:\d+\/$/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { dialogsSeen: string[] }).dialogsSeen)).toEqual([]);
+  });
+
+  test("a long company name wraps in the title, and is not cut", async ({ page }) => {
+    const long = "Hathi Laboratories International Manufacturing and Research Private Limited";
+    await page.setViewportSize({ width: 390, height: 844 });
+    await stub(page, EMPTY, { me: { ...MEMBER, organization: { ...MEMBER.organization, display_name: long } }, ...ONE });
+    await page.goto("/");
+    const title = oneDialog(page, long).getByText(`Welcome to ${long}`);
+    await expect(title).toBeVisible();
+    // Each line of the name is inside the box that would cut it.
+    expect(await title.evaluate((el) => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth)).toBe(true);
+    expect(await title.evaluate((el) => el.getClientRects().length)).toBeGreaterThan(1);
+  });
+
+  test("Change my layout keeps the question and the apps step", async ({ page }) => {
+    await stub(page, { ...EMPTY, answered: "skipped" }, ONE);
+    await page.goto("/");
+    await expect(page.getByTestId("get-started")).toBeVisible();
+    await page.locator("[data-account-trigger]").click();
+    await page.getByRole("button", { name: "Change my layout" }).click();
+    await question(page).getByRole("button", { name: /Build and ship the work/ }).click();
+    await expect(appsStep(page)).toBeVisible();
   });
 });
 

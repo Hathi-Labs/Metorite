@@ -210,9 +210,10 @@ SAMPLES = {
     "manifest": "knowledge.list_pages",
     "logic": "logic:totals",
     "mcp": "mcp:github.get_issue",
+    "app_export": f"app:{WORKFLOW}.visit.list",
 }
 
-SOURCES = ("object", "manifest", "integration", "workflow", "logic", "mcp")
+SOURCES = ("object", "manifest", "integration", "workflow", "logic", "mcp", "app_export")
 CLASSES = ("A", "B", "C", "X", None)
 
 
@@ -222,7 +223,7 @@ def test_a_new_source_needs_a_preview_decision():
     assert set(get_args(get_type_hints(UsesRef)["source"])) == set(SOURCES)
     assert set(SAMPLES) == set(SOURCES)
     assert set(_USES_RE.groupindex) == {"obj", "op", "integ", "wf", "app", "appop", "logic",
-                                        "mcp_server", "mcp_tool"}
+                                        "mcp_server", "mcp_tool", "xpkg", "xobj", "xop"}
     for source, uses in SAMPLES.items():
         ref = parse_uses(uses)
         assert ref is not None and ref.source == source
@@ -248,6 +249,11 @@ EXPECTED = {
     # class A with the switch (test_refusal_for_with_the_live_switch).
     ("mcp", "A"): "source_not_open", ("mcp", "B"): "source_not_open",
     ("mcp", "C"): "source_not_open", ("mcp", "X"): "class_x",
+    # BRAIN-9a: a read of the records of another app of this org. It is a database read
+    # as the member, so a preview runs it as it runs object:visit.list, and it sends
+    # nothing. The grammar holds a list and a get only, and the door sets class A only.
+    ("app_export", "A"): None, ("app_export", "B"): None,
+    ("app_export", "C"): None, ("app_export", "X"): "class_x",
 }
 
 

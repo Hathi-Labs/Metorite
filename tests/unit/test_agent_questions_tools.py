@@ -361,3 +361,18 @@ def test_the_withdrawn_mark_alone_stops_a_replay_from_counting(monkeypatch) -> N
     approve(monkeypatch)
     said = _run(skill_projects.answer_agent_question(RUN, answer="x"))
     assert "Already answered" not in said
+
+
+def test_the_receipt_of_a_question_with_line_breaks_holds_no_mark(monkeypatch) -> None:
+    """Task 4894. The break mark is for the card only. Mutation: pass ``asks``
+    to ``_outcome`` -> red."""
+    from skill_projects.writes import CARD_LINE_BREAK
+
+    run = _open_run()
+    run["run"]["open_elicitation"]["content"]["body"] = "Which nozzle size?\n- small\n- large"
+    _gateway(monkeypatch, run=run)
+    asked = approve(monkeypatch)
+    said = _run(skill_projects.answer_agent_question(RUN, option_ids="a"))
+    assert CARD_LINE_BREAK in asked[0]["context"]
+    assert CARD_LINE_BREAK not in said and CARD_LINE_BREAK not in asked[0]["detail"]
+    assert "Which nozzle size? - small - large" in said

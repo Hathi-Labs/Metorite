@@ -194,6 +194,20 @@ describe("checkDraft, the card list (LOOK-2c)", () => {
  * Mutation 5: drop the hot test of `checkAccess`. "refuses a where on a cold person field" turns red.
  * Mutation 6: drop the type test. "refuses a where on a field that is not a person" turns red.
  */
+describe("checkDraft, the copy mark of an export (BRAIN-9c)", () => {
+  // The twin of `test_a_copy_mark_is_the_value_true_or_no_key`. Mutation: drop the check of `copy` -> red.
+  const give = (entry: Record<string, unknown>) => ({ ...ok, exports: [{ object: "m", fields: ["t"], ...entry }] });
+
+  it("takes true or no key", () => {
+    expect(checkDraft(give({}))).toEqual([]);
+    expect(checkDraft(give({ copy: true }))).toEqual([]);
+  });
+
+  it.each([false, 1, "true", null, 0, []])("refuses %j", (copy) => {
+    expect(only(give({ copy }), "error")).toEqual(["$.exports[0].copy"]);
+  });
+});
+
 describe("checkDraft, the row rules of C8a", () => {
   const slip = (access: unknown[], fields?: unknown[]) => ({
     ...ok,
@@ -389,12 +403,12 @@ describe("a notes object (D22b-1)", () => {
 describe("the sensitivity table that both twins read (SHARE-2a)", () => {
   // Mutation: drop the `checkSensitivity` call in `checkDraft`. Each case with a path turns red.
   const table = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/studio_sensitivity_cases.json", import.meta.url), "utf8")) as {
-    cases: { name: string; at: string[]; objects: Record<string, unknown>[] }[];
+    cases: { name: string; at: string[]; objects: Record<string, unknown>[]; actions?: unknown[]; views?: unknown[]; exports?: unknown[] }[];
   };
   const head = { studio: 1, id: "pay_app", name: "Pay", purpose: "Pay runs.", roles: ["hr"], actions: [], views: [] };
 
   it.each(table.cases.map((c) => [c.name, c] as const))("%s", (_name, c) => {
-    const found = checkDraft({ ...head, objects: c.objects }).filter((p) => p.severity === "error").map((p) => p.path);
+    const found = checkDraft({ ...head, ...c }).filter((p) => p.severity === "error").map((p) => p.path);
     expect([...new Set(found)].sort()).toEqual(c.at);
   });
 });

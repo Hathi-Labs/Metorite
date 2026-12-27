@@ -354,6 +354,7 @@ class TestTheFeatureGate:
                                       "email": "absent", "providers": "absent",
                                       "integrations": "absent", "studio_timers": "absent",
                                       "studio_connections": "absent", "mcp_health": "absent",
+                                      "whatsapp_numbers": "absent",
                                       "crm_forms": "absent"}}
         assert fakes.calls == []
 
@@ -577,6 +578,7 @@ class TestTheAnswer:
                                      "email": "ok", "providers": "absent",
                                      "integrations": "absent", "studio_timers": "absent",
                                      "studio_connections": "absent", "mcp_health": "absent",
+                                     "whatsapp_numbers": "absent",
                                      "crm_forms": "absent"}
 
 
@@ -853,6 +855,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio_connections") == "absent"
         # CSY-12: `mcp_health` is absent without `integrations:manage`.
         assert answer["sources"].pop("mcp_health") == "absent"
+        # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
+        assert answer["sources"].pop("whatsapp_numbers") == "absent"
         # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
@@ -866,6 +870,8 @@ class TestAFailingAppIsLeftOut:
         assert answer["sources"].pop("studio_timers") == "absent"
         assert answer["sources"].pop("studio_connections") == "absent"
         assert answer["sources"].pop("mcp_health") == "absent"
+        # WA-C4b: `whatsapp_numbers` is absent while WHATSAPP_REAUTH_ORGS is off.
+        assert answer["sources"].pop("whatsapp_numbers") == "absent"
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
@@ -1607,7 +1613,9 @@ class TestTheConnectionAskSource:
         assert order.index("integrations") == order.index("studio_connections") - 1
         # CSY-12: `mcp_health` sits between `studio_connections` and `studio`.
         assert order.index("studio_connections") == order.index("mcp_health") - 1
-        assert order.index("mcp_health") == order.index("studio") - 1
+        # WA-C4b: `whatsapp_numbers` sits between `mcp_health` and `studio`.
+        assert order.index("mcp_health") == order.index("whatsapp_numbers") - 1
+        assert order.index("whatsapp_numbers") == order.index("studio") - 1
         assert order[-1] == "approvals"
 
 
@@ -1956,8 +1964,17 @@ class TestTheTimerBell:
             {"name": "claim", "fields": [{"key": k} for k in ("due", "agent", "state")]},
             {"name": "slim", "fields": [{"key": k} for k in ("due", "agent")]},
         ]})
-        owned = packages_store.Package.__new__(packages_store.Package)
-        assert timer_bell.reach(owned) is objects_store.OWNER_READ
+        def owned(status: str, paused_at: datetime | None = None) -> packages_store.Package:
+            pkg = packages_store.Package.__new__(packages_store.Package)
+            object.__setattr__(pkg, "status", status)
+            object.__setattr__(pkg, "paused_at", paused_at)
+            return pkg
+
+        assert timer_bell.reach(owned("draft")) is objects_store.OWNER_READ
+        assert timer_bell.reach(owned("live")) is objects_store.OWNER_READ
+        # Task 6798: a paused and an archived app give their owner no row.
+        assert timer_bell.reach(owned("live", datetime.now(UTC))) is None
+        assert timer_bell.reach(owned("archived")) is None
         assert timer_bell.reach(app) is app
         for other in (None, True, "a", object()):
             assert timer_bell.reach(other) is None

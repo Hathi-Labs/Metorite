@@ -166,6 +166,7 @@ export default function EmailPage() {
     notifyTaskCaptured,
     pendingChatPrompt,
     error,
+    sentDraftNotice,
     authErrors,
     fetchAccounts,
     refreshAccounts,
@@ -841,6 +842,7 @@ export default function EmailPage() {
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
             quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
+            kind: "reply",
           });
           break;
         }
@@ -858,6 +860,7 @@ export default function EmailPage() {
             subject: email.subject.startsWith("Re:") ? email.subject : `Re: ${email.subject}`,
             quote: `On ${email.receivedAt ?? NO_DATE}, ${email.from.name} wrote:\n> ${quoteSrc.replace(/\n/g, "\n> ")}`,
             replyToMessageId: email.providerMessageId,
+            kind: "reply",
           });
           break;
         }
@@ -868,6 +871,7 @@ export default function EmailPage() {
             to: "",
             subject: email.subject.startsWith("Fwd:") ? email.subject : `Fwd: ${email.subject}`,
             quote: `---------- Forwarded message ----------\nFrom: ${email.from.name} <${email.from.email}>\nDate: ${email.receivedAt ?? NO_DATE}\nSubject: ${email.subject}\n\n${quoteSrc}`,
+            kind: "forward",
           });
           break;
         }
@@ -1081,9 +1085,9 @@ export default function EmailPage() {
       )}
 
       {/* Error banner — only for non-onboarding errors */}
-      {error && accounts.length > 0 && (
+      {(sentDraftNotice || error) && accounts.length > 0 && (
         <div className="absolute top-2 left-1/2 -translate-x-1/2 z-50 bg-destructive text-destructive-foreground text-xs px-4 py-2 rounded-lg shadow-lg flex items-center gap-2">
-          <span>{error}</span>
+          <span role="alert">{sentDraftNotice || error}</span>
           <button
             onClick={() => useEmailStore.getState().clearError()}
             className="underline hover:no-underline"
@@ -1633,6 +1637,7 @@ export default function EmailPage() {
         defaultSubject={composeDefaults?.subject}
         defaultCc={composeDefaults?.cc}
         replyToBody={composeDefaults?.replyToBody}
+        kind={composeDefaults?.kind}
         keptBody={composeDefaults?.keptBody}
         unsavedEdit={composeDefaults?.unsavedEdit}
         aiFilled={composeDefaults?.aiFilled}

@@ -32,7 +32,11 @@
       {
         "kind": "point",
         "anchor": "home.my-day",
-        "say": "Your day starts here."
+        "say": "Your day starts here.",
+        "also": {
+          "anchor": "home.get-started",
+          "say": "The card lists the setup steps left."
+        }
       },
       {
         "kind": "point",

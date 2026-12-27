@@ -20,6 +20,7 @@ import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import { accentForSlot } from "@/lib/categorical";
 
 import type { ProjectRow } from "../lib/api";
 import {
@@ -29,7 +30,23 @@ import {
   joinHint,
   matching,
 } from "../lib/myProjects";
-import { nodeKind } from "../lib/tree";
+import { isTrueRoot, nodeKind, spaceMarker } from "../lib/tree";
+
+/** The icon that the sidebar draws for this row, so a space looks the same. */
+function RowGlyph({ node }: { node: ProjectRow }) {
+  if (isTrueRoot(node)) {
+    const marker = spaceMarker(node);
+    return (
+      <Icon name={marker.icon} className={`h-4 w-4 shrink-0 ${accentForSlot(marker.slot).text}`} />
+    );
+  }
+  return (
+    <Icon
+      name={nodeKind(node) === "folder" ? "Folder" : "FolderKanban"}
+      className="h-4 w-4 shrink-0 text-muted-foreground"
+    />
+  );
+}
 
 export function BrowseView({
   rows,
@@ -75,10 +92,7 @@ export function BrowseView({
         <ul className="max-h-[50vh] overflow-y-auto">
           {shown.map((row) => (
             <li key={row.node.id} className="flex min-h-11 items-center gap-2.5 py-1">
-              <Icon
-                name={nodeKind(row.node) === "folder" ? "Folder" : "FolderKanban"}
-                className="h-4 w-4 shrink-0 text-muted-foreground"
-              />
+              <RowGlyph node={row.node} />
               <button
                 type="button"
                 onClick={() => onOpen(row.node)}

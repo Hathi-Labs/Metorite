@@ -22,6 +22,7 @@ import Button from "@/components/ui/Button";
 import AssistantToggle from "@/components/AssistantToggle";
 import { AppSearchButton, AppTopBar } from "@/components/AppTopBar";
 import { ShellJob } from "@/lib/shell/doJob";
+import { visibleName } from "@/components/inviteAddresses";
 import { CHAT_HREF, OPEN_CHAT_JOB } from "@/lib/runActivity";
 import { askRailSession } from "@/lib/railSessions";
 import { PROJECTS_AGENT } from "@/lib/projectsAgent";
@@ -229,7 +230,9 @@ import { invalidate } from "@/lib/dataCache";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import {
   SAVED_VIEW_POSITION,
+  dropBoardView,
   optimisticDrop,
+  openBoardId,
   orderBearingView,
   type planDrop,
 } from "./lib/board";
@@ -320,6 +323,7 @@ import {
   buildRequest,
   clickSelect,
   describeOutcome,
+  soleProject,
   prune,
   visibleIds,
 } from "./lib/selection";
@@ -347,7 +351,8 @@ import {
   groupByPath,
   splitArchived,
 } from "./lib/archivedRoots";
-import { archiveBar } from "./lib/archiveBar";
+import { archiveBar, restoreFailedTitle } from "./lib/archiveBar";
+import { rootOf } from "./lib/useTaskById";
 import { lanesAfter, planShowView } from "./lib/chatView";
 import ReportsView from "./components/ReportsView";
 import { QuestionsView } from "./components/QuestionsView";
@@ -1218,6 +1223,8 @@ function ProjectsWorkspace() {
   /** #918. Moves on each `loadProject`, so a column read of the old
    *  question drops its rows. */
   const readGen = useRef(0);
+  // The order board of each project that this page opened (`openBoardId`).
+  const [knownBoards, setKnownBoards] = useState<Record<string, string | null>>({});
   /**
    * How many tasks are on the shelf for the board in view, or null.
    *
@@ -1441,9 +1448,25 @@ function ProjectsWorkspace() {
         label: string;
         /** The level the new node will occupy — it picks the row's glyph. */
         level: NodeLevel;
+        /** A name that the chat filled in (OB-5). */
+        name?: string;
+        /** The chat or a filled link opened the row (OB-5). */
+        suggested?: boolean;
+        /** The name of the last create that was sent. The row starts with it again. */
+        refused?: string;
+        /** Which press opened the row. A new press of the member starts an empty row. */
+        opened?: number;
       }
     | undefined
   >(undefined);
+  const draftsOpened = useRef(0);
+  /** True while the create of a node runs (`submitProject`). */
+  const nodeSaving = useRef(false);
+  const [nodeBusy, setNodeBusy] = useState(false);
+  /** Open or close the draft row. While a create runs, its row stays, so no typed name is lost. */
+  const changeDraft = (next: typeof creating) => {
+    if (!nodeSaving.current) setCreating(next && { ...next, opened: ++draftsOpened.current });
+  };
   const [newTask, setNewTask] = useState("");
   const [treeKey, setTreeKey] = useState(0);
   // The subtree roll-up for the current selection, and the space whose
@@ -2193,9 +2216,10 @@ function ProjectsWorkspace() {
             key: `project-archive:${project.id}`,
             loading: `Restoring ${project.name}…`,
             success: () => `Restored ${project.name}`,
-            error: "Couldn't restore the project. Check your connection and try again.",
+            error: restoreFailedTitle,
           }
-        );
+          // The toast shows the refusal, so this only ends the rejection.
+        ).catch(() => {});
       },
       onRename: (project, name) => {
         void toast.promise(
@@ -2607,20 +2631,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
             }}
             onOpenSettings={setSettingsFor}
             onMove={setMovingNode}
             onDropNode={dropNode}
             onNewSpace={() => {
-              setCreating({
+              changeDraft({
                 parent: null, kind: "project",
                 label: "New space", level: "space",
               });
             }}
             creating={treeDraft}
             onCommitCreate={(name) => void submitProject(name)}
-            onCancelCreate={() => setCreating(undefined)}
+            onCancelCreate={() => changeDraft(undefined)}
             onPicked={() => setSheet(null)}
             actions={treeMenuActions}
             onManageStatuses={manageSpace(setManagingStatuses)}
@@ -2648,7 +2672,13 @@ function ProjectsWorkspace() {
     // closes. Without it, the "+" in the drawer drew nothing: the snapshot
     // kept the tree as it was before the tap (2026-10-10). AH-6: `showHome`
     // and `homeView.navEntry` re-inject the Dashboard entry and its state.
-  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
+    // `nodeBusy` re-injects when a create starts and ends, or the row in the
+    // drawer never says "Saving…", and it stays locked after a refusal.
+    // Task 6823: the values below `nodeBusy` stayed as they were when the
+    // sheet opened. Each one is a plain value or a memo, so none loops.
+  }, [isMobile, sheet, shownMode, selected, visibleRoots, navRoots, scope, creating, nodeBusy,
+    navCounts, questions.on, app, personal, pickerOn, treeMenuActions,
+    openDrawer, closeDrawer, modeOptions, showHome, homeView.navEntry]);
 
   // Dismissing the drawer from the outside (the backdrop, or the Menu tab
   // replacing the content) has to clear `sheet`, or the effect above reopens
@@ -2693,15 +2723,15 @@ function ProjectsWorkspace() {
    * first paint, and the cache answers every switch after it.
    */
   const boardViewId = useMemo(
-    () => orderBearingView(views)?.id ?? null,
-    [views]
+    () => openBoardId(views, selected?.id, knownBoards),
+    [views, selected?.id, knownBoards]
   );
 
   /**
    * D-PM-38 — the view that holds this member's Subtasks mode.
    *
    * The applied saved view, or else the project's own board view. Every
-   * project has one (`tree.py` seeds it), so a member who never saves a view
+   * node has one (`core.seed_order_board`, task 6725), so a member who never saves a view
    * still has the mode remembered per project, in their own overlay. `null`
    * only while the views read is in flight, and then `localSubtasks` holds it.
    */
@@ -2756,6 +2786,7 @@ function ProjectsWorkspace() {
     async (project: ProjectRow) => {
       // #918: a column read that started before this one is stale now.
       readGen.current += 1;
+      const gen = readGen.current;
       setError(null);
       // Filters travel to the server, never applied to the page after it
       // arrives: paging happens in SQL, so a filter applied here would return
@@ -2804,6 +2835,9 @@ function ProjectsWorkspace() {
           // and a shelf read that 500s must not blank a working board.
           read(shelfKey, () => projectsApi.tasks(shelfParams)).catch(() => null),
         ]);
+        // A newer read started, for another project, filter or board order. Its
+        // answer owns the screen, also when this one lands last (task 6725).
+        if (gen !== readGen.current) return;
         setStatuses(statusRes.rows);
         setTasks(taskRes.rows);
         setStatusCounts(countsOf(taskRes));
@@ -2818,6 +2852,7 @@ function ProjectsWorkspace() {
             : shelfRes?.total ?? null,
         );
       } catch (err) {
+        if (gen !== readGen.current) return;
         setError(String((err as Error).message));
         // ⚠️ Only blank what we had nothing for. Clearing rows we are already
         // showing turns a failed refresh into an empty board — the screen goes
@@ -2836,6 +2871,22 @@ function ProjectsWorkspace() {
   useEffect(() => {
     if (selected && !onMyTasks) void loadProject(selected);
   }, [selected, loadProject, onMyTasks]);
+
+  /**
+   * Read the open board again, after a write.
+   *
+   * A write ends some time after the member made it. By then the member can
+   * have another project open, or another filter, sort or view. So the reload
+   * asks what the page asks NOW, and never what it asked when the write
+   * started. `loadProject` from the closure of the write asks the old
+   * question, and its answer takes the screen (task 6725). Only the effect
+   * above and `refreshSurface` call `loadProject`. Fence: `board.test.ts`.
+   */
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
+  reloadRef.current = async () => {
+    if (selected) await loadProject(selected);
+  };
+  const reloadBoard = useCallback(() => reloadRef.current(), []);
 
   /**
    * Fetch the next page of tasks and add it to what is on screen.
@@ -3079,6 +3130,17 @@ function ProjectsWorkspace() {
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   refreshRef.current = refreshSurface;
 
+  /**
+   * After the Undo or Redo of a drag. The member can be on the calendar or the
+   * timeline by then, and going back to the board reads nothing. So the board
+   * is always read, and the month too while it is on screen (task 6789).
+   */
+  const afterDropRef = useRef<() => Promise<void>>(async () => {});
+  afterDropRef.current = async () => {
+    const month = mode === "calendar" || mode === "timeline";
+    await Promise.all([reloadBoard(), month ? loadMonth() : undefined]);
+  };
+
   // WS-27af — the assignee filter's options, accumulated from whatever has
   // been loaded. `mergeAssignees` returns the same array when nothing is new,
   // so this settles after the first load instead of re-rendering the bar.
@@ -3224,7 +3286,12 @@ function ProjectsWorkspace() {
     projectsApi
       .views(selected.id)
       .then((res) => {
-        if (live) setViews(res.rows);
+        if (!live) return;
+        setViews(res.rows);
+        const board = orderBearingView(res.rows)?.id ?? null;
+        setKnownBoards((known) =>
+          known[selected.id] === board ? known : { ...known, [selected.id]: board }
+        );
       })
       .catch(() => {
         // A board that works without its chips beats a board that refuses to
@@ -3406,6 +3473,7 @@ function ProjectsWorkspace() {
     setBulkBusy(true);
     setBulkNotice(null);
     try {
+      const before = tasks.filter((t) => picked.has(t.id));
       const outcome = await projectsApi.bulkEdit({
         ...request,
         task_ids: [...picked],
@@ -3419,7 +3487,8 @@ function ProjectsWorkspace() {
       // The selection is KEPT: a sweep is usually several passes over the same
       // set ("these fifty: status, then owner, then tag"), and clearing after
       // each would make the second pass a re-selection.
-      if (selected) await loadProject(selected);
+      await reloadBoard();
+      taskUndo.bulkAssigned(request, before, outcome.results, () => refreshRef.current());
     } catch (err) {
       setBulkNotice(String((err as Error).message));
     } finally {
@@ -3650,12 +3719,12 @@ function ProjectsWorkspace() {
         setApp(null);
       }
       setOpenTask(task);
-      if (selected && task.root_project_id === selected.id) {
+      if (selected && rootOf(task) === selected.id) {
         setPanelStatuses(statuses);
         return;
       }
       try {
-        const res = await projectsApi.statuses(task.root_project_id);
+        const res = await projectsApi.statuses(rootOf(task));
         setPanelStatuses(res.rows);
       } catch {
         // A panel with no status options is degraded but usable; failing to
@@ -4172,8 +4241,13 @@ function ProjectsWorkspace() {
    * keep a half-typed value after a cancel.
    */
   async function submitProject(name: string) {
-    if (!creating) return;
+    // One create at a time: a second press before the answer made a second node.
+    if (!creating || nodeSaving.current) return;
+    nodeSaving.current = true;
+    setNodeBusy(true);
     setError(null);
+    // Kept from the start of the create: the row can close and open again before a refusal.
+    setCreating((draft) => draft && { ...draft, refused: name });
     try {
       const created = await projectsApi.createProject({
         name,
@@ -4209,6 +4283,9 @@ function ProjectsWorkspace() {
       // The draft row is KEPT on failure, so the typing is not lost and the
       // refusal is visible beside the thing it refused.
       setError(String((err as Error).message));
+    } finally {
+      nodeSaving.current = false;
+      setNodeBusy(false);
     }
   }
 
@@ -4229,9 +4306,9 @@ function ProjectsWorkspace() {
       // assignees PUT the panel uses. Not a create-payload field: one write
       // path for assignment, and the ordinary flow is the point.
       if (prefillAssignee) {
-        await projectsApi.setAssignees(created.id, [prefillAssignee]);
+        await taskUndo.assignNew(created, [prefillAssignee], () => refreshRef.current());
       }
-      await loadProject(selected);
+      await reloadBoard();
     } catch (err) {
       setError(String((err as Error).message));
     }
@@ -5005,16 +5082,17 @@ function ProjectsWorkspace() {
         const asked = await subtaskComplete.changeStatus(task, status, statuses, async () => {
           if (!placed) {
             placed = true;
-            const rootViews = await projectsApi.views(task.root_project_id);
-            const board = orderBearingView(rootViews.rows);
+            const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
             if (board) await projectsApi.setPositions(board.id, writes);
           }
-          if (selected) await loadProject(selected);
+          // The Undo of the hook runs this reload too.
+          await afterDropRef.current();
         });
         if (asked) return;
       } catch (err) {
+        // The reload clears the error line first, so the reason comes after it.
+        await reloadBoard();
         setError(String((err as Error).message));
-        if (selected) await loadProject(selected);
         return;
       }
     }
@@ -5033,19 +5111,15 @@ function ProjectsWorkspace() {
           receipt: status
             ? `Moved to ${statuses.find((s) => s.id === status)?.name ?? "a new lane"}`
             : "Task moved",
-          after: async () => {
-            if (selected) await loadProject(selected);
-            else await refreshRef.current();
-          },
+          after: () => afterDropRef.current(),
         });
       }
-      const rootViews = await projectsApi.views(task.root_project_id);
-      const board = orderBearingView(rootViews.rows);
+      const board = await dropBoardView(task, selected?.id ?? null, projectsApi.views);
       if (board) await projectsApi.setPositions(board.id, writes);
-      if (selected) await loadProject(selected);
+      await reloadBoard();
     } catch (err) {
+      await reloadBoard();
       setError(String((err as Error).message));
-      if (selected) await loadProject(selected);
     }
   }
 
@@ -5155,6 +5229,11 @@ function ProjectsWorkspace() {
         kind: creating.kind,
         label: creating.label,
         level: creating.level,
+        name: creating.name,
+        suggested: creating.suggested,
+        refused: creating.refused,
+        opened: creating.opened,
+        busy: nodeBusy,
       }
     : null;
 
@@ -5641,7 +5720,7 @@ function ProjectsWorkspace() {
         // key drives fields and tags, and `loadProject` the lanes and tasks.
         onBoardStale={() => {
           setTreeKey((k) => k + 1);
-          if (selected) void loadProject(selected);
+          void reloadBoard();
         }}
       />
     </div>
@@ -5870,6 +5949,7 @@ function ProjectsWorkspace() {
         <BulkBar
           personLabels={personLabels}
           count={picked.size}
+          projectId={soleProject(tasks.filter((t) => picked.has(t.id)))}
           statuses={statuses}
           // The registry the two tag pickers suggest from — the same one the
           // task panel and the filter row read, so one tag is one colour and
@@ -5955,7 +6035,7 @@ function ProjectsWorkspace() {
           statuses={statuses}
           onOpenTask={(id) => void openTaskById(id)}
           onResolved={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6106,13 +6186,13 @@ function ProjectsWorkspace() {
               sort={tableSort}
               onSort={setTableSort}
               projectId={selected.id}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               onSaved={(fresh) =>
                 setTasks((current) =>
                   current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
                 )
               }
-              onReload={() => void loadProject(selected)}
+              onReload={() => void reloadBoard()}
               onSelect={(task) => void openWithStatuses(task)}
             />
           ) : mode === "board" ? (
@@ -6148,11 +6228,11 @@ function ProjectsWorkspace() {
               projectName={projectName}
               projectId={selected.id}
               shownFields={shownFields}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               // A rename writes one title and the board must redraw it. Same
               // answer as `onCreated` today; a separate prop because they are
               // separate events (see TaskBoard's Props).
-              onRenamed={() => void loadProject(selected)}
+              onRenamed={() => void reloadBoard()}
               onArchive={(taskId, archived) =>
                 void setTaskArchived(taskId, archived)
               }
@@ -6200,7 +6280,7 @@ function ProjectsWorkspace() {
               taskTypes={taskTypes}
               projectId={selected.id}
               shownFields={shownFields}
-              onCreated={() => void loadProject(selected)}
+              onCreated={() => void reloadBoard()}
               selected={picked}
               onToggle={toggleSelection}
               // The list builds the next selection from the rows it DRAWS
@@ -6321,7 +6401,7 @@ function ProjectsWorkspace() {
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else if (selected) void loadProject(selected);
+        else void reloadBoard();
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6380,9 +6460,15 @@ function ProjectsWorkspace() {
       />
       <ShellJob
         id="new-project"
-        ready={!loading && mountSettled}
-        onOpen={() => {
-          setCreating({ parent: null, kind: "project", label: "New space", level: "space" });
+        ready={!loading && mountSettled && !nodeBusy}
+        onOpen={(f) => {
+          // OB-5: the chat may fill the name. The member saves the row.
+          // The chat's link says `fill.by=chat`, so a link with no name counts too.
+          const name = visibleName(f.name) || undefined;
+          const suggested = f.by !== undefined || f.name !== undefined;
+          // The link always opens a new row, also in place of a refused one: a row that
+          // is out of sight must never make "New project" do nothing.
+          changeDraft({ parent: null, kind: "project", label: "New space", level: "space", name, suggested });
           if (isMobile) setSheet("tree");
           else setRailOpen(true);
         }}
@@ -6462,7 +6548,7 @@ function ProjectsWorkspace() {
         onClose={() => setAskingTasks(null)}
         onFinished={() => {
           // Each started run is a pill on its card: read the project again.
-          if (selected) void loadProject(selected);
+          void reloadBoard();
         }}
       />
 
@@ -6681,7 +6767,7 @@ function ProjectsWorkspace() {
           // A rename or merge rewrites task rows, so the board is stale until
           // it reloads — the chips would otherwise show a name no card carries.
           onTasksTouched={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6698,7 +6784,7 @@ function ProjectsWorkspace() {
           // lane, and a rename changes what every card reads. Either way the
           // task rows on screen are stale until they reload.
           onTasksTouched={() => {
-            if (selected) void loadProject(selected);
+            void reloadBoard();
           }}
         />
       ) : null}
@@ -6953,20 +7039,20 @@ function ProjectsWorkspace() {
                 openTemplatePicker(parent, option.level);
                 return;
               }
-              setCreating({ parent, kind: option.kind, label: option.label, level: option.level });
+              changeDraft({ parent, kind: option.kind, label: option.label, level: option.level });
               }}
               onOpenSettings={setSettingsFor}
               onMove={setMovingNode}
               onDropNode={dropNode}
               onNewSpace={() => {
-                setCreating({
+                changeDraft({
                   parent: null, kind: "project",
                   label: "New space", level: "space",
                 });
               }}
                 creating={treeDraft}
               onCommitCreate={(name) => void submitProject(name)}
-              onCancelCreate={() => setCreating(undefined)}
+              onCancelCreate={() => changeDraft(undefined)}
               actions={treeMenuActions}
               onManageStatuses={manageSpace(setManagingStatuses)}
               onManageFields={manageSpace(setManagingFields)}

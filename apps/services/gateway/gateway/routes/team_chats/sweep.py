@@ -3,7 +3,8 @@
 Spec: ``project-docs/specs/team_chats.md`` §7.2 item 8 and D-TCH-6. An admin
 picks how long the org keeps the messages of a group
 (``team_channels.keep_days``). Each hour this sweep deletes the messages that
-are older. NULL means "until I remove the group", so it deletes nothing there.
+are older. It also deletes the old rows of the answers of Mira, which hold no
+text (FO-71b). NULL means "until I remove the group", so it deletes nothing there.
 
 Rules that must stay true:
 
@@ -15,6 +16,9 @@ Rules that must stay true:
   reads the period of the group again, so an admin who makes the period
   longer stops it at once. The SQL is in ``team_channels/chat_admin.py``. The
   package opens no session, so the loop is here.
+* The same pass then deletes the objects of the files that went (FILES-1a,
+  §7.15.4). ``group_files.sweep_objects`` holds the rules. It runs after the
+  messages of every org, so a store that fails or hangs stops no delete there.
 * A log line holds counts and ids only.
 
 The gateway lifespan (``main.py``) starts it and stops it.
@@ -30,7 +34,8 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.db import mark_background
 from gateway.db import tenant_session
-from gateway.team_channels import chat_admin
+from gateway.routes.team_chats import group_files
+from gateway.team_channels import answers, chat_admin
 
 _log = get_logger("gateway.team_chats.sweep")
 
@@ -51,6 +56,7 @@ async def sweep_org(organization_id: str) -> int:
     """Delete the old messages of ONE org. Returns the count."""
     async with tenant_session(organization_id) as db:
         periods = await chat_admin.periods(db)
+        await answers.delete_old(db)
     deleted = 0
     for channel_id, days in periods:
         for _ in range(MAX_BATCHES):
@@ -67,15 +73,23 @@ async def sweep_once() -> int:
     # Inside the function: the package of the WhatsApp routes is heavy.
     from gateway.routes.whatsapp.org_events import _organization_ids
 
-    deleted = 0
-    for org in await _organization_ids():
+    deleted = objects = 0
+    orgs = await _organization_ids()
+    for org in orgs:
         try:
             deleted += await sweep_org(org)
         except Exception as exc:
             _log.warning("team_chats.sweep_org_failed", organization_id=org,
                          error_type=type(exc).__name__)
-    if deleted:
-        _log.info("team_chats.swept", rows=deleted)
+    # After the messages of EVERY org: a store that hangs delays no delete above.
+    for org in orgs:
+        try:
+            objects += await group_files.sweep_objects(org)
+        except Exception as exc:
+            _log.error("team_chats.sweep_files_failed", organization_id=org,
+                       error_type=type(exc).__name__)
+    if deleted or objects:
+        _log.info("team_chats.swept", rows=deleted, objects=objects)
     return deleted
 
 

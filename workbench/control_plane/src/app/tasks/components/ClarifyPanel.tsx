@@ -1061,7 +1061,7 @@ export function ClarifyPanel({
           {sortOf(proposal.disposition) === "actionable" && !bigSuggestion && (
             <p className="mt-1.5 text-sm text-foreground">
               <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
-                {proposal.disposition === "PROJECT" ? "First action" : "Next action"}
+                {TASK_WORDS.toDoFirst}
               </span>
               <br />
               {proposal.nextAction}
@@ -1101,7 +1101,7 @@ export function ClarifyPanel({
           {bigSuggestion && (
             <div className="mt-2.5 flex flex-col gap-1.5">
               <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Next actions to create
+                Steps to create
               </span>
               <SubtaskEditor value={subtasks} onChange={setSubtasks} numbered />
             </div>
@@ -1223,7 +1223,7 @@ export function ClarifyPanel({
                   </SubField>
                 )}
 
-                <SubField label={size === "project" ? "First next action" : "Next action"}>
+                <SubField label={TASK_WORDS.toDoFirst}>
                   <input
                     value={nextAction}
                     onChange={(e) => setNextAction(e.target.value)}

@@ -93,4 +93,3 @@ async def put_my_scope(
         )
     await write_member_settings(_uid(user), {"projects_scope": payload.scope})
     return {"scope": payload.scope}
-

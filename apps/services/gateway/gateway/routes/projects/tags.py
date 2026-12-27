@@ -491,7 +491,7 @@ async def patch_tag(
                     raise HTTPException(
                         status_code=409,
                         detail=f"'{clash.name}' already exists "
-                               f"{await _where_tag_lives(db, clash)}. Renaming "
+                               f"{await _where_tag_lives(db, vis, clash)}. Renaming "
                                f"'{existing.name}' onto it would merge the two on "
                                f"every task that wears either.",
                     )
@@ -678,8 +678,12 @@ async def delete_tag(
         }
 
 
-async def _where_tag_lives(db: Any, row: Any) -> str:
+async def _where_tag_lives(db: Any, vis: Any, row: Any) -> str:
     """"in 'Bootloader'", or "organization-wide". For one refusal message.
+
+    A person who may edit the tags of the organization can hold no
+    ``data:org:read``. So the name is read through the caller's visibility,
+    and a hidden space is not named (task 6656, §14.9 rule 4).
 
     A second point read rather than a ``LEFT JOIN`` on the clash query, and the
     join is the one this replaced. The collision path is rare, the name is only
@@ -690,10 +694,13 @@ async def _where_tag_lives(db: Any, row: Any) -> str:
     if row.project_id is None:
         return "organization-wide"
     found = (await db.execute(
-        text("SELECT name FROM pm_projects WHERE id = CAST(:pid AS uuid)"),
-        {"pid": str(row.project_id)},
+        text("SELECT name FROM pm_projects WHERE id = CAST(:pid AS uuid) "
+             f"AND {vis.project_clause()}"),
+        {"pid": str(row.project_id), **vis.params},
     )).fetchone()
-    return f"in '{found.name}'" if found is not None else "in another project"
+    if found is None:
+        return "in a space that is not visible to you"
+    return f"in '{found.name}'"
 
 
 async def _rewrite(db: Any, owner: Any, before: str, after: str) -> int:

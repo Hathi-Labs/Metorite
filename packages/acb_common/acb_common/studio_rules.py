@@ -615,6 +615,12 @@ def _parse_guard(rule: str, value: Any) -> tuple[Atom, ...]:
     return tuple(_parse_atom(rule, a) for a in value)
 
 
+def parse_guard(rule: str, value: Any) -> tuple[Atom, ...]:
+    """The guard *value* outside a state machine, by the one grammar (BRAIN-5f:
+    the condition of a workflow trigger). Raises :class:`ConstraintError`."""
+    return _parse_guard(rule, value)
+
+
 def _parse_move(rule: str, spec: Any) -> Move:
     if not isinstance(spec, Mapping):
         raise ConstraintError(rule, f"Rule `{rule}`: a move is an object with `from` and `to`.")
@@ -962,6 +968,14 @@ def _fit_atom(rule: Rule, atom: Atom, by_key: Mapping[str, FieldSpec]) -> None:
             raise ConstraintError(
                 rule.name, f"Rule `{rule.name}`: a guard value for field `{field.key}` must be a "
                 "value of that field, written as the store keeps it.")
+
+
+def check_guard_fits(rule: str, guard: Sequence[Atom], fields: Sequence[FieldSpec]) -> None:
+    """Refuse a guard of :func:`parse_guard` that does not fit *fields*, by the
+    rule of a state machine. Raises :class:`ConstraintError`."""
+    by_key = {f.key: f for f in fields}
+    for atom in guard:
+        _fit_atom(Rule(rule, STATE_MACHINE), atom, by_key)
 
 
 def _fit_machine(rule: Rule, by_key: Mapping[str, FieldSpec]) -> None:
@@ -1333,14 +1347,14 @@ def guard_holds(guard: Sequence[Atom], data: Mapping[str, Any]) -> bool:
     return all(_atom_holds(a, data) for a in guard)
 
 
-def _states(rule: Rule) -> set[str]:
+def states_of(rule: Rule) -> set[str]:
     """The states that the machine declares."""
     return {str(rule.initial)} | {s for m in rule.moves for s in (m.from_state, m.to_state)}
 
 
 def _declared(rule: Rule, state: Any) -> str | None:
     """*state* when the machine declares it, else None. A refusal names no other."""
-    return state if isinstance(state, str) and state in _states(rule) else None
+    return state if isinstance(state, str) and state in states_of(rule) else None
 
 
 def _refuse_move(rule: Rule, object_name: str, old: Any, new: Any, why: str) -> MoveViolation:

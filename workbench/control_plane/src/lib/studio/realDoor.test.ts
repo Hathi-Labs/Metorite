@@ -620,7 +620,8 @@ describe("fix round 1: the body marker, the generic 500, the rule words, the kep
       fieldErrors: [{ field: "ingredients", message: "Line 1 of `ingredients`: Rule `total_ok` of object `formulation`: The lines must sum to 100 %." }],
     } });
     expect(res.ok).toBe(false);
-    // `ownMessage` starts at ^Rule, so it cannot strip the place. The sheet does it (`sheetModel.parentRuleMessage`).
+    // `ownMessage` starts at ^Rule, so it cannot strip the place. The sheet needs the place to mark its row, and it strips it
+    // (`sheetModel.parentRuleMessage`). A screen reads the sentence of the rule only (`screenMemberWords.ruleSentence`).
     expect(res.message).toBe("Line 1 of `ingredients`: Rule `total_ok` of object `formulation`: The lines must sum to 100 %.");
     expect(readRefusal(res.data).rule).toBe("total_ok");
     expect(ownMessage("Rule `a` of object `b`: Plain.")).toBe("Plain.");

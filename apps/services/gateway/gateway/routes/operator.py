@@ -93,6 +93,7 @@ from acb_auth.access import (
     mirror_membership_status,
     purge_identity_shadow,
 )
+from acb_auth.org_aliases import console_org_aliases
 from acb_common import get_logger
 from fastapi import APIRouter, Header, HTTPException
 from gateway.db import tenant_session as _tenant_session
@@ -227,44 +228,13 @@ def _require_operator_token(presented: str | None, act: str) -> None:
         raise HTTPException(status_code=403, detail="act not enabled on this deployment")
 
 
-#: One entry of ``GATEWAY_OPERATOR_ORG_ALIASES``: a Console slug, ``=``, and a
-#: tenant org id. The slug grammar is the signup grammar (lower case, a
-#: DNS-label shape), and the id is a lower-case UUID.
-_ALIAS_ENTRY_RE = re.compile(
-    r"^([a-z0-9](?:[a-z0-9-]{0,62}))="
-    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
-)
-
 _ORG_EXISTS_SQL = "SELECT id FROM organization WHERE id = CAST(:org AS uuid)"
 
 
-def _operator_org_aliases() -> dict[str, str]:
-    """The Console slug to tenant org id map of this deployment (task 6417).
-
-    **Why.** The operator console names an org by its CONSOLE slug. On most
-    boxes the tenant org has the same slug, because the slug joins the two
-    planes (CP-2b §6(k)). On Aroh production the first org of the box (Dewin)
-    has the tenant slug ``default``, and its Console org (the org of the org
-    key) has the slug ``dewin``. ``scripts/aroh_console_ai_arm.py`` joins
-    those two by the org id, not by the slug. So the member doors found no
-    tenant org for ``dewin``, and every seat for Dewin failed with a 404.
-
-    ``GATEWAY_OPERATOR_ORG_ALIASES`` is a server setting, ``slug=uuid``
-    entries separated by ``,`` or ``;``. Unset or blank is an empty map, so
-    Metorite does not change. A malformed entry is dropped, never guessed.
-    Read per request, as ``GATEWAY_OPERATOR_ACTS`` is.
-
-    R11 holds: the request names only the Console slug, as before. The
-    tenant org comes from this server-side map or from the slug lookup.
-    Fence: tests/unit/test_operator_org_alias.py.
-    """
-    raw = os.environ.get("GATEWAY_OPERATOR_ORG_ALIASES", "").strip()
-    out: dict[str, str] = {}
-    for entry in re.split(r"[,;\s]+", raw):
-        m = _ALIAS_ENTRY_RE.match(entry)
-        if m is not None:
-            out[m.group(1)] = m.group(2)
-    return out
+#: The Console slug to tenant org id map of this deployment (task 6417). It is
+#: the ONE shared map of ``acb_auth.org_aliases``, which the landing and the
+#: bootstrap sweep read too (SGN-1, task 6614).
+_operator_org_aliases = console_org_aliases
 
 
 async def _member_door_org_id(slug: str) -> str | None:
@@ -356,7 +326,14 @@ async def purge_organization(
     filters and rules, the Google grant, the Graph subscription and the Redis
     keys. The door waits ``TEARDOWN_WAIT_S`` at most, and the receipt carries
     the ``mailboxes`` counts. The plans never reach the receipt.
+
+    **The files of the WhatsApp groups (FILES-1a, team_chats.md §7.15.4).** Their
+    rows went with the org. LAST, after the teardown, the door deletes their
+    objects, for ``PURGE_WAIT_S`` at most. The receipt carries the ``files``
+    count, and ``complete`` is false when objects may stay.
     """
+    from gateway.routes.team_chats.group_files import purge_objects
+
     _require_operator_token(x_operator_token, "purge")
     if confirm != slug:
         raise HTTPException(
@@ -385,6 +362,8 @@ async def purge_organization(
     org_id = receipt.get("organization_id")
     if not plans or not org_id:
         receipt["mailboxes"] = TeardownCounts().model_dump()
+        if org_id:
+            receipt["files"] = await purge_objects(org_id)
         return receipt
     # EM-G11f1c (email_app_master_plan.md §12.3.13.9.2): the same teardown as
     # the member purge, after the commit. It goes LAST, after the log line,
@@ -396,6 +375,7 @@ async def purge_organization(
         org_id, plans, open_session=partial(_tenant_session, org_id),
         stop_loops=True, bump_owners=False)
     receipt["mailboxes"] = mailboxes.model_dump()
+    receipt["files"] = await purge_objects(org_id)
     return receipt
 
 

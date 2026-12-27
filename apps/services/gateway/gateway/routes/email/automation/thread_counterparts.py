@@ -110,8 +110,12 @@ _MAILBOXES_SQL = text("SELECT id::text AS id FROM email_accounts ORDER BY create
 #: mailbox, so it can expect one mail where 56,000 are. It then joins two
 #: lists of 35,000 threads row by row, and the run took more than 200 s with
 #: no statistics. With hash joins it takes about 3 s, with or without them.
-#: LOCAL: the setting ends with the transaction.
-_PLAN_SQL = text("SELECT set_config('enable_nestloop', 'off', true)")
+#: ``jit`` off: the first setting adds a huge number to the cost of the plan, so
+#: Postgres would compile the whole statement. That took 3.3 s for a mailbox of
+#: 30 mails, and the statement itself takes 2 ms (task 5747).
+#: LOCAL: both settings end with the transaction.
+_PLAN_SQL = text(
+    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
 
 _COUNT_SQL = text(
     f"SELECT w.outcome, count(*) AS n FROM ({THREAD_COUNTERPARTS_SQL}) AS w "

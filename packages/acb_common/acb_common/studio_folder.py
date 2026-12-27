@@ -28,7 +28,8 @@ and the same file map. The six format rules of §6.5 hold here:
    listed names, in path order. A listed name with no item is a problem.
 2. A view goes to ``data/<o>.json`` when its ``object`` or its
    ``source.object`` names the object ``o`` (and no other object). An action
-   goes there when its ``uses`` is ``object:<o>.<op>``.
+   goes there when its ``uses`` is ``object:<o>.<op>``. The join gives a record
+   view of that file that names no object the object ``o`` (S3e, task 6739).
 3. ``skill/SKILL.md`` has front matter with ``name`` and ``description``, each
    a JSON string. ``name`` is the name of the app, and the join ignores it.
 4. The stored paths ``screens/`` and ``modules/`` show as ``pages/`` and
@@ -38,7 +39,8 @@ and the same file map. The six format rules of §6.5 hold here:
 5. (The store) one save, one revision: ``packages_store.save_draft_tree``.
 6. The sha of a file is the SHA-256 of its UTF-8 text, and the base of a
    folder is :func:`tree_sha`. The split writes only the keys that exist, and
-   the join adds no default value.
+   the join adds no default value. The one exception is the object of rule 2,
+   and no split writes a view that needs it.
 
 Pure: no I/O, no gateway import. Fence: ``tests/unit/test_studio_folder.py``
 (the round trip, and no second join in the tree).
@@ -54,7 +56,12 @@ from dataclasses import dataclass, field
 from json.decoder import scanstring
 from typing import Any
 
-from acb_common.studio_manifest import held_targets, parse_uses, validate_manifest
+from acb_common.studio_manifest import (
+    ManifestError,
+    held_targets,
+    parse_uses,
+    validate_manifest,
+)
 from acb_common.studio_paths import AGENTS_FILE, LISTING_FILE, MODULES_DIR, SCREENS_DIR
 
 __all__ = [
@@ -72,6 +79,7 @@ __all__ = [
     "split_folder",
     "stored_path",
     "tree_sha",
+    "unbound_views",
 ]
 
 APP_FILE = "app.json"
@@ -102,6 +110,9 @@ _STEM = re.compile(r"[a-z][a-z0-9_-]{0,47}", re.ASCII)
 #: One step of a JSON path of A2: ``.key`` or ``[index]``.
 _PATH_STEP = re.compile(r"\.([^.\[\]]+)|\[(\d+)\]")
 _WS = " \t\n\r"
+#: The blocks that draw the records of one object (STU-MCP S3e, task 6739). A chart and a
+#: stat read an aggregate through their source, and a recordPdf has its own refusal in A2.
+_RECORD_BLOCKS = frozenset({"table", "form", "detail", "board", "calendar", "tree"})
 #: The keys of a data file that are not keys of the object.
 _OBJECT_LISTS = ("views", "actions")
 #: The kind of a part of the folder that holds its own items, by its folder.
@@ -552,6 +563,71 @@ def _text_id(item: Any) -> str | None:
     return found if isinstance(found, str) else None
 
 
+def _unbound(view: Any, uses: Mapping[str, Any]) -> bool:
+    """True for a view that draws records and names nothing that gives their object, so the
+    page shows none. It reads what ``viewObjectName`` of ``pageModel.ts`` reads: ``object``,
+    ``source.object``, and the ``object:<name>.<op>`` of ``source.action`` or ``submit``.
+    *uses* gives the ``uses`` of each action id. An action that is not in it counts as a
+    name, because A2 refuses it. A form of a logic action reads no object."""
+    if not isinstance(view, Mapping) or view.get("object"):
+        return False
+    block, source = view.get("block"), view.get("source") or {}
+    if not isinstance(block, str) or block not in _RECORD_BLOCKS:
+        return False
+    if not isinstance(source, Mapping) or source.get("object"):
+        return False
+    for key, action in (("source", source.get("action")), ("submit", view.get("submit"))):
+        if not action:
+            continue
+        if not isinstance(action, str) or action not in uses:
+            return False
+        ref = parse_uses(uses[action])
+        if ref is None or ref.source == "object":
+            return False
+        if ref.source == "logic" and key == "submit" and block == "form":
+            return False
+    return True
+
+
+def _no_source(view: Any) -> bool:
+    """True for a chart or a stat with no ``source.object`` and no ``source.action``."""
+    if not isinstance(view, Mapping) or view.get("block") not in ("chart", "stat"):
+        return False
+    source = view.get("source") or {}
+    return isinstance(source, Mapping) and not (source.get("object") or source.get("action"))
+
+
+def unbound_views(manifest: Mapping[str, Any]) -> list[ManifestError]:
+    """One problem for each view that shows nothing, because it names no object (S3e). A
+    save takes such a view, because a member can add the object later. Only
+    ``studio_check`` names it."""
+    actions, views = manifest.get("actions"), manifest.get("views")
+    uses = {a["id"]: a.get("uses") for a in (actions if isinstance(actions, list) else [])
+            if isinstance(a, Mapping) and isinstance(a.get("id"), str)}
+    out = []
+    for i, view in enumerate(views if isinstance(views, list) else []):
+        if _unbound(view, uses):
+            out.append(ManifestError(
+                path=f"$.views[{i}].object",
+                message="This view names no object, so it shows no records. Add `object` with"
+                        " the name of an object."))
+        elif _no_source(view):
+            out.append(ManifestError(
+                path=f"$.views[{i}].source",
+                message="This view has no source, so it shows nothing. Add `source` with"
+                        " `action`, an action that uses object:<name>.aggregate."))
+    return out
+
+
+def _of_object(items: Any, name: str) -> Any:
+    """The views of ``data/<name>.json``, each record view with its object (S3e). A
+    split writes a view to a data file only when it names the object, so the round trip
+    stays exact. A view that names an action stays as it is."""
+    if not isinstance(items, list):
+        return items
+    return [{**v, "object": name} if _unbound(v, {}) else v for v in items]
+
+
 def _gather(folder: Mapping[str, Any], app: dict[str, Any], docs: Mapping[str, dict[str, Any]],
             problems: list[dict[str, Any]]) -> _Gathered:
     """Each item of each list of :data:`ORDERED`, as ``(name, item, place)``,
@@ -570,7 +646,10 @@ def _gather(folder: Mapping[str, Any], app: dict[str, Any], docs: Mapping[str, d
         if kind == "objects":
             for sub in _OBJECT_LISTS:
                 if sub in doc:
-                    _gather_list(folder, gathered, path, sub, doc.pop(sub), problems)
+                    items = doc.pop(sub)
+                    if sub == "views":
+                        items = _of_object(items, stem)
+                    _gather_list(folder, gathered, path, sub, items, problems)
         gathered[kind].append((stem, doc, (path, [])))
     return gathered
 

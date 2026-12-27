@@ -138,14 +138,15 @@ def _wamid() -> str:
     return f"wamid.{uuid.uuid4().hex[:12]}"
 
 
-def _seed_member(admin_engine, *, org: str, pnid: str, user: str) -> str:
+def _seed_member(admin_engine, *, org: str, pnid: str, user: str,
+                 provider: str = "cloud_api") -> str:
     with admin_engine.begin() as c:
         return str(c.execute(text(
             "INSERT INTO wa_accounts (user_id, phone_number, phone_number_id, "
             "credentials_encrypted, provider, sync_status, organization_id) "
-            "VALUES (:u, '+910000000000', :p, 'enc', 'cloud_api', 'live', "
+            "VALUES (:u, '+910000000000', :p, 'enc', :pr, 'live', "
             "CAST(:o AS uuid)) RETURNING id"),
-            {"u": user, "p": pnid, "o": org}).scalar_one())
+            {"u": user, "p": pnid, "pr": provider, "o": org}).scalar_one())
 
 
 def _seed_org_number(admin_engine, *, org: str, pnid: str) -> str:
@@ -659,6 +660,18 @@ def test_the_enrichment_sweep_skips_an_org_number(granted):
     ids = {str(r.id) for r in _rows_as(p.app_url, p.org_a, LIVE_ACCOUNTS_SQL)}
     assert member in ids
     assert org_number not in ids
+
+
+def test_the_enrichment_sweep_skips_a_retired_personal_number(granted):
+    """FO-70d: an old whatsmeow row stays 'live', and no driver can serve it."""
+    from gateway.routes.whatsapp.scheduler import LIVE_ACCOUNTS_SQL
+
+    p = granted
+    cloud = _seed_member(p.admin_engine, org=p.org_a, pnid=_pnid(), user="carol@wb1a-a.test")
+    old = _seed_member(p.admin_engine, org=p.org_a, pnid=f"bridge-{uuid.uuid4()}",
+                       user="carol@wb1a-a.test", provider="whatsmeow")
+    ids = {str(r.id) for r in _rows_as(p.app_url, p.org_a, LIVE_ACCOUNTS_SQL)}
+    assert cloud in ids and old not in ids
 
 
 def test_the_group_job_skips_an_org_number(granted):

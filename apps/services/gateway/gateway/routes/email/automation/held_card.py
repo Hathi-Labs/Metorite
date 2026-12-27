@@ -1945,9 +1945,11 @@ async def _act_draft(
             send_at=str(rec["send_at"]), expect=expect), user)
         return {"ok": True, "action": "schedule", "schedule_id": row.id,
                 "send_at": row.send_at, **ticked}
-    await send_draft_endpoint(DraftSendRequest(
+    out = await send_draft_endpoint(DraftSendRequest(
         account_id=rec["account_id"], draft_id=draft_id, expect=expect), background, user)
-    return {"ok": True, "action": "send", **ticked}
+    # Task 6779: the mail went, and its row could not leave Drafts.
+    left = {"recorded": False} if isinstance(out, dict) and out.get("recorded") is False else {}
+    return {"ok": True, "action": "send", **left, **ticked}
 
 
 @router.post("/held-card/act")

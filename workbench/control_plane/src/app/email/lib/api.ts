@@ -9,6 +9,7 @@ import {
   VoiceProfile, VoiceProfilePreview, VoiceProfileBuildStatus,
   ContactCard, SenderStatus, RuleCopyResult,
   OlderMailPreview, RemoveOlderResult,
+  MailKind,
 } from "./types";
 import {
   isImportMonths,
@@ -1269,6 +1270,9 @@ export interface SendEmailParams {
   bodyText: string;
   bodyHtml?: string;
   replyToMessageId?: string;
+  /** What the mail is, for its signature (WS-17 SG-5c). Absent, the gateway
+   *  reads a mail with `replyToMessageId` as a reply, and any other as new. */
+  kind?: MailKind;
   attachments?: SendAttachment[];
   /** Workspace artifacts to attach (resolved to bytes server-side). */
   artifacts?: ArtifactAttachmentRef[];
@@ -1299,6 +1303,7 @@ export async function sendEmail(params: SendEmailParams): Promise<{ id: string }
   if (params.bcc) body.bcc = params.bcc;
   if (params.bodyHtml) body.body_html = params.bodyHtml;
   if (params.replyToMessageId) body.reply_to_message_id = params.replyToMessageId;
+  if (params.kind) body.kind = params.kind;
   if (params.attachments?.length) {
     body.attachments = params.attachments.map(toWireAttachment);
   }
@@ -1363,7 +1368,7 @@ export async function saveDraftText(
   messageId: string,
   body: string,
 ): Promise<{ created: boolean; id?: string }> {
-  return gatewayFetch("/email/drafts/save", {
+  const out = await gatewayFetch<{ created: boolean; id?: string }>("/email/drafts/save", {
     method: "POST",
     body: JSON.stringify({
       account_id: accountId,
@@ -1371,6 +1376,13 @@ export async function saveDraftText(
       body,
     }),
   });
+  // A new text can take the row id of a stuck draft. It did not go yet, so the Email
+  // app can send it. The chat card asks `replyWentOut` before it saves (task 6779).
+  if (out?.id) {
+    _answers.set(out.id, messageId);
+    _sentStays.delete(out.id);
+  }
+  return out;
 }
 
 export interface SaveDraftParams {
@@ -1386,6 +1398,9 @@ export interface SaveDraftParams {
   bcc?: string[];
   subject?: string;
   body?: string;
+  /** What the draft is, for its signature (WS-17 SG-5c). Absent, the gateway
+   *  reads it from the reply target, and else from the row of the draft. */
+  kind?: MailKind;
   /** Files to attach to the draft (base64 uploads + workspace artifact refs).
    *  Pass only on the explicit pre-send save; the debounced auto-save omits them
    *  so the provider adds each attachment exactly once. */
@@ -1433,11 +1448,45 @@ export async function saveDraft(params: SaveDraftParams): Promise<DraftSaveResul
       // Only a Gmail save that keeps the HTML sends the key, so each other
       // save sends the body of main (D-G3a-f7-5).
       ...(params.keepHtml ? { keep_html: true } : {}),
+      // Each save that names no kind sends the body of before, too.
+      ...(params.kind ? { kind: params.kind } : {}),
     }),
   });
+  if (!params.draftId) {
+    _sentStays.delete(String(raw?.id));
+    _answers.set(String(raw?.id), params.replyToMessageId ?? null);
+  }
   // `mapEmail` drops a field that it does not know, so `html` is read here.
   const html = asHtmlState(raw?.html);
   return html ? { ...mapEmail(raw), html } : mapEmail(raw);
+}
+
+/** The answer of a draft send. `recorded` is false when the mail went and its
+ *  row could not leave Drafts (task 6754). */
+export interface DraftSent {
+  sent: boolean;
+  recorded?: boolean;
+}
+
+/** The words for a draft that went out and that Drafts still shows. */
+export const SENT_DRAFT_STAYS =
+  "Your email was sent, but it still shows in Drafts. Do not send it again.";
+
+/** The drafts of this visit that went out and that Drafts still shows. A new draft
+ *  leaves the set in `saveDraft` and `saveDraftText`: on IMAP it can take the row id
+ *  of the old one. */
+const _sentStays = new Set<string>();
+
+/** The mail that each saved draft of this visit answers, by the row id of the draft. */
+const _answers = new Map<string, string | null>();
+
+/** The mails whose reply went out while its draft stays in Drafts. */
+const _sentReplies = new Set<string>();
+
+/** True when a reply to this mail went out in this visit and its draft stays. A chat
+ *  that opens again shows Send again, so the card asks this first (task 6779). */
+export function replyWentOut(messageId: string): boolean {
+  return _sentReplies.has(messageId);
 }
 
 /**
@@ -1451,8 +1500,9 @@ export async function sendDraft(
   accountId: string,
   draftId: string,
   allowTextOnly?: boolean,
-): Promise<{ sent: boolean }> {
-  const out = await gatewayFetch<{ sent: boolean }>("/email/drafts/send", {
+): Promise<DraftSent> {
+  if (_sentStays.has(draftId)) throw new Error(SENT_DRAFT_STAYS);
+  const out = await gatewayFetch<DraftSent>("/email/drafts/send", {
     method: "POST",
     body: JSON.stringify({
       account_id: accountId,
@@ -1460,6 +1510,15 @@ export async function sendDraft(
       ...(allowTextOnly === undefined ? {} : { allow_text_only: allowTextOnly }),
     }),
   });
+  if (out?.recorded === false) {
+    // Each composer sends through here and then closes, so the banner says it.
+    // The draft can still show with its Send button, so a next press stops.
+    _sentStays.add(draftId);
+    const answered = _answers.get(draftId);
+    if (answered) _sentReplies.add(answered);
+    const { useEmailStore } = await import("./emailStore");
+    useEmailStore.setState({ sentDraftNotice: SENT_DRAFT_STAYS });
+  }
   // A chat reply card that wrote this draft must stop its Send now, or the
   // reply goes out twice (owner report, 2026-11-03).
   announceDraftLeft(draftId);
@@ -2775,7 +2834,10 @@ export interface ComposeAssistArgs {
   accountId: string;
   body?: string;
   instruction?: string;
-  mode?: "new" | "reply" | "forward";
+  mode?: MailKind;
+  /** The signature of the result (WS-17 SG-5c). It is not `mode`: a reply from
+   *  another mailbox is a reply to the drafter, and new mail to the server. */
+  kind?: MailKind;
   messageId?: string;
   to?: string[];
   /** A forward: the people who are copied. A reply and a new mail send none. */
@@ -2794,6 +2856,7 @@ export function composeAssistBody(args: ComposeAssistArgs): string {
     body: args.body ?? "",
     instruction: args.instruction ?? "",
     mode: args.mode ?? "new",
+    kind: args.kind,
     message_id: args.messageId,
     to: args.to,
     cc: args.cc,

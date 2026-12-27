@@ -47,7 +47,7 @@ from typing import Any
 
 from acb_common import get_logger
 from gateway.db import current_tenant, tenant_session
-from gateway.routes.whatsapp import org_events
+from gateway.routes.whatsapp import org_events, reauth
 from sqlalchemy import text
 
 _log = get_logger("gateway.whatsapp.org_send")
@@ -61,6 +61,9 @@ DARK = "dark"
 NUMBER_DEAD = "number_dead"
 NUMBER_RESTRICTED = "number_restricted"
 NUMBER_UNCLAIMED = "number_unclaimed"
+#: Meta refused the stored token of the number (WS-20 WA-C4a, ``reauth.py``).
+#: An admin connects the number again. Dark behind ``WHATSAPP_REAUTH_ORGS``.
+NUMBER_REAUTH = "number_reauth"
 NO_GROUPS_CAPABILITY = "no_groups_capability"
 WINDOW_CLOSED = "window_closed"
 TEMPLATE_NOT_APPROVED = "template_not_approved"
@@ -145,7 +148,8 @@ def _refused(reason: str) -> OrgSendResult:
 
 def number_refusal(row: Any) -> str | None:
     """Why this number may not send, or None. Pure, and in this order: the
-    owner, the flag, the state, then the claim (§14.3 WB-1c)."""
+    owner, the flag, the state, the claim (§14.3 WB-1c), then the sign-in
+    (WS-20 WA-C4a)."""
     if getattr(row, "owner_kind", None) != "org":
         return NOT_ORG_NUMBER
     if not org_events.bots_enabled(str(row.organization_id)):
@@ -160,6 +164,8 @@ def number_refusal(row: Any) -> str | None:
         return NUMBER_DEAD
     if row.waba_verified_at is None:
         return NUMBER_UNCLAIMED
+    if reauth.is_held(row):
+        return NUMBER_REAUTH
     return None
 
 
@@ -211,7 +217,7 @@ def is_chat_id(value: Any) -> bool:
 _CHAT_SQL = """SELECT c.id, c.account_id, c.wa_chat_id, c.kind AS chat_kind,
        c.service_window_expires_at,
        a.organization_id, a.owner_kind, a.account_state, a.waba_verified_at,
-       a.phone_number_id, a.provider
+       a.phone_number_id, a.provider, a.sync_status
   FROM wa_chats c
   JOIN wa_accounts a ON a.id = c.account_id
  WHERE c.id = CAST(:chat_id AS uuid)"""
@@ -292,6 +298,8 @@ async def _read_in_session(chat_id: str, template: OrgTemplate | None) -> _Plan:
         try:
             provider, _store, _acc = await core._provider_for_account(
                 db, str(row.account_id))
+        except reauth.NumberNeedsReauth:  # marked after the read of the chat
+            return _Plan(row=row, refusal=NUMBER_REAUTH)
         except Exception as exc:  # the 404 of core, a decrypt or a credential error
             _log.warning("whatsapp.org_send.driver_unavailable",
                          account_id=str(row.account_id), chat_id=str(row.id),
@@ -468,6 +476,11 @@ async def send_from_org_number(
         raise
     except Exception as exc:
         reason = send_failure(exc)
+        # No session is open here. A stale outcome keeps `send_refused`: the
+        # number has a new token, and this one message did not go out.
+        if await reauth.note_refusal(exc, plan.provider) in (
+                reauth.MARKED, reauth.MARK_FAILED):
+            reason = NUMBER_REAUTH
         # The class only. The error of the driver can hold Meta's answer,
         # and that answer can name the person.
         _log.warning("whatsapp.org_send.failed", reason=reason,

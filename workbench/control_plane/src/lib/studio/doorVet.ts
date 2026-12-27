@@ -8,9 +8,10 @@
  * the render check of the draft (`DraftScreenChecker`) fails a screen that logs an error.
  *
  * An action is known when it is `object:<o>.<verb>` of an object that the app declares, when it names
- * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), or when the app
- * declares it by id. The shape test alone needs no context. The names of the objects add the test of an
- * object that the app does not hold.
+ * another kind of source (`integration:`, `logic:`, `workflow:`, `manifest:`, `mcp:`), when it is a core
+ * read or a core write ({@link CORE_READS}, {@link CORE_WRITES}), when it is a read of an export of another app
+ * ({@link isExportRead}), or when the app declares it by id. The shape test alone needs no context. The names of the
+ * objects add the test of an object that the app does not hold.
  */
 
 /** The start of each sentence of this module. The frame logs a refusal that starts with it. */
@@ -21,6 +22,48 @@ const OBJECT_VERBS = ["list", "get", "aggregate", "tree", "history", "runs", "cr
 const OBJECT_SOURCE = /^object:([a-z][a-z0-9_]{0,47})\.([a-z]+)$/;
 /** The other kinds of source. A door of sample rows gives no row for them, and that is not a fault. */
 const OTHER_SOURCE = /^(integration|logic|workflow|manifest|mcp):/;
+
+/**
+ * BRAIN-8b. The core reads: the reads of CRM records and project tasks that an app may run with the access
+ * of the member. The ONE list of the page. It equals the `studio_op` rows of
+ * `acb_common/app_manifests/{crm,projects}.py`. Fence: `tests/unit/test_studio_core_reads.py`.
+ */
+export const CORE_READS: readonly string[] = [
+  "crm.list_leads", "crm.get_lead",
+  "crm.list_deals", "crm.get_deal",
+  "crm.list_contacts", "crm.get_contact",
+  "crm.list_organizations", "crm.get_organization",
+  "projects.list_tasks", "projects.get_task",
+];
+
+/** BRAIN-8b. Does `action` name a core read? */
+export function isCoreRead(action: unknown): boolean {
+  return typeof action === "string" && CORE_READS.includes(action);
+}
+
+/**
+ * BRAIN-8c. The core writes: a change of one CRM deal and a new project task, each after an approval card. The
+ * ONE list of the page. It equals the `studio_write` rows of `acb_common/app_manifests/{crm,projects}.py`, and
+ * it is apart from {@link CORE_READS}. Fence: `tests/unit/test_studio_core_writes.py`.
+ */
+export const CORE_WRITES: readonly string[] = ["crm.update_deal", "projects.create_task"];
+
+/** BRAIN-8c. Does `action` name a core write? */
+export function isCoreWrite(action: unknown): boolean {
+  return typeof action === "string" && CORE_WRITES.includes(action);
+}
+
+/**
+ * BRAIN-9b. A read of an export of another app: `app:<package uuid>.<object>.list` or `.get`, and no other verb. The
+ * ONE pattern of the page. It takes and refuses the same ids as `_USES_RE` of `acb_common/studio_manifest.py`. Fence:
+ * `tests/unit/test_studio_exports.py`, which reads this literal.
+ */
+const EXPORT_READ = /^app:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[a-z][a-z0-9_]{0,47}\.(?:list|get)$/;
+
+/** BRAIN-9b. Does `action` name a read of an export of another app? */
+export function isExportRead(action: unknown): boolean {
+  return typeof action === "string" && EXPORT_READ.test(action);
+}
 
 export interface DoorContext {
   /** The names of the objects that the app declares. Absent: the test does not check the object. */
@@ -62,7 +105,7 @@ export function unknownActionMessage(action: unknown, ctx: DoorContext = {}): st
     }
     return null;
   }
-  if (OTHER_SOURCE.test(action)) return null;
+  if (OTHER_SOURCE.test(action) || isCoreRead(action) || isCoreWrite(action) || isExportRead(action)) return null;
   const g = guess(action);
   if (g) {
     const call = g.verb === "list" || g.verb === "get"

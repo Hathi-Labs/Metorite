@@ -127,6 +127,8 @@ export interface TaskBodyProps {
   onChanged: (task: TaskRow) => void;
   /** SW-121e3. Nobody can answer the open question of the run. Optional. */
   onRunGone?: (taskId: string, gone: boolean) => void;
+  /** FORGE-10c. The agent of the run stopped before it finished, for the panel's pill. */
+  onRunStopped?: (taskId: string, stopped: boolean) => void;
   /**
    * Fired when this body adds a row the surrounding list does not know
    * about. `onChanged` merges one task; a new subtask is a task the board
@@ -375,6 +377,7 @@ export function TaskBody({
   statuses,
   onChanged,
   onRunGone,
+  onRunStopped,
   onTaskAdded,
   fields = [],
   tags = [],
@@ -395,7 +398,7 @@ export function TaskBody({
   const [remindOpen, setRemindOpen] = useState(false);
   // WS-57 TR-5 — the `#123` pills in the description and the comments read
   // this task's root only, as the gateway's links from text do.
-  const refResolver = taskRefResolverFor(task.root_project_id);
+  const refResolver = taskRefResolverFor(task.root_project_id, task.id);
   // D-PM-38 decision 2 (S5) — completing a parent with open subtasks asks.
   const subtaskComplete = useSubtaskComplete();
   // UNDO-1 — every edit below offers Undo through the shared stack.
@@ -933,6 +936,7 @@ export function TaskBody({
       taskUndo.assigneesEdited(task.id, prior, saved.assignees ?? next, {
         label: `changed assignees of ${task.title}`,
         after: reload,
+        added: saved.members_added,
       });
       await reload();
     } catch (err) {
@@ -1075,6 +1079,7 @@ export function TaskBody({
             personLabels={personLabels}
             onTaskChanged={onChanged}
             onRunGone={onRunGone}
+            onRunStopped={onRunStopped}
             onActivity={() => void reloadStreams()}
             taskDone={currentStatus?.category === "done"}
             onCloseTask={
@@ -1282,6 +1287,7 @@ export function TaskBody({
                     placeholder="Add a person or agent…"
                     disabled={busy}
                     due={task.due_at ?? null}
+                    projectId={task.project_id}
                     taskId={task.id}
                     assigned={assignees}
                     onChange={setAssignee}

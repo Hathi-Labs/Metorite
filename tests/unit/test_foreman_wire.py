@@ -11,6 +11,8 @@ ids, numbers and closed words only". The R8 half is
   ``test_the_two_orders_hold_their_keys_and_no_other``.
 * W2. ``F`` drops ``extra="forbid"``. ``test_an_unknown_key_is_refused``.
 * W3. ``F`` :func:`_label` drops the backslash. ``test_each_cap_is_held``.
+* W4. ``routes/box_health.py`` ``CLI_UPDATE_WORDS`` gains a word that the
+  migration does not hold. ``test_the_update_words_are_those_of_the_migration``.
 """
 
 from __future__ import annotations
@@ -50,6 +52,10 @@ def _job(**over: Any) -> dict[str, Any]:
     return {"start_id": str(uuid.uuid4()), "state": "running", **over}
 
 
+def _update(**over: Any) -> dict[str, Any]:
+    return {"order_id": str(uuid.uuid4()), "state": "ended", "result": "updated", **over}
+
+
 def _with(**over: Any) -> dict[str, Any]:
     return {**GOOD, **over}
 
@@ -60,7 +66,8 @@ def test_the_good_report_passes_and_holds_the_health_fields() -> None:
     assert set(box_health.BoxHealthIn.model_fields) < set(foreman_sync.ForemanSyncIn.model_fields)
     assert set(foreman_sync.ForemanSyncIn.model_fields) - set(
         box_health.BoxHealthIn.model_fields) == {
-            "instance", "machine", "foreman_version", "agents", "folders", "jobs"}
+            "instance", "machine", "foreman_version", "agents", "folders", "jobs",
+            "cli_updates", "cli_update"}
 
 
 @pytest.mark.parametrize("key", [
@@ -73,6 +80,7 @@ def test_an_unknown_key_is_refused(key: str) -> None:
         _with(folders=[{"label": "a", "project_id": str(uuid.uuid4()), key: "x"}]),
         _with(jobs=[_job(**{key: "x"})]),
         _with(jobs=[_job(subagents={key: 1})]),
+        _with(cli_update=_update(**{key: "x"})),
     ):
         with pytest.raises(ValidationError):
             foreman_sync.ForemanSyncIn.model_validate(bad)
@@ -100,6 +108,16 @@ def test_an_unknown_key_is_refused(key: str) -> None:
     {"jobs": [_job(commit_sha="HEAD")]}, {"jobs": [_job(subagents={"running": -1})]},
     {"jobs": [_job(subagents={"running": True})]},
     {"mem_free_mb": -1},
+    {"cli_updates": [f"a{n}" for n in range(9)]}, {"cli_updates": ["Claude Code"]},
+    {"cli_updates": ["claude\n"]}, {"cli_updates": "claude"}, {"cli_updates": [1]},
+    {"cli_update": _update(order_id="x")}, {"cli_update": _update(state="taken")},
+    {"cli_update": _update(state="waiting", result=None)},
+    {"cli_update": _update(result=None)}, {"cli_update": _update(result="2.1.357")},
+    {"cli_update": _update(result="busy")},
+    {"cli_update": _update(state="refused")},
+    {"cli_update": _update(state="refused", result=None)},
+    {"cli_update": _update(state="running")},
+    {"cli_update": [_update()]},
 ])
 def test_each_cap_is_held(over: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
@@ -118,6 +136,66 @@ def test_the_closed_words_are_those_of_the_migration() -> None:
         foreman_sync.ForemanJobIn.model_validate(_job(state="ended", result=word))
     for word in (*starts.JOB_REFUSALS, None):
         foreman_sync.ForemanJobIn.model_validate(_job(state="refused", result=word))
+
+
+def test_the_update_words_are_those_of_the_migration() -> None:
+    """CLI-3b (§20.6). The model takes each word in its own state only, and
+    the CHECK holds the same lists."""
+    assert box_health.CLI_UPDATE_WORDS == {
+        "running": (),
+        "ended": ("updated", "unchanged", "failed", "returned", "broken", "lost"),
+        "refused": ("not_allowed", "not_installed", "not_native", "no_version", "busy",
+                    "admin", "bad_order")}
+    sql = re.sub(r"\s+", " ", _cli_order_migration())
+    for state, words in box_health.CLI_UPDATE_WORDS.items():
+        for word in words or (None,):
+            foreman_sync.ForemanSyncIn.model_validate(
+                _with(cli_update=_update(state=state, result=word)))
+        if words:
+            listed = ", ".join(f"'{word}'" for word in words)
+            assert f"cli_order_state = '{state}' THEN cli_order_result IN ( {listed})" in sql
+
+
+def test_a_report_may_name_a_cli_that_the_server_does_not_update() -> None:
+    """CLI-3b. A newer Foreman never gets a 422 for its list."""
+    got = foreman_sync.ForemanSyncIn.model_validate(_with(cli_updates=["claude", "custom:x"]))
+    assert got.cli_updates == ["claude", "custom:x"]
+    assert foreman_sync.ForemanSyncIn.model_validate(GOOD).cli_updates is None
+
+
+def test_the_keys_of_an_update_order() -> None:
+    """CLI-3b. An order holds an id and a word of the fixed list, no more."""
+    assert agent_oauth.UPDATE_ORDER_KEYS == ("order_id", "agent")
+    assert agent_oauth.UPDATE_CLI_KEYS == ("claude",)
+    returned = box_health._CLI_TAKE_SQL.split("RETURNING")[1]
+    assert re.findall(r"AS (\w+)", returned.replace("AS text", "")) == list(
+        agent_oauth.UPDATE_ORDER_KEYS)
+    # The SQL text holds the open states, and the tuple holds the same ones.
+    states = ", ".join(f"'{state}'" for state in box_health.CLI_OPEN_STATES)
+    assert f"NOT IN ({states})" in box_health._CLI_ORDER_SQL
+
+
+def _cli_order_migration() -> str:
+    found = [p for p in (_REPO / "infra" / "postgres").glob("[0-9]*.sql")
+             if "ADD COLUMN IF NOT EXISTS cli_order_id" in p.read_text(encoding="utf-8")]
+    assert len(found) == 1, found
+    return "\n".join(ln for ln in found[0].read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("--"))
+
+
+def test_the_cli_order_migration_is_expand_only() -> None:
+    sql = _cli_order_migration()
+    assert re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)\s+(\w+)", sql) == [
+        ("cli_updates", "JSONB"), ("cli_order_id", "UUID"), ("cli_order_agent", "TEXT"),
+        ("cli_order_state", "TEXT"), ("cli_order_result", "TEXT"),
+        ("cli_order_at", "TIMESTAMPTZ"), ("cli_order_taken_at", "TIMESTAMPTZ"),
+        ("cli_order_ended_at", "TIMESTAMPTZ")]
+    for word in ("DROP ", "RENAME", "DELETE FROM", "UPDATE ", "ALTER COLUMN", "CREATE TABLE",
+                 "DEFAULT", "INSERT ", "POLICY", "GRANT", "ROW LEVEL SECURITY"):
+        assert word not in sql.upper(), word
+    assert set(re.findall(r"ALTER TABLE\s+(\w+)", sql)) == {"agent_box_health"}
+    assert sql.count("NOT VALID") == sql.count("VALIDATE CONSTRAINT") == 2
+    assert "SET LOCAL lock_timeout" in sql
 
 
 def test_an_unknown_count_stays_out_and_is_never_zero() -> None:

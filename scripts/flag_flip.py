@@ -93,7 +93,7 @@ EDGE_FLAGS = frozenset({
     "FORGE_STEER_ORGS", "LINK_CONNECTOR_ORGS",
     "MCP_FILE_UPLOAD_ORGS", "MCP_IMAGE_UPLOAD_ORGS", "PLAYBOOK_ORGS",
     "SEQUENCE_MARKS_ORGS",
-    "STUDIO_DATA_HANDOVER_ORGS", "STUDIO_DATA_MIGRATE_ORGS", "STUDIO_FOLDER_ORGS",
+    "STUDIO_APP_EXPORTS_ORGS", "STUDIO_DATA_HANDOVER_ORGS", "STUDIO_DATA_MIGRATE_ORGS", "STUDIO_FOLDER_ORGS",
     "STUDIO_MCP_PUBLISH_ORGS", "STUDIO_ORGS",
 })
 #: The env files whose units this tool does not restart. A key in one of them
@@ -115,9 +115,6 @@ EMPTY_MEANS_ALL = frozenset({"ASSISTANT_PROFILE_ORGS"})
 OFF_LISTS = frozenset({"TEAM_CHATS_OFF_ORGS"})
 #: How long a flip waits for a deploy that holds the deploy lock.
 LOCK_WAIT_S = float(os.environ.get("FLAG_FLIP_LOCK_WAIT_S", "120"))
-#: The units that read the root .env at start, besides the gateway. A flip
-#: reaches them at their next restart.
-ROOT_ENV_OTHERS = ("acb-whatsapp-bridge",)
 GATEWAY = "acb-gateway"
 EDGE = "acb-agent-edge"
 VERSION_URL = os.environ.get("FLAG_FLIP_VERSION_URL", "http://127.0.0.1:8080/version")
@@ -773,8 +770,6 @@ def _record(app: Path, t0: float, a: argparse.Namespace, key: str, old_raw: str,
 def _print_report(evidence: list[str], baks: dict[Path, Path], edge_changed: bool) -> None:
     for line in evidence:
         print(f"flag_flip: evidence: {line}")
-    if ROOT_ENV_OTHERS:
-        print(f"flag_flip: {', '.join(ROOT_ENV_OTHERS)} read the root .env at start. They apply it at their next restart.")
     print("flag_flip: rollback:")
     for f, bak in baks.items():
         print(f"  cat {bak} > {f}")

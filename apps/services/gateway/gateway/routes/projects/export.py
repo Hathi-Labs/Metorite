@@ -90,7 +90,6 @@ from gateway.csv_export import (
 from gateway.routes.projects.core import (
     DIRECTIONS,
     TASK_SORTS,
-    TaskModel,
     _tenant_session,
     actor,
     load_visible_project,
@@ -98,7 +97,7 @@ from gateway.routes.projects.core import (
     resolve_visibility,
     root_project_id,
     router,
-    row_to_dict,
+    task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
 )
@@ -453,7 +452,7 @@ async def export_tasks_csv(
             ),
             {**params, "cap": MAX_EXPORT_ROWS},
         )).fetchall()
-        exported = [row_to_dict(r, TaskModel) for r in rows]
+        exported = await task_rows(db, vis, rows)
         await attach_assignees(db, exported)
         await attach_relation_counts(db, exported, vis)
         # EA-13d: the pull request column, one batched read like the two above.

@@ -130,6 +130,7 @@ from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
 from tests.unit.test_mcp_edge_task_writes import _FakeRedis
+from tests.unit._warm_gateway import warm
 
 _REPO = Path(__file__).resolve().parents[2]
 _MIGRATIONS = _REPO / "infra" / "postgres"
@@ -281,6 +282,16 @@ def _foreman_migration_path() -> Path:
     return found[0]
 
 
+def _cli_order_migration_path() -> Path:
+    """The CLI-3b migration, found by CONTENT (R1)."""
+    found = [
+        p for p in sorted(_MIGRATIONS.glob("[0-9]*_*.sql"))
+        if "ADD COLUMN IF NOT EXISTS cli_order_id" in p.read_text(encoding="utf-8")
+    ]
+    assert len(found) == 1, [p.name for p in found]
+    return found[0]
+
+
 def test_the_capacity_migration_adds_the_ten_columns() -> None:
     """MCAP-1: each field of ``agent_oauth.BOX_CAPACITY_KEYS`` is one nullable
     column, with no default and no backfill."""
@@ -421,6 +432,9 @@ def test_one_channel_writes_the_machine_record() -> None:
         # FORGE-4a (task 5957): the four Foreman columns and their CHECKs. It
         # reads and writes no row.
         _foreman_migration_path().relative_to(_REPO).as_posix(),
+        # CLI-3b (task 6654): the eight columns of "Update now" and their
+        # CHECKs. It reads and writes no row.
+        _cli_order_migration_path().relative_to(_REPO).as_posix(),
         # AROH-1e (task 4420): the NULLIF move of every tenant policy names the
         # table once in its ALTER POLICY list. It reads and writes no row.
         # Found by name, so a renumber at merge does not break this line.
@@ -826,7 +840,7 @@ def live_app(monkeypatch, world):
     invalidate_access()
     with world.admin.begin() as c:
         c.execute(text("DELETE FROM agent_box_health"))
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

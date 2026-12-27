@@ -94,7 +94,8 @@ connect that row from step 4.4.
 
 ## 6. API: connect in Metorite
 
-1. Open **Integrations**, then **API keys**, then the **Connect an API** tile.
+1. Open **Integrations**, then **Browse**. On the **Salesforce** card, click
+   **Connect by API**.
 2. In the **Salesforce** row, click **Connect**.
 3. Fill **My Domain**, **Consumer key** and **Consumer secret**. Paste the key
    and the secret with no spaces.

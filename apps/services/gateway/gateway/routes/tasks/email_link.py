@@ -119,6 +119,8 @@ class ThreadMarkedDone(NamedTuple):
     account_id: str
     thread_id: str
     written_at: Any
+    #: The stamp of ``stale_labels.before_act`` (task 6501).
+    act_at: Any = None
 
 
 def queue_label_step(
@@ -135,7 +137,8 @@ def queue_label_step(
         return
     # Lazy: the email package must not load with the tasks package (cycle).
     from gateway.routes.email.automation import settle_closed_task
-    background.add_task(settle_closed_task, *marked)
+    act = {} if marked.act_at is None else {"act_at": marked.act_at}
+    background.add_task(settle_closed_task, *marked[:3], **act)
 
 
 async def propagate_task_done_to_thread(
@@ -218,7 +221,8 @@ async def propagate_task_done_to_thread(
             "lmat": lm.received_at if lm else None})
 
     return ThreadMarkedDone(
-        account_id, thread_id, await status_stamp(db, account_id, thread_id))
+        account_id, thread_id, await status_stamp(db, account_id, thread_id),
+        memory.written_at)
 
 
 async def propagate_thread_done_to_tasks(

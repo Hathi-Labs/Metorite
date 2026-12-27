@@ -565,12 +565,23 @@ async def test_r8_a_second_pass_changes_nothing(w) -> None:
     assert (await w.go()).changes == 0
     assert h.rows(w.p, snap) == before, "resolved_at and the row version stay"
 
-    async def plan(db: Any) -> str:
-        await job.reconcile(db, w.org, w.aid)
-        return (await db.execute(text("SHOW enable_nestloop"))).scalar_one()
+    settings = text("SELECT current_setting('enable_nestloop'), current_setting('jit')")
 
-    # A bad row estimate took a mailbox of 56,000 mails past 200 s.
-    assert await w.run(plan) == "off"
+    async def plan(db: Any) -> tuple[str, str]:
+        await job.reconcile(db, w.org, w.aid)
+        return tuple((await db.execute(settings)).one())
+
+    # A bad row estimate took a mailbox of 56,000 mails past 200 s. With that
+    # setting alone, Postgres compiled the statement for 3 s on each run.
+    assert await w.run(plan) == ("off", "off")
+
+    async def after(db: Any) -> tuple[str, str]:
+        await job.reconcile(db, w.org, w.aid)
+        await db.commit()
+        return tuple((await db.execute(settings)).one())
+
+    # Both settings end with the transaction, so no other user of the connection has them.
+    assert await w.run(after) == ("on", "on")
     # A mail that goes to the trash takes its thread out.
     h.seed(w.p, "UPDATE email_messages SET folder = 'trash' WHERE thread_id = 't0'")
     got = await w.go()
@@ -1245,6 +1256,9 @@ async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
                     ran.append(str(sql))
                     return await db.execute(sql, *args)
 
+                def begin_nested(self) -> Any:
+                    return db.begin_nested()
+
             yield Db()
 
     monkeypatch.setattr(facts, "_tenant_session", _spy)
@@ -1260,10 +1274,12 @@ async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
     ran.clear()
     off = await f.read()
     named = await f.read(f.name(company))
-    assert len(ran) == 8 and asked == 5, "four statements for each read, as before"
+    # Eight for each read: the four of before MIQ-9b, and the mails with more files with
+    # its time limit (MIQ-9q).
+    assert len(ran) == 16 and asked == 9, "no statement of the link with the flag off"
     assert not [q for q in ran if "counterparts" in q or "crm_companies" in q
                 or "customers" in q]
-    assert ran[5] == ran[1].replace(
+    assert ran[9] == ran[1].replace(
         " ORDER BY em.dedupe_key", " AND (em.counterpart ILIKE :who ESCAPE '\\' "
         "OR em.counterpart_email ILIKE :who ESCAPE '\\') ORDER BY em.dedupe_key")
     assert _ids(named) == {text_match}, "the name in the mail text still matches"

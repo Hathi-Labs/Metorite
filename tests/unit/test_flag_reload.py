@@ -362,6 +362,9 @@ _READERS = {
         "acb_common.email_thread_counterparts_flag", "email_thread_counterparts_on",
     ),
     "FORGE_CLI_ORGS": ("gateway.routes.projects.forge_checks", "forge_cli_allowed"),
+    "FORGE_CLI_UPDATE_ORGS": (
+        "gateway.routes.projects.forge_checks", "forge_cli_update_allowed",
+    ),
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "FORGE_PLACES_ORGS": ("gateway.routes.projects.forge_checks", "places_allowed"),
@@ -387,6 +390,8 @@ _READERS = {
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
+    "STT_LIFECYCLE_ORGS": ("gateway.routes.notes.stt_gate", "lifecycle_gate_on"),
+    "STUDIO_APP_EXPORTS_ORGS": ("gateway.routes.studio.flags", "app_exports_allowed"),
     "STUDIO_APP_INDEX_ORGS": ("acb_common.studio_flags", "app_index_on"),
     "STUDIO_APP_ROLES_ORGS": ("acb_common.studio_flags", "app_roles_on"),
     "STUDIO_APP_SKILL_VIEWER_ORGS": ("gateway.routes.studio.flags", "app_skill_viewer_allowed"),
@@ -396,6 +401,7 @@ _READERS = {
     "STUDIO_CODE_OPEN_ORGS": ("gateway.routes.studio.flags", "code_open_allowed"),
     "STUDIO_CORE_NAMES_ORGS": ("gateway.routes.studio.flags", "core_names_allowed"),
     "STUDIO_CORE_READS_ORGS": ("gateway.routes.studio.flags", "core_reads_allowed"),
+    "STUDIO_CORE_WRITES_ORGS": ("gateway.routes.studio.flags", "core_writes_allowed"),
     "STUDIO_DATA_HANDOVER_ORGS": ("gateway.routes.studio.flags", "data_handover_allowed"),
     "STUDIO_DATA_MIGRATE_ORGS": ("gateway.routes.studio.flags", "data_migrate_allowed"),
     "STUDIO_DOCUMENTS_ORGS": ("gateway.routes.studio.flags", "documents_allowed"),
@@ -426,7 +432,9 @@ _READERS = {
     "TEAM_CHATS_DAY_PUSH_ORGS": (
         "gateway.team_channels.flags", "team_chats_day_push_allowed",
     ),
+    "TEAM_CHATS_FILES_ORGS": ("gateway.team_channels.flags", "team_chats_files_allowed"),
     "TEAM_CHATS_ORGS": ("gateway.team_channels.flags", "team_chats_allowed"),
+    "TEAM_CHATS_REPLY_ORGS": ("gateway.team_channels.flags", "team_chats_reply_allowed"),
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
@@ -440,8 +448,10 @@ _READERS = {
     "WHATSAPP_GROUP_READBACK_ORGS": (
         "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
+    "WHATSAPP_REAUTH_ORGS": ("gateway.routes.whatsapp.reauth", "reauth_enabled"),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
+    "WORKFLOW_STUDIO_WRITE_ORGS": ("gateway.routes.workflows.core", "studio_write_on"),
 }
 
 
@@ -449,6 +459,9 @@ _READERS = {
 _NEEDS = {
     # STU-MCP S1: the reader also needs the folder flag (ai_studio.md §6.9).
     "STUDIO_MCP_PUBLISH_ORGS": ("STUDIO_FOLDER_ORGS",),
+    "STUDIO_CORE_WRITES_ORGS": (
+        "APP_REQUESTS_ORGS", "STUDIO_CORE_READS_ORGS", "STUDIO_DOOR_OPS_ORGS",
+    ),
     # STU-MCP S3a: the reader needs the publish flag, which needs the folder flag.
     "STUDIO_DATA_HANDOVER_ORGS": ("STUDIO_MCP_PUBLISH_ORGS", "STUDIO_FOLDER_ORGS"),
     "STUDIO_DATA_MIGRATE_ORGS": ("STUDIO_DATA_HANDOVER_ORGS", "STUDIO_MCP_PUBLISH_ORGS",
@@ -463,6 +476,8 @@ _NEEDS = {
     "STUDIO_SEARCH_DEFAULT_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_SEARCH_ORGS"),
     "TEAM_CHATS_CONNECT_ORGS": ("TEAM_CHATS_ORGS",),
     "TEAM_CHATS_DAY_PUSH_ORGS": ("TEAM_CHATS_ORGS",),
+    "TEAM_CHATS_FILES_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
+    "TEAM_CHATS_REPLY_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
     "TEAM_CHATS_VOICE_ORGS": ("TEAM_CHATS_CONNECT_ORGS", "TEAM_CHATS_ORGS"),
 }
 
@@ -610,6 +625,21 @@ def test_chat_no_shrink_orgs_reload_and_their_reader_follows(env, monkeypatch) -
     assert fr.reload_flags().applied == ("CHAT_NO_SHRINK_ORGS",)
     assert no_shrink_mode("acme") == ON
     assert no_shrink_mode(None) == "off"
+
+
+def test_chat_reply_label_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 6875, groups_sessions_authority.md §4."""
+    from gateway.routes.chat import reply_label_on
+
+    assert fr.reloadable("CHAT_REPLY_LABEL_ORGS")
+    monkeypatch.setenv("CHAT_REPLY_LABEL_ORGS", "")
+    get_settings.cache_clear()
+    assert not reply_label_on("acme")
+    env(**{**_START, "CHAT_REPLY_LABEL_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CHAT_REPLY_LABEL_ORGS",)
+    assert reply_label_on("acme")
+    assert not reply_label_on("globex")
+    assert not reply_label_on(None)
 
 
 def test_chat_pin_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

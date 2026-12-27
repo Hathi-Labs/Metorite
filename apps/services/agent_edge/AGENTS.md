@@ -74,6 +74,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The door takes its frame helpers from `connector_link.py`. Never use the `_credential` of that module: it says `revoked` for each refused credential.
 - The edge does not read `FORGE_ORGS`. A 404 here would also drop the stop orders.
 - The door tries the gateway once, and it adds no limiter (rule 8). A log line holds no value and no key of the body.
+- CLI-3b (`metorite_forge.md` §20.6): the answer may hold `update`, one order with the keys of `agent_oauth.UPDATE_ORDER_KEYS`. A bad one is dropped with a log line that holds no value. Never answer 503 for it, because the start orders beside it already left the gateway.
 - Fences: `tests/unit/test_foreman_door.py` and `tests/unit/test_foreman_door_r8.py`.
 - FORGE-W12a: `foreman_map_door.py` holds `GET /foreman/map`, the one read of the Foreman screen. It takes the token check of `foreman_door._caller`. Then the dark flag, the scope `box:runner`, no query, the signing key and one signed GET.
 - The gateway calls the map read and the machines read. The door shapes them with `tools.agent_map` and `tools.agent_machines`, and the answer holds only `map` and `machines`.

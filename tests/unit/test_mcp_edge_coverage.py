@@ -195,6 +195,10 @@ STUDIO_EXCEPTIONS: dict[tuple[str, str], str] = {
         "STU-MCP S3b-1. `studio_import_data` stages the records of a migration of the"
         " member's own app. It changes no live record (ai_studio.md §6.9)."
     ),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"): (
+        "STU-MCP S3c. `studio_restore_data` puts the member's own app back to a backup,"
+        " after a backup of now (ai_studio.md §6.9)."
+    ),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}"): (
         "STU-MCP S3a. `studio_export_data` reads the state of a backup of the"
         " member's own app (ai_studio.md §6.9)."
@@ -218,9 +222,9 @@ NAMED_EXCEPTIONS.update(STUDIO_EXCEPTIONS)
 #: ``studio:write`` in place of ``projects:write``. The one exception of
 #: rule 3. A new entry needs a spec amendment.
 #: STU-MCP S1 (§6.9) adds ``studio_publish``, S3a ``studio_export_data``
-#: and S3b ``studio_import_data``.
+#: S3b ``studio_import_data`` and S3c ``studio_restore_data``.
 STUDIO_TOOLS = frozenset({"studio_pull", "studio_check", "studio_push", "studio_publish",
-                          "studio_export_data", "studio_import_data"})
+                          "studio_export_data", "studio_import_data", "studio_restore_data"})
 
 #: STU-ONE-5. The two check routes of ``studio_check``. Each is a POST that
 #: writes nothing, and it is not a route of the Projects manifest.
@@ -443,6 +447,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/studio/packages/{package_id}/backups"),
         # STU-MCP S3b-1: `studio_import_data` (ai_studio.md §6.9).
         ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+        # STU-MCP S3c: `studio_restore_data` (ai_studio.md §6.9).
+        ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
         # WS-55 MCP-G28b: `update_tasks` (spec §9.2). One write of the call.
         ("POST", "/projects/tasks/batch"),
     }
@@ -494,14 +500,23 @@ NEVER_ON_THE_EDGE = (
     ("DELETE", "/studio/packages/{package_id}/install"),
     ("PUT", "/studio/packages/{package_id}/install/run-as"),
     ("PUT", "/studio/packages/{package_id}/install/roles"),
+    # SHARE-1g-1: the read gives the names of people too.
+    ("GET", "/studio/packages/{package_id}/install/roles"),
     ("POST", "/studio/packages/{package_id}/share"),
     ("DELETE", "/studio/packages/{package_id}/share/{email}"),
     ("POST", "/studio/packages/{package_id}/keep"),
     ("POST", "/studio/packages/{package_id}/restore"),
+    # STU-MCP S3d: only the owner reads and publishes a prepared version.
+    ("GET", "/studio/packages/{package_id}/backups/{backup_id}/prepared"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/publish"),
     ("PUT", "/studio/packages/{package_id}/files"),
     # SBX-12d (agent_sandbox.md §12.12): a member drops their own repair pin.
     # An agent never writes it, as it never writes an install.
     ("DELETE", "/studio/packages/{package_id}/pin"),
+    # SHARE-3a-1: the read gives the names and the addresses of people.
+    ("GET", "/studio/packages/{package_id}/audience"),
+    # SHARE-3a-3a: the check finds people by name, and it goes before a share.
+    ("POST", "/studio/packages/{package_id}/share/check"),
 )
 
 
@@ -838,7 +853,8 @@ def _write_scope_faults(tool: object, *, write: bool, box_scope: object) -> list
     from acb_auth.agent_oauth import PROJECTS_WRITE, STUDIO_RELEASE, STUDIO_WRITE
 
     if tool.name in STUDIO_TOOLS:
-        need = (STUDIO_RELEASE if tool.name in ("studio_publish", "studio_export_data", "studio_import_data")
+        need = (STUDIO_RELEASE if tool.name in ("studio_publish", "studio_export_data", "studio_import_data",
+                                                 "studio_restore_data")
                 else STUDIO_WRITE)
         if tool.required_scope != need or not tool.studio:
             return [f"{tool.name}: a Studio folder tool needs {need}"]
@@ -936,6 +952,8 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     ("studio_import_data", "records"),
     ("studio_import_data", "start_over"),
     ("studio_import_data", "idempotency_key"),
+    ("studio_restore_data", "tree_sha"),
+    ("studio_restore_data", "idempotency_key"),
     # MCP-G21. The gateway returns the whole list, and the edge pages it.
     ("list_members", "limit"),
     ("list_members", "cursor"),
@@ -1000,6 +1018,9 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
     ("studio_publish", "tree_sha"),
     ("studio_publish", "notes"),
+    # STU-MCP S3b-2: the publish that migrates. The route reads a raw body.
+    ("studio_publish", "backup_id"),
+    ("studio_publish", "remove_objects"),
 })
 
 #: The reads of EA-15 (§12.4). Each composes routes that are already in

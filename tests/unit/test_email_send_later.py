@@ -235,6 +235,87 @@ class TestSendLaterOnARealDatabase:
             expect={"to": ["ravi@contoso.test"]}), s.me)
         return row.id
 
+    async def test_a_sent_mail_whose_draft_stays_says_so_in_the_list(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """Task 6779. The row is ``sent``, the list holds the note, and a second tick
+        sends nothing. A plain sent row stays out of the list.
+
+        Mutations: drop the ``recorded`` test in ``_send_one``; ``_finish`` writes
+        NULL to ``error`` of a sent row; the list reads failed rows only."""
+        _assert_non_priv(app_engine)
+        p, sent = promoted, []
+        s = self._seed(p)
+        self._on(monkeypatch, p, sent)
+        answer: dict[str, Any] = {"sent": True, "recorded": False}
+
+        async def send(req, background, user):
+            sent.append(req)
+            return dict(answer)
+
+        monkeypatch.setattr(sl, "send_draft_endpoint", send)
+
+        async def go() -> str:
+            async with _as_member(p, p.org_b):
+                sid = await self._schedule(s)
+            _due(p.admin_engine, sid)
+            async with _as_member(p, p.org_b):
+                await sl.run_tick()
+                await sl.run_tick()
+            return sid
+
+        try:
+            sid = await go()
+            assert _status(p.admin_engine, sid) == ("sent", sl.SENT_DRAFT_STAYS)
+            assert len(sent) == 1
+            answer.pop("recorded")
+            assert _status(p.admin_engine, await go()) == ("sent", None)
+            async with _as_member(p, p.org_b):
+                [row] = await sl.list_scheduled(s.me)
+                assert await sl.list_scheduled(s.them) == []
+            assert (row.id, row.status, row.error) == (sid, "sent", sl.SENT_DRAFT_STAYS)
+        finally:
+            _purge(p.admin_engine, f"%-{s.tag}@t8g1.test")
+
+    async def test_a_lost_note_never_makes_a_sent_mail_failed(
+        self, promoted, app_engine, monkeypatch,  # noqa: F811
+    ):
+        """Task 6779. The mail went, and then the write of the note fails. The row is
+        ``sent`` with no note, and no later tick sends again.
+
+        Mutation: let the error out of ``_note_stays``."""
+        _assert_non_priv(app_engine)
+        p, sent, broken = promoted, [], []
+        s = self._seed(p)
+        self._on(monkeypatch, p, sent)
+        real = sl.tenant_session
+
+        def session(*a, **k):
+            if broken == ["note"]:
+                broken.append("lost")
+                raise RuntimeError("the database dropped")
+            return real(*a, **k)
+
+        async def send(req, background, user):
+            sent.append(req)
+            broken.append("note")
+            return {"sent": True, "recorded": False}
+
+        monkeypatch.setattr(sl, "tenant_session", session)
+        monkeypatch.setattr(sl, "send_draft_endpoint", send)
+        try:
+            async with _as_member(p, p.org_b):
+                sid = await self._schedule(s)
+            _due(p.admin_engine, sid)
+            async with _as_member(p, p.org_b):
+                await sl.run_tick()
+                await sl.run_tick()
+            assert broken == ["note", "lost"]
+            assert _status(p.admin_engine, sid) == ("sent", None)
+            assert len(sent) == 1
+        finally:
+            _purge(p.admin_engine, f"%-{s.tag}@t8g1.test")
+
     async def test_a_due_draft_goes_once_with_expect(self, promoted, app_engine, monkeypatch):  # noqa: F811
         _assert_non_priv(app_engine)
         p, sent = promoted, []

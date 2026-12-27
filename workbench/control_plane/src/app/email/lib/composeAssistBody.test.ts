@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { composeAssistBody, composeAssistStream } from "./api";
+import { composeAssistBody, composeAssistStream, saveDraft, sendEmail } from "./api";
 import { draftCc } from "./draftRecipients";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -51,6 +51,25 @@ describe("composeAssistBody", () => {
     const sent = JSON.parse(bodies[0]);
     expect(sent.to).toEqual(["t@us.test"]);
     expect(sent.cc).toEqual(["c@us.test"]);
+  });
+});
+
+describe("the kind of a mail on the wire (WS-17 SG-5c)", () => {
+  it("rides with a request that names it, and never changes one that does not", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ id: "x" }), { status: 200 });
+    }));
+    const mail = { accountId: "a1", to: ["t@us.test"], subject: "Hi" };
+    for (const kind of [undefined, "forward"] as const) {
+      await saveDraft({ ...mail, body: "Hi.", kind });
+      await sendEmail({ ...mail, bodyText: "Hi.", kind });
+      bodies.push(JSON.parse(composeAssistBody({ accountId: "a1", mode: "new", kind })));
+    }
+    expect(bodies).toHaveLength(6);
+    for (const body of bodies.slice(0, 3)) expect("kind" in body).toBe(false);
+    for (const body of bodies.slice(3)) expect(body.kind).toBe("forward");
   });
 });
 

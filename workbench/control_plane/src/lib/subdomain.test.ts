@@ -105,8 +105,7 @@ describe("D51 — no request-host reader exists in the browser tier at all", () 
   /**
    * The request-host idioms the old sole-reader fence policed. Deliberately
    * NOT `window.location.host` — the browser reading the address bar it is
-   * already on decides nothing about tenancy (`app/whatsapp/lib/callAudio.ts`
-   * does it legitimately).
+   * already on decides nothing about tenancy.
    */
   const HOST_READS = [
     /\.get\(\s*["'`]host["'`]\s*\)/i,

@@ -82,7 +82,6 @@ from acb_common import get_settings
 from acb_common.brand import branded, product_name
 from fastapi import Depends, Header, HTTPException
 from gateway.routes.projects.core import (
-    TaskModel,
     _tenant_session,
     actor,
     assert_task_is_epic,
@@ -95,8 +94,8 @@ from gateway.routes.projects.core import (
     require_exact_version,
     resolve_visibility,
     router,
-    row_to_dict,
     task_is_epic,
+    task_row,
 )
 from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Strict
@@ -515,7 +514,7 @@ async def put_epic_contract(
         result["changed"] = [c["field"] for c in changes]
         # The task row as it is now, so a caller merges it over its copy, and
         # the edge reports the save with the new version (as a PATCH does).
-        result["task"] = row_to_dict(after, TaskModel)
+        result["task"] = await task_row(db, vis, after)
     if changes:
         # WS-MCP EOS-4. The open run of the task hears that the contract
         # changed, AFTER the commit (`agent_notices`, the note on the edit

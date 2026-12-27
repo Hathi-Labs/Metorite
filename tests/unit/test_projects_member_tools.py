@@ -280,6 +280,15 @@ async def test_me_leaves_a_project(monkeypatch) -> None:
     assert out.startswith("Refused:") and not asked and not writes(calls)
 
 
+async def test_a_leave_with_no_row_says_where_the_access_comes_from(monkeypatch) -> None:
+    rows = [{"id": GRANT, "project_id": PID, "subject": "group:ops", "role": "member"}]
+    asked = approve(monkeypatch)
+    calls = _closed_to_me(monkeypatch, {"my_role": "member"}, rows)
+    out = await skill_projects.revoke_access(PID, "me")
+    assert "such as a group" in out and not out.startswith("Refused:")
+    assert not asked and not writes(calls)
+
+
 async def test_project_access_offers_the_join(monkeypatch) -> None:
     _closed_to_me(monkeypatch, {"open_above": {"id": None, "name": None, "hidden": True},
                                 "my_role": None}, [])

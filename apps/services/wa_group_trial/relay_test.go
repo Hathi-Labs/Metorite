@@ -41,6 +41,7 @@ type fakeDevice struct {
 	logoutErr    error
 	logoutGate   chan struct{} // a logout waits for it when it is set
 	download     func(ctx context.Context, file whatsmeow.DownloadableMessage) ([]byte, error)
+	send         func(ctx context.Context, to types.JID, m *waE2E.Message, extra []whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
 }
 
 func (f *fakeDevice) note(call string) {
@@ -95,6 +96,17 @@ func (f *fakeDevice) Download(ctx context.Context, file whatsmeow.DownloadableMe
 	return f.download(ctx, file)
 }
 
+func (f *fakeDevice) SendMessage(ctx context.Context, to types.JID, m *waE2E.Message, extra ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error) {
+	f.note("send")
+	f.mu.Lock()
+	send := f.send
+	f.mu.Unlock()
+	if send == nil {
+		return whatsmeow.SendResponse{}, errors.New("no send")
+	}
+	return send(ctx, to, m, extra)
+}
+
 func (f *fakeDevice) DecryptSecretEncryptedMessage(context.Context, *events.Message) (*waE2E.Message, error) {
 	if f.secret == nil {
 		return nil, errors.New("no key")
@@ -116,7 +128,9 @@ type door struct {
 	eventOrgs   []string
 	refused     map[string]int // an ingest of this org gets this status
 	ask         []string       // the ids of `voice` in each answer to an ingest
-	gone        []string       // the ids of `stored` in each answer to an ingest
+	askFiles    []string       // the ids of `files` in each answer to an ingest
+	files       []fileBody
+	gone        []string // the ids of `stored` in each answer to an ingest
 	voices      []voiceBody
 	voiceOrgs   []string
 	voiceAnswer int           // the status of the voice path. Zero is 200
@@ -163,6 +177,7 @@ func newDoor(t *testing.T, answer int) *door {
 				status = refused
 			}
 			said.Stored, said.Voice = append(said.Stored, d.gone...), d.ask
+			said.Files = d.askFiles
 		case voicePath:
 			var v voiceBody
 			if err := json.Unmarshal(plain, &v); err != nil {
@@ -170,6 +185,12 @@ func newDoor(t *testing.T, answer int) *door {
 			}
 			d.voices, d.voiceOrgs = append(d.voices, v), append(d.voiceOrgs, org)
 			status, gate = max(d.voiceAnswer, 200), d.voiceGate
+		case filePath:
+			var f fileBody
+			if err := json.Unmarshal(plain, &f); err != nil {
+				t.Error(err)
+			}
+			d.files, status = append(d.files, f), 200
 		case eventPath:
 			var e deviceEvent
 			if err := json.Unmarshal(plain, &e); err != nil {

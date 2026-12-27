@@ -114,18 +114,6 @@ GATED_ROUTERS: dict[str, set[str]] = {
     # module → route templates deliberately exempt from the feature gate.
     "gateway.routes.whatsapp": {
         "/whatsapp/webhook",
-        "/whatsapp/bridge/ingest",
-        "/whatsapp/bridge/reclassify",
-        "/whatsapp/bridge/labels",
-        "/whatsapp/bridge/avatars",
-        "/whatsapp/bridge/paired",
-        # The bridge posts freshly-fetched profile-picture URLs (W17). Same
-        # X-Bridge-Secret scheme as its siblings; gating it would silently
-        # stop avatar sync, not restrict any member.
-        # The bridge reports voice-call state transitions. Same secret scheme;
-        # it arrives from the Go service with no user session, so gating it
-        # would drop call events rather than restrict anyone.
-        "/whatsapp/bridge/call-event",
     },
     "gateway.routes.email": {
         # The OAuth callback left this set in EM-T1a: it runs behind the

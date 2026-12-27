@@ -365,7 +365,7 @@ describe("U16", () => {
 
   it("flags each GTD word of the old inbox", () => {
     const found = only("U16", fixture("plain-words.html")).map((f) => findOldTaskWord(f.evidence)?.toLowerCase());
-    expect(found).toEqual(["tickler", "mind sweep", "someday", "clarify", "re-clarify", "actionable", "waiting for", "next physical"]);
+    expect(found).toEqual(["tickler", "mind sweep", "someday", "clarify", "re-clarify", "actionable", "waiting for", "next physical", "next action", "trigger list", "un-snooze"]);
   });
 
   it("passes a title that a member wrote, and a chat answer", () => {

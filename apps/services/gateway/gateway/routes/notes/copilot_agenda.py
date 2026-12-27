@@ -34,7 +34,6 @@ from acb_llm.voice import voice_prompt
 from fastapi import Depends, HTTPException
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
-    _get_db,
     _log,
     _tenant_session,
     load_owned_meeting,
@@ -194,36 +193,11 @@ async def draft_agenda(
 _AGENDA_SQL = "SELECT agenda FROM meeting WHERE id = CAST(:id AS UUID)"
 
 
-async def get_agenda(meeting_id: str, db: Any = None) -> list[dict]:
-    """The agenda of a meeting ([] if none). Never raises.
-
-    No production code calls this function since task 5060. The copilot
-    task reads through ``get_agenda_strict``, and the agenda route reads
-    through ``load_owned_meeting``. With no ``db`` it reads on the unbound
-    session, which reads no row under FORCE RLS."""
-    try:
-        if db is not None:
-            row = (
-                await db.execute(text(_AGENDA_SQL), {"id": meeting_id})
-            ).fetchone()
-        else:
-            # H4: the unbound session. No production caller takes this
-            # path since slice C of task 4778.
-            async with await _get_db() as unbound:
-                row = (
-                    await unbound.execute(text(_AGENDA_SQL), {"id": meeting_id})
-                ).fetchone()
-        return normalize_agenda(row.agenda) if row is not None else []
-    except Exception:
-        return []
-
-
 async def get_agenda_strict(meeting_id: str, db: Any) -> list[dict]:
     """The agenda of a meeting, for the copilot task (task 5060).
 
     A meeting with no agenda gives ``[]``. A failed read RAISES, so
-    ``copilot._read_start`` stops the run. ``get_agenda`` turns that error
-    into ``[]``. ``db`` is the bound session of ``_read_start``.
+    ``copilot._read_start`` stops the run. ``db`` is the bound session of ``_read_start``.
     Fence: ``tests/unit/test_notes_copilot_bound_r8.py``."""
     row = (await db.execute(text(_AGENDA_SQL), {"id": meeting_id})).fetchone()
     return normalize_agenda(row.agenda) if row is not None else []

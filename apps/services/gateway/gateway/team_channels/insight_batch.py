@@ -124,6 +124,8 @@ SELECT {chat_messages._COLUMNS}
    AND m.seq > CAST(:was AS bigint)
    AND m.seq <= CAST(:top AS bigint)
    AND {_SEEN}
+   -- What Mira says is no promise and no decision of a person (FO-71b).
+   AND NOT m.from_bot
  ORDER BY m.seq
  LIMIT {BATCH + 1}
 """

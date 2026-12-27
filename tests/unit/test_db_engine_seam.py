@@ -40,10 +40,13 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from functools import cache
 from pathlib import Path
 
 import pytest
+
+from tests.unit._word_check import may_hold
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -147,8 +150,17 @@ def _called_names(path: Path) -> frozenset[str]:
     return frozenset(names)
 
 
+@cache
+def _called_engine_names(path: Path) -> frozenset[str]:
+    """:func:`_called_names`, with no parse of a file that names no constructor."""
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, ("create_async_engine", "create_engine")):
+        return frozenset()
+    return _called_names(path)
+
+
 def _calls_create_async_engine(path: Path) -> bool:
-    return "create_async_engine" in _called_names(path)
+    return "create_async_engine" in _called_engine_names(path)
 
 
 def _calls_create_engine(path: Path) -> bool:
@@ -157,7 +169,7 @@ def _calls_create_engine(path: Path) -> bool:
     Exact-match on the identifier, so ``create_async_engine`` — a different
     name, checked by its own allow-list above — never lands here.
     """
-    return "create_engine" in _called_names(path)
+    return "create_engine" in _called_engine_names(path)
 
 
 def test_no_new_async_engines() -> None:
@@ -380,11 +392,9 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
     # Task 4637: 2, after the GET verify fallback left. The two are the
     # tenant-discovery reads (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/transport/webhook.py": 2,
-    "apps/services/gateway/gateway/routes/whatsapp/transport/bridge.py": 5,
     "apps/services/gateway/gateway/routes/whatsapp/scheduler.py": 2,
     "apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py": 1,
     "apps/services/gateway/gateway/routes/whatsapp/automation/groups.py": 1,
-    "apps/services/gateway/gateway/routes/whatsapp/automation/outbound.py": 1,
     # WS-WB WB-1a: the tenant-discovery read of the `wa_event` retention
     # sweep (H2_TENANT_DISCOVERY_SITES below).
     "apps/services/gateway/gateway/routes/whatsapp/org_events.py": 1,
@@ -521,33 +531,33 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: `settings.load_for_meeting` take a required bound `db` and lost their
 #: unbound branch (-2). `copilot_agenda.instructions_for_meeting` had no
 #: caller and is gone (-1). Fence: `test_notes_copilot_bound_r8.py`.
-H2_BASELINE_ELSEWHERE = 27
-
-#: routes/apps (H2 slice, 2026-08-10): the sites that STAY on the unbound
-#: seam, as file → exact remaining count. Counts rather than whole files
-#: because ``tools.py`` is mixed — its request handlers are converted while
-#: its broker-invoked ``_apply_publish_review`` stays. Each entry is a
-#: decision, not a grandfathering — H4 owns retiring them, and each site's
-#: own ``H4`` comment names the reason and the tenant source (the app row's
-#: organization):
-#:
-#:   * ``actions.py`` (4) — ``execute_app_action`` + its ``_run_storage_*``
-#:     helpers are dual-audience: the HTTP route AND the orchestrator's
-#:     in-process agent tools (``orchestrator/app_tools.py``), which run with
-#:     no request and no bound tenant.
-#:   * ``tools.py`` (1) — ``_apply_publish_review``, an Action Broker
-#:     handler that runs when an admin approves a queued proposal.
-#:
-#: ``_common.py`` (1 → 0): task 1317 (2026-11-11) removed the unbound
-#: ``record_app_audit``. Under FORCE RLS its insert wrote no row as
-#: ``acb_app``. The request handlers now write through
-#: ``record_app_audit_bound``, and ``execute_app_action`` writes through
-#: ``tenant_session(<the org of the app row>)``. Fence:
-#: ``test_app_audit_bound_r8.py``.
-H2_APPS_EXEMPT_SITES: dict[str, int] = {
-    "apps/services/gateway/gateway/routes/apps/actions.py": 4,
-    "apps/services/gateway/gateway/routes/apps/tools.py": 1,
+#: 27 → 16: task 566 S1 (2026-12-24). The four app action sites and the publish
+#: approval in routes/apps moved to `tenant_session(<bound org>)` (-5). The count
+#: was 21 and not 27, so six new sites could pass. This figure is exact.
+#: 16 → 11: task 566 S0 (2026-12-24). Task 6760 moved the broadcast handler
+#: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
+#: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
+#: place of an old one. S5 (2026-12-25) removed the four of routes/notes, and
+#: S4 the two of routes/workflows.
+H2_OPEN_SITES: dict[tuple[str, str], str] = {
+    ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_live_account_ids"):
+        "S3: the enrichment loop, off while `WHATSAPP_ENRICHMENT` is off. It "
+        "must go per organization before that flag goes on",
+    ("apps/services/gateway/gateway/routes/whatsapp/scheduler.py", "_embed_account"):
+        "S3: the enrichment loop, as `_live_account_ids`",
+    ("apps/services/gateway/gateway/routes/whatsapp/automation/transcription.py", "transcribe_pending"):
+        "S3: the enrichment loop, as `_live_account_ids`",
+    ("apps/services/gateway/gateway/routes/whatsapp/automation/groups.py", "summarize_stale_groups"):
+        "S3: the enrichment loop, as `_live_account_ids`",
+    ("apps/services/gateway/gateway/routes/crm/sync_zoho.py", "_run_cycle_locked"):
+        "the old Zoho engine. No loop and no route starts it. CRM-Z11 deletes it",
 }
+H2_BASELINE_ELSEWHERE = len(H2_OPEN_SITES)
+
+#: routes/apps holds no unbound site since task 566 S1 (2026-12-24). The app
+#: actions and the publish approval take the bound tenant. Fence:
+#: ``test_app_actions_bound_r8.py``. Never add an entry here.
+H2_APPS_EXEMPT_SITES: dict[str, int] = {}
 
 
 def _get_db_sites() -> dict[str, int]:
@@ -603,7 +613,7 @@ def test_routes_whatsapp_holds_at_its_named_remainder() -> None:
 
 def test_routes_apps_is_converted_and_stays_converted() -> None:
     """The Custom Apps package acquires sessions through `tenant_session`,
-    except the named H4 sites — pinned by EXACT count, both directions.
+    with no exception since task 566 S1 — pinned by EXACT count.
 
     A count above an entry (or a new file) is a handler whose queries will
     silently return nothing under RLS; a count below it is banked progress
@@ -752,12 +762,26 @@ def test_exempt_call_edge_allowlist_has_no_stale_entries() -> None:
 #: counted against H2_BASELINE_ELSEWHERE.
 #:
 #: ⚠️ **Each read returns ZERO rows once FORCE RLS covers its table**, the
-#: same limit every H4 resolver has (`_workflow_organization`). Each
+#: same limit every H4 resolver has. Each
 #: function fails CLOSED on that: it returns
 #: `None`, the job runs memberless, and the deployment key's Router refuses
 #: it with a 400. It never bills a guessed member. H-152 records the move to
 #: an RLS-EXEMPT read before FORCE RLS lands on these tables.
 H2_TENANT_DISCOVERY_SITES: dict[tuple[str, str], str] = {
+    ("apps/services/email_ingestion/email_ingestion/scheduler.py",
+     "_list_organizations"):
+        "which organizations the mail scheduler sweeps. It lists the "
+        "RLS-EXEMPT `organization` table, and each sweep binds one of them",
+    ("apps/services/gateway/gateway/routes/tasks/calendar.py",
+     "_run_rollover_sweep"):
+        "which organizations the day rollover sweeps. It lists the RLS-EXEMPT "
+        "`organization` table, and each later read binds one of them",
+    ("packages/acb_auth/acb_auth/agent_operator.py", "read_first_party"):
+        "is this organization the operator? It reads `first_party` of the "
+        "RLS-EXEMPT `organization` table by id, and no tenant row",
+    ("packages/acb_common/acb_common/placement.py", "resolve_placement"):
+        "which database holds this organization? It reads the RLS-EXEMPT "
+        "`tenant_placement`, so it runs before a tenant session can open",
     ("apps/services/gateway/gateway/routes/workflows/service.py",
      "_workflow_billing_member"):
         "H-152: who pays for a workflow's model calls — the workflow owner, "
@@ -965,22 +989,40 @@ def test_tenant_discovery_sites_hold_exactly_one_read() -> None:
     )
 
 
+def _site_functions(rel: str) -> list[tuple[str, str]]:
+    """One (file, innermost function) for each `await get_db()` of a file."""
+    source = (_REPO / rel).read_text(encoding="utf-8-sig")
+    spans = [
+        (node.lineno, node.end_lineno or node.lineno, node.name)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    out = []
+    for call in _GET_DB_CALL.finditer(source):
+        line = source.count("\n", 0, call.start()) + 1
+        inside = [s for s in spans if s[0] <= line <= s[1]]
+        out.append((rel, max(inside)[2] if inside else "<module>"))
+    return out
+
+
 def test_get_db_sites_elsewhere_only_ratchet_down() -> None:
-    total = sum(
-        n for f, n in _get_db_sites().items()
-        if not f.startswith("apps/services/gateway/gateway/routes/projects/")
-    ) - len(H2_TENANT_DISCOVERY_SITES)
-    assert total <= H2_BASELINE_ELSEWHERE, (
-        f"{total} unbound get_db() sites outside routes/projects — above the "
-        f"frozen H2 baseline of {H2_BASELINE_ELSEWHERE}. New code must use "
+    """Each unbound site outside routes/projects has a name and a reason.
+
+    ⚠️ Keyed on (file, function), never on a count. Until task 566 S0 this was
+    one number. It stood 6 above the real count, so new sites could pass."""
+    found = Counter(
+        site for rel in _get_db_sites()
+        if not rel.startswith("apps/services/gateway/gateway/routes/projects/")
+        for site in _site_functions(rel)
+    )
+    named = Counter([*H2_OPEN_SITES, *H2_TENANT_DISCOVERY_SITES])
+    assert not found - named, (
+        f"unbound get_db() with no name here: {dict(found - named)}. Use "
         f"tenant_session(); see saas_multitenancy_handover.md H2."
     )
-    if total < H2_BASELINE_ELSEWHERE:
-        # Progress must be BANKED, or the headroom becomes new-debt budget.
-        assert total > H2_BASELINE_ELSEWHERE - 25, (
-            f"H2 progress: {total} sites remain — lower H2_BASELINE_ELSEWHERE "
-            f"to {total} in this PR to bank it"
-        )
+    assert not named - found, (
+        f"sites that left the code: {dict(named - found)}. Remove each entry"
+    )
 
 
 # ── H6 ratchet — direct `get_session_factory()` opens are reviewed ──────────
@@ -1024,7 +1066,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "second engine.",
     ),
     "packages/acb_auth/acb_auth/access.py": (
-        11,
+        12,
         "reviewed access-resolution sites: `mirror_identity_membership` / "
         "`mirror_membership_status` / `purge_identity_shadow` (write only the "
         "RLS-EXEMPT shadow tables user_identity/org_membership — unbound by "
@@ -1046,7 +1088,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "shadow to find `invited` rows — unbound by design; its WRITES go "
         "through `tenant_session`); the entry was stale for a day because "
         "this fence was red on the drift, which is exactly the state it "
-        "exists to prevent — measured by WS-36's verifier.",
+        "exists to prevent — measured by WS-36's verifier. Raised 11→12 for "
+        "SGN-1's `read_person_row`: it reads the EXEMPT `org_membership` shadow "
+        "to find WHICH org holds an address, so it cannot bind one. The "
+        "`app_user` read then runs in `tenant_session(org)`.",
     ),
     "packages/acb_auth/acb_auth/offboard.py": (
         1,
@@ -1058,7 +1103,7 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "operator member door calls it too. It stays ONE open.",
     ),
     "packages/acb_auth/acb_auth/console_resolve.py": (
-        6,
+        7,
         "the control-plane sign-in resolver's reads — RLS-EXEMPT tables only "
         "(`user_identity` / `org_membership` / `organization`); the console "
         "plane is cross-tenant by design (see `_ALLOWED_SYNC`'s customer_console "
@@ -1070,7 +1115,10 @@ _FACTORY_OPEN_ALLOW: dict[str, tuple[int, str]] = {
         "is impossible by construction rather than merely inconvenient — the "
         "sweep exists to CREATE the missing tenants, so there is nothing to "
         "bind to until it has run. Its write is not here: it goes through "
-        "`provision_local_organization`, i.e. migration 179's own statement.",
+        "`provision_local_organization`, i.e. migration 179's own statement. "
+        "Raised 6→7 for SGN-1's `_is_tenant_org`: one read of the EXEMPT "
+        "`organization` table that asks if a Console slug names the tenant org "
+        "of the landing. It writes nothing.",
     ),
     "packages/acb_auth/acb_auth/email_otp.py": (
         1,
@@ -1129,7 +1177,10 @@ def _factory_open_count(path: Path) -> int:
     would see only the first. AST, not text, so a module that merely NAMES the
     function in prose (as this one does) is never miscounted.
     """
-    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    text = path.read_text(encoding="utf-8-sig")
+    if not may_hold(text, _FACTORY_GETTERS):
+        return 0
+    tree = ast.parse(text, filename=str(path))
     n = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):

@@ -369,13 +369,13 @@ export function TaskDetail({
   // Under the lens it is what the shared body draws ABOVE its blocks.
   const strip = (
         <div className="flex flex-col gap-5 px-5 py-4">
-          {/* Next action — the cardinal GTD field, prominent + editable */}
+          {/* The first step — the cardinal field, prominent + editable */}
           <section>
-            <SectionLabel icon={themedIcon("ArrowRight")}>Next action</SectionLabel>
+            <SectionLabel icon={themedIcon("ArrowRight")}>{TASK_WORDS.toDoFirst}</SectionLabel>
             <EditableText
               value={item.nextAction ?? ""}
               placeholder={TASK_WORDS.whatFirst}
-              emptyHint="Add the next action"
+              emptyHint="Add what to do first"
               onSave={(v) => updateItem(item.id, { nextAction: v })}
             />
           </section>
@@ -856,7 +856,7 @@ export function TaskDetail({
         <EditableTaskTitle
           value={item.title}
           onSave={(t) => updateItem(item.id, { title: t })}
-          refResolver={taskRefResolverFor(item.rootProjectId)}
+          refResolver={taskRefResolverFor(item.rootProjectId, item.id)}
         />
         {/* AI affordances — re-clarify (break down / refine) + fill missing
             details. Available for every task, local or ClickUp. Hidden for

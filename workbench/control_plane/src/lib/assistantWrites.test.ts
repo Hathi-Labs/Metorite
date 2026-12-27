@@ -20,6 +20,7 @@ import { STUDIO_CARD_TOOLS } from "@/lib/studio/studioCardState";
 import {
   APPS_WITHOUT_WRITE_TOOLS,
   APPS_WITH_WRITE_TOOLS,
+  CONNECTIONS_KEY_PREFIX,
   ASSISTANT_WROTE_EVENT,
   STUDIO_RECORD_WRITES,
   appsForWrite,
@@ -198,7 +199,9 @@ describe("the Studio pack (D179)", () => {
       "custom_app_save", "custom_app_files", "custom_app_publish", "custom_app_share",
       "custom_app_data",
       // STU-AF10b-3: a view save, share, change or delete changes a saved view of an app.
-      "studio_view_manage"]) {
+      "studio_view_manage",
+      // BRAIN-F1: an approved restore changes the draft of an app.
+      "studio_revisions"]) {
       expect(appsForWrite(w), w).toEqual(["studio"]);
     }
     for (const rd of ["studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_plan",
@@ -219,6 +222,18 @@ describe("the Studio pack (D179)", () => {
     noteToolStart("p1", "studio_publish");
     noteToolEnd("p1", undefined, true);
     expect(peek(`${APP_PAGE_KEY_PREFIX}p1`)).toBeUndefined();
+  });
+
+  // BRAIN-F1. The build page reads its draft again by itself (`draftWatch.ts`), as after a studio_save.
+  // Mutation: take studio_revisions out of STUDIO_WRITES or of CONNECT_WRITES -> red.
+  it("an approved restore refreshes the open Studio, and a failed call does not", () => {
+    put(`${CONNECTIONS_KEY_PREFIX}p1`, { id: "p1" });
+    noteToolStart("r0", "studio_revisions");
+    expect(noteToolEnd("r0", undefined, false)).toEqual([]);
+    expect(peek(`${CONNECTIONS_KEY_PREFIX}p1`)).toBeDefined();
+    noteToolStart("r1", "studio_revisions");
+    expect(noteToolEnd("r1", undefined, true)).toEqual(["studio"]);
+    expect(peek(`${CONNECTIONS_KEY_PREFIX}p1`)).toBeUndefined();
   });
 
   it("a finished studio_save fires the refresh for studio, and a read does not", () => {

@@ -102,7 +102,7 @@ export function RepoDialogBody({
             {view.canUnlink ? (
               <p className="text-xs leading-relaxed text-muted-foreground">
                 An unlink keeps each task. Turn the issues on or off in{" "}
-                <Link href="/integrations?view=keys" className="text-primary underline">
+                <Link href="/integrations?view=keys&service=github" className="text-primary underline">
                   Integrations
                 </Link>
                 .

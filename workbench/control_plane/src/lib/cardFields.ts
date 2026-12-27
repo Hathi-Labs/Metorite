@@ -24,6 +24,7 @@
  * Pure and framework-free. `components/CardFieldValue.tsx` draws the result.
  */
 
+import { TASK_WORDS } from "@/app/tasks/lib/viewTitles";
 import { splitFenced, unfenced } from "@/lib/fencedText";
 
 export type FieldKind =
@@ -40,7 +41,8 @@ export type FieldKind =
   | "flag"
   | "words"
   /** A stored disposition, drawn as its word in `viewTitles.ts` (§9f.4). */
-  | "triage";
+  | "triage"
+  | "markdown";
 
 export interface FieldSpec {
   label: string;
@@ -204,7 +206,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // Task 6102 (CRM-M2j): the card of a pipeline rename.
   "new name": { label: "New name" },
   "next copy": { label: "Next copy" },
-  "next_action": { label: "Next action" },
+  "next_action": { label: TASK_WORDS.toDoFirst },
+  // PJM-4: the tasks of a bulk assign that the server will refuse.
+  "will fail": { label: "Will fail" },
+  // PJM-4: the people whom an assign makes members of the project.
+  "joins the project": { label: "Joins the project", kind: "person", many: true },
   "no longer the default": { label: "No longer the default" },
   "not in the directory": { label: "Not in the directory", kind: "person", many: true },
   "note": { label: "Note" },
@@ -236,6 +242,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-CRM CRM-M2h (task 3955): the picks of members that an admin answer removes.
   "picks that go": { label: "Picks that go" },
   "person": { label: "Person" },
+  // SHARE-3a-3b: one row for each person of a share or an unshare of a Studio app.
+  "Person N": { label: "Person", plural: "People" },
   // WS-CRM CRM-M3a: the card of `crm_create_pipeline`.
   "pipeline": { label: "Pipeline" },
   // CRM-SET SET-1a (task 6263): one row for each pipeline of `crm_apply_setup`,
@@ -249,6 +257,9 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "project": { label: "Project", kind: "project" },
   "project_id": { label: "Project" },
   "question": { label: "Question" },
+  // Task 4894: the question of an agent run, with its marks and breaks. The
+  // `question` of another card is text that goes out as written.
+  "agent question": { label: "Question", kind: "markdown" },
   "remove task N": { label: "Remove task", kind: "task" },
   "reopens": { label: "Reopens" },
   "repeat day": { label: "Repeat day" },
@@ -299,6 +310,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "status": { label: "Status", kind: "status" },
   // WS-CRM CRM-M4a: each lead status of a new lead pipeline, in order.
   "status N": { label: "Status", plural: "Statuses" },
+  // FORGE-10b: each task on the card of `restart_agents`, as text, so none is cut.
+  "stopped agent N": { label: "Goes on with", plural: "Go on with" },
   "status set": { label: "Status set", kind: "project" },
   "status_category": { label: "Status category", kind: "category" },
   "status_id": { label: "Status" },
@@ -547,9 +560,23 @@ export function formatPlain(value: string): string {
  * report, 2026-10-07: "Impact" repeated the detail word for word).
  */
 export function repeatsLine(value: string, shown: readonly (string | undefined)[]): boolean {
-  const norm = (s: string) => unfenced(s).replace(/\s+/g, " ").trim().toLowerCase();
+  const norm = (s: string) => unfenced(s).replaceAll(CARD_LINE_BREAK, " ").replace(/\s+/g, " ").trim().toLowerCase();
   const v = norm(value);
   return v !== "" && shown.some((s) => s !== undefined && norm(s) === v);
+}
+
+// ── Markdown values ──────────────────────────────────────────────────────
+
+/** The mark of a line break inside a card value (`writes.py` `CARD_LINE_BREAK`). */
+export const CARD_LINE_BREAK = "\u241e";
+
+/**
+ * The Markdown of a value of kind `markdown`, when the value is ONE fenced
+ * text. Any other value returns null and draws as words (task 4894).
+ */
+export function cardMarkdown(value: string): string | null {
+  const m = /^«([^«»]*)»$/.exec(value.trim());
+  return m ? m[1].replaceAll(CARD_LINE_BREAK, "\n") : null;
 }
 
 // ── Long values ──────────────────────────────────────────────────────────────

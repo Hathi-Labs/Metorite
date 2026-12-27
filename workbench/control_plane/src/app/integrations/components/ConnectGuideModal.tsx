@@ -82,7 +82,7 @@ export function GuideSteps({
       </ol>
       <div className="flex flex-wrap items-center gap-2">
         <ConnectorDownloadButton href={downloadHref} macos={downloadMacos} />
-        <Button variant="secondary" size="sm" icon="Copy" onClick={() => onCopy(copyText(kind, downloadHref))}>
+        <Button type="button" variant="secondary" size="sm" icon="Copy" onClick={() => onCopy(copyText(kind, downloadHref))}>
           Copy these steps
         </Button>
       </div>

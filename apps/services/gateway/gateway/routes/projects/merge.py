@@ -61,7 +61,6 @@ from gateway.routes.projects.agent_review import close_review_bells_many
 from gateway.routes.projects.bulk import MAX_BULK
 from gateway.routes.projects.core import (
     MAX_DEPTH,
-    TaskModel,
     _tenant_session,
     actor,
     assert_task_project_open,
@@ -71,7 +70,7 @@ from gateway.routes.projects.core import (
     record_activity,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_row,
     touch_task,
     transient_as_409,
     update_row,
@@ -557,7 +556,7 @@ async def merge_tasks(
         # failure there.
         for child in dict.fromkeys(bumped):
             await touch_task(db, child)
-        result = row_to_dict(row, TaskModel)
+        result = await task_row(db, vis, row)
         # WS-55 EA-12c — the kept task keeps its agent pill (EA12-10).
         await attach_agent_state(db, [result])
         result["merged"] = [str(s.id) for s in sources]

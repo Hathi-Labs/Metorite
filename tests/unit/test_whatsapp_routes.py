@@ -230,3 +230,32 @@ def test_only_a_history_batch_of_an_open_import_defers_the_sweep(
     from gateway.routes.whatsapp.transport.webhook import defer_chat_sweep
 
     assert defer_chat_sweep(counts, has_progress=has_progress) is deferred
+
+
+# ── the post-sync hooks after a stored batch ─────────────────────────────────
+
+@pytest.mark.parametrize(("messages", "ran"), [
+    (2, ["on_new_messages", "classify_chats"]),
+    (0, ["classify_chats"]),
+])
+async def test_the_new_message_hook_runs_only_for_new_messages(
+    monkeypatch, messages: int, ran: list[str],
+) -> None:
+    """A failed hook stops neither the next hook nor the caller, because the
+    batch is stored and a retry of Meta would send it again."""
+    from gateway.routes.whatsapp.core import fire_post_sync_hooks
+    from whatsapp_ingestion.post_sync import hooks
+
+    calls: list[str] = []
+
+    def _hook(name: str):
+        async def run(account_id: str) -> None:
+            assert account_id == "acc-1"
+            calls.append(name)
+            raise RuntimeError("the hook failed")
+        return run
+
+    for name in ("on_new_messages", "classify_chats"):
+        monkeypatch.setattr(hooks, name, _hook(name))
+    await fire_post_sync_hooks("acc-1", {"messages": messages})
+    assert calls == ran

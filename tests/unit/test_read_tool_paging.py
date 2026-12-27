@@ -237,6 +237,8 @@ ALLOWED: dict[str, str] = {
         'The risk lines the MODEL wrote into its own plan card. Not company data, and the card shows five.',
     'apps/skills/skill-projects/skill_projects/guarded.py::_short_ref::title[:TITLE_CLIP - 1]':
         'Text, not rows: the cut shortens one string.',
+    'apps/skills/skill-projects/skill_projects/writes.py::question_lines::joined[:limit - 1]':
+        'Text, not rows: the cut shortens one string.',
     'apps/skills/skill-projects/skill_projects/reads.py::_day::raw[:10]':
         'Text: a date string cut to YYYY-MM-DD.',
     'apps/skills/skill-projects/skill_projects/reads.py::pulse_status_words::text[:1]':
@@ -420,7 +422,8 @@ ALLOWED: dict[str, str] = {
 #: line that counts the rest (112).
 #: BRAIN-2 (task 6534) added three: the names of linked records and the options of
 #: a select, each with a count of the rest, and the text of one record (115).
-ALLOWED_CEILING = 115
+#: Task 4894 added one: the agent's question on an answer card, one string (116).
+ALLOWED_CEILING = 116
 
 
 def _stringy(node: ast.AST) -> bool:

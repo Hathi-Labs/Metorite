@@ -73,6 +73,19 @@ on 2026-11-11, and each was reverted. ``G`` is
   ``TestTheTeamsOfAMember``, for ``a`` and ``ab``: the hidden Gannet space is
   then named by its id.
 
+Task 2886 reads every team in one pass. Each fault below, in ``G/teams.py``
+``_team_rows``, turned
+``test_the_union_is_split_by_the_reach_of_each_team`` red on 2026-12-23, and
+each was reverted. That test needs no database.
+``TestEveryTeamInOnePass`` holds the same rules on a real database.
+
+* M7. The view of each team is the whole union of the nodes.
+* M8. The ids above the tops leave out each node that another team holds.
+* M9. Each team gets the task counts of the union.
+* M10. A task counts only when the caller reads its project node.
+* M11. The reach is read once more for each team.
+* M12. Each id above a top is readable.
+
 The tenant line of the grant row in ``_TEAM_PROJECTS_SQL`` cannot fail here
 with RLS on, because RLS already hides a grant of tenant two.
 ``test_the_team_clause_names_the_tenant_on_both_arms`` pins it by its text.
@@ -107,9 +120,9 @@ from acb_auth import access as access_module
 from acb_auth.access import invalidate as invalidate_access
 from acb_common import get_settings
 from fastapi import HTTPException
-from gateway.routes.projects import team_scope
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from gateway.routes.projects import team_scope, teams
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine, make_url
 
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -711,6 +724,171 @@ class TestTheValue:
         assert _row_ids(upper) == _team_tasks(live, "team-a")
 
 
+async def _sent(world: Any, who: str, path: str) -> list[str]:
+    """Each SQL statement of one GET as *who*, after a warm read."""
+    await _ok(world, who, path)
+    sent: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args) -> None:
+        sent.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        await _ok(world, who, path)
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+    return sent
+
+
+def _forget(world: Any, *spaces: SimpleNamespace, groups: tuple[str, ...] = ()) -> None:
+    with world.admin.begin() as c:
+        for sp in spaces:
+            c.execute(text("DELETE FROM pm_tasks WHERE root_project_id = CAST(:s AS uuid)"),
+                      {"s": sp.space})
+            c.execute(text("UPDATE pm_projects SET archived_root_id = NULL"
+                           " WHERE archived_root_id = CAST(:s AS uuid)"), {"s": sp.space})
+            c.execute(text("DELETE FROM pm_projects WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                      {"ids": [sp.project, sp.space]})
+        for gid in groups:
+            c.execute(text("DELETE FROM org_group WHERE id = CAST(:g AS uuid)"), {"g": gid})
+
+
+@pytest.fixture
+def crossed(live):
+    """Curlew space belongs to team B, and its Dunlin project to team A too.
+    So a node outside the view of one team is inside the view of the other."""
+    sp = _space(live.seeder, "curlew", ("group:team-b",), "dunlin",
+                ("group:team-a",), 2)
+    try:
+        yield sp
+    finally:
+        _forget(live, sp)
+
+
+class TestEveryTeamInOnePass:
+    """Task 2886 (§14.9, "One pass for every team"): the number of statements
+    does not grow with the teams, and the answer does not change."""
+
+    pytestmark = w._DB_GATE
+
+    async def test_two_teams_cost_the_statements_of_one(self, live, crossed):
+        one = await _sent(live, A, "/projects/teams")
+        two = await _sent(live, AB, "/projects/teams")
+        named = await _sent(live, AB, "/projects/teams?team=team-a")
+        assert len(one) == len(two) == len(named), (one, two)
+        # The count is not blind: the one reach read is in each list.
+        for sent in (one, two, named):
+            assert sum("CROSS JOIN LATERAL" in s for s in sent) == 1, sent
+        gid = _group(live.seeder, "team-e", "Team E", (AB,))
+        sp = _space(live.seeder, "redshank", ("group:team-e",), "redshank", (), 1)
+        try:
+            three = await _sent(live, AB, "/projects/teams")
+            body = (await _ok(live, AB, "/projects/teams")).json()
+        finally:
+            _forget(live, sp, groups=(gid,))
+        assert [row["slug"] for row in body["rows"]] == ["team-a", "team-b", "team-e"]
+        assert len(three) == len(one), three
+
+    @pytest.mark.parametrize("filed", (False, True))
+    @pytest.mark.parametrize("who", MEMBERS)
+    async def test_each_row_is_the_row_of_its_team(self, live, crossed, who, filed):
+        if filed:
+            _file(live, crossed)
+        every = (await _ok(live, who, "/projects/teams")).json()
+        assert [row["slug"] for row in every["rows"]] == list(MEMBER_TEAMS[who])
+        for row in every["rows"]:
+            alone = (await _ok(live, who, f"/projects/teams?team={row['slug']}")).json()
+            assert alone == {"rows": [row], "total": 1}, (who, row["slug"])
+
+    @pytest.mark.parametrize("path", ("/projects/teams", "/projects/teams?team=team-a"))
+    async def test_a_parent_that_only_another_team_holds(self, live, crossed, path):
+        """Dunlin is a top of team A in each answer. The id of Curlew depends
+        on what the caller reads, and never on what the other team holds."""
+        def dunlin(body: dict[str, Any]) -> dict[str, Any]:
+            return next(s for s in _team_row(body, "team-a")["spaces"]
+                        if s["id"] == crossed.project)
+
+        def facts(top: dict[str, Any]) -> tuple[Any, ...]:
+            return tuple(top[key] for key in (
+                "level", "tasks", "parent_project_id", "parent_hidden",
+                "archived_root_id", "archived_root_hidden"))
+
+        hidden = await _ok(live, A, path)
+        assert facts(dunlin(hidden.json())) == ("project", 2, None, True, None, False)
+        assert crossed.space not in hidden.text and "curlew" not in hidden.text.lower()
+        seen = (await _ok(live, AB, path)).json()
+        assert facts(dunlin(seen)) == ("project", 2, crossed.space, False, None, False)
+        assert crossed.space not in {s["id"] for s in _team_row(seen, "team-a")["spaces"]}
+        # The default task list leaves out the tasks of an archived project, so
+        # the count goes to 0 with it.
+        _file(live, crossed)
+        hidden = await _ok(live, A, path)
+        assert facts(dunlin(hidden.json())) == ("project", 0, None, True, None, True)
+        assert crossed.space not in hidden.text
+        seen = (await _ok(live, AB, path)).json()
+        assert facts(dunlin(seen)) == (
+            "project", 0, crossed.space, False, crossed.space, False)
+
+    async def test_the_other_team_draws_the_same_project_under_its_space(
+            self, live, crossed):
+        body = (await _ok(live, AB, "/projects/teams")).json()
+        curlew = next(s for s in _team_row(body, "team-b")["spaces"]
+                      if s["id"] == crossed.space)
+        assert (curlew["level"], curlew["tasks"]) == ("space", 2)
+        assert [(p["id"], p["parent_project_id"]) for p in curlew["projects"]] == [
+            (crossed.project, crossed.space)]
+        # The two teams share Dunlin and Osprey. Each team counts them whole.
+        assert _team_row(body, "team-a")["tasks"] == len(_team_tasks(live, "team-a")) + 2
+        assert _team_row(body, "team-b")["tasks"] == len(_team_tasks(live, "team-b")) + 2
+
+    async def test_the_count_is_the_reach_and_not_the_readable_nodes(self, live):
+        """A dispatched run is pinned to Kestrel and keeps its own task in
+        Osprey. It reads no node of Osprey, and that task counts in each team
+        that holds Osprey, as ``GET /projects/tasks?team=<slug>`` counts it."""
+        from acb_auth import AgentScope, UserContext, UserRole, build_access, get_current_user
+        from acb_common.db import bind_tenant
+        from fastapi import FastAPI
+        from gateway.routes.projects import router as projects_router
+
+        kestrel, osprey = live.spaces["K"], live.spaces["O"]
+        scope = AgentScope(connection_id=str(uuid.uuid4()),
+                           pinned_projects=(kestrel.space,), run_task=osprey.tasks[0])
+
+        async def caller() -> Any:
+            bind_tenant(live.org)
+            return UserContext(email=AB, role=UserRole.EMPLOYEE, organization_id=live.org,
+                               access=build_access(["feature:projects"]), agent=scope)
+
+        app = FastAPI()
+        app.include_router(projects_router)
+        app.dependency_overrides[get_current_user] = caller
+
+        async def read(path: str) -> dict[str, Any]:
+            async def go() -> httpx.Response:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                             base_url="http://run.test") as client:
+                    return await client.get(path)
+            async with tenant_engine_scope(live.app_dsn):
+                r = await asyncio.create_task(go())
+            assert r.status_code == 200, (path, r.text)
+            return r.json()
+
+        body = await read("/projects/teams")
+        got = {row["slug"]: (row["tasks"], [s["id"] for s in row["spaces"]])
+               for row in body["rows"]}
+        assert got == {"team-a": (2, [kestrel.space]), "team-b": (1, [])}
+        for slug, (count, _tops) in got.items():
+            assert (await read(f"/projects/tasks?team={slug}"))["total"] == count
+
+
+def _file(world: Any, sp: SimpleNamespace) -> None:
+    """The archive of the space of *sp* filed its project. ``crossed`` ends it."""
+    with world.admin.begin() as c:
+        c.execute(text("UPDATE pm_projects SET archived_at = now(), archived_root_id ="
+                       " CAST(:r AS uuid) WHERE id = CAST(:p AS uuid)"),
+                  {"r": sp.space, "p": sp.project})
+
+
 class TestTheFlag:
     """While ``TEAMS_ORGS`` does not hold the org, a ``team`` value is 404
     and a read with no ``team`` does not change."""
@@ -862,6 +1040,100 @@ def test_the_word_of_all_teams_comes_from_the_one_set() -> None:
     code = re.sub(r'"""[\s\S]*?"""|#[^\n]*', "", source)
     for word in RESERVED_GROUP_SLUGS:
         assert f'"{word}"' not in code and f"'{word}'" not in code, word
+
+
+def test_the_two_readers_of_the_reach_share_one_template() -> None:
+    """Task 2886. The reach of one team and the reach of every team are the
+    same walk. Only the expression of the subject differs."""
+    template = team_scope._TEAM_PROJECTS_SQL
+    assert template.count("{") == template.count("{subject}") == 1
+    one = team_scope.TeamScope(slug="team-a", name="Team A")
+    assert template.format(subject=":team_subject") in one.project_clause()
+    assert template.format(subject="s.subject") in team_scope._TEAMS_REACH_SQL
+
+
+def test_two_teams_share_no_object() -> None:
+    """``attach_levels`` writes on each space, so a space that two teams hold
+    is a dict of its own in each row."""
+    space, project = str(uuid.uuid4()), str(uuid.uuid4())
+    fixed = {"status": "active", "source": "manual", "timezone": "UTC"}
+    by_id = {
+        space: SimpleNamespace(id=space, name="Osprey", parent_project_id=None, **fixed),
+        project: SimpleNamespace(id=project, name="Nest", parent_project_id=space, **fixed),
+    }
+    tops = teams._tops_of(by_id)
+    rows = [teams._team_row(team_scope.TeamScope(slug=slug, name=slug), by_id, tops,
+                            {project: 4}, set()) for slug in ("team-a", "team-b")]
+    (one,), (two,) = (row["spaces"] for row in rows)
+    assert (one, rows[0]["tasks"]) == (two, 4)
+    assert one is not two and one["projects"] is not two["projects"]
+    assert one["projects"][0] is not two["projects"][0]
+
+
+async def test_the_union_is_split_by_the_reach_of_each_team(monkeypatch) -> None:
+    """The split of :func:`teams._team_rows`, with fake reads and no database.
+
+    Team A holds Kestrel and Nest. Team B holds Heron and Nest, and Heron is
+    the parent of Nest. ``run`` is a project of team A that the caller cannot
+    read, with one task that the caller reads. A split by the union makes Nest
+    a project of Heron in the row of team A, or gives team A the count of B.
+    """
+    fixed = {"status": "active", "source": "manual", "timezone": "UTC"}
+    kestrel, heron, nest, run = (str(uuid.uuid4()) for _ in range(4))
+    nodes = [
+        SimpleNamespace(id=kestrel, name="Kestrel", parent_project_id=None, **fixed),
+        SimpleNamespace(id=heron, name="Heron", parent_project_id=None, **fixed),
+        SimpleNamespace(id=nest, name="Nest", parent_project_id=heron,
+                        archived_root_id=heron, **fixed),
+    ]
+    held = {"group:team-a": {kestrel, nest, run}, "group:team-b": {heron, nest}}
+    reads: list[str] = []
+    can_read = {heron}
+
+    async def reach(_db, _vis, scopes):
+        reads.append("reach")
+        return team_scope.TeamsReach(
+            {s.subject: frozenset(held[s.subject]) for s in scopes})
+
+    async def visible(_db, _user, _vis, *, team):
+        reads.append("nodes")
+        return [n for n in nodes if n.id in team.params["team_ids"]]
+
+    async def counts(_db, _user, _vis, team):
+        reads.append("counts")
+        every = {kestrel: 1, heron: 2, nest: 4, run: 8}
+        return {p: n for p, n in every.items() if p in team.params["team_ids"]}
+
+    async def readable(_db, _vis, ids):
+        reads.append("readable")
+        assert ids == {heron}, "the parent is outside the view of team A"
+        return ids & can_read
+
+    monkeypatch.setattr(teams, "teams_reach", reach)
+    monkeypatch.setattr(teams, "_visible_projects", visible)
+    monkeypatch.setattr(teams, "_team_task_counts", counts)
+    monkeypatch.setattr(teams, "_readable", readable)
+    scopes = [team_scope.TeamScope(slug=slug, name=slug) for slug in ("team-a", "team-b")]
+
+    a, b = await teams._team_rows(None, None, None, scopes)
+    assert reads == ["reach", "nodes", "counts", "readable"], "one read each"
+    assert (a["tasks"], b["tasks"]) == (13, 6)
+    assert [(s["id"], s["tasks"], s["projects"]) for s in a["spaces"]] == [
+        (kestrel, 1, []), (nest, 4, [])]
+    top = a["spaces"][1]
+    assert (top["parent_project_id"], top["parent_hidden"]) == (heron, False)
+    assert (top["archived_root_id"], top["archived_root_hidden"]) == (heron, False)
+    assert [(s["id"], s["tasks"], [p["id"] for p in s["projects"]])
+            for s in b["spaces"]] == [(heron, 6, [nest])]
+
+    can_read.clear()
+    a = (await teams._team_rows(None, None, None, scopes[:1]))[0]
+    top = a["spaces"][1]
+    assert (top["parent_project_id"], top["parent_hidden"]) == (None, True)
+    assert (top["archived_root_id"], top["archived_root_hidden"]) == (None, True)
+    assert heron not in json.dumps(a)
+    reads.clear()
+    assert await teams._team_rows(None, None, None, []) == [] and reads == []
 
 
 def test_the_team_clause_names_the_tenant_on_both_arms() -> None:

@@ -75,9 +75,10 @@ stays here, so one module still names the table.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -160,6 +161,15 @@ _HELD_NAMES_SQL = (
     "AND object_id = CAST(:oid AS uuid) AND record_id = CAST(:rid AS uuid) "
     "AND released_at IS NULL "
     f"AND id = ANY(CAST(:fids AS uuid[])) AND {_PAIRS}"
+)
+
+#: Task 6781. The metadata of the files that the records of one page hold. It reads
+#: no bytes. ``id = ANY`` reads the primary key.
+_SHOWN_SQL = (
+    "SELECT record_id::text, field_key, id::text, name, mime, source FROM studio_record_files "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:rids AS uuid[])) "
+    "AND id = ANY(CAST(:fids AS uuid[])) AND released_at IS NULL"
 )
 
 #: D13c. The file of a render. ``source`` is the literal ``'render'``.
@@ -443,6 +453,39 @@ async def held_names(db: Any, *, package_id: str, object_id: str, record_id: str
     return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
 
 
+@dataclass(frozen=True)
+class ShownFile:
+    """The metadata of one file that a record holds (task 6781)."""
+
+    id: str
+    name: str
+    mime: str
+    upload: bool
+
+
+async def shown_files(db: Any, *, package_id: str, object_id: str,
+                      wanted: Sequence[tuple[str, str, str]]) -> list[ShownFile]:
+    """Task 6781. The metadata of each file of *wanted*, as ``(record id, field
+    key, file id)``, that this record holds in this field, in the bound org. The
+    ids of the package, the object, the record and the field all bind, as in
+    :func:`read_file`. So a value that names a file of another record gives none.
+    A released row gives none. An entry with a bad id is skipped, because one bad
+    value must not close a page. No entry runs no statement."""
+    good: set[tuple[str, str, str]] = set()
+    for rid, key, fid in wanted:
+        try:
+            good.add((_id(rid, "record_id"), _key(key), _id(fid, "file_id")))
+        except FileStoreError:
+            continue
+    if not good:
+        return []
+    rows = (await db.execute(text(_SHOWN_SQL), {
+        **_place(package_id, object_id), "rids": sorted({r for r, _, _ in good}),
+        "fids": sorted({f for _, _, f in good})})).all()
+    return [ShownFile(id=str(r[2]), name=str(r[3]), mime=str(r[4]), upload=r[5] == SOURCE_UPLOAD)
+            for r in rows if (str(r[0]), str(r[1]), str(r[2])) in good]
+
+
 async def put_file(db: Any, member: str, *, package_id: str, object_id: str,
                    record_id: str, field_key: str, name: str, mime: str,
                    content: bytes, app_version: int | None) -> str:
@@ -674,3 +717,93 @@ async def copy_files_to_backup(db: Any, package_id: str, backup_id: str) -> int:
     renders = await db.execute(text(_COPY_RENDERS_SQL), binds)
     uploads = await db.execute(text(_COPY_UPLOADS_SQL), binds)
     return int(renders.rowcount or 0) + int(uploads.rowcount or 0)
+
+
+#: STU-MCP S3b. A live file that the backup does not hold. A render makes no
+#: history row, so the mark of the data does not see it.
+_UNSAVED_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM studio_record_files f "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.package_id = CAST(:pid AS uuid) "
+    "AND f.record_id IS NOT NULL AND f.released_at IS NULL AND NOT EXISTS ("
+    f"SELECT 1 FROM studio_backup_files b WHERE b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.id = f.id))"
+)
+_PUT_BACK_SQL = (
+    "INSERT INTO studio_record_files (package_id, id, object_id, record_id, field_key, name, "
+    "mime, size_bytes, content, created_by, created_at, app_version, source, object_key, sha256) "
+    "SELECT CAST(:pid AS uuid), b.id, x.oid, x.rid, x.key, b.name, b.mime, b.size_bytes, "
+    "b.content, b.created_by, b.created_at, b.app_version, b.source, b.object_key, b.sha256 "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(id uuid, oid uuid, rid uuid, key text) "
+    f"JOIN studio_backup_files b ON b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.id = x.id"
+)
+
+
+async def has_unsaved_files(db: Any, package_id: str, backup_id: str) -> bool:
+    """STU-MCP S3b. True when a record of the package *package_id* holds a file
+    that the backup *backup_id* does not. The org lock is held, so no file comes."""
+    return bool((await db.execute(text(_UNSAVED_SQL), {
+        "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id")})).scalar_one())
+
+
+async def put_back(db: Any, *, package_id: str, backup_id: str,
+                   places: Sequence[Mapping[str, str]]) -> int:
+    """STU-MCP S3b. Write files of the backup *backup_id* into the live table, and
+    answer the count. Each of *places* holds ``id``, ``oid``, ``rid`` and ``key``: the
+    file, and the table, the record and the field that hold it now. Each other
+    column is the column of the backup, so a render keeps its source and version."""
+    done = 0
+    for start in range(0, len(places), SWEEP_LIMIT):
+        done += int((await db.execute(text(_PUT_BACK_SQL), {
+            "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
+            "rows": json.dumps([dict(p) for p in places[start:start + SWEEP_LIMIT]])})).rowcount or 0)
+    return done
+
+
+#: STU-MCP S3c. An upload that the record let go of may still have its row.
+_CLEAR_COPIES_SQL = (
+    f"DELETE FROM studio_record_files f WHERE f.organization_id = {_BOUND_ORG} "
+    "AND f.package_id = CAST(:pid AS uuid) AND f.id = ANY(ARRAY("
+    f"SELECT b.id FROM studio_backup_files b WHERE b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.object_id <> ALL(CAST(:stay AS uuid[]))))"
+)
+#: Each render keeps its number. :func:`renew_renders` gives the new one.
+_PUT_COPY_BACK_SQL = (
+    f"INSERT INTO studio_record_files (package_id, {_FILE_COPY_COLUMNS}) "
+    "SELECT CAST(:pid AS uuid), id, object_id, record_id, field_key, name, mime, size_bytes, "
+    "content, created_by, created_at, app_version, source, object_key, sha256 "
+    f"FROM studio_backup_files WHERE organization_id = {_BOUND_ORG} "
+    "AND backup_id = CAST(:bid AS uuid) AND object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+
+
+async def put_copy_back(db: Any, *, package_id: str, backup_id: str, stay: Sequence[str]) -> int:
+    """STU-MCP S3c. Write each file of the backup *backup_id* back at its old record
+    and field, and answer the count. *stay* holds the tables whose files did not go.
+    ``objects_store.put_copy_back`` runs first, because a file needs its record."""
+    binds = {"pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
+             "stay": list(stay)}
+    await db.execute(text(_CLEAR_COPIES_SQL), binds)
+    return int((await db.execute(text(_PUT_COPY_BACK_SQL), binds)).rowcount or 0)
+
+
+_RENEW_RENDERS_SQL = (
+    "UPDATE studio_record_files f SET app_version = CAST(:version AS integer) "
+    f"FROM studio_backup_files b WHERE b.organization_id = {_BOUND_ORG} "
+    "AND b.backup_id = CAST(:bid AS uuid) AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    f"AND f.organization_id = {_BOUND_ORG} AND f.package_id = CAST(:pid AS uuid) "
+    "AND f.id = b.id AND f.app_version = CAST(:was AS integer)"
+)
+
+
+async def renew_renders(db: Any, *, package_id: str, backup_id: str, stay: Sequence[str],
+                        was: int, version: int) -> int:
+    """STU-MCP S3c. Give each render that was current at the backup the number *version*,
+    and answer the count. An older one keeps its number, so the app makes it again.
+
+    ⚠️ A viewer opens a render of the live version. So the caller asks
+    ``objects_store.same_reach`` first: a render of then may print a value that is
+    closed now."""
+    return int((await db.execute(text(_RENEW_RENDERS_SQL), {
+        "pid": _id(package_id, "package_id"), "bid": _id(backup_id, "backup_id"),
+        "stay": list(stay), "was": was, "version": version})).rowcount or 0)

@@ -874,6 +874,8 @@ async def scan_decided_pauses(org: str) -> int:
     * no answer, and the DB clock passed ``expires_at``: the same end, with
       ``decision expired``. The winner of the pause compare-and-set tells the
       owner once, as a comment on the subject task.
+    * no answer, and the owner deleted the card of a record change (BRAIN-5b):
+      the same end, with ``park.CARD_DELETED``.
 
     This scan runs with no ``no_person_scope``. It answers nothing, and it
     writes no column of the answer. Returns the number of settled gates.
@@ -892,7 +894,7 @@ async def scan_decided_pauses(org: str) -> int:
         try:
             async with _tenant_session(org) as db:
                 decision = await park.read_decision(db, decision_id, run_id, str(row.id))
-            outcome = park.outcome_of(decision)
+                outcome = await park.settled_outcome(db, decision)
             if outcome == park.WAIT:
                 continue
             if outcome == park.RESUME:
@@ -932,7 +934,7 @@ async def scan_decided_pauses(org: str) -> int:
             continue
         if ended:
             settled += 1
-            reason = park.DECLINED if outcome == park.DECLINE else park.EXPIRED
+            reason = park.END_WORDS[outcome]
             _log.info("workflows.parked_run_ended", run_id=run_id, reason=reason)
             publish_workflow_activity(
                 str(row.workflow_id),
@@ -1073,7 +1075,8 @@ async def scan_channel_acts() -> int:
 
 async def scan_idle_conversations() -> int:
     """End the WhatsApp conversation runs that nobody can continue (WB-46b-1,
-    ``whatsapp_bots.md`` §14.3). It loops over EACH org of
+    ``whatsapp_bots.md`` §14.3), and each run whose approval is over (task
+    6756, ``workflows_app.md`` F11). It loops over EACH org of
     ``_organization_ids()`` and reads no list and no flag, because it only
     ends runs: an org that leaves a list must keep no run that waits. It
     starts and resumes nothing. One fault never stops the other orgs."""

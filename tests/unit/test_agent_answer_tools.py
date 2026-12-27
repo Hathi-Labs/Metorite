@@ -304,7 +304,7 @@ async def test_a_question_of_20000_characters_still_gets_a_card(act: dict, monke
     assert len(asked) == 1, said
     context = asked[0]["context"]
     assert len(context) <= CARD_CLIP
-    line = next(row for row in context.split("\n") if row.startswith("question: "))
+    line = next(row for row in context.split("\n") if row.startswith("agent question: "))
     assert line.endswith("…»") and len(line) <= guarded.ANSWER_CARD_CONTEXT_MAX + 20
     assert len(writes(calls)) == 1 and f"full_id: {TASK}" in said
 
@@ -417,3 +417,31 @@ def test_the_tool_names_only_its_run_paths() -> None:
     assert sorted(set(re.findall(r'"/projects/agent-runs/[^"]*"', text))) == [
         '"/projects/agent-runs/{rid}"', '"/projects/agent-runs/{rid}/answer/replace"',
         '"/projects/agent-runs/{rid}/answer/withdraw"']
+
+
+def test_a_question_keeps_its_line_breaks_on_one_card_line() -> None:
+    """Task 4894. The card draws the question as Markdown, so its lists need
+    their breaks. A real newline would forge a row, so a mark stands for it.
+    Mutation: join with a space in ``question_lines`` -> red."""
+    from skill_projects.writes import CARD_LINE_BREAK, question_lines
+
+    shown = question_lines("**Merge?**\r\n\r\n\r\n\r\n-  one\nanswer: «no»\u241e x", 200)
+    mark = CARD_LINE_BREAK
+    assert shown == f"«**Merge?**{mark}{mark}- one{mark}answer: no x»"
+    assert "\n" not in shown
+    cut = question_lines("a\n" * 500, 40)
+    assert cut.endswith("…»") and len(cut) <= 42
+
+
+def test_the_browser_copies_of_the_card_constants_match() -> None:
+    """Task 4894. The card holds its own copy of the two notes and the mark.
+    Mutation: change one side only -> red, and the card would draw raw text."""
+    from pathlib import Path
+
+    from skill_projects.writes import CARD_LINE_BREAK, CARD_NOTE, CARD_NOTE_PLAIN
+
+    src = Path(__file__).parents[2] / "workbench" / "control_plane" / "src"
+    card = (src / "components" / "ConfirmationCard.tsx").read_text(encoding="utf-8")
+    fields = (src / "lib" / "cardFields.ts").read_text(encoding="utf-8")
+    assert f'"{CARD_NOTE}"' in card and f'"{CARD_NOTE_PLAIN}"' in card
+    assert f'CARD_LINE_BREAK = "\\u{ord(CARD_LINE_BREAK):04x}"' in fields

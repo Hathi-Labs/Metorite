@@ -40,6 +40,14 @@ Authentication here is by construction — ``FastAPI(dependencies=[…])`` cover
 every route including tomorrow's — and adding an entry to ``PUBLIC_ROUTES`` to
 "make it reachable" is forbidden by name (root ``AGENTS.md`` constraint 10).
 The BFF reaches it with the internal bearer, which it already holds.
+
+## The landing (SGN-1, ``signin_and_joining.md`` §4.1)
+
+A request that carries ``landing`` asks for the landing decision, and
+``acb_auth.landing.resolve_landing`` answers it. A request without it gets the
+older answer, unchanged. The gateway trusts the claims because it trusts the
+bearer, so no control-plane route may pass a browser body here. Fence:
+``workbench/control_plane/src/lib/signinClaims.test.ts``.
 """
 
 from __future__ import annotations
@@ -53,6 +61,12 @@ from acb_auth.console_resolve import (
     is_wired,
     resolve_for_signin,
 )
+from acb_auth.landing import (
+    LANDING_OFF,
+    SignInClaims,
+    landing_is_on,
+    resolve_landing,
+)
 from acb_common import get_logger
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -60,6 +74,19 @@ from pydantic import BaseModel, Field
 _log = get_logger("gateway.signin")
 
 router = APIRouter(prefix="/signin", tags=["signin"])
+
+
+class LandingClaims(BaseModel):
+    """The proof of the address, as the identity provider gave it.
+
+    It carries claims, never an address and never an org. The two proofs are
+    ``Any``, so a value that is not a boolean reaches ``proof_refusal`` and
+    reads as "not proved". Pydantic must not turn ``"true"`` into True.
+    """
+
+    provider: Any = None
+    email_verified: Any = None
+    xms_edov: Any = None
 
 
 class SignInResolveRequest(BaseModel):
@@ -74,6 +101,38 @@ class SignInResolveRequest(BaseModel):
     """
 
     display_name: str = Field(default="", max_length=200)
+    #: Present only on a landing call. It is also the marker of one.
+    landing: LandingClaims | None = None
+
+
+async def _land(req: SignInResolveRequest, claims: LandingClaims, email: str) -> dict[str, Any]:
+    """The answer of a landing call. ``landing`` names the case, or ``off``.
+
+    With the flag off, this makes no Console call and no write. The control
+    plane reads ``off`` and runs its old path, so sign-in does not change.
+    """
+    if not landing_is_on():
+        return {
+            "admit": False,
+            "code": CONSOLE_UNAVAILABLE,
+            "source": "landing-off",
+            "signup_eligible": False,
+            "landing": LANDING_OFF,
+        }
+    landing = await resolve_landing(
+        email,
+        req.display_name,
+        claims=SignInClaims(claims.provider, claims.email_verified, claims.xms_edov),
+    )
+    line = _log.info if landing.admit else _log.warning
+    line("signin.landed", case=landing.case.value, code=landing.code, source=landing.source)
+    return {
+        "admit": landing.admit,
+        "code": landing.code,
+        "source": landing.source,
+        "signup_eligible": landing.signup_eligible,
+        "landing": landing.case.value,
+    }
 
 
 @router.post("/resolve")
@@ -105,6 +164,9 @@ async def resolve_sign_in(
 
     Fence: ``tests/unit/test_signin_resolve_route.py``.
     """
+    if req is not None and req.landing is not None:
+        return await _land(req, req.landing, (user.email or "") if user else "")
+
     if not is_wired():
         _log.error(
             "signin.resolve_unwired",
@@ -135,7 +197,7 @@ async def resolve_sign_in(
         # promoted its REGISTRY membership; this is the twin that activates the
         # TENANT plane (`app_user` + the identity shadow) so the person lands
         # in a working app instead of the AccessGate's "account is not active"
-        # dead end. ONE call site, at sign-in completion — the same
+        # dead end. Only at sign-in completion — the same
         # farmable-surface argument (module docstring) that keeps the resolve
         # itself off the per-request path applies here verbatim. Best-effort:
         # `promote_invited_member` never raises and never changes the answer

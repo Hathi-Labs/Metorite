@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import math
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -357,3 +357,41 @@ async def delete_view(db: Any, member: str, current: SavedView) -> bool:
     gone = await db.execute(text(_DELETE_SQL), {
         "pid": _id(current.package_id, "package_id"), "vid": _id(current.id, "view_id")})
     return int(gone.rowcount or 0) == 1
+
+
+#: STU-MCP S3b-2. The views of one app that *member* may see.
+_VIEWS_OF_APP_SQL = (
+    "SELECT object_name, name, spec FROM studio_saved_views "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND (shared OR owner_email = lower(:me)) ORDER BY object_name, name, id"
+)
+
+
+#: The keys that each record has, with no field of the table.
+_SYSTEM_KEYS = frozenset({"id", "created_at", "updated_at", "created_by", "updated_by"})
+
+
+async def stale_views(db: Any, member: str, *, package_id: str,
+                      tables: Mapping[str, Collection[str]]) -> list[dict[str, str]]:
+    """The saved views that name a table or a field that *tables* does not hold,
+    each as its table and its name (STU-MCP S3b-2). A view of another member that
+    is not shared is not in it. It reads only."""
+    def named(value: Any) -> Iterator[str]:
+        if isinstance(value, Mapping):
+            if isinstance(value.get("field"), str):
+                yield value["field"]
+            for v in value.values():
+                yield from named(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from named(v)
+
+    out = []
+    for obj, name, spec in (await db.execute(text(_VIEWS_OF_APP_SQL), {
+            "pid": package_id, "me": member})).all():
+        keys = tables.get(str(obj))
+        columns = [c for c in (spec or {}).get("columns") or [] if isinstance(c, str)]
+        if keys is None or any(k not in keys and k not in _SYSTEM_KEYS
+                               for k in [*named(spec), *columns]):
+            out.append({"object": str(obj), "name": str(name)})
+    return out

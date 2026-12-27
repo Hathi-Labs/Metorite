@@ -186,6 +186,8 @@ export interface AskFirst {
   title: string;
   body: string;
   confirmLabel: string;
+  /** A person leaves or is taken out. Nothing is deleted, so no trash. */
+  icon: "LogOut" | "Shield" | "Lock";
 }
 
 const LOSE_SIGHT = "You will no longer see this project. Only a project admin can add you again.";
@@ -200,8 +202,9 @@ export function askBeforeRemove(m: ProjectMember, projectName: string): AskFirst
       ? LOSE_SIGHT
       : m.last_admin
         ? LOSE_ADMIN
-        : "You are no longer a member by name. You can still open it.",
+        : "You will no longer be a member by name. You can still open it.",
     confirmLabel: m.you ? "Leave" : "Remove",
+    icon: "LogOut",
   };
 }
 
@@ -214,6 +217,7 @@ export function askBeforeRole(
     title: `Stop being a project admin of ${projectName}?`,
     body: LOSE_ADMIN,
     confirmLabel: "Change the role",
+    icon: "Shield",
   };
 }
 
@@ -226,5 +230,6 @@ export function askBeforeAudience(
     title: `Show ${projectName} to members only?`,
     body: `You are not a member of it. ${LOSE_SIGHT} Add yourself first to keep it.`,
     confirmLabel: "Only members",
+    icon: "Lock",
   };
 }

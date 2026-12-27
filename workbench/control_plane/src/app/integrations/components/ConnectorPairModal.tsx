@@ -193,7 +193,7 @@ export function CodeStep({
             {blocked ? (
               <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 <span className="min-w-0 break-words">{blocked}</span>
-                <Button variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
+                <Button type="button" variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
                   Try again
                 </Button>
               </div>
@@ -205,7 +205,7 @@ export function CodeStep({
           <>
       {error ? <ErrorLine text={error} /> : null}
       <div className="flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onCancel}>
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
         <Button

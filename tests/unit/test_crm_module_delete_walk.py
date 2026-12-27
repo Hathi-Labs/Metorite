@@ -140,6 +140,10 @@ class World:
     #: ``(entity, ids, any_state)`` of each read by ids, and its error.
     ids_reads: list[tuple[str, tuple[str, ...], bool]] = field(default_factory=list)
     ids_error: Exception | None = None
+    #: Task 6467: from this read by ids on (1 is the first), Zoho answers
+    #: with no record. And the ids that no such read returns.
+    ids_empty_from: int | None = None
+    ids_missing: set[str] = field(default_factory=set)
 
     def stale(self, module: str, prev: datetime) -> list[str]:
         """What the stale read of ``_drop_stale`` answers, done in Python."""
@@ -209,10 +213,14 @@ class _Zoho:
         self.world.ids_reads.append((entity, tuple(ext_ids), any_state))
         if self.world.ids_error is not None:
             raise self.world.ids_error
+        nth = len(self.world.ids_reads)
+        if self.world.ids_empty_from is not None and nth >= self.world.ids_empty_from:
+            return ()
         api = entity.split(":", 1)[1]
         rows = self.world.zoho.get(api, []) if any_state else self._listable(api)
         return tuple(SourceRecord(entity, r["id"], None, dict(r))
-                     for r in rows if r["id"] in ext_ids)
+                     for r in rows
+                     if r["id"] in ext_ids and r["id"] not in self.world.ids_missing)
 
     async def list_changed(self, entity: str, cursor: SourceCursor) -> SourcePage:
         self.credits_used += 1
@@ -998,14 +1006,166 @@ async def test_the_check_asks_in_calls_of_the_cap_and_never_into_the_reserve(
     # The count, the page, and 1 credit for a check of 2 calls.
     await _run(world, at=W2, budget=engine.MODULES_RESERVE + 3)
     assert world.ids_reads == [] and world.deletes == []
-    # This run read no earlier page of the walk, so the walk refuses and ends.
-    # A pause here would repeat on each run.
-    # A pause saves no cursor on one page, so the end time of the read is the
-    # proof that the walk ended.
+    # The walk waits, at most SEEN_MAX_PAUSES times (task 6467).
+    for run in range(1, engine.SEEN_MAX_PAUSES + 1):
+        assert _state(world)["seen_pauses"] == run
+        assert world.saved[engine.changed_module(INVOICES)].last_reconciled_at < W2
+        await _run(world, at=W2 + timedelta(hours=run), budget=engine.MODULES_RESERVE + 3)
+    # Then it refuses and ends. The end time of the read is the proof.
+    assert world.ids_reads == [] and world.deletes == []
+    assert "seen_pauses" not in _state(world)
     assert world.saved[engine.changed_module(INVOICES)].last_reconciled_at > W2
     await _run(world, at=W3, budget=engine.MODULES_RESERVE + 4)
     assert [len(i) for _e, i, _a in world.ids_reads] == [100, 50]
     assert len(world.rows) == 850
+
+
+# ── Task 6467: the 20 % counts what Zoho confirms gone, and the pauses ───────
+
+
+def _large(world: World, total: int, held: int, gone: int) -> tuple[str, ...]:
+    """A module of *total* rows. The first *held* are in an approval process,
+    and the next *gone* are deleted in Zoho. One page lists the rest."""
+    ids = tuple(f"i{n:05d}" for n in range(total))
+    _start(world, mirror=ids, zoho=ids[:held] + ids[held + gone:])
+    world.unapproved = set(ids[:held])
+    world.page_size = total
+    return ids
+
+
+async def test_records_that_zoho_holds_do_not_count_toward_the_guard(world: World) -> None:
+    """3 of 12 are in an approval process and 1 is deleted: 4 of 12 stale. The
+    code of before refused each walk, so the deleted record stayed."""
+    ids = _large(world, 12, held=3, gone=1)
+    await _run(world, at=W1)
+    done = await _run(world, at=W2)
+    assert {e for _m, e in world.rows} == set(ids) - {ids[3]}
+    assert done.counts[INVOICES]["deleted"] == 1
+    assert engine.DELETE_KEPT_FLAG not in done.counts[INVOICES]
+    assert _seen_prev(world) == W2.isoformat()
+    # The four, and one record that the walk just listed.
+    assert world.ids_reads == [(INVOICES, (*ids[:4], ids[4]), True)]
+
+
+@pytest.mark.parametrize(("held", "gone"), [(0, 21), (30, 21), (5, 60)])
+async def test_more_than_a_fifth_really_gone_is_still_refused(
+    world: World, held: int, gone: int,
+) -> None:
+    _large(world, 100, held=held, gone=gone)
+    await _run(world, at=W1)
+    refused = await _run(world, at=W2)
+    assert len(world.rows) == 100 and world.deletes == []
+    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
+    assert _seen_prev(world) == W1.isoformat()
+    assert _refused_for(world, "large_delete")
+
+
+@pytest.mark.parametrize("answer", ["all_empty", "second_empty", "cut", "error"])
+async def test_a_wrong_answer_to_a_large_check_deletes_nothing(
+    world: World, answer: str,
+) -> None:
+    """150 of 500 rows are stale, and Zoho holds each one. The last 51 are
+    under 20 %, so the count alone would let a wrong empty answer delete them."""
+    ids = _large(world, 500, held=150, gone=0)
+    await _run(world, at=W1)
+    if answer == "error":
+        world.ids_error = SourceError("HTTP 500")
+    elif answer == "cut":
+        # The second answer lacks its last ids, and the control is the last.
+        world.ids_missing = {*ids[99:151]}
+    else:
+        world.ids_empty_from = 1 if answer == "all_empty" else 2
+    refused = await _run(world, at=W2)
+    assert len(world.rows) == 500 and world.deletes == []
+    assert refused.counts[INVOICES][engine.DELETE_KEPT_FLAG] == 1
+    assert _seen_prev(world) == W1.isoformat()
+    # The control: a right answer passes the walk and deletes nothing.
+    world.ids_error, world.ids_empty_from, world.ids_missing = None, None, set()
+    passed = await _run(world, at=W3)
+    assert len(world.rows) == 500 and _seen_prev(world) == W3.isoformat()
+    assert engine.DELETE_KEPT_FLAG not in passed.counts[INVOICES]
+
+
+async def test_the_large_check_has_a_cap_of_calls(world: World) -> None:
+    """99 stale ids and the control in each call, 10 calls at most."""
+    cap = engine.WALK_CHECK_MAX_CALLS * (engine.IDS_PER_CALL - 1)
+    assert cap == 990
+    _large(world, 4000, held=cap, gone=1)
+    await _run(world, at=W1)
+    await _run(world, at=W2)
+    assert world.ids_reads == [], "a set above the cap spent credits"
+    assert world.deletes == [] and _refused_for(world, "large_delete")
+    # One less: the check runs, and the deleted record goes.
+    world.rows.pop(("Invoices", "i00000"))
+    await _run(world, at=W3)
+    assert [len(i) for _e, i, _a in world.ids_reads] == [100] * 10
+    assert len(world.rows) == 3998 and world.deletes[0]["ids"] == [f"i{cap:05d}"]
+
+
+async def test_the_large_check_stops_at_the_first_proof_of_a_mass_delete(
+    world: World,
+) -> None:
+    _large(world, 1000, held=0, gone=900)
+    await _run(world, at=W1)
+    await _run(world, at=W2)
+    assert len(world.ids_reads) == 3, "297 of 1000 are gone, and that is enough"
+    assert len(world.rows) == 1000
+
+
+async def test_the_delete_itself_refuses_more_than_a_fifth_gone(world: World) -> None:
+    """The second lock: ``_drop_stale`` counts the gone rows again, in the
+    transaction of the delete, and does not trust the check before it."""
+    ids = _large(world, 100, held=0, gone=21)
+    await _run(world, at=W1)
+    ctx = _ctx({}, started=W2)
+
+    async def drop(gone: frozenset[str]) -> bool:
+        return await engine._drop_stale(
+            ctx, _Db(world), INVOICES, engine.MODULE_TABLE, W1, 79, 79, set(), gone)
+
+    assert await drop(frozenset(ids[:21])) is False
+    assert world.deletes == [] and _refused_for(world, "large_delete")
+    assert await drop(frozenset(ids[:20])) is True, "the control: a fifth may go"
+    assert world.deletes[0]["ids"] == sorted(ids[:20])
+
+
+async def test_a_walk_with_no_credit_for_the_check_waits_for_the_next_run(
+    world: World,
+) -> None:
+    """The count and the page take the last 2 credits above the reserve. The
+    code of before then lost the walk for a week, and again each week."""
+    _start(world)
+    await _run(world, at=W1)
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 2)
+    row = world.saved[engine.changed_module(INVOICES)]
+    assert row.last_reconciled_at < W2 and row.state["seen_pauses"] == 1
+    assert _seen_prev(world) == W1.isoformat() and not _gone(world, "i3")
+    done = await _run(world, at=W2 + timedelta(hours=1), budget=engine.MODULES_RESERVE + 3)
+    assert _gone(world, "i3") and done.counts[INVOICES]["deleted"] == 1
+    assert "seen_pauses" not in _state(world)
+
+
+async def test_a_long_walk_at_the_reserve_waits_at_its_last_page_and_then_ends(
+    world: World,
+) -> None:
+    """The run that goes on reads the last page with its one credit above the
+    reserve. It waits there SEEN_MAX_PAUSES times, then the walk refuses."""
+    _start(world)
+    await _run(world, at=W1)
+    world.page_size = 1
+    await _run(world, at=W2, budget=engine.MODULES_RESERVE + 2)
+    at = W2
+    for pause in range(1, engine.SEEN_MAX_PAUSES + 1):
+        at += timedelta(hours=1)
+        await _run(world, at=at, budget=engine.MODULES_RESERVE + 1)
+        state = _state(world)
+        assert (state["seen_pauses"], state["page"], state["seen_count"]) == (pause, 2, 1)
+        assert state["seen_start"] == W2.isoformat(), "the walk kept its start"
+    await _run(world, at=at + timedelta(hours=1), budget=engine.MODULES_RESERVE + 1)
+    state = _state(world)
+    assert not state["in_progress"] and "seen_pauses" not in state
+    assert not _gone(world, "i3") and _refused_for(world, "unconfirmed")
+    assert _seen_prev(world) == W1.isoformat()
 
 
 async def test_a_weekly_read_that_fails_three_times_ends_with_no_delete(

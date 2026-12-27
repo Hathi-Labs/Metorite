@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from gateway import app_requests, pdf_render
-from gateway.routes.studio import invoke, packages
+from gateway.routes.studio import core_write, invoke, packages
 
 from tests.unit import test_studio_document_render_r8 as dr
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -149,6 +149,7 @@ def test_r8_1_an_ask_opens_one_card_and_makes_no_pdf(chat) -> None:
     assert full["class"] == "B"
     assert "files" not in plain["card"]
     assert plain["call"]["body"] == {"id": w.r1, "field": "pdf"} and plain["call"]["if_match"]
+    assert plain["call"]["if_match"].endswith(" app_version=1")
     assert full["card"]["title"].endswith("It replaces 1 file, and the old file is deleted.")
     assert full["card"]["files"] == [
         {"field": "pdf", "change": "remove", "name": "invoice — INV 7.pdf"}]
@@ -316,6 +317,118 @@ def test_r8_5_a_refused_write_rolls_the_spend_back_and_closes(chat) -> None:
     got, state = dr._run(w, go)
     assert _code(got) == (422, "access_denied") and state == "refused"
     assert dr._files(w, w.r1) == [] and "pdf" not in dr._data(w, w.r1)
+
+
+# ── BRAIN-F1. A publish after the ask, and a sensitive title ───────────────
+
+
+async def _publish(w: Any, sensitivity: str | None = None) -> None:
+    """A new version of the app of Owen, with a *sensitivity* on the title field."""
+    async with tenant_session(w.a) as db:
+        found = await invoke.packages_store.get_package(db, dr.OWEN, w.pid)
+        doc = json.loads(json.dumps(found.manifest))
+    doc["purpose"] = f"Bill the work again {uuid.uuid4().hex[:6]}."
+    if sensitivity is not None:
+        doc["objects"][0]["fields"][0]["sensitivity"] = sensitivity
+    for route, payload in (("save_draft", doc), ("publish", {})):
+        status, got = await dr._route(route, w.a, dr.OWEN, w.pid, payload=payload)
+        assert status == 200, got
+
+
+def test_r8_f1_a_publish_after_the_card_is_app_changed(chat) -> None:
+    """The record did not move, and the app did. Mutation: drop the version compare of
+    ``_moved_since_ask`` -> red: the PDF of a version that no card named is written."""
+    w = chat
+
+    async def go() -> Any:
+        rid = await _asked(w)
+        await _publish(w)
+        got = await _call(w, rid=rid)
+        made, state = w.renders, await _state(w, rid)
+        fresh = await _asked(w)
+        return got, made, state, rid, fresh, await _call(w, rid=fresh)
+
+    got, made, state, rid, fresh, later = dr._run(w, go)
+    assert _code(got) == (409, "app_changed") and made == 0 and state == "refused"
+    assert got[1]["message"] == invoke.APP_CHANGED_ASK_TEXT
+    assert fresh != rid and later[0] == 200, later
+
+
+def _core_steps(w: Any, monkeypatch) -> list[str]:
+    """The steps of a core write (BRAIN-8c) that run from now on, by name."""
+    used: list[str] = []
+    for home, name in ((core_write, "call_of"), (core_write, "send"), (core_write, "prepare"),
+                       (app_requests, "mark_sending"), (app_requests, "settle_sent")):
+        monkeypatch.setattr(home, name, lambda *a, _n=name, **k: used.append(_n))
+    for flag in ("studio_core_writes_orgs", "studio_core_reads_orgs", "studio_door_ops_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*", raising=False)
+    return used
+
+
+def test_r8_8c_a_render_takes_no_step_of_a_core_write(chat, monkeypatch) -> None:
+    """The flags of BRAIN-8c are on. Mutation: call ``core_write.call_of`` in
+    ``_approved_render`` -> red."""
+    w = chat
+    used = _core_steps(w, monkeypatch)
+
+    async def go() -> Any:
+        return await _call(w, rid=await _asked(w))
+
+    status, got = dr._run(w, go)
+    assert status == 200 and got["file"]["id"] and used == []
+
+
+def test_r8_8c_the_approval_of_a_render_never_spends_as_a_core_write(chat, monkeypatch) -> None:
+    """A publish makes the same action id a core write. Mutation: take the ``uses`` of
+    the digest from the stored call in ``_spend_core_call`` -> red."""
+    w = chat
+    _core_steps(w, monkeypatch)
+    sent: list[Any] = []
+    monkeypatch.setattr(core_write, "call_of", lambda *a, **k: object())
+
+    async def send(*a: Any, **k: Any) -> Any:
+        sent.append(a)
+        return core_write.Sent(core_write.UNKNOWN)
+
+    async def core_row(*_a: Any, **_k: Any) -> str:
+        return "B"
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(core_write, "send", send)
+    monkeypatch.setattr(app_requests, "mark_sending", nothing)
+    monkeypatch.setattr(invoke, "_catalog_class", core_row)
+
+    async def go() -> Any:
+        rid = await _asked(w)
+        real = invoke._declared
+        monkeypatch.setattr(invoke, "_declared", lambda manifest, action: {
+            "id": "slip", "uses": "crm.update_deal"} if action == "slip" else real(manifest, action))
+        return await _call(w, rid=rid), await _state(w, rid)
+
+    got, state = dr._run(w, go)
+    assert _code(got) == (409, "request_mismatch") and state == "approved"
+    assert sent == [] and w.renders == 0 and dr._files(w, w.r1) == []
+
+
+def test_r8_f1_a_sensitive_title_gives_the_card_no_file_name(chat, monkeypatch) -> None:
+    """The first PDF names the title. Then the title field turns ``personal``. Mutation:
+    read ``held_names`` in each case of ``_open_render_card`` -> red."""
+    w = chat
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+
+    async def go() -> Any:
+        assert (await dr._render(w.a, dr.OWEN, w.pid, w.r1))[0] == 200
+        plain = await _request(w, await _asked(w, None))
+        await _publish(w, "personal")
+        return plain, await _request(w, await _asked(w, None))
+
+    plain, shown = dr._run(w, go)
+    (row,) = dr._files(w, w.r1)
+    assert plain["card"]["files"][0]["name"] == "invoice — INV 7.pdf"
+    assert shown["card"]["files"] == [{"field": "pdf", "change": "remove"}]
+    assert "INV 7" not in json.dumps(shown) and row[0] not in json.dumps(shown)
 
 
 # ── 6. A render that failed ────────────────────────────────────────────────

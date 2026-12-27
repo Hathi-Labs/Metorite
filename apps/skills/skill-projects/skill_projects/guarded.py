@@ -89,9 +89,11 @@ from skill_projects.writes import (
     _REOPENING,
     CARD_CONTEXT_LIMIT,
     FORGED_BATCH_ROWS,
+    JOINS_KEY,
     MAX_BATCH,
     OVERLAY_ARGUMENTS,
     REPORT_CHANGE_REFUSED,
+    AssignRefused,
     _assignee_rows,
     _clears,
     _confirm,
@@ -101,6 +103,7 @@ from skill_projects.writes import (
     _held_chat,
     _held_param_refusal,
     _int_or_none,
+    _join_rows,
     _my_reminder,
     _node,
     _not_confirmed,
@@ -127,6 +130,7 @@ from skill_projects.writes import (
     agent_assignee_refusal_as_text,
     ask_about_subtasks,
     owner_refusal,
+    question_lines,
     shared_set_line,
     shared_vocab_line,
     status_edit_refusal,
@@ -1236,6 +1240,33 @@ def _bulk_changes(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def _bulk_joins(tasks: list[dict[str, Any]], who: list[str]) -> dict[str, str]:
+    """Who a bulk assign adds, over each project of the selection (PJM-4).
+
+    The server answers for each task, so a project that refuses is one line of
+    the card. The tool refuses only when each project of the selection does. A
+    person who holds a task already is not new on it.
+    """
+    homes: dict[str, set[str]] = {}
+    for task in tasks if who else ():
+        held = {str(a).strip().lower() for a in task.get("assignees") or []}
+        homes.setdefault(str(task.get("project_id") or ""), set()).update(
+            a for a in who if a.lower() not in held)
+    joins: list[str] = []
+    refused: list[AssignRefused] = []
+    for home, new in homes.items():
+        try:
+            joins += (await _join_rows(home, sorted(new))).values()
+        except AssignRefused as exc:
+            refused.append(exc)
+    if refused and len(refused) == len(homes):
+        raise refused[0]
+    rows = {JOINS_KEY: ", ".join(dict.fromkeys(joins))} if joins else {}
+    if refused:
+        rows["will fail"] = f"{_plural(len(refused), 'project')}: {refused[0].reason}"
+    return rows
+
+
 @_annotate(read_only=False, destructive=True, idempotent=False, open_world=False)
 @takes_priority
 @agent_assignee_refusal_as_text
@@ -1317,6 +1348,7 @@ async def bulk_update(
     # before the Approve. One lookup. A change with no address to add reads
     # nothing. One fence round a comma list, and each address once.
     rest.update(await _assignee_rows(list(dict.fromkeys(body.get("assignees_add") or []))))
+    rest.update(await _bulk_joins(tasks, body.get("assignees_add") or []))
     # Whole titles when the card holds them, and the UI cuts a long one with
     # its full title as the tooltip. Only a card too long for the limit clips
     # the titles, and the clip comes BEFORE the fence (owner, 2026-10-07).
@@ -2544,7 +2576,16 @@ async def revoke_access(project_id: str, grant: str) -> str:
         # The owner never leaves a personal project. The server says so.
         and not node.get("personal")
     )
-    if refused and not (own and isinstance(grants.get("admins"), list)):
+    members = isinstance(grants.get("admins"), list)
+    if members and row is None and wanted.lower() == mine and not node.get("personal"):
+        # A leave by a person whose way in is a group, or a project above.
+        why = ("You see every project of the company" if grants.get("you_see_all") else
+               "Your access comes another way, such as a group or a project above it")
+        return (
+            f"{data(node.get('name'))} has no grant for you by name, so there is nothing to "
+            f"leave here. {why}. project_access shows who can see it.\n  project_id: {pid}"
+        )
+    if refused and not (own and members):
         return refused
     if row is None:
         return (
@@ -2983,7 +3024,7 @@ def _answer_words(activity: dict[str, Any]) -> str:
 
 def _question_words(question: dict[str, Any]) -> str:
     """The agent's question, fenced and cut to the context size."""
-    return data(_clip_context((question.get("content") or {}).get("body") or ""))
+    return question_lines((question.get("content") or {}).get("body"), ANSWER_CARD_CONTEXT_MAX)
 
 
 def _options_of(question: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3152,7 +3193,7 @@ def _withdraw_card(live: _LiveAnswer) -> _ChangeCard:
         detail=f"{name} · {words}",
         context=_guard_card(impact, {
             "task": name,
-            "question": _question_words(live.question),
+            "agent question": _question_words(live.question),
             "answer": words,
             "undo": "answer the question again on the task card",
         }),
@@ -3173,7 +3214,7 @@ def _replace_card(live: _LiveAnswer, option: str, text: str) -> _ChangeCard | st
     name = _ref(live.task)
     words = ", ".join([data(o.get("label")) for o in picked] + ([data(body)] if body else []))
     rows: dict[str, Any] = {
-        "task": name, "question": _question_words(live.question), "answer": words}
+        "task": name, "agent question": _question_words(live.question), "answer": words}
     costly = [data(o.get("label")) for o in picked if o.get("confirm") is True]
     if costly:
         rows["note"] = (

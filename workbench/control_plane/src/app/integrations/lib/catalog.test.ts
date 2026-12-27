@@ -119,7 +119,7 @@ describe("the state of a card (C7)", () => {
     expect(cardState(card("Salesforce"), [never])).toBe("added");
     // INT-SHAPE: a key card reads its key row, and then offers "Manage key".
     const key = { ...never, id: "key:google-maps", kind: "api_key" as const, provider: "google-maps", status: "configured" as const };
-    expect(cardState(card("Google Maps"), [key])).toBe("added");
+    expect(cardState(card("Google Maps"), [key])).toBe("configured");
     expect(cardState(card("Google Maps"), [{ ...key, provider: "apify" }])).toBeNull();
     expect(keyLink(card("Google Maps").key_row!, true).label).toBe("Manage key");
     expect(serverState(never)).toBe("added");
@@ -218,20 +218,21 @@ describe("the views with the catalog (C1 and C8)", () => {
 
   it("opens Browse with the flag on, and keeps the old addresses", () => {
     expect(visibleViews(true, true).map((v) => v.id)).toEqual([
-      "browse", "connections", "keys", "agents",
+      "browse", "connections", "agents",
     ]);
-    expect(CATALOG_VIEWS).toHaveLength(4);
+    expect(CATALOG_VIEWS).toHaveLength(3);
     expect(homeView(true, true)).toBe("browse");
     expect(parseView(null, true, true)).toBe("browse");
-    expect(parseView("keys", true, true)).toBe("keys");
+    // Rung 2: Keys is no view. Its address opens Browse, with the panel of a named service.
+    expect(parseView("keys", true, true)).toBe("browse");
     expect(visibleViews(false, true).map((v) => v.id)).toEqual(["agents"]);
     expect(parseView("mcp", false, true)).toBe("agents");
   });
 
   it("opens each address of before INT-SHAPE on the place that holds it now", () => {
     const q = (s: string) => new URLSearchParams(s);
-    for (const [old, kind] of [["mcp", "mcp"], ["apis", "apis"], ["plugins", "all"]]) {
-      expect(parseView(old, true, true), old).toBe("browse");
+    for (const [old, kind] of [["mcp", "mcp"], ["apis", "apis"], ["plugins", "all"], ["keys", "apis"], ["keys&service=smtp", "all"]]) {
+      expect(parseView(old.split("&")[0], true, true), old).toBe("browse");
       expect(parseKind(q(`view=${old}`)), old).toBe(kind);
     }
     expect(parseKind(q("view=browse&kind=onprem"))).toBe("onprem");
@@ -338,10 +339,10 @@ describe("the words (C5)", () => {
     expect(appLink(row("Email account")).href).toBe("/email?connect=1");
     // INT-SHAPE: a connected row never asks to connect again.
     expect(appLink(row("Email account"), true)).toEqual({ label: "Open Email", href: "/email" });
-    expect(appLink(row("WhatsApp Business"), true).label).toBe("Manage in Keys");
+    expect(appLink(row("WhatsApp Business"), true).label).toBe("Manage numbers");
     expect(appLink(row("Zoho CRM")).href).toBe("/crm?tab=settings&section=setup");
-    expect(appLink(row("WhatsApp Business")).href).toBe("/integrations?service=whatsapp&view=keys");
-    expect(keyLink(card("Google Maps").key_row!).href).toBe("/integrations?service=google-maps&view=keys");
+    expect(appLink(row("WhatsApp Business")).href).toBe("/integrations?service=whatsapp&view=browse");
+    expect(keyLink(card("Google Maps").key_row!).href).toBe("/integrations?service=google-maps&view=browse");
     for (const c of cards) {
       if (c.app) expect(appLink(c.app).href.startsWith("/whatsapp")).toBe(false);
     }

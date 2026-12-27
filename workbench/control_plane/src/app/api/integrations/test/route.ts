@@ -29,6 +29,14 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     if (res.ok) {
       return NextResponse.json(await res.json());
     }
+    // The test spends a key of the organization, so the gateway asks for
+    // `integrations:manage`. Each caller reads `ok` and `detail`, so say it there.
+    if (res.status === 403) {
+      return NextResponse.json(
+        { service, ok: false, detail: "Only a person who manages integrations can test a key." },
+        { status: 403 }
+      );
+    }
     const text = await res.text().catch(() => "");
     return NextResponse.json(
       { error: `Gateway ${res.status}: ${text}` },

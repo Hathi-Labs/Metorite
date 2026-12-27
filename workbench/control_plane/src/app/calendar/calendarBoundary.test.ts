@@ -82,6 +82,8 @@ describe("the Calendar app's boundary with Tasks (D54)", () => {
       "UndoToast",
       // UXD-1: a refused Calendar write says so through the store.
       "SyncFailureToast",
+      // PJM-4: a hand-over from the focused task says who joined the project.
+      "JoinedToast",
     ]);
     const offenders: string[] = [];
     for (const file of sourceFiles(CALENDAR)) {
@@ -94,7 +96,7 @@ describe("the Calendar app's boundary with Tasks (D54)", () => {
     }
     expect(
       offenders,
-      "Calendar may read Tasks' shared lib and store, and may mount the five " +
+      "Calendar may read Tasks' shared lib and store, and may mount the six " +
         "store-driven overlays it raises — but pulling in another of Tasks' " +
         "views means the surfaces are entangled rather than sharing a store. " +
         "Widen ALLOWED_TASK_COMPONENTS only for something Calendar genuinely " +

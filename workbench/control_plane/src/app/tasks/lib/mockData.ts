@@ -314,7 +314,7 @@ export const CAPTURE_TRIGGERS: string[] = [
 /** Quick-action pills for the assistant rail (wired in a later slice). */
 export const QUICK_ACTIONS: { label: string; prompt: string }[] = [
   { label: "Sort my tasks", prompt: "Help me sort the tasks in To sort, one by one." },
-  { label: "What's my next action?", prompt: "Given my contexts and energy, what should I do next?" },
+  { label: "What do I do first?", prompt: "Given my contexts and energy, what should I do next?" },
   { label: "Run weekly review", prompt: "Walk me through my weekly review." },
   { label: "What am I waiting on?", prompt: "Show me everything I'm waiting on and what's overdue." },
 ];

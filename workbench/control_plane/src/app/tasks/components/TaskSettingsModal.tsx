@@ -75,8 +75,8 @@ const MODEL_FIELDS: {
     title: "Sort suggestions model",
     description:
       "The model behind AI-powered sorting — it reasons over your active " +
-      "projects, team skills, and project lanes to propose a disposition, " +
-      "next action, and best owner. Applies when “AI-powered sorting” is on.",
+      "projects, team skills, and project lanes to propose a list, " +
+      "what to do first, and the best owner. Applies when “AI-powered sorting” is on.",
     def: "tier-balanced",
   },
 ];
@@ -215,7 +215,7 @@ function SettingsPanel() {
             </h3>
             <Toggle
               title="AI-powered sorting"
-              description="Let the assistant reason over your projects, team (skills, seniority, free hours), and project lanes to propose the disposition, next action, and best owner. Off = the instant deterministic heuristic only (no AI round-trip each time you sort)."
+              description="Let the assistant reason over your projects, team (skills, seniority, free hours), and project lanes to propose the list, what to do first, and the best owner. Off = the instant deterministic heuristic only (no AI round-trip each time you sort)."
               checked={settings.clarifyUseLlm}
               onChange={(v) => void updateSettings({ clarifyUseLlm: v })}
             />

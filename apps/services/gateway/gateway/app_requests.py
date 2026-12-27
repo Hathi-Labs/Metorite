@@ -105,6 +105,11 @@ REQUEST_TTL = agent_runs.ARCHIVE_REQUEST_TTL
 #: The largest call that a card shows, in bytes of compact JSON (D8 rule 1).
 MAX_CALL_BYTES = 32 * 1024
 
+#: The most levels of lists and objects in the body of a call (task 6776).
+#: The body itself is level 1. The card draws each level, and the checks below
+#: call themselves for each one.
+MAX_CALL_DEPTH = 20
+
 #: The live requests of one connection, or of one member and app (AD-13).
 OPEN_CAP = 20
 
@@ -212,6 +217,21 @@ class Decided:
 # ── The checks of a call (D8) ───────────────────────────────────────────────
 
 
+def _too_deep(value: Any) -> bool:
+    """True when *value* nests more than :data:`MAX_CALL_DEPTH` levels of lists
+    and objects (task 6776). It is a loop, never a call to itself, and it stops
+    at the limit. So it runs before each check that calls itself, and before
+    the size, because ``json.dumps`` calls itself too."""
+    level = [value]
+    for _ in range(MAX_CALL_DEPTH + 1):
+        level = [item for item in level if isinstance(item, (Mapping, list, tuple))]
+        if not level:
+            return False
+        level = [inner for item in level
+                 for inner in (item.values() if isinstance(item, Mapping) else item)]
+    return True
+
+
 def _holds_secret_key(value: Any) -> bool:
     """True when a key of *value*, at any depth, holds a word of
     :data:`SECRET_WORDS`."""
@@ -239,7 +259,8 @@ def _unshowable(value: Any) -> bool:
       ``1e+16`` reads back as ``10000000000000000`` and ``-0.0`` as
       ``0.0``. The body bytes then change, and each send of the approved
       call gets ``approval_mismatch``;
-    * a text, or a key, that holds U+0000, which JSONB refuses;
+    * a text, or a key, that holds U+0000 or half of a surrogate pair, which
+      JSONB refuses and UTF-8 cannot write (BRAIN-8c);
     * a text, or a key, that holds a character with no glyph (re-review
       P2): a bidi control, the tag block, U+200B, U+2060, U+FEFF, U+00AD
       and each other format character. The card would draw it as nothing,
@@ -255,13 +276,27 @@ def _unshowable(value: Any) -> bool:
         return (not math.isfinite(value) or "e" in repr(value)
                 or (value == 0 and math.copysign(1.0, value) < 0))
     if isinstance(value, str):
-        return "\x00" in value or any(
-            is_invisible(ch) and ch not in JOINERS for ch in value)
+        return any(ch == "\x00" or "\ud800" <= ch <= "\udfff"
+                   or (is_invisible(ch) and ch not in JOINERS) for ch in value)
     if isinstance(value, Mapping):
         return any(_unshowable(str(k)) or _unshowable(v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
         return any(_unshowable(v) for v in value)
     return False
+
+
+def check_shown(call: Mapping[str, Any]) -> None:
+    """Refuse a call that the card cannot show exactly (:func:`_unshowable`)."""
+    # Before each check that calls itself (task 6776).
+    if _too_deep(call.get("body")):
+        raise _refuse(422, BAD_ARGS,
+                      f"The change has too many levels of lists and objects. The card shows "
+                      f"at most {MAX_CALL_DEPTH} levels.")
+    if _unshowable(call):
+        raise _refuse(422, BAD_ARGS,
+                      "The change holds a value that the card cannot show exactly: a whole "
+                      "number past 2^53 - 1, a number that is not finite, U+0000, half of a "
+                      "surrogate pair, or a character with no glyph.")
 
 
 #: STU-FILE Q3. The most file entries of one card.
@@ -301,6 +336,107 @@ def _clean_files(files: Sequence[Mapping[str, Any]] | None) -> list[dict[str, An
     if len(out) > MAX_CARD_FILES:
         raise ValueError(f"a card names at most {MAX_CARD_FILES} files")
     return out
+
+
+#: BRAIN-8c. The most characters of a text of a record on a card: the name of
+#: the record and an old value. A longer one shows its start, and the entry says
+#: so (``cut``). A NEW value is never cut: ``open_request`` refuses a call that
+#: is too large.
+MAX_CARD_NAME = 300
+MAX_CARD_OLD = 2000
+#: A change names at most this many fields.
+MAX_CARD_ROWS = 40
+CARD_CHANGE_KINDS = frozenset({"update", "create"})
+#: The levels of a parent of a project (``projects.core.node_level``).
+CARD_LEVELS = frozenset({"space", "folder", "project", "subproject"})
+MAX_CARD_UNIT = 8
+_CARD_LABEL = re.compile(r"[A-Za-z][A-Za-z ()%]{0,47}", re.ASCII)
+
+
+def _record_text(value: Any, limit: int) -> tuple[Any, bool]:
+    """A value of a record as the card may draw it, and True when it was cut.
+    The record holds it, so the store cannot refuse it as it refuses a new
+    value. A character with no glyph becomes U+FFFD, so it hides no word."""
+    if not isinstance(value, str):
+        return (value if value is None or isinstance(value, (bool, int, float))
+                else None), False
+    shown = "".join("\ufffd" if is_invisible(ch) and ch not in JOINERS else ch for ch in value)
+    return shown[:limit], len(shown) > limit
+
+
+def _card_label(value: Any) -> str:
+    if not isinstance(value, str) or not _CARD_LABEL.fullmatch(value):
+        raise ValueError("a label of a card is the server's")
+    return value
+
+
+def _place_name(value: Any) -> dict[str, Any]:
+    """A name of a record on ONE line, so it cannot draw a line that looks like
+    a row of the card. ``cut`` says that the name was longer."""
+    shown, cut = _record_text(value, MAX_CARD_NAME)
+    name = " ".join(str(shown or "").split()) or "No name"
+    return {"name": name, "cut": True} if cut else {"name": name}
+
+
+#: BRAIN-8c. The most characters of the name of a Studio app on a card. The owner
+#: of the app writes it, so a long one could hold a sentence of its own.
+MAX_CARD_APP = 60
+
+
+def card_app_name(value: Any) -> str:
+    """The name of a Studio app for a card: one line, no character that a member
+    cannot see, and at most :data:`MAX_CARD_APP` characters. ``""`` for none."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    name = _place_name(value)["name"]
+    return name if len(name) <= MAX_CARD_APP else name[:MAX_CARD_APP - 1].rstrip() + "…"
+
+
+def clean_change(change: Mapping[str, Any]) -> dict[str, Any]:
+    """BRAIN-8c. The change of a core write as the card draws it: its kind, the
+    ``place`` (the label of the server and the name that the record holds), and
+    one row for each field: ``key``, ``label``, ``new`` and, for an update,
+    ``old``. An amount also has its currency (``unit``, ``old_unit``). A place may
+    have its ``path`` (the level and the name of each parent, from the top), the
+    mark ``hidden`` for a parent that the member may not see, the mark ``more`` for
+    a path that is cut, and its ``facts``.
+    ``notes`` are sentences of the server. The server builds it from reads as the member, so a bad shape is a
+    fault of the server. It is in no digest: the digest covers the call."""
+    place = change.get("place")
+    rows = change.get("rows")
+    if change.get("kind") not in CARD_CHANGE_KINDS or not isinstance(place, Mapping) \
+            or not isinstance(rows, Sequence) or not 0 < len(rows) <= MAX_CARD_ROWS:
+        raise ValueError("a change of a card has a kind, a place and its rows")
+    where: dict[str, Any] = {"label": _card_label(place.get("label")),
+                             **_place_name(place.get("name"))}
+    if place.get("path"):
+        where["path"] = [{**_place_name(p["name"]),
+                          "level": p["level"] if p.get("level") in CARD_LEVELS else "project"}
+                         for p in place["path"]]
+    for mark in ("hidden", "more"):
+        if place.get(mark):
+            where[mark] = True
+    if place.get("facts"):
+        where["facts"] = [{"label": _card_label(f["label"]), "value": _place_name(f["value"])["name"]}
+                          for f in place["facts"]]
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        new = row.get("new")
+        if not isinstance(new, (str, int, float, bool)):
+            raise ValueError("a row of a change has a plain new value")
+        entry: dict[str, Any] = {"key": str(row["key"])[:64],
+                                 "label": _card_label(row.get("label")), "new": new}
+        if change["kind"] == "update":
+            entry["old"], cut = _record_text(row.get("old"), MAX_CARD_OLD)
+            if cut:
+                entry["old_cut"] = True
+        for unit in ("unit", "old_unit"):
+            if row.get(unit):
+                entry[unit] = _place_name(row[unit])["name"][:MAX_CARD_UNIT]
+        out.append(entry)
+    notes = [str(n) for n in change.get("notes") or ()]
+    return {"kind": change["kind"], "place": where, "rows": out,
+            **({"notes": notes} if notes else {})}
 
 
 def _clean_call(call: Mapping[str, Any]) -> dict[str, Any]:
@@ -345,7 +481,8 @@ _REQUEST_SELECT = (
     "       d.decision, d.created_at AS decided_at,"
     "       EXISTS (SELECT 1 FROM pm_agent_run_activities u"
     "                WHERE u.run_id = e.run_id AND u.type = 'action'"
-    "                  AND u.content->>'action' = 'app_request_refused') AS unrun"
+    "                  AND u.content->>'action' = 'app_request_refused') AS unrun,"
+    f"       {store.UNSURE_WHEN.format(run='e.run_id')} AS unsure"
     "  FROM pm_agent_run_activities e"
     "  JOIN pm_agent_runs r ON r.id = e.run_id"
     "  LEFT JOIN LATERAL ("
@@ -362,13 +499,17 @@ _REQUEST_SELECT = (
 
 
 def _state(row: Any) -> str:
-    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused`` or
-    ``expired``. ``refused`` (task 5937) is an approved request that closed
-    because its write was refused: nothing was saved, so it is never ``done``."""
+    """``awaiting``, ``approved``, ``declined``, ``done``, ``refused``,
+    ``unknown`` or ``expired``. ``refused`` (task 5937) is an approved request
+    that closed because its write was refused: nothing was saved, so it is never
+    ``done``. ``unknown`` (BRAIN-8c) is a core write that was sent, and no answer
+    of the app is on record."""
     if row.decision == store.DECLINE:
         return "declined"
     if row.decision == store.APPROVE and row.status == "completed":
-        return "refused" if getattr(row, "unrun", False) else "done"
+        if getattr(row, "unrun", False):
+            return "refused"
+        return "unknown" if getattr(row, "unsure", False) else "done"
     if not row.live:
         return "expired"
     return "approved" if row.decision == store.APPROVE else "awaiting"
@@ -827,6 +968,8 @@ async def open_request(
     expires_at: datetime | None = None,
     held: Mapping[str, Any] | None = None,
     files: Sequence[Mapping[str, Any]] | None = None,
+    change: Mapping[str, Any] | None = None,
+    undo_in: str = "",
     class_line: str = "",
 ) -> Opened:
     """Open one app request that waits for *member*, in the caller's tenant
@@ -851,9 +994,13 @@ async def open_request(
     under the mark of the agent, and no id. The digest covers the call and the
     binding only.
 
-    BRAIN-3: *class_line* takes the place of the line of :data:`CLASS_LINES`,
-    for a change that its class describes wrongly. It is a server constant,
-    never a text of the caller. The class of the request stays *cls*.
+    BRAIN-8c: *change* is the change of a core write (:func:`clean_change`),
+    with names in place of ids. It goes in ``request.card.change``. *undo_in* is
+    the server's name of the app that holds the record, for the class line.
+
+    BRAIN-3 and BRAIN-8c: *class_line* takes the place of the line of
+    :data:`CLASS_LINES`, for a change that its class describes wrongly. It is a
+    server constant, never a text of the caller. The class of the request stays *cls*.
     """
     me = _member(member)
     org_id = _uuid_or_none(org)
@@ -876,12 +1023,9 @@ async def open_request(
         raise ValueError("the org is not the org of the bound session")
 
     card_files = _clean_files(files)
+    card_change = clean_change(change) if change is not None else None
     stored = _clean_call(call)
-    if _unshowable(stored):
-        raise _refuse(422, BAD_ARGS,
-                      "The change holds a value that the card cannot show exactly: a whole "
-                      "number past 2^53 - 1, a number that is not finite, U+0000, or a "
-                      "character with no glyph.")
+    check_shown(stored)
     if _holds_secret_key(stored["body"]) or any(
             any(word in k.lower() for word in SECRET_WORDS) for k, _ in stored["query"]):
         raise _refuse(422, SECRET_IN_PAYLOAD,
@@ -934,9 +1078,10 @@ async def open_request(
         "card": {
             "app_name": name,
             "title": title or op,
-            "class_line": class_line or CLASS_LINES[cls].format(app=name),
+            "class_line": class_line or CLASS_LINES[cls].format(app=undo_in or name),
             "client": agent_oauth.client_label(via) if source == "mcp" else "Studio",
             **({"files": card_files} if card_files else {}),
+            **({"change": card_change} if card_change is not None else {}),
         },
         "expires_at": expires,
     }
@@ -1060,6 +1205,49 @@ async def close_unrun(db: Any, *, org: str, member: str, request_id: str, code: 
     return True
 
 
+# ── A write that leaves after its spend (BRAIN-8c) ──────────────────────────
+
+
+async def _note(db: Any, *, org: str, member: str, request_id: str, action: str,
+                code: str | None = None) -> bool:
+    """Write one ``action`` activity on the run of a SPENT request of *member*.
+    False when the member has no such request, or when it is not spent."""
+    me, rid = _member(member), _uuid_or_none(request_id)
+    if rid is None or not me:
+        return False
+    found = (await db.execute(
+        text(f"{_REQUEST_SELECT} AND e.id = CAST(:rid AS uuid)"),
+        {"org": org, "me": me, "rid": rid})).fetchone()
+    if found is None or found.status != "completed" or found.decision != store.APPROVE:
+        return False
+    parameters = {"request_id": rid, **({"code": str(code)[:64]} if code else {})}
+    await db.execute(text(store._SPEND_ACTIVITY_SQL), {
+        "run": str(found.run_id), "app": str(found.app),
+        "content": json.dumps({"body": None, "action": action, "parameters": parameters},
+                              ensure_ascii=False),
+        "member": me, "via": str(found.client_via or "studio")})
+    return True
+
+
+async def mark_sending(db: Any, *, org: str, member: str, request_id: str) -> None:
+    """Say, in the transaction of the spend, that the write of this request
+    leaves after the commit. Until :func:`settle_sent` runs, the state is
+    ``unknown``. So a crash of the gateway between the two never reads as
+    ``done``. It raises when the request is not the spent one."""
+    if not await _note(db, org=org, member=member, request_id=request_id,
+                       action=store.SENDING_ACTION):
+        raise ValueError("only a spent request sends a write")
+
+
+async def settle_sent(db: Any, *, org: str, member: str, request_id: str,
+                      ran: bool, code: str | None = None) -> bool:
+    """Record the answer of the app to the write of a spent request: it *ran*,
+    or the app refused it with *code* (the state is then ``refused``). A caller
+    with no answer calls nothing, so the state stays ``unknown``."""
+    return await _note(db, org=org, member=member, request_id=request_id,
+                       action=store.DONE_ACTION if ran else UNRUN_ACTION, code=code)
+
+
 __all__ = [
     "ASKING_CLASSES",
     "CLASS_LINES",
@@ -1081,11 +1269,14 @@ __all__ = [
     "Decided",
     "OpenList",
     "Opened",
+    "clean_change",
     "close_unrun",
     "decide",
     "list_open",
     "list_waiting",
+    "mark_sending",
     "open_request",
     "open_studio_request",
     "read_request",
+    "settle_sent",
 ]

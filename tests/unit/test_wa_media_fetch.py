@@ -301,6 +301,26 @@ def test_the_driver_read_opens_one_short_session_and_closes_it(world, monkeypatc
     assert seen == [1] and world.open == 0
 
 
+def test_the_held_outcome_is_no_end_state_and_adds_no_try(world):
+    """WS-20 WA-C4a: the driver read of a marked number raises the 409. The
+    row stays open, and the rest of that number waits in the same pass."""
+    from gateway.routes.whatsapp.reauth import NumberNeedsReauth
+
+    assert org_media.HELD not in org_media.END_STATES
+    ids = [world.add(), world.add()]
+    seen: list[str] = []
+
+    async def _marked(org: str, account: str) -> Any:
+        seen.append(account)
+        raise NumberNeedsReauth()
+
+    counts = asyncio.run(org_media.fetch_org(
+        _ORG, store=_Store(world), clock=_Clock(0.0), driver_for_=_marked))
+    assert counts == {"rows": 2, "held": 2} and len(seen) == 1
+    for rid in ids:
+        assert (world.rows[rid].fetch_state, world.rows[rid].fetch_tries) == (None, 0)
+
+
 def test_a_member_row_is_not_read(world):
     world.add(owner_kind="member")
     counts = _run(world, _Driver(world))
@@ -1023,13 +1043,10 @@ def test_no_driver_error_holds_the_token_the_url_or_a_graph_body(make):
 
 def test_download_media_keeps_its_call_shape_for_the_member_path():
     from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
-    from whatsapp_ingestion.providers.bridge import BridgeProvider
 
     sig = inspect.signature(WhatsAppCloudProvider.download_media)
     assert sig.parameters["max_bytes"].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["max_bytes"].default == MEDIA_MAX_BYTES
-    assert list(inspect.signature(BridgeProvider.download_media).parameters) == [
-        "self", "wa_media_id"]
     assert list(inspect.signature(BaseWhatsAppProvider.download_media).parameters) == [
         "self", "wa_media_id"]
     p, seen = _provider(_graph())
@@ -1039,9 +1056,14 @@ def test_download_media_keeps_its_call_shape_for_the_member_path():
 
 
 def test_the_base_driver_has_no_two_step_fetch():
-    from whatsapp_ingestion.providers.bridge import BridgeProvider
+    from whatsapp_ingestion.providers.base import BaseWhatsAppProvider
 
-    b = BridgeProvider.__new__(BridgeProvider)
+    class _NoSteps(BaseWhatsAppProvider):
+        """A driver that builds only what the base class demands."""
+
+        send_text = send_template = download_media = None  # type: ignore[assignment]
+
+    b = _NoSteps({})
     for call in (lambda: b.resolve_media("1"), lambda: b.fetch_media_url(_URL, max_bytes=1)):
         with pytest.raises(MediaFetchError) as err:
             asyncio.run(call())

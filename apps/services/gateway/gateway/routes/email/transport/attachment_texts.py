@@ -103,6 +103,7 @@ __all__ = [
     "probe_files",
     "provider_answers",
     "queue_new_mail",
+    "read_by_ocr",
     "read_stored",
     "register_jobs",
     "store_file",
@@ -315,6 +316,10 @@ _READ_SQL = text(
     "SELECT kind, text, truncated, ocr FROM email_attachment_texts "
     "WHERE attachment_id = CAST(:aid AS uuid) AND status = 'done'")
 
+_OCR_SQL = text(
+    "SELECT attachment_id FROM email_attachment_texts "
+    "WHERE attachment_id = ANY(CAST(:ids AS uuid[])) AND ocr")
+
 
 async def read_stored(db: Any, attachment_id: str) -> Any:
     """The ``done`` row of a file, or None. It can be ``truncated``.
@@ -323,6 +328,14 @@ async def read_stored(db: Any, attachment_id: str) -> Any:
     ``mailbox_predicate``, and it asked the flag. Row level security binds the
     organization only."""
     return (await db.execute(_READ_SQL, {"aid": attachment_id})).fetchone()
+
+
+async def read_by_ocr(db: Any, attachment_ids: Collection[str]) -> set[str]:
+    """The ids of *attachment_ids* whose text came from OCR (MIQ-9k).
+
+    ⚠️ The caller proves the access, as for :func:`read_stored`."""
+    rows = (await db.execute(_OCR_SQL, {"ids": sorted(attachment_ids)})).fetchall()
+    return {str(r.attachment_id) for r in rows}
 
 
 # ── The queue ───────────────────────────────────────────────────────────────

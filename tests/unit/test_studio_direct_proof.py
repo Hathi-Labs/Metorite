@@ -378,6 +378,7 @@ def test_the_direct_set_is_create_update_delete_only() -> None:
     # C4a-2 the history and D22c-1 the runs, to the open set.
     assert {("object", "get"), ("object", "list"), ("object", "aggregate"),
             ("object", "tree"), ("object", "history"), ("object", "runs"),
+            ("app_export", "list"), ("app_export", "get"),  # BRAIN-9a: an export of another app
             invoke.DOOR_OP} == invoke.OPEN_EXECUTORS
     assert not invoke.DIRECT_EXECUTORS & invoke.OPEN_EXECUTORS
 

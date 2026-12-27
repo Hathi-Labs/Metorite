@@ -21,7 +21,7 @@ step "codegraph index" bash -c 'codegraph init . && codegraph status . | head -1
 step "unit tests, no DB" uv run pytest tests/unit/test_task_routine.py tests/unit/test_agent_model_routing.py -q -p no:cacheprovider
 step "dev DB up" bash scripts/dev_db.sh
 step "R8 test on the real DB" bash -c 'eval "$(bash scripts/dev_db.sh --export)" && uv run pytest tests/unit/test_workflows_lifecycle_rls_r8.py -q -rs -p no:cacheprovider | tail -5 && ! uv run pytest tests/unit/test_workflows_lifecycle_rls_r8.py -q -rs -p no:cacheprovider | grep -q " skipped"'
-step "typecheck control_plane" bash -c 'cd workbench/control_plane && NODE_OPTIONS=--max-old-space-size=6144 npx tsc --noEmit && echo tsc clean'
+step "typecheck control_plane" bash -c 'cd workbench/control_plane && NODE_OPTIONS=--max-old-space-size=6144 node scripts/typecheck.mjs && echo tsc clean'
 step "dev_up start" bash scripts/dev_up.sh
 step "dev_up check" bash scripts/dev_up.sh --check
 step "dev_up status" bash scripts/dev_up.sh --status

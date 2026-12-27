@@ -230,7 +230,7 @@ describe("both composers act in the chosen mailbox (D-EM-20)", () => {
     expect(detail).toContain("fromAccountId: fromId && fromId !== mailboxId ? fromId : undefined,");
     expect(compose).toContain("setFromPick(defaultFromId && defaultFromId !== accountId");
     expect(compose).toContain("const from = defaultFromId || accountId;");
-    expect(compose).toContain("void getSignatureForms(from, Boolean(keptBody))");
+    expect(compose).toContain("void signature.open(accountId, openedKind, from, Boolean(keptBody));");
     expect(codeOnly(read("page.tsx"))).toContain("defaultFromId={composeDefaults?.fromAccountId}");
   });
 

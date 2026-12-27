@@ -17,6 +17,12 @@ import { emailOtpAdapter, reserveOtpSend } from "@/lib/emailOtpAdapter";
 import { refusesUnverifiedGoogleEmail } from "@/lib/googleEmailVerified";
 import { refusesUnverifiedEntraEmail } from "@/lib/entraEmailVerified";
 import { mailSender } from "@/lib/mailTransport";
+import {
+  landingAddress,
+  landingClaims,
+  landingIsOn,
+  landingVerdict,
+} from "@/lib/signinClaims";
 
 /**
  * Sign-in for Metorite — **a platform, not one company's app** (WS-31 CP-0,
@@ -228,6 +234,38 @@ if (emailOtpArmed) {
   );
 }
 
+/**
+ * Ask the gateway where this person lands (SGN-1, `signin_and_joining.md`
+ * §4.1). `null` means that the gateway has the landing off.
+ *
+ * The `signIn` callback is the one caller, and only on a leg that COMPLETES a
+ * sign-in: the call allocates a seat. Each failure refuses. The gateway judges
+ * the proof of the address, so the two older variables do not matter here.
+ */
+async function askLanding(
+  provider: string | undefined,
+  profile: unknown,
+  user: { email?: string | null; name?: string | null } | undefined,
+): Promise<true | string | null> {
+  const address = landingAddress(provider, profile, user);
+  if (!address) return "/signin?error=ConsoleUnavailable";
+  try {
+    const res = await gatewayFetch(`${GATEWAY_URL}/signin/resolve`, {
+      method: "POST",
+      headers: headersActingAs(address, { "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        display_name: typeof user?.name === "string" ? user.name : "",
+        landing: landingClaims(provider, profile),
+      }),
+      cache: "no-store",
+    });
+    if (!res.ok) return "/signin?error=ConsoleUnavailable";
+    return landingVerdict(await res.json());
+  } catch {
+    return "/signin?error=ConsoleUnavailable";
+  }
+}
+
 export const { handlers, auth, signIn, signOut } = NextAuth({
   trustHost: true,
   secret: AUTH_SECRET,
@@ -342,6 +380,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       // `console-empty` → `signup_eligible` → limbo funnel, the same refusal
       // codes. See `customer_console.md` §CP-2d clause 13.
       if (emailFlow?.verificationRequest) return true;
+
+      // ── SGN-1 · the landing decision (task 6614) ─────────────────────────
+      //
+      // Ships dark behind `SIGNIN_LANDING_ENABLED`, on both sides. It stands
+      // AFTER the send leg above, because a send is not a proof. When the
+      // gateway has its flag off, the answer is `null` and everything below
+      // runs exactly as before.
+      if (landingIsOn(process.env)) {
+        const landed = await askLanding(account?.provider, profile, user);
+        if (landed !== null) return landed;
+      }
 
       // ── AROH-5 · a Google address must be verified (task 4242) ──────────
       //

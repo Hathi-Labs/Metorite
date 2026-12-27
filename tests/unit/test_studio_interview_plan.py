@@ -270,7 +270,11 @@ async def test_a_stop_writes_nothing_so_any_non_get_call_fails(monkeypatch, card
             seen.append("GET")
             return httpx.Response(200, json={"actions": ROWS}, request=httpx.Request("GET", url))
 
-        def __getattr__(self, name):  # post, put, patch, delete, request, send ...
+        async def request(self, method, url, headers=None, json=None):
+            seen.append(method)
+            return httpx.Response(200, json={"packages": []}, request=httpx.Request(method, url))
+
+        def __getattr__(self, name):  # post, put, patch, delete, send ...
             raise AssertionError(f"a {name} call from a read-only tool")
 
     monkeypatch.setattr(st, "_current_user_email", lambda: MEMBER)
@@ -518,6 +522,15 @@ def test_the_card_names_the_audience_and_the_first_screen() -> None:
     lines = st.plan_card_text(m, audience="Field staff on a phone").splitlines()
     assert "For: «Field staff on a phone»" in lines
     assert "First screen: «My day» (app_home)" in lines
+
+
+def test_the_first_screen_is_the_first_menu_row_that_names_a_page() -> None:
+    """Task 6781. Mutation: return ``pages[0]`` first in ``studio_look.landing_page`` -> red."""
+    pages = [{"id": "add", "title": "Add visit"}, {"id": "visits", "title": "Visits"}]
+    nav = [{"title": "", "rows": [{"page": "gone"}, {"page": "visits"}, {"page": "add"}]}]
+    assert "First screen: «Visits»" in st.design_card_lines({"pages": pages, "nav": nav})
+    for bad in (None, [], [{"rows": [{"page": "gone"}]}], "x", [{"rows": "x"}, 3, {"rows": [{"page": []}]}]):
+        assert "First screen: «Add visit»" in st.design_card_lines({"pages": pages, "nav": bad})
 
 
 def test_the_card_of_an_app_with_no_pages_says_the_default_pages() -> None:

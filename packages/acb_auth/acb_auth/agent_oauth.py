@@ -84,6 +84,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from acb_common import BOX_TOKEN_RE, app_manifests, get_settings
 from acb_common import brand as _brand
+from acb_common.studio_flags import app_exports_on
 
 # ── Scopes (spec §8) ────────────────────────────────────────────────────────
 
@@ -1078,12 +1079,21 @@ def studio_migrate_allowed(organization_id: object) -> bool:
     """True when ``STUDIO_DATA_MIGRATE_ORGS`` holds *organization_id* and
     :func:`studio_handover_allowed` allows it (STU-MCP S3b, ``ai_studio.md``
     §6.9). The ONE reader of the flag, for both units. The edge hides
-    ``studio_import_data`` for an organization that it refuses, and
-    ``gateway.routes.studio.flags.data_migrate_allowed`` calls it, so the import
-    route answers 404. Fence: ``tests/unit/test_flag_reload.py``."""
+    ``studio_import_data`` and ``studio_restore_data`` for an organization that it
+    refuses, and ``gateway.routes.studio.flags.data_migrate_allowed`` calls it, so
+    the import route and the restore route answer 404. Fence: ``tests/unit/test_flag_reload.py``."""
     return (studio_handover_allowed(organization_id)
             and _studio_listed(getattr(get_settings(), "studio_data_migrate_orgs", ""),
                                organization_id))
+
+
+def studio_exports_allowed(organization_id: object) -> bool:
+    """True when ``STUDIO_APP_EXPORTS_ORGS`` holds *organization_id* or ``*``
+    (BRAIN-9a). For the edge, which names the exports of a publish only then
+    (BRAIN-9d). The one reader of the setting is
+    ``acb_common.studio_flags.app_exports_on``. Fence:
+    ``tests/unit/test_flag_reload.py``."""
+    return app_exports_on(organization_id)
 
 
 def studio_handover_any() -> bool:
@@ -1123,6 +1133,13 @@ FOREMAN_JOBS_MAX = 64
 #: The most orders of one answer, and the seconds until the next call.
 FOREMAN_ORDERS_MAX = 16
 FOREMAN_WAIT_S = 60
+
+#: CLI-3b (``metorite_forge.md`` §20.6). The coding CLIs that an update order
+#: may name. The Foreman holds its own copy, and CLI-3c pins the two.
+UPDATE_CLI_KEYS: tuple[str, ...] = ("claude",)
+#: The keys of one update order, and no other. The gateway makes the order,
+#: and the edge door checks it.
+UPDATE_ORDER_KEYS: tuple[str, ...] = ("order_id", "agent")
 #: The ``detail`` of the 403 of a box pair from a caller that is not a box
 #: with :data:`BOX_RUNNER`. Never a 401, so a client keeps its token.
 BOX_ONLY_CODE = "box_only"
@@ -2062,6 +2079,8 @@ STUDIO_WRITE_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/studio/packages/{package_id}/backups"),
     # STU-MCP S3b-1: it stages records for a migration, and changes no live one.
     ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+    # STU-MCP S3c: it puts the app back to a backup, after a backup of now.
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
 })
 
 #: STU-ONE-5 (§6.5 rule 11). Every pair of the three Studio folder tools.
@@ -2085,6 +2104,7 @@ STUDIO_DATA_PAIRS: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files"),
     ("GET", "/studio/packages/{package_id}/backups/{backup_id}/files/{file_id}"),
     ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
 })
 
 
@@ -3040,6 +3060,8 @@ __all__ = [
     "STUDIO_WRITE",
     "STUDIO_WRITE_PAIRS",
     "SUPPORTED_SCOPES",
+    "UPDATE_CLI_KEYS",
+    "UPDATE_ORDER_KEYS",
     "WRITES_DISABLED_CODE",
     "WRITE_BATCH_NAMESPACE",
     "WRITE_CAP",

@@ -329,36 +329,31 @@ async def test_a_fault_of_the_scorer_never_stops_the_sweep(monkeypatch) -> None:
 # ── 6. KG-22a-2 (task 5384) ─────────────────────────────────────────────────
 
 def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
-    """The dotless i (U+0131) and ø have no fold to a to z, so
-    ``name_match.words`` splits the Turkish "isik" with each i dotless into
-    ``s`` and ``k``, and "Søren" into ``s`` and ``ren``. Those pieces were
-    initials of the wrong candidate, and made a pick at 0.9926."""
-    cands = [probable.Candidate("a", "person", "Selim Kaya"),
-             probable.Candidate("b", "person", "Isik Kaya")]
-    assert probable.score_set("\u0131ş\u0131k Kaya", "", cands)[0] is None
+    """"ð" and "ħ" have no fold to a to z, so ``name_match.words`` splits
+    "ħasħ" into ``as``, and "Guðr" into ``gu`` and ``r``. Such a piece was an
+    initial of the wrong candidate, and made a pick at 0.9926."""
     cands = [probable.Candidate("a", "person", "Selim Ren Kaya"),
              probable.Candidate("b", "person", "Isik Kaya")]
-    assert probable.score_set("Søren Kaya", "", cands)[0] is None
+    assert probable.score_set("S\u00f0ren Kaya", "", cands)[0] is None
     hole = probable._is_hole
-    assert [hole(w) for w in probable._words("\u0131ş\u0131k Kaya")] == [True, False]
-    assert probable._words("Søren Kaya") == ("\x00søren", "kaya")
+    assert [hole(w) for w in probable._words("\u0127s\u0127k Kaya")] == [True, False]
+    assert probable._words("S\u00f0ren Kaya") == ("\x00s\u00f0ren", "kaya")
     # A token of two letters that folds to one letter gives no initial.
-    assert probable._words("\u0131d Kaya") == ("\x00\u0131d", "kaya")
-    assert probable.score_set("\u0131d Kaya", "", [
+    assert probable._words("\u0127d Kaya") == ("\x00\u0127d", "kaya")
+    assert probable.score_set("\u0127d Kaya", "", [
         probable.Candidate("a", "person", "D Kaya"),
         probable.Candidate("b", "person", "Isik Kaya")])[0] is None
     # The company splits by the same rule, so its run still cuts the name.
-    holding = probable.Candidate("a", "contact", "Ali Kaya", "\u0131ş\u0131k Holding")
-    assert probable._company_words(holding) == ("\x00\u0131ş\u0131k", "holding")
-    assert probable.score_set("Ali Kaya \u0131ş\u0131k Holding", "", [
+    holding = probable.Candidate("a", "contact", "Ali Kaya", "\u0127s\u0127k Holding")
+    assert probable._company_words(holding) == ("\x00\u0127s\u0127k", "holding")
+    assert probable.score_set("Ali Kaya \u0127s\u0127k Holding", "", [
         holding, probable.Candidate("b", "person", "Veli Kaya")])[0] == "a"
     # A first letter with no fold left a cut word that equals an initial.
     # Each of these picked the initial at 0.9926 (verifier, 2026-12-07).
     for shown, wrong, right in (
-            ("Łukasz Nowak", "U. Nowak", "Piotr Nowak"),
-            ("Øyvind Hansen", "Y. Hansen", "Erik Hansen"),
-            ("Đức Nguyen", "U. Nguyen", "Lan Nguyen"),
-            ("\u0131dris Kaya", "D. Kaya", "Selim Kaya")):
+            ("\u0126ukasz Nowak", "U. Nowak", "Piotr Nowak"),
+            ("\u00d0yvind Hansen", "Y. Hansen", "Erik Hansen"),
+            ("\u0127dris Kaya", "D. Kaya", "Selim Kaya")):
         got = probable.score_set(shown, "", [probable.Candidate("a", "person", wrong),
                                              probable.Candidate("b", "person", right)])
         assert got[0] != "a", (shown, got)
@@ -366,23 +361,21 @@ def test_a_letter_with_no_fold_makes_no_false_initial() -> None:
     # A split whose first piece has two letters: the whole token goes.
     from acb_common import name_match
 
-    assert name_match.words("I\u015f\u0131k") == ["is", "k"]
-    assert probable._words("I\u015f\u0131k Kaya") == ("\x00i\u015f\u0131k", "kaya")
-    assert probable._words("Łukasz Nowak") == ("\x00łukasz", "nowak")
-    # The placeholder keeps its place: the rest is not the whole name. At
-    # 9111dbb5a2 "Jan Michał Kowalski" read as FULL against "Jan Kowalski".
-    jan = probable.score_set("Jan Michał Kowalski", "", [
+    assert name_match.words("I\u015f\u0127k") == ["is", "k"]
+    assert probable._words("I\u015f\u0127k Kaya") == ("\x00i\u015f\u0127k", "kaya")
+    # The placeholder keeps its place: the rest is not the whole name.
+    jan = probable.score_set("Jan Micha\u0127 Kowalski", "", [
         probable.Candidate("a", "person", "Jan Kowalski"),
-        probable.Candidate("b", "person", "Michał Kowalski")])
+        probable.Candidate("b", "person", "Micha\u0127 Kowalski")])
     assert jan[0] is None and jan[1]["a"] < probable.PICK_THRESHOLD
-    assert probable.name_level(probable._words("Jan Michał Kowalski"),
+    assert probable.name_level(probable._words("Jan Micha\u0127 Kowalski"),
                                probable._words("Jan Kowalski")) == probable.NAME_FIRST
-    # Two placeholders never match: "Paweł Nowak" against itself is only
+    # Two placeholders never match: such a name against itself is only
     # ``first``, so it gives no pick, and never a wrong one.
-    pawel = probable._words("Paweł Nowak")
-    assert probable.name_level(pawel, pawel) == probable.NAME_FIRST
-    assert probable.score_set("Paweł Nowak", "", [
-        probable.Candidate("a", "person", "Paweł Nowak"),
+    pawe = probable._words("Pawe\u0127 Nowak")
+    assert probable.name_level(pawe, pawe) == probable.NAME_FIRST
+    assert probable.score_set("Pawe\u0127 Nowak", "", [
+        probable.Candidate("a", "person", "Pawe\u0127 Nowak"),
         probable.Candidate("b", "person", "Piotr Nowak")])[0] is None
     # NFD text (macOS, vCard): each mark stays on its letter, so no mark
     # splits a token into a false initial.
@@ -524,3 +517,22 @@ async def test_a_failed_participant_form_stops_the_scorer(monkeypatch) -> None:
     broken.clear()
     await graph.sweep_job(_FakeDb(), {})
     assert calls == ["score"]
+
+
+def test_a_letter_of_the_matcher_makes_a_word_and_no_placeholder() -> None:
+    """Task 5427: ``name_match.LETTERS`` folds dotless i, ø, ł, đ, æ, œ and þ. So the
+    name picks its own record, never the record of a false initial, and a
+    middle name still counts as a word."""
+    for shown, wrong, right in (
+            ("\u0131\u015f\u0131k Kaya", "Selim Kaya", "Isik Kaya"),
+            ("Łukasz Nowak", "U. Nowak", "Lukasz Nowak"),
+            ("Øyvind Hansen", "Y. Hansen", "Oyvind Hansen"),
+            ("Đức Nguyen", "U. Nguyen", "Duc Nguyen"),
+            ("Paweł Nowak", "Piotr Nowak", "Paweł Nowak"),
+            ("Þór Jonsson", "R. Jonsson", "Thor Jonsson")):
+        got = probable.score_set(shown, "", [probable.Candidate("a", "person", wrong),
+                                             probable.Candidate("b", "person", right)])
+        assert got[0] == "b", (shown, got)
+        assert not any(probable._is_hole(w) for w in probable._words(shown)), shown
+    assert probable.name_level(probable._words("Jan Michał Kowalski"),
+                               probable._words("Jan Kowalski")) == probable.NAME_FIRST

@@ -3,6 +3,9 @@
  * 2026-10-07). `cardFields.ts` is the one key → label map; the Python fakes
  * read it too (`tests/unit/_card_words.py`). Each rule names its mutation.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -271,5 +274,31 @@ describe("the color kind (PJP-1)", () => {
     );
     expect(html.indexOf("Gray")).toBeLessThan(html.indexOf("Green"));
     expect(html).toContain("bg-success");
+  });
+});
+
+describe("the cards of a share of an app (SHARE-3a-3b)", () => {
+  // `test_studio_people_tool.py` holds the file equal to the text that the tool sends.
+  const cards = JSON.parse(
+    readFileSync(path.resolve(__dirname, "../../../../tests/fixtures/studio_people_cards.json"), "utf8"),
+  ) as Record<string, { title: string; detail: string; context: string }>;
+
+  // Mutation: drop the `person N` line of the map -> "Person 2s" -> red.
+  it("draws three people as one list under People", () => {
+    const body = parseCardBody(cards.roles.context);
+    expect(body.text).toBeUndefined();
+    expect(body.fields.map((f) => f.label)).toEqual(["App", "Version", "People", "Later versions", "End date", "Message"]);
+    const people = body.fields.find((f) => f.label === "People");
+    expect(people?.values).toHaveLength(3);
+    expect(people?.values?.[2]).toContain("«Ben», «ben@acme.test». Has the app now through the team «Sales»");
+  });
+
+  it("each card draws as rows, and no label holds a number", () => {
+    for (const [name, card] of Object.entries(cards)) {
+      const body = parseCardBody(card.context);
+      expect(body.text, name).toBeUndefined();
+      for (const f of body.fields) expect(f.label).not.toMatch(/\d/);
+    }
+    expect(fieldSpec("Person 1").label).toBe("Person");
   });
 });

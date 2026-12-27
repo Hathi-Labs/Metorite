@@ -94,6 +94,31 @@ def forge_cli_allowed(organization_id: str | None) -> bool:
     return "*" in listed or org in listed
 
 
+def forge_cli_update_allowed(organization_id: str | None) -> bool:
+    """True when ``FORGE_CLI_UPDATE_ORGS`` holds the org, or holds ``*``.
+    Default OFF.
+
+    CLI-3b (``metorite_forge.md`` §20.6). The one reader of the flag, in the
+    shape of :func:`forge_allowed`. The org comes from the session, never from
+    request input (R5). It reads ``get_settings()`` on each call, so a flag
+    reload applies a change. The act needs more than this flag: ask
+    :func:`cli_updates_open`.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    raw = str(getattr(get_settings(), "forge_cli_update_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def cli_updates_open(organization_id: str | None) -> bool:
+    """CLI-3b. True when "Update now" is open for the org. It needs
+    ``FORGE_CLI_UPDATE_ORGS`` and also ``FORGE_CLI_ORGS``, which shows the
+    versions. ``AGENT_BOX_HEALTH_ORGS`` gates the routes themselves."""
+    return forge_cli_allowed(organization_id) and forge_cli_update_allowed(organization_id)
+
+
 def forge_fix_allowed(organization_id: str | None) -> bool:
     """True when ``FORGE_FIX_ORGS`` holds the org, or holds ``*``. Default OFF.
 

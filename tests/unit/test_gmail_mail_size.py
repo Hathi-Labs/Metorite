@@ -69,6 +69,7 @@ from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendAttachment, SendEmailRequest
 
 from tests.unit import test_gmail_rate_limits as limits_mod
+from tests.unit._attachment_provider import put_sender
 
 # ``fake`` is a fixture, so the import is load-bearing.
 from tests.unit.test_gmail_send_and_drafts import (  # noqa: F401
@@ -569,12 +570,8 @@ async def _send_route(monkeypatch: pytest.MonkeyPatch, db: _Rows) -> Any:
     async def _session(*_a: Any, **_kw: Any) -> AsyncIterator[Any]:
         yield db
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_kw: Any) -> AsyncIterator[Any]:
-        yield SimpleNamespace(provider=_provider(), owner_email=_ME.email)
-
     monkeypatch.setattr(send_mod, "_tenant_session", _session)
-    monkeypatch.setattr(send_mod, "provider_session", _provider_session)
+    put_sender(monkeypatch, send_mod, _provider())
     return await send_mod.send_email(SendEmailRequest(
         account_id="acc-1", to=[RAVI], subject="Quote", body_text="Hello",
         attachments=[SendAttachment(

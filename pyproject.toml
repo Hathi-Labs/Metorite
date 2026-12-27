@@ -91,7 +91,10 @@ members = [
 ]
 exclude = [
     # Non-Python services that live under apps/services/* but are not uv
-    # workspace members (no pyproject.toml). The whatsmeow bridge is a Go module.
+    # workspace members (no pyproject.toml).
+    # FO-70d deleted whatsapp_bridge. Keep this line: a box can hold its old
+    # untracked binary there, and `uv sync` then stops the deploy.
+    # Fence: tests/unit/test_vps_retires_wa_bridge.py.
     "apps/services/whatsapp_bridge",
     # The WhatsApp group trial is a Go module too (FO-70a).
     "apps/services/wa_group_trial",

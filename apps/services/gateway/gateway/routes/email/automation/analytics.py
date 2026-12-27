@@ -26,6 +26,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, Query
 from gateway.routes.email.account_ref import resolve_account_filter
+from gateway.routes.email.automation.rule_run import CAN_REPAIR_SQL, STOPPED_SQL
 from gateway.routes.email.automation.senders import DISPOSED_FOLDERS
 from gateway.routes.email.core import _account_scope, _tenant_session, router
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, private_predicate
@@ -529,20 +530,27 @@ async def _automation_trust(db: Any, params: dict[str, Any],
     # repairable rows older than the window were invisible. `repairable` mirrors
     # retry_failed_executions EXACTLY (status=FAILED, a rule to replay, and the
     # message neither deleted nor in trash/junk/spam/drafts); `permanent_failures`
-    # is everything else that failed — the message is gone and no replay can help.
+    # counts a failure whose message is gone, so no replay can help. The card says
+    # "moved or deleted" for it.
+    # Repair skips a run that stopped in the middle (`STOPPED_SQL`), and a rule
+    # with no action that it runs (`CAN_REPAIR_SQL`). A failed row with no rule and
+    # a message that we still hold has nothing to replay: a refused cold act
+    # (EM-T4a-3 PR 5), or a rule that the member deleted. Each of the three is in
+    # neither number, because its message did not go. History shows them.
     fail = (await db.execute(text(
         f"""SELECT
               COUNT(*) FILTER (WHERE er.status = 'FAILED'
                 AND er.rule_id IS NOT NULL AND em.id IS NOT NULL
                 AND LOWER(COALESCE(em.folder, '')) NOT IN
-                    ('trash', 'junk', 'spam', 'drafts', 'draft')) AS repairable,
+                    ('trash', 'junk', 'spam', 'drafts', 'draft')
+                AND {CAN_REPAIR_SQL}) AS repairable,
               COUNT(*) FILTER (WHERE er.status = 'FAILED' AND NOT (
-                er.rule_id IS NOT NULL AND em.id IS NOT NULL
+                em.id IS NOT NULL
                 AND LOWER(COALESCE(em.folder, '')) NOT IN
                     ('trash', 'junk', 'spam', 'drafts', 'draft'))) AS permanent
             FROM email_executed_rules er
             LEFT JOIN email_messages em ON em.id = er.message_id
-           WHERE {scope}"""
+           WHERE {scope} AND NOT {STOPPED_SQL}"""
     ), params)).fetchone()
 
     # Not windowed: a queue is a level. A pattern learned four months ago and

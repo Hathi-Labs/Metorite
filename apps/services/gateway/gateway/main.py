@@ -1417,6 +1417,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     "/internal/team-chats/ingest",
     "/internal/team-chats/wa-event",
     "/internal/team-chats/voice",
+    "/internal/team-chats/file",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
@@ -1443,15 +1444,6 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
 
     # Meta webhook — verify-token on GET, signature on POST.
     "/whatsapp/webhook",
-
-    # The Go bridge posts inbound messages with X-Bridge-Secret (constant-time
-    # compare in whatsapp/transport/bridge.bridge_refusal).
-    "/whatsapp/bridge/ingest",
-    "/whatsapp/bridge/reclassify",
-    "/whatsapp/bridge/labels",
-    "/whatsapp/bridge/avatars",
-    "/whatsapp/bridge/paired",
-    "/whatsapp/bridge/avatars",
 
     # Meeting-bot worker callbacks — machine-authed by MEETING_BOT_TOKEN.
     "/notes/meetings/{meeting_id}/live/segment",
@@ -1691,9 +1683,20 @@ async def _http_refusal(request: Request, exc: StarletteHTTPException):
 # raises the exception again after this handler answers.
 # ⚠️ The driver's message is NOT echoed. It names the pooler host and limits.
 # Fence: tests/unit/test_db_busy.py.
+# ⚠️ A write whose connection closed between two calls keeps the 500 (task 6737).
+# The mail can be gone already, and "try again" would send it twice. The clients
+# read a bare 500 as "check Sent first" (task 6029). A drop during a call still
+# answers 503 on a write. The member's send routes answer "sent" by themselves once
+# the provider has the message (`sent_anyway.py`, task 6754).
+def _answers_busy(method: Any, exc: BaseException) -> bool:
+    if method not in ("GET", "HEAD") and db_busy.is_connection_closed(exc):
+        return False
+    return db_busy.is_db_unavailable(exc)
+
+
 @app.exception_handler(Exception)
 async def _db_unavailable(request: Request, exc: Exception):
-    if db_busy.is_db_unavailable(exc):
+    if _answers_busy(request.method, exc):
         db_busy.mark()
         _log.warning(
             "db.unavailable",
@@ -1771,7 +1774,7 @@ async def _provider_sign_in_unchecked(request: Request, exc: ProviderSignInUnche
 # TOF-2d: the door sites of the failure log (tool_failure_log.md §4.2, D225).
 # * D1: a route that raises writes one `unhandled_500`. The tenant of the
 #   request is still bound here. `_db_unavailable` runs after the release.
-#   An exception that `db_busy` names writes none (a 503 is an answer).
+#   An exception that `_answers_busy` names writes none (a 503 is an answer).
 # * D2: a route that ANSWERS 500 writes `route_500`, and 502 or 504 writes
 #   `route_upstream`. A request that a capture site already recorded writes
 #   none (the request mark), so one failure has one writer.
@@ -1871,9 +1874,9 @@ def _route_template(scope: Any) -> str | None:
 
 def _door_record(scope: Any, app_obj: Any, exc: BaseException | None, code: str) -> None:
     """Record one door failure (D1 or D2). Never raises. An exception that
-    `db_busy` names writes none: its 503 is an answer (§4.1)."""
+    `_answers_busy` names writes none: its 503 is an answer (§4.1)."""
     try:
-        if exc is not None and db_busy.is_db_unavailable(exc):
+        if exc is not None and _answers_busy(scope.get("method"), exc):
             return
         template = _route_template(scope)
         method = scope.get("method")
@@ -2050,11 +2053,32 @@ if _HAS_MAF:
             await _refuse_forward_thread(
                 input_data.get("thread_id") or input_data.get("threadId"),
                 _organization_id)
+            # Task 6173: the room rules of the other run doors. A caller who may
+            # not send in the chat gets no run in it. In a chat that others
+            # read, the memory tools get the memory of the room, and the run
+            # reads nothing of the member's own. Fence: tests/unit/test_private_memory_in_rooms_r8.py.
+            import asyncio
+
+            from acb_auth import assert_can_run_agent_in_session
+            from acb_memory import resolve_clearance
+
+            from gateway.rooms import room_reads_as_shared
+            from gateway.routes.agent import _guard_run_thread, _resolve_room
+
+            _room_thread = input_data.get("thread_id") or input_data.get("threadId")
+            await assert_can_run_agent_in_session(user, "orchestrator", _room_thread)
+            await _guard_run_thread(user, _room_thread, "orchestrator")
+            _shared_room = bool(_room_thread) and room_reads_as_shared(
+                await asyncio.to_thread(
+                    _resolve_room, _room_thread, user_id, _organization_id))
+            _memory_id = user_id if not _shared_room else resolve_clearance(
+                actor=user_id, agent_name="orchestrator", thread_id=_room_thread,
+                shared=True, organization_id=_organization_id).write
 
             # ── Set user context for memory tools (remember / save_memory / etc.) ──
             try:
                 from acb_skills.memory_tools import _set_memory_user_id
-                _set_memory_user_id(user_id)
+                _set_memory_user_id(_memory_id)
             except ImportError:
                 pass
 
@@ -2079,7 +2103,7 @@ if _HAS_MAF:
             ) or None  # type: ignore[assignment]
 
             # Inject Mem0 + Graphiti context into default_options (no-op if disabled)
-            if last_user_msg:
+            if last_user_msg and not _shared_room:
                 enriched = await enrich_instructions_with_memory(
                     agent, user_id, last_user_msg,
                     thread_id=_thread_id_for_mem,
@@ -2754,9 +2778,11 @@ except Exception:  # pragma: no cover
 
 try:
     # Task 6408 — the model call of the chat suggestions and the compaction,
-    # as the signed-in member, so a deployment-key box can bill it. Shares
-    # /chat's prefix, in its own module. The web app calls it only while its
-    # server flag CHAT_HELPER_VIA_GATEWAY is on.
+    # and of the direct chat mode (task 6800), as the signed-in member, so a
+    # deployment-key box can bill it. Shares /chat's prefix, in its own module.
+    # The web app calls it only while a server flag is on:
+    # CHAT_HELPER_VIA_GATEWAY for the first two, CHAT_DIRECT_VIA_GATEWAY for
+    # the direct mode.
     from gateway.routes.chat_helper import router as _chat_helper_router
 
     app.include_router(_chat_helper_router)
@@ -2856,12 +2882,8 @@ except Exception:  # pragma: no cover
 
 try:
     from gateway.routes.whatsapp import router as _whatsapp_router
-    from gateway.routes.whatsapp import ws_router as _whatsapp_ws_router
 
     app.include_router(_whatsapp_router)
-    # Separate router: the feature gate's dependency needs an HTTP Request,
-    # which FastAPI never supplies to a WebSocket route. See core.ws_router.
-    app.include_router(_whatsapp_ws_router)
 except Exception:  # pragma: no cover
     pass
 
@@ -2886,6 +2908,16 @@ try:
     from gateway.routes.team_chats.whatsapp import router as _team_chats_whatsapp_router
 
     app.include_router(_team_chats_whatsapp_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # FO-77 (task 5110): the people of the linked groups, for an admin. Before
+    # the router of /team-chats too. Dark behind TEAM_CHATS_REPLY_ORGS.
+    # `test_team_channel_unmatched_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.people import router as _team_chats_people_router
+
+    app.include_router(_team_chats_people_router)
 except Exception:  # pragma: no cover
     pass
 

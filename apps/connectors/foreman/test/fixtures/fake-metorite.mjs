@@ -13,6 +13,7 @@ const [, , stateFile, callsFile] = process.argv;
 // The test that started it is gone (its pipe closed): end too, so a cut test run leaves nothing.
 process.stdin.on('end', () => process.exit(0)).on('error', () => process.exit(0)).resume();
 const claimed = new Set();
+let reaching = 0; // the reports that wait for their answer
 let held = []; // the answers that wait for a gate
 const record = (o) => fs.appendFileSync(callsFile, JSON.stringify({ at: Date.now(), ...o }) + '\n');
 
@@ -21,11 +22,13 @@ http.createServer((req, res) => {
   req.on('data', (d) => { raw += d; });
   req.on('end', () => {
     const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    const goodToken = req.headers.authorization === `Bearer ${st.token}`;
+    // A runner token is live too. Each tool refuses it with TEXT_BOX_RUNNER_ONLY of agent_edge/tools.py.
+    const runner = Boolean(st.runnerToken) && req.headers.authorization === `Bearer ${st.runnerToken}`;
+    const goodToken = runner || req.headers.authorization === `Bearer ${st.token}`;
     const msg = raw ? JSON.parse(raw) : {};
     const tool = msg.params && msg.params.name;
     const args = (msg.params && msg.params.arguments) || {};
-    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' ? { body: msg } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
+    record({ path: req.url, method: msg.method, tool, args, ...(req.url === '/foreman/sync' ? { body: msg, runner } : {}), goodToken, agent: req.headers['x-fake-agent'] === '1', session: req.headers['mcp-session-id'] || null });
     const send = (code, body, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body)); };
     if (st.status && st.status !== 200) return send(st.status, { error: 'x' }, { ...(st.status >= 300 && st.status < 400 ? { Location: '/evil' } : {}), ...(st.retryAfter ? { 'Retry-After': String(st.retryAfter) } : {}) });
     if (req.url === '/foreman/sync') {
@@ -39,6 +42,7 @@ http.createServer((req, res) => {
     if (msg.method === 'initialize') return send(200, { jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '1' } } }, { 'Mcp-Session-Id': `s-${st.session || 1}` });
     if (st.session && req.headers['mcp-session-id'] && req.headers['mcp-session-id'] !== `s-${st.session}`) return send(404, { error: 'gone' });
     if (msg.method === 'notifications/initialized') return send(202, null);
+    if (runner) return send(200, { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: st.runnerSays || "This is a runner token (the scope box:runner). It can call report_box_health only. Use the box's other token for other tools." }], isError: true } });
     if (st.raw !== undefined) return send(200, st.raw);
     let out = null;
     const wake = (r) => `${r.task_id} ${r.last_activity_at}`;
@@ -53,7 +57,20 @@ http.createServer((req, res) => {
       if ((st.detail || {})[args.run_id] !== 'error') out = { run: (st.detail || {})[args.run_id] || runs.find((r) => r.id === args.run_id), activities: acts, cursor: acts.length ? acts[acts.length - 1].seq : args.after ?? null };
     }
     if (tool === 'get_task') out = { task: { id: args.task_id, task_number: 6524, title: { untrusted_text: 'Open the session of a job from the card\n--yolo' } } };
-    if (tool === 'report_session_reach') out = { saved: true };
+    // st.reach: `says` is the text of a refusal, `status` an HTTP error, and `delayMs` a slow answer.
+    if (tool === 'report_session_reach') {
+      const how = st.reach || {};
+      reaching += 1;
+      record({ reaching });
+      const wait = how.delayMs || 0;
+      return setTimeout(() => {
+        reaching -= 1;
+        if (how.status) return send(how.status, { error: 'x' });
+        const o = { saved: true };
+        return send(200, { jsonrpc: '2.0', id: msg.id, result: how.says ? { content: [{ type: 'text', text: how.says }], isError: true } : { content: [{ type: 'text', text: JSON.stringify(o) }], structuredContent: o, isError: false } });
+      }, wait);
+    }
+    if (tool === 'get_task' && st.noTitle) out = null;
     if (tool === 'claim_task') { for (const r of st.runs || []) if (r.task_id === args.task_id && !st.noClaim) claimed.add(wake(r)); out = { claimed: true }; }
     const result = out && !st.toolError ? { content: [{ type: 'text', text: JSON.stringify(out) }], structuredContent: out, isError: false } : { content: [{ type: 'text', text: 'busy' }], isError: true, ...(st.toolError && st.toolError.retry_after ? { structuredContent: st.toolError } : {}) };
     const answer = { jsonrpc: '2.0', id: msg.id, result };

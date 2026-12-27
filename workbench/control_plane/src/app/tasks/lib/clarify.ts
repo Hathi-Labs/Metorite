@@ -400,7 +400,7 @@ function coreProposal(item: MyTask, people: Person[]): ClarifyProposal {
       context: "@computer",
       energy: "medium",
       confidence: "medium",
-      rationale: "Needs more than one action — track it as a project with a next action.",
+      rationale: "Needs more than one action — track it as a project with a first step.",
     };
   }
 
@@ -443,7 +443,7 @@ function coreProposal(item: MyTask, people: Person[]): ClarifyProposal {
     // A capture that packs several actions into one line reads as needing a
     // break-down; leave it undefined (→ single action) otherwise.
     complexity: looksMultiStep(item.title) ? "subtasks" : undefined,
-    rationale: `You can do this now — a next action for ${ctx}.`,
+    rationale: `You can do this now — it fits ${ctx}.`,
   };
 }
 

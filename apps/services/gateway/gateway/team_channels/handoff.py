@@ -39,6 +39,7 @@ from typing import Any
 
 from gateway.retrieval.sources import CRM_KINDS as _LINK_KINDS
 from gateway.retrieval.sources import crm_href
+from gateway.team_channels.audience import channel_audience
 from gateway.team_channels.policy import CRM_KINDS
 from gateway.team_channels.read_scope import TASK_KIND, asker_opens_record
 from gateway.team_channels.send_check import TypedRef
@@ -133,6 +134,11 @@ async def asker_handoff(db: Any, run: Any, removed: Iterable[TypedRef]) -> Hando
     if _gets_nothing(run):
         return build_handoff(run, refs, {})
     opens: dict[TypedRef, bool] = {}
+    # D241.13: while a guest is in the channel, a post holds no record, and so
+    # no link to one. A guest can join during the run, so it reads again.
+    now = await channel_audience(db, run.channel_id)
+    if now is None or now.guests:
+        return build_handoff(run, refs, {})
     for ref in refs:
         if is_known(ref) and ref not in opens:
             opens[ref] = await asker_opens_record(db, run.asker, ref.kind, ref.id)

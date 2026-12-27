@@ -63,6 +63,7 @@ import type { ParentFact } from "@/lib/taskCard";
 import type { CascadeChange } from "@/lib/subtaskCascade";
 
 import type { OrganizeBody, ProviderTaskDetail } from "./api";
+import { announceJoined } from "./joined";
 import { importanceFor, importantFromImportance } from "./priority";
 import type {
   Disposition,
@@ -767,10 +768,10 @@ export async function lensPatchItem(
     });
   }
   if (split.assignees) {
-    await projectsCall<Raw>(`tasks/${id}/assignees`, {
+    announceJoined(await projectsCall<Raw>(`tasks/${id}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees: split.assignees }),
-    });
+    }));
   }
   if (split.stage !== undefined) {
     // §4.6. The NAME is resolved against the task's OWN project, which only
@@ -954,10 +955,10 @@ export async function lensDelegateItem(
   },
 ): Promise<MyTask> {
   const who = body.assignee.email ?? body.assignee.name;
-  await projectsCall<Raw>(`tasks/${id}/assignees`, {
+  announceJoined(await projectsCall<Raw>(`tasks/${id}/assignees`, {
     method: "PUT",
     body: JSON.stringify({ assignees: [who] }),
-  });
+  }));
   // ⚠️ D77: only an EXPLICIT date the member typed. No caller passes one
   // today (the Delegate dialog collects none), and none may default it to
   // the delegator's own date — the deadline is the team's.
@@ -1142,7 +1143,7 @@ export async function lensMoveTask(
   taskId: string,
   req: LensMoveRequest,
 ): Promise<Raw> {
-  return post(`tasks/${taskId}/move`, {
+  const moved = await post(`tasks/${taskId}/move`, {
     ...(req.projectId ? { project_id: req.projectId } : {}),
     ...(req.customFields ? { custom_fields: req.customFields } : {}),
     // `undefined` and `[]` are DIFFERENT here: undefined leaves the assignees
@@ -1151,6 +1152,8 @@ export async function lensMoveTask(
     ...(req.assignees === undefined ? {} : { assignees: req.assignees }),
     ...(req.includeSubtasks ? { include_subtasks: true } : {}),
   });
+  announceJoined(moved);
+  return moved;
 }
 
 /** What `POST /projects/tasks/{id}/nudge` answers. */
@@ -1370,6 +1373,7 @@ export async function lensOrganize(
   const { account_id: _account, status, ...decision } = body;
   void _account;
   const raw = await post(at(MY_ROUTES.organize, id), decision);
+  announceJoined(raw);
   if (status) {
     const projectId = text(raw.project_id);
     if (!projectId) {

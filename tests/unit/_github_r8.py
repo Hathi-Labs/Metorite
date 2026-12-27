@@ -165,7 +165,7 @@ def rows(p: Any, sql: str, **params: Any) -> list[Any]:
 # ``GITHUB_R8_REDIS_URL`` names a PRIVATE Redis (never a shared one: the suite
 # runs FLUSHDB). Without it, a fake redis-py client sits under the REAL
 # ``TenantRedis`` wrapper, as the My Day R8 suites do, so the key discipline is
-# the real one either way. CI has no Redis, so CI takes the fake.
+# the real one either way. CI sets it from R8_REDIS_URL (tests/conftest.py).
 
 REDIS_URL_ENV = "GITHUB_R8_REDIS_URL"
 
@@ -243,6 +243,28 @@ class RedisView:
         return self.fake is None
 
 
+def _one_pool_for_each_loop(monkeypatch: Any, tenant_redis: Any) -> None:
+    """Drop the shared pools when a test starts a new event loop.
+
+    The product has one loop for its whole life. A test that calls
+    ``asyncio.run`` twice has two, and a pooled connection of the first loop
+    then fails with "Event loop is closed" (task 1856).
+    """
+    import asyncio
+
+    real = tenant_redis.get_tenant_redis
+    last: list[Any] = [None]
+
+    def get_tenant_redis(**kw: Any) -> Any:
+        loop = asyncio.get_running_loop()
+        if loop is not last[0]:
+            tenant_redis.reset_pool_for_tests()
+            last[0] = loop
+        return real(**kw)
+
+    monkeypatch.setattr(tenant_redis, "get_tenant_redis", get_tenant_redis)
+
+
 def use_redis(monkeypatch: Any) -> RedisView:
     """Point the tenant Redis wrapper at the private server, or at a fake."""
     import os
@@ -262,6 +284,7 @@ def use_redis(monkeypatch: Any) -> RedisView:
         monkeypatch.setattr(get_settings(), "redis_url", url, raising=False)
         tenant_redis.reset_pool_for_tests()
         monkeypatch.setattr(tenant_redis, "_POOL", None)
+        _one_pool_for_each_loop(monkeypatch, tenant_redis)
         return RedisView(None, url)
     fake = FakeRedis()
     monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: TenantRedis(fake))

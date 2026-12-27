@@ -8,14 +8,15 @@ auto-archive, sender categorization, and cold-email blocking.
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import json
+from dataclasses import dataclass
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from gateway import decide_features, outbound_guard
 from gateway.outbound_guard import (  # noqa: F401 — the old names (EM-T13b-2)
@@ -25,6 +26,16 @@ from gateway.outbound_guard import (  # noqa: F401 — the old names (EM-T13b-2)
 from gateway.routes.email import act_features
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.identity import proven_own_send, sender_scope
+from gateway.routes.email.automation.label_settle import (
+    NO_CONNECTION,
+    Mailbox,
+    once_more,
+)
+from gateway.routes.email.automation.rule_run import (
+    RuleRun,
+    execution_row,
+    log_execution,
+)
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     CONVERSATION_LABELS_LOWER,
@@ -36,6 +47,7 @@ from gateway.routes.email.core import (
     _log,
     _STORED_MESSAGE_ID_EXPR,
     _owned_accounts_sql,
+    _provider_for_account_any,
     _savepoint,
     _tenant_session,
     _trash_message_ids,
@@ -44,6 +56,7 @@ from gateway.routes.email.core import (
 )
 from email_ingestion.import_window import history_sql
 from gateway.routes.email.mailbox_access import mailbox_ids_sql, private_predicate
+from gateway.routes.email.provider_errors import MESSAGE_GONE_DETAIL, is_message_gone
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -544,72 +557,134 @@ async def _bulk_reconcile_provider(
     folder reverted so the mirror matches the mailbox instead of lying until the
     next sync corrects it.
 
-    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): ONE ``_tenant_session()``
-    with the ambient tenant, and no ``commit()``. The auto-archive hook runs
-    bound by the sync loop, and the bulk routes run it as a BackgroundTask
-    bound by the request. The block holds its session across ``bulk_apply``,
-    as the code did before, and EM-T4 owns that I/O.
+    EM-T4a-3 item 6 (``email_app_master_plan.md`` §10.4.6): no session is open
+    across the sign-in, a ``bulk_apply`` or a sleep. One block reads. Each try
+    writes its new ids in a short block of its own, and the revert has its own
+    block. Each block is a ``_tenant_session()`` with the ambient tenant. The
+    auto-archive hook runs bound by the sync loop, and the bulk routes run this
+    as a BackgroundTask bound by the request.
     """
     try:
-        # Unscoped provider session: background task, no request user. A
-        # missing account raises 404 → caught by the broad handler below.
-        async with _tenant_session() as db, provider_session(
-            db, None, account_id=account_id, require_auth=False,
-        ) as sess:
-            if not sess.authed:
-                await _revert_unreconciled(
-                    db, account_id, provider_msg_ids, action)
-                _log.error("email.bulk_reconcile_unauthed",
-                           account_id=account_id, action=action,
-                           count=len(provider_msg_ids))
-                return
-            pending = list(provider_msg_ids)
+        # Unscoped loader: background task, no request user. A missing account
+        # raises 404 → caught by the broad handler below.
+        async with _tenant_session() as db:
+            provider, store, _owner = await _provider_for_account_any(db, account_id)
             # Task 4095: the IMAP trash checks the stored Message-ID of each
             # row. Other providers and actions pass nothing new.
             # Task 4100: the bulk route passes the ids that it read before its
             # UPDATE wrote ``trash``. A provider whose trash does not check
             # them gets nothing new, as before.
-            stored = (await _trash_message_ids(db, sess.provider, account_id,
-                                               pending) if action == "trash" else None)
-            if stored is not None and stored_message_ids is not None:
-                stored = {p: stored_message_ids.get(p) for p in pending}
-            check = {} if stored is None else {"message_ids": stored}
-            for attempt in range(_RECONCILE_ATTEMPTS):
-                failed: list[str] = []
-                rekeys = await sess.provider.bulk_apply(pending, action, failed, **check)
-                # Outlook's /move mints a NEW message id and invalidates the
-                # old one. Dropping these (as this job used to) leaves every
-                # bulk-archived Outlook message pointing at a dead id, so the
-                # next action on it 404s until a full re-sync happens to notice.
-                for old_id, new_id in rekeys.items():
-                    await db.execute(text(
-                        "UPDATE email_messages SET provider_message_id = :new, "
-                        "updated_at = now() "
-                        "WHERE account_id = :aid AND provider_message_id = :old"
-                    ), {"aid": account_id, "old": old_id, "new": new_id})
-                pending = failed
-                if not pending or attempt == _RECONCILE_ATTEMPTS - 1:
-                    break
-                await asyncio.sleep(_RECONCILE_BACKOFF_S[attempt])
-            if pending:
-                # Permanently un-appliable: make the mirror honest rather than
-                # let the next sync spring it on the user.
-                await _revert_unreconciled(db, account_id, pending, action)
-                _log.error("email.bulk_reconcile_incomplete",
-                           account_id=account_id, action=action,
-                           failed=len(pending), total=len(provider_msg_ids))
-            else:
-                _log.info("email.bulk_reconcile_ok", account_id=account_id,
-                          action=action, count=len(provider_msg_ids))
+            stored = (await _trash_message_ids(
+                db, provider, account_id, provider_msg_ids)
+                if action == "trash" else None)
+        if stored is not None and stored_message_ids is not None:
+            stored = {p: stored_message_ids.get(p) for p in provider_msg_ids}
+        check = {} if stored is None else {"message_ids": stored}
+
+        mailbox = Mailbox(account_id, provider, store)
+        try:
+            authed = await mailbox.sign_in()
+        except ProviderSignInUnchecked:  # task 4211: no answer, as a refusal
+            authed = False
+        if not authed:
+            _log.error("email.bulk_reconcile_unauthed",
+                       account_id=account_id, action=action,
+                       count=len(provider_msg_ids))
+            await _revert_unreconciled(account_id, provider_msg_ids, action)
+            return
+
+        pending = list(provider_msg_ids)
+        unsaved: dict[str, str] = {}
+        for attempt in range(_RECONCILE_ATTEMPTS):
+            failed: list[str] = []
+            try:
+                unsaved |= await provider.bulk_apply(
+                    pending, action, failed, **check)
+            except Exception:
+                await _save_last_rekeys(account_id, action, unsaved)
+                raise
+            finally:
+                await mailbox.keep()
+            unsaved = await _save_rekeys(account_id, unsaved)
+            pending = failed
+            if not pending or attempt == _RECONCILE_ATTEMPTS - 1:
+                break
+            await asyncio.sleep(_RECONCILE_BACKOFF_S[attempt])
+        await _save_last_rekeys(account_id, action, unsaved)
+        if pending:
+            # Permanently un-appliable: make the mirror honest rather than
+            # let the next sync spring it on the user.
+            _log.error("email.bulk_reconcile_incomplete",
+                       account_id=account_id, action=action,
+                       failed=len(pending), total=len(provider_msg_ids))
+            await _revert_unreconciled(account_id, pending, action)
+        else:
+            _log.info("email.bulk_reconcile_ok", account_id=account_id,
+                      action=action, count=len(provider_msg_ids))
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.bulk_reconcile_failed", account_id=account_id,
                      error=str(exc)[:200])
 
 
-async def _revert_unreconciled(
-    db: Any, account_id: str, provider_msg_ids: list[str], action: str
+async def _save_rekeys(account_id: str, rekeys: dict[str, str]) -> dict[str, str]:
+    """Write the new provider ids ``{old: new}`` in one short block. Returns the
+    ids that are still not written: all of them when the block got no
+    connection twice, and else none. The caller gives them to the next block.
+
+    Outlook's /move mints a NEW message id and invalidates the old one. A row
+    that keeps the old id points at a dead id, so the next action on it 404s
+    until a full re-sync happens to notice.
+
+    Each id has a savepoint of its own. A sync that stored the new id first
+    makes the unique key refuse it, and the other ids still land (the rule of
+    ``transport/messages.py::_rekey``)."""
+    if not rekeys:
+        return {}
+
+    async def _write() -> None:
+        async with _tenant_session() as db:
+            for old_id, new_id in rekeys.items():
+                try:
+                    async with _savepoint(db):
+                        await db.execute(text(
+                            "UPDATE email_messages SET provider_message_id = :new, "
+                            "updated_at = now() "
+                            "WHERE account_id = :aid AND provider_message_id = :old"
+                        ), {"aid": account_id, "old": old_id, "new": new_id})
+                except Exception as exc:
+                    _log.warning("email.rekey_skipped", account_id=account_id,
+                                 reason=type(exc).__name__)
+
+    try:
+        await once_more(_write)
+    except NO_CONNECTION as exc:
+        _log.warning("email.bulk_rekeys_waiting", account_id=account_id,
+                     count=len(rekeys), error_type=type(exc).__name__)
+        return rekeys
+    return {}
+
+
+async def _save_last_rekeys(
+    account_id: str, action: str, unsaved: dict[str, str],
 ) -> None:
-    """Undo the local folder move for messages the provider never applied.
+    """The last block for the new ids that no earlier block wrote. It never
+    raises, so the caller goes on to its revert, or to the error that it has.
+    Ids that are lost here leave dead ids in the mirror, so the log is an
+    error."""
+    try:
+        left = await _save_rekeys(account_id, unsaved)
+    except Exception:
+        left = unsaved
+    if left:
+        _log.error("email.bulk_rekeys_lost", account_id=account_id,
+                   action=action, count=len(left))
+
+
+async def _revert_unreconciled(
+    account_id: str, provider_msg_ids: list[str], action: str
+) -> None:
+    """Undo the local folder move for messages the provider never applied, in a
+    block of its own. The block gets one more try when it gets no connection.
 
     Only the FOLDER actions are reverted: a mirror that says 'archive' while the
     message sits in the inbox upstream is an outright lie, and the next sync
@@ -618,15 +693,16 @@ async def _revert_unreconciled(
     alone rather than fighting a user who has since changed them by hand."""
     if action not in ("archive", "trash") or not provider_msg_ids:
         return
-    # A savepoint, because the failure is swallowed: without it the caller's
-    # block stays aborted and loses the re-key writes made before this one.
-    with contextlib.suppress(Exception):
-        async with _savepoint(db):
+
+    async def _write() -> None:
+        async with _tenant_session() as db:
             await db.execute(text(
                 "UPDATE email_messages SET folder = 'inbox', updated_at = now() "
                 "WHERE account_id = :aid AND provider_message_id = ANY(:pmids) "
                 f"AND LOWER(COALESCE(folder, '')) = '{action}'"
             ), {"aid": account_id, "pmids": provider_msg_ids})
+
+    await once_more(_write)
 
 
 #: WS-17 HIST-2b (D-EM-74, §14.4.5b): no automatic path acts on history. The
@@ -1418,7 +1494,7 @@ def _cold_question(email: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any
 
     The state is the ``email`` and ``direction`` facts of the rule match,
     plus ``sender.prior_contact``. The only caller, ``_maybe_block_cold``,
-    asks only after it found no mail from the owner to this sender, so the
+    asks only after :func:`read_cold_check` found no mail to this sender, so the
     fact is always false.
     """
     from acb_llm import BooleanQuestion  # `shadow` and `on` only
@@ -1546,12 +1622,22 @@ async def _has_prior_contact(db: Any, account_id: str, sender: str) -> bool:
     return row is not None
 
 
-async def _maybe_block_cold(
-    db: Any, provider: Any, account_id: str, message_id: str,
-    provider_msg_id: str, email: dict[str, str], blocker: str,
-) -> None:
-    """Cold-email gate: for a first-time, non-whitelisted sender, LLM-classify
-    and (if cold) label/archive + record. Runs only when no rule matched.
+@dataclass(frozen=True)
+class ColdCheck:
+    """The cold check of one mail, from :func:`read_cold_check`."""
+
+    blocker: str
+    #: The mailbox owner, for the ``decide`` call (:func:`_llm_is_cold`).
+    member: str | None = None
+
+
+async def read_cold_check(
+    db: Any, account_id: str, message_id: str, email: dict[str, str],
+    blocker: str,
+) -> ColdCheck | None:
+    """Does this mail need the cold check? Only a first-time sender with no
+    verdict does. It reads only, and :func:`_maybe_block_cold` asks the model
+    later, with no session open (EM-T4a-3 item 9).
 
     Mail that the member sent from another of their mailboxes is never cold
     (D-EM-27, EM-T8e-1). The payload's ``sender_scope`` says ``self`` for it,
@@ -1563,66 +1649,98 @@ async def _maybe_block_cold(
     as before."""
     sender = (email.get("from") or "").lower()
     if not sender:
-        return
+        return None
     if (email.get("sender_scope") or "") == "self" and await proven_own_send(
             db, account_id, str(message_id)):
-        return
+        return None
     # Already known to the cold-sender table (flagged or whitelisted) → skip.
     seen = (await db.execute(text(
         "SELECT status FROM email_cold_senders "
         "WHERE account_id = :aid AND from_email = :e"
     ), {"aid": account_id, "e": sender})).fetchone()
     if seen:
-        return
+        return None
     # Replied-to / known sender (we've emailed them) → not cold. The address
     # compares without case (`_PRIOR_CONTACT_SQL`).
     if await _has_prior_contact(db, account_id, sender):
-        return
+        return None
     # Lazy: the runner imports this module, and the engine sits beside it.
     from gateway.routes.email.automation.engine import _decide_member
 
+    return ColdCheck(blocker, await _decide_member(
+        db, account_id, "email.cold_check"))
+
+
+async def _maybe_block_cold(
+    run: RuleRun, provider: Any, r: Any, email: dict[str, str],
+) -> None:
+    """Ask the model about the mail of ``run.cold``, and label or archive a cold
+    one. It runs in the rules job, only when no rule matched, and with no
+    session open (EM-T4a-3 item 9).
+
+    - The model call can take seconds. So a short block looks again before the
+      first act (:meth:`RuleRun.still_there`). The check ends when the member
+      whitelisted the sender, wrote to them, moved the mail or marked its
+      thread done meanwhile.
+    - The provider acts first. The new id and the label then go in short
+      blocks, as for a rule.
+    - The verdict and the History row go in the final block, with the stamp. So
+      after a stop the next cycle asks again, and it repeats a label or an
+      archive only."""
+    account_id, message_id, cold = run.account_id, run.message_id, run.cold
     is_cold, reason = await _llm_is_cold(
-        email, blocker=blocker, account_id=account_id,
-        message_id=str(message_id),
-        member=await _decide_member(db, account_id, "email.cold_check"))
+        email, blocker=cold.blocker, account_id=account_id,
+        message_id=message_id, member=cold.member)
     if not is_cold:
         return
-    await db.execute(text(
-        """INSERT INTO email_cold_senders (account_id, from_email, status, reason)
-           VALUES (:aid, :e, 'AI_LABELED_COLD', :reason)
-           ON CONFLICT (account_id, from_email) DO NOTHING"""
-    ), {"aid": account_id, "e": sender, "reason": reason})
+    if await run.still_there(partial(
+            read_cold_check, account_id=account_id, message_id=message_id,
+            email=email, blocker=cold.blocker)) is None:
+        _log.info("email.cold_check_overtaken", account_id=account_id,
+                  message_id=message_id)
+        return
+    # Lazy: the runner imports this module.
+    from gateway.routes.email.automation.actions import mirror_label, push_label
+    from gateway.routes.email.automation.runner import run_status
+
     actions: list[str] = []
+    errors: list[dict[str, str]] = []
+    act = "ARCHIVE" if _cold_blocker_moves(cold.blocker) else "LABEL"
     try:
-        if _cold_blocker_moves(blocker):
-            await db.execute(text(
-                "UPDATE email_messages SET folder='archive', updated_at=now() "
-                "WHERE id=:id"), {"id": message_id})
-            await provider.move_to_folder(provider_msg_id, "archive")
-            actions = ["ARCHIVE", "LABEL"]
-        else:
-            actions = ["LABEL"]
-        # Through the shared label writer, so the label lands on BOTH surfaces.
-        # This used to push to the provider only, which made an AI-blocked cold
+        if act == "ARCHIVE":
+            await run.moved("archive", await provider.move_to_folder(
+                run.pmid, "archive"))
+            actions.append(act)
+            act = "LABEL"
+        # On BOTH surfaces. A provider-only label makes an AI-blocked cold
         # email invisible to the Cold Email chip, the quick filter and this very
         # cleaner — the one place the user goes to deal with cold outreach.
-        # Lazy import: runner imports _maybe_block_cold from here.
-        from gateway.routes.email.automation.runner import (  # noqa: PLC0415
-            apply_label,
-        )
-        await apply_label(
-            db, provider, message_id, provider_msg_id, "Cold Email")
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("email.cold_action_failed", error=str(exc)[:120])
-    await db.execute(text(
-        """INSERT INTO email_executed_rules
-             (account_id, rule_id, rule_name, message_id, provider_message_id,
-              subject, from_address, status, automated, actions_taken, reason)
-           VALUES (:aid, NULL, 'Cold Email Blocker', :mid, :pmid, :subj, :frm,
-                   'APPLIED', true, :acts, :reason)"""
-    ), {"aid": account_id, "mid": message_id, "pmid": provider_msg_id,
-        "subj": email.get("subject", ""), "frm": sender,
-        "acts": json.dumps(actions), "reason": reason})
+        label = await push_label(provider, message_id, run.pmid, "Cold Email")
+        await run.write(partial(mirror_label, message_id=message_id, lbl=label))
+        actions.append(act)
+    except Exception as exc:
+        gone = is_message_gone(exc)
+        errors.append({"type": act, "error": (
+            MESSAGE_GONE_DETAIL if gone else str(exc)[:160])})
+        _log.warning("email.cold_action_failed", account_id=account_id,
+                     action=act, error=str(exc)[:120])
+    status, gone_reason = run_status(actions, errors)
+    sender = (email.get("from") or "").lower()
+    row = execution_row(
+        account_id, r, {"email": sender},
+        {"rule": {"id": None, "name": "Cold Email Blocker"}, "reason": reason},
+        pmid=run.pmid, status=status, actions=actions, errors=errors,
+        reason=gone_reason)
+
+    async def _record(db: Any) -> None:
+        await db.execute(text(
+            """INSERT INTO email_cold_senders (account_id, from_email, status, reason)
+               VALUES (:aid, :e, 'AI_LABELED_COLD', :reason)
+               ON CONFLICT (account_id, from_email) DO NOTHING"""
+        ), {"aid": account_id, "e": sender, "reason": reason})
+        await log_execution(db, row)
+
+    await run.at_end(_record)
 
 
 class ColdSenderUpdate(BaseModel):

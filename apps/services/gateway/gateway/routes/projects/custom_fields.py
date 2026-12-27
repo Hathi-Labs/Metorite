@@ -654,7 +654,7 @@ def _json(value: Any) -> str:
 
 
 async def assert_required_fields_present(
-    db: Any, root: str, values: dict[str, Any],
+    db: Any, vis: Any, root: str, values: dict[str, Any],
 ) -> None:
     """Refuse a task entering ``root`` without its mandatory fields.
 
@@ -675,6 +675,10 @@ async def assert_required_fields_present(
     Reads through :func:`load_definitions`, so an org-wide required field
     (WS-27bj) is honoured exactly like a project-local one, and a project-local
     definition still shadows an org-wide one on ``field_key``.
+
+    *vis* is the caller's. A move can land in a visible project whose root is
+    hidden, so each field of the refusal goes through
+    :func:`core.attach_owner_hidden` (task 6656).
     """
     missing = [
         d for d in await load_definitions(db, root)
@@ -683,6 +687,8 @@ async def assert_required_fields_present(
     ]
     if not missing:
         return
+    # No node is known to be visible here, so the helper asks about each owner.
+    await attach_owner_hidden(db, vis, "", missing)
     raise HTTPException(
         status_code=422,
         detail={

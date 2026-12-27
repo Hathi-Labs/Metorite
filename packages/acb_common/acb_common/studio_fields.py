@@ -1384,6 +1384,32 @@ def drop_blank_texts(fields: Sequence[FieldSpec], data: Any) -> Any:
             if not (k in optional and isinstance(v, str) and not v.strip())}
 
 
+def drop_unsaveable_blanks(fields: Sequence[FieldSpec], changes: Any) -> Any:
+    """The changes of an UPDATE with each blank text that its field cannot hold left out (task 6685).
+
+    A Mira edit screen resends every field, so a record with no email sends ``email: ""`` on each save, and the
+    type of an email refuses "" (round 5: quote-builder could not save any edit of a quote with no email). Such a
+    blank is NO CHANGE: the key drops, so the stored value stays and no rule reads a write to it. It never clears a
+    stored value (send None to clear), so a screen that did not load a field cannot wipe it. A text field holds ""
+    and keeps today's rule (a blanked note clears it). A required field, a lines field and a sensitive field
+    (SHARE-2b) keep their "" and today's refusal. Data that is not a mapping comes back as it is.
+    """
+    if not isinstance(changes, Mapping):
+        return changes
+    by_key = {f.key: f for f in fields}
+    out: dict[str, Any] = {}
+    for key, value in changes.items():
+        f = by_key.get(key)
+        if (f is not None and isinstance(value, str) and not value.strip() and not f.required and not f.many
+                and f.lines is None and f.level == NORMAL):
+            try:
+                check_value(f, value)
+            except FieldError:
+                continue
+        out[key] = value
+    return out
+
+
 def validate_record(fields: Sequence[FieldSpec], data: Any) -> dict[str, Any]:
     """The whole record *data* as the store keeps it, in the order of *fields*.
 
@@ -1434,6 +1460,8 @@ def record_json(data: Mapping[str, Any]) -> str:
 _MAX_CHAR_BYTES = 6
 #: The longest JSON of one plain number below 10^15 with no exponent, with room.
 _MAX_NUMBER_BYTES = 32
+#: The longest number of a quantity (``_QUANTITY_RE``): a sign, 15 digits, a dot and 6 decimals.
+_MAX_QUANTITY_CHARS = 23
 
 
 def entry_bytes(key: str, value: Any) -> int:
@@ -1445,9 +1473,15 @@ def entry_bytes(key: str, value: Any) -> int:
 
 def _max_value_bytes(field: FieldSpec) -> int:
     """The most bytes of the JSON of one value of *field*. A type with no bound
-    here gets the whole record (it fails closed)."""
+    here gets the whole record (it fails closed).
+
+    SHARE-1h: a bound is the widest value of the type. It does not follow
+    ``min``, ``max``, ``units`` or ``format``, because a stored value can come from
+    an older version of the field. ⚠️ ``select`` and ``multiSelect`` still follow the
+    options of today."""
     kind = field.type
-    chars = {"text": MAX_TEXT_CHARS, "longText": MAX_LONG_TEXT_CHARS, "url": MAX_URL_CHARS}
+    chars = {"text": MAX_TEXT_CHARS, "longText": MAX_LONG_TEXT_CHARS, "url": MAX_URL_CHARS,
+             "richText": MAX_RICH_TEXT_CHARS, "barcode": MAX_QR_CHARS}
     if kind in chars:
         return 2 + chars[kind] * _MAX_CHAR_BYTES
     fixed = {"number": _MAX_NUMBER_BYTES, "money": 32 + _MAX_NUMBER_BYTES,
@@ -1455,7 +1489,10 @@ def _max_value_bytes(field: FieldSpec) -> int:
              "person": 2 + MAX_EMAIL_CHARS, "email": 2 + MAX_EMAIL_CHARS,
              "relation": 16 + MAX_ID_CHARS, "file": 16 + MAX_ID_CHARS, "phone": 24,
              "autonumber": 2 + MAX_AUTONUMBER_PREFIX + len(str(MAX_AUTONUMBER)),
-             "coded": 40 + MAX_CODE_SYSTEM_CHARS + MAX_CODED_CHARS * _MAX_CHAR_BYTES}
+             "coded": 40 + MAX_CODE_SYSTEM_CHARS + MAX_CODED_CHARS * _MAX_CHAR_BYTES,
+             "rating": _MAX_NUMBER_BYTES, "duration": _MAX_NUMBER_BYTES,
+             "percent": _MAX_NUMBER_BYTES,
+             "quantity": 40 + _MAX_QUANTITY_CHARS + MAX_UNIT_CHARS * _MAX_CHAR_BYTES}
     if kind in fixed:
         return fixed[kind]
     options = [len(json.dumps(o, ensure_ascii=False).encode("utf-8")) for o in field.options or ()]

@@ -104,4 +104,23 @@ describe("the merge of a tag", () => {
     const merge = buttons(row).find((b) => b.includes('aria-label="Merge Our row"'));
     expect(merge && off(merge)).toBe(true);
   });
+
+  // Task 6656. The list of targets opens from a state, so the mock gives it:
+  // `mergeSource` is the eighth `useState` of the manager.
+  it("does not offer a locked tag as the target", () => {
+    const rows = [HIDDEN, ORG, OURS, { ...OURS, id: "m2", name: "Second row" }]
+      .map((r) => ({ ...EXTRA, ...r }));
+    loaded.queue = [rows, false, null, null, "", null, "", rows[2]];
+    const noop = () => undefined;
+    const html = renderToStaticMarkup(
+      createElement(TagManager as never, {
+        projectId: "p", projectName: "P", onClose: noop, onChanged: noop,
+        onTasksTouched: noop, inline: true,
+      })
+    );
+    const list = html.slice(html.indexOf("into which tag?"), html.indexOf("Cancel"));
+    expect(list).toContain("Second row");
+    expect(list).toContain("Shared row");
+    expect(list).not.toContain("Hidden row");
+  });
 });

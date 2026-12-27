@@ -1,0 +1,73 @@
+{
+  "studio": 1,
+  "id": "spare-parts",
+  "name": "Spares",
+  "purpose": "Keep the stock of each spare part, record what comes in and goes out, and see what to order before it runs out.",
+  "team": "service",
+  "objects": [
+    {
+      "name": "part",
+      "label": "Part",
+      "fields": [
+        {"key": "number", "type": "text", "label": "Part number", "required": true, "hot": true},
+        {"key": "name", "type": "text", "label": "Name", "required": true},
+        {"key": "bin", "type": "text", "label": "Bin"},
+        {"key": "supplier", "type": "text", "label": "Supplier"},
+        {"key": "unit", "type": "select", "label": "Unit", "options": ["piece", "metre", "litre", "kg", "set", "box"]},
+        {"key": "unit_cost", "type": "money", "label": "Cost of one unit"},
+        {"key": "on_hand", "type": "number", "label": "Stock"},
+        {"key": "reorder_at", "type": "number", "label": "Reorder at"},
+        {"key": "order_qty", "type": "number", "label": "Usual quantity to order"},
+        {"key": "ordered_qty", "type": "number", "label": "Quantity on order"},
+        {"key": "ordered_on", "type": "date", "label": "Ordered on"},
+        {"key": "expected_on", "type": "date", "label": "Expected on"},
+        {"key": "photo", "type": "file", "label": "Photo"},
+        {"key": "files", "type": "file", "label": "Files", "many": true},
+        {"key": "notes", "type": "longText", "label": "Notes"},
+        {"key": "last_move_at", "type": "datetime", "label": "Last change of stock"},
+        {"key": "move_count", "type": "number", "label": "Changes of stock"},
+        {"key": "added_by", "type": "text", "label": "Added by"},
+        {"key": "added_by_email", "type": "email", "label": "Email of the member who added it"},
+        {"key": "moves", "type": "relation", "label": "History", "to": "part_move", "lines": "part"}
+      ],
+      "rules": [
+        {"name": "one_part_per_number", "kind": "unique", "fields": ["number"], "message": "Another part has this number already. Open that part, or use another number."},
+        {"name": "no_stock_below_zero", "kind": "range", "field": "on_hand", "min": 0, "message": "The stock of a part cannot go below 0."}
+      ]
+    },
+    {
+      "name": "part_move",
+      "label": "Change of stock",
+      "fields": [
+        {"key": "part", "type": "relation", "label": "Part", "to": "part", "hot": true},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["in", "out", "count"]},
+        {"key": "quantity", "type": "number", "label": "Quantity, or the difference of a count"},
+        {"key": "stock_after", "type": "number", "label": "Stock after"},
+        {"key": "reason", "type": "text", "label": "Job, customer or note"},
+        {"key": "author", "type": "text", "label": "Changed by"},
+        {"key": "author_email", "type": "email", "label": "Email of the member who changed it"},
+        {"key": "moved_at", "type": "datetime", "label": "Changed at"},
+        {"key": "position", "type": "number", "label": "Order", "hot": true},
+        {"key": "slot", "type": "text", "label": "Place in the history", "hot": true}
+      ],
+      "rules": [
+        {"name": "one_change_at_a_time", "kind": "unique", "fields": ["slot"], "message": "Somebody else changed the stock of this part at the same time."}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_parts", "uses": "object:part.list"},
+    {"id": "part_get", "uses": "object:part.get"},
+    {"id": "part_create", "uses": "object:part.create"},
+    {"id": "part_update", "uses": "object:part.update"},
+    {"id": "find_moves", "uses": "object:part_move.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "parts"}
+  ],
+  "skill": {
+    "description": "Use for spare parts: find a part, and see its stock, its bin, its supplier, its reorder level and its open order.",
+    "instructions": "Find parts only. A part is low when its stock is at or under its reorder level, and out when its stock is 0. To receive, use or count a part, to add or edit a part, or to mark it as ordered, tell the member to open the Spares app. Never change a stock for the member, and never say that an order was sent to a supplier: the app sends nothing.",
+    "actions": ["find_parts"]
+  }
+}

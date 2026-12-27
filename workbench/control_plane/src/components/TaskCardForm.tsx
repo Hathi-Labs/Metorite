@@ -390,6 +390,7 @@ export default function TaskCardForm({ form, edits, onChange, typed, onTyped, di
           commitOnBlur={false}
           disabled={disabled || edits.assignees.length >= MAX_ASSIGNEES}
           due={edits.due || null}
+          projectId={form.projectId}
           placeholder="Add a person: pick one, or type a name or an address"
           ariaLabel="Add a person"
           className="w-full"

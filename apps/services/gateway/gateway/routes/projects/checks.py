@@ -46,7 +46,6 @@ from gateway.routes.projects.agent_review import (
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
-    TaskModel,
     _tenant_session,
     actor,
     apply_status_transition,
@@ -55,11 +54,10 @@ from gateway.routes.projects.core import (
     load_default_status,
     load_visible_task,
     record_activity,
-    require_precondition,
     require_row,
+    require_task_precondition,
     resolve_visibility,
     router,
-    row_to_dict,
     status_owner_id,
     wire,
 )
@@ -322,7 +320,7 @@ async def report_check(
         await check_task(db, user, before.id)
         # ARC-2b: a Check result writes the task, so an archived project refuses it.
         await assert_task_project_open(db, before)
-        require_precondition(before, if_match, row_to_dict(before, TaskModel))
+        await require_task_precondition(db, vis, before, if_match)
         expected = getattr(before, "check_text", None)
         if expected is None:
             raise HTTPException(status_code=409, detail=NO_CHECK)

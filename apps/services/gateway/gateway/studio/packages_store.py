@@ -325,13 +325,18 @@ from acb_common.secret_shapes import (
     holds_code_key_shape,
     looks_like_secret,
 )
+from acb_common.studio_fields import RESTRICTED
 from acb_common.studio_folder import split_folder, tree_sha
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
     SCREEN_NAME,
     ManifestError,
+    OutsideReads,
+    copy_allowed,
+    ever_exported,
     held_targets,
     manifest_hash,
+    outside_reads,
     validate_manifest,
 )
 
@@ -364,6 +369,7 @@ from acb_common.studio_paths import (
     only_code_files,
     only_module_files,  # noqa: F401
 )
+from acb_common.studio_sensitivity import field_reads, levels_over, read_problems
 from acb_skills.hidden_text import hidden_problem
 from sqlalchemy import text
 
@@ -520,19 +526,30 @@ _VERSION_FIELDS = (
 _VERSION_INSERT_COLUMNS = (
     "INSERT INTO app_versions (app_id, version, manifest, bundle_html, "
     "bundle_sha256, release_notes, scope_set_hash, published_by, review_status, "
-    "files, files_sha256, draft_revision) "
+    "prepared, files, files_sha256, draft_revision) "
     "SELECT CAST(:id AS uuid), COALESCE(MAX(version), 0) + 1, "
-    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', ")
+    "CAST(:manifest AS jsonb), '', :sha, :notes, '', :m, 'auto', CAST(:prepared AS boolean), ")
 
 #: One statement takes the next number, so it never reads a stale maximum.
 #: The caller holds the package row lock. ``bundle_html`` is '' for a package.
 #: ``:files`` and ``:files_sha`` are both NULL, or both set (SBX-5a).
 #: ``:rev`` is the draft revision that the version holds (G17), or NULL.
+#: ``:prepared`` is TRUE for a version that no person made live yet (STU-MCP S3d), else
+#: NULL. A version row never changes, so the press writes only its ``publish`` audit row.
 _VERSION_INSERT_SQL = (
     _VERSION_INSERT_COLUMNS
     + "CAST(:files AS jsonb), :files_sha, CAST(:rev AS integer) "
     "FROM app_versions WHERE app_id = CAST(:id AS uuid) "
     f"RETURNING app_id::text, {_VERSION_FIELDS}"
+)
+
+#: False for a prepared version ``v`` that nobody made live. No tab ran it and no install
+#: agreed to it, so a rule about the older versions of an app leaves it out. The audit is
+#: read for a prepared version only, so a save of a viewer stays cheap. A retention job on
+#: ``app_audit`` must keep the ``publish`` rows.
+_VERSION_WAS_LIVE = (
+    "(v.prepared IS NOT TRUE OR EXISTS (SELECT 1 FROM app_audit p WHERE p.app_id = v.app_id "
+    "AND p.app_version = v.version AND p.kind = 'publish'))"
 )
 
 #: The INSERT of a rollback (SBX-5a). It copies ``files`` and
@@ -555,6 +572,36 @@ _VERSION_COPY_SQL = (
 #: of text. :func:`is_tool_version` reads the answer.
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
+
+#: BRAIN-8b. The distinct ``uses`` of the actions of each version of one
+#: package of the bound org.
+_VERSION_USES_SQL = (
+    "SELECT DISTINCT a.one ->> 'uses' FROM app_versions v "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(v.manifest -> 'actions') "
+    "WHEN 'array' THEN v.manifest -> 'actions' ELSE '[]'::jsonb END) AS a(one) "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.app_id = CAST(:id AS uuid) "
+    f"AND jsonb_typeof(a.one -> 'uses') = 'string' AND {_VERSION_WAS_LIVE}"
+)
+
+#: BRAIN-9c. What decides a copy, for each app of ``:ids`` of the bound org that runs now:
+#: the ``exports`` of the live version, the ``exports`` of each version that was ever live (so
+#: not of one that waits for a press, STU-MCP S3d), and the stored level
+#: of each field that has one. A paused, an archived or a deleted app and an app of another org
+#: give no row, and an app with no live version gives no live ``exports``, so the check fails
+#: closed. It runs as the system, with no viewer, and :func:`copy_terms` never leaves the
+#: server. The ids go as text, because a ``uuid[]`` starts a type lookup of asyncpg, and the
+#: share check may start none.
+_COPY_TERMS_SQL = (
+    "/* copy_terms */ SELECT CAST(a.id AS text), "
+    "(SELECT l.manifest -> 'exports' FROM app_versions l WHERE l.organization_id = a.organization_id "
+    "AND l.app_id = a.id AND l.version = a.live_version), "
+    "(SELECT jsonb_agg(DISTINCT v.manifest -> 'exports') FROM app_versions v "
+    f"WHERE v.organization_id = a.organization_id AND v.app_id = a.id AND {_VERSION_WAS_LIVE}), "
+    f"{objects_store.HELD_LEVELS_SQL} "
+    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} "
+    "AND a.id IN (SELECT CAST(i AS uuid) FROM unnest(CAST(:ids AS text[])) AS i) "
+    "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
+)
 
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
@@ -617,6 +664,27 @@ _VERSION_FILES_SHA_SQL = (
     f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
     "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
     "AND v.version = :v"
+)
+
+#: SHARE-2c-2. The objects of each version up to ``:v``, oldest first, with the parts that decide a level:
+#: the fields and the rules. A manifest can leave a level out, or drop the formula that gave it, and the
+#: level stays. So one manifest alone does not say it. The list starts one version before the first level,
+#: and a version with the same parts as the one before it gives no row. A prepared version that nobody
+#: pressed set no level (STU-MCP S3d).
+_LEVEL_PARTS_SQL = (
+    "WITH parts AS (SELECT v.version, (SELECT jsonb_agg(jsonb_build_object('name', o -> 'name', "
+    "'rules', o -> 'rules', 'fields', o -> 'fields') ORDER BY n) "
+    "FROM jsonb_path_query(v.manifest, '$.objects[*]') WITH ORDINALITY AS t(o, n)) AS objects "
+    "FROM app_versions v JOIN apps a ON a.id = v.app_id "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.id = CAST(:id AS uuid) "
+    f"AND v.version <= :v AND {_VERSION_WAS_LIVE}), "
+    "steps AS (SELECT version, objects, lag(objects) OVER (ORDER BY version) AS before FROM parts), "
+    "leveled AS (SELECT min(version) AS first FROM parts "
+    "WHERE jsonb_path_exists(objects, '$[*].fields[*] ? (@.sensitivity != null)')) "
+    "SELECT s.objects FROM steps s, leveled l "
+    "WHERE s.version >= COALESCE((SELECT max(version) FROM parts WHERE version < l.first), l.first) "
+    "AND s.objects IS NOT NULL AND s.objects IS DISTINCT FROM s.before ORDER BY s.version"
 )
 
 #: The live files of ONE package of the member (SBX-5b4, §12.6 decision 15).
@@ -1164,17 +1232,19 @@ def _manifest_text(doc: dict[str, Any]) -> str:
     return encoded
 
 
-def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = ()) -> str:
+def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = (),
+                   package_id: str | None = None) -> str:
     """Validate *doc* as a package manifest. Answers its JSON text.
 
     The order: an object, then :func:`validate_manifest` with no catalog
     (structure only), then the checks of the JSON text. Each refusal raises
     one :class:`PackageStoreError` with every path that A2 names. *held* is
-    the held targets of the stored app (REL-R4a), as A2 reads them.
+    the held targets of the stored app (REL-R4a), as A2 reads them. *package_id*
+    is the stored package of *doc*, so A2 refuses a read of its own exports (BRAIN-9a).
     """
     if not isinstance(doc, dict):
         raise _refuse("$", "A manifest is a JSON object.")
-    errors = validate_manifest(doc, held=held)
+    errors = validate_manifest(doc, held=held, package_id=package_id)
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
     return _manifest_text(doc)
@@ -1670,7 +1740,9 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
         await objects_store.sync_objects(
             db, actor or owner, package_id=pid,
             objects=[*_objects_of(manifest), *([dict(add)] if add is not None else [])],
-            keep=frozenset(str(o["name"]) for o in _org_objects(stored)))
+            keep=frozenset(str(o["name"]) for o in _org_objects(stored)),
+            exports=manifest.get("exports"),
+            reads=field_reads(manifest.get("views"), manifest.get("actions")))
     return SystemPackage(id=pid, owner=owner)
 
 
@@ -1769,6 +1841,57 @@ async def lock_create(db: Any, member: str, manifest_id: str) -> None:
         bound = (await db.execute(text(_CREATE_LOCK_SQL), {"m": m, "mid": manifest_id})).first()
     if bound is None or not bound[0]:
         raise PackageStoreError("A create needs a session bound to a tenant")
+
+
+async def ever_reads(db: Any, package_id: str) -> OutsideReads:
+    """BRAIN-8b. What the versions of the package *package_id* of the bound org read
+    outside the package, together (``studio_manifest.outside_reads``). A prepared
+    version counts from the press on (STU-MCP S3d).
+
+    A tab can stay open on an old version after an upgrade, and the door gets
+    no version from it that it can trust. So the no-save rule of a viewer asks
+    each version, and not only the one that is installed now."""
+    rows = (await db.execute(text(_VERSION_USES_SQL), {"id": package_id})).all()
+    return outside_reads({"actions": [{"uses": str(r[0])} for r in rows]})
+
+
+@dataclass(frozen=True)
+class CopyTerms:
+    """BRAIN-9c. What one app that runs now says of a copy of its exports."""
+
+    #: The ``exports`` of the live version.
+    live: Any
+    #: The ``exports`` of each version, once each.
+    every: tuple[Any, ...]
+    #: The object and the key of each field that holds a level in the store now.
+    levels: frozenset[tuple[str, str]]
+
+    def allows(self, exports: Any, object_name: str) -> bool:
+        """True when *exports*, the list of the live version or of the version that a member
+        reads, lets another app keep the object. The marked entry holds each field that a
+        version ever exported, and no such field holds a level now."""
+        needed = ever_exported(self.every, object_name)
+        return (copy_allowed(exports, object_name, needed)
+                and not any((object_name, key) in self.levels for key in needed))
+
+
+def _json_list(raw: Any) -> list[Any]:
+    """A jsonb list of a row, as text or as a list. Each other value is an empty list."""
+    found = json.loads(raw) if isinstance(raw, str | bytes) else raw
+    return found if isinstance(found, list) else []
+
+
+async def copy_terms(db: Any, package_ids: Collection[str]) -> dict[str, CopyTerms]:
+    """The :class:`CopyTerms` of each app of *package_ids* of the bound org that runs now,
+    by package id. ONE statement for all of them. An app that is not in the answer allows no
+    copy (:data:`_COPY_TERMS_SQL`).
+
+    ⚠️ It reads as the system. ``viewer.core_app`` is the one caller, and it answers a yes or a
+    no. Never show a value of this answer to a viewer."""
+    rows = (await db.execute(text(_COPY_TERMS_SQL), {"ids": sorted(package_ids)})).all()
+    return {str(r[0]): CopyTerms(
+        live=_json_list(r[1]), every=tuple(_json_list(r[2])),
+        levels=frozenset((str(o), str(k)) for o, k in _json_list(r[3]))) for r in rows}
 
 
 async def get_package(db: Any, member: str, package_id: str, *,
@@ -1979,7 +2102,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
     # Before the database, each check but the held targets (REL-R4a): the
     # manifest may keep each dotted target that it names, for now.
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = check_manifest(manifest, held=asked)
+    encoded = check_manifest(manifest, held=asked, package_id=pid)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
@@ -1996,7 +2119,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
         kept = _stored_pictures(kept, current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = check_manifest(manifest, held=asked)
+        encoded = check_manifest(manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -2091,17 +2214,36 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
         raise PackageStoreError("The manifest is not valid.")  # pragma: no cover - A2 raised
 
 
-def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str]) -> str:
+def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """The path and the text of each refusal that a view of *doc* can get, because it reads a
+    restricted field (SHARE-2c-2)."""
+    reads = field_reads(doc.get("views"), doc.get("actions"))
+    levels: dict[str, dict[str, str]] = {}
+    for r in reads:
+        levels.setdefault(r.object, {})[r.field] = RESTRICTED
+    return {(r.path, said) for r, said in read_problems(reads, levels)}
+
+
+def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str, *,
+                       old_views: bool = False) -> str:
     """The JSON text of *doc* after :func:`check_manifest` and A2's checks WITH the catalog.
 
     *doc* is a stored manifest: the stored draft, or an old version for a
-    rollback. So A2 takes each held target that *doc* holds (REL-R4a)."""
+    rollback. So A2 takes each held target that *doc* holds (REL-R4a).
+
+    *old_views* (STU-MCP S3c) takes a view that reads a restricted field. The field can be
+    restricted since the version, and the view must not stop an undo. The door refuses that
+    read, so no value opens. The next save or publish names each such view."""
     held = held_targets(doc)
-    encoded = check_manifest(doc, held=held)
-    errors = validate_manifest(doc, catalog=catalog, held=held)
+    if not old_views:
+        check_manifest(doc, held=held, package_id=package_id)
+    errors = validate_manifest(doc, catalog=catalog, held=held, package_id=package_id)
+    if errors and old_views:
+        taken = _view_refusals(doc)
+        errors = [e for e in errors if (e.path, e.message) not in taken]
     if errors:
         raise PackageStoreError("The manifest is not valid.", errors)
-    return encoded
+    return _manifest_text(doc)
 
 
 def _sha256(encoded: str) -> str:
@@ -2504,14 +2646,16 @@ async def _check_restored_files(db: Any, m: str, pid: str, live_version: int | N
 async def _append_version(db: Any, m: str, pid: str, encoded: str, notes: str, *,
                           files: tuple[str, str] | None = None,
                           copy_from: int | None = None,
-                          revision: int | None = None) -> PackageVersion:
+                          revision: int | None = None,
+                          prepared: bool = False) -> PackageVersion:
     """Insert version N+1. *files* is the answer of :func:`check_files`, or
     None for no files. *copy_from* copies the files of that version (a
     rollback), and then *files* must be None. *revision* is the draft
-    revision that the version holds (G17), or None."""
+    revision that the version holds (G17), or None. *prepared* marks a version
+    that waits for a person (STU-MCP S3d)."""
     params: dict[str, Any] = {
         "id": pid, "manifest": encoded, "sha": _sha256(encoded), "notes": notes, "m": m,
-        "rev": revision}
+        "rev": revision, "prepared": True if prepared else None}
     if copy_from is not None:
         if files is not None:  # pragma: no cover - a misuse of this private helper
             raise PackageStoreError("A copy takes the files of the old version only.")
@@ -2541,6 +2685,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                           files_expected_hash: str | None = None,
                           studio_held: bool | None = None,
                           name_revision: bool = True,
+                          live: bool = True,
                           via: str = "") -> PackageVersion | None:
     """Publish the draft of the package *package_id* of *member* as version N+1.
 
@@ -2605,6 +2750,9 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     Only :func:`persist_tool` passes False, because a stored tool keeps no
     draft (D187).
 
+    With *live* False (STU-MCP S3d) the version row exists, and the app keeps its
+    live version. :func:`make_live` moves the app to it after a person approves it.
+
     *via* is the stamp of an outside agent (STU-MCP S1), such as
     ``mcp:claude.ai``. The audit detail names it. Empty for a person.
     """
@@ -2636,11 +2784,11 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                     raise CodeRefused(refusal)
             stored = check_draft_files(draft_doc)
         if current.live_version is not None:
-            live = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
+            paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()
-            if live is not None and is_tool_version(live[0]):
+            if paths is not None and is_tool_version(paths[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
-    encoded = _check_publishable(current.manifest, known)
+    encoded = _check_publishable(current.manifest, known, pid)
     revision: int | None = None
     if name_revision:
         if draft_files is None:
@@ -2648,21 +2796,58 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
         revision = await _revision_holding(db, m, pid, current.manifest, encoded,
                                            files=draft_files)
     version = await _append_version(db, m, pid, encoded, note, files=stored,
-                                    revision=revision)
-    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
+                                    revision=revision, prepared=not live)
+    if live:
+        await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     detail: dict[str, Any] = {
         "version": version.version, "sha256": version.bundle_sha256, "notes": note}
     if revision is not None:
         detail["draft_revision"] = revision
     if via:
         detail["via"] = via
-    await _audit(db, m, pid, version.version, "publish", detail)
+    if live:
+        await _audit(db, m, pid, version.version, "publish", detail)
+    else:
+        await _audit(db, m, pid, version.version, "action", {"op": PREPARE_OP, **detail})
     return version
+
+
+#: STU-MCP S3d. The op of the audit row of a version that is not live yet.
+PREPARE_OP = "package.prepare"
+
+
+async def make_live(db: Any, member: str, package_id: str, version: int, *,
+                    catalog: Mapping[str, str],
+                    studio_held: bool | None = None) -> PackageVersion | None:
+    """Make a prepared *version* of the package of *member* the live one (STU-MCP
+    S3d). It runs the checks of a publish again, because the catalog and the code
+    right can change after :func:`publish_version` wrote the version. The draft
+    stays as it is. Answers None for a missing package or version."""
+    m = _member(member)
+    pid = _package_id(package_id)
+    v = _version_number(version)
+    if await get_package(db, m, pid, for_update=True) is None:
+        return None
+    found = await get_version(db, m, pid, v)
+    if found is None or found.manifest is None:
+        return None
+    _check_publishable(found.manifest, _catalog(catalog), pid)
+    paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
+    if paths is not None and holds_screen_files(paths[0]):
+        refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
+        if refusal is not None:
+            raise CodeRefused(refusal)
+    await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": v})
+    await _audit(db, m, pid, v, "publish", {
+        "version": v, "sha256": found.bundle_sha256, "notes": found.release_notes,
+        "prepared": True})
+    return found
 
 
 async def rollback(db: Any, member: str, package_id: str, version: int, *,
                    catalog: Mapping[str, str],
                    author: Author | _NoHistory,
+                   fitted: dict[str, Any] | None = None,
                    studio_held: bool | None = None) -> PackageVersion | None:
     """Roll the package back to *version*. History stays append-only.
 
@@ -2684,6 +2869,10 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
 
     The new version copies ``files`` and ``files_sha256`` of *version* in the
     INSERT itself (SBX-5a). A version with no files gives NULL in both.
+
+    *fitted* (STU-MCP S3c) takes the place of the manifest of the copy. A restore
+    passes the old manifest as the tables are now. It runs the same checks, but a view of
+    then may read a field that is restricted now (:func:`_check_publishable`).
 
     *author* is required (G17). With an :class:`Author`, the rollback first
     appends a draft revision of the copy (:data:`ROLLBACK_TEXT`), so the
@@ -2728,8 +2917,9 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     # STU-LOGO (PR 4187 review P2-1): the copy keeps the stamp of the logo that the store
     # holds now, as a revert does. The rollback writes the copy to the draft and the new version.
     restored = await _held_pictures(
-        db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
-    encoded = _check_publishable(restored, known)
+        db, pid, _keep_logo(old.manifest if fitted is None else fitted, current.manifest,
+                       stored_wins=True))
+    encoded = _check_publishable(restored, known, pid, old_views=fitted is not None)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
     paths = None if found is None else found[0]
@@ -2890,7 +3080,7 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = _check_publishable(_json_doc(manifest), known)
+    encoded = _check_publishable(_json_doc(manifest), known, pid)
     version = await _append_version(db, m, pid, encoded, REPAIR_NOTES, files=stored)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     await _audit(db, m, pid, version.version, "publish", {
@@ -3083,7 +3273,7 @@ async def persist_member_repair(db: Any, member: str, package_id: str, *, base_v
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = _check_publishable(_json_doc(row[3]), known)
+    encoded = _check_publishable(_json_doc(row[3]), known, pid)
     version = await _append_version(db, m, pid, encoded, MEMBER_REPAIR_NOTES, files=stored)
     if pin is None:
         await install_store.install(
@@ -3187,6 +3377,17 @@ async def get_version(db: Any, member: str, package_id: str,
     row = (await db.execute(text(_VERSION_GET_SQL), {
         "m": _member(member), "id": _package_id(package_id), "v": version})).first()
     return None if row is None else _version(row)
+
+
+async def declared_levels(db: Any, member: str, package_id: str,
+                          version: int) -> dict[str, dict[str, str]]:
+    """The level of each field at one version of a package of *member*, by object and field, as the
+    versions up to it gave it, a computed field too (``studio_sensitivity.levels_over``). A read: no lock.
+    An install can stay on an old version, and the stored levels are those of the live one (SHARE-2c-2)."""
+    rows = (await db.execute(text(_LEVEL_PARTS_SQL), {
+        "m": _member(member), "id": _package_id(package_id), "v": _version_number(version)})).all()
+    # The fold is CPU work: 200 versions of 135 KB take seconds, so it leaves the event loop to the others.
+    return await asyncio.to_thread(lambda: levels_over({"objects": _jsonb(row[0])} for row in rows))
 
 
 async def version_files_sha256(db: Any, member: str, package_id: str,
@@ -3830,12 +4031,10 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
         raise ApprovalConflict(
             f"The version is {current.review_status}, so you cannot approve it for the "
             "organization. Publish a new version, then install again.", current.review_status)
-    if await _other_rejected(db, pid, current.owner_email):
-        raise SelfApproveClosed(pid)
     found = (await db.execute(text(_REVIEW_FILE_PATHS_SQL), {"id": pid, "v": v})).first()
     paths = None if found is None else found[0]
     stored = None if found is None or found[1] is None else str(found[1])
-    if is_tool_version(paths):
+    if await _self_closed(db, pid, current.owner_email, paths):
         raise SelfApproveClosed(pid)
     if _review_waits(paths, code_approval, code_screens):
         raise ApprovalConflict(SCREEN_REVIEW_WAITS, None)
@@ -3845,6 +4044,12 @@ async def self_approve_for_org(db: Any, member: str, package_id: str, version: i
     moved = await _move_review(db, m, pid, current, move, requested_by,
                                extra={"source": "self", "files_sha256": stored})
     return SelfApproval(version=moved, moved=True)
+
+
+async def _self_closed(db: Any, pid: str, owner: str, paths: Any) -> bool:
+    """True when *owner* may not approve a version with *paths* for the org: the reject
+    guard holds, or the version is a tool."""
+    return await _other_rejected(db, pid, owner) or is_tool_version(paths)
 
 
 async def _other_rejected(db: Any, pid: str, owner: str) -> bool:
@@ -4881,7 +5086,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
     # A stored revision holds its own dotted targets (REL-R4a), as a rollback
     # holds those of its version (_check_publishable).
-    encoded = check_manifest(restored, held=held_targets(restored))
+    encoded = check_manifest(restored, held=held_targets(restored), package_id=pid)
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
@@ -4991,6 +5196,13 @@ class NamedTree:
     live: PackageVersion | None
 
 
+async def live_version(db: Any, package_id: str) -> int | None:
+    """The live version of the package now (STU-MCP S3b-2). The caller holds the
+    row lock of :func:`name_draft_tree`, so no publish changes it after this read."""
+    return (await db.execute(text("SELECT live_version FROM apps WHERE id = CAST(:pid AS uuid)"),
+                             {"pid": package_id})).scalar_one()
+
+
 async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
                           ) -> NamedTree | None:
     """Lock the draft of *member* and name it by its ``tree_sha`` (STU-MCP S1,
@@ -5098,7 +5310,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     pid = _package_id(package_id)
     who = _author(author)
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = check_manifest(manifest, held=asked)
+    encoded = check_manifest(manifest, held=asked, package_id=pid)
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
@@ -5117,7 +5329,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     kept = _stored_pictures(_keep_logo(manifest, current.manifest), current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = check_manifest(manifest, held=asked)
+        encoded = check_manifest(manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored
@@ -5216,6 +5428,13 @@ class InstallTarget:
         return self.live_holds_code and self.live_review != "approved"
 
 
+async def read_install_target(db: Any, member: str, package_id: str) -> InstallTarget | None:
+    """The answer of :func:`lock_for_install` with no lock (SHARE-3a-3a). A
+    publish can move the package after it, so no write may trust it."""
+    return await _install_target(
+        db, member, package_id, _INSTALL_LOCK_SQL.removesuffix(" FOR KEY SHARE"))
+
+
 async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarget | None:
     """Lock the package *package_id* of *member* ``FOR KEY SHARE``, and read
     its live version (``package_host.md`` §5.5, PKG-8b).
@@ -5235,8 +5454,13 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     of another member or org, an App Workshop app and an archived package.
     The read writes nothing.
     """
+    return await _install_target(db, member, package_id, _INSTALL_LOCK_SQL)
+
+
+async def _install_target(db: Any, member: str, package_id: str,
+                          sql: str) -> InstallTarget | None:
     pid = _package_id(package_id)
-    row = (await db.execute(text(_INSTALL_LOCK_SQL), {"m": _member(member), "id": pid})).first()
+    row = (await db.execute(text(sql), {"m": _member(member), "id": pid})).first()
     if row is None:
         return None
     live = None if row[0] is None else int(row[0])
@@ -5247,12 +5471,35 @@ async def lock_for_install(db: Any, member: str, package_id: str) -> InstallTarg
     if state is None:
         return dataclasses.replace(target, live_missing=True)
     paths = state[1]
-    # PUB-2a: a live version of listing.json alone holds no code. Each other
-    # version with files, an empty map too, stays a code package.
-    holds_code = paths is not None and (not paths or len(code_paths(paths)) > 0)
     return dataclasses.replace(
         target, live_review=None if state[0] is None else str(state[0]),
-        live_holds_code=holds_code, live_screen=holds_screen_files(paths))
+        live_holds_code=_holds_code(paths), live_screen=holds_screen_files(paths))
+
+
+def _holds_code(paths: Any) -> bool:
+    """PUB-2a: a version of listing.json alone holds no code. Each other version with
+    files, an empty map too, is a code package."""
+    return paths is not None and (not paths or len(code_paths(paths)) > 0)
+
+
+async def approval_waits(db: Any, member: str, package_id: str, version: int, *,
+                         org: bool, group: bool, self_install: bool, code_approval: bool,
+                         code_screens: bool) -> bool:
+    """True when another member must approve *version* of *member* before the installs
+    of the *org* or of a *group* take it (STU-MCP S3d). It is the rule of
+    :func:`self_approve_for_org` and of :func:`lock_for_install`, read before the
+    version is live. The last three are flags of the org. It writes nothing."""
+    m, pid, v = _member(member), _package_id(package_id), _version_number(version)
+    found = await get_version(db, m, pid, v)
+    if found is None or found.review_status == "approved":
+        return False
+    row = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
+    paths = None if row is None else row[0]
+    if org:
+        return (not self_install or found.review_status not in SELF_MOVES
+                or _review_waits(paths, code_approval, code_screens)
+                or await _self_closed(db, pid, m, paths))
+    return group and _holds_code(paths)
 
 
 # --- the kill switch of a package (J3a) --------------------------------------

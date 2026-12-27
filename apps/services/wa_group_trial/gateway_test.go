@@ -25,8 +25,11 @@ func TestTheWireMatchesTheVectors(t *testing.T) {
 		ID: "3EB0EXAMPLE1", Op: "new", SentAt: "2025-12-11T05:48:20Z", Kind: "text",
 		SenderID: "100000000000001@lid", SenderName: "Example", Body: "hello",
 	}
+	tagging := example
+	tagging.ID, tagging.MentionsMe = "3EB0EXAMPLE7", true
 	for name, body := range map[string]any{
-		"a message, stored": batch{Device: testOwnID, GroupID: "120363000000000001@g.us", Messages: []message{example}},
+		"a message that mentions the device": batch{Device: testOwnID, GroupID: "120363000000000001@g.us", Messages: []message{tagging}},
+		"a message, stored":                  batch{Device: testOwnID, GroupID: "120363000000000001@g.us", Messages: []message{example}},
 		"a gap": batch{Device: testOwnID, Gap: &gap{
 			Reason: "offline", From: "2025-12-11T05:00:00Z", To: "2025-12-11T05:30:00Z",
 		}},

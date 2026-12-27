@@ -45,6 +45,7 @@ from gateway.routes.projects.core import (
     row_to_dict,
     touch_task,
     update_row,
+    visible_parent_ids,
 )
 from gateway.routes.projects.notifications import (
     excerpt_of,
@@ -211,6 +212,21 @@ _KIND_CLAUSES: dict[str, str] = {
 }
 
 
+async def drop_unseen_sources(
+    db: Any, vis: Any, activities: list[dict[str, Any]],
+) -> None:
+    """Take ``meta.from_project`` out of each move row whose old project the
+    reader cannot see (task 6656). That project is often the private root of
+    the person who moved the task. One read over the page, or none. The stored
+    row keeps the id."""
+    moves = [row for row in activities if (row.get("meta") or {}).get("from_project")]
+    seen = await visible_parent_ids(
+        db, vis, {row["meta"]["from_project"] for row in moves})
+    for row in moves:
+        if str(row["meta"]["from_project"]) not in seen:
+            row["meta"] = {k: v for k, v in row["meta"].items() if k != "from_project"}
+
+
 @router.get("/tasks/{task_id}/timeline")
 async def get_timeline(
     task_id: str,
@@ -273,6 +289,7 @@ async def get_timeline(
         # SW-16a: a `link` row names the other task. This read checks only the
         # near task, so the far end goes through the reader's visibility too.
         await drop_unseen_link_targets(db, vis, activities)
+        await drop_unseen_sources(db, vis, activities)
         return {"rows": activities, "total": int(total)}
 
 

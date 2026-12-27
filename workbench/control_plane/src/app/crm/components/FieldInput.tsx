@@ -319,6 +319,7 @@ function MultiControl({ def, value, onChange, kept, id, invalid, describedBy: de
           {v}
           <span className="text-muted-foreground">({NOT_AN_OPTION})</span>
           <Button
+            type="button"
             variant="ghost"
             size="icon-xs"
             icon="X"

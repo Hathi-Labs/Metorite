@@ -537,6 +537,27 @@ async def test_a_bad_id_is_refused_before_any_call(gw, card) -> None:
     assert gw.calls == []
 
 
+@pytest.mark.parametrize("read", ["app:11111111-2222-4333-8444-555555555555.item.list",
+                                  "crm.list_deals"], ids=["export", "core"])
+@pytest.mark.parametrize("act", ["save", "publish"])
+async def test_a_skill_with_a_read_of_an_app_is_refused_before_the_card(
+        gw, held, card, monkeypatch, act, read) -> None:
+    """BRAIN-9a and BRAIN-8a. The skill route refuses both reads, so no member approves
+    a card that then gets a 422. An app may name both. Mutation: drop one kind of
+    ``_app_only_read`` -> red."""
+    rows = [{"id": i, "title": "t", "class": "A", "source": "x"} for i in (*BODY["actions"], read)]
+    monkeypatch.setattr(st, "_read_catalog", lambda: _async(rows))
+    body = {**BODY, "actions": [read]}
+    if act == "save":
+        out = await st.studio_skill_save("Stock", **body)
+    else:
+        out = await st.studio_skill_state(gw.seed(body=body), "published")
+    assert out["ok"] is False and out["status"] == 422 and read in _msg(out), out
+    assert card.shown == []
+    assert set(st._app_classes(rows)) == {*BODY["actions"], read}
+    assert set(st._skill_classes(rows)) == set(BODY["actions"])
+
+
 async def test_the_card_names_the_class_of_each_action_and_stays_small(gw, card, monkeypatch) -> None:
     """A clear chat shows a cut card, and its last line says so. Each action
     and the whole name still show, because nothing cuts a short row."""

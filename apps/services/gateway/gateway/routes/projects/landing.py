@@ -217,6 +217,7 @@ def apply_field_map(
 
 async def land_custom_fields(
     db: Any,
+    vis: Any,
     task: Any,
     *,
     dest_root: str,
@@ -248,7 +249,7 @@ async def land_custom_fields(
     )
     if answers:
         landed, _changes = cf.apply_values(landed, answers, dest_defs)
-    await cf.assert_required_fields_present(db, dest_root, landed)
+    await cf.assert_required_fields_present(db, vis, dest_root, landed)
     return landed, dropped
 
 

@@ -607,6 +607,9 @@ export const GTD_WORDS: RegExp[] = [
   /\bsomeday\b/i,
   /\bWaiting[ -]For\b/,
   /\bnext physical\b/i,
+  /\bnext actions?\b/i,
+  /\btrigger list\b/i,
+  /\bun-?snooze\b/i,
 ];
 
 /** The first GTD word in the text, or null. */

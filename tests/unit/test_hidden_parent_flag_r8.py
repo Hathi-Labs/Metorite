@@ -38,6 +38,10 @@ field names a hidden owner (``owner_hidden``), and an org-wide row stays
 apart from it. The reach half is ``test_shared_vocab_reach_r8.py``, and the
 team view is ``test_teams_read_model_r8.py``.
 
+**Task 2886.** The tree and the node list with a ``team`` value keep the same
+rule. A node of one team under a parent of another team is a top there, and
+only a member who cannot read the parent gets no id of it.
+
 Run (one private ladder database)::
 
     export TENANT_LADDER_DATABASE_URL=postgresql+psycopg://...
@@ -115,6 +119,7 @@ from tests.unit.test_projects_grant_tools_r8 import OUTSIDER, _private
 from tests.unit.test_projects_write_authority import (  # noqa: F401 — the fixtures
     ADMIN,
     LEAD,
+    VIEWER,
     _as,
     _chat,
     live,
@@ -644,6 +649,81 @@ async def test_r8_hp3a_the_restore_is_refused_with_no_id_and_no_name(
     assert seen.status_code == 422, seen.text
     assert f"filed as part of project {space}'s archive" in seen.json()["detail"]
     assert _filed(live, child) == (True, space)
+
+
+# --- Task 2886: the same rule under a `team` value of the two tree reads ----
+
+
+@pytest.fixture
+def two_teams(live, monkeypatch):  # noqa: F811
+    """Team H holds the child, and team P holds its parent. OUTSIDER is in
+    team H only, and VIEWER in both. ``TEAMS_ORGS`` holds the tenant."""
+    from types import SimpleNamespace
+
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "teams_orgs", live.org, raising=False)
+    groups = {}
+    for key, members in (("h", (OUTSIDER, VIEWER)), ("p", (VIEWER,))):
+        slug = f"team-{key}-{uuid.uuid4().hex[:6]}"
+        gid = str(live.seeder.one(
+            "INSERT INTO org_group (organization_id, slug, display_name)"
+            " VALUES (CAST(:o AS uuid), :s, :s) RETURNING id", o=live.org, s=slug))
+        for email in members:
+            live.seeder.one(
+                "INSERT INTO org_group_member (group_id, user_id) SELECT CAST(:g AS uuid),"
+                " id FROM app_user WHERE lower(email) = :e RETURNING user_id",
+                g=gid, e=email)
+        groups[key] = (slug, gid)
+    parent, child = (str(live.seeder.one(
+        "INSERT INTO pm_projects (name, status, source, created_by, organization_id,"
+        " timezone, owns_statuses) VALUES (:n, 'active', 'manual', :c,"
+        " CAST(:o AS uuid), 'Asia/Kolkata', true) RETURNING id",
+        n=_name(), c=LEAD, o=live.org)) for _ in range(2))
+    live.seeder.one("UPDATE pm_projects SET parent_project_id = CAST(:p AS uuid)"
+                    " WHERE id = CAST(:i AS uuid) RETURNING id", p=parent, i=child)
+    d._grant(live.seeder, child, f"group:{groups['h'][0]}")
+    d._grant(live.seeder, parent, f"group:{groups['p'][0]}")
+    yield SimpleNamespace(h=groups["h"][0], p=groups["p"][0], parent=parent, child=child)
+    with live.admin.begin() as c:
+        for _slug, gid in groups.values():
+            c.execute(text("DELETE FROM org_group WHERE id = CAST(:g AS uuid)"), {"g": gid})
+
+
+@pytest.mark.parametrize("path", ("/projects/tree", "/projects/nodes"))
+async def test_r8_a_team_value_names_no_hidden_parent(live, two_teams, path) -> None:  # noqa: F811
+    """The child is a top of team H for each member. Only a member who cannot
+    read the parent gets the flag and no id. The same for the archive root."""
+    t = two_teams
+
+    async def child_of(who: str, slug: str) -> tuple[dict[str, Any], str]:
+        r = await _as(live, who, "GET", f"{path}?team={slug}")
+        assert r.status_code == 200, r.text
+        rows = r.json()["rows"]
+        assert slug != t.h or [row["id"] for row in rows] == [t.child], (who, rows)
+        found = _find(rows, t.child)
+        assert found is not None
+        return found, r.text
+
+    for filed in (False, True):
+        if filed:
+            with live.admin.begin() as c:
+                c.execute(text(
+                    "UPDATE pm_projects SET archived_at = now(), archived_root_id ="
+                    " CAST(:r AS uuid) WHERE id = CAST(:i AS uuid)"),
+                    {"r": t.parent, "i": t.child})
+        row, body = await child_of(OUTSIDER, t.h)
+        assert (row["parent_project_id"], row["parent_hidden"]) == (None, True)
+        assert (row["archived_root_id"], row["archived_root_hidden"]) == (None, filed)
+        assert t.parent not in body
+        # The control: a member who reads the parent through the OTHER team.
+        for slug in (t.h, t.p):
+            row, _body = await child_of(VIEWER, slug)
+            assert (row["parent_project_id"], row["parent_hidden"]) == (t.parent, False)
+            assert (row["archived_root_id"], row["archived_root_hidden"]) == (
+                t.parent if filed else None, False)
+    other = await _as(live, OUTSIDER, "GET", f"{path}?team={t.p}")
+    assert other.status_code == 404 and t.parent not in other.text
 
 
 #: Each vocabulary kind: its list path, the column that names a row, the

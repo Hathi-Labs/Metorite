@@ -27,7 +27,6 @@ type Tab = { href: string; label: string; icon: ThemedIcon; exact?: boolean };
 
 const TABS: Tab[] = [
   { href: "/whatsapp", label: "Inbox", icon: themedIcon("Inbox"), exact: true },
-  { href: "/whatsapp/calls", label: "Calls", icon: themedIcon("Phone") },
   { href: "/whatsapp/insights", label: "Pulse", icon: themedIcon("Activity") },
   { href: "/whatsapp/settings/categories", label: "Categories", icon: themedIcon("Tags") },
   { href: "/whatsapp/settings/replies", label: "Replies", icon: themedIcon("MessageSquareText") },

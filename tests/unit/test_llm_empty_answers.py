@@ -36,6 +36,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import structlog
 
+from tests.unit.test_email_decide_questions import confirm_pin
+
 
 def _resp(content: Any) -> SimpleNamespace:
     return SimpleNamespace(
@@ -602,7 +604,7 @@ async def test_the_sender_pin_prompt_says_json_and_names_its_job() -> None:
         SimpleNamespace(subject=f"s{i}", snippet="x") for i in range(4)]))
     llm = AsyncMock(return_value=({"always": False}, "", ""))
     with patch.object(lg, "_llm_json", llm):
-        await lg._ai_confirms_sender_pattern(
+        await confirm_pin(
             db, "acc-1", "n@x.test", {"name": "Newsletter", "instructions": "n"})
     args, kwargs = llm.await_args
     model, messages = args

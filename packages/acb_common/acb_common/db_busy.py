@@ -52,8 +52,8 @@ _MARKERS = (
 
 # Exception class names that mean "could not get a connection", whatever the
 # message says. Matched by name, so this module imports no driver.
-# `ConnectionDoesNotExistError` is the one exception to "connect-time only":
-# the server dropped a live connection, which is retryable, and a 503 is more
+# Two cases are not "connect-time only": `_CLOSED_TEXTS` below, and
+# `ConnectionDoesNotExistError`. For the second one, the server dropped a live connection, which is retryable, and a 503 is more
 # honest than a 500 that says "nothing was saved".
 _CLASS_NAMES = frozenset({
     "TooManyConnectionsError",  # asyncpg
@@ -61,6 +61,19 @@ _CLASS_NAMES = frozenset({
     "ConnectionDoesNotExistError",  # asyncpg, the server dropped it
     "PoolTimeout",  # psycopg_pool
 })
+
+# asyncpg raises `InterfaceError` with no SQLSTATE for two different things: the
+# connection closed before this call, and a mistake in our code (two queries at
+# once on one connection, a connection that is back in the pool). Only the first
+# is an outage. The database CALL is safe to repeat. The request may not be:
+# see `is_connection_closed`. So the WHOLE text or its fixed end decides, never a fragment
+# (task 6737). `connection.py`, `protocol.pyx` and `connresource.py` of asyncpg
+# write these texts.
+_CLOSED_TEXTS = frozenset({
+    "connection is closed",
+    "cannot perform operation: connection is closed",
+})
+_CLOSED_END = ": the underlying connection is closed"
 
 # SQLSTATEs that mean "no connection": class 08 (connection exception),
 # too_many_connections, and the three shutdown and startup states.
@@ -102,6 +115,24 @@ def _sqlstate(e: BaseException) -> str | None:
     return state if isinstance(state, str) else None
 
 
+def _says_closed(e: BaseException) -> bool:
+    if _library(e) != "asyncpg" or type(e).__name__ != "InterfaceError":
+        return False
+    words = str(e)
+    return words in _CLOSED_TEXTS or words.endswith(_CLOSED_END)
+
+
+def is_connection_closed(exc: BaseException) -> bool:
+    """True when a connection that we HELD closed between two calls (task 6737).
+
+    ⚠️ The request had the connection, so it can have done an outside act
+    before this error. A mail route holds one while the provider sends. So a
+    caller whose repeat can do harm must ask this first. A refused
+    connection has no such past.
+    """
+    return any(_says_closed(e) for e in _chain(exc))
+
+
 def is_db_unavailable(exc: BaseException) -> bool:
     """True when ``exc`` means "no database connection could be had"."""
     for e in _chain(exc):
@@ -119,6 +150,10 @@ def is_db_unavailable(exc: BaseException) -> bool:
             continue
         if name in _CLASS_NAMES:
             return True
+        if lib == "asyncpg" and name == "InterfaceError":
+            if _says_closed(e):
+                return True
+            continue
         state = _sqlstate(e)
         if state is not None and (state.startswith("08") or state in _SQLSTATES):
             return True

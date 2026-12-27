@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 6
+version: 8
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -29,8 +29,8 @@ Each part of the app has its own path. `studio_check` names in `other_paths` eac
 
 | Path | What it holds | Schema |
 |---|---|---|
-| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object, such as the code view | `schemas/app.schema.json` |
-| `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object | `schemas/data.schema.json` |
+| `app.json` | The app: its id, name, purpose, team, roles, connections, nav, shell and `contributes`, and the version of the Studio contract (`studio`). Also each view and action that reads no single object, such as the code view. A table, board, calendar, tree, detail or form view here names its `object`. A form of a logic action names none | `schemas/app.schema.json` |
+| `data/<object>.json` | One object: its fields and its record, with the views and the actions that read only that object. A table, board, calendar, tree, detail or form view in this file shows this object. A chart or a stat names its `source` | `schemas/data.schema.json` |
 | `pages/<name>/index.tsx` | One screen. Its default export is the screen. More code files of the same screen sit beside it, such as `pages/<name>/parts.tsx` | `types/ui-kit.d.ts`, `types/cc.d.ts` |
 | `pages/<name>.page.json` | One page of ready blocks: its header, tabs, sections and cells | `schemas/page.schema.json` |
 | `logic/*` | The logic modules. They run only in the sandbox of Metorite | None yet |
@@ -113,6 +113,12 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 5. Put no token, key, password or database address in any file.
 6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A file in `pages/` must not import it. `studio_check` refuses the import, also in a test. Test your logic without a door.
 7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
+
+## Sensitive fields
+
+Each field is in `data/<object>.json`, with the `access` of its object. Studio refuses `sensitivity` when the organization cannot use it yet. Then remove it, and say so to the member.
+
+<!-- studio-kit:sensitive-fields -->
 
 ## The guardrails
 

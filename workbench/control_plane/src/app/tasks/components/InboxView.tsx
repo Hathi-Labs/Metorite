@@ -809,7 +809,7 @@ function TicklerList({
               className="tech-transition inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
             >
               <AppIcon name="RotateCcw" className="h-3 w-3" />
-              Un-snooze
+              {TASK_WORDS.bringBack}
             </button>
           </div>
         ))}

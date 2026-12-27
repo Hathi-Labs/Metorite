@@ -957,7 +957,7 @@ def _plain(value: Any, cap: int) -> bool:
     # Imported here: ``gateway.routes.crm`` imports this module.
     from gateway.routes.crm.rules import clean_body
 
-    return isinstance(value, str) and len(value) <= cap and clean_body(value) == value
+    return isinstance(value, str) and len(value) <= cap and clean_body(value, stored=True) == value
 
 
 def _has_literal(value: str) -> bool:

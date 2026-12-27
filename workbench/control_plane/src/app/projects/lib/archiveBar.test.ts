@@ -1,9 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { archiveBar } from "./archiveBar";
-import type { ProjectRow } from "./api";
+import { settlePatch } from "@/lib/toast";
+import { archiveBar, restoreFailedTitle } from "./archiveBar";
+import { ProjectsApiError, type ProjectRow } from "./api";
 
 const row = (id: string, extra: Partial<ProjectRow> = {}): ProjectRow =>
   ({ id, name: id, children: [], ...extra }) as ProjectRow;
+
+describe("a Restore that failed (task 6656)", () => {
+  const said = (reason: unknown) =>
+    settlePatch({ ok: false, reason }, { loading: "", success: "", error: restoreFailedTitle });
+
+  it("shows the server's words, and does not blame the connection", () => {
+    const words = "This was archived together with a space or project that you cannot open.";
+    const toast = said(new ProjectsApiError(words, 422));
+    expect(toast.title).toBe("Couldn't restore the project");
+    expect(toast.description).toBe(words);
+  });
+
+  it("says to check the connection when no answer came", () => {
+    expect(said(new TypeError("Failed to fetch")).title).toMatch(/Check your connection/);
+  });
+
+  it("the page wires it", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
+    const act = page.slice(page.indexOf("onUnarchive: (project)"));
+    const restore = act.slice(0, act.indexOf("onRename:"));
+    expect(restore).toContain("error: restoreFailedTitle,");
+    // A refused restore is not an unhandled rejection, and it shows one toast.
+    expect(restore).toContain(").catch(() => {});");
+    expect(restore.match(/toast\./g)).toHaveLength(1);
+  });
+});
 
 describe("archiveBar", () => {
   it("says nothing for a live row", () => {

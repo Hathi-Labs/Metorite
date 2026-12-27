@@ -571,17 +571,9 @@ line — never reclaim a number by deleting the other entry.
 ### H-191 · Prove the 2026-09-28 dependency upgrade on the box · [AGENT]
 - **Metorite:** #715. The task holds the full entry (moved 2026-10-27, D118).
 - **Check:** on the box, read `usage_event` for a Router chat, a transcription
-  and a picture made after the deploy. Then export one PDF and open one call
-  audio socket. → A row with no tokens, or a failed PDF or socket, means this
-  is still open.
+  and a picture made after the deploy. Then export one PDF. → A row with no
+  tokens, or a failed PDF, means this is still open.
 - **Added:** 2026-09-28 · the dependency upgrade
-
-### H-192 · The WhatsApp call-audio socket fails on every connection · [AGENT]
-- **Metorite:** #776. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** open a websocket to `/whatsapp/calls/audio` on a dev gateway.
-  A `TypeError` naming `require_authenticated.<locals>._check()` and a
-  missing `request` means this is open.
-- **Added:** 2026-09-28 · the review of PR #500
 
 ### H-190 · A streamed OpenRouter call records our computed cost, not the vendor's · [AGENT]
 - **Metorite:** #531. The task holds the full entry (moved 2026-10-27, D118).
@@ -1066,8 +1058,7 @@ line — never reclaim a number by deleting the other entry.
   and the console never does. The table below is the placement of record.
   ⚠️ **`deploy/` names no unit file for the operator console**, so this entry
   cannot give you a path for file 2. `deploy/hostinger/` holds a service for
-  the gateway, the Customer Console, the workbench and the WhatsApp bridge, and
-  none for this app. Find where the running console reads its env before you
+  the gateway, the Customer Console and the workbench, and none for this app. Find where the running console reads its env before you
   start. `workbench/operator_console/AGENTS.md` still says "not deployed",
   and this entry says the box has been reachable since 2026-08-22. One of the
   two is stale, and only the box can settle it.
@@ -1121,11 +1112,10 @@ line — never reclaim a number by deleting the other entry.
 
 ### H-73 · CP-7's per-member cap rests on an identity the member controls · [AGENT+OWNER]
 - **Metorite:** #12. The task holds the full entry (moved 2026-10-27, D118).
-- **Check:** `grep -n "x-cc-member" apps/services/gateway/gateway/routes/v1_compat.py`
-  → a `request.headers.get(...)` hit means the member identity is still taken
-  from the inbound request, and this is open. A hit that reads it from a
-  verified session means somebody fixed it, and CP-7's engine can proceed.
-- **Added:** 2026-08-28 · WS-31 CP-7 slice 1. **Updated:** 2026-09-23.
+- **Check:** `grep -n -A 12 "^KNOWN_GAPS" tests/unit/test_member_paths_send_proof.py`. A row in `KNOWN_GAPS` means that a path to the
+  Router still names no proven member, and this is open. The unsigned
+  `x-cc-member` stays on purpose, for reports only (PLN-6a, task 1285).
+- **Added:** 2026-08-28 · WS-31 CP-7 slice 1. **Updated:** 2026-12-25.
 
 ### H-74 · mypy is strict over a tree nobody has swept — 1508 errors · [AGENT]
 - **Metorite:** #270. The task holds the full entry (moved 2026-10-27, D118).
@@ -1562,20 +1552,6 @@ line — never reclaim a number by deleting the other entry.
   `validate_grant_subject` means this is open.
 - **Added:** 2026-10-15 · WS-61 KB-0 audit
 
-### H-328 · The workflow run lifecycle outside the agent tools names no tenant (H4 slice 6c) · [AGENT]
-- **Metorite:** #856. The task holds the full entry (moved 2026-10-28, D118).
-- **Check:** `git grep -n "await _get_db()" -- apps/services/gateway/gateway/routes/workflows/`.
-  Each hit is an unbound read or write on a FORCE RLS table. This entry is
-  open until the only hits left are tenant-discovery reads.
-- **State (2026-11-12):** Parts (a), (b) and (c) are built. Each door binds an org, and the list `WORKFLOW_UNATTENDED_ORGS` ships empty.
-  The hook door reads the token in each listed org. The event door uses the tenant that the emitter bound. The manual door uses the org of the row.
-  A replayed webhook delivery starts no second run (migration 420). The list stays empty, and only the owner flips it (OWNER-GATE `enforcement-flip`).
-  A run with no member has no billing member, so an agent node fails, and five failures disable the workflow.
-  Before the owner lists an org, read two lists for that org: its published workflows with an agent node, and its paused waits of a kind other than schedule, webhook and event.
-  Four `await _get_db()` hits stay in `service.py`. `_organization_ids` and `_workflow_billing_member` are discovery reads.
-  `_resolve_workflow_organization` and `_run_session(None)` serve only a run with no org, and no door starts one now. Remove them in a later slice, then close this entry.
-- **Added:** 2026-10-15 · PR #1052 review round 1
-
 ### H-320 · An unticked checkbox has no visible edge · [AGENT]
 - **Metorite:** #754. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** `rg -n "border-border" workbench/control_plane/src/components/ui/Checkbox.tsx`.
@@ -1643,9 +1619,8 @@ line — never reclaim a number by deleting the other entry.
 - **Metorite:** #660. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** in `apps/services/gateway/gateway/routes/email/automation/runner.py`,
   find "Block W" in `_run_rules_job`. If `_apply_matches` still runs inside
-  that `async with _tenant_session()`, this is open. Also check
-  `_ensure_subscription` in `transport/sync.py`, and the hydrate in
-  `get_message` in `transport/messages.py`.
+  that `async with _tenant_session()`, this is open. Also check the
+  hydrate in `get_message` in `transport/messages.py`.
 - **Added:** 2026-10-18 · email route errors (gateway log, 7 days)
 
 ### H-354 · A refusal looks wrong in two chat places · [AGENT] · finding
@@ -1884,11 +1859,6 @@ line — never reclaim a number by deleting the other entry.
 ### H-427 · Find the cause of the duplicate board names, and look at the chat task table · [AGENT]
 - **Metorite:** #883. The task holds the full entry (moved 2026-10-28, D118).
 - **Check:** Metorite tasks #48 and #50 are not Done.
-- **Added:** 2026-10-27 · WS-64 session
-
-### H-428 · Pin the other CI jobs to ubuntu-24.04, and look at one flaky browser test · [AGENT]
-- **Metorite:** #884. The task holds the full entry (moved 2026-10-28, D118).
-- **Check:** `git grep -n "ubuntu-latest" origin/main -- .github/workflows` prints lines.
 - **Added:** 2026-10-27 · WS-64 session
 
 ### H-429 · Small gaps that wave 2 left · [AGENT]

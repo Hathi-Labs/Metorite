@@ -407,6 +407,9 @@ async def get_assistant_settings(
             "signature_text_forward": signature_text(forms.of("forward")),
             # Each form that a stored draft can hold, in any ``reply_mode``.
             "signature_texts_held": [signature_text(f) for f in forms.held()],
+            # SG-3d: the forms from before the last edits. They have a stricter
+            # rule (``signature._earlier_place``), so they are a list of their own.
+            "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
             "auto_run": auto_run,
             # Read-only (task 2267, rule of task 2305): true when the member
             # chose Auto-run, so the client can tell "the member chose" from
@@ -528,6 +531,9 @@ async def put_assistant_settings(
         # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
         # so no body clears it, and a body with no marker leaves it as it is.
         choice = req.auto_run_choice is True and req.auto_run is not None
+        # SG-3e: a draft from before this save can hold the old signature.
+        from gateway.routes.email.signature import keep_pasted
+        await keep_pasted(db, req.account_id, signature)
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
                  (account_id, about, signature, auto_run, auto_run_chosen_at,
@@ -638,6 +644,9 @@ async def put_assistant_settings(
             "signature_text_forward": signature_text(forms.of("forward")),
             # Each form that a stored draft can hold, in any ``reply_mode``.
             "signature_texts_held": [signature_text(f) for f in forms.held()],
+            # SG-3d: the forms from before the last edits. They have a stricter
+            # rule (``signature._earlier_place``), so they are a list of their own.
+            "signature_texts_earlier": [signature_text(f) for f in forms.earlier],
             "auto_run": auto_run,
             # Task 2305: the GET's rule over the row that the upsert
             # RETURNs. A save of another field is no choice.

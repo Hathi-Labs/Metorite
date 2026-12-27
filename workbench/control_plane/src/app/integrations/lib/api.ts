@@ -261,6 +261,19 @@ export async function disconnect(id: string): Promise<void> {
   if (!res.ok) return fail(res);
 }
 
+/**
+ * WS-20 WA-C4b: save a new Meta token for a company WhatsApp number. The token
+ * goes in the body only. A refusal throws with the words of the gateway.
+ */
+export async function reconnectCompanyNumber(accountId: string, token: string): Promise<void> {
+  const res = await fetch(`/api/whatsapp/org/numbers/${encodeURIComponent(accountId)}/reconnect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ access_token: token }),
+  });
+  if (!res.ok) return fail(res);
+}
+
 export interface McpTestResult {
   ok: boolean;
   tools: number | null;

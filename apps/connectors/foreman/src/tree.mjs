@@ -101,6 +101,18 @@ export function matchProcess(pid, start, o = {}) {
 export const sameProcess = (pid, start, o = {}) => matchProcess(pid, start, o) === 'same';
 
 /**
+ * Read a file that holds a process id and the start time of that process, one on each line.
+ * `match` says if that process still lives. Null when there is no file.
+ * @param {string} file @returns {{text:string,pid:number,match:'same'|'different'|'unknown'}|null}
+ */
+export function readHolder(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (/** @type {any} */ (e).code === 'ENOENT') return null; throw e; }
+  const [pid, start] = text.split('\n');
+  return { text, pid: Number(pid), match: /^\d+$/.test(pid) ? matchProcess(Number(pid), start) : 'different' };
+}
+
+/**
  * Ask a process tree to end. POSIX: SIGTERM to the process group of the child,
  * which the supervisor started as a group leader. Windows: taskkill /T with no
  * /F, which asks each window of the tree to close. A console program can

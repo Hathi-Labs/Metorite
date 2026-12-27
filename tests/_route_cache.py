@@ -128,8 +128,17 @@ def _names(call: Any) -> Iterator[tuple[dict[str, Any], str, Any]]:
 
 
 def install() -> bool:
-    """Put the cache in place. False when FastAPI no longer has this seam."""
-    from fastapi import routing
+    """Put the cache in place. False when FastAPI is absent or lacks this seam.
+
+    The Windows connector jobs run these tests with the connector's own
+    dependencies, and FastAPI is not one of them.
+    """
+    try:
+        from fastapi import routing
+    except ModuleNotFoundError as missing:
+        if missing.name != "fastapi":
+            raise
+        return False
 
     context_class = getattr(routing, "_EffectiveRouteContext", None)
     build = getattr(context_class, "from_api_route", None)

@@ -58,6 +58,7 @@ nothing. It needs no LiteLLM. Fence: ``tests/unit/test_dev_model.py``.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import importlib.util
 import json
 import math
@@ -70,6 +71,7 @@ import threading
 import time
 import urllib.request
 from collections import deque
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TextIO
@@ -256,6 +258,24 @@ def delete_when_up(path: Path, port: str, limit: float = 600.0) -> None:
     threading.Thread(target=watch, name="dev-model-config-cleanup", daemon=True).start()
 
 
+@contextlib.contextmanager
+def _stop_waits() -> Iterator[None]:
+    """Hold a stop back until the block ends, and then let it through.
+
+    The keyed config exists for a moment before its cleanup is registered. A
+    SIGTERM or a Ctrl-C in that moment left the key on disk (task 6808).
+    Windows has no such mask, and there the next start sweeps the file.
+    """
+    if not hasattr(signal, "pthread_sigmask"):
+        yield
+        return
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
 def _number(value: object) -> int:
     try:
         return max(0, int(value or 0))  # type: ignore[call-overload]
@@ -430,8 +450,9 @@ def main(argv: list[str]) -> int:
         print(f"run_model_router: warning: no prices ({exc}). LiteLLM prices Gemini 4 at 0.",
               file=sys.stderr, flush=True)
         rates = None
-    keyed = keyed_config(config, key, rates)
-    delete_when_up(keyed, port)
+    with _stop_waits():
+        keyed = keyed_config(config, key, rates)
+        delete_when_up(keyed, port)
     print(f"run_model_router: the Gemini 4 patch: {apply_gemini4_patch()}", flush=True)
     spend_log = os.environ.get("DEV_MODEL_SPEND_LOG", "").strip()
     if spend_log or budget is not None:

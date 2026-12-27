@@ -23,7 +23,6 @@ src/app/settings/members/[email]/page.tsx
 src/app/settings/organization/lib/emailConnections.ts
 src/app/settings/organization/lib/inviteSeat.ts
 src/app/tasks/components/SourceBadge.tsx
-src/app/whatsapp/calls/page.tsx
 src/app/whatsapp/connect/page.tsx
 src/app/whatsapp/lib/historySync.ts
 src/app/whatsapp/numbers/page.tsx

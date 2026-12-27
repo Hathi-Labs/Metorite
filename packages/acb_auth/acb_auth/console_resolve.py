@@ -166,6 +166,8 @@ from acb_common import get_logger, get_settings
 # answer its own first question.
 from acb_common.db import get_session_factory as _get_session_factory
 
+from acb_auth.org_aliases import console_org_aliases
+
 _log = get_logger("acb_auth.console_resolve")
 
 __all__ = [
@@ -312,6 +314,9 @@ class _Record:
     #: Refusal copy only. Never an input to a branch.
     registry_status: str | None
     resolved_at: datetime
+    #: The TENANT org id of the row. ``slug`` is the tenant slug here, which is
+    #: not always the Console slug (``acb_auth.org_aliases``).
+    org_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -569,7 +574,7 @@ async def _post_provision(
     never sent the field, so every self-serve organization was born with exactly
     one Core seat. The founder takes that seat at their own first resolve. The
     WelcomeDialog then tells them to invite their team, the colleague's first
-    sign-in hits ``_allocate_core_seat``'s cap 409, and ``resolve_for_signin``
+    sign-in hits ``_allocate_member_seat``'s cap 409, and ``resolve_for_signin``
     renders it as *"ask your admin for an invite"* — to the admin who just
     invited them. The signup form now asks how many people will use Metorite and
     that count arrives here.
@@ -686,10 +691,11 @@ async def provision_org_on_console(
 
 # ── The seat-admin client (WS-30 SC-2a / customer_console.md §6 item (h), CP-2h) ─
 #
-# ⚠️ **Still the ONE Console httpx client** (the note above): these three functions
+# ⚠️ **Still the ONE Console httpx client** (the note above): these functions
 # are the gateway's path to the Console's deployment-key `seat_admin` door
 # (`POST /registry/seats`, `/registry/seats/release` and — since CP-2h slice 1,
-# D-SEAT-4 — the READ `/registry/seats/overview`), and they live HERE —
+# D-SEAT-4 — the READ `/registry/seats/overview`, and `/registry/seats/tier` since
+# PLN-3), and they live HERE —
 # beside `_post_provision`/`_post_resolve`, reusing `_new_http_client` /
 # `is_wired` / the settings reads — because a second Console client anywhere is
 # root `CLAUDE.md` §5's defect by name. The gateway route
@@ -878,6 +884,34 @@ async def release_seat_on_console(
             plan_slug=plan_slug,
             source=None,
         ),
+    )
+
+
+async def change_seat_tier_on_console(
+    *, actor_email: str, member_email: str, seat_tier: str
+) -> tuple[int, dict[str, Any]]:
+    """Move a member to another seat tier via the ``seat_admin`` door (PLN-3).
+
+    Returns the Console's ``(status_code, body)`` verbatim; raises
+    :class:`ConsoleSeatWriteUnavailable` on an unwired box or a no-answer status.
+    """
+    if not is_wired():
+        raise ConsoleSeatWriteUnavailable("unwired")
+    return await _post_seat_call(
+        "/registry/seats/tier",
+        {"actor_email": actor_email, "member_email": member_email, "seat_tier": seat_tier},
+    )
+
+
+async def cancel_seat_tier_change_on_console(
+    *, actor_email: str, member_email: str
+) -> tuple[int, dict[str, Any]]:
+    """Cancel the tier change that waits for a member, on the same door (PLN-3b)."""
+    if not is_wired():
+        raise ConsoleSeatWriteUnavailable("unwired")
+    return await _post_seat_call(
+        "/registry/seats/tier/cancel",
+        {"actor_email": actor_email, "member_email": member_email},
     )
 
 
@@ -1716,7 +1750,9 @@ class BootstrapSummary:
     ``skipped_no_owner`` Console rows with no owner membership yet, which cannot
     be completed here; ``refused`` those the tenant plane refused (the
     one-email-one-org guard, or a slug already owned by another address
-    locally); ``failed`` any other error, left for the next pass.
+    locally); ``failed`` any other error, left for the next pass;
+    ``skipped_bad_alias`` those whose alias names a tenant org that does not
+    exist (``acb_auth.org_aliases``).
     """
 
     placed: int = 0
@@ -1726,12 +1762,13 @@ class BootstrapSummary:
     skipped_no_owner: int = 0
     refused: int = 0
     failed: int = 0
+    skipped_bad_alias: int = 0
 
 
 #: Does this slug already exist on the tenant plane? The same question
 #: `_record_answer` asks before it writes its projection, and deliberately the
-#: same SQL constant — one join key, one query.
-_LOCAL_SLUGS_SQL = "SELECT slug FROM organization"
+#: same join key. The id is there for an aliased Console slug.
+_LOCAL_SLUGS_SQL = "SELECT id::text AS id, slug FROM organization"
 
 
 async def _post_placed_orgs() -> list[dict[str, Any]]:
@@ -1814,12 +1851,10 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
 
     factory = _get_session_factory()
     async with factory() as session:
-        local = {
-            row["slug"]
-            for row in (
-                await session.execute(text(_LOCAL_SLUGS_SQL))
-            ).mappings().all()
-        }
+        rows = (await session.execute(text(_LOCAL_SLUGS_SQL))).mappings().all()
+    local = {row["slug"] for row in rows}
+    local_ids = {str(row["id"]) for row in rows}
+    aliases = console_org_aliases()
 
     # Imported at call time, for the reason `reconcile()` gives: importing this
     # module must not drag `acb_common.provisioning` in with it.
@@ -1833,12 +1868,26 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
 
     summary = {"placed": len(placed), "already_local": 0, "provisioned": 0,
                "skipped_not_serving": 0, "skipped_no_owner": 0,
-               "refused": 0, "failed": 0}
+               "refused": 0, "failed": 0, "skipped_bad_alias": 0}
 
     for org in placed:
         slug = str(org.get("slug") or "").strip()
         if not slug:
             summary["failed"] += 1
+            continue
+        # An alias says which tenant org this Console org IS (SGN-1), so the
+        # sweep must never make a second one. When the named org is missing,
+        # the alias is wrong, and only an operator can repair it.
+        aliased = aliases.get(slug)
+        if aliased is not None:
+            if aliased in local_ids:
+                summary["already_local"] += 1
+            else:
+                summary["skipped_bad_alias"] += 1
+                _log.error(
+                    "console_resolve.bootstrap_bad_alias",
+                    slug=slug, tenant_org=aliased,
+                )
             continue
         if slug in local:
             summary["already_local"] += 1
@@ -2036,7 +2085,8 @@ async def stop_console_bootstrap() -> None:
 # `user_identity_id`: two names, one thing, named here or it is a silent no-op.
 
 _READ_SQL = """
-    SELECT o.slug            AS slug,
+    SELECT o.id::text        AS org_id,
+           o.slug            AS slug,
            o.registry_status AS registry_status,
            o.registry_capabilities AS registry_capabilities,
            m.resolved_at     AS resolved_at
@@ -2064,6 +2114,9 @@ _UPSERT_IDENTITY_SQL = """
 #: `org_membership.organization_id` would either violate the FK or insert a
 #: second organization row and split the tenant in half.
 _ORG_BY_SLUG_SQL = "SELECT id::text AS id FROM organization WHERE slug = :slug"
+
+#: An alias names a tenant org by id. It counts only when that org exists.
+_ORG_BY_ID_SQL = "SELECT id::text AS id FROM organization WHERE id = CAST(:org AS UUID)"
 
 _WRITE_ORG_SQL = """
     UPDATE organization
@@ -2171,6 +2224,7 @@ async def _read_record(email: str) -> _Record | None:
         capabilities=_as_capabilities(row["registry_capabilities"]),
         registry_status=row["registry_status"],
         resolved_at=row["resolved_at"],
+        org_id=row["org_id"],
     )
 
 
@@ -2204,6 +2258,35 @@ def _as_datetime(raw: Any) -> Any:
     except ValueError:
         _log.warning("console_resolve.unparseable_trial_ends_at", value=raw[:40])
         return None
+
+
+async def _tenant_org_for_slug(session: Any, slug: str) -> str | None:
+    """The tenant org id of a CONSOLE slug, or None. The one lookup of this module.
+
+    An alias of the deployment wins over the slug, as at the member doors
+    (``acb_auth.org_aliases``). An alias to an org that does not exist is None,
+    never a fall back to the slug.
+    """
+    from sqlalchemy import text
+
+    aliased = console_org_aliases().get(slug)
+    row = (
+        await session.execute(
+            *(
+                (text(_ORG_BY_SLUG_SQL), {"slug": slug})
+                if aliased is None
+                else (text(_ORG_BY_ID_SQL), {"org": aliased})
+            )
+        )
+    ).mappings().first()
+    return None if row is None else str(row["id"])
+
+
+async def _is_tenant_org(slug: str, org_id: str) -> bool:
+    """Does the Console slug name the tenant org *org_id*? A failed read raises."""
+    factory = _get_session_factory()
+    async with factory() as session:
+        return await _tenant_org_for_slug(session, slug) == org_id
 
 
 async def _record_answer(
@@ -2250,10 +2333,8 @@ async def _record_answer(
 
         factory = _get_session_factory()
         async with factory() as session:
-            org_row = (
-                await session.execute(text(_ORG_BY_SLUG_SQL), {"slug": slug})
-            ).mappings().first()
-            if org_row is None:
+            org_id = await _tenant_org_for_slug(session, slug)
+            if org_id is None:
                 # Keep NOTHING: this answer places the person somewhere this
                 # box cannot record, so every organization it previously
                 # resolved them into is now the WRONG one to fall back on.
@@ -2274,7 +2355,6 @@ async def _record_answer(
                 )
                 return
 
-            org_id = org_row["id"]
             # ⚠️ Task 6336 (Fault 2): the slug is a join key, not a grant. Two
             # cases give a Console slug that names a tenant org the person is
             # not in. One: two tenants share one Console org (an Aroh box). Two:
@@ -2447,8 +2527,93 @@ def _admit(record: _Record, source: str) -> ResolveDecision:
     )
 
 
+async def _cached_record(key: str, tenant_org_id: str | None) -> _Record | None:
+    """The last answer of the registry about this person, or None.
+
+    With *tenant_org_id*, a record of another org is not an answer about this
+    sign-in, so it reads as None and the Console is asked.
+    """
+    cached = _cache_get(key)
+    if cached is None:
+        cached = await _read_record(key)
+        if cached is not None:
+            _cache_put(key, cached)
+    if tenant_org_id is not None and cached is not None and cached.org_id != tenant_org_id:
+        return None
+    return cached
+
+
+async def _other_org_refusal(
+    org: dict[str, Any], tenant_org_id: str
+) -> ResolveDecision | None:
+    """The refusal when the Console org is not the org of the tenant row, or None.
+
+    Reading A4 of ``signin_and_joining.md`` §4.1. It writes nothing. A check
+    that failed refuses too, because the pair is then not known.
+    """
+    slug = str(org.get("slug") or "")
+    try:
+        if await _is_tenant_org(slug, tenant_org_id):
+            return None
+    except Exception as exc:
+        _log.error("console_resolve.org_check_failed", error=str(exc)[:200])
+        return ResolveDecision(
+            admit=False, code=CONSOLE_UNAVAILABLE, source="org-check-failed"
+        )
+    _log.error(
+        "console_resolve.org_mismatch",
+        console_slug=slug, tenant_org=tenant_org_id,
+        detail=(
+            "the Console org of this person is not the org of their tenant "
+            "row. Refused, and nothing is written in the tenant plane. An "
+            "operator must repair the pair."
+        ),
+    )
+    return ResolveDecision(admit=False, code=CONSOLE_UNAVAILABLE, source="org-mismatch")
+
+
+#: The seat words of the Console that mean "this person holds a seat".
+_SEATED = frozenset({"allocated", "already_held"})
+
+
+def _has_no_seat(org: dict[str, Any]) -> bool:
+    """Did the Console list this person and give no seat, in an org that may?
+
+    The Console admits a person whose own Console membership is removed or
+    suspended, and it answers ``not_allocated``. When the state of the ORG locks
+    seat writes, the same word blames nobody, so that person stays admitted. A
+    missing word is a doubt, and a doubt has no seat.
+    """
+    if (org.get("capabilities") or {}).get("write_seats") is False:
+        return False
+    return org.get("seat") not in _SEATED
+
+
+async def _landing_refusal(
+    key: str, org: dict[str, Any], *, tenant_org_id: str | None, require_seat: bool
+) -> ResolveDecision | None:
+    """The refusal of a listed org that only the landing asks for, or None.
+
+    It runs BEFORE :func:`_record_answer`, so no refused answer is ever cached.
+    An older admission would still admit this person at the next outage, so a
+    refusal for the seat forgets it.
+    """
+    if tenant_org_id is not None:
+        other = await _other_org_refusal(org, tenant_org_id)
+        if other is not None:
+            return other
+    if require_seat and _has_no_seat(org):
+        await _forget_all(key)
+        _log.warning("console_resolve.no_seat", slug=str(org.get("slug") or ""))
+        return ResolveDecision(
+            admit=False, code=ACCESS_DENIED, source="console-no-seat"
+        )
+    return None
+
+
 async def resolve_for_signin(
-    email: str, display_name: str = ""
+    email: str, display_name: str = "", *, tenant_org_id: str | None = None,
+    require_seat: bool = False,
 ) -> ResolveDecision:
     """Decide whether a sign-in that is COMPLETING may proceed.
 
@@ -2460,6 +2625,13 @@ async def resolve_for_signin(
             caller establishes it from the IdP profile (R11).
         display_name: a label for the projection. Never an identity and never
             a tenant.
+        tenant_org_id: the org of the person's tenant row, when the landing
+            read one (``acb_auth.landing``). A cached answer for another org
+            is then not used. A Console answer that names another org refuses,
+            and it writes nothing in the tenant plane (reading A4 of
+            ``signin_and_joining.md`` §4.1). None keeps the older behaviour.
+        require_seat: refuse an answer that gave no seat (:func:`_has_no_seat`).
+            The landing sets it. False keeps the older behaviour.
     """
     if not is_wired():
         # Ships dark. No call, no query, no write — byte-identical to the
@@ -2474,11 +2646,7 @@ async def resolve_for_signin(
             admit=False, code=CONSOLE_UNAVAILABLE, source="no-subject"
         )
 
-    cached = _cache_get(key)
-    if cached is None:
-        cached = await _read_record(key)
-        if cached is not None:
-            _cache_put(key, cached)
+    cached = await _cached_record(key, tenant_org_id)
 
     settings = get_settings()
     ceiling = settings.customer_console_resolve_max_staleness_seconds
@@ -2611,6 +2779,11 @@ async def resolve_for_signin(
 
     # ── Outcome i — exactly one ────────────────────────────────────────────
     org = organizations[0]
+    refusal = await _landing_refusal(
+        key, org, tenant_org_id=tenant_org_id, require_seat=require_seat
+    )
+    if refusal is not None:
+        return refusal
     await _record_answer(key, display_name, org)
     invalidate(key)
     capabilities = {
@@ -3369,6 +3542,52 @@ async def transcribe_on_console(
     if not isinstance(body, dict):
         body = {}
     return response.status_code, body
+
+
+#: The yes-or-no question is one read, so a slow Console must not hold a click.
+_AI_ALLOWED_TIMEOUT_SECONDS = 5.0
+
+
+async def ai_allowed_on_console(
+    *,
+    member: str | None = None,
+    member_proven: bool = False,
+    agent: str | None = None,
+    module_slug: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console's ``POST /v1/ai/allowed`` door: may this org use AI now?
+
+    Task 6836. For a call that goes to a vendor directly, such as speech-to-text
+    (``acb_stt.gate`` is the one caller). It sends no content and no org: the
+    Console finds the org from the credential, or from the proven member.
+
+    Returns ``(status_code, body)`` for EVERY answer. A 200 holds
+    ``{"use_ai": true}``. It raises :class:`ConsoleRouterUnavailable` only when no
+    answer came. The credential path is the chat client's, exactly. There is no
+    retry, because the caller treats "no answer" as "do not spend"."""
+    if not router_is_wired():
+        raise ConsoleRouterUnavailable("unwired")
+    base = get_settings().customer_console_url.strip().rstrip("/")
+    chosen = router_credential()
+    if chosen is None:  # pragma: no cover - `router_is_wired` guards above
+        raise ConsoleRouterUnavailable("unwired")
+    kind, key = chosen
+    _require_proven_member_on_deployment(kind, member, member_proven)
+    headers = {"Authorization": f"Bearer {key}"}
+    headers.update(_attribution_headers(
+        member=member, agent=agent, module_slug=module_slug, run_id=None,
+        member_proven=member_proven,
+    ))
+    try:
+        async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
+            response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    return response.status_code, body if isinstance(body, dict) else {}
 
 
 class ConsoleRouterVerdict(Exception):

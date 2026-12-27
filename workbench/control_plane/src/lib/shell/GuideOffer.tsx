@@ -21,10 +21,10 @@ export default function GuideOffer() {
   if (isActive(g) || !g.offer) return null;
   return (
     <div data-guide-offer="" className="mb-2 flex items-center gap-2">
-      <Button variant="secondary" size="sm" icon="Sparkles" onClick={acceptGuideOffer}>
+      <Button type="button" variant="secondary" size="sm" icon="Sparkles" onClick={acceptGuideOffer}>
         Show me: {g.offer.title}
       </Button>
-      <Button variant="ghost" size="sm" onClick={dismissGuideOffer}>
+      <Button type="button" variant="ghost" size="sm" onClick={dismissGuideOffer}>
         Not now
       </Button>
     </div>

@@ -163,6 +163,10 @@ describe("the question before a write that takes your own access", () => {
   it("asks for your own row, your last way in and your admin role, and for nobody else", () => {
     expect(askBeforeRemove(row(), "Launch")).toBeNull();
     expect(askBeforeRemove(row({ you: true }), "Launch")?.title).toBe("Leave Launch?");
+    // Nothing is deleted, and nothing happened yet.
+    expect(askBeforeRemove(row({ you: true }), "Launch")).toMatchObject({
+      icon: "LogOut", body: "You will no longer be a member by name. You can still open it.",
+    });
     const group = row({ kind: "group", subject: "group:crew", name: "Crew", last_sight: true });
     expect(askBeforeRemove(group, "Launch")?.body).toContain("no longer see this project");
     expect(askBeforeRemove(row({ last_admin: true }), "Launch")?.body).toContain("no longer be a project admin");

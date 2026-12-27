@@ -149,7 +149,6 @@ from gateway.routes.projects.core import (
     LANE_STAGE_REVIEW,
     LANE_STAGE_TODO,
     STARTED_CATEGORY,
-    TaskModel,
     _tenant_session,
     actor,
     apply_status_transition,
@@ -164,7 +163,7 @@ from gateway.routes.projects.core import (
     require_row,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_row,
     task_visibility_clause,
     wire,
 )
@@ -3627,7 +3626,8 @@ async def hand_run_to_seat(db: Any, run: Any, *, seat: str, via: str,
     ``pm_agent_runs_one_open_per_task`` is not deferrable. As in
     :func:`_take_over`, the open children end and the question bells close.
     *body* is the fixed system line on the old run. Only
-    ``agent_run_starts.start_answer_run`` calls it."""
+    ``agent_run_starts.start_answer_run`` calls it, for an answer and for
+    the recover step of a restarted machine (FORGE-10a)."""
     rid = str(run.id)
     ts = await _clock(db)
     to = transition(run.status, "abandon")
@@ -9279,7 +9279,7 @@ async def approve_task_archive(
 async def _task_now(db: Any, user: UserContext, task_id: str) -> dict[str, Any]:
     """The task as the member sees it now, with its agent pill."""
     vis = await resolve_visibility(db, user)
-    row = row_to_dict(await load_visible_task(db, vis, task_id), TaskModel)
+    row = await task_row(db, vis, await load_visible_task(db, vis, task_id))
     await attach_agent_state(db, [row])
     return row
 

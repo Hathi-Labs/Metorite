@@ -144,7 +144,7 @@ function LineRow({
             <Button size="sm" type="submit" disabled={disabled}>
               Save
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setDraft(null)}>
               Cancel
             </Button>
             {bad && (

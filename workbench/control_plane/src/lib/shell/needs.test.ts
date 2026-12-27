@@ -184,6 +184,25 @@ describe("readFeed", () => {
     expect(countsByApp(feed, feed.items, false)).toEqual({});
   });
 
+  // WS-20 WA-C4b. The rows of `whatsapp_numbers` share the kind and the app of the `integrations` source.
+  // Mutation: drop `isWhatsAppNumberRow` from `countsByApp`, and the Integrations count reads 2.
+  it("shows a WhatsApp number that needs a new sign-in, and keeps it out of the Integrations count", () => {
+    const number = item({
+      id: "whatsapp:reauth:a1", app: "integrations", kind: "connection_attention",
+      title: "Reconnect your WhatsApp number", detail: "Front desk: WhatsApp no longer accepts the sign-in.",
+      href: "/whatsapp/numbers", act: null, act_ref: null,
+    });
+    const link = item({ ...number, id: "integrations:link:tally-office:needs_pairing" });
+    const feed = readFeed({
+      count: 2, total: 2, items: [link, number],
+      sources: { integrations: "ok", whatsapp_numbers: "ok" } as NeedsFeed["sources"],
+      totals: { integrations: 1, whatsapp_numbers: 1 } as NeedsFeed["totals"],
+    });
+    expect(feed.items).toEqual([link, number]);
+    expect(Object.hasOwn(NEEDS_SOURCE_APP, "whatsapp_numbers")).toBe(false);
+    expect(countsByApp(feed, feed.items, false)).toEqual({ integrations: 1 });
+  });
+
   // WS-STU I10a-2b. Mutation: take `connection_broken` out of KIND_ORDER, and `isItem` drops the row while
   // the bell badge still counts it. The server sorts it after `connection_ask` (`needs.py`). Its source
   // is not in NEEDS_SOURCE_APP, so it never overwrites the count of the asks on the Integrations row.

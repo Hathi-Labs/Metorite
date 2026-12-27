@@ -30,7 +30,7 @@ permissions:
 jobs:
   collect:
     name: "Collect deep forensics"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     steps:
       # H-200: the pinned host key and its one helper live in the repo.

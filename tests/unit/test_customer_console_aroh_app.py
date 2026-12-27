@@ -616,6 +616,7 @@ class TestTheArohSeat:
         detail = r.json()["detail"]
         assert detail["reason"] == "seat_cap_exceeded"
         assert detail["buy_more"]["plan_slug"] == "aroh"
+        assert detail["buy_more"]["plan_name"] == "Aroh"
         assert detail["buy_more"]["purchased"] == 2
         assert detail["buy_more"]["assigned"] == 2
 

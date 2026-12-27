@@ -81,6 +81,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import asyncpg
 import httpx
 import pytest
 
@@ -548,6 +549,9 @@ CAPTURE_SITES = {
     # (source chat_tool, kind user_tool), in inline mode only (agent_sandbox.md §12.8
     # decision 6). The card path writes none.
     "packages/acb_skills/acb_skills/user_tool_build.py",
+    # AP-BUG-4 (task 6720): D3. An approved action that raised answers 200, so the
+    # gateway door cannot see it (waiting_on_me.md §8).
+    "apps/services/action_broker/action_broker/broker.py",
 }
 #: The SQL names of the store (§9 P6). Whole words only.
 SQL_NAMES = re.compile(
@@ -686,9 +690,14 @@ def _door_client(monkeypatch) -> Any:
     async def answers(status: int) -> None:
         raise HTTPException(status_code=status, detail="no")
 
-    @app.get("/db-busy")
+    @app.api_route("/db-busy", methods=["GET", "POST"])
     async def db_busy_route() -> None:
         raise _db_refusal()
+
+    @app.api_route("/db-closed", methods=["GET", "POST"])
+    async def db_closed_route() -> None:
+        raise asyncpg.exceptions.InterfaceError(
+            "cannot call Transaction.commit(): the underlying connection is closed")
 
     @app.get("/stream")
     async def stream() -> Any:
@@ -739,12 +748,21 @@ def test_d1_a_sync_route_keeps_the_tenant_too(monkeypatch) -> None:
         (ORG, "unhandled_500", "route:GET /sync-boom")]
 
 
-def test_d1_a_db_busy_503_writes_none(monkeypatch) -> None:
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_d1_a_db_busy_503_writes_none(monkeypatch, method) -> None:
     client = _door_client(monkeypatch)
-    response = client.get("/db-busy")
+    response = client.request(method, "/db-busy")
     assert response.status_code == 503
     assert response.json()["code"] == "db_busy"
     assert records() == []
+
+
+@pytest.mark.parametrize("method, status, codes_", [("GET", 503, []), ("POST", 500, ["unhandled_500"])])
+def test_d1_a_write_whose_connection_closed_writes_one(monkeypatch, method, status, codes_) -> None:
+    """The outcome of the write is not known (task 6737), so the record stays."""
+    client = _door_client(monkeypatch)
+    assert client.request(method, "/db-closed").status_code == status
+    assert [r.error_code for r in records()] == codes_
 
 
 def test_d2_a_route_that_answers_500_writes_one_route_500(monkeypatch) -> None:

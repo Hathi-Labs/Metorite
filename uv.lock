@@ -267,6 +267,7 @@ name = "acb-stt"
 version = "0.0.1"
 source = { editable = "packages/acb_stt" }
 dependencies = [
+    { name = "acb-auth" },
     { name = "acb-common" },
     { name = "acb-llm" },
     { name = "litellm" },
@@ -280,6 +281,7 @@ local-diar = [
 
 [package.metadata]
 requires-dist = [
+    { name = "acb-auth", editable = "packages/acb_auth" },
     { name = "acb-common", editable = "packages/acb_common" },
     { name = "acb-llm", editable = "packages/acb_llm" },
     { name = "litellm", specifier = ">=1.103.0" },
@@ -1595,7 +1597,6 @@ dependencies = [
     { name = "pywebpush" },
     { name = "segno" },
     { name = "uvicorn", extra = ["standard"] },
-    { name = "websockets" },
     { name = "whatsapp-ingestion" },
 ]
 
@@ -1626,7 +1627,6 @@ requires-dist = [
     { name = "pywebpush", specifier = ">=2.0" },
     { name = "segno", specifier = ">=1.6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54" },
-    { name = "websockets", specifier = ">=17" },
     { name = "whatsapp-ingestion", editable = "apps/services/whatsapp_ingestion" },
 ]
 

@@ -72,8 +72,8 @@ export const DISPOSITION_ACT_LABEL: Record<Disposition, string> = {
 /**
  * The task detail's header chip (D79). The chip is MY list for this task, not
  * the task's status: the status is the Status control in the body, and it is
- * shared with the board. "My list: Next action" says which is which, where a
- * bare "NEXT ACTION" beside a Status of "In review" read as a second status.
+ * shared with the board. "My list: My tasks" says which is which, where a
+ * bare list name beside a Status of "In review" read as a second status.
  */
 export function myListLabel(disposition: Disposition, place: TaskPlace = "unknown"): string {
   const word = disposition === "TRASH" ? dispositionWord(disposition, place) : DISPOSITION_LABEL[disposition];
@@ -189,12 +189,12 @@ export function resurfacesAt(item: { deferUntil?: string; startDate?: string }):
 /** A short "where it already lives" label for a duplicate/similar match — the
  *  feedback the user needs to decide keep/create/skip. Combines WHAT the match
  *  is (its GTD disposition) with WHERE it lives (local vs a PM tool / ClickUp).
- *  e.g. "a Next action on ClickUp", "in To sort". */
+ *  e.g. "in My tasks", "in To sort". */
 export function matchWhere(disposition?: string, source?: string): string {
   const onClickUp = !!source && source !== "LOCAL";
   const kind =
     disposition === "INBOX" ? `in ${VIEW_TITLES.inbox}`
-      : disposition === "NEXT" ? "a Next action"
+      : disposition === "NEXT" ? `in ${VIEW_TITLES.next}`
       : disposition === "WAITING" ? `in ${VIEW_TITLES.waiting}`
       : disposition === "SOMEDAY" ? `in ${VIEW_TITLES.someday}`
       : disposition === "PROJECT" ? "a Project"

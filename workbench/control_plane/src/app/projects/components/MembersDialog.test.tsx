@@ -111,6 +111,6 @@ describe("the page and the client", () => {
   });
   it("writes through the grant routes", () => {
     expect(api).toMatch(/grantAccess:[\s\S]{0,200}nodes\/\$\{projectId\}\/grants`, \{\s+method: "POST"/);
-    expect(api).toMatch(/revokeAccess:[\s\S]{0,200}grants\/\$\{grantId\}`, \{\s+method: "DELETE"/);
+    expect(api).toMatch(/revokeAccess:[\s\S]{0,400}grants\/\$\{grantId\}`[^{]+\{\s+method: "DELETE"/);
   });
 });

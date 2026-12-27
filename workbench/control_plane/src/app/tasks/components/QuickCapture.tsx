@@ -406,7 +406,7 @@ function QuickCapturePanel() {
             />
             <div className="mt-2.5">
               <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                Trigger list
+                {TASK_WORDS.memoryIdeas}
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {CAPTURE_TRIGGERS.map((t) => (

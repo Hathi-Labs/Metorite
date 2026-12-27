@@ -166,6 +166,10 @@ ATTACHMENT_COLUMNS: tuple[str, ...] = (
     "filename", "mime_type", "provider_attachment_id", "download_url",
     "storage_path", "provider_part_id",
 )
+#: The table ``email_embedding_bits`` (task 6214) is NOT in the meter. Each row
+#: is a copy of a vector that this tuple counts, made for the search, like
+#: ``fts`` above. A count of it would grow each mailbox with no choice by the
+#: member.
 EMBEDDING_COLUMNS: tuple[str, ...] = (
     "embedding", "model", "content_hash",
 )

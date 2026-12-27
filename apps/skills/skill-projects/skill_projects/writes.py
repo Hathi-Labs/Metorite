@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import re
+import weakref
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -126,6 +127,24 @@ CARD_NOTE = "This change is recorded as yours, made through the Projects assista
 #: STL-7 (``one_assistant_context.md`` §11.5.5): the first line for an org on
 #: ``SEAMLESS_TOOLS_ORGS``. It names no assistant.
 CARD_NOTE_PLAIN = "This change is recorded as yours."
+
+
+#: A line break inside a fenced card value (task 4894). A card is read line by
+#: line, so a value never holds a real newline. The browser turns this mark
+#: back into a break, for the values that it draws as Markdown.
+CARD_LINE_BREAK = "\u241e"
+
+
+def question_lines(text: Any, limit: int) -> str:
+    """An agent's question for a card: fenced, at most *limit* characters, on
+    one card line, with each of its line breaks kept as :data:`CARD_LINE_BREAK`."""
+    plain = str(text or "").replace(CARD_LINE_BREAK, " ")
+    joined = CARD_LINE_BREAK.join(" ".join(line.split()) for line in plain.splitlines())
+    joined = re.sub(f"{CARD_LINE_BREAK}{{3,}}", CARD_LINE_BREAK * 2, joined)
+    joined = joined.strip(CARD_LINE_BREAK)
+    if len(joined) > limit:
+        joined = f"{joined[: limit - 1].rstrip(CARD_LINE_BREAK)}\u2026"
+    return data(joined)
 
 
 def card_note() -> str:
@@ -359,15 +378,16 @@ def _not_confirmed() -> str:
     On WhatsApp, ``create_task``'s card is parked for the member's Confirm
     (``acb_skills.whatsapp_acts``, WS-47 WAC-4). Nothing was written, as with a
     decline, but the model must not tell the member that it was declined, so
-    the WhatsApp line comes first.
+    the WhatsApp line comes first. When another act of the run already waits,
+    the second one says so (``whatsapp_acts.busy_line``, RSA-3 row E).
     """
     from acb_skills.ask_tools import card_not_done_text
 
     try:
-        from acb_skills.whatsapp_acts import parked_line
+        from acb_skills.whatsapp_acts import busy_line, parked_line
     except Exception:  # pragma: no cover — platform package absent in isolation
         return card_not_done_text()
-    return parked_line() or card_not_done_text()
+    return parked_line() or busy_line() or card_not_done_text()
 
 
 def _act_ran(when: bool = True) -> None:
@@ -730,6 +750,44 @@ async def _assignee_rows(who: list[str]) -> dict[str, str]:
         rows["not in the directory"] = data(", ".join(dict.fromkeys(strangers)))
     rows.update(_reach_rows(cannot))
     return rows
+
+
+#: The card's key for the people whom an assign makes members of the project.
+JOINS_KEY = "joins the project"
+
+
+class AssignRefused(AgentAssigneeRefused):
+    """The member may not add this person to the project (PJM-4, rule 10)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{reason} Nothing was changed.")
+        self.reason = reason
+
+
+async def _join_rows(project_id: Any, who: list[str]) -> dict[str, str]:
+    """The card row for the people whom this assign adds to the project.
+
+    Empty when nobody is added. The server answers, from the rule that the
+    write reads (``authority.assign_scope``). A member who may not add people
+    gets the refusal before the card, because a Confirm could only fail.
+    """
+    people = [a for a in dict.fromkeys(who) if "@" in a and not a.startswith("agent:")]
+    if not people or not project_id:
+        return {}
+    pid = uuid_of(str(project_id), "project_id")
+    try:
+        view = (await get(f"/projects/nodes/{pid}/audience", {"people": ",".join(people)})) or {}
+    except GatewayRefusal as exc:
+        # A person can hold a task in a project that they do not see. The
+        # write decides then, as before.
+        if exc.status == 404:
+            return {}
+        raise
+    joins = ", ".join(str(a) for a in view.get("joins") or [])
+    if joins and view.get("may_add") is False:
+        raise AssignRefused(" ".join(filter(None, (
+            f"Not in this project: {joins}.", str(view.get("refused") or "")))))
+    return {JOINS_KEY: data(joins)} if joins else {}
 
 
 def _split(csv: str) -> list[str]:
@@ -1371,6 +1429,7 @@ async def create_task(
     card["status"] = new.status_label
     card.update(new.extra.card)
     card.update(await _assignee_card_lines(new.who))
+    card.update(await _join_rows(pid, new.who))
     card.update(repeating.card_lines())
     # Owner, 2026-10-09: a FLAG, never a block. The member decides.
     twin = (await choices.twin_flags(get, pid, [name])).get(0)
@@ -2589,6 +2648,8 @@ async def assign(task_id: str, assignees: str) -> str:
     agent:<name>, or people's names (resolved through the picker, one match
     each). This REPLACES the set; pass every holder you want to keep. An
     empty string unassigns. The card shows the old set and the new one.
+    When the member then waits for that person, also call set_my_overlay with
+    disposition WAITING and waiting_on, so the task is in their Waiting list.
     Assigning agent:<name> starts an agent run on the task (§6.4)."""
     tid, task = await _task(task_id)
     who = [await _resolve_assignee(a) for a in _split(assignees)]
@@ -2598,6 +2659,7 @@ async def assign(task_id: str, assignees: str) -> str:
     agents = [a for a in who if a.startswith("agent:") and a not in current]
     shown: dict[str, Any] = {"assignees": ", ".join(who) or "(nobody)"}
     added = [a for a in who if a not in current]
+    shown.update(await _join_rows(task.get("project_id"), added))
     if added and await _held_chat():
         # An assignment opens the task to its assignee (`grant_holders`).
         access = await _access_lines(str(task.get("project_id")), added)
@@ -4943,6 +5005,10 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
     Names compare without case and without outer spaces. An archived node
     does not count. A folder counts: a folder and a project of one name under
     one parent confuse the member just the same.
+
+    Task 4096: under a parent, the member's own tree counts too (``personal``,
+    which ``rows`` does not hold). At the top it does not, because a new node
+    there is a team space, and a personal root is no sibling of it.
     """
     want = str(name or "").strip().casefold()
     payload = (await get("/projects/tree")) or {}
@@ -4964,7 +5030,36 @@ async def _same_name_sibling(name: str, parent_id: Any) -> dict[str, Any] | None
             walk(node.get("children") or [])
 
     walk(payload.get("rows") or [])
+    if parent_id:
+        walk(payload.get("personal") or [])
     return found[0] if found else None
+
+
+#: Task 4096: one lock for each name under one parent, so two ``create_project``
+#: calls of one process cannot both pass the second check before a POST. The
+#: running loop is in the key, because an ``asyncio.Lock`` serves one loop. An
+#: entry goes when no call holds its lock.
+_CREATE_LOCKS: weakref.WeakValueDictionary[tuple[Any, ...], asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _create_lock(name: str, parent_id: Any) -> asyncio.Lock:
+    """The lock of one new node: its parent and its name, as the check reads them."""
+    key = (asyncio.get_running_loop(), parent_id or None, name.strip().casefold())
+    lock = _CREATE_LOCKS.get(key)
+    if lock is None:
+        lock = _CREATE_LOCKS[key] = asyncio.Lock()
+    return lock
+
+
+def _twin_answer(twin: dict[str, Any], parent_label: str) -> str:
+    """The answer of ``create_project`` when the node is there already."""
+    return (
+        f"{data(twin.get('name'))} already exists under {parent_label}, so I made no "
+        f"second one.\n  full_id: {twin.get('id')}\n"
+        "Use it, or ask for a different name."
+    )
 
 
 @_annotate(read_only=False, destructive=False, idempotent=False, open_world=False, card_write=True)
@@ -5012,20 +5107,24 @@ async def create_project(
     # HRD-16 / task 3596: one turn never makes two nodes of one name under
     # one parent. The first create is already in the tree, so a repeat finds
     # it and points to it, before any card.
-    twin = await _same_name_sibling(label, payload.get("parent_project_id"))
+    parent_id = payload.get("parent_project_id")
+    twin = await _same_name_sibling(label, parent_id)
     if twin:
-        return (
-            f"{data(twin.get('name'))} already exists under {parent_label}, so I made no "
-            f"second one.\n  full_id: {twin.get('id')}\n"
-            "Use it, or ask for a different name."
-        )
+        return _twin_answer(twin, parent_label)
     if not await _confirm(
         title=f"Create this {which}?",
         detail=f"{data(label)} under {parent_label}",
         context=_fields_block({**payload, "under": parent_label}),
     ):
         return _not_confirmed()
-    row = await post("/projects/nodes", payload)
+    # Task 4096: two calls of one response both pass the check above before
+    # either card. So check again after the approval, and hold the lock of
+    # this name until the POST answers.
+    async with _create_lock(label, parent_id):
+        twin = await _same_name_sibling(label, parent_id)
+        if twin:
+            return _twin_answer(twin, parent_label)
+        row = await post("/projects/nodes", payload)
     _act_ran(when=bool(row.get("id")))  # Task 3595: the node exists, with its id.
     return (
         f"Created {which} {data(row.get('name'))} under {parent_label}.\n  full_id: {row.get('id')}"
@@ -5611,13 +5710,17 @@ class _Space:
 
     ``name`` is ``None`` when the member cannot see the root, so the card says
     :data:`HIDDEN_SPACE`. ``projects`` is N, the projects of the tree that
-    hold tasks, or ``None`` when the read failed.
+    hold tasks, or ``None`` when the read failed. ``hidden`` is true only when
+    the gateway said that the member cannot see the root. A read that failed
+    also gives no name, and it is not that.
     """
 
-    def __init__(self, root_id: str | None, name: Any, projects: int | None) -> None:
+    def __init__(self, root_id: str | None, name: Any, projects: int | None,
+                 *, hidden: bool = False) -> None:
         self.id = root_id
         self.name = name
         self.projects = projects
+        self.hidden = hidden
 
     @property
     def words(self) -> str:
@@ -5658,10 +5761,13 @@ async def _space_of(pid: str, node: dict[str, Any]) -> _Space:
     n = _reach_count(body)
     if n is not None:
         root = body.get("root_id")
-        return _Space(str(root) if root else None, body.get("root_name"), n)
+        return _Space(str(root) if root else None, body.get("root_name"), n,
+                      hidden=body.get("root_hidden") is True)
     try:
         root = await _root_of(pid, node)
-    except Exception:  # a hidden parent ends the walk: the card names no space
+    except LookupError:  # a hidden parent ends the walk: the card names no space
+        return _Space(None, None, None, hidden=True)
+    except Exception:
         return _Space(None, None, None)
     root_id = root.get("id")
     return _Space(str(root_id) if root_id else None, root.get("name"), None)
@@ -6169,6 +6275,16 @@ async def create_field(
         return f"A field called {data(label)} already exists here."
     # An org-wide row keeps its card of today, so it reads no space (HRD-9a).
     space = None if org_wide else await _space_of(pid, node)
+    if required and space is not None and space.hidden:
+        # Task 6656. The create works, and the PATCH that sets `required` is
+        # 404 for a root that the member cannot see. So one approved card
+        # would end half done. Refused before the card.
+        return (
+            f"{data(label)} cannot be a required field here. It belongs to the space "
+            f"above {data(node.get('name'))}, and that space is not visible to you. "
+            "Nothing was done. Add the field without required, or ask a person who can "
+            "open that space to add it."
+        )
     payload: dict[str, Any] = {"name": label, "field_type": kind}
     if choices:
         payload["options"] = choices

@@ -138,7 +138,7 @@ class FetchedBody:
     body_html: str | None
     snippet: str
     has_attachments: bool | None
-    #: Each file of a mail that holds an inline file (task 6040), else empty.
+    #: Each file of the mail (MIQ-9i, task 6695).
     files: tuple[Any, ...] = ()
     #: The proof that an IMAP read used (:func:`still_the_mail`), else None.
     stored: StoredMail | None = None
@@ -251,13 +251,12 @@ async def fetch_bodies(
             # candidate query stops re-selecting this row.
             body_text = " "
         snippet = (getattr(full, "snippet", "") or body_text or "")[:200]
-        # Graph says "no files" for a mail with an inline file only, so the next
-        # list clears the flag, and no open looks for the file. Its rows keep it
-        # (``persist``). Each file or none: an open stores the files of a mail
-        # only when it holds no row. A mail with no inline file waits for that.
+        # EACH file, with no added provider call (MIQ-9i). An Outlook file has no
+        # row before this, and the facts job reads a file from its row. The
+        # write is the upsert of an open, so a row that exists stays one row.
+        # Graph says "no files" for a mail with an inline file only, and the rows
+        # keep the flag (``persist``, task 6040).
         files = tuple(getattr(full, "attachments", None) or ())
-        if not any(getattr(f, "inline", False) for f in files):
-            files = ()
         fetched.append(FetchedBody(
             id=r.id, body_text=body_text, body_html=body_html, snippet=snippet,
             has_attachments=getattr(full, "has_attachments", None), files=files,

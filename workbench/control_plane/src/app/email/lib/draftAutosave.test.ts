@@ -1384,8 +1384,8 @@ describe("email-popout-handover: the record of the hand-over (review round 1)", 
 
   it("changes the From of now before the wait of changeFrom", () => {
     const change = between(compose, "const changeFrom = async", "const closeComposer");
-    comesBefore(change, "if (!next || next === fromId) return;", "liveFromRef.current = next;");
-    comesBefore(change, "liveFromRef.current = next;", "await Promise.all(");
+    comesBefore(change, "if (!next || next === liveFromRef.current) return;", "liveFromRef.current = next;");
+    comesBefore(change, "liveFromRef.current = next;", "await signature.change(next)");
     // A save that settled in the wait can have put the draft on the list.
     expect(change).toContain("if (!staleDraftsRef.current.includes(draftIdRef.current)) staleDraftsRef.current.push(draftIdRef.current);");
   });

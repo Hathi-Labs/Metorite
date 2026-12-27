@@ -57,6 +57,9 @@ describe("the plain words of §9f.4", () => {
       delete: "Delete",
       details: "Details",
       whatFirst: "What do you do first?",
+      toDoFirst: "What to do first",
+      memoryIdeas: "Ideas to jog your memory",
+      bringBack: "Bring back now",
       looksRight: "Looks right",
       change: "Change",
     });
@@ -64,7 +67,7 @@ describe("the plain words of §9f.4", () => {
 
   it("maps a stored disposition, in any case, and keeps any other value", () => {
     expect(["INBOX", "next", "WAITING", "SOMEDAY", "reference", "TRASH"].map((d) => dispositionWord(d))).toEqual([
-      "To sort", "Next action", "Waiting on someone", "Maybe later", "Kept as a note", "Removed",
+      "To sort", "My tasks", "Waiting on someone", "Maybe later", "Kept as a note", "Removed",
     ]);
     expect(["CALENDAR", "DONE", "none", "constructor"].map((d) => dispositionWord(d))).toEqual(["CALENDAR", "DONE", "none", "constructor"]);
     expect(["NEXT", "SOMEDAY", "DONE"].map((d) => shortDispositionWord(d))).toEqual(["Next", "Maybe later", "Done"]);
@@ -106,7 +109,7 @@ describe("the plain words of §9f.4", () => {
     // A hint on a board row names the act that the row takes.
     for (const f of ["InboxCard", "InboxTable"]) expect(read(`components/${f}.tsx`)).toMatch(/kind === "board" \? .*REMOVE_LABEL/);
     // No other file types the word of a removal.
-    expect(read("lib/taskStore.ts")).not.toMatch(/Deleted \$\{|from your lists|Trashed/);
+    expect(read("lib/taskStore.ts")).not.toMatch(/Deleted \$\{|from your lists|["'`]Trashed/);
     for (const f of ["lib/taskStore.ts", "lib/utils.ts", "components/InboxCard.tsx", "components/InboxView.tsx", "components/ItemDetail.tsx"]) {
       expect(read(f), f).not.toMatch(/TRASH: "(Deleted|Removed)|"Removed from my lists"/);
     }

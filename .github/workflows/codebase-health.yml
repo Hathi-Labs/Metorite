@@ -18,7 +18,7 @@ permissions:
 jobs:
   health:
     name: "Measure + report"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
 

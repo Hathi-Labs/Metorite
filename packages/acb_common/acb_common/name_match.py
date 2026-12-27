@@ -118,7 +118,15 @@ NEAR_SCORING_S = 0.5
 #: How many names :func:`near_names` scores between two looks at the clock.
 _CHECK_EVERY = 256
 
-_SPLIT = re.compile(r"[^0-9a-z]+")
+#: The letters that NFKD does not fold to ASCII, and what each one becomes in
+#: a word (task 5427). NFKD takes a mark off a letter ("é" gives "e"), but
+#: these letters hold no separate mark. So "Øyvind" is ``oyvind``, and not
+#: ``yvind``. Lower case only, because :func:`bare_words` folds the case first.
+LETTERS: dict[str, str] = {
+    "\u0131": "i", "ø": "o", "ł": "l", "đ": "d", "æ": "ae", "œ": "oe", "þ": "th",
+}
+_LETTER_MAP = str.maketrans(LETTERS)
+_SPLIT = re.compile(rf"[^0-9a-z{''.join(LETTERS)}]+")
 #: One token of a name as the record spells it: letters and digits only.
 _TOKEN = re.compile(r"[^\W_]+")
 _DOUBLE = re.compile(r"(.)\1+")
@@ -128,16 +136,33 @@ _VOWELS = re.compile(r"[aeiou]+")
 
 
 @lru_cache(maxsize=8192)
-def _words(text: str) -> tuple[str, ...]:
+def bare_words(text: str) -> tuple[str, ...]:
+    """The words of *text* with each letter of :data:`LETTERS` kept. Word *i*
+    here is word *i* of :func:`_words`."""
     out = unicodedata.normalize("NFKD", text)
     out = "".join(ch for ch in out if not unicodedata.combining(ch)).casefold()
     return tuple(w for w in _SPLIT.split(out) if w)
 
 
+@lru_cache(maxsize=8192)
+def _words(text: str) -> tuple[str, ...]:
+    return tuple(w if w.isascii() else w.translate(_LETTER_MAP) for w in bare_words(text))
+
+
 def words(text: Any) -> list[str]:
-    """*text* as its words: NFKD, no combining mark, casefold, letters and
-    digits only. "Neuropeak - Snowflake" gives ``["neuropeak", "snowflake"]``."""
+    """*text* as its words: NFKD, no combining mark, casefold, each letter of
+    :data:`LETTERS` mapped, letters and digits only. "Neuropeak - Snowflake"
+    gives ``["neuropeak", "snowflake"]``, and "Øyvind" gives ``["oyvind"]``.
+
+    ⚠️ No SQL of the product maps those letters. So a word that goes into an
+    ``ILIKE`` or a full-text query must keep them (:func:`holds_letter`)."""
     return list(_words(str(text or "")))
+
+
+def holds_letter(text: Any) -> bool:
+    """True when *text* holds a letter of :data:`LETTERS`, in any case. A raw
+    SQL match on its folded words then misses the text itself."""
+    return any(ch in LETTERS for word in bare_words(str(text or "")) for ch in word)
 
 
 @lru_cache(maxsize=8192)
@@ -260,6 +285,18 @@ def same_word(left: str, right: str) -> bool:
     return left.rstrip("s") == right.rstrip("s") and abs(len(left) - len(right)) == 1
 
 
+def spelt_alike(asked: Any, spelling: Any) -> bool:
+    """True when the one word *spelling* is the one word *asked*
+    (:func:`same_word`), with the letters of :data:`LETTERS` kept (task 5427).
+
+    «Łukasz» and "Lukasz" are one word to :func:`words`, and two spellings
+    here: a raw search of one never finds the other. So a near step must still
+    offer it. Give *asked* as the member typed it. An accent makes no
+    difference: «Müller» and "Muller" are alike."""
+    left, right = bare_words(str(asked or "")), bare_words(str(spelling or ""))
+    return len(left) == len(right) == 1 and same_word(left[0], right[0])
+
+
 def _raw(asked: str, other: str) -> float:
     """The trigram overlap of two words with no fold. It only breaks a tie of
     :func:`word_score`: "Sharat" holds more of "sharath" than "Sarath" does."""
@@ -267,9 +304,10 @@ def _raw(asked: str, other: str) -> float:
 
 
 def _as_spelled(name: str, word: str) -> str:
-    """The token of *name* that gives *word*, as the record spells it."""
+    """The token of *name* that gives *word* of :func:`bare_words`, as the
+    record spells it."""
     for token in _TOKEN.findall(name):
-        if _words(token) == (word,):
+        if bare_words(token) == (word,):
             return token[:NEAR_MAX_CHARS]
     return word[:NEAR_MAX_CHARS]
 
@@ -281,7 +319,8 @@ def near_names(asked: Any, names: Iterable[Any], k: int, *,
     Each distinct word of *names* is scored once with :func:`word_score`. A
     word at :data:`NEAR_SCORE` or more is a spelling, and the first name that
     holds it stands for it, so the caller gives the newest names first. The
-    asked word itself counts too, so a caller can tell exact from near. At
+    asked word itself counts too, so a caller can tell exact from near.
+    «Øyvind» and «Oyvind» are two spellings, because SQL reads them so. At
     most *k*, nearest first, then by raw nearness. Pure, so a caller may run
     it in a thread. *deadline* is a ``time.monotonic()`` instant: past it,
     the scoring stops and gives what it found, so a thread whose lookup
@@ -297,14 +336,15 @@ def near_names(asked: Any, names: Iterable[Any], k: int, *,
         if deadline is not None and i % _CHECK_EVERY == 0 and time.monotonic() > deadline:
             break
         name = str(raw or "").strip()
-        for part in _words(name):
+        for part, bare in zip(_words(name), bare_words(name), strict=True):
             if part not in scores:
                 scores[part] = word_score(word, part) if len(part) > 1 else 0.0
-            if scores[part] >= NEAR_SCORE and part not in found:
-                found[part] = (scores[part], name)
-    ranked = sorted(found.items(), key=lambda item: (-item[1][0], -_raw(word, item[0]), item[0]))
-    return [NearName(name, score, _as_spelled(name, part))
-            for part, (score, name) in ranked[:k]]
+            if scores[part] >= NEAR_SCORE and bare not in found:
+                found[bare] = (scores[part], name)
+    ranked = sorted(found.items(), key=lambda item: (
+        -item[1][0], -_raw(word, item[0].translate(_LETTER_MAP)), item[0]))
+    return [NearName(name, score, _as_spelled(name, bare))
+            for bare, (score, name) in ranked[:k]]
 
 
 def near_lookup(asked: Iterable[str], names: Iterable[Any], k: int, *,
@@ -324,8 +364,9 @@ def scoring_deadline() -> float:
 def best_spelling(asked: Any, found: Iterable[NearName]) -> NearName | None:
     """The nearest name whose spelling is not the asked word itself (HRD-18b).
 
-    A spelling that :func:`same_word` calls the asked word is no near
-    spelling. A tie of score goes to the raw nearness, then to the spelling.
+    A spelling that :func:`spelt_alike` calls the asked word is no near
+    spelling. Give *asked* as the member typed it, so "Łukasz" never offers
+    «Łukasz», and "Lukasz" does. A tie of score goes to the raw nearness, then to the spelling.
     ``None`` when no name is near.
     """
     ask = _words(str(asked or ""))
@@ -336,7 +377,7 @@ def best_spelling(asked: Any, found: Iterable[NearName]) -> NearName | None:
     pick: NearName | None = None
     for item in found:
         spelled = _words(item.spelling)
-        if len(spelled) != 1 or same_word(word, spelled[0]) or item.score < NEAR_SCORE:
+        if len(spelled) != 1 or spelt_alike(asked, item.spelling) or item.score < NEAR_SCORE:
             continue
         key = (item.score, _raw(word, spelled[0]), spelled[0])
         if best is None or (key[0], key[1]) > (best[0], best[1]) or (

@@ -10,8 +10,9 @@ import dataclasses
 from typing import Any
 
 import pytest
+from acb_common.studio_fields import FieldError
 from acb_common.studio_rules import parse_rules
-from gateway.studio import objects_store
+from gateway.studio import data_publish, objects_store
 from gateway.studio.objects_store import move_guard
 
 
@@ -123,23 +124,21 @@ def test_a_pinned_key_keeps_its_definition_and_may_go_with_its_rule() -> None:
     assert _guard(_pay(old), new).problems == ()
 
 
-def _rule(**kw: Any) -> Any:
-    rule = parse_rules([_sum("total", "bonus", "hours")])[0]
-    return dataclasses.replace(rule, **{"expr": None, **kw})
+def test_a_lookup_by_a_hidden_key_pins_what_it_reads() -> None:
+    """A lookup that finds its row by a hidden key answers a guess: no row, or one."""
+    old = _pay([])
+    old[0]["fields"][0].update(type="text", hot=True)
+    old[2]["fields"] += [{"key": "ref", "type": "text"}, {"key": "who", "type": "text"}]
+    old[2]["rules"] = [{"name": "look", "kind": "lookup", "target": "who", "source": "pay",
+                        "field": "note", "match": [{"field": "salary", "ref": "ref"}]}]
+    assert _guard(old, old).pinned == {"other": {"ref"}, "pay": {"note"}}
 
 
-def test_a_rule_that_reads_a_hidden_key_of_its_source_pins_what_it_reads(monkeypatch) -> None:
-    """A lookup that finds its row by a hidden key answers a guess, and a roll-up of
-    hidden amounts answers by the lines that the agent picks."""
-    secret = {"pay": frozenset({"salary"}), "line": frozenset({"cost"})}
-    look = _rule(name="look", kind="lookup", target="memo", source="pay", field="hours")
-    roll = _rule(name="roll", kind="rollup", target="bonus", source="line")
-    monkeypatch.setattr(objects_store, "rule_reads",
-                        lambda r: frozenset({"ref"}) if r.kind == "lookup" else frozenset())
-    monkeypatch.setattr(objects_store, "source_reads",
-                        lambda r: ("salary", "hours") if r.kind == "lookup" else ("cost", "pay", "state"))
-    assert objects_store._pinned([("other", look), ("pay", roll)], secret) == {
-        "other": {"ref"}, "pay": {"hours"}, "line": {"pay", "state"}}
+def test_a_rollup_of_a_hidden_amount_pins_the_line() -> None:
+    """The agent could pick the hidden amounts that one sum holds."""
+    old = _pay([ROLL])
+    old[1]["fields"][1]["sensitivity"] = "personal"
+    assert _guard(old, old).pinned == {"line": {"pay"}}
 
 
 def test_the_size_of_a_hidden_value_decides_no_answer() -> None:
@@ -153,3 +152,59 @@ def test_the_size_of_a_hidden_value_decides_no_answer() -> None:
             objects_store.check_move_size(fields, {"pay"}, {"body": big}, before)
         # A record that is this large already may stay as it is.
         objects_store.check_move_size(fields, {"pay"}, {"body": big}, {**before, "body": big})
+
+
+@pytest.mark.parametrize("staged", [("other", {"memo": "x"}), ("other", None), ("line", {"memo": "x"})])
+def test_no_staged_record_changes_a_table_of_one_logic_module(staged) -> None:
+    """OPM-1a. Only the module writes the table: no change, no removal and no move out."""
+    old = _pay([])
+    old[2]["writer"] = "keeper"
+    live = [dataclasses.replace(_live(e, e["name"]), writer=e.get("writer")) for e in old]
+    work = data_publish._work(old, live, move_guard(live, old, {}))
+    body = {"data": {"memo": "a"}, "created_by": "a@b.test", "updated_by": "a@b.test",
+            "created_at": "2026-01-01", "updated_at": "2026-01-01"}
+    data_publish._old_record(work, "other", "r1", body, staged)
+    data_publish._new_record(work, "r2", "other", {"memo": "n"})
+    assert ["Only a logic module" in p["message"] for p in work.problems] == [True, True]
+    assert work.records == [] and work.removed == {}
+    # A record that no import sent stays.
+    data_publish._old_record(work, "other", "r3", body, None)
+    assert [r.id for r in work.records] == ["r3"]
+
+
+_FLOW = parse_rules([{"name": "flow", "kind": "state_machine", "field": "s", "initial": "open",
+                      "moves": [{"from": "open", "to": "done"}]}])
+
+
+@pytest.mark.parametrize("data, before, want", [
+    ({}, None, "open"), ({"s": ""}, None, "open"), ({"s": "done"}, None, "done"),
+    ({}, {"t": 1}, "open"), ({"s": "old"}, {"s": "old"}, "old"), ({"s": "done"}, {"s": "old"}, "done"),
+])
+def test_a_migration_gives_each_sent_record_a_state(data, before, want) -> None:
+    """Without one, ``check_move`` refuses each later move of the record."""
+    assert objects_store.start_states(_FLOW, data, before, ())["s"] == want
+
+
+@pytest.mark.parametrize("data, before", [
+    ({}, {"s": "open"}), ({"s": None}, {"s": "old"}), ({"s": "no"}, None), ({"s": ["open"]}, None),
+    ({"s": "no"}, {"s": "open"}),
+])
+def test_a_migration_takes_no_state_away(data, before) -> None:
+    with pytest.raises(FieldError) as caught:
+        objects_store.start_states(_FLOW, data, before, ())
+    assert caught.value.field == "s"
+
+
+@pytest.mark.parametrize("before", [{}, {"s": "open"}, {"s": "SECRET"}])
+def test_a_hidden_state_gives_one_answer(before) -> None:
+    assert objects_store.start_states(_FLOW, {}, before, {"s"}) == {}
+
+
+def test_a_migration_holds_the_limit_of_files() -> None:
+    fields, _ = objects_store.manifest_object(
+        {"name": "a", "fields": [{"key": "f", "type": "file", "many": True}]}, None)
+    many = {"f": [{"id": str(i)} for i in range(objects_store.MAX_FILES_PER_FIELD + 1)]}
+    objects_store.check_file_counts(fields, many, many)
+    objects_store.check_file_counts(fields, {"f": many["f"][1:]}, None)
+    with pytest.raises(FieldError):
+        objects_store.check_file_counts(fields, many, {})

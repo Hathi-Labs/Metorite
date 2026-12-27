@@ -209,6 +209,8 @@ COMPOSITE: dict[str, frozenset[str]] = {
     "stop_agent": frozenset({"post_agent_activity", "agent_runs"}),
     "agent_places": frozenset({"waiting_agent_requests"}),
     "agent_sessions": frozenset({"waiting_agent_requests"}),
+    # FORGE-10b (task 5963): the restart reads the stopped agents that its card names.
+    "restart_agents": frozenset({"stopped_agents"}),
     # The create route's INSERT has no `required` column; the flag is a
     # PATCH under the same card (S2b verifier).
     "create_field": frozenset({"update_field"}),
@@ -360,6 +362,8 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "with_task": "agent_sessions",
         "cursor": "agent_sessions.offset",
     },
+    # ── the restart of stopped agents (FORGE-10b, metorite_forge.md §14.2) ─
+    ("POST", "/projects/agent-seats/{connection_id}/lost-jobs"): {"run_ids": "restart_agents"},
     # ── the start of an agent (FORGE-W4, metorite_forge.md §11.5) ────────
     ("POST", "/projects/tasks/{task_id}/agent-runs"): {
         "connection_id": "start_agent",
@@ -672,6 +676,9 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
         "page_size": "my_work",
         # WS-46 P7 (G18): "what landed on my plate".
         "untriaged": "my_work.untriaged",
+        # RSA-2e: the four lists of My tasks, and the filter by context.
+        "disposition": "my_work.view",
+        "context": "my_work.context",
     },
     # WS-46 P7 (G17)
     ("GET", "/projects/my/areas"): {"include_archived": "my_areas.include_archived"},
@@ -1070,6 +1077,15 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # PJM-4 (one_projects_app.md §9g.3 rule 10).
+    ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
+        "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
+                          "an assign, and its card asks before each removal.",
+    },
+    ("GET", "/projects/assignees"): {
+        "project_id": "It marks the members for the picker of the app. The chat card reads the "
+                      "same answer from GET /projects/nodes/{project_id}/audience.",
+    },
     # WS-39 T-1: the team scope (`team_scope.py`). T-6 gives it to the chat.
     ("GET", "/projects/teams"): {"team": _TEAM_SCOPE_REASON},
     ("GET", "/projects/tree"): {"team": _TEAM_SCOPE_REASON},
@@ -1377,7 +1393,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "emails": "A card passes the assignees that it names (task 3636)."},
     # RX-1: a held card reads these. No tool argument names them.
     ("GET", "/projects/nodes/{project_id}/audience"): {
-        "people": _HELD_CARD_REASON,
+        "people": "A card passes its assignees (RX-1, and PJM-4: who joins the project).",
         "beyond": _HELD_CARD_REASON,
     },
     ("GET", "/projects/tasks/{task_id}/watchers"): {"audience": _HELD_CARD_REASON},
@@ -1436,8 +1452,6 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "position": _ORDER_REASON,
     },
     ("GET", "/projects/my/inbox"): {
-        "disposition": "A chip of the lens. my_work prints the disposition of each row.",
-        "context": "A chip of the lens. my_work prints the context of each row.",
         "include_deferred": (
             "A deferred task leaves the lens until its date, as in the app. list_tasks reads it."
         ),
@@ -1737,6 +1751,9 @@ UI_ACTIONS: dict[str, str] = {
     "agentRunsApi.post": "post_agent_activity",
     # EA-12d: "Ask an agent", a member starts a run for their own agent.
     "agentRunsApi.start": "start_agent",
+    # FORGE-10b: the agents of an own machine that stopped, and "Start them again".
+    "agentRunsApi.stoppedAgents": "stopped_agents",
+    "agentRunsApi.startAgain": "restart_agents",
     "agentRunsApi.enabled": "waiting_agent_requests",
     # CIV-14k: the Approvals list reads the same rows as the chat tool.
     "agentRunsApi.waiting": "waiting_agent_requests",

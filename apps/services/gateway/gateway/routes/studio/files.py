@@ -199,6 +199,7 @@ from gateway.routes.studio.invoke import (
     STORE_BUSY,
     _access_changed,
     _Fail,
+    _get_action,
     _needs_connection,
     _Outcome,
     _reader_slot,
@@ -337,21 +338,6 @@ def _uuid(raw: str) -> str:
         return str(uuid.UUID(raw))
     except (ValueError, TypeError, AttributeError):
         raise _not_found() from None
-
-
-def _get_action(manifest: dict[str, Any], object_name: str) -> str | None:
-    """The id of the first action with ``uses`` of ``object:<object_name>.get``,
-    or None. A viewer needs it, as the door needs it for a ``get`` of the
-    object. The id feeds the I1a gate."""
-    actions = manifest.get("actions")
-    if not isinstance(actions, list):
-        return None
-    for entry in actions:
-        ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
-        if ref is not None and ref.source == "object" and ref.object == object_name \
-                and ref.op == "get" and isinstance(entry.get("id"), str):
-            return str(entry["id"])
-    return None
 
 
 def _declares_get(manifest: dict[str, Any], object_name: str) -> bool:
@@ -727,7 +713,7 @@ def _write_action(manifest: dict[str, Any], object_name: str) -> str | None:
 def _viewer_refusal(app: _viewer.InstalledApp, who: Viewer, up: _Upload,
                     obj: objects_store.StudioObject) -> _Fail | None:
     """SHARE-1f. The refusal of an upload to *obj* by a member who does not own
-    the app, or None. The caller asked ``viewer.may_save`` first. *who* comes from
+    the app, or None. The caller asked ``viewer.door_saves`` first. *who* comes from
     ``viewer.row_viewer``, so the roles are those of the install now. The store
     checks the record again when a write claims the file."""
     if app.field_types(obj.name).get(up.field) != "file":
@@ -777,7 +763,8 @@ async def _may_upload(db: Any, user: UserContext, up: _Upload
         return _answer(403, NOT_DECLARED, REFUSALS[NOT_DECLARED]), None
     app = reached.app
     who = None if app is None else _viewer.row_viewer(user.email, app, user.organization_id)
-    if app is not None and who is not None and not _viewer.may_save(app, who, up.object_name):
+    if app is not None and who is not None and not await _viewer.door_saves(
+            db, app, who, up.object_name):
         # J2a: no write of this viewer claims a file. SHARE-1f: a role that writes
         # the object opens the upload, behind STUDIO_APP_ROLES_ORGS.
         return _answer(403, READ_ONLY, REFUSALS[READ_ONLY]), None

@@ -45,7 +45,7 @@ concurrency:
 jobs:
   probe:
     name: "Probe public endpoints"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       healthy: ${{ steps.probe.outputs.healthy }}
       report: ${{ steps.probe.outputs.report }}
@@ -142,7 +142,7 @@ jobs:
   # reachability on its own.
   exposure:
     name: "Dev-only surfaces must not exist on production"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: The API schema must not be public
         env:
@@ -202,7 +202,7 @@ jobs:
 
   delivery:
     name: "The deployed commit must match release"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # `gh run list` reads when `release` last moved (see below).
     permissions:
       contents: read
@@ -368,7 +368,7 @@ jobs:
   # An unreachable box is a warning here. The `probe` job owns reachability.
   chat-smoke-timer:
     name: "The box's chat smoke must not be failed"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -440,7 +440,7 @@ jobs:
   # issue, "Nightly backup failed". It is not the outage issue.
   backup-timer:
     name: "The nightly backup must not be failed"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -611,7 +611,7 @@ jobs:
   # breaks during these outages, so this is best-effort and never fails the run.
   diagnose:
     name: "SSH diagnostics"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: probe
     if: ${{ inputs.diagnose }}
     steps:
@@ -683,7 +683,7 @@ jobs:
   # (rather than one per run) stops a multi-day outage burying the repo.
   alert:
     name: "Open / close outage issue"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     needs: probe
     if: always()
     env:

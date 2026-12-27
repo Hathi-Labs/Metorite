@@ -1,3 +1,4 @@
+import { type StartAgainResult, type StoppedAgent, parseStartAgain, parseStopped } from "./stoppedAgents";
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
@@ -142,8 +143,11 @@ export interface MoveMapRow<T> {
 export interface MovePlan {
   source_project_id: string;
   destination_project_id: string;
-  source_root_id: string;
-  destination_root_id: string;
+  /** Null with the flag true: a space that this member cannot see (task 6656). */
+  source_root_id: string | null;
+  source_root_hidden?: boolean;
+  destination_root_id: string | null;
+  destination_root_hidden?: boolean;
   crosses_status_set: boolean;
   crosses_root: boolean;
   task_count: number;
@@ -186,6 +190,8 @@ export interface MoveResult extends CascadeReport {
   task_ids: string[];
   destination_project_id: string;
   dropped_fields: string[];
+  /** A task went to another space. The ids of a hidden root cannot tell (task 6656). */
+  crosses_root?: boolean;
 }
 
 /** SF-7a: the repository that links to one project (`ProjectRepoOut`). */
@@ -1892,7 +1898,13 @@ export interface TaskCheck {
 export interface TaskRow {
   id: string;
   project_id: string;
-  root_project_id: string;
+  /**
+   * The space of the task. Null when this member cannot see that space, and
+   * then `root_hidden` is true (task 6656). Read lanes, fields and tags with
+   * `useTaskById.rootOf`, which falls back to `project_id`.
+   */
+  root_project_id: string | null;
+  root_hidden?: boolean;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. The list, the delta feed and the task read carry it, from
@@ -2730,8 +2742,11 @@ export const projectsApi = {
     }),
 
   /** WS-64 PJM-2 — remove one grant. */
-  revokeAccess: (projectId: string, grantId: string) =>
-    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}`, {
+  revokeAccess: (projectId: string, grantId: string, opts?: { onlyIfUnused?: boolean }) =>
+    // `only_if_unused` is for the Undo of an assign (PJM-4): 409 when the
+    // person got another task or the admin role since.
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}` +
+      (opts?.onlyIfUnused ? "?only_if_unused=true" : ""), {
       method: "DELETE",
     }),
 
@@ -3073,9 +3088,10 @@ export const projectsApi = {
    * field is. Warnings are shown, never enforced — the picker warns and still
    * lets you assign.
    */
-  suggestAssignees: (q: string, due?: string | null) =>
+  suggestAssignees: (q: string, due?: string | null, projectId?: string | null) =>
     call<import("./assignees").PickerResponse>(
-      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}`
+      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}${
+        projectId ? `&project_id=${encodeURIComponent(projectId)}` : ""}`
     ),
 
   /**
@@ -3198,7 +3214,12 @@ export const projectsApi = {
    * means the old request exactly. UNDO-1 sends it on an undo.
    */
   setAssignees: (taskId: string, assignees: string[], opts?: { ifMatch?: string | null }) =>
-    call<{ task_id: string; assignees: string[] }>(`tasks/${taskId}/assignees`, {
+    call<{
+      task_id: string;
+      assignees: string[];
+      /** PJM-4: the people whom this assign made members, for Undo. */
+      members_added?: import("./assignees").MemberAdded[];
+    }>(`tasks/${taskId}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees }),
       ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
@@ -3289,7 +3310,12 @@ export const projectsApi = {
       {
         requested: number;
         applied: number;
-        results: Array<{ task_id: string; changed: string[]; status?: string | null }>;
+        results: Array<{
+          task_id: string;
+          changed: string[];
+          status?: string | null;
+          members_added?: import("./assignees").MemberAdded[];
+        }>;
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
@@ -3689,6 +3715,29 @@ export const agentRunsApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  /**
+   * FORGE-10b. The agents of ONE own machine that stopped before they
+   * finished. `null` means that the notice draws nothing: 404 while
+   * `FORGE_ORGS` is off, and 403 for a machine that takes no start.
+   */
+  stoppedAgents: async (connectionId: string): Promise<StoppedAgent[] | null> => {
+    try {
+      return parseStopped(await call<unknown>(`agent-seats/${encodeURIComponent(connectionId)}/lost-jobs`));
+    } catch (err) {
+      if (err instanceof ProjectsApiError && (err.status === 404 || err.status === 403)) return null;
+      throw err;
+    }
+  },
+
+  /** FORGE-10b. Start the agents that the member saw again, and no other one. */
+  startAgain: async (connectionId: string, runIds: string[]): Promise<StartAgainResult> =>
+    parseStartAgain(
+      await call<unknown>(`agent-seats/${encodeURIComponent(connectionId)}/lost-jobs`, {
+        method: "POST",
+        body: JSON.stringify({ run_ids: runIds }),
+      }),
+    ),
 
   /**
    * EA-14a. Give a task up: the run becomes `released`. The task keeps its

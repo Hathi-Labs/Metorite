@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -118,6 +119,10 @@ class _Db:
         self.embeds = 0
         self.raise_on_count = raise_on_count
         self.execute = AsyncMock(side_effect=self._execute)
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        yield
 
     async def _execute(self, stmt: Any, params: dict | None = None) -> Any:
         self.sql.append(str(stmt))

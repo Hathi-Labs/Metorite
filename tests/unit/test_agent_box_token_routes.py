@@ -117,6 +117,7 @@ from tests.unit._tenant_ladder import (
     owner_parity,
     tenant_engine_scope,
 )
+from tests.unit._warm_gateway import warm
 
 _DB_GATE = w._DB_GATE
 KEY = w.KEY
@@ -431,7 +432,7 @@ def live(monkeypatch, world, redis_fake, audits):
                        " AND revoked_at IS NULL"))
     world.redis = redis_fake
     world.audits = audits
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

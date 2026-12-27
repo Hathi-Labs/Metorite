@@ -1049,7 +1049,8 @@ class ZohoSource:
         ``any_state`` (task 4254) also asks for the records that Zoho hides
         from a plain read: the unapproved ones, and the converted leads. The
         caller deletes what the answer lacks, so a 200 with no ``data`` list
-        is an error there, and never an empty answer.
+        is an error there, and never an empty answer. So is an answer that
+        lacks a record and says ``more_records`` (task 6467).
         """
         ids = [str(i) for i in ext_ids]
         if not ids:
@@ -1085,6 +1086,13 @@ class ZohoSource:
         records = _records(entity, rows, _CHANGED_TIME_KEYS)
         if any_state and len(records) != len(rows):
             raise SourceError(f"Zoho answered {path} with a row that has no id")
+        # Task 6467: an answer that says it is cut proves no record gone.
+        info = _error_body(r).get("info")
+        if (
+            any_state and len(records) < len(wanted)
+            and isinstance(info, dict) and info.get("more_records")
+        ):
+            raise SourceError(f"Zoho answered {path} with a part of the records")
         # A row that nobody asked for says that Zoho did not apply ``ids``. Such
         # an answer proves no record gone.
         if any_state and any(rec.ext_id not in wanted for rec in records):

@@ -45,20 +45,26 @@ export const TASK_WORDS = {
   removed: "Removed",
   details: "Details",
   whatFirst: "What do you do first?",
+  /** The label of the first step of a task. It was "Next action". */
+  toDoFirst: "What to do first",
+  /** The memory-joggers beside "Add many at once". */
+  memoryIdeas: "Ideas to jog your memory",
+  /** Ends a defer before its date. It was "Un-snooze". */
+  bringBack: "Bring back now",
   looksRight: "Looks right",
   change: "Change",
 } as const;
 
 /**
- * The STATE of a task: one word per stored disposition that §9f.4 renames, plus
- * Next action. A label that says where a task is reads these. `skill_my_tasks`
+ * The STATE of a task: one word per stored disposition that §9f.4 renames.
+ * NEXT is the list that holds the task, My tasks. A label that says where a task is reads these. `skill_my_tasks`
  * holds a copy (`_LIST_WORDS`), and `test_skill_task_lens.py` holds them equal.
  * TRASH holds the word that is true for each task. `dispositionWord` says more
  * when the caller knows the place.
  */
 export const DISPOSITION_WORDS = {
   INBOX: VIEW_TITLES.inbox,
-  NEXT: "Next action",
+  NEXT: VIEW_TITLES.next,
   WAITING: VIEW_TITLES.waiting,
   SOMEDAY: VIEW_TITLES.someday,
   REFERENCE: TASK_WORDS.keptAsNote,
@@ -97,7 +103,7 @@ export function dispositionWord(raw: string, place: TaskPlace = "unknown"): stri
     : raw;
 }
 
-/** The short form for a narrow strip or chip, where "Next" needs no "action". */
+/** The short form for a narrow strip or chip, where "Next" is enough. */
 export function shortDispositionWord(raw: string, place: TaskPlace = "unknown"): string {
   const id = raw.trim().toUpperCase();
   if (id === "NEXT") return "Next";

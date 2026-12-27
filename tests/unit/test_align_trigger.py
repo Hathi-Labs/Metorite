@@ -665,10 +665,10 @@ class TestTheTriggerOnARealDatabase:
 
         title = f"Rolled back {uuid.uuid4().hex}"
 
-        def no_reply(*args: Any, **kwargs: Any) -> None:
+        async def no_reply(*args: Any, **kwargs: Any) -> None:
             raise RuntimeError("after the enqueue")
 
-        monkeypatch.setattr(tasks, "row_to_dict", no_reply)
+        monkeypatch.setattr(tasks, "task_row", no_reply)
         with pytest.raises(RuntimeError):
             _call(p, w.a, "POST", "/projects/tasks", {
                 "title": title, "project_id": w.team_a["id"]})

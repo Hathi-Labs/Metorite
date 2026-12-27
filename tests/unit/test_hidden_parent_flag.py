@@ -212,6 +212,9 @@ class TestTheChatRootReaders:
         fake_gateway(monkeypatch, lambda call: {})
         space = await W._space_of(CHILD, {"id": CHILD, "name": "Granted", **SLICE_TWO})
         assert space.name is None and space.words == W.HIDDEN_SPACE
+        # Task 6656. The required-field refusal reads this flag, also when the
+        # reach read gave no answer, as here.
+        assert space.hidden is True
 
     async def test_the_last_grant_clause_is_for_a_true_root(self):
         """``guarded._revoke_warnings``. Before: a null parent read as a top project."""
