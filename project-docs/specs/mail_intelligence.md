@@ -32,6 +32,8 @@
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
 
+> **Built, not merged, MIQ-9r** (task 6910, 2026-12-27): a file that the reader could not finish makes the mail wait. After 24 hours it costs only its own facts (§5.1a, D-EM-81). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The mails that the job read before this slice stay as they are.
+
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
 
 > **Ladder, owner 2026-12-08:** "yes, reorder the board that way". The facts system and the company memory come before more vector work. §0 and §9 follow that order.
@@ -382,7 +384,7 @@ The limits of a late file:
 - `created_at` is the time at which the transaction of the row STARTED. When that transaction starts before the batch read and commits after it, the file is lost. No writer waits for a provider inside that transaction, so the gap is the time of the write and of its wait for a lock.
 - The counter of the tries is one for each mail. A mail that failed twice at its first read has one try for its late file.
 - A mail that failed 3 times is in `gave_up`, and the job does not read its late files.
-- One fault in a file stops the read of the whole mail. A provider error that is not 404, 410 or 413 holds the text back too, for 24 hours for each try. After 3 tries the mail is in `gave_up` with no fact of its text. Gmail and IMAP had this rule before. It is new for an Outlook mail that nobody opened, because its files now have rows.
+- One fault of the PROVIDER stops the read of the whole mail. A stop of the reader does not (MIQ-9r, below). A provider error that is not 404, 410 or 413 holds the text back too, for 24 hours for each try. After 3 tries the mail is in `gave_up` with no fact of its text. Gmail and IMAP had this rule before. It is new for an Outlook mail that nobody opened, because its files now have rows.
 - Three runs at the same time can store one order twice. Run A reads the mail as new, and run B finishes it during the model calls of A. Then a file lands, and a third run gives it up. A sees 3 tries and stores its own facts of the text. The model can name one order in two ways, so two facts can stay. This is very rare.
 - ⚠️ A read by a new version must read each file that holds a fact of the mail, or remove the facts of that file first. The order of the files, or a new file, can put such a file out of the 3. Its old number then stays with no new read, and a new answer from another file can make a second row.
 - A late file with NO number makes a second row, when the number of its mail keeps its row in another mail.
@@ -422,6 +424,58 @@ The limits of a late file:
     | The same in a NEW organization, with statistics from before it came | 41 ms, then 20 to 23 ms | Two mailboxes: 90 ms, then 71 to 73 ms |
     | All 20 such mailboxes, together, with statistics | 411 ms, then 402 ms | Not measured |
     | All 20, each file late, no statistics | 440 ms, then 416 ms | Not measured |
+
+**A file that the reader could not finish (MIQ-9r, task 6910, D-EM-81).** The reader stops a file after 20 seconds of wall clock. A busy server is slow, so the same file can be readable an hour later. Before this slice, the job took such a stop as a refusal of the file. It marked the mail as read, and the order in the file was in no total and in no count.
+
+1. A stop of the reader makes the mail wait. The wait is counted, and it uses no try. The job stores nothing and makes no model call.
+2. The job reads the same file again only after 1 hour. Until then it fetches no file of that mail. A small dict of the process holds the time of each stop, for at most 1,000 files.
+3. When the mail has waited 24 hours (`BUSY_LIMIT_HOURS`), the next batch that can read the file reads it one more time. It leaves out a file that stops again. It reads the body and the other files, and it stores their facts.
+4. The same commit closes the mail: the mark is set and the tries go to 3. So `gave_up` counts the mail.
+
+The pause of point 2 also holds at the end. So the body and the other files wait at most 25 hours, plus one cycle and the time of a batch. The mail is in `waiting` until then.
+
+| What the reader says | Why | The job |
+|---|---|---|
+| It stopped at the time limit: in the child, by the kill, or at the end of the await | The file or the server is slow | **Waits** (`ReaderGaveUp`) |
+| The reader ended with no answer | The kernel or a release ended it, or the file did | **Waits** (`ReaderStopped`) |
+| A fault of our own process | The file is not the cause | **Waits** (`ReaderGaveUp`) |
+| No slot is free, or no reader started | The server | Waits with no clock, as before |
+| A password, a crash of the parser, a bad answer, too much memory, too many fonts, too large | The file | Skips the file, as before. `drop_files_refused` of the log line counts it |
+
+`ReaderGaveUp` is a sentence, as each refusal is, and it is no `ReaderBusy`. So the chat, the viewer, the text route, the reply drafter and the stored text say and store what they did before. Only the facts job reads the new kind.
+
+- **The clock never costs a try for a stop.** It can pass 24 hours during the read. The job then only waits for the next batch.
+- **Each way out closes the mail as `gave_up`** when a file was left out. The ways are the write, a screen with no finance, a late file with no words, and a mail with no text. The unread file can still hold an order.
+- **The guards of §5.1 hold.** The close checks the mark and the mail on the row. An opt-out stores nothing and closes nothing.
+- **A late file has the same rule.** The stored facts stay, and only the other late files wait. After the close, no batch reads a later file of that mail.
+- `drop_files_slow` of the log line counts the files that a closed mail left out.
+
+The limits of a slow file:
+
+- ⚠️ **A part of a PDF.** A PDF that stops after 200 characters or more gives its first pages, with the confidence 0.3. An order on a later page is lost, and no number says so.
+- One clock serves each wait of a mail. A model that did not answer for a day, or a day in Junk, can use the clock up. The file then gets one read before the job leaves it out.
+- At the end, a screen or a model that fails adds a try and clears the clock, as before. The body then waits about 24 hours more. After 3 such tries the mail has no fact.
+- A provider fault keeps the old rule: 72 hours, and then the body is lost.
+- A restart forgets the dict. That costs one more read of each file. The backfill script has its own dict.
+- A second runner that is still on the first read stores its own facts after the close, as in MIQ-9l.
+- The batch reads the mail of the last 24 hours first. So 10 mails of today that wait can hold the backlog back until they are a day old. This order is the one of before.
+- The mails that the job marked before this slice stay marked. No row names them. A second read of old mail is OWNER-GATE, because it costs credits.
+- The Knowledge index has the same defect in its own reader. It is not in this slice.
+
+**The acceptance of MIQ-9r:**
+
+1. The refusal of the child, the kill and the end of the await give `ReaderGaveUp`. A fault in our process gives it too. The words are the ones of before, and the kind is no `ReaderBusy`.
+2. A password, a crash, a bad answer, a flood, too much memory and too many fonts are no `ReaderGaveUp`, and they make no wait.
+3. The route, the drafter, the viewer and the stored text give the kind, the status and the class of before.
+4. A stop makes no call, no fact, no mark and no try. The clock starts, and the mail is in `waiting`. When the reader has time, the next read gives the order of the file and the order of the body, one time each.
+5. A file that always stops: after 24 hours the facts of the body and of the other file are there, with the mark and 3 tries, in one commit. The mail moves from `waiting` to `gave_up`, and `query_insights` says it. The next batch reads nothing.
+6. The clock passes 24 hours during the parse: no try, and the clock stays. A next batch ends the wait. This also holds for a mail with 2 tries.
+7. At the end of the wait, a screen with no finance, a mail with no text and a late file with no words each close as `gave_up`.
+8. A late file that always stops: the stored facts stay, another late file gives its fact, and the mail goes to `gave_up`.
+9. Inside 1 hour the job makes no fetch and no parse for the mail, and the clock runs. After 1 hour it reads the file one time. A new `done` row of the stored text ends the wait inside the hour. The dict holds at most 1,000 files.
+10. An error of a write at the end of the wait stores nothing and closes nothing. An opt-out stores nothing. Another mail on the row gets no mark and no try.
+11. A reader with no slot, or one that did not start, still waits with no clock. A provider fault keeps its rule.
+12. The log line counts the files that were left out and the files that the reader refused. It holds no name and no text.
 
 **The form of the late query.** Each of its two lists of mails is a hash, so no plan compares each file with each mail. These other forms were slow in one case each:
 
@@ -1073,6 +1127,7 @@ With no dates, the route gives the answer of before, byte for byte, and it runs 
 - A mail whose files have no row. An Outlook mail that got its text before MIQ-9i has none until a member opens it. The same is true after the reply drafter fetched the text alone (§5.1a). Task 6724 owns the repair. When the row comes, the mail is in `waiting`.
 - The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
 - ⚠️ The files of a mail above the third one. The job reads at most 3 files in one read, a PDF first and then by name (§5.1a). An order that is only in another file is not in the total, so the total is too low, and none of the three numbers shows it. The fixed text of the tool names the limit of 3 files.
+- A page of a PDF after the place where the reader stopped, when the first pages gave words (MIQ-9r, §5.1a).
 - A mail that the job marked as read while one of its files gave no words.
 - A mail that the job marked before MIQ-9l, when the write of another part of it failed. No count shows it.
 
@@ -1214,6 +1269,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9m | 2 | No write of the facts job lands on another mail that the sync put on the row (§5.1) | HIGH (private mail and a money total) | **Merged 2026-12-24 (PR 5027).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_row_of_another_mail_r8.py` | The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. The next batch gives the order of the new mail. The same holds for a mail with no finance and for a late file. The same mail with an id that comes later keeps its facts | MIQ-9l, MIQ-9i | 6731 |
 | MIQ-9o | 2 | Two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). A scan with the number of a good scan and another amount is in doubt (§5.1) | HIGH (a money total over private mail, the write path) | **Merged 2026-12-25 (PR 5039).** AGENT-SAFE, with no migration. No flip of its own. The scan part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`. A repair of the stored doubles is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | "PO 77" in the text and "PO-77" in the PDF of one mail count once. The number in a later mail joins too, and it takes the equal text of that mail. Each row of the table of forms holds. Another amount, type, currency, company or mailbox makes a second row | MIQ-9k | 6790 |
 | MIQ-9p | 2 | The sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors behind one colleague are two orders, and an invoice that the vendor sends and a colleague forwards is one | HIGH (a money total over private mail, the write path) | **Built, not merged, 2026-12-25.** AGENT-SAFE, with no migration. No flip of its own. A second read of the lost orders, and a repair of the stored doubles, are OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py`, `test_mail_text_linear.py` | A colleague forwards INV-1 of two vendors for one amount, and the total holds both. The vendor sends INV-1 and a colleague forwards it, and the total holds it once. With one proof missing, the count is the one of before. No old key changes. No log and no answer holds the vendor of a header | MIQ-9o | 6793, 6571 |
+| MIQ-9r | 2 | A file that the reader could not finish makes the mail wait, and after 24 hours it costs only its own facts (§5.1a, D-EM-81) | HIGH (a money total over private mail, the write path) | **Built, not merged, 2026-12-27.** AGENT-SAFE, with no migration. No flip of its own. A second read of the old mails is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_attachment_child.py` | An order in a PDF that is too slow on a busy server is in the total after the server has time. A PDF that is always too slow costs its own order only. The answer names the mail while it waits and after the job gave up. The words of the chat and the viewer do not change | MIQ-9i, MIQ-9l, MIQ-9q | 6910 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
@@ -1239,6 +1295,8 @@ On 2026-12-08 the owner answered two questions for the facts job (task 5644): fa
 uv run pytest tests/unit/test_index_completeness.py tests/unit/test_doc_names_resolve.py tests/unit/test_cohesion_map.py -q
 uv run pytest tests/unit/test_mail_intel_eval.py -q
 uv run pytest tests/unit/test_email_attachment_texts_r8.py tests/unit/test_mail_intel_privacy_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_email_insights_job.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_attachment_child.py tests/unit/test_attachment_refusals.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_attachment_backfill_r8.py tests/unit/test_email_part_vectors_r8.py tests/unit/test_email_index_job_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_company_search_sources.py tests/unit/test_company_search_fusion_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_search_meaning.py tests/unit/test_email_search_meaning_r8.py -p no:xdist -rs -q
@@ -1267,12 +1325,14 @@ cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
 | The stored text of a file (MIQ-2) | `apps/services/gateway/gateway/routes/email/transport/attachment_texts.py`, `infra/postgres/796_email_attachment_texts.sql` |
 | The pass over the files of older mail (MIQ-3) | `scripts/backfill_email_attachment_texts.py` |
 | Text and OCR of a file | `packages/acb_skills/acb_skills/attachment_text.py`, `attachment_ocr.py`, `attachment_tools.py` (`parse_bounded`) |
+| The child of each reader, its limits and its faults | `packages/acb_skills/acb_skills/attachment_child.py` |
 | Email search | `apps/services/gateway/gateway/routes/email/transport/search.py` |
 | The embed door | `apps/services/gateway/gateway/kb_index/embed.py` |
 | The retrieval registry and the email source | `apps/services/gateway/gateway/retrieval/sources.py` |
 | The job queue | `apps/services/gateway/gateway/jobs/queue.py` |
 | The chat tools of mail | `apps/agents/agent-email-assistant/agents.py` (`query_inbox`, `read_email_attachment`, `query_insights`) |
 | Facts | `apps/services/gateway/gateway/routes/email/automation/insights_store.py` |
+| The job that reads mail for facts | `apps/services/gateway/gateway/routes/email/automation/insights_job.py` |
 | Connection entities (KG-20) | `apps/services/gateway/gateway/kb_entities/graph_connections.py` |
 | The member purge list | `apps/services/gateway/gateway/routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716) |
 | The backfill script | `scripts/backfill_email_embeddings.py` |
