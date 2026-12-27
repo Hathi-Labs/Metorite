@@ -785,8 +785,20 @@ export default function EmailPage() {
         closeDrawer();
       }
     };
+    // A link to a mailbox (the Reconnect row of the bell) shows its inbox.
+    const onInbox = () => {
+      setAutomationFeature(null);
+      if (isMobile) {
+        setMobileView("inbox");
+        closeDrawer();
+      }
+    };
     window.addEventListener("cc-email-open", onOpen);
-    return () => window.removeEventListener("cc-email-open", onOpen);
+    window.addEventListener("cc-email-inbox", onInbox);
+    return () => {
+      window.removeEventListener("cc-email-open", onOpen);
+      window.removeEventListener("cc-email-inbox", onInbox);
+    };
   }, [isMobile, closeDrawer]);
 
   // When the Assistant "Fix" flow queues a chat prompt, surface the AI chat so

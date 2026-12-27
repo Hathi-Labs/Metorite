@@ -129,6 +129,29 @@ test.describe("The link to one mailbox", () => {
   }
 });
 
+/** The bell sends each click of a row as `cc-in-app-link` (`shell-bell.spec.ts` holds that half). */
+for (const width of [1440, 390]) {
+  test(`${width} px: the Reconnect row leaves an open scene, also when its mailbox is in view`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width, height: 844 });
+    await installMocks(page);
+    await installChat(page);
+    const dead = {
+      ...ACCOUNT, sync_status: "error", sync_error: "Provider authentication failed", needs_reconnect: true,
+    };
+    await page.route("**/api/email/accounts", (r) => r.fulfill({ json: [dead] }));
+    await page.goto(`/email?account=${dead.id}`);
+    const act = page.getByRole("button", { name: /reconnect/i }).first();
+    await expect(act).toBeVisible({ timeout: 90_000 });
+    await page.getByRole("button", { name: width < 768 ? "AI Chat" : "Chat", exact: true }).first().click();
+    await expect(act).toBeHidden();
+    await page.evaluate((href) => {
+      window.dispatchEvent(new CustomEvent("cc-in-app-link", { detail: href }));
+    }, `/email?account=${dead.id}`);
+    await expect(act).toBeVisible();
+  });
+}
+
 /**
  * The email chat answers with a link to mail A. The stream is a `fetch`
  * override inside the page, as in `genui-option-picker.spec.ts`, and the
