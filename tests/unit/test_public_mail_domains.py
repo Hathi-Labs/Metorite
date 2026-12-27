@@ -1,11 +1,11 @@
 """SGN-3 (task 6616): the one copied list of public mail domains.
 
-Spec: ``project-docs/specs/signin_and_joining.md`` §3.7, and §10 risk 5 for the
-age. Code: ``acb_auth/public_mail.py``. Hermetic.
+Spec: ``project-docs/specs/signin_and_joining.md`` §3.7. Code:
+``acb_auth/public_mail.py``. ``test_public_mail_domains_age.py`` holds the age.
+Hermetic.
 """
 from __future__ import annotations
 
-import datetime
 import json
 import subprocess
 import sys
@@ -18,22 +18,14 @@ from acb_auth.public_mail import PUBLIC_MAIL_DOMAINS, domain_of, is_public_mail_
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "packages/acb_auth/acb_auth/public_mail_domains.txt"
-MAX_AGE_DAYS = 180
 
-#: The list of ``access.py`` before SGN-3. Each one stays refused.
+#: The list of ``access.py`` before SGN-3, and the guard of the live queue.
 BEFORE = frozenset("""
 gmail.com googlemail.com outlook.com hotmail.com live.com msn.com yahoo.com
 yahoo.co.in yahoo.co.uk ymail.com icloud.com me.com mac.com aol.com gmx.com
 gmx.net mail.com proton.me protonmail.com pm.me zoho.com yandex.com
 fastmail.com hey.com rediffmail.com
 """.split())  # noqa: SIM905 (one string on purpose)
-
-
-def test_the_copy_is_not_older_than_180_days() -> None:
-    age = (datetime.date.today() - public_mail.COPIED_ON).days
-    assert 0 <= age <= MAX_AGE_DAYS, (
-        f"public_mail_domains.txt is {age} days old. Copy the list again: the steps are in "
-        "scripts/refresh_public_mail_domains.py. A new free mail domain is open to a claim.")
 
 
 def test_the_list_holds_the_old_list_and_the_list_of_the_email_app() -> None:
@@ -43,9 +35,33 @@ def test_the_list_holds_the_old_list_and_the_list_of_the_email_app() -> None:
     assert {"outlook.in", "yahoo.in", "mailinator.com", "10minutemail.com"} <= PUBLIC_MAIL_DOMAINS
 
 
-def test_the_old_name_is_the_same_list() -> None:
-    """``agent-email-assistant/agents.py`` imports it by this name."""
-    assert access._PUBLIC_MAIL_DOMAINS is PUBLIC_MAIL_DOMAINS
+async def test_the_live_queue_keeps_its_own_short_guard(monkeypatch) -> None:
+    """The wide list names some real companies, and no flag covers the queue."""
+    assert access._PUBLIC_MAIL_DOMAINS == BEFORE
+    listed = "samsung.co.in"
+    assert is_public_mail_domain(listed)
+    asked: list[str] = []
+
+    async def one_company(_sql, params):
+        asked.append(params["domain"])
+        return [("org-1",)]
+
+    monkeypatch.setattr(access, "_read_with_no_tenant", one_company)
+    assert await access._organization_for_email(f"a@{listed}") == "org-1"
+    assert await access._organization_for_email("a@gmail.com") is None
+    assert asked == [listed]
+
+
+async def test_a_claim_reads_the_wide_list(monkeypatch) -> None:
+    monkeypatch.setenv("DOMAIN_JOIN_ORGS", "*")
+
+    async def never(*_args):
+        raise AssertionError("a public domain must not reach the database")
+
+    monkeypatch.setattr(access, "_read_with_no_tenant", never)
+    assert await access.companies_open_to_domain("a@mailinator.com") == []
+    with pytest.raises(access.DomainNotClaimable):
+        await access.open_company_to_domain(None, "org-1", "a@mailinator.com")
 
 
 def test_the_head_names_the_source_the_licence_and_the_date() -> None:

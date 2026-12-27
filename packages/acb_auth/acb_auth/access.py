@@ -509,10 +509,22 @@ _ORG_FOR_DOMAIN_SQL = """
 #: Gmail user who ever signed in, learning their addresses. So a public domain
 #: never claims a company, and it never matches one.
 #:
-#: The list is ``public_mail.PUBLIC_MAIL_DOMAINS`` (SGN-3), one copied public
-#: list. The name here stays, because an agent of a live box imports it
-#: (``agent-email-assistant/agents.py``).
-_PUBLIC_MAIL_DOMAINS: frozenset[str] = PUBLIC_MAIL_DOMAINS
+#: ⚠️ This is the guard of the LIVE queue, for the old column. Each CLAIM uses
+#: the wide list, ``public_mail.PUBLIC_MAIL_DOMAINS`` (SGN-3), so no claim row
+#: holds a public domain. The wide list also names some real companies. So the
+#: queue must not read it before an operator compares ``organization.domain``
+#: with the list (``signin_and_joining.md`` §3.7). ``agent-email-assistant``
+#: imports this name. Add a host to the wide list, never here.
+_PUBLIC_MAIL_DOMAINS: frozenset[str] = frozenset({
+    "gmail.com", "googlemail.com",
+    "outlook.com", "hotmail.com", "live.com", "msn.com",
+    "yahoo.com", "yahoo.co.in", "yahoo.co.uk", "ymail.com",
+    "icloud.com", "me.com", "mac.com",
+    "aol.com", "gmx.com", "gmx.net", "mail.com",
+    "proton.me", "protonmail.com", "pm.me",
+    "zoho.com", "yandex.com", "fastmail.com", "hey.com",
+    "rediffmail.com",
+})
 
 
 async def _organization_for_email(email: str) -> str | None:
@@ -529,7 +541,7 @@ async def _organization_for_email(email: str) -> str | None:
     :data:`_PUBLIC_MAIL_DOMAINS`. The check happens BEFORE the query, so a row
     claiming ``gmail.com`` cannot route even once.
     """
-    domain = domain_of(email)
+    domain = email.rpartition("@")[2].strip().lower()
     if not domain:
         return None
     if domain in _PUBLIC_MAIL_DOMAINS:
@@ -628,7 +640,7 @@ async def companies_open_to_domain(email: str) -> list[dict[str, str]]:
     caller must not read "no company" from a database that is down.
     """
     domain = domain_of(email)
-    if not domain or domain in _PUBLIC_MAIL_DOMAINS:
+    if not domain or domain in PUBLIC_MAIL_DOMAINS:
         return []
     listed = domain_join_orgs()
     if not listed:
@@ -661,7 +673,7 @@ async def open_company_to_domain(session: Any, org_id: str, email: str) -> list[
     claim the same domain (§3.6). Raises :class:`DomainNotClaimable`.
     """
     domain = domain_of(email)
-    if not domain or domain in _PUBLIC_MAIL_DOMAINS:
+    if not domain or domain in PUBLIC_MAIL_DOMAINS:
         raise DomainNotClaimable(domain or "")
     from sqlalchemy import text
 
