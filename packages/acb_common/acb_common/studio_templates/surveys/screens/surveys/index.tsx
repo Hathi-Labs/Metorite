@@ -6,8 +6,8 @@ import {
 import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  MAX_FILES, MAX_NEW_PHOTOS, NO_VIEWER, afterPlan, askedCode, boxOf, changeDone, changePlan, changedSince, checkOf, clearBox, copyOf, createdId, distinct, draftOf, draftProblems,
-  earlyText, editFormOf, editProblems, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
+  MAX_FILES, NO_VIEWER, afterPlan, askedCode, boxOf, changeDone, changePlan, changedSince, checkOf, clearBox, copyOf, createdId, distinct, draftOf, draftProblems,
+  earlyText, editFormOf, editProblems, editable, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, photoLimit, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
   surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workMoved, workText, words,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type SurveyForm, type SurveyRow, type Work,
 } from "./data";
@@ -173,6 +173,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   // The save waits for the file, so a survey never goes without its photo.
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
+  const [pickAt, setPickAt] = useState("");
   // A pick that the member skipped or left has an older number, and its file is dropped.
   const pickRun = useRef(0);
   const picks = useRef(0);
@@ -444,7 +445,15 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const pickFile = (item = "") => {
     if (!door.pickFile || picking || uploading.current || busy || !open || !myEmail) return;
     const photo = open.mode === "view";
-    if (photo ? sample || !takes(open.form, "work") || held.current.work.photos.length >= MAX_NEW_PHOTOS : open.edit.files.length >= MAX_FILES) return;
+    if (photo ? sample || !takes(open.form, "work") : open.edit.files.length >= MAX_FILES) return;
+    // Each refusal shows at the button that asked.
+    setPickAt(item);
+    setPickError(null);
+    const limit = photo ? photoLimit(open.form, held.current.work) : "";
+    if (limit) {
+      setPickError(limit);
+      return;
+    }
     if (photo && !hasRoom(open.form, noBoxes(), held.current, author(), 1)) {
       setFull(item || "photo");
       return;
@@ -609,6 +618,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (openRun.current === at) {
         setTried(null);
         setFull("");
+        setPickError(null);
         if (draft && next) setBoxes((b) => fitBoxes(clearBox(b, draft), next));
       }
       const lostFile = showAfter(next, id, at, !!draft && (boxOf(draft.action) === "work" || draft.action === "solve"));
@@ -709,7 +719,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   ) : myEmail ? (
     <>
       <Button variant="ghost" size="sm" icon="Copy" disabled={busy || !loaded} onClick={() => leave(() => startNew(copyOf(open.form, today), true))}>Plan one like this</Button>
-      {sample || !isLive(open.form) || open.form.status === "in review" ? null : <Button variant="secondary" size="sm" icon="Pencil" disabled={busy} onClick={() => leave(() => {
+      {sample || !editable(open.form) ? null : <Button variant="secondary" size="sm" icon="Pencil" disabled={busy} onClick={() => leave(() => {
         const edit = editFormOf(open.form);
         setOpen({ mode: "edit", edit, before: edit, survey: open.form, copied: false });
       })}>Edit</Button>}
@@ -883,7 +893,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   );
 
   const back = open?.mode === "edit" ? open.survey : null;
-  const pickProps = { door, picking, pickError, onPick: pickFile, onSkipPick: dropPick };
+  const pickProps = { door, picking, pickError, pickAt, onPick: pickFile, onSkipPick: dropPick };
   const detailPage = open ? (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">

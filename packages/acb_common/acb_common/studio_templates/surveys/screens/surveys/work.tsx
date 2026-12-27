@@ -3,10 +3,10 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Badge, Button, Card, CardContent, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, Textarea } from "@cc/ui/blocks";
 
 import {
-  FULL, MAX_ITEMS, MAX_NEW_PHOTOS, MAX_PHOTOS, MAX_READINGS, MAX_SHORT, answerText, answered, labelKey, lacks, newKey, nextAt, putOn, readingBox, realWork, shownChecks, stillOpen, without, words, workCount, workText,
+  FULL, MAX_ITEMS, MAX_READINGS, MAX_SHORT, answerText, answered, labelKey, lacks, newKey, nextAt, photoLimit, putOn, readingBox, realWork, shownChecks, stillOpen, without, words, workCount, workText,
   type Boxes, type NewPhoto, type NewReading, type Photo, type Reading, type ReadingBox, type ShotBox, type ShownCheck, type SurveyForm, type Work,
 } from "./data";
-import { Field, Hint, InView, PickButton, StoredFile, Wrong, errorProps, type Pick } from "./editor";
+import { Field, Hint, InView, PickButton, PickState, StoredFile, Wrong, errorProps, type Pick } from "./editor";
 import { ANSWERS, UNITS, answerLabel, plural, sizeText, typedValue, whenText } from "./surveying";
 
 export type Tab = "checklist" | "measure" | "photos" | "finish";
@@ -79,6 +79,7 @@ function SaveBar(props: WorkProps & { work: Work; top?: boolean }) {
       </div>
       {count && !sample ? <Hint>It stays on this page only. A reload of the page or a closed app loses it, so save before you leave.</Hint> : null}
       <Full {...props} />
+      {props.tab === "photos" || (props.tab === "checklist" && shownChecks(form, work).some((c) => c.id === props.pickAt)) ? null : <PickState {...props} />}
       <SaveErrors problems={problems} />
     </div>
   );
@@ -134,7 +135,7 @@ function ChecklistTab(props: TabProps) {
           <ul className="flex flex-col gap-2" aria-label="Answered items">
             {rest.map((c) => (
               <li key={c.id}>
-                {c.fresh || changing.includes(c.id) ? <ItemCard {...props} item={c} /> : (
+                {c.fresh || changing.includes(c.id) || (props.pickAt === c.id && (props.picking || props.pickError)) ? <ItemCard {...props} item={c} /> : (
                   <AnswerRow item={c}><Button variant="ghost" size="sm" aria-label={`Change ${c.label}`} onClick={() => setChanging((l) => [...l, c.id])}>Change</Button></AnswerRow>
                 )}
               </li>
@@ -220,6 +221,7 @@ function ItemCard(props: TabProps & { item: ShownCheck }) {
         {shots ? <span className="text-xs text-muted-foreground">{plural(shots, "photo", "photos")}</span> : null}
         {item.fresh ? <span className="text-xs text-muted-foreground">Not saved yet</span> : null}
       </div>
+      {props.pickAt === item.id ? <PickState {...props} /> : null}
       <Full {...props} at={item.id} />
     </div>
   );
@@ -263,6 +265,7 @@ function MeasureTab(props: TabProps) {
   const box = useRef<HTMLDivElement>(null);
   const focus = (id: string) => box.current?.querySelector<HTMLInputElement>(`#${id}`)?.focus();
   const add = () => {
+    if (full) return;
     const number = typedValue(value);
     const bad = { label: label.trim() ? undefined : "Say what you measured.", value: number === null ? "Enter a number, such as 12.5. Use a point for the decimals." : undefined };
     setError(bad);
@@ -383,14 +386,13 @@ function PhotosTab(props: TabProps) {
   const setNew = (p: NewPhoto, change: Partial<ShotBox>) => onWork((w) => ({ ...w, photos: w.photos.map((x) => (x.key === p.key ? { ...x, ...change } : x)) }), p.key);
   const shotBox = (p: Photo): ShotBox => ({ label: p.label, item: p.item, of: form.checks.find((c) => c.id === p.item)?.label ?? "" });
   const undo = (p: Photo) => onWork((w) => ({ ...w, photoFixes: without(w.photoFixes, p.id), photoDrops: w.photoDrops.filter((d) => d !== p.id) }));
-  const many = form.last.photos + work.photos.length >= MAX_PHOTOS;
-  const full = many || work.photos.length >= MAX_NEW_PHOTOS;
+  const full = photoLimit(form, work);
   if (sample) return <p className="text-sm text-muted-foreground">A sample takes no photo. On your own survey you add photos here, each with its words and its item.</p>;
   return (
     <>
-      <PickButton {...props} label="Add a photo" full={full} big />
+      <PickButton {...props} pickError={props.pickError === full ? null : props.pickError} label="Add a photo" full={!!full} big />
       <Full {...props} at="photo" />
-      {full ? <Hint>{many ? `A survey holds at most ${MAX_PHOTOS} photos, with the ones that were taken out.` : `One save takes ${MAX_NEW_PHOTOS} new photos. Save now, then add more.`}</Hint> : null}
+      {full ? <Hint>{full}</Hint> : null}
       {!form.photos.length && !work.photos.length ? <p className="text-sm text-muted-foreground">No photo yet. An item of the checklist has its own photo button too.</p> : (
         <ul className="flex flex-col gap-2" aria-label="Photos">
           {[...work.photos].reverse().map((p) => (

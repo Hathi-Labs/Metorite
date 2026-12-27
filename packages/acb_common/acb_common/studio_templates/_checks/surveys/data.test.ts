@@ -346,6 +346,9 @@ export default function tests({ test, expect }: TestKit): void {
     expect([sameStored(v, worked), relocked(mine, worked, v).checks.map((c) => [c.label, !!c.locked])]).toEqual([true, [["Fence", true], ["Ladder", true], ["Water", true]]]);
     const moved = survey({ phone: "1", line_count: 2 }, { lines: [line(2), line(1)] });
     expect(staleNotice(w, "refused", settle([], moved, null), moved).keep).toBe(false);
+    // Mutation: keep the editor on each status. The next Save would then change a survey that is in review or accepted.
+    const ends = ["in review", "accepted", "cancelled", "sent back"].map((status) => { const s = survey({ status, line_count: 2 }, { checks: ANSWERED, lines: [line(2), line(1)] }); return staleNotice(w, "before", settle([], s, null), s); });
+    expect(ends.map((e) => [e.keep, !!e.notice.text?.includes("It takes no edit now, so your typed edits are not kept.")])).toEqual([[false, true], [false, true], [false, true], [true, false]]);
     // The first try landed while the second one was on its way.
     const twice = staleNotice(w, "refused", settle([{ plan }], landed, null), landed);
     expect([twice.keep, twice.notice.text?.startsWith("Your earlier change is stored: the details.")]).toEqual([false, true]);

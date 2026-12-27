@@ -2333,10 +2333,12 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **Planned again.** A cancelled survey that is planned again loses its start, its finish, its review and its reason. The history keeps them, so the report never says the day of the first visit.
 - **A lost answer.** The page looks for the line of the Save before it sends one more. What is stored leaves the page, and what the member changed after it stays. So no answer, measurement or photo goes out twice.
 - **The text of the report.** It holds the checklist, the measurements and the problems. It holds no email, no note of the team and no reason of the review. The app sends nothing, and it says so.
-- **The size of the app.** An installed app holds at most 256 KiB of files, and its own tests count. This app uses about 238 KiB, so a member can add about 18 KiB. The measure is the bytes of the files as JSON text, as the store counts them. Most of its tests stand in `studio_templates/_checks/surveys/`, which no install takes. `referenceApps.test.ts` runs them.
+- **The size of the app.** An installed app holds at most 256 KiB of files, and its own tests count. This app uses about 240 KiB, so a member can add about 16 KiB. The measure is the bytes of the files as JSON text, as the store counts them. Most of its tests stand in `studio_templates/_checks/surveys/`, which no install takes. `referenceApps.test.ts` runs them.
 - **The limits of the lists.** The page reads 2,000 open surveys, the newest 500 closed ones and 500 open problems. It says when a list is cut. A survey number still opens any survey.
 - **The other limits.** One load of the page takes 20 files, and the page says so. The approval card shows a changed row by its id, and by its words beside it. The customer is text, as in STU-CF-EX-12. The frame opens no phone and no map. The app cannot read the members, so a surveyor who is not in the list is a typed email. The app tells nobody about a plan or a review.
-- **The skill.** The chat finds surveys, problems, measurements and photos. It sends the member to the app for a change.
+- **A photo of an item.** The wait, a failed upload and a full list show at the item whose button asked. A full list says why no photo goes in. Fence: `surveyPhotoButton.test.ts`.
+- **An open editor.** It closes when the survey is in review, accepted or cancelled, and the page says that the edits are not kept.
+- **The skill.** The chat finds surveys, problems and measurements. It sends the member to the app for a change.
 - **Fence.** `test_studio_templates_r8.py` holds a save of 49 lines, the finish rule, the slot and the files, on a click and on a card. The tests of the app and `_checks/surveys/` hold the days, the lists, the sizes, the writes and the lost answers. `merge.test.ts` meets 8 kinds of unsaved work with 18 changes of another member.
 
 ### Group BRAIN — Studio apps join the company brain (task 6529)

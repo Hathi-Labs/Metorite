@@ -708,6 +708,10 @@ export function hasRoom(v: SurveyForm, old: Boxes, next: Boxes, by: Author, uplo
   return (b.rows <= MAX_CHANGES - uploads || b.rows <= a.rows) && (b.photos <= MAX_NEW_PHOTOS || b.photos <= a.photos) && (b.bytes + spare <= MAX_BYTES || (spare ? b.bytes < a.bytes : b.bytes <= a.bytes));
 }
 
+/** Why no new photo goes in, or "". */
+export const photoLimit = (v: Pick<SurveyForm, "last">, work: Work): string => (v.last.photos + work.photos.length >= MAX_PHOTOS ? `A survey holds at most ${MAX_PHOTOS} photos, with the ones that were taken out.`
+  : work.photos.length >= MAX_NEW_PHOTOS ? `One save takes ${MAX_NEW_PHOTOS} new photos. Save now, then add more.` : "");
+
 export const FULL = "This page holds as much as one save can take. Save now, then go on.";
 
 // ── a change of a survey
@@ -740,6 +744,8 @@ export function allows(v: Standing, action: Action): boolean {
   return v.status === "in review" || v.status === "accepted";
 }
 
+/** True when the editor may change it. A survey in review, or a closed one, keeps what the review reads. */
+export const editable = (v: Pick<Standing, "status">): boolean => isLive(v) && v.status !== "in review";
 export const takes = (v: Standing, box: BoxId): boolean => allows(v, box === "work" ? "save" : box);
 
 const planDay = (v: Standing): string => (isLive(v) ? v.day : "");
@@ -1136,6 +1142,7 @@ const SHOWN_NOW = "The connection dropped during your last change. The page now 
 const LOOKS_FIRST = "Try again: the page looks for it first, so it is not stored twice.";
 const KEPT = "What you did not save is still here.";
 const EDITS_GONE = "Your typed edits are not kept. Edit it again if it still needs your change.";
+const NO_EDIT = "It takes no edit now, so your typed edits are not kept.";
 
 /**
  * A save takes the place of the change of another member, so the page names what both changed, with their value. `mine`: the
@@ -1189,13 +1196,13 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     return { held: true, keep: false, notice: { tone: "success", title: `Your change to ${name} is stored`, text: words("The connection dropped during it.", now, apart, gone) } };
   }
   // An edit writes the boxes of the editor only. So it stays open when none of them moved, and one more press saves it.
-  const keep = !draft && !ends.mine.some((one) => !one.draft) && sameStored(w.before, fresh);
+  const keep = !draft && editable(fresh) && !ends.mine.some((one) => !one.draft) && sameStored(w.before, fresh);
   // The place is too old to read. The change can be stored, so its boxes start empty.
   const hidden = [...ends.unknown.map((one) => lineText(one.plan)), ends.own === "unknown" ? lineText(w.plan) : ""].find(Boolean);
   const typed = typedIn(left, fresh).some((b) => takes(fresh, b));
   // An item that somebody answered while the editor was open keeps its words, so a typed change of it goes away.
   const fixed = ((w.plan.args.data as { checks?: { id?: string; data: RawRow }[] }).checks ?? []).flatMap((r) => editFormOf(fresh).checks.filter((c) => c.locked && c.id === r.id && (r.data.removed || r.data.label !== c.label))).map((c) => c.label);
-  const keptText = !draft ? (keep ? words("Your edits are still here, and they are not saved yet.", fixed.length ? `${fixed.length === 1 ? "This item has an answer now, so its words stay" : "These items have an answer now, so their words stay"}: ${names(fixed)}.` : "", "Save them again.") : EDITS_GONE)
+  const keptText = !draft ? (keep ? words("Your edits are still here, and they are not saved yet.", fixed.length ? `${fixed.length === 1 ? "This item has an answer now, so its words stay" : "These items have an answer now, so their words stay"}: ${names(fixed)}.` : "", "Save them again.") : editable(fresh) ? EDITS_GONE : NO_EDIT)
     : hidden ? `Look in the history for this change: ${hidden}.` : typed ? KEPT : ends.mine.length ? "It does not go out twice." : "";
   const open = ends.own === "absent" || ends.absent.length > 0;
   const already = draft && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";

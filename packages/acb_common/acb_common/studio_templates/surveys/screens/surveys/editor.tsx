@@ -46,6 +46,8 @@ export interface Pick {
   door: StudioDataDoor;
   picking: boolean;
   pickError: string | null;
+  /** The item of the checklist whose button asked for the file, or "". */
+  pickAt: string;
   /** Asks the page for a file. The editor takes a drawing, and the page of a survey takes a photo for an item, or for no item. */
   onPick: (item?: string) => void;
   onSkipPick: () => void;
@@ -279,6 +281,14 @@ function Drawings(props: EditorProps) {
   );
 }
 
+const Waiting = () => <p role="status" className="text-xs text-muted-foreground">Waiting for the file. A save waits for it too.</p>;
+
+/** The wait and the error of a pick, away from the button of the photo page. */
+export function PickState({ picking, pickError, onSkipPick }: Pick) {
+  if (picking) return <div className="flex flex-wrap items-center gap-2"><Waiting /><Button variant="ghost" size="sm" onClick={onSkipPick}>Skip this file</Button></div>;
+  return pickError ? <InView on={pickError}><Wrong text={pickError} /></InView> : null;
+}
+
 export function PickButton(props: Pick & { label: string; full: boolean; big?: boolean }) {
   const { picking } = props;
   if (typeof props.door.pickFile !== "function") return <Hint>This page cannot attach a file here. File uploads are off for this workspace, or this is a test view of the app.</Hint>;
@@ -288,7 +298,7 @@ export function PickButton(props: Pick & { label: string; full: boolean; big?: b
         <Button variant="secondary" size={props.big ? "md" : "sm"} icon={props.big ? "Camera" : "Paperclip"} className={props.big ? "h-11 flex-1" : undefined} loading={picking} disabled={picking || props.full} onClick={() => props.onPick()}>{props.label}</Button>
         {picking ? <Button variant="ghost" size="sm" onClick={props.onSkipPick}>Skip this file</Button> : null}
       </div>
-      {picking ? <p role="status" className="text-xs text-muted-foreground">Waiting for the file. A save waits for it too.</p> : null}
+      {picking ? <Waiting /> : null}
       <Wrong text={props.pickError} />
     </>
   );
