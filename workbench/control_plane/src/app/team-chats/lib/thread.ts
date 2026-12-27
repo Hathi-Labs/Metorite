@@ -69,6 +69,12 @@ export function messageView(m: ChatMessage): MessageView {
 
   const [first, ...rest] = m.body.split("\n");
   const line = first.trim().toLowerCase();
+  if (m.file) {
+    // The live number sends the caption alone, and no line of the phone. Some
+    // phones send the name again as the caption, and only that line goes.
+    const again = line !== "" && line === m.media_name?.trim().toLowerCase();
+    return { quiet: null, icon: null, text: (again ? rest.join("\n") : m.body).trim() };
+  }
   const placeholder = Object.hasOwn(PLACEHOLDERS, line) ? PLACEHOLDERS[line] : null;
   // The phone writes the name of the file on the first line. The rest is a caption.
   const named = m.media_name !== null && line.includes(m.media_name.toLowerCase());

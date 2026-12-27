@@ -1079,7 +1079,7 @@ async def test_a_count_that_answers_503_still_writes_every_message(core) -> None
     every = {i for f in _THREE for i in graph.ids(f)}
     assert every <= {pid for _, pid in core.upserts}
     [(_, done)] = _stmts(core.log, "import_phase = 'done'")
-    assert done == {"id": "acc-1"}
+    assert set(done) == {"id", "floor"} and done["id"] == "acc-1"
 
 
 # ── 3. The catch-up after a pause (hermetic, real Outlook) ─────────────────

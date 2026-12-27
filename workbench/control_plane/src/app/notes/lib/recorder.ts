@@ -23,7 +23,7 @@ export interface RecorderCallbacks {
   /** A live caption arrived (Deepgram streaming) — best-effort, may never fire. */
   onCaption?: (c: LiveCaption) => void;
   /** Live captions aren't available; recording continues via the batch path. */
-  onLiveUnavailable?: (reason: string) => void;
+  onLiveUnavailable?: (reason: string, refused?: boolean) => void;
   /** The page was hidden (screen off / app switched) or shown again while
    *  recording. Mobile browsers suspend capture in the background, so the UI
    *  uses this to warn the user to keep the app open. */
@@ -236,9 +236,13 @@ export class MeetingRecorder {
    *  configured STT provider (AssemblyAI, or Deepgram as fallback). */
   private async setupLive(): Promise<void> {
     if (!this.audioCtx || !this.stream || this.stopping) return;
+    let refusedForGood = false;
     const live = new LiveTranscription({
       onCaption: (c) => this.cb.onCaption?.(c),
-      onUnavailable: (r) => this.cb.onLiveUnavailable?.(r),
+      onUnavailable: (r, refused) => {
+        refusedForGood = !!refused;
+        this.cb.onLiveUnavailable?.(r, refused);
+      },
     });
     const ok = await live.start(this.meetingId);
     if (!ok || this.stopping || !this.audioCtx || !this.stream) {
@@ -246,7 +250,7 @@ export class MeetingRecorder {
       // Refused because nothing is reading the stream (copilot off) — retry
       // periodically so switching the copilot ON mid-meeting starts captions
       // rather than requiring a restart. Recording is unaffected either way.
-      this.scheduleLiveRetry();
+      if (!refusedForGood) this.scheduleLiveRetry();
       return;
     }
     this.live = live;
