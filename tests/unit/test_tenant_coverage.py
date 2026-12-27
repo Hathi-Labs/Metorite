@@ -1274,6 +1274,20 @@ def test_the_studio_org_gauge_is_tenant_scoped() -> None:
     assert "ALTER TABLE studio_org_usage FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_seat_waiting_table_is_tenant_scoped() -> None:
+    """WS-SGN SGN-7 (``signin_and_joining.md`` §4.5). A row names a member of
+    one organization who waits for a seat. The table may not be exempt, and
+    the committed policy phase must carry it (R5)."""
+    gen = _generator()
+    assert "seat_waiting" in gen.discover_tables()
+    assert "seat_waiting" not in gen.EXEMPT
+    assert "seat_waiting" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE seat_waiting FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_goal_record_table_is_tenant_scoped() -> None:
     """WS-WEB WEB-10 (``web_research.md`` §6). A goal record holds the
     objective of one member of one organization. The table may not be

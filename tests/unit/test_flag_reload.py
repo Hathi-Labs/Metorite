@@ -390,6 +390,7 @@ _READERS = {
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
+    "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),
     "SIMILAR_TASKS_ORGS": ("gateway.routes.projects.flags", "similar_tasks_allowed"),
     "STT_LIFECYCLE_ORGS": ("gateway.routes.notes.stt_gate", "lifecycle_gate_on"),
     "STUDIO_APP_EXPORTS_ORGS": ("gateway.routes.studio.flags", "app_exports_allowed"),
