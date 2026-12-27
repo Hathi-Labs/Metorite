@@ -716,6 +716,10 @@ async def test_a_withdraw_in_a_session_of_another_tenant_takes_nothing(world) ->
         assert await access.withdraw_company_domains(db, p.org_a) == []
         assert await access.withdraw_company_domains(db, p.org_b) == []
     assert len(world.rows()) == 1
+    # The other layer, alone: a wrong org id takes nothing from the bound company.
+    async with tenant_engine_scope(url), tenant_session(p.org_a) as db:
+        assert await access.withdraw_company_domains(db, p.org_b) == []
+    assert len(world.rows()) == 1
 
 
 async def test_the_flag_off_keeps_the_claims_from_a_withdraw(world, flag) -> None:
