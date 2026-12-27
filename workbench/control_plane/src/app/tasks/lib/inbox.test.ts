@@ -79,7 +79,7 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     const sidebar = read("components/ListsSidebar.tsx");
     expect(sidebar).toMatch(/scoped\.inbox = inboxCount\(items\)/);
     const view = read("components/InboxView.tsx");
-    expect(view).toMatch(/const allRows = useMemo\(\(\) => inboxRows\(items\)\.filter\(\(i\) => !\(filing\?\.ids \?\? \[filing\?\.id\]\)\.includes\(i\.id\)\), \[items, filing\]\)/);
+    expect(view).toMatch(/const allRows = useMemo\(\s*\(\) => inboxRows\(items\)\.filter\(\(i\) => !sending\.has\(i\.id\) && !\(filing\?\.ids \?\? \[filing\?\.id\]\)\.includes\(i\.id\)\),\s*\[items, filing, sending\],/);
     expect(view).toMatch(/\{allRows\.length\} \{TASK_WORDS\.toSort\}/);
     // The view-count rule of the store agrees: INBOX, not tickled, not archived.
     expect(viewCounts(ITEMS).inbox).toBe(inboxCount(ITEMS));
@@ -103,8 +103,8 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     expect(view).toMatch(/const hasRows = allRows\.length > 0;/);
     // Continuity P3: one shared box draws both empty states, and `empty` is
     // what picks "Inbox zero" over "the filter hid everything".
-    expect(view).toMatch(/\) : !hasRows \|\| visible\.length === 0 \? \(/);
-    expect(view).toMatch(/<InboxEmptyState empty=\{!hasRows\}/);
+    expect(view).toMatch(/\) : !hasRows \|\| visible\.length === 0 \|\| cards \? \(/);
+    expect(view).toMatch(/<InboxEmptyState\s+empty=\{!hasRows \|\| cards\}/);
     expect(view).toMatch(/\{\(hasRows \|\| tickler\.length > 0\) && \(/);
     expect(view).not.toMatch(/FromProjectsGroup/);
   });

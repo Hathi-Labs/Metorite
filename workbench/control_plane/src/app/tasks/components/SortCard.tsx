@@ -275,7 +275,7 @@ function SortCard({ item, kind, paused, onAct, onDetails }: {
       role="group"
       aria-label={item.title}
       data-testid="sort-card"
-      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 focus:outline-none max-sm:flex-1 sm:p-6"
+      className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:flex-1 sm:p-6"
     >
       <div className="text-xs text-muted-foreground">
         <InboxOrigin item={item} kind={kind} />
