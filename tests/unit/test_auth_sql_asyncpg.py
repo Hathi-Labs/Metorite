@@ -173,14 +173,29 @@ def _cases() -> list[tuple[str, str, dict]]:
         ),
         # H-118 — the domain → organization lookup that decides WHICH tenant a
         # knock joins. In production it runs on an UNBOUND session, because the
-        # knock has no tenant yet; that is legal only because `organization` is
-        # the one table carrying no row-level security. A domain nobody claims
-        # is the ordinary answer, so the zero-row path is what this exercises.
+        # knock has no tenant yet. That is legal because `organization` carries
+        # no row-level security, and the policy of `organization_domain`
+        # (SGN-3) opens SELECT. A domain nobody claims is the ordinary answer,
+        # so the zero-row path is what this exercises.
         (
             "access._ORG_FOR_DOMAIN_SQL",
             A._ORG_FOR_DOMAIN_SQL,
             {"domain": "no-such-domain.invalid"},
         ),
+        # SGN-3: the claims of a company domain. `companies_open_to_domain`
+        # binds a bool and a list of text, so asyncpg must know both types.
+        (
+            "access._JOIN_ORGS_FOR_DOMAIN_SQL",
+            A._JOIN_ORGS_FOR_DOMAIN_SQL,
+            {"domain": "no-such-domain.invalid", "every": False, "orgs": [NOWHERE]},
+        ),
+        ("access._OPEN_DOMAINS_SQL", A._OPEN_DOMAINS_SQL, {"org": ORG}),
+        (
+            "access._OPEN_DOMAIN_SQL",
+            A._OPEN_DOMAIN_SQL,
+            {"org": ORG, "domain": "acme.example"},
+        ),
+        ("access._CLOSE_DOMAINS_SQL", A._CLOSE_DOMAINS_SQL, {"org": ORG}),
         (
             "access._MIRROR_ORG_BY_SLUG_SQL",
             A._MIRROR_ORG_BY_SLUG_SQL,

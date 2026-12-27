@@ -853,6 +853,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
 
+    # ── A late Approve of a forward or draft card (task 5668, email §18.9.2) ─
+    #
+    # CHAT_LATE_FORWARD_DRAFT_SEND_ORGS: a comma list of organization ids, or
+    # `*`. Empty: off, the default, and the cards "Forward this email?" and
+    # "Send this draft?" are as before. On, the tool records what the card
+    # sends before the card (`POST /email/send-card/*`), and a late APPROVE of
+    # the parked card sends that record once (`late_card.act_parked_card`).
+    # On, each send of the email app writes the member's sent-mail mark, as
+    # with CHAT_LATE_PLAIN_SEND_ORGS. It needs `CHAT_DURABLE_ASKS`, and it does
+    # not need CHAT_LATE_PLAIN_SEND_ORGS. The one reader is
+    # `acb_skills.reply_card.late_forward_draft_send_on`, and it fails closed.
+    # A SIGHUP applies a change with no restart. A value on a box is the gate
+    # `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_forward_draft_send.py,
+    # tests/unit/test_late_forward_draft_send_r8.py.
+    chat_late_forward_draft_send_orgs: str = ""
+
     # ── A late Approve of the plain send card (task 6226, email §18.9.2) ─────
     #
     # CHAT_LATE_PLAIN_SEND_ORGS: a comma list of organization ids, or `*`.
@@ -1946,6 +1963,24 @@ class FlagRegistry(BaseSettings):
     # reload applies a change (`gateway/flag_reload.py`). Fence:
     # tests/unit/test_decisions.py.
     decisions_orgs: str = ""
+
+    # ── Join a company by its mail domain (WS-SGN SGN-3, signin_and_joining.md
+    #    §4.2 and §7) ─────────────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an owner sees "Who can join" on Settings, and the join
+    # of SGN-4 can list the company. Off, `/admin/organization/domain-join`
+    # answers 404, and a claim that is on opens the company to nobody. `*` also
+    # works while signup is on: a new company is the first user of the join.
+    # ⚠️ Two conditions before a flip on a box. `SIGNIN_LANDING_ENABLED` is on
+    # first, because the claim trusts the address of the session, and only the
+    # landing proves it. SGN-4 is live first, or the control promises a join
+    # that does not work. The one reader is `acb_common.domain_join_flag`. A
+    # SIGHUP reload applies a change. It decides who becomes a member, so only
+    # the owner flips it, and Ishaan for Aroh.
+    # Fences: tests/unit/test_organization_domain_route.py and
+    # tests/unit/test_flag_reload.py.
+    domain_join_orgs: str = ""
 
     # RX-5: DUE_PUSH_ORGS lists the org ids whose members get the morning
     # summary push of due tasks. `*` opens every org. Empty opens none. It
@@ -4291,6 +4326,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes
+    domain_join_orgs
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs

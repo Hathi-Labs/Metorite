@@ -344,6 +344,7 @@ _READERS = {
     "CRM_TAX_ID_TERM_ORGS": ("gateway.routes.crm.flags", "tax_id_term_allowed"),
     "CRM_TOUCH_ORGS": ("gateway.routes.crm.flags", "touch_allowed"),
     "CRM_VALUE_GROUPS_ORGS": ("gateway.routes.crm.flags", "value_groups_allowed"),
+    "DOMAIN_JOIN_ORGS": ("acb_common.domain_join_flag", "domain_join_allowed"),
     "EMAIL_APPROVAL_ASK_ORGS": (
         "gateway.routes.email.automation.approval_ask", "approval_ask_on",
     ),
@@ -821,6 +822,26 @@ def test_chat_late_plain_send_orgs_reloads_and_its_reader_follows(env, monkeypat
     assert late_plain_send_on("acme")
     assert not late_plain_send_on("globex")
     assert not late_plain_send_on("")
+
+
+def test_chat_late_forward_draft_send_orgs_reloads_and_its_reader_follows(
+    env, monkeypatch,
+) -> None:
+    """Task 5668, email_app_master_plan.md §18.9.2. The reload list holds the
+    key, and the one reader of the late Send of a forward or draft card sees a
+    change with no restart. It turns no other late Send on."""
+    from acb_skills.reply_card import late_forward_draft_send_on, late_plain_send_on
+
+    assert fr.reloadable("CHAT_LATE_FORWARD_DRAFT_SEND_ORGS")
+    monkeypatch.setenv("CHAT_LATE_FORWARD_DRAFT_SEND_ORGS", "")
+    get_settings.cache_clear()
+    assert not late_forward_draft_send_on("acme")
+    env(**{**_START, "CHAT_LATE_FORWARD_DRAFT_SEND_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CHAT_LATE_FORWARD_DRAFT_SEND_ORGS",)
+    assert late_forward_draft_send_on("acme")
+    assert not late_forward_draft_send_on("globex")
+    assert not late_forward_draft_send_on("")
+    assert not late_plain_send_on("acme")
 
 
 def test_chat_join_shadow_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

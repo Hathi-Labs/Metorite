@@ -31,10 +31,7 @@ import { TaskFocusModal } from "./components/TaskFocusModal";
 import { ReclarifyModal } from "./components/ReclarifyModal";
 import { UndoToast } from "./components/UndoToast";
 import { StagePromptHost } from "./components/StagePromptHost";
-import { SyncFailureToast } from "./components/SyncFailureToast";
 import { JoinedToast } from "./components/JoinedToast";
-import { PromoteToast } from "./components/PromoteToast";
-import { PromoteHost } from "./components/PromoteHost";
 import { DeleteConfirmModal } from "./components/DeleteConfirmModal";
 import { SchedulePopup } from "./components/SchedulePopup";
 import { EliminatePopup } from "./components/EliminatePopup";
@@ -335,10 +332,7 @@ function TasksPageBody() {
         <ReclarifyModal />
         <UndoToast />
         <StagePromptHost />
-        <SyncFailureToast />
         <JoinedToast />
-        <PromoteToast />
-        <PromoteHost />
         <DeleteConfirmModal />
         <SchedulePopup />
         <EliminatePopup />
@@ -477,10 +471,7 @@ function TasksPageBody() {
       <ReclarifyModal />
       <UndoToast />
       <StagePromptHost />
-      <SyncFailureToast />
       <JoinedToast />
-      <PromoteToast />
-      <PromoteHost />
       <DeleteConfirmModal />
       <SchedulePopup />
       <EliminatePopup />
