@@ -51,6 +51,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
 
+import { AppHeading } from "@/components/AppTopBar";
 import { useAccess } from "@/components/AccessProvider";
 import AgentChat from "@/components/AgentChat";
 import ArtifactSidebar, { type FileEntry } from "@/components/ArtifactSidebar";
@@ -795,9 +796,9 @@ function ChatTitle({ session, build }: { session: ChatSession | null; build?: st
   const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
     // The full view covers the page, so its title is the heading of the page (QA-1).
-    <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
-      {title}
-    </h1>
+    <AppHeading className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground">
+      <span title={title}>{title}</span>
+    </AppHeading>
   );
 }
 
