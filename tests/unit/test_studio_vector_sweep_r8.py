@@ -1042,6 +1042,22 @@ def test_r8_a_late_delete_by_field_stops_no_later_step(s) -> None:
     _holds(s, {(w.r1, "title"): "Newer", (w.r2, "title"): "Two"})
 
 
+def test_r8_a_late_read_of_the_apps_of_one_org_stops_no_other(two) -> None:
+    """That read has no smaller size, so org A does nothing in this tick. Mutation: call
+    ``_erase_on`` with no ``guard`` -> red."""
+    s, w, real = two, two.w, sweep.packages_store.list_meaning_apps
+
+    async def apps(db: Any) -> Any:
+        if await _org_of(db) == str(w.a):
+            await db.execute(store.text("SELECT pg_sleep(30)"))
+        return await real(db)
+
+    s.patch.setattr(store, "VECTOR_READ_MS", 300)
+    s.patch.setattr(sweep.packages_store, "list_meaning_apps", apps)
+    done = _tick(s)
+    assert (done.failed, done.requests, _count_b(w)) == (1, 1, 1)
+
+
 def test_r8_a_late_scan_makes_progress(s) -> None:
     """Mutation: call ``waiting_texts`` with the full page and no ``_sized`` -> red."""
     seen = _slow_from(s, "waiting_texts", 10, ms="VECTOR_READ_MS")
