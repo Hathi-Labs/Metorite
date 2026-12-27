@@ -1821,8 +1821,8 @@ _SHARE_NORMAL_FIELD_SQL = (
 #: holds. An edit takes a weaker lock, so it does not skip, and its new text fails the md5.
 _PUT_VECTOR_SQL = (
     "INSERT INTO studio_record_vectors "
-    "(organization_id, object_id, record_id, field_key, content_md5, embedding, embedded_at) "
-    "SELECT r.organization_id, r.object_id, r.id, CAST(:key AS text), CAST(:md5 AS text), "
+    "(object_id, record_id, field_key, content_md5, embedding, embedded_at) "
+    "SELECT r.object_id, r.id, CAST(:key AS text), CAST(:md5 AS text), "
     "CAST(:vec AS vector), now() FROM studio_records r "
     f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) "
     "AND r.id = CAST(:rid AS uuid) "
