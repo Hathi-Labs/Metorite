@@ -178,6 +178,8 @@ export interface BoxForm {
   runner: boolean;
   /** What the member had chosen before the runner switch went on. The switch off puts it back. */
   before: { scopes: readonly string[]; includePersonal: boolean };
+  /** FORGE-8d-1: the projects of the token. Absent on the "Connect a box" form, which sends no such key. */
+  pinnedProjects?: readonly string[];
 }
 
 export const EMPTY_BOX_FORM: BoxForm = {
@@ -268,6 +270,8 @@ export function boxBody(form: BoxForm) {
     scopes: form.runner ? [RUNNER_SCOPE] : [...form.scopes],
     days: form.days,
     include_personal: form.runner ? false : form.includePersonal,
+    // A runner token reads no project, so it never holds a pin.
+    ...(form.pinnedProjects && !form.runner ? { pinned_projects: [...form.pinnedProjects] } : {}),
   };
 }
 
@@ -563,28 +567,78 @@ function isIssued(v: Record<string, unknown>): v is Record<string, unknown> & Is
  * fault never hides the button.
  */
 export async function probeBoxTokens(): Promise<boolean> {
+  const status = await boxProbeStatus();
+  return status !== 404;
+}
+
+/**
+ * The same probe for a caller that must be SURE (FORGE-8d-1). Only the 422 says
+ * "on": the gateway read the empty body, so the flag let the request in. Any
+ * other answer, and a network error, are not known, and read as off.
+ */
+export async function boxTokensSurelyOn(): Promise<boolean> {
+  return (await boxProbeStatus()) === 422;
+}
+
+/** The status of the empty check, or `null` with no answer. */
+async function boxProbeStatus(): Promise<number | null> {
   try {
-    const { res } = await post("/api/agent-access/box-tokens/check", {});
-    return res.status !== 404;
+    return (await post("/api/agent-access/box-tokens/check", {})).res.status;
   } catch {
-    return true;
+    return null;
+  }
+}
+
+/** The outcome of one mint, with what the caller needs to undo it (FORGE-8d-1). */
+export interface MintOutcome {
+  result: BoxResult<IssuedBoxToken>;
+  /**
+   * True when the mint was sent and its answer proves nothing: no answer, a
+   * 5xx, or a good status with a body that we cannot read. The gateway may hold
+   * a new row then. A refusal (4xx) writes nothing, and so does a failed check.
+   */
+  lost: boolean;
+  /** The status of the last answer, or `null` with no answer. */
+  status: number | null;
+  /** The code of a refusal of the gateway, such as `project_not_seen`. */
+  code: string | null;
+}
+
+function codeOf(json: Record<string, unknown>): string | null {
+  const error = (json.detail as Record<string, unknown> | undefined)?.error;
+  return typeof error === "string" ? error : null;
+}
+
+/** Check, then mint with the ticket, and say if a row can be there with no token shown. */
+export async function mintBoxTokenOutcome(form: BoxForm): Promise<MintOutcome> {
+  const body = boxBody(form);
+  let sent = false;
+  try {
+    const check = await post("/api/agent-access/box-tokens/check", body);
+    if (!check.res.ok) {
+      return { result: refusal(check.res, check.json, "mint"), lost: false, status: check.res.status, code: codeOf(check.json) };
+    }
+    if (typeof check.json.ticket !== "string") {
+      return { result: { ok: false, off: false, message: FAILED }, lost: false, status: check.res.status, code: null };
+    }
+    sent = true;
+    const mint = await post("/api/agent-access/box-tokens", { ...body, ticket: check.json.ticket });
+    if (!mint.res.ok) {
+      const refused = mint.res.status >= 400 && mint.res.status < 500;
+      return { result: refusal(mint.res, mint.json, "mint"), lost: !refused, status: mint.res.status, code: codeOf(mint.json) };
+    }
+    if (!isIssued(mint.json)) {
+      return { result: { ok: false, off: false, message: FAILED }, lost: true, status: mint.res.status, code: null };
+    }
+    return { result: { ok: true, value: mint.json }, lost: false, status: mint.res.status, code: null };
+  } catch {
+    return { result: { ok: false, off: false, message: BOX_UNREACHABLE }, lost: sent, status: null, code: null };
   }
 }
 
 /** Check, then mint with the ticket. */
 export async function mintBoxToken(form: BoxForm): Promise<BoxResult<IssuedBoxToken>> {
-  const body = boxBody(form);
-  try {
-    const check = await post("/api/agent-access/box-tokens/check", body);
-    if (!check.res.ok) return refusal(check.res, check.json, "mint");
-    if (typeof check.json.ticket !== "string") return { ok: false, off: false, message: FAILED };
-    const mint = await post("/api/agent-access/box-tokens", { ...body, ticket: check.json.ticket });
-    if (!mint.res.ok) return refusal(mint.res, mint.json, "mint");
-    if (!isIssued(mint.json)) return { ok: false, off: false, message: FAILED };
-    return { ok: true, value: mint.json };
-  } catch {
-    return { ok: false, off: false, message: BOX_UNREACHABLE };
-  }
+  return (await mintBoxTokenOutcome(form)).result;
 }
 
 /** Check, then rotate with the ticket. `now` kills the old token at once. */

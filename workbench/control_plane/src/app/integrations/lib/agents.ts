@@ -179,6 +179,8 @@ export interface AgentPlace {
   kind?: string;
   state?: string;
   price?: string | null;
+  /** FORGE-8c: on a hidden row of a machine, the id of the row that stands for that machine (§11.4). */
+  same_as?: string;
 }
 
 /**
