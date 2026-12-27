@@ -92,7 +92,8 @@ const MAX_TEAM_SIZE = 10;
 /**
  * The team size that both forms start with: the seats of a new company.
  *
- * ⚠️ BOTH forms send this value, so the gateway default never applies to them.
+ * ⚠️ Each form that shows the field SENDS its value, so the gateway default
+ * applies only to the one-field form of Aroh.
  * It must equal the gateway's `signup_default_core_seats` (5). Five is Q3 of
  * `signin_and_joining.md` §6.2, which Vijay approved on 2026-12-27 (task 6610).
  * One was a dead end: the founder took the only seat, and the first colleague

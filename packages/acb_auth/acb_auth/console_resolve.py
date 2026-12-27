@@ -1652,7 +1652,9 @@ async def reconcile() -> ReconcileSummary:
                 # SGN-6 keeps that number for it: a company that exists keeps
                 # its count, and 5 is for a new company only
                 # (`signin_and_joining.md` §4.5). So this sends the 1 by name.
-                # With the field omitted, the Console would grant 5.
+                # With the field omitted, the Console would grant 5. A new row
+                # whose best-effort profile write failed also reads NULL. The
+                # two look the same here, so it gets the 1 too.
                 core_seats=row["signup_core_seats"] or 1,
             )
         except ConsoleProvisionRefused as exc:
