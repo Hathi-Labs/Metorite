@@ -88,6 +88,7 @@ def test_a_file_outside_keeps_its_rights(tmp_path: Path) -> None:
     _age(old, 7)
     _clean(base)
     assert not old.exists()
+    assert not list(base.glob("garbage-*")), "a folder with closed rights went in full"
     assert outside.stat().st_mode & 0o777 == 0o400
 
 
@@ -165,8 +166,12 @@ def test_only_the_run_folders_go(tmp_path: Path) -> None:
     inner = _folder(base, "pytest-6")
     (inner / "link").symlink_to(outside)
     _age(inner, 7)
+    at = time.time() - 7 * HOUR
+    os.utime(base / "pytest-4", (at, at), follow_symlinks=False)
+    (base / "garbage-clean-1-9").symlink_to(outside)
     _clean(base)
     assert all(k.exists() for k in [*kept, current, outside]) and (base / "pytest-4").is_symlink()
+    assert (base / "garbage-clean-1-9").is_symlink()
     assert (outside / "test_a0" / "file").exists() and not inner.exists()
 
 
@@ -175,6 +180,14 @@ def test_a_time_limit_of_zero_and_no_base_change_nothing(tmp_path: Path) -> None
     _clean(tmp_path, "0")
     assert old.exists()
     _clean(tmp_path / "missing")
+
+
+def test_no_home_and_no_log_folder_stop_nothing(tmp_path: Path) -> None:
+    old = _folder(tmp_path, "pytest-7")
+    env = {k: v for k, v in os.environ.items() if k not in ("HOME", "CLEAN_PYTEST_LOG")}
+    done = subprocess.run(["bash", str(SCRIPT)], env={**env, "PYTEST_TMP_BASE": str(tmp_path)},
+                          capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "") and not old.exists()
 
 
 def test_two_never_run_at_once(tmp_path: Path) -> None:
@@ -199,13 +212,13 @@ def test_it_keeps_no_descriptor_of_its_caller(tmp_path: Path) -> None:
         _folder(tmp_path / "base", f"pytest-{i}")
     slow = tmp_path / "bin"
     slow.mkdir()
-    (slow / "find").write_text("#!/bin/sh\nsleep 3\nexit 1\n", encoding="utf-8")
+    (slow / "find").write_text("#!/bin/sh\nsleep 10\nexit 1\n", encoding="utf-8")
     (slow / "find").chmod(0o755)
     env = {**os.environ, "PATH": f"{slow}:{os.environ['PATH']}", "PYTEST_TMP_BASE": str(tmp_path / "base")}
     began = time.monotonic()
     subprocess.run(["bash", "-c", '{ bash "$0" 30 8>&1 >/dev/null 2>&1 & } | cat', str(SCRIPT)],
                    env=env, check=True, timeout=60)
-    assert time.monotonic() - began < 2.5
+    assert time.monotonic() - began < 8
 
 
 def test_it_ends_near_its_limit(tmp_path: Path) -> None:

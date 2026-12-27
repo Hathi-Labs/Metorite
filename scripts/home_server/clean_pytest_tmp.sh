@@ -18,7 +18,7 @@
 #     because some tests fake the clock. So a finished run stays for 6 quiet hours.
 # It works on one exact path at a time, and two never run at once. It starts nothing new
 # after the given seconds. Each folder that it removes gets one line in CLEAN_PYTEST_LOG
-# (~/lanes/clean_pytest_tmp.log). It always exits 0: a full disk must not stop a test run.
+# (~/lanes/clean_pytest_tmp.log), when that file can open. It always exits 0: a full disk must not stop a test run.
 # PYTEST_TMP_BASE is for the fence only: tests/unit/test_clean_pytest_tmp.py.
 set -u
 
@@ -31,7 +31,7 @@ done
 limit="${1:-30}"
 case "$limit" in ''|*[!0-9]*) limit=30 ;; esac
 base="${PYTEST_TMP_BASE:-${TMPDIR:-/tmp}/pytest-of-$(id -un)}"
-log="${CLEAN_PYTEST_LOG:-$HOME/lanes/clean_pytest_tmp.log}"
+log="${CLEAN_PYTEST_LOG:-${HOME:-/nonexistent}/lanes/clean_pytest_tmp.log}"
 { [ -d "$base" ] && [ ! -L "$base" ] && [ -O "$base" ]; } || exit 0
 # /proc shows real paths only, so the search in in_use needs the real path too.
 base="$(readlink -f -- "$base")" && [ -n "$base" ] || exit 0
@@ -82,7 +82,7 @@ for d in "$base"/pytest-*; do
   # A cut `rm` leaves a rest that looks new. With this name the next run ends the work.
   gone="$base/garbage-clean-$$-$n"
   mv -T -n -- "$d" "$gone" 2>/dev/null || continue
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) removed $d" >> "$log" 2>/dev/null
+  { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) removed $d" >> "$log"; } 2>/dev/null
   remove "$gone"
 done
 exit 0
