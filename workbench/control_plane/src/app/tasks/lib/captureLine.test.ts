@@ -157,7 +157,8 @@ describe("the person", () => {
     for (const t of ["ask Ravi Shankar about it", "ask ravi shankar about it", "ask RAVI SHANKAR", "@Ravi Kumar check it", "ask Ravi S"]) {
       expect(who(t, patel), t).toBeNull();
     }
-    for (const t of ["ask Ravi", "ask Ravi about it", "ASK RAVI ABOUT IT", "tell ravi Friday", "ask Ravi P", "@ravi patel", "@ravi check the pump"]) {
+    for (const t of ["ask Ravi", "ask Ravi about it", "ASK RAVI ABOUT IT", "tell ravi Friday", "ask Ravi P", "@ravi patel", "@ravi check the pump",
+      "remind Ravi next week", "tell Ravi we are late", "ask Ravi regarding the pump", "remind Ravi soon", "ask Ravi check the pump"]) {
       expect(who(t, patel)?.email, t).toBe("p@x.test");
     }
   });

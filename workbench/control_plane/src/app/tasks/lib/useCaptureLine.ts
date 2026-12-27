@@ -153,7 +153,8 @@ export function useCaptureLine({ text, setText }: {
   const fragment = on ? openHashQuery(text) : null;
   // A new "#" at the same place opens the picker again.
   if (fragment === null && closedHash !== -1) setClosedHash(-1);
-  const byHash = part === null && fragment !== null && hashAt !== closedHash;
+  // Tab on an open "#" list keeps its filter, so the fragment is never left behind.
+  const byHash = (part === null || part === "project") && fragment !== null && hashAt !== closedHash;
   const open = byHash ? "project" : part;
   const setOpen = (next: LinePart | null) => {
     if (next === null) setClosedHash(fragment !== null ? hashAt : -1);

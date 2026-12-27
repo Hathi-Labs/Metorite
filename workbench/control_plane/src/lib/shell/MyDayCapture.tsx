@@ -133,6 +133,8 @@ export default function MyDayCapture({ className = "" }: { className?: string })
   // PF-3 — the shared line under the box, once the server has it on.
   const boxRef = useRef<HTMLDivElement>(null);
   const goes = useCaptureLine({ text: value, setText: setValue });
+  /** Counts the captures, so a late answer never puts its Undo over a newer capture. */
+  const turn = useRef(0);
 
   if (!allowed) return null;
 
@@ -141,6 +143,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
     if (!text || busy) return;
     setBusy(true);
     setError("");
+    const mine = ++turn.current;
     // PF-3 — the filing waits for these words, so each way out must say them.
     let say: (note?: string) => void = () => {};
     try {
@@ -170,7 +173,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
       say(words.description);
       // The box is free again now. The words come when the capture has answered.
       void Promise.resolve(filed ?? ("kept" as const)).then((how) => {
-        if (how === "filing") return;
+        if (how === "filing" || mine !== turn.current) return;
         if (how === "failed") {
           // The store says that the capture failed, so there is nothing to undo
           // here. A reminder can still be set.

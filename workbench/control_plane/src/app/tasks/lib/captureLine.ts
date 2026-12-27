@@ -185,7 +185,10 @@ const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerC
 
 /** The plain words that follow the name in "ask Ravi about …". */
 const PLAIN = new Set(("about to for if on at the and or when why what who where how that whether a an by in with " +
-  "from of not again his her their our my your is are was this these those please").split(" "));
+  "from of not again his her their our my your is are was this these those please next last we he she they it i you " +
+  "soon later now then before after once here there regarding every each all any some also today tonight check send " +
+  "fix review make get give bring book call email write finish start look see do did does has have had can could will " +
+  "would should need needs must").split(" "));
 
 /** The second word belongs to the name. A lower-case word after `@name` does not: "@ravi check the pump". */
 function isSurname({ second, strict }: SaidPerson): boolean {
