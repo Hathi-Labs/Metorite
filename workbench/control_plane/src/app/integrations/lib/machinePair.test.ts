@@ -10,6 +10,7 @@ import {
   LIST_NOT_READ,
   NEW_PAIR_MS,
   PAIR_CHANGED,
+  TRY_AGAIN,
   freeLock,
   idsOf,
   isRunnerToken,
@@ -463,7 +464,7 @@ describe("rotate both (P8 and P9)", () => {
     expect(tokens.agent?.token).toBe("mbt_new_a");
     expect(tokens.runner).toBeNull();
     expect(tokens.trouble?.lost).toBe(lost);
-    if (lost) expect(tokens.trouble?.message).toBe(lostWords("runner", true, "Try again"));
+    if (lost) expect(tokens.trouble?.message).toBe(lostWords("runner", true, TRY_AGAIN));
     else expect(tokens.trouble?.message).toBe("The runner token did not change. Not now.");
 
     // "Try again" sends the runner token only. Mutation: rotate the pair again.

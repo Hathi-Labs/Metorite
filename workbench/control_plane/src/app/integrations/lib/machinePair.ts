@@ -371,6 +371,8 @@ export interface RunnerTrouble {
   lost: boolean;
 }
 
+export const TRY_AGAIN = "“Try again”";
+
 /**
  * The words after a lost answer. `again` is the act that would send it once
  * more. ⚠️ Do not say "nothing changed" and do not say "try again" alone: the
@@ -407,7 +409,7 @@ async function rotateRunner(
     runner: null,
     trouble: {
       lost,
-      message: lost ? lostWords("runner", now, "Try again") : `The runner token did not change. ${whyNot(out)}`,
+      message: lost ? lostWords("runner", now, TRY_AGAIN) : `The runner token did not change. ${whyNot(out)}`,
     },
   };
 }
@@ -436,7 +438,7 @@ export async function retryRunner(tokens: NewTokens): Promise<NewTokens> {
   const seen = await look(tokens.ids);
   if (seen === null || !seen.whole) {
     const why = seen === null ? LIST_NOT_READ : PAIR_CHANGED_KEEP;
-    const known = lost ? ` ${lostWords("runner", tokens.now, "Try again")}` : " The runner token did not change.";
+    const known = lost ? ` ${lostWords("runner", tokens.now, TRY_AGAIN)}` : " The runner token did not change.";
     return { ...tokens, trouble: { lost, message: why + known } };
   }
   return { ...tokens, ...(await rotateRunner(tokens.ids.runner, tokens.now, lost)) };
