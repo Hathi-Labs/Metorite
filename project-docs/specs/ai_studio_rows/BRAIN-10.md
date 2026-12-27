@@ -49,6 +49,7 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - It embeds through `kb_index.embed.embed`, as the owner of the app. An owner who left, or a `system:` owner, gives no call. A field is cut at 2,000 characters.
 - The caps for an organization are 400 requests a day and 50,000 vectors. Redis counts each request before it goes out. A Redis fault sends nothing.
 - Three failures park a field for 7 days, or until its text changes. An outage counts no failure.
+- A Redis command has 2 seconds, a read 5 seconds and a delete 0.8 seconds.
 - It deletes the vectors of a field that is no longer opted in.
 - A parked field keeps its row, because that row holds the failures. An app has no parked state.
 - A log line holds ids and counts only.
@@ -71,11 +72,17 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - A stale row can live for one tick or more, so the read of 10c joins the md5 of the text of now. A vector is of the first 2,000 characters, after the spaces at the two ends go.
 - An organization can have rows for 10 minutes or more after it leaves the flag. So 10c asks `search_meaning_on` before it reads.
 - The text is read right before each call, in one statement with the level, the live version, the owner and the state of the app. The flag is read after it. A raise that commits after that read cannot call the text back.
-- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below both numbers has each edit in the next tick, for at least 64 new texts of each object. At 50,000 rows, a stale row goes after 3 ticks at most.
-- One tick sends 512 texts of an organization at most, in 16 requests at most. The objects and the organizations take turns. The embed of all organizations stops after 5 minutes, and the next tick goes on.
-- After a request with no vector at all, the sweep asks for the vector of the fixed word `Metorite`. No answer is an outage, and the organization waits 15 minutes. With an answer, the sweep halves the request until it finds the bad text. This request counts in the cap too.
+- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below 20,000 rows loses each stale row in the next tick. At 50,000 rows, a stale row goes after 3 ticks at most.
+- The compare reads 5,000 rows in each transaction. A delete that is late stops after 0.8 seconds. The cursor stays, and the next page is 4 times smaller. So the record delete of a member waits for the sweep for less than 1 second. The other organizations go on.
+- One tick sends 512 texts of an organization at most, in 16 requests at most. The objects and the organizations take turns. With 8 busy objects or fewer, each object sends 64 texts or more in a tick. With more, some objects wait for a later tick. The embed of all organizations stops after 5 minutes, and the next tick goes on.
+- After a request with no vector at all, the sweep asks for the vector of the fixed word `Metorite`. With an answer, the sweep halves the request until it finds the bad text. Each of these requests counts in the cap too.
+- No answer can be a refusal of one owner. So that owner waits 15 minutes, and the next owner goes on. After two owners in a row with no answer, the organization stops for this tick.
+- An outage of a whole day costs each owner 192 requests. With more than two owners, it can use the day cap.
 - A lease in Redis keeps a second process out of the embed of an organization. It ends after 10 minutes when a process dies.
-- One edit in each tick makes 720 requests a day, and the cap is 400. A busy organization can so reach the cap, and its new texts then wait until midnight UTC. The word search finds them.
+- A Redis with no answer in 2 seconds is a fault. Nothing goes out, and the embed of all organizations stops for this tick. The erase does not use Redis. Redis can have done the command. Then the count is one too high, or the lease stays for 10 minutes. Both are on the safe side.
+- A request of fewer than 64 texts waits until 10 minutes after the last small one of the same owner in the organization. A full request goes at once, and so does the first small one. So a busy owner makes 144 small requests a day at most, and three busy owners can reach the cap of 400.
+- After the cap, the organization has no scan until midnight UTC. The erase goes on, and the word search finds the new texts.
+- The memory of the process holds these times. After a restart, each owner can send one small request at once. An organization at the cap has one more scan. Redis holds the count, so the cap stays.
 
 ## BRAIN-10c, the read
 
@@ -89,7 +96,8 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - Text past 2,000 characters is not found by meaning.
 - Text that went to the vendor before a raise of the level cannot come back.
 - A migration of an app embeds its records again.
-- An edit is found by meaning after the next tick. An organization with more than 20,000 records in the search waits for more ticks.
+- The first edit after a quiet time is found by meaning after the next tick. The next edits wait for about 12 minutes at most.
+- An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. At 50,000 records that is about 36 minutes.
 
 ## Not in scope
 

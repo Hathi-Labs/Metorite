@@ -1368,8 +1368,8 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - Fences: `test_studio_record_vectors.py`, `test_studio_record_vectors_r8.py` (R8) and `draftProblems.test.ts`. Both twins read `tests/fixtures/studio_search_meaning_cases.json`.
     - **WS-STU BRAIN-10b, the sweep of the vectors** (task 6772, `studio/record_vectors.py`). It starts with the flag off too, because an org that leaves the flag loses its vectors after 10 minutes. It holds no SQL.
         - ⚠️ A text goes to the vendor only from `objects_store.read_vector_texts`, inside `_ask`, right before the call. The scan gives ids. Never pass a text from one step to the next.
-        - ⚠️ The erase needs no Redis and no lease, and it runs for a paused app too. The embed needs both. A fault of Redis sends nothing.
-        - ⚠️ The deletes and the reads of the sweep skip a locked row, so they wait for no lock. `write_vector_failure` takes the locks of `write_record_vector`.
+        - ⚠️ The erase needs no Redis and no lease, and it runs for a paused app too. The embed needs both. A fault of Redis sends nothing. Send each command through `_redis`, which has a time limit. The shared pool has none.
+        - ⚠️ The deletes and the reads of the sweep skip a locked row, so they wait for no lock. Open each of them with `_timed_session`. The record delete of a member waits for a row that the sweep deletes, so a delete stays shorter than `ORG_LOCK_WAIT_MS`. `write_vector_failure` takes the locks of `write_record_vector`.
         - Do not use `studio_records.updated_at` to find an edit. `_FOLLOW_SQL` changes a text and leaves the time.
         - Fences: `test_studio_vector_sweep.py` and `test_studio_vector_sweep_r8.py` (R8).
     - **WS-STU SHARE-2b, the right to a sensitive field** (task 6586). A stored level binds with the flag on or off.
