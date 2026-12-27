@@ -65,6 +65,7 @@ from acb_auth import UserContext, get_current_user
 from email_ingestion.providers.app_credentials import oauth_app
 from fastapi import BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
+from gateway import connect_cause
 from gateway.connections import store
 from gateway.kb_sources.base import (
     SCOPE_MEMBER,
@@ -102,6 +103,9 @@ STATE_PURPOSE = "kb_source_google"
 #: origin. The workbench callback route forwards it to ``CALLBACK_ROUTE``.
 REDIRECT_PATH = "/api/knowledge/sources/google_drive/callback"
 CALLBACK_ROUTE = "/sources/google_drive/callback"
+
+#: The name of this connect in the log lines of ``connect_cause`` (OB-16b).
+SURFACE = "documents"
 
 #: Where the callback sends the browser. Relative, as the CRM callback is.
 RETURN_OK = "/knowledge?source_connected=google_drive"
@@ -510,7 +514,9 @@ async def connect_google_drive(user: UserContext = Depends(get_current_user)) ->
         raise HTTPException(status_code=503, detail="signing_unavailable") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="invalid_member") from exc
-    return ConnectModel(url=make_source(client).consent_url(state=state, scope_kind=SCOPE_MEMBER))
+    url = make_source(client).consent_url(state=state, scope_kind=SCOPE_MEMBER)
+    connect_cause.started(SURFACE, GOOGLE_DRIVE, state)  # OB-16b
+    return ConnectModel(url=url)
 
 
 @core.router.get(CALLBACK_ROUTE, dependencies=_GOOGLE)
@@ -527,27 +533,34 @@ async def google_drive_callback(
     # 1. The state, before any other work. Every refusal is the same 400.
     payload = verify_state(state, purpose=STATE_PURPOSE)
     if payload is None or payload["org"] != org or payload["member"] != member:
+        connect_cause.note_expired(
+            SURFACE, GOOGLE_DRIVE, state, purpose=STATE_PURPOSE, org=org, member=member)
         raise HTTPException(status_code=400, detail="invalid_state")
+
+    def _refused(reason: str) -> RedirectResponse:
+        connect_cause.failed(SURFACE, GOOGLE_DRIVE, state, reason)  # OB-16b
+        return _failed(reason)
+
     # 2. The member said no at Google.
     if error:
-        return _failed(error)
+        return _refused(error)
     if not code:
-        return _failed("no_code")
+        return _refused("no_code")
     source = make_source(google_client())
     # 3. The code for tokens, and the grant check. No session is open.
     try:
         cred = await source.exchange_code(code=code)
     except SourceError as exc:
         _log.warning("knowledge.source_exchange_failed", code=google_auth.safe_code(exc.code))
-        return _failed("exchange_failed")
+        return _refused("exchange_failed")
     refusal = drive_grant_refusal(cred)
     if refusal is not None:
         # Never revoked: the grant may be the Gmail grant of this account.
-        return _failed(refusal)
+        return _refused(refusal)
     try:
         who = await source.account_identity(cred)
     except SourceError:
-        return _failed("account_unreadable")
+        return _refused("account_unreadable")
     cred = replace(cred, provider_meta={
         **dict(cred.provider_meta),
         google_auth.META_ACCOUNT_EMAIL: who.email,
@@ -576,6 +589,7 @@ async def google_drive_callback(
     # 5. Discovery runs after the redirect, with its own sessions.
     background.add_task(discovery.discover_source, org, source_id, source)
     _log.info("knowledge.source_connected", provider=GOOGLE_DRIVE, organization_id=org)
+    connect_cause.finished(SURFACE, GOOGLE_DRIVE, state)
     return RedirectResponse(RETURN_OK, status_code=302)
 
 

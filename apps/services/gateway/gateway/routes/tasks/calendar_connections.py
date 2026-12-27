@@ -40,6 +40,7 @@ from urllib.parse import quote
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import RedirectResponse
+from gateway import connect_cause
 from gateway.calendar_sync import connections, engine, flags
 from gateway.calendar_sync.google import can_send as google_can_send
 from gateway.calendar_sync.outlook import RsvpRefused, RsvpUnknown
@@ -295,7 +296,9 @@ async def connect(
     # MEET-1 (§8.5 rule 8): the Google send scope only for an org that the
     # send flag names. Outlook asks nothing new.
     send = flags.send_invites_allowed(org, me)
-    return {"url": prov.consent_url(state=state, login_hint=hint, send=send)}
+    url = prov.consent_url(state=state, login_hint=hint, send=send)
+    connect_cause.started("calendar", word, state)  # OB-16b
+    return {"url": url}
 
 
 def _needs_consent(conn: store.Connection, org: str, me: str) -> bool:
@@ -326,9 +329,15 @@ def is_calendar_state(state: str | None, provider_word: str, user: UserContext) 
         return False
     if not flags.read_allowed(str(user.organization_id), user.email):
         return False
-    payload = verify_state(state, purpose=STATE_PURPOSE[provider_word])
-    return (payload is not None and payload["org"] == str(user.organization_id)
-            and payload["member"] == (user.email or "").strip().lower())
+    org, me = str(user.organization_id), (user.email or "").strip().lower()
+    purpose = STATE_PURPOSE[provider_word]
+    payload = verify_state(state, purpose=purpose)
+    if payload is None:
+        # OB-16b: the log learns that the state is too old. The caller does not.
+        connect_cause.note_expired(
+            "calendar", provider_word, state, purpose=purpose, org=org, member=me)
+        return False
+    return payload["org"] == org and payload["member"] == me
 
 
 #: The code of the return when a Microsoft 365 company must approve the app
@@ -384,19 +393,24 @@ async def finish_consent(
     payload = verify_state(state, purpose=STATE_PURPOSE[provider])
     if payload is None or payload["org"] != org or payload["member"] != me:
         raise HTTPException(status_code=400, detail="invalid_state")
+
+    def _refused(reason: str) -> RedirectResponse:
+        connect_cause.failed("calendar", provider, state, reason)  # OB-16b
+        return _failed(reason, base)
+
     if error:
-        return _failed(consent_error_code(provider, error, error_description), base)
+        return _refused(consent_error_code(provider, error, error_description))
     if not code:
-        return _failed("no_code", base)
+        return _refused("no_code")
     word, prov = _provider(provider)
     # 2. The code for tokens, and the grant check. No session is open.
     try:
         cred = await prov.exchange_code(code)
         who = await prov.account_identity(cred)
     except ProviderError as exc:
-        return _failed(exc.code or "exchange_failed", base)
+        return _refused(exc.code or "exchange_failed")
     except Exception:  # a transport or token failure
-        return _failed("exchange_failed", base)
+        return _refused("exchange_failed")
     meta = {**dict(cred.provider_meta),
             connections.META_ACCOUNT_EMAIL: who.email,
             connections.META_ACCOUNT_ID: who.account_id}
@@ -419,7 +433,7 @@ async def finish_consent(
         same = _row_of_account(rows, who)
         back = same is not None and same.status != store.STATUS_DISCONNECTED
         if multi and not back and len(live) >= MAX_ACCOUNTS:
-            return _failed(TOO_MANY_ACCOUNTS, base)
+            return _refused(TOO_MANY_ACCOUNTS)
         # *before* is the row whose settings carry over. *into* is the row that
         # takes the consent BY ID, or None for a new row.
         before = same
@@ -463,6 +477,7 @@ async def finish_consent(
         if isinstance(unticked, str) and unticked:
             await store.merge_provider_meta(
                 db, org, saved.id, {connections.META_CALENDARS_OFF: unticked})
+    connect_cause.finished("calendar", provider, state)
     # The member may have picked another account at the provider than the one
     # that needs the reconnect. The return names that one (§8.1a point 5).
     still = "" if not multi else next(

@@ -203,7 +203,7 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-7** | An admin sees which members have open steps. It joins SH-8 (task 953) | Waits on SH-8 | AGENT-SAFE · MEDIUM |
 | **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |
 | **OB-16a** | Reconnect on My Day and in the bell, for each own mailbox and calendar (§12.5) | An account that needs a new sign-in gives its owner one row on the next read. A reconnect removes it, within one minute on My Day. A colleague, another org and a 429 give none | AGENT-SAFE · MEDIUM. BUILT 2026-12-26 (task 1357), dark behind `OWN_RECONNECT_ORGS`. Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` |
-| **OB-16b** | Each failed connect of a calendar or of Drive is logged by cause: declined, admin-blocked, abandoned, expired | A test for each cause shows its log line | AGENT-SAFE · MEDIUM |
+| **OB-16b** | Each failed connect of a calendar or of Drive is logged by cause: declined, admin-blocked, abandoned, expired | A test for each cause shows its log line. An abandoned try shows a start with no end | AGENT-SAFE · MEDIUM. BUILT 2026-12-27 (task 1357), logs only, so no flag. Fence: `test_connect_cause.py` |
 | **OB-16c** | The plain panel before each provider screen | The owner reads the words in the preview | AGENT-SAFE · MEDIUM |
 | **OB-16d** | Metorite tells the member when their Microsoft admin approved | Needs a design first | AGENT-SAFE · MEDIUM |
 | **OB-11 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
@@ -454,6 +454,17 @@ card, with the address of the account. The bell drops the row on the next read
 after the sign-in. A card on My Day can stay for one minute, because the feed
 keeps its answer that long. `OWN_RECONNECT_ORGS`
 gates both sources, and the owner approves the flip after the preview (D218).
+
+**Failures by cause (OB-16b).** The calendar and the Drive connects log
+`connect.started`, then `connect.finished` or `connect.failed`. A failed line has a
+`cause`: `declined`, `admin_blocked`, `expired` or `failed`. `reason` holds the plain
+code. No line holds an address, a token or the state. `gateway.connect_cause` owns
+the map.
+
+An abandoned try has no line of its own, because the provider sends nobody back.
+Google also shows an admin block on its own page. So count an `attempt` with a start
+and no end after ten minutes as abandoned. The mail connect keeps its own line,
+`email.oauth_bounced`.
 
 ### 12.6 The urge (OB-19)
 
