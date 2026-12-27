@@ -1920,7 +1920,7 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 9. **The phone.** The card fills the width. The main button is full width at the bottom, in reach of the thumb. The other acts wrap above it.
 10. **Undo.** One Ctrl+Z takes back the last act only. A filing that is sent has no Undo (D62), and the key then does nothing. To sort hides a task while its filing is on its way (`sendingIds`). A refusal shows the task again. The key also brings back the last card, after "All sorted" shows.
 11. **What the task has already wins.** An Area, a board and a due date of the task are the first picks. On a board task, a name in the words never picks another person. "Tomorrow" counts from the day of the capture, and a day that is past sets no date.
-12. **A changed date goes last.** Organize cannot clear a date, and a hand-over keeps the old one. So that date is written after the filing, and an Undo or a refusal leaves the old date. An Undo of a task in My tasks or an Area puts its place and its date back. Steps that were made stay.
+12. **A changed date goes last.** Organize cannot clear a date, and a hand-over keeps the old one. So that date is written after the filing, and an Undo or a refusal leaves the old date. An Undo of a task in My tasks or an Area puts its place and its date back. Steps that were made stay. A hand-over on a board has no Undo.
 13. **The flag.** The card and the switch show only after the guess route answers. With the flag off, To sort is the list of today.
 
 ### 9f.8 The slices
