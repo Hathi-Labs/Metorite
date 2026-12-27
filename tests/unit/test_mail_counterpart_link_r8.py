@@ -98,8 +98,9 @@ class World:
     def box(self, address: str, owner: str = "") -> str:
         return str(h.seed(
             self.p, "INSERT INTO email_accounts (user_id, provider, email_address, "
-            "credentials_encrypted, organization_id) VALUES (:u, 'microsoft', :a, 'x', "
-            "CAST(:o AS uuid)) RETURNING id",
+            "credentials_encrypted, organization_id, initial_sync_done, import_phase, "
+            "import_since) VALUES (:u, 'microsoft', :a, 'x', CAST(:o AS uuid), true, 'done', "
+            "'2020-01-01T00:00:00Z') RETURNING id",
             u=(owner or f"mia-{self.tag}") + h.SUFFIX, a=address, o=self.org))
 
     def at(self, host: str, who: str = "buyer") -> str:
