@@ -152,6 +152,9 @@ def _last_lines(total: dict[str, Any]) -> None:
     if off := total.get("off_mailboxes", 0):
         print(f"Of these, {off} mailbox(es) have Insights off, with "
               f"{total['off_candidates']} candidate(s). No run reads them.")
+    if faulted := total.get("faulted", 0):
+        print(f"{faulted} mailbox(es) stopped on a database fault before the end. "
+              "Run this script again.")
     lost = total["no_text"] - total.get("off_no_text", 0)
     waiting = total["waiting_text"] - total.get("off_waiting_text", 0)
     if lost:
@@ -197,9 +200,12 @@ async def _run_mailbox(acct: str, *, batch: int, pause_s: float, budget: int,
         got["skipped"] += sum(stats.skipped.values())
         got["failed"] += stats.failed
         got["busy"] += stats.busy
-        if stats.read == 0 or stats.stopped in ("opted_out", "budget", "max_calls"):
+        if stats.read == 0 or stats.stopped in (
+                "opted_out", "budget", "max_calls", "choice_unread"):
             if stats.stopped == "max_calls":
                 got["capped"] += 1
+            if stats.stopped == "choice_unread":
+                got["faulted"] += 1
             return used
         idle = idle + 1 if stats.read == stats.busy else 0
         if pause_s > 0:
@@ -211,7 +217,7 @@ async def _run(orgs: list[str], batch: int, pause_s: float, max_calls: int) -> d
     from acb_common.db import bind_tenant, release_tenant
 
     keys = ("batches", "read", "calls", "facts", "skipped", "failed", "busy", "capped",
-            "waiting_text", "no_text")
+            "faulted", "waiting_text", "no_text")
     total = dict.fromkeys(keys, 0)
     for org in orgs:
         got = dict.fromkeys(keys, 0)

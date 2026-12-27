@@ -151,12 +151,16 @@ class FakeConsole:
 
     def is_at_cap(self) -> None:
         def responder(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(409, json={
+            # The real shape: FastAPI nests the body of an `HTTPException`
+            # under `detail`. `test_seat_waiting_r8.py` compares this answer
+            # with the real Console app.
+            return httpx.Response(409, json={"detail": {
                 "reason": "seat_cap_exceeded",
-                "buy_more": {"plan_slug": "core", "purchased": 1,
-                             "assigned": 1, "additional_seats_required": 1,
+                "buy_more": {"plan_slug": "core", "plan_name": "Standard",
+                             "purchased": 1, "assigned": 1,
+                             "additional_seats_required": 1,
                              "price_inr": 1000},
-            })
+            }})
         self._answer = responder
 
     def goes_dark(self) -> None:

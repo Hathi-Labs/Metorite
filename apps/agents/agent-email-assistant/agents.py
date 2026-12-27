@@ -3741,8 +3741,9 @@ def _frame_insights(
         where = ("No mailbox in All inboxes has Insights on" if pooled
                  else "Insights is off for this mailbox")
         lines.append(
-            f"{where}. The member can turn it on in the AI settings of a "
-            "mailbox. For mail that Insights does not cover, search with "
+            f"{where}. A member who can manage a mailbox can turn it on: in "
+            "the Email app, open AI Settings, then Advanced Settings, and use "
+            "the Insights switch. For mail that Insights does not cover, search with "
             "query_inbox, and say that those figures come from a search.")
         if not rows:
             return "\n".join([lines[0], *period])

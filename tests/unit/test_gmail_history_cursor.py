@@ -1235,7 +1235,8 @@ async def test_a_partial_cycle_keeps_the_watermark_and_backs_off(
     SimpleNamespace(new_history_id="7:9", rate_limited=False),
 ], ids=["outlook_no_cursor", "outlook_delta_cursor", "imap"])
 def test_a_result_that_is_not_rate_limited_keeps_its_catch_up(result: Any) -> None:
-    """Acceptance 8. Outlook and IMAP never set ``rate_limited``, and a fake
+    """Acceptance 8. Outlook never sets ``rate_limited``, IMAP sets it only
+    when a sweep left new mail (EM-T6i), and a fake
     that does not subclass ``SyncResult`` has no such field. ``_next_cursor``
     gives them the same answer as before."""
     catch_up = sched._CatchUp(False, None, False)
