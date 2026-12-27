@@ -333,9 +333,11 @@ _DELETE_ORPHAN_AI_DRAFTS = text(
 #: already has ``import_since``, and it keeps ``onboarding_done_at`` as it is.
 #: WS-17 HIST-4 (§14.4.5b end 4, D-EM-85): a removal ends a history run only
 #: when no gap is left. The same UPDATE writes ``import_phase = 'done'`` when
-#: the phase is ``history`` and the new ``import_since`` is at or after the
-#: point that the run reached. Else the phase stays, and the next share reads
-#: down to the new floor. Each other phase stays.
+#: the phase is ``history`` and the new ``import_since`` is after the point
+#: that the run reached. Else the phase stays, and the next share reads down
+#: to the new floor. Each other phase stays. At the exact point the run also
+#: goes on: a share can pause inside a second, and the mails of that second
+#: that it did not read are not older than ``before``. One short share ends it.
 #: Before the first batch, a mailbox that had no ``import_since`` has no point.
 #: It holds 180 days back from the day of the extend
 #: (``import_history.current_start``), so that day is the point. A run that
@@ -354,12 +356,12 @@ _ADVANCE_IMPORT_SINCE = text(
               import_phase = CASE
                   WHEN import_phase = 'history'
                        AND GREATEST(import_since, CAST(:before AS timestamptz))
-                           >= {_HELD_POINT}
+                           > {_HELD_POINT}
                   THEN 'done' ELSE import_phase END,
               import_reached_at = CASE
                   WHEN import_phase = 'history'
                        AND GREATEST(import_since, CAST(:before AS timestamptz))
-                           < {_HELD_POINT}
+                           <= {_HELD_POINT}
                   THEN {_HELD_POINT} ELSE import_reached_at END,
               updated_at = now()
         WHERE id = :aid"""

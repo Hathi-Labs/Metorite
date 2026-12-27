@@ -52,6 +52,7 @@ from sqlalchemy import text
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_import_floor import _window_flags
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _Store
+from tests.unit.test_gmail_import import gmail  # noqa: F401
 from tests.unit.test_gmail_send_and_drafts import _as_member, _dsn, _statements
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -576,10 +577,10 @@ async def test_a_removal_above_a_gap_keeps_the_history_run(
         _drop(m)
 
 
-@pytest.mark.parametrize(("offset", "phase"), [(0, "done"), (1, "done"), (-1, "history")])
-async def test_a_removal_at_the_reached_point_ends_the_run(
+@pytest.mark.parametrize(("offset", "phase"), [(0, "history"), (1, "done"), (-1, "history")])
+async def test_a_removal_after_the_reached_point_ends_the_run(
         promoted, app_engine, offset, phase):  # noqa: F811
-    """No gap is left at the exact point, and one second before it there is."""
+    """At the exact point, mails of that second can still be unread."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b)
     try:
@@ -591,6 +592,59 @@ async def test_a_removal_at_the_reached_point_ends_the_run(
         row = _row(m)
         assert (row.import_phase, row.import_since) == (phase, cutoff)
         assert row.import_reached_at == point
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("provider", ["gmail", "imap"])
+@pytest.mark.parametrize("rest", [0, 3])
+async def test_a_removal_at_a_second_that_a_share_left_open(
+        promoted, app_engine, monkeypatch, gmail, provider, rest):  # noqa: F811
+    """A share pauses inside the second S, and the member removes the mail
+    before S. The rest of S comes in, no older mail does, and the run ends in
+    one share, also when nothing is left of S."""
+    from email_ingestion.providers.gmail import GmailProvider
+
+    from tests.unit.test_email_imap_import import DatedImap
+    from tests.unit.test_email_imap_import import _provider as imap_provider
+    from tests.unit.test_gmail_import import _provider as gmail_provider
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    second = _ago(60).replace(microsecond=0)
+    kept = [_ago(40), _ago(50), _ago(55), *[second] * (1 + rest)]
+    dates = [*kept, *[_ago(70 + d) for d in range(5)]]
+    monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 2)
+    monkeypatch.setattr(sched, "RESUME_CYCLE_MAILS", 4)
+    monkeypatch.setattr(GmailProvider, "IMPORT_CYCLE_MAILS", 4)
+    for n, at in enumerate(dates):
+        gmail.add(f"g-{n:03d}", at, "INBOX")
+    server = DatedImap(sorted(dates))
+
+    async def _signed_in() -> bool:
+        return True
+
+    def _make() -> Any:
+        box = gmail_provider() if provider == "gmail" else imap_provider(server)
+        box.authenticate = _signed_in
+        return box
+
+    try:
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_accounts SET provider = :p "
+                           "WHERE id = CAST(:a AS uuid)"), {"a": m.aid, "p": provider})
+        await _extend(m, months=6)
+        await _sync(m, monkeypatch, _make())
+        row = _row(m)
+        assert (row.import_phase, row.import_reached_at) == ("history", second)
+        assert len(_stored(m)) == 4, "the share paused with S as its last mail"
+        async with _as_member(m), core._tenant_session() as db:
+            await storage.advance_import_since(db, m.aid, second)
+        assert _row(m).import_phase == "history", "the rest of S can be unread"
+        await _sync(m, monkeypatch, _make())
+        row = _row(m)
+        assert (row.import_phase, row.import_since) == ("done", second)
+        assert len(_stored(m)) == len(kept), "the rest of S, and no older mail"
     finally:
         _drop(m)
 

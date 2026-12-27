@@ -281,12 +281,13 @@ def history_cut_sql(alias: str = "ea") -> str:
 
     A Stop of the member and the storage limit both write ``import_since =
     import_reached_at`` with the phase ``done``, so the two look the same. A run
-    that ends at its date writes only the phase, so ``import_since`` is before
+    that ends at its date keeps ``import_since``, or moves it up to the floor
+    that it read to (:func:`true_start_sql`). Both are before
     ``import_reached_at``. Each other pair of dates reads as cut: a NULL, and an
     ``import_since`` that a later removal of older mail moved up
     (``storage.advance_import_since``). An extend that read nothing after a
-    long pause has the two dates equal (:func:`true_start_sql`), so it reads as
-    cut too, and it did end before its date. The answer is never NULL.
+    long pause has the two dates equal, so it reads as cut too, and it did end
+    before its date. The answer is never NULL.
 
     ⚠️ It fails closed in one state that the columns cannot tell apart: a run that
     ended at its date, and then a removal of mail past ``import_reached_at``, has
