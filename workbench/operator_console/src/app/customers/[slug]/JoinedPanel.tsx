@@ -2,6 +2,9 @@ import type { MemberRow } from "@/lib/format";
 import { joinSplit } from "@/lib/provision";
 import { chipClass } from "@/lib/tone";
 
+// A long address wraps, so a phone still shows the state beside it.
+const WRAP = { overflowWrap: "anywhere" } as const;
+
 /**
  * Who joined, and who waits (SGN-8, `signin_and_joining.md` §4.6). Read-only:
  * the acts on a person stay in the Members panel below it.
@@ -48,7 +51,7 @@ export default function JoinedPanel({
             <tbody>
               {waiting.map((w) => (
                 <tr key={w.email}>
-                  <td>{w.email}</td>
+                  <td style={WRAP}>{w.email}</td>
                   <td>
                     <span className={chipClass("warn")}>{w.why}</span>
                   </td>
@@ -56,7 +59,7 @@ export default function JoinedPanel({
               ))}
               {joined.map((email) => (
                 <tr key={email}>
-                  <td>{email}</td>
+                  <td style={WRAP}>{email}</td>
                   <td>
                     <span className={chipClass("ok")}>Joined</span>
                   </td>

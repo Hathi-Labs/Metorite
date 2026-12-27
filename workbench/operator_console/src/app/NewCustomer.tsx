@@ -188,7 +188,11 @@ export default function NewCustomer({
           </div>
         )}
 
-        <p className="muted">What to tell them:</p>
+        <p className="muted">
+          {tenant && tenant.state !== "made"
+            ? "What to tell them, when their company is in the app:"
+            : "What to tell them:"}
+        </p>
         <ul className="muted">
           <li>
             <strong>{ownerEmail.trim()}</strong> signs in at{" "}
