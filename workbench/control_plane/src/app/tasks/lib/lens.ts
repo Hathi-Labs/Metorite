@@ -1270,11 +1270,25 @@ export async function lensItemDetail(id: string): Promise<ProviderTaskDetail> {
 }
 
 /** Many thoughts, ONE transaction — the multi-line capture box. */
-export async function lensCaptureBatch(titles: string[]): Promise<MyTask[]> {
+export async function lensCaptureBatch(lines: import("./api").BatchLine[]): Promise<MyTask[]> {
   const res = (await post(MY_ROUTES.batch, {
-    items: titles.map((title) => ({ title })),
+    items: lines.map(({ title, dueAt, filed }) => ({
+      title,
+      ...(dueAt ? { due_at: dueAt } : {}),
+      ...(filed ? { filed } : {}),
+    })),
   })) as unknown as ListResponse;
-  return rowsOf(res).map(mapLensItem);
+  const rows = rowsOf(res).map(mapLensItem);
+  // A day in a line is a deadline, as in `lensCapture`. The tasks are saved, so
+  // a flag that fails must not turn the capture into a failure.
+  await Promise.allSettled(
+    lines.flatMap(({ dueAt }, i) =>
+      dueAt && rows[i]
+        ? [projectsCall<Raw>(`tasks/${rows[i].id}/personal`, { method: "PATCH", body: JSON.stringify({ is_hard_date: true }) })]
+        : [],
+    ),
+  );
+  return rows.map((row, i) => (lines[i]?.dueAt ? { ...row, isHardDate: true } : row));
 }
 
 /** The selection, read back after a bulk write. */

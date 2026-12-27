@@ -194,6 +194,7 @@ export function CaptureLine({
   control,
   onDone,
   layer = "popover",
+  hint = true,
   className = "",
 }: {
   control: CaptureLineControl;
@@ -201,6 +202,8 @@ export function CaptureLine({
   onDone: () => void;
   /** `top` inside Quick Capture, which paints over a popover. */
   layer?: PanelLayer;
+  /** The key hints. A row of a paste shows none, because one button serves all rows. */
+  hint?: boolean;
   className?: string;
 }) {
   const createArea = useTaskStore((s) => s.createArea);
@@ -250,9 +253,9 @@ export function CaptureLine({
       </Part>
       {line.waitingPerson ? (
         <span className="px-1">Pick a project to give this to {line.waitingPerson.name}</span>
-      ) : (
+      ) : hint ? (
         <span className="hidden px-1 sm:inline">Enter to add · Tab to change</span>
-      )}
+      ) : null}
     </div>
   );
 }

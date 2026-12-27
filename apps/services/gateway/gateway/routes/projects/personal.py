@@ -934,6 +934,8 @@ async def capture_batch(
         for row in rows:
             row["root_project_id"], row["root_hidden"] = project_id, False
         await mask_task_roots(db, await resolve_visibility(db, user), rows)
+    for item in items:
+        _log_filing(item.filed)
     # WS-57 TR-5 — each captured title and its notes, after the commit.
     await link_from_text(user, saved)
     return ListResponse(rows=rows, total=len(rows))

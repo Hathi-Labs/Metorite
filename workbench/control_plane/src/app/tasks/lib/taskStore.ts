@@ -40,7 +40,7 @@ import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
 import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
 import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
-import { type CaptureLineState, type FilingWords, filingBody, filingRefused, filingWords } from "./captureLine";
+import { type CaptureLineState, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, manyRefused } from "./captureLine";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -100,6 +100,7 @@ import {
   apiListSubtasks,
   apiCapture,
   apiCaptureBatch,
+  apiCaptureLines,
   apiDeleteItem,
   apiRestoreItem,
   apiPurgeItem,
@@ -1279,13 +1280,22 @@ interface TaskState {
    */
   schedulePromote: (input: {
     id: string;
+    /** PF-3b — a batch: every task that waits. *id* is the first one. */
+    ids?: readonly string[];
     projectName: string;
-    commit: () => Promise<PromoteOutcome>;
+    /** Gets the tasks that still wait. A delete in the window takes one out of a batch. */
+    commit: (ids: readonly string[]) => Promise<PromoteOutcome & { done?: FilingWords["done"] }>;
     dropped?: readonly string[] | null;
     onCancel?: () => void;
     /** PF-3 — the words of a filing from a capture line, in place of the words of a move. */
     words?: FilingWords;
   }) => void;
+  /**
+   * PF-3b — save the pasted lines in ONE transaction and file them with one
+   * Undo (§9f.6 item 9). A line with no project, or whose project asks for a
+   * field, stays in To sort.
+   */
+  fileMany: (lines: readonly CaptureLineState[]) => Promise<FileResult>;
   /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
   sendFiling: (id: string, projectName: string, body: OrganizeBody) => Promise<PromoteOutcome>;
   /**
@@ -1304,6 +1314,8 @@ interface TaskState {
   /** The promote waiting to be sent, for the toast. */
   pendingPromote: {
     id: string;
+    /** PF-3b — every task that waits, for a batch. */
+    ids?: readonly string[];
     projectName: string;
     key: string;
     sending: boolean;
@@ -1312,7 +1324,8 @@ interface TaskState {
   } | null;
   /** The last promote's outcome, for the toast. `PromoteToast` clears it. */
   promoteNotice:
-    | { key: string; taskId: string; title: string; description?: string }
+    /** No `taskId` for a batch: it has no one board to open. */
+    | { key: string; taskId?: string; title: string; description?: string }
     | { key: string; failed: true }
     /** PF-3 — Undo of a filing. The task is in To sort, and the toast says so. */
     | { key: string; kept: true }
@@ -1865,12 +1878,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   promoteNotice: null,
   clearPromoteNotice: () => set({ promoteNotice: null }),
 
-  schedulePromote: ({ id, projectName, commit, dropped, onCancel, words }) => {
+  schedulePromote: ({ id, ids, projectName, commit, dropped, onCancel, words }) => {
     // One pending promote at a time. A second one for ANOTHER task sends the
     // first now, so the member never has two Undo windows over two moves.
     // ⚠️ A second one for the SAME task replaces the first: cancel, never
     // flush (S6g round 3). A flush sent the task to board A and then moved
     // it to board B when Clarify or the Move dialog was used again.
+    // A task of a waiting BATCH leaves the batch first, and the rest is sent.
+    if ((get().pendingPromote?.ids?.length ?? 0) > 1) get().cancelPromoteFor([id]);
     const waiting = get().pendingPromote;
     // The replaced promote's Undo hook, kept for the new one (round 4). A
     // Clarify promote puts the task out of the walk. A Move-dialog re-promote
@@ -1887,10 +1902,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     const key = `tasks-promote:${id}:${++promoteSeq}`;
     pendingCancel = onCancel ?? carried;
-    set({ pendingPromote: { id, projectName, key, sending: false, ...(words ? { filing: words } : {}) } });
+    set({ pendingPromote: { id, ...(ids ? { ids } : {}), projectName, key, sending: false, ...(words ? { filing: words } : {}) } });
     pendingCommit = deferCommit(() => {
       pendingCommit = null;
       pendingCancel = null;
+      const now = get().pendingPromote;
+      const still = (now?.key === key ? now.ids : undefined) ?? ids ?? [id];
       set((s) =>
         s.pendingPromote?.key === key
           ? { pendingPromote: { ...s.pendingPromote, sending: true } }
@@ -1899,9 +1916,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       const clear = () =>
         set((s) => (s.pendingPromote?.key === key ? { pendingPromote: null } : {}));
       // A commit that throws, or returns no promise, is a failure, not a crash.
-      let sent: Promise<PromoteOutcome>;
+      let sent: ReturnType<typeof commit>;
       try {
-        sent = Promise.resolve(commit());
+        sent = Promise.resolve(commit(still));
       } catch (err) {
         sent = Promise.reject(err);
       }
@@ -1916,7 +1933,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
             get().projects.find((p) => p.id === projectId)?.outcome ?? projectName;
           set({
             promoteNotice: {
-              key, taskId: id, ...(words ? words.done : promoteToast(outcome, name, dropped ?? null)),
+              key,
+              ...(ids ? {} : { taskId: id }),
+              ...(outcome.done ?? (words ? words.done : promoteToast(outcome, name, dropped ?? null))),
             },
           });
         },
@@ -1929,8 +1948,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   cancelPromoteFor: (ids) => {
     const pending = get().pendingPromote;
-    if (!pending || pending.sending || !ids.includes(pending.id)) return false;
-    return get().undoPromote();
+    if (!pending || pending.sending) return false;
+    const all = pending.ids ?? [pending.id];
+    const left = all.filter((id) => !ids.includes(id));
+    if (left.length === all.length) return false;
+    if (!left.length) return get().undoPromote();
+    // PF-3b — one task leaves the batch, and the others still go.
+    set({ pendingPromote: { ...pending, id: left[0], ids: left } });
+    return true;
   },
 
   undoPromote: (only) => {
@@ -2070,6 +2095,109 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       projectName: project.name,
       words: filingWords(line, note),
       commit: () => get().sendFiling(server.id, project.name, body),
+    });
+    return "filing";
+  },
+
+  fileMany: async (all) => {
+    const lines = all.filter((l) => l.title);
+    if (!lines.length) return "failed";
+    if (get().backend !== "live") {
+      for (const l of lines) await get().fileCapture(l);
+      return "kept";
+    }
+    let rows: MyTask[];
+    try {
+      rows = await apiCaptureLines(
+        lines.map((l) => ({
+          title: l.title,
+          ...(l.day ? { dueAt: dueInstantForDay(l.day) } : {}),
+          // A task that an organize request files says its log word there.
+          ...(filingBody(l) ? {} : { filed: l.filed }),
+        })),
+      );
+    } catch (err) {
+      get().reportSyncFailure(
+        err instanceof Error && err.message ? `Couldn't add them: ${err.message}` : "Couldn't add them.",
+      );
+      return "failed";
+    }
+    void get().refreshPersonalRoot();
+    const made = lines.flatMap((line, i) => (rows[i] ? [{ line, id: rows[i].id }] : []));
+    let refused: { n: number; err: unknown } = { n: 0, err: null };
+    const refuse = (n: number, err: unknown) => {
+      refused = { n: refused.n + n, err: refused.err ?? err };
+    };
+    // An Area is inside my own tree, so nothing is published and it needs no window.
+    const moved: string[] = [];
+    const toArea = made.filter((m) => m.line.project?.kind === "area").map(async (m) => {
+      try {
+        await apiMoveTask(m.id, { projectId: m.line.project!.id });
+        moved.push(m.id);
+      } catch (err) {
+        refuse(1, err);
+      }
+    });
+    // One question for each project: does it ask for a field?
+    const byProject = new Map<string, typeof made>();
+    for (const m of made) {
+      if (m.line.project?.kind !== "project") continue;
+      byProject.set(m.line.project.id, [...(byProject.get(m.line.project.id) ?? []), m]);
+    }
+    const needs: string[] = [];
+    const files: typeof made = [];
+    const asked = [...byProject].map(async ([projectId, group]) => {
+      try {
+        const plan = await projectsApi.previewMove({ task_ids: group.map((m) => m.id), destination_project_id: projectId });
+        if ((plan.required_missing ?? []).length > 0) needs.push(group[0].line.project!.name);
+        else files.push(...group);
+      } catch (err) {
+        refuse(group.length, err);
+      }
+    });
+    await Promise.all([...toArea, ...asked]);
+    // Land them all at once, with the filing in the same tick, so no row flashes in To sort.
+    const fresh = new Set(rows.map((r) => r.id));
+    set((s) => ({
+      items: [...rows, ...s.items.filter((i) => !fresh.has(i.id))],
+      // One Undo: the toast has it while tasks wait, and the list has it when none does.
+      lastCaptureIds: files.length ? [] : rows.map((r) => r.id),
+    }));
+    if (moved.length) {
+      void Promise.allSettled(moved.map((id) => get().refreshItem(id)));
+      void get().loadAreas();
+    }
+    if (refused.n) get().reportSyncFailure(manyRefused(refused.n, made.length, refused.err));
+    if (!files.length) return "kept";
+    const left = made.length - moved.length - files.length;
+    const wordsFor = (some: typeof files) => filingManyWords(some.map((m) => m.line), left, needs);
+    get().schedulePromote({
+      id: files[0].id,
+      ids: files.map((m) => m.id),
+      projectName: files[0].line.project!.name,
+      words: wordsFor(files),
+      commit: async (ids) => {
+        const going = files.filter((m) => ids.includes(m.id));
+        const done: typeof files = [];
+        let item: MyTask | null = null;
+        let failure: unknown = null;
+        // One after the other, so 20 tasks never hold 20 connections.
+        for (const m of going) {
+          try {
+            const next = await apiOrganize(m.id, filingBody(m.line)!);
+            item = next;
+            done.push(m);
+            set((s) => ({ items: s.items.map((i) => (i.id === m.id ? next : i)) }));
+          } catch (err) {
+            failure ??= err;
+          }
+        }
+        if (done.length < going.length) {
+          get().reportSyncFailure(manyRefused(going.length - done.length, going.length, failure));
+        }
+        if (!item) throw failure;
+        return { left: false, item, done: wordsFor(done).done };
+      },
     });
     return "filing";
   },
@@ -4418,7 +4546,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 useTaskStore.subscribe((s, prev) => {
   const pending = s.pendingPromote;
   if (!pending || pending.sending || s.items === prev.items) return;
-  if (!s.items.some((i) => i.id === pending.id)) s.cancelPromoteFor([pending.id]);
+  const here = new Set(s.items.map((i) => i.id));
+  const gone = (pending.ids ?? [pending.id]).filter((id) => !here.has(id));
+  if (gone.length) s.cancelPromoteFor(gone);
 });
 
 // ── Derived selectors (pure; keep view logic in one place) ──────────────────

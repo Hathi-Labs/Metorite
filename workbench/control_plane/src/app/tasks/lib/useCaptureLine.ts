@@ -14,7 +14,7 @@
  * ⚠️ **Enter never waits (item 4).** `file()` takes the line as it stands. With
  * no answer yet, the task goes to To sort.
  */
-import { useEffect, useMemo, useState } from "react";
+import { type ClipboardEvent, useEffect, useMemo, useState } from "react";
 
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
 import type { PickerRow } from "@/app/projects/lib/assignees";
@@ -32,6 +32,7 @@ import {
   pickFor,
   guessText,
   lineOf,
+  linesOf,
   personNamed,
   personWords,
 } from "./captureLine";
@@ -58,6 +59,11 @@ export interface CaptureLineControl {
   on: boolean;
   /** Draw the line now: it is on, and the box holds words or a pick that waits for them. */
   show: boolean;
+  /**
+   * Take a paste of several lines (item 9). Answers its lines, and null for one
+   * line, for a paste that a box takes as it does today, and with the flag off.
+   */
+  onPaste: (e: ClipboardEvent<HTMLInputElement>) => string[] | null;
   line: CaptureLineState;
   open: LinePart | null;
   setOpen: (part: LinePart | null) => void;
@@ -179,6 +185,14 @@ export function useCaptureLine({ text, setText }: {
       if (strip) setText(next);
       else if (fragment !== null) setClosedHash(hashAt);
       setPart(null);
+    },
+    onPaste: (e) => {
+      if (!on) return null;
+      const { selectionStart, selectionEnd, value } = e.currentTarget;
+      const pasted = e.clipboardData.getData("text/plain");
+      if (linesOf(pasted).length < 2) return null;
+      e.preventDefault();
+      return linesOf(value.slice(0, selectionStart ?? value.length) + pasted + value.slice(selectionEnd ?? value.length));
     },
     onTab: (e) => {
       if (!on || e.key !== "Tab" || e.shiftKey || !text.trim()) return false;

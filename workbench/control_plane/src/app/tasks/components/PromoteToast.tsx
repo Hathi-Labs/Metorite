@@ -61,17 +61,15 @@ export function PromoteToast() {
     } else if ("kept" in notice) {
       toast.show({ key: notice.key, title: KEPT_WORDS });
     } else {
+      const { taskId } = notice;
       toast.show({
         key: notice.key,
         variant: "success",
         title: notice.title,
         description: notice.description,
-        action: {
-          label: "Open board",
-          // The id survives the move (D53.4: same row), so the deep link
-          // holds whether or not the task is still in my list.
-          onClick: () => router.push(taskDeepLink({ id: notice.taskId })),
-        },
+        // The id survives the move (D53.4: same row), so the deep link holds
+        // whether or not the task is still in my list. A batch has no one board.
+        ...(taskId ? { action: { label: "Open board", onClick: () => router.push(taskDeepLink({ id: taskId })) } } : {}),
       });
     }
     clearNotice();

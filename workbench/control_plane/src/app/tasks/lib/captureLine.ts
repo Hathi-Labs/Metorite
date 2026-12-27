@@ -47,6 +47,25 @@ export interface HeldGuess {
 /** The text of the box as the guess reads it. */
 export const guessText = (raw: string): string => raw.trim().slice(0, GUESS_CHARS);
 
+/** The most guesses in flight at one time. A paste of 20 lines asks 20 times. */
+const AT_ONCE = 4;
+let running = 0;
+const queue: (() => void)[] = [];
+
+/** Run *work* when fewer than {@link AT_ONCE} others run. */
+async function inTurn(work: () => Promise<void>): Promise<void> {
+  if (running >= AT_ONCE) await new Promise<void>((go) => queue.push(go));
+  else running += 1;
+  try {
+    await work();
+  } finally {
+    // The place goes straight to the next one, so the count does not change.
+    const next = queue.shift();
+    if (next) next();
+    else running -= 1;
+  }
+}
+
 /**
  * Ask for one guess after a pause in the typing (item 4). The returned stop
  * drops the wait and the request, so an answer for an older text never lands.
@@ -62,17 +81,20 @@ export function askGuess(
   const ctl = new AbortController();
   let limit: ReturnType<typeof setTimeout> | undefined;
   const wait = setTimeout(() => {
-    limit = setTimeout(() => ctl.abort(), GUESS_LIMIT_MS);
-    send(asked, ctl.signal)
-      .then(
-        (answer) => {
-          if (!ctl.signal.aborted) on.answer({ text: asked, answer });
-        },
-        (err: unknown) => {
-          if (!ctl.signal.aborted && on.isOff(err)) on.off();
-        },
-      )
-      .finally(() => clearTimeout(limit));
+    void inTurn(() => {
+      if (ctl.signal.aborted) return Promise.resolve();
+      limit = setTimeout(() => ctl.abort(), GUESS_LIMIT_MS);
+      return send(asked, ctl.signal)
+        .then(
+          (answer) => {
+            if (!ctl.signal.aborted) on.answer({ text: asked, answer });
+          },
+          (err: unknown) => {
+            if (!ctl.signal.aborted && on.isOff(err)) on.off();
+          },
+        )
+        .finally(() => clearTimeout(limit));
+    });
   }, GUESS_WAIT_MS);
   return () => {
     clearTimeout(wait);
@@ -347,6 +369,51 @@ export function filingWords(line: CaptureLineState, note?: string): FilingWords 
     done: { title: `Added to ${where}${who}`, ...(note ? { description: note } : {}) },
   };
 }
+
+// ── Many lines (item 9) ─────────────────────────────────────────────────────
+
+/** The most lines that one paste shows at a time. */
+export const MAX_LINES = 20;
+
+/** The lines of a paste, with no blank line and no list mark. "2 pumps" keeps its number. */
+export const linesOf = (text: string): string[] =>
+  text
+    .split(/\r\n|\r|\n/)
+    .map((l) => l.replace(/^\s*(?:[-*•–]\s+|\d{1,3}[.)]\s+)?(?:\[[ xX]?\]\s+)?/, "").trim())
+    .filter(Boolean);
+
+const tasks = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`;
+
+/** "Website redesign", or "3 projects". */
+function whereOf(lines: readonly CaptureLineState[]): string {
+  const names = new Map(lines.map((l) => [l.project?.id, l.project?.name ?? ""]));
+  return names.size === 1 ? [...names.values()][0] : `${names.size} projects`;
+}
+
+/** The words of the toast for many lines. *left* tasks stay in To sort, and *needs* names the projects that ask for a field. */
+export function filingManyWords(lines: readonly CaptureLineState[], left: number, needs: readonly string[]): FilingWords {
+  const stay = [
+    left > 0 ? `${left} more ${left === 1 ? "stays" : "stay"} in ${VIEW_TITLES.inbox}.` : "",
+    needs.length ? `${needs.join(" and ")} ${needs.length === 1 ? "needs" : "need"} a field first.` : "",
+  ].filter(Boolean).join(" ");
+  if (lines.length === 1) return filingWords(lines[0], stay || undefined);
+  return {
+    waiting: {
+      title: `${tasks(lines.length)} go to ${whereOf(lines)}`,
+      description: [`Undo keeps them in ${VIEW_TITLES.inbox}.`, stay].filter(Boolean).join(" "),
+    },
+    done: { title: addedMany(lines.length, whereOf(lines)), ...(stay ? { description: stay } : {}) },
+  };
+}
+
+/** "Added 3 tasks to Website redesign". */
+export const addedMany = (n: number, where: string): string => `Added ${tasks(n)} to ${where}`;
+
+/** Some of the lines failed. Their tasks stay where the capture put them. */
+export const manyRefused = (failed: number, of: number, err: unknown): string =>
+  `Couldn't add ${failed} of ${tasks(of)} to the project: ${
+    err instanceof Error && err.message ? err.message : "it was refused"
+  }. ${failed === 1 ? "It stays" : "They stay"} in ${VIEW_TITLES.inbox}.`;
 
 /** The words of a filing that failed. The task stays where the capture put it. */
 export const filingRefused = (projectName: string, err: unknown): string =>

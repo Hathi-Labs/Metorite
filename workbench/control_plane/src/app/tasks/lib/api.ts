@@ -308,7 +308,20 @@ export async function apiCapture(
 }
 
 export async function apiCaptureBatch(titles: string[]): Promise<MyTask[]> {
-  return lensCaptureBatch(titles);
+  return lensCaptureBatch(titles.map((title) => ({ title })));
+}
+
+/** One of the pasted lines of a capture box (PF-3b). */
+export interface BatchLine {
+  title: string;
+  dueAt?: string;
+  /** See `CaptureDates.filed`. */
+  filed?: import("./captureLine").Filed;
+}
+
+/** PF-3b — save each line in one transaction, in the order sent. All of them or none. */
+export async function apiCaptureLines(lines: BatchLine[]): Promise<MyTask[]> {
+  return lensCaptureBatch(lines);
 }
 
 export async function apiPatchItem(

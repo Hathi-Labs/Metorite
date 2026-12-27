@@ -19,6 +19,7 @@ import {
   filingWords,
   guessText,
   isFragmentOf,
+  linesOf,
   lineOf,
   personNamed,
   personWords,
@@ -246,5 +247,30 @@ describe("the request and its words", () => {
     const w = filingWords(line({ pick: { ...at, person: RAVI } }), "A reminder is set for 3 pm today.");
     expect(w.waiting).toEqual({ title: "Goes to Website redesign for Ravi Kumar", description: "A reminder is set for 3 pm today. Undo keeps it in To sort." });
     expect(w.done.title).toBe("Added to Website redesign for Ravi Kumar");
+  });
+});
+
+describe("many lines (item 9)", () => {
+  it("takes the list marks off, and keeps a number that belongs to the title", () => {
+    expect(linesOf("- Fix the pump\r\n\n* [ ] Call Asha\n1. Order parts\n2) Pay rent\n2 pumps to order\n#web hero\n  "))
+      .toEqual(["Fix the pump", "Call Asha", "Order parts", "Pay rent", "2 pumps to order", "#web hero"]);
+  });
+
+  it("never asks more than 4 guesses at one time, and asks each one in the end", async () => {
+    vi.useFakeTimers();
+    const open: (() => void)[] = [];
+    const send = vi.fn(() => new Promise<GuessAnswer>((r) => open.push(() => r({ strength: "none", project: null, why: "", others: [] } as never))));
+    const on = { answer: vi.fn(), off: vi.fn(), isOff: () => false };
+    const stops = Array.from({ length: 7 }, (_, i) => askGuess(`line ${i}`, send, on));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(send).toHaveBeenCalledTimes(4);
+    stops[4](); // A row that was removed asks nothing, and gives its place on.
+    while (open.length) {
+      open.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(send).toHaveBeenCalledTimes(6);
+    expect(on.answer).toHaveBeenCalledTimes(6);
+    vi.useRealTimers();
   });
 });

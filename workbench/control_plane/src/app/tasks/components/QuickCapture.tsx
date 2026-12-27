@@ -10,6 +10,7 @@ import { snoozeOptions, detectDateHint, matchWhere, browserTimeZone } from "../l
 import { CAPTURE_TRIGGERS } from "../lib/mockData";
 import { AttachmentComposer } from "./AttachmentComposer";
 import { CaptureLine } from "./CaptureLine";
+import { CaptureRows } from "./CaptureRows";
 import { useCaptureLine } from "../lib/useCaptureLine";
 import type { TaskAttachment } from "../lib/types";
 import { useVisualViewport } from "../lib/useVisualViewport";
@@ -101,6 +102,8 @@ function QuickCapturePanel() {
   // PF-3 — the shared line under the box. A reminder makes no task, so it has none.
   const goes = useCaptureLine({ text: mode === "single" ? value : "", setText: setValue });
   const reminding = Boolean(dateIso) && dateKind === "remind";
+  /** PF-3b — the lines of a paste, one row for each. */
+  const [pasted, setPasted] = useState<string[] | null>(null);
 
   const switchMode = (m: "single" | "sweep") => {
     setMode(m);
@@ -349,6 +352,13 @@ function QuickCapturePanel() {
                     submitSingle();
                   }
                 }}
+                onPaste={(e) => {
+                  const lines = reminding ? null : goes.onPaste(e);
+                  if (!lines) return;
+                  setPasted(lines);
+                  setValue("");
+                }}
+                disabled={pasted !== null}
                 autoFocus
                 placeholder="What's on your mind? (# for a project)"
                 aria-label={`Capture to ${VIEW_TITLES.inbox}`}
@@ -381,6 +391,20 @@ function QuickCapturePanel() {
               // S6g — say where the line goes, before Enter: the project of a
               // `#` token, else To sort. A reminder makes no task, so it gets
               // no line here. Its own chip says "Remind".
+              if (pasted) {
+                return (
+                  <CaptureRows
+                    lines={pasted}
+                    layer="top"
+                    className="mt-2"
+                    onFiled={(n) => setAdded((a) => a + n)}
+                    onClose={() => {
+                      setPasted(null);
+                      requestAnimationFrame(() => inputRef.current?.focus());
+                    }}
+                  />
+                );
+              }
               if (reminding) return null;
               if (goes.on) {
                 return goes.show ? (

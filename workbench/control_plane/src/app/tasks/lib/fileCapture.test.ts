@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api")>()),
-  apiCapture: vi.fn(), apiMoveTask: vi.fn(), apiOrganize: vi.fn(), fetchProjects: vi.fn(), fetchMyRoot: vi.fn(), fetchAreas: vi.fn(),
+  apiCapture: vi.fn(), apiCaptureLines: vi.fn(), apiMoveTask: vi.fn(), apiOrganize: vi.fn(), fetchProjects: vi.fn(), fetchMyRoot: vi.fn(), fetchAreas: vi.fn(),
 }));
 vi.mock("@/app/projects/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/app/projects/lib/api")>();
@@ -20,7 +20,7 @@ vi.mock("@/app/projects/lib/api", async (importOriginal) => {
 import { projectsApi } from "@/app/projects/lib/api";
 import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 
-import { apiCapture, apiMoveTask, apiOrganize, fetchAreas, fetchMyRoot } from "./api";
+import { apiCapture, apiCaptureLines, apiMoveTask, apiOrganize, fetchAreas, fetchMyRoot } from "./api";
 import type { CaptureLineState } from "./captureLine";
 import { PROMOTE_UNDO_MS } from "./promote";
 import { useTaskStore } from "./taskStore";
@@ -170,5 +170,96 @@ describe("one line and one set of hosts", () => {
         expect(read(f), `${f} ${host}`).not.toContain(`<${host} />`);
       }
     }
+  });
+});
+
+describe("fileMany (item 9)", () => {
+  const OPS = { id: "p2", name: "Ops", kind: "project" as const };
+  const rows = (n: number) => Array.from({ length: n }, (_, i) => task({ id: `b${i + 1}`, title: `Line ${i + 1}` }));
+  beforeEach(() => {
+    vi.mocked(apiCaptureLines).mockReset().mockImplementation(async (lines) => rows(lines.length));
+    vi.mocked(apiOrganize).mockImplementation(async (id) => task({ id, projectId: "p1", disposition: "NEXT" }));
+  });
+
+  it("saves in one request, files after the wait, and has one Undo for all", async () => {
+    const three = [line({ title: "Line 1", day: "2027-01-04" }), line({ title: "Line 2", project: OPS }), line({ title: "Line 3", project: null, filed: "none" })];
+    expect(await store().fileMany(three)).toBe("filing");
+    expect(apiCaptureLines).toHaveBeenCalledTimes(1);
+    expect(apiCaptureLines).toHaveBeenCalledWith([
+      { title: "Line 1", dueAt: dueInstantForDay("2027-01-04") }, { title: "Line 2" }, { title: "Line 3", filed: "none" },
+    ]);
+    expect(store().pendingPromote?.ids).toEqual(["b1", "b2"]);
+    expect(store().lastCaptureIds).toEqual([]);
+    expect(store().pendingPromote?.filing?.waiting).toEqual({
+      title: "2 tasks go to 2 projects", description: "Undo keeps them in To sort. 1 more stays in To sort.",
+    });
+    expect(apiOrganize).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
+    expect(vi.mocked(apiOrganize).mock.calls.map(([id, b]) => [id, b.project_id])).toEqual([["b1", "p1"], ["b2", "p2"]]);
+    expect(store().promoteNotice).toMatchObject({ title: "Added 2 tasks to 2 projects" });
+    expect(store().promoteNotice).not.toHaveProperty("taskId");
+  });
+
+  it("Undo sends nothing, and each task stays in To sort", async () => {
+    await store().fileMany([line(), line()]);
+    expect(store().undoPromote()).toBe(true);
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS * 2);
+    expect(apiOrganize).not.toHaveBeenCalled();
+    expect(store().items.map((i) => [i.id, i.disposition])).toEqual([["b1", "INBOX"], ["b2", "INBOX"]]);
+  });
+
+  it("a task that is deleted while the batch waits is never filed, and the others are", async () => {
+    await store().fileMany([line(), line(), line()]);
+    expect(store().cancelPromoteFor(["b1"])).toBe(true);
+    useTaskStore.setState((s) => ({ items: s.items.filter((i) => i.id !== "b2") }));
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
+    expect(vi.mocked(apiOrganize).mock.calls.map(([id]) => id)).toEqual(["b3"]);
+  });
+
+  it("a move of one task takes it out of the batch, and the rest is sent", async () => {
+    await store().fileMany([line(), line()]);
+    const commit = vi.fn().mockResolvedValue({ left: false, item: task({ id: "b1" }) });
+    store().schedulePromote({ id: "b1", projectName: "Ops", commit });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(apiOrganize).mock.calls.map(([id]) => id)).toEqual(["b2"]);
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
+    expect(commit).toHaveBeenCalledWith(["b1"]);
+  });
+
+  it("counts only what went in, and says what did not", async () => {
+    vi.mocked(apiOrganize).mockImplementation(async (id) => {
+      if (id === "b2") throw new Error("Only a project admin can add people");
+      return task({ id, projectId: "p1", disposition: "NEXT" });
+    });
+    await store().fileMany([line(), line(), line()]);
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
+    expect(store().promoteNotice).toMatchObject({ title: "Added 2 tasks to Website redesign" });
+    expect(store().syncFailure?.message).toBe("Couldn't add 1 of 3 tasks to the project: Only a project admin can add people. It stays in To sort.");
+    expect(store().items.find((i) => i.id === "b2")?.disposition).toBe("INBOX");
+  });
+
+  it("a project that needs a field keeps its tasks in To sort, and the toast names it", async () => {
+    vi.mocked(projectsApi.previewMove).mockImplementation(async (b) =>
+      ({ required_missing: b.destination_project_id === "p2" ? [{}] : [] }) as never);
+    await store().fileMany([line(), line({ project: OPS }), line({ project: OPS })]);
+    expect(projectsApi.previewMove).toHaveBeenCalledTimes(2);
+    expect(store().pendingPromote?.ids).toEqual(["b1"]);
+    expect(store().pendingPromote?.filing?.waiting.description).toBe("2 more stay in To sort. Ops needs a field first. Undo keeps it in To sort.");
+  });
+
+  it("a failed save keeps nothing and says so, and lines with no project ask nothing", async () => {
+    vi.mocked(apiCaptureLines).mockRejectedValueOnce(new Error("offline"));
+    expect(await store().fileMany([line()])).toBe("failed");
+    expect(store().syncFailure?.message).toBe("Couldn't add them: offline");
+    expect(await store().fileMany([line({ project: null }), line({ project: null })])).toBe("kept");
+    expect(store().lastCaptureIds).toEqual(["b1", "b2"]);
+    expect(projectsApi.previewMove).not.toHaveBeenCalled();
+    expect(store().pendingPromote).toBeNull();
+  });
+
+  it("an Area moves at once, with no window", async () => {
+    vi.mocked(apiMoveTask).mockResolvedValue(undefined as never);
+    expect(await store().fileMany([line({ project: { id: "a1", name: "Home", kind: "area" } })])).toBe("kept");
+    expect(apiMoveTask).toHaveBeenCalledWith("b1", { projectId: "a1" });
   });
 });

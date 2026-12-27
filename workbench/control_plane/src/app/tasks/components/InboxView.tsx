@@ -52,6 +52,7 @@ import { AttachmentComposer } from "./AttachmentComposer";
 import type { TaskAttachment } from "../lib/types";
 import { ClarifyModal } from "./ClarifyModal";
 import { CaptureLine } from "./CaptureLine";
+import { CaptureRows } from "./CaptureRows";
 import { CaptureProjectChip } from "./CaptureProjectChip";
 import { useCaptureLine } from "../lib/useCaptureLine";
 import { filterWord, shellBarOn } from "@/lib/shell/registry";
@@ -136,8 +137,11 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   const kindOf = useCallback((i: MyTask) => inboxKind(i, scope), [scope]);
   // PF-3 — a task that waits to be filed is on its way out, so it does not show
   // here in the seconds of its Undo. An Undo or a failure shows it again.
-  const filingId = useTaskStore((s) => (s.pendingPromote?.filing ? s.pendingPromote.id : null));
-  const allRows = useMemo(() => inboxRows(items).filter((i) => i.id !== filingId), [items, filingId]);
+  const filing = useTaskStore((s) => (s.pendingPromote?.filing ? s.pendingPromote : null));
+  const allRows = useMemo(() => {
+    const going = filing ? (filing.ids ?? [filing.id]) : [];
+    return inboxRows(items).filter((i) => !going.includes(i.id));
+  }, [items, filing]);
   const activeInbox = allRows;
   // Tickler = deferred captures.
   const tickler = useMemo(
@@ -339,6 +343,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   // PF-3 — with the line on, it says where the task goes and it files it.
   const boxRef = useRef<HTMLInputElement>(null);
   const goes = useCaptureLine({ text: value, setText: setValue });
+  /** PF-3b — the lines of a paste, one row for each. */
+  const [pasted, setPasted] = useState<string[] | null>(null);
   const submit = () => {
     if (goes.on) {
       if (!value.trim()) return;
@@ -423,6 +429,13 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               value={value}
               onChange={(e) => onCaptureChange(e.target.value)}
               onKeyDown={onKeyDown}
+              onPaste={(e) => {
+                const lines = goes.onPaste(e);
+                if (!lines) return;
+                setPasted(lines);
+                setValue("");
+              }}
+              disabled={pasted !== null}
               placeholder="What's on your mind? (# for a project)"
               aria-label="Capture a task"
               className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
@@ -470,7 +483,16 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             <span className="hidden lg:inline">{TASK_WORDS.addMany}</span>
           </button>
         </div>
-        {goes.show ? (
+        {pasted ? (
+          <CaptureRows
+            lines={pasted}
+            className="px-4 pb-3"
+            onClose={() => {
+              setPasted(null);
+              requestAnimationFrame(() => boxRef.current?.focus());
+            }}
+          />
+        ) : goes.show ? (
           <CaptureLine control={goes} onDone={() => boxRef.current?.focus()} className="px-3 pb-2" />
         ) : null}
       </div>

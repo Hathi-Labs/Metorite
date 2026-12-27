@@ -28,6 +28,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { CaptureLine } from "@/app/tasks/components/CaptureLine";
+import { CaptureRows } from "@/app/tasks/components/CaptureRows";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
 import { useCaptureLine } from "@/app/tasks/lib/useCaptureLine";
 import { browserTimeZone } from "@/app/tasks/lib/utils";
@@ -133,6 +134,8 @@ export default function MyDayCapture({ className = "" }: { className?: string })
   // PF-3 — the shared line under the box, once the server has it on.
   const boxRef = useRef<HTMLDivElement>(null);
   const goes = useCaptureLine({ text: value, setText: setValue });
+  /** PF-3b — the lines of a paste, one row for each. */
+  const [pasted, setPasted] = useState<string[] | null>(null);
   /** Counts the captures, so a late answer never puts its Undo over a newer capture. */
   const turn = useRef(0);
 
@@ -230,6 +233,13 @@ export default function MyDayCapture({ className = "" }: { className?: string })
               if (e.shiftKey) void split();
               else void file();
             }}
+            onPaste={(e) => {
+              const lines = goes.onPaste(e);
+              if (!lines) return;
+              setPasted(lines);
+              setValue("");
+            }}
+            disabled={pasted !== null}
             placeholder="Capture a task, a note or a reminder…"
             aria-label={goes.on ? "Capture on My Day" : `Capture on My Day to ${VIEW_TITLES.inbox}`}
             aria-describedby="my-day-capture-hint"
@@ -257,7 +267,27 @@ export default function MyDayCapture({ className = "" }: { className?: string })
           {typeof inbox === "number" ? `${inbox} ${TASK_WORDS.toSort} · ${TASK_WORDS.sortNow}` : `${VIEW_TITLES.inbox} · ${TASK_WORDS.sortNow}`}
         </Button>
       </div>
-      {goes.show ? (
+      {pasted ? (
+        <CaptureRows
+          lines={pasted}
+          className="mt-1.5"
+          onFiled={(n, how) => {
+            turn.current += 1;
+            refreshCount();
+            if (how === "filing") return;
+            toast.show({
+              key: TOAST_KEY,
+              title: `Added ${n} ${n === 1 ? "task" : "tasks"}`,
+              action: { label: "Undo", onClick: () => void undoCapture() },
+              timeout: 8000,
+            });
+          }}
+          onClose={() => {
+            setPasted(null);
+            requestAnimationFrame(() => boxRef.current?.querySelector("input")?.focus());
+          }}
+        />
+      ) : goes.show ? (
         <CaptureLine control={goes} onDone={() => boxRef.current?.querySelector("input")?.focus()} className="mt-1.5" />
       ) : null}
       <p id="my-day-capture-hint" className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground sm:block">
