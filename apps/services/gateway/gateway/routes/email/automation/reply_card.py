@@ -74,6 +74,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.email.markdown_mail import draft_text, mail_text
 from gateway.routes.email.quoting import strip_for_reading
 from gateway.routes.email.signature import resolve_signature
@@ -172,10 +173,12 @@ REPLY_LEFT_CHECK_FAILED = ("The reply could not be checked against Drafts and Se
 #: The colleagues that the member copies on mail of this thread, or on mail
 #: to these domains: each Cc of the newest 500 Sent mails of the member's own
 #: mailboxes, where the mail is of this thread, or goes To a person at one of
-#: the domains. A Sent mail counts only when its From is the mailbox's own
-#: address (§21 fix round 1, P1-a). The caller keeps an address with two
-#: mails or more, or with one mail of this thread, and then only an ``org``
-#: one. R8: ``tests/unit/test_email_recipient_intent_r8.py``.
+#: the domains or to one of the addresses. The caller puts a person at a free
+#: mail host in ``:addresses``, because two people there are two parties (task
+#: 6903). A Sent mail counts only when its From is the mailbox's own address
+#: (§21 fix round 1, P1-a). The caller keeps an address with two mails or more,
+#: or with one mail of this thread, and then only an ``org`` one.
+#: R8: ``tests/unit/test_email_recipient_intent_r8.py``.
 USUAL_CC_SQL = """
 WITH sent AS (
     SELECT em.id, em.thread_id, em.account_id, em.to_addresses, em.cc_addresses
@@ -192,7 +195,8 @@ WITH sent AS (
      WHERE (s.thread_id = CAST(:tid AS text) AND s.account_id = CAST(:aid AS uuid))
         OR EXISTS (
             SELECT 1 FROM jsonb_array_elements(COALESCE(s.to_addresses, '[]'::jsonb)) t
-             WHERE SPLIT_PART(LOWER(t->>'email'), '@', 2) = ANY(CAST(:domains AS text[])))
+             WHERE SPLIT_PART(LOWER(t->>'email'), '@', 2) = ANY(CAST(:domains AS text[]))
+                OR LOWER(t->>'email') = ANY(CAST(:addresses AS text[])))
 )
 SELECT LOWER(c->>'email') AS addr, COUNT(DISTINCT h.id) AS n,
        BOOL_OR(COALESCE(h.in_thread, false)) AS in_thread
@@ -1114,17 +1118,27 @@ async def _usual_candidates(
 ) -> list[str]:
     """The people that the member copies on mail of this thread, or on mail
     to the domains of *people* (item 7a): two Sent mails or more, or one of
-    this thread. The caller keeps only an ``org`` one. A fault reads as none."""
+    this thread. The caller keeps only an ``org`` one. A fault reads as none.
+
+    A person at a free mail host counts by the whole address (task 6903), so
+    mail to one person there says nothing of the next one. A host in ``mine``
+    still adds nobody."""
     from gateway.routes.email.automation.held_card import org_domains
 
     try:
         async with _tenant_session() as db:
             mine = await org_domains(db, owner)
-            domains = sorted({a.rpartition("@")[2].lower() for a in people if "@" in a}
-                             - set(mine))
+            by_host: dict[str, set[str]] = {}
+            for a in people:
+                low = a.strip().lower()
+                if "@" in low:
+                    by_host.setdefault(low.rpartition("@")[2], set()).add(low)
+            theirs = by_host.keys() - set(mine)
+            addresses = sorted(a for h in theirs & CONSUMER_DOMAINS for a in by_host[h])
             rows = (await db.execute(text(USUAL_CC_SQL), {
                 "uid": owner, "tid": getattr(mail, "thread_id", None) or "",
-                "aid": mail.account_id, "domains": domains})).fetchall()
+                "aid": mail.account_id, "domains": sorted(theirs - CONSUMER_DOMAINS),
+                "addresses": addresses})).fetchall()
     except Exception as exc:
         _log.warning("email.reply_card_usual_failed", error=type(exc).__name__)
         return []
@@ -1150,9 +1164,12 @@ async def _rule_candidates(
 
 
 def _usual_note(added: Sequence[str], mail: Any) -> str:
-    """"Added kiran@…, veena@… — you copy them on mail to jain.ac.in"."""
-    domain = str(getattr(mail, "sender", "") or "").rpartition("@")[2]
-    where = f"on mail to {domain}" if domain else "on this thread"
+    """"Added kiran@…, veena@… — you copy them on mail to jain.ac.in". At a
+    free mail host the words name the person and not the host."""
+    sender = str(getattr(mail, "sender", "") or "").strip()
+    domain = sender.rpartition("@")[2]
+    who = sender if domain.lower() in CONSUMER_DOMAINS else domain
+    where = f"on mail to {who}" if who else "on this thread"
     return f"Added {', '.join(added)}. You copy them {where}."
 
 

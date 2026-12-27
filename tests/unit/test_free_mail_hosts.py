@@ -5,7 +5,8 @@ Spec: ``project-docs/specs/knowledge_graph.md`` §4.1. Code:
 
 R7 fence ``free-mail-hosts``: the list is exactly :data:`BEFORE` and
 :data:`ADDED`, so a host that somebody adds or drops fails here first. The
-cleaner and the drafter read this list and hold no list of their own (task 6670).
+cleaner, the drafter and the reply card read this list and hold no list of their
+own (tasks 6670 and 6903).
 
 The list is a part of two stored things, and a longer list must repair both in
 place:
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -35,7 +37,7 @@ pytest.importorskip("sqlalchemy")
 
 from gateway.kb_entities import graph
 from gateway.kb_entities import graph_connections as gc
-from gateway.routes.email.automation import cleanup, drafting, learning
+from gateway.routes.email.automation import cleanup, drafting, learning, reply_card
 from gateway.routes.email.automation import insights_store as store
 from gateway.routes.email.mailbox_identity import (
     CONSUMER_DOMAINS,
@@ -284,23 +286,37 @@ async def test_the_read_of_the_drafter_asks_for_no_free_host(address, domain) ->
     assert (binds["sender"], binds["domain"]) == (address.lower(), domain)
 
 
+#: A name with a dot in it, such as `gmail.com`.
+_HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+
+
 def _own_hosts(source: str) -> set[str]:
     """The free hosts that a module holds as data: one string that is a host, or
-    one string that lists three or more. Prose can name one as an example."""
+    one string that names two or more, with ``\\.`` read as a dot.
+
+    A docstring is not data, and a string can name one host in prose. Known
+    limit: a grouped pattern such as ``(gmail|aol)\\.com`` names no whole host,
+    so this fence does not see it."""
+    tree = ast.parse(source)
+    docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     found: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            hosts = {p.strip(".,;:()'\"`").lower() for p in node.value.split()}
-            hosts &= CONSUMER_DOMAINS
-            if node.value.strip().lower() in CONSUMER_DOMAINS or len(hosts) > 2:
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in docstrings):
+            # A dot of a pattern is a dot. Another escape, such as `\\b`, is a gap.
+            words = re.sub(r"\\[a-z]", " ", node.value.lower().replace("\\.", "."))
+            hosts = set(_HOST.findall(words)) & CONSUMER_DOMAINS
+            if len(hosts) > 1 or words.strip(" @.^$") in CONSUMER_DOMAINS:
                 found |= hosts
     return found
 
 
-def test_the_cleaner_and_the_drafter_hold_no_host_list() -> None:
-    """R7 fence (task 6670). Each had a copy of the list, and each copy went
-    stale. To add a host, add it to ``CONSUMER_DOMAINS``."""
-    for module in (cleanup, drafting):
+def test_the_readers_in_the_automation_hold_no_host_list() -> None:
+    """R7 fence (tasks 6670 and 6903). The cleaner and the drafter had a copy of
+    the list, and each copy went stale. To add a host, add it to
+    ``CONSUMER_DOMAINS``. ``learning.py`` is out: its prompt names three hosts as
+    examples for the model."""
+    for module in (cleanup, drafting, reply_card):
         assert not _own_hosts(inspect.getsource(module)), module.__name__
         assert module.CONSUMER_DOMAINS is CONSUMER_DOMAINS
     # The name that `learning.py` reads for the sender pin.
@@ -310,11 +326,23 @@ def test_the_cleaner_and_the_drafter_hold_no_host_list() -> None:
     assert state["sender"]["public_mail_domain"] is True
 
 
-def test_the_fence_sees_a_list_in_each_form() -> None:
-    assert _own_hosts('X = {"gmail.com", "acme.co.uk"}') == {"gmail.com"}
-    assert _own_hosts('X = "gmail.com aol.com me.com".split()') == {
-        "gmail.com", "aol.com", "me.com"}
-    assert not _own_hosts('"""Each contact shares gmail.com."""')
+@pytest.mark.parametrize(("source", "hosts"), [
+    ('X = {"gmail.com", "acme.co.uk"}', {"gmail.com"}),
+    ('X = ("@gmail.com",)', {"gmail.com"}),
+    ('X = "gmail.com aol.com me.com".split()', {"gmail.com", "aol.com", "me.com"}),
+    ('X = "Gmail.com aol.com".split()', {"gmail.com", "aol.com"}),
+    ('X = "gmail.com,aol.com,me.com".split(",")', {"gmail.com", "aol.com", "me.com"}),
+    (r'X = r"gmail\.com|aol\.com"', {"gmail.com", "aol.com"}),
+    (r'X = r"\bgmail\.com\b|\byahoo\.co\.uk$"', {"gmail.com", "yahoo.co.uk"}),
+    (r'X = r"@gmail\.com$"', {"gmail.com"}),
+    # Not a list: one host in prose, a docstring, and a longer name.
+    ('X = "Each contact shares gmail.com."', set()),
+    ('"""gmail.com and aol.com are free."""', set()),
+    ('def f():\n    """gmail.com and aol.com are free."""', set()),
+    ('X = "notgmail.com, gmail.com.example"', set()),
+])
+def test_the_fence_sees_a_list_in_each_form(source, hosts) -> None:
+    assert _own_hosts(source) == hosts
 
 
 # ── The stored rows (R8) ────────────────────────────────────────────────────

@@ -467,6 +467,35 @@ async def test_a_usual_colleague_is_pre_added_only_when_org(monkeypatch) -> None
                for n in out["notices"])
 
 
+async def test_a_free_mail_host_is_asked_by_address_and_never_by_host(monkeypatch) -> None:
+    """Task 6903. The R8 half shows the effect on real Sent mail."""
+    asked: list[dict[str, Any]] = []
+
+    class _Asked(_Db):
+        async def execute(self, sql: Any, params: dict[str, Any] | None = None) -> Any:
+            if str(sql) == rc.USUAL_CC_SQL:
+                asked.append(dict(params or {}))
+            return await super().execute(sql, params)
+
+    w = _World(monkeypatch)
+    w.db = _Asked()
+    w.db.org_domains = ["fracktal.in", "yahoo.com"]
+    await rc._usual_candidates(MEMBER, w.mail, [
+        "Ann@Gmail.com", SAGAR, KIRAN, "me@yahoo.com"], skip=set())
+    assert [(p["domains"], p["addresses"]) for p in asked] == [
+        (["jainuniversity.ac.in"], ["ann@gmail.com"])]
+
+
+@pytest.mark.parametrize(("sender", "where"), [
+    ("Ann@Gmail.com", "on mail to Ann@Gmail.com"),
+    (SAGAR, "on mail to jainuniversity.ac.in"),
+    ("", "on this thread"),
+])
+def test_the_usual_note_names_the_person_at_a_free_mail_host(sender, where) -> None:
+    mail = types.SimpleNamespace(sender=sender)
+    assert rc._usual_note([KIRAN], mail) == f"Added {KIRAN}. You copy them {where}."
+
+
 def test_the_usual_sql_counts_only_the_mailboxs_own_sent_mail() -> None:
     assert "LOWER(em.from_address->>'email') = LOWER(ea.email_address)" in rc.USUAL_CC_SQL
     assert "ea.user_id = :uid" in rc.USUAL_CC_SQL
