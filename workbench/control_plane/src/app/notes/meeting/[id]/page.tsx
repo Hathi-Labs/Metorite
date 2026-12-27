@@ -20,7 +20,7 @@ import MeetingOutcomes from "../../components/MeetingOutcomes";
 import MeetingPrep from "../../components/MeetingPrep";
 import { speakerAvatar, speakerText } from "../../lib/speakers";
 import { isHeldAction } from "../../lib/held";
-import { canRetranscribe, failureWords, isBusy, isStalled } from "../../lib/runState";
+import { canRetranscribe, failureCard, isBusy, isStalled, isWritingNotes } from "../../lib/runState";
 import {
   approveAllActions,
   audioUrl,
@@ -370,6 +370,7 @@ export default function MeetingPage({
   const busy = isBusy(meeting, progress);
   const stalled = isStalled(meeting, busy);
   const canRetry = canRetranscribe(meeting, busy);
+  const failure = failureCard(meeting, stalled, bot?.error);
 
   // Poll while the pipeline works. The SSE stream is the fast path, but it
   // dies silently (proxy blip, terminal-then-regenerate); this is the
@@ -736,12 +737,7 @@ export default function MeetingPage({
               <Icon name="Loader2" className="w-4 h-4 animate-spin text-warning" />
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-foreground">
-                  {progress?.runs.find((r) => r.status === "running")?.kind ===
-                    "summary" ||
-                  progress?.notes_due ||
-                  meeting?.notes_due
-                    ? "Writing notes…"
-                    : "Transcribing…"}
+                  {isWritingNotes(meeting, progress) ? "Writing notes…" : "Transcribing…"}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {(() => {
@@ -763,16 +759,10 @@ export default function MeetingPage({
           {(stalled || (meeting?.status === "failed" && (!botFailed || canRetry))) && (
             <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4">
               <p className="text-sm font-semibold text-destructive">
-                {stalled
-                  ? "Transcription stopped"
-                  : failureWords(meeting)
-                    ? "Transcription failed"
-                    : "Recording failed"}
+                {failure.title}
               </p>
               <p className="text-xs text-muted-foreground mt-1 break-words">
-                {stalled
-                  ? "The server restarted during the transcription. The recording is saved."
-                  : failureWords(meeting) ?? bot?.error ?? "No error detail recorded."}
+                {failure.words}
               </p>
               {canRetry && (
                 <Button

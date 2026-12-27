@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canRetranscribe, failureWords, isBusy, isStalled } from "./runState";
+import { canRetranscribe, failureCard, isBusy, isStalled, isWritingNotes } from "./runState";
 import type { MeetingStatus, Recording, SummaryRun } from "./types";
 
 const run = (o: Partial<SummaryRun>): SummaryRun => ({
@@ -70,8 +70,28 @@ describe("the runs of a meeting", () => {
   it("shows the words of the last transcription, and of no other run", () => {
     const old = run({ kind: "summary", status: "failed", error: "old notes error" });
     const closed = run({ status: "failed", error: "Your organization is suspended or closed" });
-    expect(failureWords(meeting("failed", [closed, old]))).toMatch(/suspended or closed/);
-    expect(failureWords(meeting("failed", [old, run({ status: "done" })]))).toBeNull();
-    expect(failureWords(meeting("failed", []))).toBeNull();
+    expect(failureCard(meeting("failed", [closed, old]), false)).toEqual({
+      title: "Transcription failed", words: "Your organization is suspended or closed",
+    });
+    expect(failureCard(meeting("failed", [old, run({ status: "done" })]), false, "bot left")).toEqual({
+      title: "Recording failed", words: "bot left",
+    });
+  });
+
+  it("never shows an empty card, and names a stopped run", () => {
+    const timeout = meeting("failed", [run({ status: "failed", error: "" })]);
+    expect(failureCard(timeout, false)).toEqual({
+      title: "Transcription failed", words: "No error detail recorded.",
+    });
+    const dead = meeting("processing", [run({ stalled: true })]);
+    expect(failureCard(dead, true).title).toBe("Transcription stopped");
+  });
+
+  it("says that it writes notes, also when the stream is closed", () => {
+    const notes = run({ kind: "summary" });
+    expect(isWritingNotes(meeting("ready", [notes, run({ status: "done" })]))).toBe(true);
+    expect(isWritingNotes(null, stream([notes]))).toBe(true);
+    expect(isWritingNotes({ ...meeting("ready", []), notes_due: true })).toBe(true);
+    expect(isWritingNotes(meeting("processing", [run({})]))).toBe(false);
   });
 });

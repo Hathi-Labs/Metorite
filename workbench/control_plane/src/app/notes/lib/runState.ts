@@ -41,8 +41,29 @@ export function canRetranscribe(meeting: MeetingBit | null, busy: boolean): bool
   return meeting.status === "failed" && lastTranscribe(meeting)?.status !== "done";
 }
 
-/** The words of the last transcription, when it failed. */
-export function failureWords(meeting: MeetingBit | null): string | null {
+/** The title and the words of the card of a failed or stopped meeting. `other` is the
+ *  error of the notetaker. A vendor timeout can leave an empty error text. */
+export function failureCard(
+  meeting: MeetingBit | null,
+  stalled: boolean,
+  other?: string | null,
+): { title: string; words: string } {
+  if (stalled)
+    return {
+      title: "Transcription stopped",
+      words: "The server restarted during the transcription. The recording is saved.",
+    };
   const run = meeting ? lastTranscribe(meeting) : undefined;
-  return run?.status === "failed" ? run.error : null;
+  const failed = !!run && run.status !== "done";
+  return {
+    title: failed ? "Transcription failed" : "Recording failed",
+    words: (failed && run.error) || other || "No error detail recorded.",
+  };
+}
+
+/** Whether the work in progress is the notes and not the transcript. The stream can be
+ *  closed, so the meeting's own runs count too. */
+export function isWritingNotes(meeting: MeetingBit | null, stream: Stream | null = null): boolean {
+  if (stream?.notes_due || meeting?.notes_due) return true;
+  return (stream?.runs.find(live) ?? meeting?.runs.find(live))?.kind === "summary";
 }

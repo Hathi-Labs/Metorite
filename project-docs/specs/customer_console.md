@@ -9726,8 +9726,9 @@ today it drops them and only hides the captions.
 
 **A stopped run (2b).** `core.run_is_stalled` names an active run that is older than two
 hours. A vendor call ends in about 40 minutes on the usual paths. The local speaker pass
-has no hard limit, so a shorter time could pay the vendor twice. Before that time, `POST /notes/meetings/{id}/retranscribe` answers 409. After it,
-the route closes the dead run and starts one new run.
+has no hard limit, so a shorter time could pay the vendor twice. Before that time,
+`POST /notes/meetings/{id}/retranscribe` answers 409. After it, the route closes the
+dead run and starts one new run.
 
 **Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
 the worker opens no stream, and it closes an open one at its next question. For

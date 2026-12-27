@@ -94,7 +94,7 @@ export const useRecordingStore = create<RecordingState>((set, get) => ({
       },
       onError: (m) => set({ error: m }),
       onCaption: (c) => {
-        // Captions that work again after a refusal must show again.
+        // Captions can start late, such as when the copilot goes on. Show them then.
         if (get().liveOff) set({ liveOff: false, liveRefusal: null });
         if (c.isFinal) {
           set((st) => ({
