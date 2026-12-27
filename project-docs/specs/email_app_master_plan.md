@@ -23707,7 +23707,9 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     The record holds the exact text and subject that the card showed and that the live
     send sends. The route never cleans them. It refuses a text with a tag or bidi
     character, and a subject with extra spaces, with a 422. The tool records nothing when
-    the card clips a field: the text, the subject or a person. A run with no chat card or
+    the card clips a field: the text, the subject, a person or a file. A person counts only
+    on a line of their own list, and a file only by its whole name (task 6941). So the text
+    of the mail never shows a person that a "+2 more" line hides. A run with no chat card or
     no chat thread records nothing. A fault draws the card of before, with no late path.
     The tool waits 2 seconds at most for the record, and a slower answer counts as a
     fault. A record that the gateway writes after that has an id that no ask row takes.
