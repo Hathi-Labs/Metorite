@@ -38,6 +38,8 @@
 
 > **Merged, MIQ-9r** (task 6910, PR 5188, 2026-12-27): a file that the reader could not finish makes the mail wait. After 24 hours it costs only its own facts (§5.1a, D-EM-81). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The mails that the job read before this slice stay as they are.
 
+> **Built, MIQ-9t** (task 6916, 2026-12-27, in review): a new mail whose wait of 24 hours is over gets 2 of the 10 places of a batch (§5.1a). So a large backlog does not hold it back for weeks. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. `WAITED_PLACES = 0` turns it off.
+
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
 
 > **Ladder, owner 2026-12-08:** "yes, reorder the board that way". The facts system and the company memory come before more vector work. §0 and §9 follow that order.
@@ -438,7 +440,7 @@ The limits of a late file:
 3. When the mail has waited 24 hours (`BUSY_LIMIT_HOURS`), the next batch that can read the file reads it one more time. It leaves out a file that stops again. It reads the body and the other files, and it stores their facts.
 4. The same commit closes the mail: the mark is set and the tries go to 3. So `gave_up` counts the mail.
 
-The pause of point 2 also holds at the end. So the body and the other files usually wait 24 to 25 hours, plus one cycle and the time of a batch. ⚠️ That is no upper limit. A mail that waits goes after each other mail of its group, so a long backlog comes first. A busy server makes the wait longer too (the limits, below). The mail is in `waiting` until the job closes it.
+The pause of point 2 also holds at the end. So the body and the other files usually wait 24 to 25 hours, plus one cycle and the time of a batch. ⚠️ That is no upper limit. A mail that waits goes after each other mail of its group until its 24 hours are over. Then it gets one of 2 places of a batch (MIQ-9t, below), so a long backlog does not come first. Many such mails share the 2 places. A busy server makes the wait longer too (the limits, below). The mail is in `waiting` until the job closes it.
 
 | What the reader says | Why | The job |
 |---|---|---|
@@ -466,7 +468,7 @@ The limits of a slow file:
 - A restart forgets the dict. That costs one more read of each file. The backfill script has its own dict.
 - ⚠️ Two runners can read one mail at one time, the hook and the backfill script. When one closes the mail with a slow file, the other one still stores its own facts, as in MIQ-9l. Two answers of the model can differ, so one order can then have two rows. When the second runner has a newer version of the extractor, its write also deletes each older fact of the same source that its answer does not name (`_DELETE_OLDER_SQL`). An order that the first runner stored can then be lost. `gave_up` counts the mail in both cases.
 - A stored text that comes after the close is not read. No batch takes a mail with 3 tries.
-- A mail that is more than 24 hours old waits behind the whole backlog, and the job reads no backlog above 50 % of the daily calls. Each wait of a mail had this order before.
+- The job reads no backlog above 50 % of the daily calls. So a mail that is more than 24 hours old gets no place then, also when its wait is over (MIQ-9t, below).
 - The batch reads the mail of the last 24 hours first. So 10 mails of today that wait can hold the backlog back until they are a day old. This order is the one of before.
 - The mails that the job marked before this slice stay marked. No row names them. A second read of old mail is OWNER-GATE, because it costs credits.
 - The Knowledge index has the same defect in its own reader. It is not in this slice.
@@ -485,6 +487,40 @@ The limits of a slow file:
 10. An error of a write at the end of the wait stores nothing and closes nothing. An opt-out stores nothing. Another mail on the row gets no mark and no try.
 11. A reader with no slot, or one that did not start, still waits with no clock. A provider fault keeps its rule.
 12. The log line counts the files that were left out and the files that the reader refused. It holds no name and no text.
+
+**A mail that waits behind a large backlog (MIQ-9t, task 6916, D-EM-81).** The clock of 24 hours is a test and not a timer. The job looks at it only when a batch takes the mail. A mail that waits goes last in its group, and the backlog goes oldest first. So on a mailbox of 56,000 mails nobody took the mail for weeks. The facts of its body were away for that time, and the total of a period was too low.
+
+1. **2 of the 10 places of a batch are for a new mail whose clock is over** (`WAITED_PLACES`). A third read next to the two of `_plan` takes them. The mail with the oldest clock goes first, then the id decides.
+2. A mail whose clock still runs gets no place. The job has no memory of the last read. So the same 2 mails would hold the places for 24 hours, and each cycle could pay for a screen.
+3. The third read has the rules of new mail: the skip filter, the mailbox, `skip_ids`, the 3 tries and the 50 % rule of the daily calls.
+4. A place that no such mail uses goes back to new mail. New mail always has 1 place, so a batch of 1 place reads new mail first. The late mail (MIQ-9i) keeps its 2 places.
+5. The order in the batch is new mail, then the mail whose clock is over, then the late mail. When the member turns Insights off during the batch, the job stops before the next mail. That mail keeps its clock and its tries.
+
+One read ends most of these waits. A slow file closes the mail (MIQ-9r). Each other counted fault adds a try and clears the clock. The slice makes no new model call, because each mail only gets its read earlier.
+
+The limits of MIQ-9t:
+
+- A late file whose clock is over still waits in the queue of the late files. The stored facts stay, so the harm is smaller.
+- After a try, the clock is empty. The mail then goes back to its place by date, and the second try can come weeks later.
+- ⚠️ A mail of yesterday that no batch reached is last too, because the backlog goes oldest first. This happens when the calls of a day were not enough. MIQ-9t does not change it.
+- A slow file that is in its pause can hold a place for 1 hour at a time. A fault that does not run the clock, such as the status 403 for one file, adds no try. Such a mail holds its place until the fault ends, and 2 such mails hold both places.
+- A batch that stops early, at the daily cap or at `max_calls`, can stop before these mails.
+- 10 mails of today that wait still hold the backlog back, for at most 24 hours.
+
+**The acceptance of MIQ-9t:**
+
+1. A mail of 3 days ago has a clock of 25 hours, and 12 older mails are not read. The next batch of 10 reads the mail that waits and 9 others.
+2. 12 mails with a clock that is over, and 12 mails that nobody read: a batch reads 2 and 8. The next batch reads 2 other mails that wait. Neither side stops the other.
+3. A clock of 23 hours gives no place. The mail stays behind, as before.
+4. A mail with a slow file and a backlog in front of it is closed by the batch. The facts of the body are there, with the mark and 3 tries. `gave_up` counts the mail, and `waiting` goes down by 1.
+5. With no such mail, the batch is the one of before, in the same order.
+6. New mail, 2 mails that wait and 2 late mails share one batch of 10: 6, 2 and 2. No mail is in a batch two times.
+7. A batch of 1 place reads new mail first.
+8. Above 50 % of the daily calls, a mail that waits and is older than 24 hours is not read.
+9. A mail that waits in Junk, a mail of another mailbox and a mail in `skip_ids` get no place.
+10. The third read takes less than 100 ms on 56,000 mails, with and without statistics. **Advisory: no test measures it.** The times come with the code of this slice.
+11. The log line `email.insights.batch` gives `waited`, the number of the read mails whose clock is over. It is a count only.
+12. The choice "off" stops a mail that waits, before the batch and during it (task 6933). The mail keeps its clock and its tries, and a later "on" reads it.
 
 **The form of the late query.** Each of its two lists of mails is a hash, so no plan compares each file with each mail. These other forms were slow in one case each:
 
@@ -1397,6 +1433,7 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9q | 2 | The answer names the mails that have more files than the job reads at one time (§6.2). The read of every file is not in this slice | HIGH (a money total over private mail) | **Merged 2026-12-27 (PR 5179).** AGENT-SAFE, with no migration. No flip of its own. The read of more files waits for the owner (task 6899) | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_insights_job.py` | A mail with 5 orders in 5 PDFs gives a total of 3 orders, and the answer names the mail with 5 files. No row and no sum changes. The names follow the owner scope and each filter. No subject, sender or file name is in the answer. A fault gives an error, never "no such mail" | MIQ-9i, MIQ-9p | 6740 |
 | MIQ-9r | 2 | A file that the reader could not finish makes the mail wait, and after 24 hours it costs only its own facts (§5.1a, D-EM-81) | HIGH (a money total over private mail, the write path) | **Merged 2026-12-27 (PR 5188).** AGENT-SAFE, with no migration. No flip of its own. A second read of the old mails is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_attachment_child.py` | An order in a PDF that is too slow on a busy server is in the total after the server has time. A PDF that is always too slow costs its own order only. The answer names the mail while it waits and after the job gave up. The words of the chat and the viewer do not change | MIQ-9i, MIQ-9l, MIQ-9q | 6910 |
 | MIQ-9s | 2 | The answer of a period names each mailbox whose imported mail starts later (§6.2, D-EM-82) | HIGH (a money total over private mail) | **Merged 2026-12-27 (PR 5208).** AGENT-SAFE, with no migration. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_import_floor.py` | A period before the start gives one line with the day, and a period inside gives none. All inboxes names each mailbox that starts later. An open import never counts as complete. The names follow the owner scope. With no dates the answer is the one of before | MIQ-9c, MIQ-9d | 6572 |
+| MIQ-9t | 2 | A new mail whose wait of 24 hours is over gets 2 of the 10 places of a batch, so a large backlog does not hold it back for weeks (§5.1a) | HIGH (the order decides which mail makes a fact first, so it can change a total of money) | **Built 2026-12-27, in review.** AGENT-SAFE, with no migration. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py` | The 12 points of MIQ-9t in §5.1a. A mail with a slow file and a backlog in front of it is closed by the next batch after its 24 hours. New mail, late mail and the mail that waits each get a part of a batch | MIQ-9i, MIQ-9r | 6916 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
