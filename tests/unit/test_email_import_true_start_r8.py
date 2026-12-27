@@ -223,7 +223,7 @@ async def _until_done(m: SimpleNamespace, monkeypatch, make: Any, most: int = 8)
     raise AssertionError(f"the import did not end in {most} cycles")
 
 
-@pytest.mark.parametrize("provider", ["gmail", "imap"])
+@pytest.mark.parametrize("provider", ["gmail", "gmail-fractions", "imap"])
 async def test_a_full_second_never_repeats_a_share(
         promoted, app_engine, monkeypatch, gmail, provider):  # noqa: F811
     """12 mails of one second, a share of 5 and batches of 2. The next share
@@ -234,11 +234,12 @@ async def test_a_full_second_never_repeats_a_share(
     dates = [_ago(9), *[second] * 12, *[_ago(11 + d) for d in range(4)]]
     monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 2)
     monkeypatch.setattr(sched, "RESUME_CYCLE_MAILS", 5)
-    if provider == "gmail":
+    if provider.startswith("gmail"):
         monkeypatch.setattr(GmailProvider, "IMPORT_CYCLE_MAILS", 5)
         for n, at in enumerate(dates):
             # Gmail gives milliseconds, and its query reads whole seconds.
-            gmail.add(f"g-{n:03d}", at + timedelta(milliseconds=n), "INBOX")
+            part = n if provider == "gmail-fractions" else 0
+            gmail.add(f"g-{n:03d}", at + timedelta(milliseconds=part), "INBOX")
         make: Any = _gmail_provider
     else:
         monkeypatch.setattr(IMAPProvider, "IMPORT_CYCLE_MAILS", 5)
@@ -250,7 +251,7 @@ async def test_a_full_second_never_repeats_a_share(
             return box
 
     try:
-        _set(m, provider=provider, initial_sync_done=False, import_phase=None)
+        _set(m, provider=provider.split("-")[0], initial_sync_done=False, import_phase=None)
         cycles = await _until_done(m, monkeypatch, make)
         assert 2 <= cycles <= 4, "it still ran in shares"
         stored = _stored(m)
