@@ -1794,7 +1794,7 @@ Each fence is advisory until its slice builds (R7).
 
 ## 9f. The plain flow: plain words, the guess before Enter, and the sort card (2026-12-23)
 
-**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-1 (§9f.4) is BUILT 2026-12-23 (task 6576). PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. PF-3 (§9f.6) is BUILT 2026-12-27 for one task at a time, dark behind the same flag. The eval of PF-2 has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
+**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-1 (§9f.4) is BUILT 2026-12-23 (task 6576). PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. PF-3 (§9f.6) is BUILT 2026-12-27, for one task and for a paste of several lines, dark behind the same flag. The box of My tasks is not built (PF-3c). The eval of PF-2 has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
 
 **Intent page.** `project-docs/research/projects_plain_flow_2026-12/README.md` holds the owner's words, the mock and the counts. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
@@ -1900,7 +1900,7 @@ One shared component draws the line under each capture box: To sort, My tasks, M
 6. **A filed task is planned (D274).** Enter on a visible project sets the disposition: Next for the member, Waiting for another person. So the task shows on the board and in My tasks, and not in To sort. The write is one call to `POST /projects/my/tasks/{id}/organize` with the kind, `project_id`, `assignee` and `due_at`. It is one transaction, so no half-filed task exists. `next_action` is the title, because the route refuses a filing without it. `assignee` goes only for another person, as `{name, email}`, because the route reads any assignee as a hand-over.
 7. **Undo.** The capture saves at once, so no text is lost. The filing waits 5 seconds in `schedulePromote`, and To sort hides the row in that time. Undo stops the filing, and the task shows in To sort. Nobody gets a notification before the 5 seconds end. When the tab closes in that time, the task stays in To sort. A reminder that the line made stays with the task. For a capture that goes to To sort, the Undo of My Day keeps its act of today and removes the capture. `PromoteToast` and `PromoteHost` mount only in `/tasks` and `MyWorkHost.tsx` today. PF-3 mounts each one once for the whole app and removes the other mounts.
 8. **A required field.** When the project needs a field, Enter opens the existing promote dialog (`PromoteDialog`) with the project, the person and the field in it. Move then sends the one organize request, with `custom_fields`.
-9. **Many lines.** A paste of several lines makes one row for each, at most 20. Each row shows its own guess, and one Enter files them all with one Undo. `schedulePromote` holds one task today, so this item adds a batch to it. Shift+Enter keeps its act of today, "AI split".
+9. **Many lines.** A paste of several lines makes one row for each, at most 20 at a time. The other lines come after the first 20 are in. Each row shows its own guess, and one Enter files them all with one Undo. `fileMany` saves the lines in one transaction (`POST /projects/my/tasks/batch`), and `schedulePromote` holds the batch. A line with no project stays in To sort, and so does a line whose project needs a field. The toast says how many stay. A task that the member deletes in the 5 seconds leaves the batch, and the others still go. At most four guesses run at one time. A paste makes no reminder. Shift+Enter keeps its act of today, "AI split".
 10. **On a board,** the box of that project keeps its project. The guess does not run there.
 11. **A named time today** keeps its reminder (D-MD-7). In Quick Capture, a reminder makes no task, so no line shows with it. The line holds the due date there, so the form offers only the reminder.
 12. **The phone.** At 390 px the parts wrap below the box, and the key hints do not show. Each target is 44 px high.
@@ -1926,7 +1926,8 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 | PF-1 The words (BUILT 2026-12-23) | 6576 | 1 | Each word of §9f.4 shows and no old word shows. U16 reports its fixture. "Clarify my inbox" still works in chat | STANDARD UI. AGENT-SAFE |
 | PF-2 The guess | 6577 | 2 | The R8 suite proves that no hidden, archived or foreign project shows, and no space or folder. The eval passes the 80% bar. p95 is 300 ms or less | HIGH. AGENT-SAFE. Dark |
 | PF-3 The capture line, one task | 6578 | 2 | In To sort, My Day and Quick Capture, one Enter files a strong guess, and it is not in To sort. A slow guess never blocks Enter. Undo stops the filing, and nobody is notified | STANDARD UI. AGENT-SAFE. Dark |
-| PF-3b Many lines, and the box of My tasks | 6578 | 2 | Items 2 (My tasks) and 9 of §9f.6. One Enter files up to 20 lines, with one Undo. The box of My tasks never puts a task in To sort | STANDARD UI. AGENT-SAFE. Dark |
+| PF-3b Many lines | 6578 | 2 | Item 9 of §9f.6. One Enter files up to 20 lines, with one Undo | STANDARD UI. AGENT-SAFE. Dark |
+| PF-3c The box of My tasks | 3754 | 2 | Item 2 (My tasks) of §9f.6. It needs the quick add of MW-2, so MW-2 builds it. The box never puts a task in To sort | STANDARD UI. AGENT-SAFE. Dark |
 | The flip of `PLAIN_FLOW_ORGS` | 6580 | 2 | HathiLabs first. Every organization after seven days with 80% of strong guesses kept | OWNER-GATE (`enforcement-flip`) |
 | PF-4 The sort card | 6579 | 3 | Ten items sort with Enter and the arrows. Undo works on the last card | STANDARD UI. AGENT-SAFE. Dark |
 
@@ -1939,6 +1940,7 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 - PF-1: `viewTitles.test.ts` pins the words. `uxLint.test.ts` holds U16, its rubric row and the ledger row. These files pin old words, so the slice changes them: `captureTo.test.ts`, `myWork.test.ts`, `myWorkPanel.test.ts`, and the e2e specs `my-day-capture`, `projects-capture` and `projects-my-work`.
 - PF-2: `tests/unit/test_projects_guess_r8.py` (new), against a real database. It also proves the 404 with the flag off, and that the log holds no text.
 - PF-3: `captureLine.test.ts` (new) for items 3 to 8 of §9f.6: the late answer, the pick that wins and the cancelled send. `tests/unit/test_projects_plain_capture_r8.py` (new) proves the disposition of D274 against a real database. `tests/unit/test_chat_parity.py` reads the new fetch, and the manifest of Projects already holds its decision (class X), so it needs no row.
+- PF-3b: `fileCapture.test.ts` ("fileMany") for the batch, its Undo and a delete in the window. `captureLine.test.ts` ("many lines") for the list marks and the limit of four guesses.
 - PF-4: `sortCard.test.ts` (new) for the acts. `noLetterKeys.test.ts` stays as it is.
 
 Each fence is advisory until its slice builds.

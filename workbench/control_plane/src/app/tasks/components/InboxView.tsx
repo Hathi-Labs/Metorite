@@ -435,7 +435,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                 setPasted(lines);
                 setValue("");
               }}
-              disabled={pasted !== null}
+              readOnly={pasted !== null}
               placeholder="What's on your mind? (# for a project)"
               aria-label="Capture a task"
               className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"

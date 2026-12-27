@@ -358,7 +358,7 @@ function QuickCapturePanel() {
                   setPasted(lines);
                   setValue("");
                 }}
-                disabled={pasted !== null}
+                readOnly={pasted !== null}
                 autoFocus
                 placeholder="What's on your mind? (# for a project)"
                 aria-label={`Capture to ${VIEW_TITLES.inbox}`}

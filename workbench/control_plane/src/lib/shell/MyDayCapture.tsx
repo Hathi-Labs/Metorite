@@ -239,7 +239,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
               setPasted(lines);
               setValue("");
             }}
-            disabled={pasted !== null}
+            readOnly={pasted !== null}
             placeholder="Capture a task, a note or a reminder…"
             aria-label={goes.on ? "Capture on My Day" : `Capture on My Day to ${VIEW_TITLES.inbox}`}
             aria-describedby="my-day-capture-hint"

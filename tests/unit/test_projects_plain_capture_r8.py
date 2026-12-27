@@ -109,3 +109,21 @@ def test_r8_one_log_line_for_each_filing_and_it_holds_no_text(w: Any) -> None:
     assert mine == [
         {"event": "projects.filing", "log_level": "info", "guess": word}
         for word in ("kept", "changed")]
+
+
+def test_r8_pasted_lines_save_together_in_order_and_each_one_logs(w: Any) -> None:
+    """PF-3b: one transaction, the day of each line, and one log word for a line that stays."""
+    with structlog.testing.capture_logs() as lines:
+        made = _call(w, "POST", "my/tasks/batch", {"items": [
+            {"title": "Paste one", "due_at": DUE}, {"title": "Paste two", "filed": "changed"},
+            {"title": "Paste three", "filed": "none"}]})
+    assert made.status_code == 201, made.text
+    rows = made.json()["rows"]
+    assert [r["title"] for r in rows] == ["Paste one", "Paste two", "Paste three"]
+    assert rows[0]["due_at"] and not rows[1]["due_at"]
+    assert {r["id"] for r in rows} <= set(_listed(w, "INBOX"))
+    assert [line["guess"] for line in lines if line["event"] == "projects.filing"] == ["changed", "none"]
+    before = len(_listed(w, "INBOX"))
+    assert _call(w, "POST", "my/tasks/batch", {"items": [
+        {"title": "Paste four"}, {"title": "Paste five", "filed": "fix the pump"}]}).status_code == 422
+    assert len(_listed(w, "INBOX")) == before
