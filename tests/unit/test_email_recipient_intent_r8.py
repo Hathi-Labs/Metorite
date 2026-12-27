@@ -179,7 +179,7 @@ async def test_r8_a_free_host_gives_no_usual_cc_of_another_person(
         try:
             async with tenant_engine_scope(
                     w.p.app_url.render_as_string(hide_password=False)):
-                return await rc._usual_candidates(w.owner, mail, people, skip=set())
+                return (await rc._usual_candidates(w.owner, mail, people, skip=set()))[0]
         finally:
             release_tenant(token)
 

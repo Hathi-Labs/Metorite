@@ -795,7 +795,7 @@ async def test_dw5_a_personal_mailbox_makes_no_lead_of_a_stranger_at_its_host(
     """Task 6903. Dana at Gmail is not a colleague, and still she is no lead.
     A lead shows her name and the subject of a private mail to the whole
     organization, and nobody confirms it first. So the free host stays in BOTH
-    gates. Do not take ``CONSUMER_DOMAINS`` out of them as a tidy change."""
+    gates. Do not subtract ``CONSUMER_DOMAINS`` from the internal domains."""
     _seed_account(db, address="me@gmail.com")
     _seed_status(db)
     _seed_cursor(db)

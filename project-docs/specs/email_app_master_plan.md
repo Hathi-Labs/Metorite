@@ -25128,7 +25128,12 @@ is not the sender is never `thread`.
    member copied that colleague on two Sent mails to the same domain, or on
    one of the thread. The card notes it, for example "Added kiran@…, veena@…. You copy
    them on mail to jainuniversity.ac.in." At a free mail host, the same address
-   counts and not the domain (task 6903). The note then names that person.
+   counts and not the domain (task 6903). The note names the outside party only
+   when the reply has one: a company, or a person at a free mail host. With two,
+   it says "You copy them on this thread, or on mail to people of this reply."
+   **Known limit:** another spelling of one Gmail address counts as another person.
+   Examples are `ann.smith@` for `annsmith@`, and a plus tag. The colleague comes
+   back after two mails to the new form.
 6. **Words on each row.** A person of the mail shows "on Dr Sagar's original
    email". A colleague from Sent shows "you usually copy them". The server
    cannot know that the member named a person (review P1-b). In a held run,

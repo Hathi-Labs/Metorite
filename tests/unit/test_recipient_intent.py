@@ -486,14 +486,35 @@ async def test_a_free_mail_host_is_asked_by_address_and_never_by_host(monkeypatc
         (["jainuniversity.ac.in"], ["ann@gmail.com"])]
 
 
-@pytest.mark.parametrize(("sender", "where"), [
-    ("Ann@Gmail.com", "on mail to Ann@Gmail.com"),
-    (SAGAR, "on mail to jainuniversity.ac.in"),
-    ("", "on this thread"),
+_MANY = "on this thread, or on mail to people of this reply"
+
+
+@pytest.mark.parametrize(("sender", "to", "cc", "folder", "where"), [
+    # One party: the person at a free mail host, or the company.
+    ("Dana@Gmail.com", [MEMBER], [], "inbox", "on mail to dana@gmail.com"),
+    (SAGAR, [MEMBER], [], "inbox", "on mail to jainuniversity.ac.in"),
+    (SAGAR, [MEMBER], [ANANDA], "inbox", "on mail to jainuniversity.ac.in"),
+    # A colleague on the mail is never the reason.
+    (SAGAR, [MEMBER], ["ravi@fracktal.in"], "inbox", "on mail to jainuniversity.ac.in"),
+    ("ravi@fracktal.in", [MEMBER], [], "inbox", "on this thread"),
+    # Dana writes for the first time. The reason is the person in Cc.
+    ("dana@gmail.com", [MEMBER], ["ann@gmail.com"], "inbox", _MANY),
+    ("dana@gmail.com", [MEMBER], ["buyer@acme.com"], "inbox", _MANY),
+    # The member answers their own Sent mail.
+    (MEMBER, ["ann@gmail.com"], [], "sent", "on mail to ann@gmail.com"),
+    (MEMBER, ["ann@gmail.com"], ["buyer@acme.com"], "sent", _MANY),
 ])
-def test_the_usual_note_names_the_person_at_a_free_mail_host(sender, where) -> None:
-    mail = types.SimpleNamespace(sender=sender)
-    assert rc._usual_note([KIRAN], mail) == f"Added {KIRAN}. You copy them {where}."
+async def test_the_usual_note_names_only_the_one_possible_reason(
+        monkeypatch, sender, to, cc, folder, where) -> None:
+    """Task 6903. The notice comes from the card, with the real recipients.
+    Mutation: name the first party of many → Dana's case is false → red."""
+    mail = _mail(to=to, cc=cc, folder=folder)
+    mail.sender = sender
+    w = _World(monkeypatch, mail)
+    w.db.usual = [(KIRAN, 2, False)]
+    out = await w.card()
+    assert [n for n in out["notices"] if n.startswith("Added ")] == [
+        f"Added {KIRAN}. You copy them {where}."]
 
 
 def test_the_usual_sql_counts_only_the_mailboxs_own_sent_mail() -> None:

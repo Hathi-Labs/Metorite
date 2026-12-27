@@ -605,7 +605,8 @@ async def reply_card(
     # person of the mail, or the member, is never "carried". Only a genuinely
     # extra address of the draft is.
     carried = [a for a in carried if a.strip().lower() not in on_mail | own]
-    usual = await _usual_candidates(owner, mail, [*all_to, *all_cc], skip=on_mail | own)
+    usual, usual_parties = await _usual_candidates(
+        owner, mail, [*all_to, *all_cc], skip=on_mail | own)
     # §21.16: the member's own "always copy" rules of this mailbox. Each
     # colleague is an org or a sent person NOW, or it is not offered.
     rule = await _rule_candidates(owner, mail, [mail.sender, *all_to, *all_cc],
@@ -705,7 +706,7 @@ async def reply_card(
     if bcc_only:
         notices.append(BCC_ONLY_NOTICE)
     if usual_added:
-        notices.append(_usual_note(usual_added, mail))
+        notices.append(_usual_note(usual_added, usual_parties))
     draft_id, kept_draft = "", False
     # Item 9: the draft in Drafts names exactly the people that start ticked.
     start = ticked["reply_all"]
@@ -1115,14 +1116,17 @@ USUAL_MIN = 2
 
 async def _usual_candidates(
     owner: str, mail: Any, people: Sequence[str], *, skip: set[str],
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """The people that the member copies on mail of this thread, or on mail
     to the domains of *people* (item 7a): two Sent mails or more, or one of
     this thread. The caller keeps only an ``org`` one. A fault reads as none.
 
     A person at a free mail host counts by the whole address (task 6903), so
     mail to one person there says nothing of the next one. A host in ``mine``
-    still adds nobody."""
+    still adds nobody.
+
+    The second list holds each party that can be the reason, for the notice: a
+    domain, or the address of a person at a free mail host."""
     from gateway.routes.email.automation.held_card import org_domains
 
     try:
@@ -1135,17 +1139,18 @@ async def _usual_candidates(
                     by_host.setdefault(low.rpartition("@")[2], set()).add(low)
             theirs = by_host.keys() - set(mine)
             addresses = sorted(a for h in theirs & CONSUMER_DOMAINS for a in by_host[h])
+            domains = sorted(theirs - CONSUMER_DOMAINS)
             rows = (await db.execute(text(USUAL_CC_SQL), {
                 "uid": owner, "tid": getattr(mail, "thread_id", None) or "",
-                "aid": mail.account_id, "domains": sorted(theirs - CONSUMER_DOMAINS),
+                "aid": mail.account_id, "domains": domains,
                 "addresses": addresses})).fetchall()
     except Exception as exc:
         _log.warning("email.reply_card_usual_failed", error=type(exc).__name__)
-        return []
+        return [], []
     out = [str(r.addr) for r in rows
            if r.addr and (int(r.n or 0) >= USUAL_MIN or bool(r.in_thread))
            and str(r.addr).lower() not in skip]
-    return sorted(out)
+    return sorted(out), [*domains, *addresses]
 
 
 async def _rule_candidates(
@@ -1163,13 +1168,19 @@ async def _rule_candidates(
         return []
 
 
-def _usual_note(added: Sequence[str], mail: Any) -> str:
-    """"Added kiran@…, veena@… — you copy them on mail to jain.ac.in". At a
-    free mail host the words name the person and not the host."""
-    sender = str(getattr(mail, "sender", "") or "").strip()
-    domain = sender.rpartition("@")[2]
-    who = sender if domain.lower() in CONSUMER_DOMAINS else domain
-    where = f"on mail to {who}" if who else "on this thread"
+def _usual_note(added: Sequence[str], parties: Sequence[str]) -> str:
+    """"Added kiran@…, veena@… — you copy them on mail to jain.ac.in".
+
+    *parties* comes from :func:`_usual_candidates`. The words name a party only
+    when it is the one on the reply. With two, the reason can be either, so the
+    words name neither (task 6903). The sender is no source: the reason can be
+    a Cc, and the sender of a Sent mail is the member."""
+    if len(parties) == 1:
+        where = f"on mail to {parties[0]}"
+    elif parties:
+        where = "on this thread, or on mail to people of this reply"
+    else:
+        where = "on this thread"
     return f"Added {', '.join(added)}. You copy them {where}."
 
 

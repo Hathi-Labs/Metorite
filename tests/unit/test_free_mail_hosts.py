@@ -306,7 +306,7 @@ def _own_hosts(source: str) -> set[str]:
             # A dot of a pattern is a dot. Another escape, such as `\\b`, is a gap.
             words = re.sub(r"\\[a-z]", " ", node.value.lower().replace("\\.", "."))
             hosts = set(_HOST.findall(words)) & CONSUMER_DOMAINS
-            if len(hosts) > 1 or words.strip(" @.^$") in CONSUMER_DOMAINS:
+            if len(hosts) > 1 or words.strip(" @.^$%*,()") in CONSUMER_DOMAINS:
                 found |= hosts
     return found
 
@@ -329,6 +329,9 @@ def test_the_readers_in_the_automation_hold_no_host_list() -> None:
 @pytest.mark.parametrize(("source", "hosts"), [
     ('X = {"gmail.com", "acme.co.uk"}', {"gmail.com"}),
     ('X = ("@gmail.com",)', {"gmail.com"}),
+    ('X = "%@gmail.com"', {"gmail.com"}),
+    ('X = "*@gmail.com,"', {"gmail.com"}),
+    (r'X = r"(gmail\.com)"', {"gmail.com"}),
     ('X = "gmail.com aol.com me.com".split()', {"gmail.com", "aol.com", "me.com"}),
     ('X = "Gmail.com aol.com".split()', {"gmail.com", "aol.com"}),
     ('X = "gmail.com,aol.com,me.com".split(",")', {"gmail.com", "aol.com", "me.com"}),
