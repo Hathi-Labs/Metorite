@@ -16,6 +16,16 @@
 
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
+> **Dated 2026-12-27, the Insights switch of a mailbox (EM-T14d-2a, task 6933, §13.9.4).** BUILT, NOT MERGED, on branch `miq-6933-insights-switch`. No new flag and no migration.
+>
+> (1) Insights is ON by default (D-EM-76) and costs AI credits, but the web app had no switch. Advanced Settings of a mailbox now has the row "Insights". While `EMAIL_INSIGHTS` is off for the organization, no row shows.
+>
+> (2) The page knows the flag from one new read-only field of `GET` and `PUT /email/assistant/settings`, `insights_available` (`insights_store.insights_enabled`). The page shows no row when the field is not `true`.
+>
+> (3) Only the switch sends the marker `insights_choice`, so no other save changes or stamps the choice. The right is that of each other setting of the page: a member who can manage the mailbox.
+>
+> (4) `query_insights` named a switch that did not exist. It now names this row. Fences: `insightsSwitch.test.tsx`, `tests/unit/test_email_insights_switch.py`, `tests/unit/test_email_insights_switch_r8.py` (R8) and `tests/unit/test_email_insights_route.py`.
+
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
 
 > The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite.
@@ -55,6 +65,8 @@
 > The sync now gives the learner only a mail with `categories_authoritative` True (`scheduler._write_kept`). A missing attribute means False, as in `persist`. Outlook, and Gmail with its label list, teach as before. The patterns that the fault stored stay until a clean-up, which is not part of this task. Fences: section 6b of `tests/unit/test_email_mark_done_r8.py` (R8) and `tests/unit/test_email_sync_db_load.py`.
 
 > **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
+
+> **Dated 2026-12-27, a late Approve of a forward card or of a draft card sends its mail once (task 5668 slice C, Rung 0, §18.9.2).** Built on branch `late5668c`, not merged. It adds no migration. It ships dark behind the new per-org flag `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` (default empty, off). It needs `CHAT_DURABLE_ASKS`, and it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. Fences: `tests/unit/test_late_forward_draft_send.py` and `tests/unit/test_late_forward_draft_send_r8.py` (R8).
 
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Merged as PR 4533 (`5183bdc308`). It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
@@ -5336,6 +5348,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - The first share of an Outlook read has no cap, so new mail waits for it.
     - The storage limit can stop the read. The phase `limit` says so, and the read goes on when room comes back.
     - A removal of older mail after a Hard resync can stop the fill of older file texts (`history_cut_sql`).
+    - An IMAP server can build a folder again, with new UIDs. Before the act, only the mail that stays can get a second row. Between two shares, the mail since the last good sync can come in twice (task 6952). No mail is lost.
   - **Non-goals.** No change to the plain Resync. No repair of a mailbox that an old Hard resync emptied.
   - **Acceptance.** Each one is R8, in `tests/unit/test_email_hard_resync_r8.py`, for each provider where the provider matters.
     1. A lost sign-in, a fault of the first read and an empty answer delete nothing.
@@ -18962,7 +18975,8 @@ of data, large Excel files, etc., without hallucinating.
    confirms each write there. The job writes its own table and nothing else.
 6. **It ships dark, and each mailbox is ON by default.** `EMAIL_INSIGHTS` is off by default. Each
    mailbox reads ON until its member chooses OFF (D-EM-76, owner 2026-12-08). A mailbox whose
-   member chose OFF sends no text to a model (D-EM-44).
+   member chose OFF sends no text to a model (D-EM-44). *Amended 2026-12-27 (task 6933): a member
+   who can manage the mailbox makes the choice, with the switch "Insights" in Advanced Settings.*
 
 **What does not change.** The rules, the triage on `decide` and the digest keep their behaviour
 (D-EM-7). The import range binds (D-EM-10, D-EM-11). The storage limit binds (D-EM-14). A mailbox
@@ -19050,7 +19064,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 |---|---|
 | **D-EM-37** | **Finance first, then Projects, then Sales.** EM-T14b extracts finance facts only. Projects (EM-T14e) and Sales (EM-T14f) follow. "Other company" (hiring, vendors, legal) waits for EM-T14g. *Default, owner may change.* |
 | **D-EM-38** | **Only the last 90 days of mail.** The job reads a message only when its `received_at` is less than 90 days old. The import range still binds (D-EM-10, D-EM-11). So a member who imported 1 month gets facts for 1 month. *Default, owner may change.* **Amended by D-EM-50 (2026-10-07).** The job reads each stored message at or after the sync floor of the mailbox, newest first. The bound of 90 days goes. EM-T14b-2 builds the sync window, not 90 days. |
-| **D-EM-39** | **Opt-in for each mailbox.** A new column, `email_assistant_settings.insights_enabled`, is false by default. A missing settings row reads as false. The member turns it on in the Dashboard or in AI settings. *Default, owner may change.* **Amended by D-EM-76 (owner, 2026-12-08).** Insights is ON by default. Only a stamped choice of OFF keeps a mailbox off. |
+| **D-EM-39** | **Opt-in for each mailbox.** A new column, `email_assistant_settings.insights_enabled`, is false by default. A missing settings row reads as false. The member turns it on in the Dashboard or in AI settings. *Status 2026-12-27: the switch of AI settings is built (EM-T14d-2a). The Dashboard button waits for EM-T14d-2.* *Default, owner may change.* **Amended by D-EM-76 (owner, 2026-12-08).** Insights is ON by default. Only a stamped choice of OFF keeps a mailbox off. |
 | **D-EM-40** | **The job skips the figures of a spreadsheet until the data toolkit can run with no chat.** A `.xlsx` or `.csv` file gives no fact. The member can still ask the assistant, which reads the file with `read_email_attachment`. The other choice was a fact with a lower confidence. It still shows on a card and still adds to a sum, and a wrong total is worse than a missing one. *Agent decision (orchestrator, 2026-10-07). The owner can reverse it.* |
 | **D-EM-41** | **The quote rule.** Each fact carries a quote of at most 200 characters from its source. Code checks that the quote is in the source text. Code parses the amount, the currency and the date from the quote. The number that the model gives is never stored. *Agent decision (orchestrator, 2026-10-07). The owner can reverse it.* |
 | **D-EM-42** | **Suggest, never write.** The job writes `email_insights` and two progress columns of `email_messages`, and nothing else. A task comes only from a member act, through the capture path of today. No CRM act exists (D-EM-45). *Agent decision (orchestrator, 2026-10-06). The owner can reverse it.* |
@@ -19058,7 +19072,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-44** | **The job may send the text of mail that the member never opened, and of its files, to the model provider** (owner, 2026-10-07, the answer to Q-IN-2). It may do so only for a mailbox whose owner turned Insights on (D-EM-39). The provider and the residency are the same as for triage (D-EM-9). Stage 1 goes to `tier-decide`, the providers of D-EM-9. Stage 2 goes to the provider of `tier-fast`, which the digest brief uses today. Q-IN-5 asks the owner to confirm that this covers stage 2. **Amended by D-EM-76 (owner, 2026-12-08).** The job no longer waits for an opt-in. It sends the text of each mailbox whose member did not choose OFF. |
 | **D-EM-45** | **No CRM act on a Sales card** (owner, 2026-10-07, the answer to Q-IN-3). The owner revisits it when CRM goes live. |
 | **D-EM-46** | **Each member sees only their own Insights** (owner, 2026-10-07, the answer to Q-IN-4). D-EM-4 stands. No view for the company is planned. |
-| **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
+| **D-EM-76** | **Insights is ON by default, and it reads the imported history** (owner, 2026-12-08, in the Claude Code chat: "facts on history and on by default". Task 5644, `work_plan.md` D261). A mailbox with no settings row reads ON. Only a member who chose OFF keeps it off: a row with a stamp in `insights_chosen_at` (migration 682) and `insights_enabled = false`. *Status 2026-12-27: the switch of AI settings is built (EM-T14d-2a). The Dashboard button waits for EM-T14d-2.* A false with no stamp reads ON, because each save of another field wrote false. `insights_store.opt_in_sql` is the one text of the rule. The job reads history mail too. Rules, cleanup, auto-archive and follow-ups still skip history (HIST-2b). It amends D-EM-39, D-EM-44 and D-EM-74. |
 | **D-EM-77** | **Equal facts with no number: sent again within 21 days, ordered again after that** (task 6500, MIQ-9e). Two facts with an amount, no `ref`, and one type, amount, currency and sender are ONE fact when they are in one mail or in one thread. They are also one when their mails are at most 21 days apart. Else they are two. A fact with a `ref` and an equal fact with none are also one, from two sources of one mail or from two mails of one thread. The sender is then the domain, and the address at a free-mail host. The one with the `ref` always stays, whole, at each confidence and with the date of its own mail. The gap is the one to the mail of the stored row, and the window never slides. `mail_intelligence.md` §6.2 holds the rule, its cases and its wrong counts. It amends §13.5 item 6. **Amended (task 6631, MIQ-9j).** The number can keep its row in ANOTHER mail, when somebody sends the order again in a new thread. The equal text of the second mail then gets no row. At a free-mail host the two mails must come from one address. So a new order with no number in that mail, or a standing PO with one number and one amount, counts once. The standing PO counts in the period of the mail that the job read first, so each other month or year shows zero. The number of a `payment_confirmation` or a `credit_note` can name the invoice, so in another mail it takes no text: equal payments and credits of one invoice stay apart. *Agent decision (orchestrator, 2026-12-23). The owner can reverse it.* |
 | **D-EM-78** | **A scan that reads another figure than the text of its own mail stays outside the total, and the answer names it** (task 6595, MIQ-9k). The text is the body and each file with real words. The scan is in doubt when only its amount or only its number differs. An amount differs by one digit, or by any size when the two numbers are equal. A number differs by one character. When both values differ, they are two orders. When another source of the mail repeats the fact of the text, a scan with no number or another number is another order. A scan with the same number and another amount is always in doubt, but not for a payment or a credit. The mark is a confidence of 0.1, with no column. Such a row joins nothing, takes nothing and holds no key of a clear order. `mail_intelligence.md` §5.1 holds the table, the acceptance and the wrong counts. It amends §13.5 item 7. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
 | **D-EM-79** | **Two forms of one number are one order** (task 6790, MIQ-9o). "PO 77", "PO-77", "P.O. 77" and "77" are one number for a PO. The code compares the digits and the letters, and it removes a label of the type at the start, and the separators. In one mail or one real thread it removes the zeros at the start too, so "0077" is "77" there. In two threads the zeros count, because a colleague can forward INV-001 of one vendor and INV-1 of another. A border between two runs stays, so PO/2026/7 is not PO/20267. A suffix, a revision, a date and a label of another type make another number. A number with no digit has no form. Two forms join only with an equal type, amount, currency and mailbox, and with the sender rule of D-EM-77. For a `payment_confirmation` or a `credit_note` they join inside one mail only. The code stores no form. The write looks for the stored row, and a new row keeps the key of before. So a row with a number alone never adds to the fold of All inboxes, compared with the exact keys. In one source, the form with a due date stays, and then the one with more fields. The doubles that are stored today stay, because a merge of rows is a production data write. The second part changes D-EM-78: a scan is also in doubt when another file agrees with the text and gives the number of the scan with another amount. `mail_intelligence.md` §6.2 holds the table, the acceptance and the wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
@@ -19388,6 +19402,7 @@ behind `EMAIL_INSIGHTS`. The flip is an act of the owner only (the Flip row).
 | **EM-T14b** | 🟢 AGENT-SAFE · R8 · security review | ✅ **EM-T14b-0 MERGED #702 (2026-10-07).** ✅ **EM-T14b-1 MERGED #706 (2026-10-07).** 📝 **SPECIFIED, GO-NARROWED (2026-10-07). Dispatchable dark.** **The finance job.** The screen, the hook, the free filters, the checks in code, the throttle and an eval set of synthetic mails. Three PRs: EM-T14b-0 (the screen), EM-T14b-1 (the checks and the eval set) and EM-T14b-2 (the job). | §13.9.2 |
 | **EM-T14c** | 🟢 AGENT-SAFE · R8 · security review | ✅ **MERGED #704 (2026-10-07). Dark.** **`query_insights`, and `GET /email/insights`.** | §13.9.3 |
 | **EM-T14d** | 🟢 AGENT-SAFE · R8 · visual review | 📝 **SPECIFIED, GO-NARROWED (2026-10-07). Dispatchable dark.** **The view.** Two PRs: EM-T14d-1 (the PATCH, the shared helper, the tile and the digest line) and EM-T14d-2 (the UI). | §13.9.4 |
+| **EM-T14d-2a** | 🟢 AGENT-SAFE · R8 · visual review | 📝 **BUILT, NOT MERGED (2026-12-27, task 6933).** **The switch.** The row "Insights" in Advanced Settings, a part of EM-T14d-2. It holds no view. | §13.9.4 |
 | **EM-T14e** | 🟢 AGENT-SAFE · R8 · after the flip | 📝 **SPECIFIED (2026-10-07). It waits for the flip.** **Projects.** The four project types, the Projects tab, and the commitments of today beside them. | §13.9.5 |
 | **EM-T14f** | 🟢 AGENT-SAFE · R8 · after the flip | 📝 **SPECIFIED (2026-10-07). It waits for the flip.** **Sales.** The four sales types and the Sales tab, with no CRM act (D-EM-45). | §13.9.6 |
 | **EM-T14g** | Not scheduled | **Not specified.** **Other company.** Hiring, vendors and legal. It waits for the owner (D-EM-37). | — |
@@ -20208,7 +20223,24 @@ one P2 and five P3 findings. The agent first rebased the branch onto #702 (EM-T1
 
 #### 13.9.4 EM-T14d — the view, in two PRs
 
-**Status.** 📝 SPECIFIED, GO-NARROWED (2026-10-07). Dispatchable dark.
+**Status.** 📝 SPECIFIED, GO-NARROWED (2026-10-07). Dispatchable dark. One part is built and not
+merged: EM-T14d-2a, the switch of AI settings (task 6933, 2026-12-27). The PATCH, the tile, the
+digest line and the view are not built.
+
+**EM-T14d-2a, the switch.**
+
+- One row, "Insights", in Advanced Settings of a mailbox, with the switch of its neighbours.
+- It says what Insights reads, that it reads imported older mail, and that it can use AI credits.
+- It shows only when the settings read gives `insights_available: true`.
+- A change sends `insights_enabled` with the marker `insights_choice`. No other save sends the marker.
+- The switch changes only after the server answers, and then it changes its one field.
+- Each save of this page sends the whole settings. Two saves that run at the same time can write
+  an older value back, as the other settings do on main today.
+- A refused save shows its reason on the row.
+- The right is `manage` on the mailbox, as for each other setting of the page.
+- OFF stops new reads. The job reads the choice before each mail, and a later ON reads the rest.
+- The row reads `EMAIL_INSIGHTS` only, but the job also needs the screen mode `on` (`job_ready`), and this slice accepts that.
+- The facts that are stored stay.
 
 **Gate.** 🟢 AGENT-SAFE. UI, one PATCH route and one digest line. The visual review of the skill
 `visual-review` is part of the gate.
@@ -23646,7 +23678,9 @@ Save made an orphan draft.
 #### 18.9.2 Send on a card that parked: the mail goes once (2026-12-08, task 5642, Rung 0)
 
 **Status:** ✅ MERGED as PR 4084 (`8da3ce67dc`, Metorite task 5642). Rule 3a changed on
-2026-12-25 (task 5668 slice A, built on branch `late5668`): a fault of the twin read keeps the card.
+2026-12-25: a fault of the twin read keeps the card. That is task 5668 slice A, ✅ MERGED as
+PR 5065 (`394dcca297`). Slice C, for the forward card and the draft card, is built on branch
+`late5668c` and not merged. It is dark.
 No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on. A new-mail card
 also needs `EMAIL_EDIT_CARD_ORGS`, as its act does.
 
@@ -23662,8 +23696,9 @@ press sent nothing, and the old card read "Approved". The RESUME path of
   is the member's consent at the time of the tap, for the life of the row.
 - **D-RES-2** (same table). It kept a reply form on the resend path. The owner's design
   call on task 5642 (2026-12-08) amends it for the reply card and the new-mail card only.
-  A Send of either acts on the old card with no model. A held card, a rows card, a
-  forward and a draft card keep D-RES-2.
+  A Send of either acts on the old card with no model. A held card, a rows card and a
+  WhatsApp card keep the old path. A forward card and a draft card keep it only while
+  `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is off (slice C, owner answer of 2026-12-27).
 - **D-RES-6** (same table). A parked card looks the same as a live wait, so its Send
   must act the same way.
 - **HRD-16** (owner decision 2026-11-23). A repeat of an answer that a card already took
@@ -23767,7 +23802,8 @@ press sent nothing, and the old card read "Approved". The RESUME path of
   card. The member can then ask for the mail again, and a new card can send it twice.
   The sent record closes this for the model only where `CHAT_CARD_RECORD_ORGS` names the
   org.
-- A held card (§21), a draft card and a WhatsApp card keep the old path.
+- A held card (§21), a rows card and a WhatsApp card keep the old path. A forward card and
+  a draft card keep it only while `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is off (slice C below).
 - The newer-card check has four limits. A card payload over 64 KB has no title to
   compare, so rule 3a refuses it. `answered_since` does not see a held `rows` card
   or a bare `APPROVE` of `send_draft`. It reads 50 rows at most. A stored answer cut at
@@ -23802,7 +23838,9 @@ and a late Approve sends that exact mail once, through the same act as 5642".
     The record holds the exact text and subject that the card showed and that the live
     send sends. The route never cleans them. It refuses a text with a tag or bidi
     character, and a subject with extra spaces, with a 422. The tool records nothing when
-    the card clips a field: the text, the subject or a person. A run with no chat card or
+    the card clips a field: the text, the subject, a person or a file. A person counts only
+    on a line of their own list, and a file only by its whole name (task 6941). So the text
+    of the mail never shows a person that a "+2 more" line hides. A run with no chat card or
     no chat thread records nothing. A fault draws the card of before, with no late path.
     The tool waits 2 seconds at most for the record, and a slower answer counts as a
     fault. A record that the gateway writes after that has an id that no ask row takes.
@@ -23901,6 +23939,158 @@ Known gaps. Each one stays open, and the first one waits for an owner decision.
    (`tasks/invite_reply.py`). The fence `test_email_sent_mark.py` lists each one with
    its reason. A new provider send fails the fence until it writes the mark or gets
    a line there.
+
+**2026-12-27, task 5668 slice C: the forward card and the draft card, too.**
+**Status:** BUILT on branch `late5668c`, dark, not merged. The owner answered on 2026-12-27 at 09:08 UTC: "Yes, send it
+once (ship dark behind a flag)". The answer id is `d18f14c1-5a18-44fc-8af2-1b06cd05baab`, on
+task 5668. The build is AGENT-SAFE. The flag flip is OWNER-GATE (`enforcement-flip`),
+because the flag sends mail.
+
+| Slice | Rung | What the member sees (the demo) | State |
+|---|---|---|---|
+| A | Rung 0 | A database fault during a late press keeps the card. The next press sends the mail once | ✅ MERGED as PR 5065 (`394dcca297`) |
+| B | Not set here | This section does not define slice B. Metorite task 5668 holds it | Not in slice C |
+| C | Rung 0 | A late Approve of "Forward this email?" or "Send this draft?" sends that mail on the first press, once. No second card shows | Built, dark, not merged |
+
+Rung 0 has no demo task (`orchestration_playbook.md` §6d). The captures and the test output
+of each slice go on task 5668.
+
+**Dark.** `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is a per-org flag. It is a comma list of
+organization ids, or `*`. Its default is empty, which is off. It needs `CHAT_DURABLE_ASKS`.
+It does not need `CHAT_LATE_PLAIN_SEND_ORGS`. One reader fails closed, beside
+`reply_card.late_plain_send_on`. A SIGHUP applies a change (`docs/flag_reload.md`).
+
+The defect. `forward_email` and `send_draft` draw a plain confirmation card. Neither card
+records its mail. So a late `APPROVE` of a parked one goes to the chat as a message. No mail
+goes on that press, and the model draws a second card.
+
+17. **The record.** Before the card, the tool asks the gateway to record what the card will
+    send. The card takes the minted id as its `request_id`, as in rule 11. The gateway takes
+    the org and the member from the session, and it checks the mailbox (level send). The
+    record holds the chat thread, and it lives as long as the ask row
+    (`card_record_ttl_s`). The tool waits 2 seconds at most, and each fault draws the card
+    of before.
+
+    | Card | What the record holds | What the late act calls |
+    |---|---|---|
+    | Forward | The mailbox, the id of the mail, To, Cc, Bcc, the note, the ids of the files on the card, and the subject that the forward sends | `POST /email/forward`, with the file ids as `attachment_ids` |
+    | Draft | The mailbox, the id of the draft, its subject, and `expect`: To, Cc, Bcc, `text_digest` and `files_digest` | `send_draft_endpoint`, with that `expect` |
+
+    The forward names its files also when it carries each file of the mail. An empty list
+    carries no file. So a file that arrived after the card never goes. On Outlook, such a
+    file turns the forward into a subset, and the route refuses it with a 422. The draft
+    record always holds `files_digest`, also while `CHAT_CARD_PRECONDITION_ORGS` is off. The
+    live Approve keeps its `expect` of before.
+18. **When the tool records nothing.** The card is then the card of before, with no
+    `request_id`, and a late `APPROVE` takes the old path. The cases are:
+    - The flag leaves the org out, or `CHAT_DURABLE_ASKS` is off.
+    - The run sends through the held card, it is a WhatsApp run, or it has no chat card
+      channel.
+    - The run has no chat thread.
+    - The card clips the note, the subject, a person or the file list. A "+N more" line and
+      a cut file name count as a clip.
+    - The card shows a look-alike warning (H-393).
+    - A forward carries each file of the mail, and the ids on the card are not the ids of
+      all stored rows. A named file with no stored row counts too.
+    - The read of the mail answers `attachments_status: "failed"`.
+19. **The late Approve.** A bare `APPROVE` reads the mark, then the record of the session's
+    member in the request's thread. The record lives apart from the records that
+    `act_new_mail` takes, because that act takes a record before it checks its kind. No
+    edit reaches the act. It sends the record whole, or nothing. A fault of the first mark
+    read or of the record read keeps the old path, as in rule 12, because the card can
+    belong to another app.
+20. **The send-once key and the guards, in order.** The key of one mail is the member, the
+    subject digest, and the digest of all people of To, Cc and Bcc. The subject of a forward
+    is `forward_subject` of the mail, "Fwd: ...". The guards run in this order:
+    1. The mark of an earlier press (`card_sent.read`).
+    2. The ask row waits, for the member, in the thread (rule 3).
+    3. The twin read (rule 3a, four answers).
+    4. The member's sent-mail mark (rule 15). It refuses with `newer_sent`.
+    5. Each newer approved card of the chat (rule 16). It refuses with `newer_answered`. A
+       draft can be a reply. So for a draft card, an approved reply form in the chat never
+       proves another mail, and it refuses.
+    6. THE claim, `pending_ask.move_ask`, one statement.
+    7. The `sending` mark (`card_sent.claim`).
+    8. The sent-mail mark again, then `sent_mark.claim_late` (`SET NX`) on the key.
+    9. The take of the record (`GETDEL`).
+    10. The checks of the send route, before the provider call. For a draft, these are the
+        advisory lock of rule 8, the recipients, the files and the text seal.
+21. **The sent-mail mark needs either flag.** `sent_mark.mark_on` is true for an org that
+    `CHAT_LATE_PLAIN_SEND_ORGS` or `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` names. If not, an org
+    with only the new flag has no mark to read. The claim stores a bare `APPROVE`, so the late
+    send also writes the live mark of its card. An older card of another mail can then send.
+22. **The live path.** After the card returns with any answer, the tool spends the record, as
+    in rule 13. An Approve, a decline and a close each spend it. The live Approve still
+    sends the payload of the tool.
+
+**Known limits of slice C.**
+
+- Two forwards with the same subject to the same person read as one mail. After one goes,
+  the older parked card refuses, also when it forwards another email.
+- The text seal ignores case and white space (`draft_text_seal`). A draft whose text
+  changed only in case or in spacing still goes.
+- `files_digest` reads the local rows of `email_attachments`. A file that changed at the
+  provider, with no sync yet, does not show in it.
+- The forward card never showed the quoted original. It shows the subject, the people, the
+  files and the note. So a late Approve sends an original that the card did not show, as
+  the live Approve does.
+- A draft send writes its sent-mail mark before its checks. So a refused draft send can
+  stop an older parked card of the same mail. It costs a send, and it never doubles one.
+- Known gaps 1 to 7 above stay open for a forward. A sent draft leaves Drafts, so a second
+  send of the same draft finds no draft.
+
+**Not in slice C.** Slice B, the flag flip, held cards, rows cards, WhatsApp cards, plain
+reply cards, and scheduled sends.
+
+**Done when.** The flag is on for the org, unless a line says other words.
+
+1. A bare `APPROVE` on a parked forward card sends one forward. It carries the recorded
+   mail, people, note and file ids. The answer is a 200 with `card.action` `send`. No new
+   run starts, and no new card shows.
+2. A bare `APPROVE` on a parked draft card does the same through `send_draft_endpoint`, with
+   the recorded `expect`. That `expect` holds `files_digest` also while
+   `CHAT_CARD_PRECONDITION_ORGS` is off.
+3. Two presses at once send once, and six presses at once send once. Each loser gets a 409
+   `card_act`. A later press reads `already_sent`.
+4. A draft with changed people, subject, text or files sends nothing. The outcome is
+   `not_sent`.
+5. A draft that the member sent or deleted in another place sends nothing.
+6. A forward whose mail or file is gone sends nothing. A file that arrived after the card
+   never goes.
+7. A live Approve, a decline and a close each spend the record.
+8. The same mail went another way after the card asked. The press refuses with
+   `newer_sent`. The test sets ONLY the new flag.
+9. A newer approved reply form in the chat stops a parked draft card.
+10. Another member, another org or another thread sends nothing, and the row stays parked.
+11. After the record is found, a fault before the claim is a 503, and the row stays. A
+    fault before that keeps the old path, and no mail goes. A fault after the claim never
+    sends. A fault after the send started reads `unknown`.
+12. Each case of rule 18 draws the card of before, with no `request_id`. One test covers
+    each case: a held-card run, a WhatsApp run, no thread, a clipped note, a clipped
+    subject, a clipped person, a clipped file list, a look-alike warning, file ids that
+    differ from all stored rows, and `attachments_status` failed.
+13. With the flag off, or for another org, the tool makes no record call. No path makes a
+    new read or a new write.
+14. `act_new_mail` and a form answer never take a forward record or a draft record.
+
+**Verification.** The R8 files need a database (`bash scripts/dev_db.sh`). A skip is not a
+pass.
+
+```bash
+uv run pytest tests/unit/test_late_forward_draft_send.py tests/unit/test_late_forward_draft_send_r8.py
+uv run pytest tests/unit/test_late_card_send.py tests/unit/test_late_card_send_r8.py \
+  tests/unit/test_late_plain_card_send.py tests/unit/test_late_plain_card_send_r8.py
+uv run pytest tests/unit/test_email_sent_mark.py tests/unit/test_email_forward.py \
+  tests/unit/test_email_forward_r8.py tests/unit/test_email_card_precondition.py \
+  tests/unit/test_email_send_files_precondition_r8.py \
+  tests/unit/test_email_forward_imap.py tests/unit/test_email_send_later.py
+uv run ruff check .
+uv run pytest tests/unit/test_flag_reload.py tests/unit/test_email_owner_scope_fence.py \
+  tests/unit/test_pack_outside_text_digest.py
+```
+
+The two files of the first command are the fences of rules 17 to 22. The records and the
+act are in `automation/send_card.py`. The checks and the claim stay in `late_card.py`.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 

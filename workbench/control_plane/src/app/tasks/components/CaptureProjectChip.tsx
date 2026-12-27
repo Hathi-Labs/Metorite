@@ -30,6 +30,7 @@ import type { ProjectNode } from "../../projects/lib/tree";
 import type { CaptureDestination } from "../lib/quickAdd";
 import type { MyTasksProject } from "../lib/types";
 import { WherePicker } from "./WherePicker";
+import { VIEW_TITLES } from "../lib/viewTitles";
 
 export function CaptureProjectChip({
   value,
@@ -91,7 +92,7 @@ export function CaptureProjectChip({
     onOpenChange(false);
   };
 
-  const label = value ? value.name : "My task inbox";
+  const label = value ? value.name : VIEW_TITLES.inbox;
   return (
     <div ref={rootRef} className="relative shrink-0">
       <button
@@ -103,7 +104,7 @@ export function CaptureProjectChip({
         title={
           value
             ? `Captures go to ${value.name}. Click to change. Type # in the box to pick one.`
-            : "Captures go to your task inbox. Pick a project or an Area, or type # in the box."
+            : `Captures go to ${VIEW_TITLES.inbox}. Pick a project or an Area, or type # in the box.`
         }
         className={[
           "tech-transition inline-flex max-w-[12rem] items-center gap-1 rounded-md border px-2 py-1 text-xs",
@@ -144,7 +145,7 @@ export function CaptureProjectChip({
               chip?.focus();
             }}
             value={value?.id}
-            noProjectLabel="My task inbox"
+            noProjectLabel={VIEW_TITLES.inbox}
             onChange={pick}
             onCreateArea={onCreateArea}
           />

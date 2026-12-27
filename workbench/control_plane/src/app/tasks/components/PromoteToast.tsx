@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { taskDeepLink } from "@/app/projects/lib/card";
 import { useToast } from "@/components/ui/Toast";
 
+import { KEPT_WORDS } from "../lib/captureLine";
 import { onPromoteUnload, promoteBlocksUnload, promotePendingToast } from "../lib/promote";
 import { useTaskStore } from "../lib/taskStore";
 
@@ -38,14 +39,15 @@ export function PromoteToast() {
     toast.show({
       key: pending.key,
       variant: "loading",
-      ...promotePendingToast(pending.projectName),
-      ...(pending.sending ? {} : { action: { label: "Undo", onClick: () => undoPromote() } }),
+      ...(pending.filing ? pending.filing.waiting : promotePendingToast(pending.projectName)),
+      ...(pending.sending ? {} : { action: { label: "Undo", onClick: () => undoPromote(pending.key) } }),
     });
   }, [pending, toast, undoPromote]);
 
   // S6g repair P2-b — a waiting promote lives only in this page. Ask before
   // the tab closes, because a close inside the window drops the move.
-  const blocks = promoteBlocksUnload(pending);
+  // A filing loses nothing: the capture is saved, and the task stays in To sort.
+  const blocks = !pending?.filing && promoteBlocksUnload(pending);
   useEffect(() => {
     if (!blocks) return;
     window.addEventListener("beforeunload", onPromoteUnload);
@@ -56,18 +58,18 @@ export function PromoteToast() {
     if (!notice) return;
     if ("failed" in notice) {
       toast.dismiss(notice.key);
+    } else if ("kept" in notice) {
+      toast.show({ key: notice.key, title: KEPT_WORDS });
     } else {
+      const { taskId } = notice;
       toast.show({
         key: notice.key,
         variant: "success",
         title: notice.title,
         description: notice.description,
-        action: {
-          label: "Open board",
-          // The id survives the move (D53.4: same row), so the deep link
-          // holds whether or not the task is still in my list.
-          onClick: () => router.push(taskDeepLink({ id: notice.taskId })),
-        },
+        // The id survives the move (D53.4: same row), so the deep link holds
+        // whether or not the task is still in my list. A batch has no one board.
+        ...(taskId ? { action: { label: "Open board", onClick: () => router.push(taskDeepLink({ id: taskId })) } } : {}),
       });
     }
     clearNotice();

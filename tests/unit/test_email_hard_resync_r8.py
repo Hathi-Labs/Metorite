@@ -370,6 +370,39 @@ async def test_mail_that_was_here_comes_back_once(
         _drop(m)
 
 
+@pytest.mark.parametrize("order", ["same", "new"])
+async def test_a_rebuilt_imap_folder_brings_no_mail_twice(
+        promoted, app_engine, monkeypatch, order):  # noqa: F811
+    """The server built INBOX again before the act, so each mail has a new UID.
+    The mail that went comes back once. Only the mail that stayed, here the one
+    of the last hour, gets a second row: the sync knows a mail by its UID
+    (task 6952)."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=170, synced=_ago(0.01))
+    server = DatedImap([*_dates(*range(160, 1, -4)), _ago(0.02)])
+    try:
+        _set(m, provider="imap", last_history_id=None, initial_sync_done=False,
+             import_phase=None)
+        await _loop(m, monkeypatch, lambda: _imap_box(server))
+        assert len(_stored(m)) == 41
+        if order == "new":
+            server.renumber()
+        else:
+            server.boxes["INBOX"] = {
+                u + 1000: at for u, at in server.boxes["INBOX"].items()}
+            server.validity += 1
+        await _hard(m, monkeypatch, _imap_box(server))
+        assert len(_stored(m)) == 1, "only the mail of the last hour stays"
+        await _loop(m, monkeypatch, lambda: _imap_box(server))
+        await _sync(m, monkeypatch, _imap_box(server), from_loop=True)
+        counts = [n for (n,) in _exec(m, (
+            "SELECT COUNT(*) FROM email_messages WHERE account_id = CAST(:a AS uuid) "
+            "GROUP BY received_at ORDER BY received_at")).all()]
+        assert counts == [1] * 40 + [2]
+    finally:
+        _drop(m)
+
+
 async def test_new_mail_lands_between_two_shares_and_a_second_click_is_refused(
         promoted, app_engine, monkeypatch):  # noqa: F811
     _assert_non_priv(app_engine)

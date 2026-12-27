@@ -374,19 +374,6 @@ class HardResyncModel(BaseModel):
     lines: list[str]
 
 
-async def _managed_account(db: Any, account_id: str, email: str) -> tuple[str, str]:
-    """The id and the organization of a mailbox that *email* manages, else a
-    404."""
-    account_id = await resolve_account_filter(db, account_id, email, required=True)
-    own = (await db.execute(text(
-        "SELECT organization_id FROM email_accounts WHERE id = :id AND "
-        + mailbox_predicate(uid="uid", level="manage")
-    ), {"id": account_id, "uid": email})).fetchone()
-    if not own:
-        raise HTTPException(status_code=404, detail="Account not found")
-    return account_id, str(own[0])
-
-
 @router.get("/accounts/{account_id}/hard-resync", response_model=HardResyncModel)
 async def hard_resync_preview(
     account_id: str, user: UserContext = Depends(get_current_user),
@@ -397,8 +384,14 @@ async def hard_resync_preview(
     from email_ingestion import hard_resync  # noqa: PLC0415
 
     async with _tenant_session() as db:
-        account_id, _ = await _managed_account(
-            db, account_id, user.email or "anonymous")
+        account_id = await resolve_account_filter(
+            db, account_id, user.email or "anonymous", required=True)
+        own = (await db.execute(text(
+            "SELECT organization_id FROM email_accounts WHERE id = :id AND "
+            + mailbox_predicate(uid="uid", level="manage")
+        ), {"id": account_id, "uid": user.email or "anonymous"})).fetchone()
+        if not own:
+            raise HTTPException(status_code=404, detail="Account not found")
         row = await hard_resync.read_row(db, account_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Account not found")
@@ -451,10 +444,16 @@ async def resync_account(
     ``started``, because the read can take hours. Each refusal answers 409 and
     deletes nothing."""
     async with _tenant_session() as db:
-        account_id, org = await _managed_account(
-            db, account_id, user.email or "anonymous")
+        account_id = await resolve_account_filter(
+            db, account_id, user.email or "anonymous", required=True)
+        own = (await db.execute(text(
+            "SELECT organization_id FROM email_accounts WHERE id = :id AND "
+            + mailbox_predicate(uid="uid", level="manage")
+        ), {"id": account_id, "uid": user.email or "anonymous"})).fetchone()
+        if not own:
+            raise HTTPException(status_code=404, detail="Account not found")
     if purge:
-        await _hard_resync(account_id, org)
+        await _hard_resync(account_id, str(own[0]))
         return {"resynced": True, "purged": True, "started": True,
                 "messages_synced": None}
     # The cursor reset runs inside the sync cycle, under the

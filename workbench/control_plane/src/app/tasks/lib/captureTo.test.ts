@@ -364,7 +364,7 @@ describe("captureTo", () => {
     await vi.runAllTimersAsync();
     const s = useTaskStore.getState();
     expect(s.items.find((i) => i.id === "new-3")?.projectId).toBe("root-1");
-    expect(s.syncFailure?.message).toMatch(/Couldn't move it to Printer v3: You cannot see that project\. It stays in My task inbox\./);
+    expect(s.syncFailure?.message).toMatch(/Couldn't move it to Printer v3: You cannot see that project\. It stays in To sort\./);
   });
 
   it("an Area is a move inside my tree, sent at once", async () => {
@@ -554,7 +554,7 @@ describe("closing the tab while a promote waits (S6g repair P2-b)", () => {
 
   it("the toast bridge holds that handler while it blocks", () => {
     const src = read("components/PromoteToast.tsx");
-    expect(src).toMatch(/const blocks = promoteBlocksUnload\(pending\);/);
+    expect(src).toMatch(/const blocks = !pending\?\.filing && promoteBlocksUnload\(pending\);/);
     expect(src).toMatch(/window\.addEventListener\("beforeunload", onPromoteUnload\)/);
     expect(src).toMatch(/window\.removeEventListener\("beforeunload", onPromoteUnload\)/);
   });

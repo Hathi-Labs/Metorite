@@ -130,6 +130,8 @@ OWNER_FILES: dict[str, str] = {
 #: the gateway, which is one of the fixed texts of ``hard_resync``. The card
 #: takes the lines of ``hard_resync.confirm_lines``, which hold a date and no
 #: word of a mail. So it stays ``False``.
+#: Task 6941 (2026-12-27): ``_card_shows_mail`` reads the head of the card with
+#: ``_send_card_shows``. Both give a bool, so the entry stays as it was.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -157,7 +159,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "be9778e336cecef196d3c4648b09c2f42c0177a9a06bdeb253c5d1821bff1c02",
         (EA, "send_email"):
-            "6920a665caefa8a64851cb5f913579097f83c0519ffe26169fdf4a4706dd5b46",
+            "fe91633ade4e4a96d42633815ae87e5f84e892f0d98cdc2efad7421ec0d18feb",
         (EA, "sync_account"):
             "3b94ac94d29d935cf7fb926c89ffd58b911f0fd6dab757a4ad6064d915bca5c9",
         (EA, "update_account"):
@@ -191,7 +193,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "save_knowledge"):
             "ca686a6d9a4f8cd6fc488c21b6280368f0503676b75fc2316eaa82d3ebafb9ec",
         (EA, "send_email"):
-            "0b20e7c8def2c22b3268f71f6eb6212024c9869155cd183c6c5da782ce1b274d",
+            "18446de1f26c67b725464ab6daed9a255d4a66483878dbaf4a347a2565128d9c",
         (EA, "sync_account"):
             "1d50a8079c4169c1c545bd9b404c9d8d76ee0f958411cf96083c5f92d7c0c9d6",
         (EA, "update_account"):

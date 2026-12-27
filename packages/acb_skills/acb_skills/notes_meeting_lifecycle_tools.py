@@ -337,7 +337,7 @@ async def notes_approve_action(meeting_id: str, action_id: str) -> dict[str, Any
             rows.append(("task_title", f"The item has {size} characters. The task title "
                                        f"holds the first {MAX_TASK_TITLE} only."))
         note = [mw._whose(meeting), _KIND_WORDS[_kind(row)],
-                "Approve makes one task in your own task list, in the Inbox of Tasks. No "
+                "Approve makes one task in your own task list, in To sort. No "
                 "one else gets the task. The item then shows as created.",
                 _ITEM_NOTE, "Reject to leave the item as it is."]
         await mw._ask("Make a task from this action item?", f"Kind: {_kind(row)}",

@@ -163,6 +163,15 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "member and a §18.10 form record stay as they are. The record route "
         "plain_mail_card calls _assert_account_owner (test_late_plain_card_send.py)."
     ),
+    "spend_send_card": (
+        "Task 5668. Reads no email table and no mailbox, and sends nothing. It "
+        "acts as spend_plain_mail_card does, on the records of send_card: it "
+        "reads the record first (peek_send_card, through peek_record), and "
+        "acts only on a record whose owner is the session's member and whose "
+        "thread is the request's. The record routes hold the mailbox check: "
+        "forward_card joins mailbox_predicate, and draft_card calls "
+        "_assert_account_owner (test_late_forward_draft_send.py)."
+    ),
     "reply_card_draft_state": (
         "A thin wrapper (task 1526, 2026-11-03). draft_in_drafts reads the one "
         "draft row with _DRAFT_STATE_SQL, whose join holds mailbox_predicate("

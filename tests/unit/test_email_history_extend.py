@@ -525,6 +525,9 @@ async def test_history_run_marks_no_invite_and_learns_no_label(monkeypatch) -> N
 #: The only code that may name ``history_before`` or ``history_set_at``:
 #: (file, top-level definition). Comments and docstrings do not count.
 _HISTORY_COLUMN_OWNERS = {
+    ("apps/services/email_ingestion/email_ingestion/hard_resync.py", "_ROW"),
+    ("apps/services/email_ingestion/email_ingestion/hard_resync.py", "_START_AGAIN"),
+    ("apps/services/email_ingestion/email_ingestion/hard_resync.py", "plan_of"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "cut_start_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_cut_sql"),
     ("apps/services/email_ingestion/email_ingestion/import_window.py", "history_sql"),
@@ -590,7 +593,8 @@ def test_history_predicate_has_one_owner() -> None:
 
     No code in ``apps/`` or ``packages/`` names ``history_before`` or
     ``history_set_at``, except the predicate, ``sweep_floor``, the row read
-    and the sweep call of the scheduler, and the one write of the extend.
+    and the sweep call of the scheduler, the write of the extend, and the Hard
+    resync, which marks the mail that it reads again as history (EM-T6h).
     Each consumer calls ``history_sql``."""
     sites = _all_history_column_sites()
     assert sites == _HISTORY_COLUMN_OWNERS, sorted(sites ^ _HISTORY_COLUMN_OWNERS)
