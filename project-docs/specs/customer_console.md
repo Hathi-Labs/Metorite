@@ -9668,7 +9668,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICE 1a BUILT 2026-12-26
+### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a AND 2a BUILT 2026-12-26
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9696,8 +9696,37 @@ asks one yes-or-no question before it downloads or sends any audio.
 |---|---|---|
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
 | 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
-| 2 | Meeting recordings and the browser captions | Open. Behind a flag. Live captions stay open on `unknown` |
-| 3 | The captions of the meeting bot | Open. Its token call must name a meeting first |
+| 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
+| 2b | A Re-transcribe button on a failed meeting that has a recording | Open. It must land before the flip |
+| 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Open. Gateway only, and the worker does not change |
+
+**The flag of Notes.** `STT_LIFECYCLE_ORGS`, default empty. The flip is OWNER-GATE
+(`enforcement-flip`), after slice 2b and the owner preview. The owner also needs the
+count of the meeting owners that the Console does not resolve to one organization.
+Transcription works for them today, and it would stop.
+
+**The payer in Notes.** `meeting.owner_email`. An old row with no owner takes the
+member who started the job. On the recording and bot paths, a payer who left the
+organization (`my_day_loop.departed`) gives `unknown`.
+
+**Done when (2a).** With the flag off, nothing asks the Console and nothing changes.
+With it on:
+
+- For a closed organization, a recording makes no vendor call. The run is `failed`
+  with the closed words, and the file and its row stay. A later re-transcribe works.
+- For a closed organization, `POST /notes/stt/live-token` answers 403 and mints
+  nothing.
+- For `unknown`, the live token is minted. The recording is not sent after three
+  asks, and its words do not say that the organization is closed.
+
+**Done when (2b).** A failed meeting that has a recording shows Re-transcribe, and a
+click starts a run. A meeting whose run stopped with a gateway restart shows it too,
+because no code repairs such a run. The recorder shows the words of the 403, because
+today it drops them and only hides the captions.
+
+**Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
+the worker opens no stream, and it closes an open one at its next question. For
+`unknown`, a payer who left, or no payer, the answer does not change.
 
 **Non-goals.** This section adds no metering, no credits and no hold. The move of
 these calls to the metered door is a billing change, and the owner decides it
@@ -9717,6 +9746,7 @@ download and no vendor call, and the note stays `pending`. A later click works.
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
 button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
+`tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)
 

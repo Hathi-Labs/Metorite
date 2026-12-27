@@ -3493,6 +3493,45 @@ def run_is_solo() -> bool:
     return _RUN_SOLO_ROOM.get() is True
 
 
+# Task 6172: True only when the RUN BOUNDARY says that every member of the
+# organization may read this chat (``rooms.room_is_org_readable``). A tool that
+# writes into a store of the whole organization asks it. The same rules as
+# :data:`_RUN_SOLO_ROOM`: default False, and never from the payload (R5).
+_RUN_ORG_ROOM: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("_run_org_room", default=False)
+)
+
+
+def _bind_org_room(
+    solo_room: bool | None, org_room: bool = False,
+) -> contextvars.Token[bool] | None:
+    """Set :data:`_RUN_ORG_ROOM` for this run. A run that passes no
+    *solo_room* keeps the value of its parent, as in :func:`_bind_solo_room`.
+    Each other run states its own, so a task run or a workflow that starts in
+    an open chat does not take the audience of that chat."""
+    if solo_room is None:
+        return None
+    return _RUN_ORG_ROOM.set(org_room is True)
+
+
+def _release_org_room(token: contextvars.Token[bool] | None) -> None:
+    """Close a :func:`_bind_org_room` scope. Never raises, and a failed reset
+    sets False, as in :func:`_release_solo_room`."""
+    if token is None:
+        return
+    try:
+        _RUN_ORG_ROOM.reset(token)
+    except (ValueError, RuntimeError):
+        _RUN_ORG_ROOM.set(False)
+
+
+def run_is_org_readable() -> bool:
+    """True when every member of the organization may read the chat of the run
+    on this frame. A frame with no run, or a run with no chat, reads False.
+    Fence: ``tests/unit/test_chat_episode_audience_r8.py``."""
+    return _RUN_ORG_ROOM.get() is True
+
+
 def _bind_profile_writes(open_: bool) -> Any:
     """WS-63 PZ-6a: open or close the profile writes of this run
     (``acb_common.assistant_profile.WRITES_OPEN``). Only a run whose
@@ -7259,6 +7298,7 @@ async def run_agent(
         _open_answer_count(organization_id)
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
+    _org_room_token = _bind_org_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
     # again for a run with no verified member or with no_egress.
     _writes_token = _bind_profile_writes(solo_room is True)
@@ -7293,6 +7333,7 @@ async def run_agent(
             # the top level no holder is bound, and this does nothing.
             _close_profile_writes()
         _release_solo_room(_solo_token)
+        _release_org_room(_org_room_token)
         _unbind_run_identity(_identity)
         _budget_stop.close_turn(_turn)
 
@@ -8755,6 +8796,8 @@ async def run_agent_stream(
     #: WS-63 PZ-2: True when the caller's run boundary knows the room is the
     #: member's own. ``None`` keeps the parent's value. See `_RUN_SOLO_ROOM`.
     solo_room: bool | None = None,
+    #: Task 6172: every member of the organization may read this chat.
+    org_room: bool = False,
     #: PZ-39: ``(reply_id, prompt_id)``, the ids of THIS turn's own rows, set by
     #: the gateway route from its own mint. The greeting decision leaves them
     #: out of the gap. Empty means no decision.
@@ -9019,6 +9062,7 @@ async def run_agent_stream(
     _model_token = _active_run_model.set((model or "").strip() or None)
     # WS-63 PZ-2: the run boundary's solo-room bit. Released in the same finally.
     _solo_token = _bind_solo_room(solo_room)
+    _org_room_token = _bind_org_room(solo_room, org_room)
     # WS-63 PZ-6a: the profile writes open only for a solo room, a verified
     # member and a run with no no_egress. A delegated run passes no
     # solo_room, so it binds False. Released in the same finally.
@@ -11836,6 +11880,7 @@ async def run_agent_stream(
                 _build_stack.close()
             _release_profile_writes(_writes_token)
             _release_solo_room(_solo_token)
+            _release_org_room(_org_room_token)
             # H-201: the run's workspace, tenant key and session end with it.
             reset_artifact_context(_artifact_token)
             # Same reason, for the thing that says WHO this run was: an acting user
