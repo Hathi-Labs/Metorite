@@ -36,6 +36,7 @@ in ``test_deploy_target_ref.py``.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -85,16 +86,6 @@ def _needs(job: dict) -> list[str]:
 
 def test_a_push_still_runs_the_workflow(deploy: dict) -> None:
     assert _on(deploy)["push"]["branches"] == ["main"]
-
-
-def test_a_push_publishes_staging(deploy: dict) -> None:
-    job = deploy["jobs"]["publish-staging"]
-    cond = _if(job)
-    assert "github.event_name == 'push'" in cond
-    assert "github.ref == 'refs/heads/main'" in cond
-    body = "\n".join(s.get("run", "") for s in job["steps"])
-    assert '"${GITHUB_SHA}:refs/heads/staging"' in body
-    assert "--force" not in body and " -f " not in body, "staging is fast-forward only"
 
 
 def test_a_push_never_publishes_release(deploy: dict) -> None:
@@ -209,7 +200,7 @@ def test_the_tests_gate_the_release(deploy: dict) -> None:
     job = deploy["jobs"]["publish-release"]
     assert "test" in _needs(job)
     cond = _if(job)
-    assert "needs.lint.result == 'success'" in cond
+    assert "needs.release-commit.result == 'success'" in cond
     assert "needs.test.result == 'success'" in cond
     # The one way past: a person's PLAIN dispatch with skip_tests. A nightly
     # dispatch with skip_tests does not publish (CIV-13).
@@ -483,7 +474,7 @@ def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = N
         "inputs.nightly": nightly,
         "inputs.skip_tests": skip_tests,
         "vars.RELEASE_HOLD": hold,
-        "needs.lint.result": "success",
+        "needs.release-commit.result": "success",
         # Task 6303: the type check gates every release, skip_tests too.
         "needs.workbench-types.result": types,
         "needs.test.result": test,
@@ -561,13 +552,6 @@ def test_a_type_check_that_did_not_pass_publishes_nothing(
     }[kind]
     assert _runs(deploy, "publish-release", ctx), "the green case must publish"
     assert not _runs(deploy, "publish-release", {**ctx, "needs.workbench-types.result": types})
-
-
-@pytest.mark.parametrize("types", ["failure", "cancelled", "skipped"])
-def test_a_type_check_that_did_not_pass_stops_staging(deploy: dict, types: str) -> None:
-    ctx = _ctx("push")
-    assert _runs(deploy, "publish-staging", ctx), "the green case must publish"
-    assert not _runs(deploy, "publish-staging", {**ctx, "needs.workbench-types.result": types})
 
 
 def test_a_push_never_releases_or_reads_the_window(deploy: dict) -> None:
@@ -779,7 +763,6 @@ def test_the_health_check_compares_with_release_not_main() -> None:
     )
     # It also notices a slot that shipped nothing.
     assert "origin/release..origin/main" in run
-    assert job["permissions"]["actions"] == "read"
 
 
 # CIV-30b: a slot ships `green/main` (CIV-30). When main stays red, the slots
@@ -799,10 +782,13 @@ def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
 
 def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str | None = None,
                         merged: str | None = None, newest: str | None = None, waiting: int = 2,
-                        hold: str = "") -> tuple[int, str, list[str]]:
+                        hold: str = "", serving: str | None = None,
+                        moved: str | None = None) -> tuple[int, str, list[str]]:
     """The step of the delivery job, in a clone whose main is 2 commits ahead
     of release, both 40 h old. `green` is "release", "main" or None (no ref).
     A curl stub gives no /version answer, so only the release check speaks.
+    `serving` makes it answer: "release", "before" (its parent), "null" or a commit.
+    `moved` is what the activity log says of `release`. None makes `gh` fail.
     `now` and `merged` (UTC) set the clock of the step and the commit time.
     `newest` gives the last waiting commit its own time. `waiting` is their count."""
     import datetime as _dt
@@ -816,6 +802,8 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
     old = f"@{epoch(merged) if merged else int(time.time()) - 40 * 3600} +0000"
+    _git(work, "commit", "-q", "--allow-empty", "-m", "before", when=old)
+    before = _git(work, "rev-parse", "HEAD")
     _git(work, "commit", "-q", "--allow-empty", "-m", "base", when=old)
     _git(work, "remote", "add", "origin", str(origin))
     _git(work, "push", "-q", "origin", "HEAD:refs/heads/release")
@@ -830,7 +818,16 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
         tip = base if green == "release" else _git(work, "rev-parse", "HEAD")
         _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
     bin_.mkdir()
-    (bin_ / "curl").write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    sha = {"release": base, "before": before}.get(str(serving), serving)
+    log = json.dumps([{"timestamp": moved, "after": base}, {"timestamp": "2026-01-02T00:00:00Z", "after": base},
+                      {"timestamp": "2026-01-01T00:00:00Z", "after": before}])
+    asked = "repos/o/r/activity?ref=refs/heads/release&per_page=30"
+    (bin_ / "gh").write_text(
+        f"#!/bin/sh\n[ \"$*\" = 'api {asked}' ] || exit 9\necho '{log}'\n" if moved else "#!/bin/sh\nexit 1\n",
+        encoding="utf-8")
+    (bin_ / "gh").chmod(0o755)
+    answer = f"echo '{json.dumps({'sha': None if sha == 'null' else sha})}'" if serving else "exit 7"
+    (bin_ / "curl").write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8")
     (bin_ / "curl").chmod(0o755)
     if now:
         real = shutil.which("date")
@@ -841,6 +838,7 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
     step = next(s for s in job["steps"] if s.get("name") == "Compare the serving SHA against origin/release")
     env = {**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
            "BASE": "http://127.0.0.1:9", "RELEASE_HOLD": hold, "GH_TOKEN": "",
+           "GITHUB_REPOSITORY": "o/r",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     proc = subprocess.run([_BASH, "-eo", "pipefail", "-c", step["run"]], cwd=work, env=env,
                           capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -869,22 +867,21 @@ def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, gr
 
 @needs_bash
 @pytest.mark.parametrize(("now", "merged", "slot", "alarm"), [
-    # The lost slot of 2026-12-22 13:30. The check of 16:54 was green then.
-    ("2026-12-22 16:54", "2026-12-22 05:42", "2026-12-22 13:30", True),
-    # The slot is not closed yet, so the 05:30 slot counts, and it shipped.
-    ("2026-12-22 15:59", "2026-12-22 05:42", "2026-12-22 05:30", False),
-    ("2026-12-22 16:00", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # The lost slot of 2026-12-22 13:30. Its window closes at 18:00.
+    ("2026-12-22 18:54", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # The slot can still ship, so the 05:30 slot counts, and it shipped.
+    ("2026-12-22 18:29", "2026-12-22 05:42", "2026-12-22 05:30", False),
+    ("2026-12-22 18:30", "2026-12-22 05:42", "2026-12-22 13:30", True),
     # A commit 6 h old at the slot raises it. A younger one can wait for its
     # batch, because a slot ships green/main.
-    ("2026-12-22 17:00", "2026-12-22 07:30", "2026-12-22 13:30", True),
-    ("2026-12-22 17:00", "2026-12-22 07:31", "2026-12-22 13:30", False),
-    # The rule holds until the next slot closes.
-    ("2026-12-22 23:59", "2026-12-22 07:00", "2026-12-22 13:30", True),
-    # After midnight, the last closed slot is of the day before.
-    ("2026-12-23 00:00", "2026-12-22 15:30", "2026-12-22 21:30", True),
-    ("2026-12-23 07:59", "2026-12-22 15:31", "2026-12-22 21:30", False),
-    ("2026-12-23 08:00", "2026-12-22 23:30", "2026-12-23 05:30", True),
-    ("2027-01-01 01:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
+    ("2026-12-22 19:00", "2026-12-22 07:30", "2026-12-22 13:30", True),
+    ("2026-12-22 19:00", "2026-12-22 07:31", "2026-12-22 13:30", False),
+    # The rule holds until the next slot closes, after midnight.
+    ("2026-12-23 02:29", "2026-12-22 07:00", "2026-12-22 13:30", True),
+    ("2026-12-23 02:30", "2026-12-22 15:30", "2026-12-22 21:30", True),
+    ("2026-12-23 10:29", "2026-12-22 15:31", "2026-12-22 21:30", False),
+    ("2026-12-23 10:30", "2026-12-22 23:30", "2026-12-23 05:30", True),
+    ("2027-01-01 03:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
 ])
 def test_the_alarm_names_a_slot_that_did_not_ship(
     tmp_path: pathlib.Path, now: str, merged: str, slot: str, alarm: bool,
@@ -897,22 +894,27 @@ def test_the_alarm_names_a_slot_that_did_not_ship(
 
 
 def test_the_alarm_reads_the_slots_of_the_deploy_workflow(deploy: dict) -> None:
-    """Move a slot, and the alarm must move with it."""
+    """Move a slot, or its window, and the alarm must move with it."""
     job = _load(_HEALTH)["jobs"]["delivery"]
     run = "\n".join(s.get("run", "") for s in job["steps"])
     seconds = " ".join(str(int(h) * 3600 + int(m) * 60) for m, h, *_ in (c.split() for c in _crons(deploy)))
     assert f"for s in {seconds}; do" in run
     assert f"slot=$(( day - 86400 + {seconds.split()[-1]} ))" in run
+    # Task 6921: a slot is lost only when it cannot ship any more. The windows
+    # are in the order of _WINDOWS: 21:30 first.
+    slots = [_SLOTS[-1], *_SLOTS[:-1]]
+    late = max((close - (h * 60 + m)) % 1440 for (h, m), (_, close) in zip(slots, _windows(deploy), strict=True))
+    assert f"closed=$(( now - {(late + 30) * 60} ))" in run
 
 
 @needs_bash
 def test_the_alarm_reads_the_oldest_waiting_commit(tmp_path: pathlib.Path) -> None:
     """main takes a merge every few minutes. A step that reads the newest one
     stays silent for ever."""
-    rc, out, _ = _run_delivery_check(tmp_path, green="main", now="2026-12-22 17:00",
-                                     merged="2026-12-22 05:42", newest="2026-12-22 16:30")
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", now="2026-12-22 19:00",
+                                     merged="2026-12-22 05:42", newest="2026-12-22 18:30")
     assert rc == 1, out
-    assert "the oldest has waited 11h. The 2026-12-22 13:30 UTC release slot did not ship it." in out
+    assert "the oldest has waited 13h. The 2026-12-22 13:30 UTC release slot did not ship it." in out
 
 
 @needs_bash

@@ -81,6 +81,7 @@ from acb_common.studio_sensitivity import (
     package_levels,
     raw_levels,
     read_problems,
+    search_problems,
 )
 
 STUDIO_VERSION = 1
@@ -537,6 +538,29 @@ class RecordDef(_Strict):
     )
 
 
+#: BRAIN-10a. The most fields of one object that the search by meaning reads.
+MAX_SEARCH_FIELDS = 4
+#: The field types that hold a text to embed.
+SEARCH_FIELD_TYPES: frozenset[str] = frozenset({"text", "longText", "richText"})
+
+
+class SearchDef(_Strict):
+    """BRAIN-10a. The opt-in of one object to the search by meaning. The text of each field goes
+    to the vendor of the embeddings. `_check_search` holds the rules."""
+
+    fields: list[Annotated[str, Field(pattern=rf"^{_NAME}$")]] = Field(
+        min_length=1, max_length=MAX_SEARCH_FIELDS)
+    semantic: Literal[True]
+
+    @field_validator("semantic", mode="before")
+    @classmethod
+    def _only_true(cls, value: object) -> object:
+        """``Literal[True]`` takes 1 and 1.0, because they equal True."""
+        if value is not True:
+            raise PydanticCustomError("not_true", "Use true.")
+        return value
+
+
 class ObjectDef(_Strict):
     name: str = Field(pattern=rf"^{_NAME}$")
     #: The CHECK `studio_objects_label` of C1 holds the same cap.
@@ -565,6 +589,8 @@ class ObjectDef(_Strict):
     #: keys only, and the preview gives each row the id of its place (`s1`, `s2`, ...). Only the
     #: preview reads them: publish and the live door never do. `_check_samples` holds the rules.
     samples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
+    #: BRAIN-10a. The search by meaning reads these fields. None means that it reads none.
+    search: SearchDef | None = None
 
 
 class ActionDef(_Strict):
@@ -1335,7 +1361,8 @@ def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestErro
         elif typ == "missing":
             msg = f"`{_short(last)}` is required here."
         elif typ == "not_true":
-            msg = f"`{_short(last)}` takes the value true only. For no copy, leave the key out."
+            leave = "search by meaning, remove `search`" if last == "semantic" else "copy, leave the key out"
+            msg = f"`{_short(last)}` takes the value true only. For no {leave}."
         else:
             msg = f"Value is not valid here. {e['msg']}."
         out.append(_err(path, msg, limit))
@@ -1396,6 +1423,30 @@ def _check_exports(m: Manifest, out: list[ManifestError]) -> None:
                        if f is None else _export_problem(f))
             if problem is not None:
                 out.append(_err(f"{path}.fields[{fi}]", problem))
+
+
+def _check_search(m: Manifest, out: list[ManifestError]) -> None:
+    """BRAIN-10a. An object with ``search`` is in ``shell.search`` too, and each field is a
+    declared text field of one value, once. The levels are in :func:`_check_levels`. The store
+    checks the stored levels and the flag of the org."""
+    listed = m.shell.search if m.shell is not None else []
+    for oi, o in enumerate(m.objects):
+        if o.search is None:
+            continue
+        path = f"$.objects[{oi}].search"
+        if o.name not in listed:
+            out.append(_err(path, f"Object `{_short(o.name)}` is not in `shell.search`. Add it there, "
+                            "or remove `search`."))
+        _dupes(o.search.fields, f"{path}.fields", "search field", out)
+        fields = {f.key: f for f in o.fields}
+        for fi, key in enumerate(o.search.fields):
+            f = fields.get(key)
+            if f is None:
+                out.append(_err(f"{path}.fields[{fi}]",
+                                f"Field `{_short(key)}` is not a field of object `{_short(o.name)}`."))
+            elif f.type not in SEARCH_FIELD_TYPES or f.many:
+                out.append(_err(f"{path}.fields[{fi}]", f"Field `{_short(key)}` is not one text. Name a "
+                                "text, longText or richText field without `many`."))
 
 
 def _undeclared(path: str, kind: str, name: str, where: str, out: list[ManifestError]) -> None:
@@ -2328,6 +2379,11 @@ def _check_levels(m: Manifest, parsed: _Parsed, out: list[ManifestError]) -> Non
     gives = {(e.object, key): f"$.exports[{i}].fields[{fi}]"
              for i, e in enumerate(m.exports) for fi, key in enumerate(e.fields)}
     out.extend(_err(gives[p.object, p.field], p.message) for p in export_problems(objects, exports))
+    # BRAIN-10a: the store checks these again too, with the stored levels.
+    semantic = {o.name: o.search.fields for o in m.objects if o.search is not None}
+    found = {(o.name, key): f"$.objects[{oi}].search.fields[{fi}]" for oi, o in enumerate(m.objects)
+             if o.search is not None for fi, key in enumerate(o.search.fields)}
+    out.extend(_err(found[p.object, p.field], p.message) for p in search_problems(objects, semantic))
     # SHARE-2c-2. The store checks the views too, for a stored level that this manifest leaves out.
     if any(s.sensitivity == RESTRICTED for o in objects for s in o.fields):
         views = [v.model_dump(include={"id", "block", "object", "source", "sort", "group_by", "start"}) for v in m.views]
@@ -2643,6 +2699,7 @@ def _semantic_errors(m: Manifest, catalog: Mapping[str, str] | None,
     _dupes([w.id for w in m.workflows], "$.workflows", "workflow id", out)
     _check_objects(m, objects, out, held)
     _check_exports(m, out)
+    _check_search(m, out)
     _check_own_exports(m, package_id, out)
     _check_writers(m, out)
     _check_notes_actions(m, out)

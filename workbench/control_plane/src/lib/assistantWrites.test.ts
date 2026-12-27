@@ -201,7 +201,9 @@ describe("the Studio pack (D179)", () => {
       // STU-AF10b-3: a view save, share, change or delete changes a saved view of an app.
       "studio_view_manage",
       // BRAIN-F1: an approved restore changes the draft of an app.
-      "studio_revisions"]) {
+      "studio_revisions",
+      // STU-MCP S5: an approved restore changes the live app and its draft.
+      "studio_backups"]) {
       expect(appsForWrite(w), w).toEqual(["studio"]);
     }
     for (const rd of ["studio_draft", "studio_validate", "studio_patch", "studio_outline", "studio_plan",
@@ -222,6 +224,20 @@ describe("the Studio pack (D179)", () => {
     noteToolStart("p1", "studio_publish");
     noteToolEnd("p1", undefined, true);
     expect(peek(`${APP_PAGE_KEY_PREFIX}p1`)).toBeUndefined();
+  });
+
+  // STU-MCP S5. Mutation: drop either `invalidate` of `studio_backups` -> red.
+  it("a restore of Mira drops the reads of the open app page and of its records", () => {
+    const [page, live] = [`${APP_PAGE_KEY_PREFIX}p1`, "studio:5b1e3c2a-7d4f-4a6b-9c8d-0e1f2a3b4c5d:live:visit"];
+    expect(isLiveDoorKey(live)).toBe(true);
+    for (const ok of [false, true]) {
+      put(page, { id: "p1" });
+      put(live, { rows: [] });
+      noteToolStart(`b-${ok}`, "studio_backups");
+      noteToolEnd(`b-${ok}`, undefined, ok);
+      expect(peek(page) === undefined).toBe(ok);
+      expect(peek(live) === undefined).toBe(ok);
+    }
   });
 
   // BRAIN-F1. The build page reads its draft again by itself (`draftWatch.ts`), as after a studio_save.
