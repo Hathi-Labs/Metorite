@@ -321,6 +321,38 @@ minutes. Post on the task 15 minutes before it.
 5. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh status`. Report the
    backup id, the sha of `/version`, the probe summary and the agent line.
 
+### 9.5 Turn the sign-in landing on or off (task 6733)
+
+`AROH_SIGNIN_LANDING` in the conf file is the setting. The owner of Aroh
+approves the flip. Only a render reads the setting, so `configure` alone
+changes nothing on the box.
+
+**Before `on`, each of these must hold:**
+
+1. `infra.sh report signin_landing` ends with `CLEAN`. The `BOX` line must show
+   the right number of aliases.
+2. The Entra app sends `xms_edov`. One real token shows it. The report cannot
+   check this claim. Without it, the landing refuses each Microsoft sign-in.
+3. The last release printed `AROH-CC-KEY ... state=armed`.
+
+**On:**
+
+1. Set `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`.
+2. Run `infra.sh configure <live sha>`. It writes the metadata.
+3. Release a NEW commit. A release of the live sha stops with
+   `state=unchanged` before the render, so it does not change the flag.
+
+**Off, at once and with no outage:**
+
+1. Run `infra.sh rollback`. The folder before the flip has the flag off. Do
+   this only while that folder is the previous release and no release changed
+   the deployment key. A rollback does not render, so an older folder keeps
+   its old flag and its old key.
+2. Set `AROH_SIGNIN_LANDING=off`, and run `infra.sh configure <live sha>`.
+   Without this step, the next release turns the landing on again.
+
+When a rollback does not fit, do step 2, then release a new commit.
+
 ## 10. Why this design, and not two VMs (task 6362)
 
 Ishaan asked for a deploy with no downtime on 2026-12-16. Two designs fit.

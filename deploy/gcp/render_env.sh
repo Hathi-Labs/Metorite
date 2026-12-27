@@ -377,11 +377,13 @@ fi
 # as true in BOTH the workbench and the gateway env. A missing key is off.
 # The landing refuses every person on a box with no Console deployment key, so
 # it stays off until this boot proved the arm. Sign-in then works as before.
+# The arm says nothing about seats, companies or the Microsoft claim. The
+# report and the checks of RELEASE.md §9.5 cover those before a flip.
 signin_landing="$(md_key instance/attributes/aroh-signin-landing)" || exit 1
 case "${signin_landing:-off}" in on) signin_landing=true ;; off) signin_landing=false ;; *) fail "aroh-signin-landing must be on or off" ;; esac
 if [ "$signin_landing" = true ] && [ "$cc_router_depl" != true ]; then
   signin_landing=false
-  note "aroh-signin-landing is on, but the deployment-key arm is not armed. The landing stays off, so nobody is locked out."
+  note "aroh-signin-landing is on, but the deployment-key arm is not armed. The landing stays off, because it refuses everybody on a box with no key."
 fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
