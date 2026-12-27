@@ -36,6 +36,7 @@ from tests.unit.test_api_connect_zoho_books import (
 )
 from tests.unit.test_crm_connection import S_ACCESS, S_REFRESH
 
+S_SECOND_REFRESH = "SENTINEL-FLOW4-SECONDREFRESH-19ab"
 ROW_ID = "0b0e8c1e-0000-4000-8000-00000000a2a2"
 STATUS = "/integrations/api/zoho_books"
 
@@ -60,6 +61,11 @@ def _row(w: World, organization: str | None = "60001", *, status: str = "connect
         "credential": SourceCredential(
             access_token="old", refresh_token=S_OLD_REFRESH, expires_at=_NOW,
             provider_meta={**base, "grant": grant, **meta})}
+
+
+def _tokens(refresh: str, **over: str) -> dict[str, Any]:
+    return {"access_token": S_ACCESS, "refresh_token": refresh, "expires_in": 3600,
+            "api_domain": "https://www.zohoapis.in", **over}
 
 
 async def _consent() -> str:
@@ -244,9 +250,7 @@ async def test_the_grant_stays_and_no_other_old_value_does(flow: World, by_pick:
          ops_hash="old", scopes_unconfirmed="1", location="eu",
          accounts_server="https://accounts.zoho.eu", api_domain="https://www.zohoapis.eu")
     # The scopes of the answer are readable, so the new consent has no mark.
-    flow.zoho.token_body = {
-        "access_token": S_ACCESS, "refresh_token": S_REFRESH, "expires_in": 3600,
-        "api_domain": "https://www.zohoapis.in", "scope": " ".join(connect.ZOHO_BOOKS_SCOPES)}
+    flow.zoho.token_body = _tokens(S_REFRESH, scope=" ".join(connect.ZOHO_BOOKS_SCOPES))
     if by_pick:
         _two_orgs(flow)
         flow.registry.rows[ORG_A]["credential"].provider_meta["ops_hash"] = connect.ops_hash(
@@ -271,25 +275,35 @@ async def test_an_automatic_connect_ends_the_older_pick_of_the_same_admin(flow: 
     await _callback(first)
     assert len(_pick_keys(flow)) == 1 and flow.revoked() == []
     _two_orgs(flow)
+    flow.zoho.token_body = _tokens(S_SECOND_REFRESH)
     assert (await _callback(second)).headers["location"] == routes.RETURN_OK
-    assert _pick_keys(flow) == [] and flow.revoked() == [S_REFRESH]
+    assert _pick_keys(flow) == []
+    # The token of the older consent only, and never the one in the row.
+    assert flow.revoked() == [S_REFRESH]
+    assert flow.registry.rows[ORG_A]["credential"].refresh_token == S_SECOND_REFRESH
     assert (await _call(_user(), "GET", STATUS)).json()["attention"] == "none"
 
 
 async def test_a_reload_that_turns_the_flag_off_does_not_drop_the_check(
     flow: World, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The flag goes off while the callback reads the row, so before
+    ``_finish`` starts. A second read of the flag there would skip the check."""
     _row(flow, "60001", status="disconnected")
-    https = Books.https
+    get, reads = store.get, []
 
-    async def _late(self: Books, method: str, url: str, headers: dict[str, str]) -> Any:
-        if "/invoices" in url:
-            _row(flow, "70007")
+    async def _late(*a: Any, **k: Any) -> Any:
+        seen = await get(*a, **k)
+        if not reads:
             get_settings().api_reconnect_orgs = ""
-        return await https(self, method, url, headers)
+            _row(flow, "70007")
+        reads.append(1)
+        return seen
 
-    monkeypatch.setattr(routes, "_https", _late.__get__(flow.books))
-    _asks(flow, await _consent())
+    state = await _start()
+    monkeypatch.setattr(store, "get", _late)
+    _asks(flow, str((await _callback(state)).headers["location"]))
+    assert len(reads) == 2, "the read of the callback, then the read under the lock"
 
 
 # ── Faults and the flag ─────────────────────────────────────────────────────
@@ -363,3 +377,12 @@ async def test_with_the_flag_off_nothing_changes(world: World) -> None:  # noqa:
     done = await _call(_user(), "POST", f"{STATUS}/pick",
                        body={"pick": pick, "zoho_organization_id": "60002"})
     assert done.json()["grant"] == "admin"
+
+
+async def test_with_the_flag_off_a_connect_leaves_an_older_pick(world: World) -> None:  # noqa: F811
+    first, second = await _start(), await _start()
+    _two_orgs(world)
+    await _callback(first)
+    world.books.organizations = world.books.organizations[:1]
+    assert (await _callback(second)).headers["location"] == routes.RETURN_OK
+    assert len(_pick_keys(world)) == 1 and world.revoked() == []

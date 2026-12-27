@@ -1448,7 +1448,7 @@ With the flag on, the callback decides with `connect.reconnect_pick`:
 - **Salesforce and the OAuth MCP servers.** They have no pick, so only the
   grant rule can apply. No route writes another grant, so nothing changes.
 
-- **An older pick of the same admin.** An automatic connect ends it and
+- **Another pending pick of the same admin.** An automatic connect ends it and
   revokes its token, as a new start does.
 - **⚠️ The order of the flip.** Do not flip the flag before the console half
   is live. Without it, the sheet cannot say that the old organization is not
