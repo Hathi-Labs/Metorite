@@ -15,7 +15,7 @@
 #   success              -> GO       (exit 0)
 #   failure              -> STOP     (exit 10), unless the PR title carries "[fixes-main]" (GO)
 #   no verdict, run red  -> STOP too. The suite did not judge, and main is broken
-#                           another way: a failed lint skips `test`. The rule of
+#                           another way: a failed `release-commit` skips `test`. The rule of
 #                           batch_verdict.py reads a cancelled aggregate (a timeout)
 #                           as red already. The bisect poller looks past such a run,
 #                           because it names no failed test. The merge line must stop.

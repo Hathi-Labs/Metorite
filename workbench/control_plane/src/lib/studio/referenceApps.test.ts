@@ -275,6 +275,19 @@ describe("one save makes one record (task 6499)", () => {
   });
 });
 
+// Tasks 6735 and 6888. A record from before the rule of the store can hold one file twice. A write names each file once, so a
+// compare with the stored record holds. Mutation: map the files with no Set in one of the apps.
+const fileData = import.meta.glob<{ filesValue: (files: readonly { key: string; id: string | null; name: string; mime: string; size: number }[]) => { id: string }[] }>([
+  "../../../../../packages/acb_common/acb_common/studio_templates/{spare_parts,shipments,visits,helpdesk}/screens/*/data.ts",
+], { eager: true });
+it("Spares, Shipments, Field visits and Support desk send each file once, in its first place", () => {
+  const file = (id: string | null, key: string) => ({ key, id, name: "sign.jpg", mime: "image/jpeg", size: 1 });
+  expect(Object.keys(fileData).length).toBe(4);
+  for (const [at, mod] of Object.entries(fileData)) {
+    expect(mod.filesValue([file("a", "1"), file("b", "2"), file("a", "3"), file(null, "4")]), at).toEqual([{ id: "a" }, { id: "b" }]);
+  }
+});
+
 // Task 6735. A lost reply of the Support desk and its second try name one place, and the store refuses the second.
 it("the Support desk knows a taken place by the words of its rule", () => {
   const manifest = JSON.parse(readFileSync(path.join(TEMPLATES, "helpdesk.json"), "utf8")) as { objects: { name: string; rules?: { name: string; message: string }[] }[] };

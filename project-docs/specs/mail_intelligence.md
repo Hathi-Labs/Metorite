@@ -30,9 +30,13 @@
 
 > **Merged, MIQ-9p** (tasks 6793 and 6571, PR 5064, 2026-12-26): the sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors that one colleague forwards are two orders. An invoice that the vendor sends and a colleague forwards is one. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The orders that are lost today stay lost, and the doubles that are stored today stay.
 
-> **Built, not merged, MIQ-9q** (task 6740, 2026-12-25): the answer names the mails that have more than 3 files (§6.2). An order in another file can be missing from the total. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The job still reads at most 3 files at one time. The read of every file waits for an owner decision (task 6899), because it costs credits.
+> **Merged, MIQ-9q** (task 6740, PR 5179, 2026-12-27): the answer names the mails that have more than 3 files (§6.2). An order in another file can be missing from the total. It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The job still reads at most 3 files at one time. The read of every file waits for an owner decision (task 6899), because it costs credits.
+
+> **Merged, MIQ-9s** (task 6572, PR 5208, 2026-12-27): the answer of a period names each mailbox whose import starts later (§6.2, D-EM-82). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on.
 
 > **Verified against code on 2026-12-08** at `origin/main` `2b8084f173`, for each path of §12. Re-verify each anchor at dispatch, because the code is the fact.
+
+> **Merged, MIQ-9r** (task 6910, PR 5188, 2026-12-27): a file that the reader could not finish makes the mail wait. After 24 hours it costs only its own facts (§5.1a, D-EM-81). It has no flag of its own and no migration, so it is live where `EMAIL_INSIGHTS` is on. The mails that the job read before this slice stay as they are.
 
 > **Board:** project "My Email". Epic task 5650 holds the ladder table. MIQ-0 is task 5651, and MIQ-0b is task 5729. Demo tasks 5691, 5652 and 5653. Slice tasks 5654 to 5665 and 5690. §9 gives the task of each row.
 
@@ -386,7 +390,7 @@ The limits of a late file:
 - `created_at` is the time at which the transaction of the row STARTED. When that transaction starts before the batch read and commits after it, the file is lost. No writer waits for a provider inside that transaction, so the gap is the time of the write and of its wait for a lock.
 - The counter of the tries is one for each mail. A mail that failed twice at its first read has one try for its late file.
 - A mail that failed 3 times is in `gave_up`, and the job does not read its late files.
-- One fault in a file stops the read of the whole mail. A provider error that is not 404, 410 or 413 holds the text back too, for 24 hours for each try. After 3 tries the mail is in `gave_up` with no fact of its text. Gmail and IMAP had this rule before. It is new for an Outlook mail that nobody opened, because its files now have rows.
+- One fault of the PROVIDER stops the read of the whole mail. A stop of the reader does not (MIQ-9r, below). A provider error that is not 404, 410 or 413 holds the text back too, for 24 hours for each try. After 3 tries the mail is in `gave_up` with no fact of its text. Gmail and IMAP had this rule before. It is new for an Outlook mail that nobody opened, because its files now have rows.
 - Three runs at the same time can store one order twice. Run A reads the mail as new, and run B finishes it during the model calls of A. Then a file lands, and a third run gives it up. A sees 3 tries and stores its own facts of the text. The model can name one order in two ways, so two facts can stay. This is very rare.
 - ⚠️ A read by a new version must read each file that holds a fact of the mail, or remove the facts of that file first. The order of the files, or a new file, can put such a file out of the 3. Its old number then stays with no new read, and a new answer from another file can make a second row.
 - A late file with NO number makes a second row, when the number of its mail keeps its row in another mail.
@@ -426,6 +430,61 @@ The limits of a late file:
     | The same in a NEW organization, with statistics from before it came | 41 ms, then 20 to 23 ms | Two mailboxes: 90 ms, then 71 to 73 ms |
     | All 20 such mailboxes, together, with statistics | 411 ms, then 402 ms | Not measured |
     | All 20, each file late, no statistics | 440 ms, then 416 ms | Not measured |
+
+**A file that the reader could not finish (MIQ-9r, task 6910, D-EM-81).** The reader stops a file after 20 seconds of wall clock. A busy server is slow, so the same file can be readable an hour later. Before this slice, the job took such a stop as a refusal of the file. It marked the mail as read, and the order in the file was in no total and in no count.
+
+1. A stop of the reader makes the mail wait. The wait is counted, and it uses no try. The job stores nothing and makes no model call.
+2. The job reads the same file again only after 1 hour. Until then it fetches no file of that mail. A small dict of the process holds the time of each stop, for at most 1,000 files.
+3. When the mail has waited 24 hours (`BUSY_LIMIT_HOURS`), the next batch that can read the file reads it one more time. It leaves out a file that stops again. It reads the body and the other files, and it stores their facts.
+4. The same commit closes the mail: the mark is set and the tries go to 3. So `gave_up` counts the mail.
+
+The pause of point 2 also holds at the end. So the body and the other files usually wait 24 to 25 hours, plus one cycle and the time of a batch. ⚠️ That is no upper limit. A mail that waits goes after each other mail of its group, so a long backlog comes first. A busy server makes the wait longer too (the limits, below). The mail is in `waiting` until the job closes it.
+
+| What the reader says | Why | The job |
+|---|---|---|
+| It stopped at the time limit: in the child, by the kill, or at the end of the await | The file or the server is slow | **Waits** (`ReaderGaveUp`) |
+| The reader ended with no answer | The kernel or a release ended it, or the file did | **Waits** (`ReaderStopped`) |
+| A fault of our own process | The file is not the cause | **Waits** (`ReaderGaveUp`) |
+| No slot is free, or no reader started | The server | Waits with no clock, as before |
+| A password, a crash of the parser, a bad answer, too much memory, too many fonts, too large | The file | Skips the file, as before. `drop_files_refused` of the log line counts it |
+
+`ReaderGaveUp` is a sentence, as each refusal is, and it is no `ReaderBusy`. So the chat, the viewer, the text route, the reply drafter and the stored text say and store what they did before. Only the facts job reads the new kind.
+
+- **The clock never costs a try for a stop.** It can pass 24 hours during the read. The job then only waits for the next batch.
+- **Each way out closes the mail as `gave_up`** when a file was left out. The ways are the write, a screen with no finance, a late file with no words, and a mail with no text. The unread file can still hold an order.
+- **The guards of §5.1 hold.** The close checks the mark and the mail on the row. An opt-out stores nothing and closes nothing.
+- **A late file has the same rule.** The stored facts stay, and only the other late files wait. After the close, no batch reads a later file of that mail.
+- `drop_files_slow` of the log line counts the files that a closed mail left out.
+
+The limits of a slow file:
+
+- ⚠️ **A part of a PDF.** A PDF that stops after 200 characters or more gives its first pages, with the confidence 0.3. An order on a later page is lost, and no number says so.
+- ⚠️ The end can move by 1 hour, again and again. The wait is over, and file A stops again. Then file B finds no free reader, or the screen makes no call. The job cannot close the mail then, and file A has a new pause of 1 hour. On a server that stays busy, this repeats each hour. It is a delay and no loss, and the mail stays in `waiting`.
+- One clock serves each wait of a mail. A model that did not answer for a day, or a day in Junk, can use the clock up. The file then gets one read before the job leaves it out.
+- At the end, a screen or a model that fails adds a try and clears the clock, as before. The body then waits about 24 hours more. After 3 such tries the mail has no fact.
+- A provider fault keeps the old rule: 72 hours, and then the body is lost.
+- A restart forgets the dict. That costs one more read of each file. The backfill script has its own dict.
+- ⚠️ Two runners can read one mail at one time, the hook and the backfill script. When one closes the mail with a slow file, the other one still stores its own facts, as in MIQ-9l. Two answers of the model can differ, so one order can then have two rows. When the second runner has a newer version of the extractor, its write also deletes each older fact of the same source that its answer does not name (`_DELETE_OLDER_SQL`). An order that the first runner stored can then be lost. `gave_up` counts the mail in both cases.
+- A stored text that comes after the close is not read. No batch takes a mail with 3 tries.
+- A mail that is more than 24 hours old waits behind the whole backlog, and the job reads no backlog above 50 % of the daily calls. Each wait of a mail had this order before.
+- The batch reads the mail of the last 24 hours first. So 10 mails of today that wait can hold the backlog back until they are a day old. This order is the one of before.
+- The mails that the job marked before this slice stay marked. No row names them. A second read of old mail is OWNER-GATE, because it costs credits.
+- The Knowledge index has the same defect in its own reader. It is not in this slice.
+
+**The acceptance of MIQ-9r:**
+
+1. The refusal of the child, the kill and the end of the await give `ReaderGaveUp`. A fault in our process gives it too. The words are the ones of before, and the kind is no `ReaderBusy`.
+2. A password, a crash, a bad answer, a flood, too much memory and too many fonts are no `ReaderGaveUp`, and they make no wait.
+3. The route, the drafter, the viewer and the stored text give the kind, the status and the class of before.
+4. A stop makes no call, no fact, no mark and no try. The clock starts, and the mail is in `waiting`. When the reader has time, the next read gives the order of the file and the order of the body, one time each.
+5. A file that always stops: after 24 hours the facts of the body and of the other file are there, with the mark and 3 tries, in one commit. The mail moves from `waiting` to `gave_up`, and `query_insights` says it. The next batch reads nothing.
+6. The clock passes 24 hours during the parse: no try, and the clock stays. A next batch ends the wait. This also holds for a mail with 2 tries.
+7. At the end of the wait, a screen with no finance, a mail with no text and a late file with no words each close as `gave_up`.
+8. A late file that always stops: the stored facts stay, another late file gives its fact, and the mail goes to `gave_up`.
+9. Inside 1 hour the job makes no fetch and no parse for the mail, and the clock runs. After 1 hour it reads the file one time. A new `done` row of the stored text ends the wait inside the hour. The dict holds at most 1,000 files.
+10. An error of a write at the end of the wait stores nothing and closes nothing. An opt-out stores nothing. Another mail on the row gets no mark and no try.
+11. A reader with no slot, or one that did not start, still waits with no clock. A provider fault keeps its rule.
+12. The log line counts the files that were left out and the files that the reader refused. It holds no name and no text.
 
 **The form of the late query.** Each of its two lists of mails is a hash, so no plan compares each file with each mail. These other forms were slow in one case each:
 
@@ -578,6 +637,7 @@ A fault of our database counts no try of a file. A run that met a fault says so 
 - A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
 - A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
 - A history that ended at its date is not a cut, and the pass reads it.
+- An extend that stood still for a long time can end above its date (EM-T6g, D-EM-83 in `email_app_master_plan.md`). When it read nothing after the pause, its `import_since` is its `import_reached_at`, so it counts as a cut too.
 - A mailbox that was cut before the run is left out, unless the operator passes `--after-stop`.
 
 **The estimate.** `--estimate` gives the files, the bytes, the files with no stored size and the shortest hours. It fetches nothing, and it needs no flag. The 14 hours of §5.7 count the PDF files only. The other files that the reader takes can move the pass to about 21 hours.
@@ -1062,7 +1122,7 @@ With no dates, the route gives the rows and the totals of before, byte for byte.
 - ⚠️ The read starts from the finished fold of the facts. So it has the owner scope and each filter of the request, the period too. Another member, another organization and an admin with no grant get no key.
 - ⚠️ The answer holds the id of the mail and the number. It holds no subject, no sender and no file name.
 - It runs after the totals. A mail that the job finishes between the two is then named with no fact in the total. The other order can hide a mail.
-- ⚠️ The read has the time limit of `unread`: 2 seconds, in one shared function (`insights._in_budget`). After that time `count` is null, and the facts and the totals still come. The tool then says that Insights could not check in time. Null never reads as "no such mail". The two side reads together take 4 seconds at most.
+- ⚠️ The read has the time limit of `unread`: 2 seconds, in one shared function (`insights._in_budget`). After that time `count` is null, and the facts and the totals still come. The tool then says that Insights could not check in time. Null never reads as "no such mail". With the read of the start of the import (MIQ-9s, below), the three side reads together take 6 seconds at most.
 - Each other fault of the read is an error, as for `unread`. The member gets no total then, and the assistant says that the read failed. "No such mail" is never the answer to a fault.
 - It changes no row, no sum and no number of `unread`. It makes no model call.
 
@@ -1125,7 +1185,7 @@ The time grows with the mails of the facts and with their files. It does not gro
 
 **What the number does not hold:**
 
-- Mail that was never imported, and mail with no date.
+- Mail that was never imported (`import_start` names the start, MIQ-9s), and mail with no date.
 - A mail that the job marked before MIQ-9h (§5.1a). Its text came later, or it left Junk, or the member removed its Newsletter or Cold Email label. The reset of §5.1a finds most of it.
 - A mail that a free filter skips now. A sender who is still in `email_newsletters` keeps the skip, also after the member removed the label.
 - A mail with a file, whose text did not come in 14 days. The job read the file alone, and a text that comes later is lost.
@@ -1134,6 +1194,7 @@ The time grows with the mails of the facts and with their files. It does not gro
 - A mail whose files have no row. An Outlook mail that got its text before MIQ-9i has none until a member opens it. The same is true after the reply drafter fetched the text alone (§5.1a). Task 6724 owns the repair. When the row comes, the mail is in `waiting`.
 - The end of a long mail. The job reads the first 8,000 characters of a text, and the first 20,000 of a file.
 - ⚠️ The files of a mail above the third one. The job reads at most 3 files in one read, a PDF first and then by name (§5.1a). An order that is only in another file is not in the total. The total is then too low, and none of the three numbers shows it. The answer names the mail when it gave a fact (MIQ-9q, above). For the other mails, the fixed text of the tool names the limit of 3 files.
+- A page of a PDF after the place where the reader stopped, when the first pages gave words (MIQ-9r, §5.1a).
 - A mail that the job marked as read while one of its files gave no words.
 - A mail that the job marked before MIQ-9l, when the write of another part of it failed. No count shows it.
 
@@ -1153,6 +1214,64 @@ The time grows with the mails of the facts and with their files. It does not gro
 10. With no dates, the statements, the binds and the keys are the ones of before. MIQ-9q adds one read, the three statements of its time limit, and its key.
 11. A count of more than 2 seconds gives `unread: null` and the fixed warning. The facts and the totals still come. The old time limit of the session is back after it, also when the statement that puts it back runs out of time. Each other fault of the count raises.
 12. MIQ-9d did not change the SQL text of the batch or of the estimate. MIQ-9h did (§5.1a), and `_NOT_READ` stayed. The count got the rule of the 14 days. The two sender filters have a new form with the same answer.
+
+**The start of the imported mail (MIQ-9s, task 6572, D-EM-82).** A member asks for the orders of last year, and the import of the mailbox starts in July. The total holds six months. `unread` cannot show it, because nobody imported that mail. With `since` or `until`, the route now names such a mailbox:
+
+`import_start: [{account_id, address, complete_from, state}]`
+
+- The start is the point down to which the import read with no gap. It is not the date that the member asked for, and not the date of the oldest mail.
+- The rule is one pure function, `import_window.held_from`. ⚠️ `import_since` alone is only what was asked for, so it hides the missing months while an import runs.
+
+| The import | The start | `state` |
+|---|---|---|
+| Ended | `import_since` | `done` |
+| Ended, on a mailbox from before `import_since` existed | The oldest inbox or archive mail in the database | `done` |
+| The first import or an extend is not finished | `import_reached_at`, or `import_since` when a removal moved it later. Before the first batch, an extend has its old start. A first import has no known start, and neither has an extend of a mailbox with no `import_since` | `running` |
+| Stopped at the storage limit | The same | `limit` |
+
+- Each phase that the code does not know counts as not finished.
+- `complete_from` is the first day, in the zone of the member, that the import holds from its first minute. It is null when no start is known. For the second row of the table, it is the day of the oldest mail.
+- A mailbox is in the list when `since` is before `complete_from`, when there is no `since`, or when `complete_from` is null.
+- With no such mailbox the key is absent. With no dates the read does not run.
+- The list holds the mailboxes of the facts, through the same owner scope. A mailbox with Insights off is not in it, because `unread.off` counts it.
+- The read runs before the count and the totals. It has a time limit of 2 seconds of its own. After that time the key is null, and the tool says that it could not check. The three side reads take 6 seconds at most. Each other fault is an error.
+- It changes no row, no sum and no number of `unread`.
+
+The tool gives one line, after the lines of `unread` and outside the frame. It says "can be missing", because no column says if the provider holds older mail:
+
+> The imported mail starts later than this period: ann@x.com (complete from 2026-07-04), shop@x.com (complete from 2026-09-01, and the import is not finished). Mail before these days can be missing, so a total can be too low, and an empty answer does not prove none. A mailbox can also have no older mail. Say so, with the days.
+
+A period that ends before the day gets "after this whole period" beside the day. The line names at most 10 mailboxes, and then "and N more". It holds the address and never the label, because another member can choose the label of a shared mailbox.
+
+**The limits of the start:**
+
+- A mailbox whose first mail ever came after the start of the import gets the line for a period before that start.
+- Process past emails can bring mail from before the start. The line then still comes.
+- The day covers the old end of the mail only. ⚠️ A gap at the new end gives no line. Examples are a mailbox with a lost sign-in, and a catch-up that the sync loop gave up.
+- ⚠️ A first import or an extend that stood still for a time (task 6929). A lost sign-in, a sync that is turned off, or the storage limit on a first import can cause it. The import then reads less far down than the member chose. The end moves `import_since` to the point that it really reached (EM-T6g, D-EM-83), so the line names that day. The mail before that day is still missing, until part A of EM-T6g. An import that ended before EM-T6g keeps its wrong start, and no line comes.
+- ⚠️ A Resync that deletes the mail first (task 6919). It writes no progress, so the columns still say `done` while it reads. It can also fail, stop at the storage limit, or end by a restart. The mailbox can then hold much less mail, also inside its window, and no line comes. A Resync that ends well reads back 180 days at most, or the chosen window, and `import_since` does not move.
+- ⚠️ A removal of older mail before the first batch of an extend, on a mailbox from before `import_since` existed (HIST-4). The point it reached is then 180 days before the day of the extend, and nobody read down to it. The day can be too early, most of all for an IMAP mailbox from before task 5225.
+- A provider that stopped at its page cap gives no line.
+- On a mailbox from before `import_since` existed, one old mail alone gives an early day, and it can hide a gap after it. A mail with a date before 1990 does not count, because that date is an error of its sender.
+- IMAP imports INBOX and Sent only. Outlook can skip Archive or a user folder. No date says so.
+
+**Acceptance of MIQ-9s.** The fence is `email-insights-import-start` in `test_email_insights_route.py` (R8). The pure rule is in `test_email_import_floor.py`.
+
+1. An import that ended in July: a period from January names the mailbox with its day. A period from that day gives no key. This is equal for Gmail, Outlook and IMAP.
+2. A mailbox with its first mail in July and an import from January gives no key for the year.
+3. All inboxes names two late mailboxes of three, by address. `account_id` gives its own only.
+4. With no dates, the statements, the binds and the keys are the ones of before.
+5. An extend that runs gives the point it reached and `running`. After its end no key comes. After a Stop the point it reached stays.
+6. A first import has a null day before its first batch, and then the point it reached. The storage limit gives `limit`. An unknown phase is not `done`.
+7. A removal of older mail moves the start, also in the phase `limit`.
+8. With `import_since` NULL, the oldest inbox or archive mail gives the day, also when it is older than 180 days. A sent or trash mail does not count.
+9. A start at 00:00 UTC is 05:30 in Kolkata, so the next day is the complete one. A start at the first instant of a local day gives that day. A day with a clock change is right. Only `until`, and an `until` before the start, give the key.
+10. Another member, another organization, an admin with no grant and a member after the grant ended get no key. A read grant gives it. A separate mailbox gives it by its id only. A mailbox with Insights off gives none.
+11. The rows, the totals, `total_count`, `undated` and `unread` are equal with and without a late start.
+12. A slow read gives null, the totals come, and the old time limit is back. Each other fault is an error.
+13. The tool gives one line with each address, its day and its state. It also covers a period that ended before the day, a null, and "and N more". It comes with rows and with none. A strange address or value breaks nothing, and an old gateway gives no line.
+14. The question of the task goes through the real route and the real tool, and the answer names the day.
+15. **Advisory: measured on 2026-12-27, with no fence.** The test data was two mailboxes of 56,000 mails each. The read took 4 to 6 ms for a mailbox with `import_since`. For a mailbox with `import_since` NULL it took 33 to 129 ms, or 4 ms when the oldest mail is in the inbox and Postgres has statistics. One read right after the load of the data ran into the limit of 2 seconds, and the key was null.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
 
@@ -1275,7 +1394,9 @@ The Later rows (MIQ-4 to MIQ-7) have no demo. Each one starts only when MIQ-1 sh
 | MIQ-9m | 2 | No write of the facts job lands on another mail that the sync put on the row (§5.1) | HIGH (private mail and a money total) | **Merged 2026-12-24 (PR 5027).** AGENT-SAFE. No flip of its own | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_email_row_of_another_mail_r8.py` | The real sync puts another mail on the row during a model call. No fact, no mark, no try and no clock of the old mail lands. The next batch gives the order of the new mail. The same holds for a mail with no finance and for a late file. The same mail with an id that comes later keeps its facts | MIQ-9l, MIQ-9i | 6731 |
 | MIQ-9o | 2 | Two forms of one number, such as "PO 77" and "PO-77", are one order (§6.2, D-EM-79). A scan with the number of a good scan and another amount is in doubt (§5.1) | HIGH (a money total over private mail, the write path) | **Merged 2026-12-25 (PR 5039).** AGENT-SAFE, with no migration. No flip of its own. The scan part is dark behind `EMAIL_ATTACHMENT_TEXT_ORGS`. A repair of the stored doubles is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py` | "PO 77" in the text and "PO-77" in the PDF of one mail count once. The number in a later mail joins too, and it takes the equal text of that mail. Each row of the table of forms holds. Another amount, type, currency, company or mailbox makes a second row | MIQ-9k | 6790 |
 | MIQ-9p | 2 | The sender of a forward is not the vendor (§6.2, D-EM-80). Two vendors behind one colleague are two orders, and an invoice that the vendor sends and a colleague forwards is one | HIGH (a money total over private mail, the write path) | **Merged 2026-12-26 (PR 5064).** AGENT-SAFE, with no migration. No flip of its own. A second read of the lost orders, and a repair of the stored doubles, are OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_store.py`, `test_email_insights_job.py`, `test_email_insights_route.py`, `test_mail_text_linear.py` | A colleague forwards INV-1 of two vendors for one amount, and the total holds both. The vendor sends INV-1 and a colleague forwards it, and the total holds it once. With one proof missing, the count is the one of before. No old key changes. No log and no answer holds the vendor of a header | MIQ-9o | 6793, 6571 |
-| MIQ-9q | 2 | The answer names the mails that have more files than the job reads at one time (§6.2). The read of every file is not in this slice | HIGH (a money total over private mail) | **Built, not merged, 2026-12-25.** AGENT-SAFE, with no migration. No flip of its own. The read of more files waits for the owner (task 6899) | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_insights_job.py` | A mail with 5 orders in 5 PDFs gives a total of 3 orders, and the answer names the mail with 5 files. No row and no sum changes. The names follow the owner scope and each filter. No subject, sender or file name is in the answer. A fault gives an error, never "no such mail" | MIQ-9i, MIQ-9p | 6740 |
+| MIQ-9q | 2 | The answer names the mails that have more files than the job reads at one time (§6.2). The read of every file is not in this slice | HIGH (a money total over private mail) | **Merged 2026-12-27 (PR 5179).** AGENT-SAFE, with no migration. No flip of its own. The read of more files waits for the owner (task 6899) | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_insights_job.py` | A mail with 5 orders in 5 PDFs gives a total of 3 orders, and the answer names the mail with 5 files. No row and no sum changes. The names follow the owner scope and each filter. No subject, sender or file name is in the answer. A fault gives an error, never "no such mail" | MIQ-9i, MIQ-9p | 6740 |
+| MIQ-9r | 2 | A file that the reader could not finish makes the mail wait, and after 24 hours it costs only its own facts (§5.1a, D-EM-81) | HIGH (a money total over private mail, the write path) | **Merged 2026-12-27 (PR 5188).** AGENT-SAFE, with no migration. No flip of its own. A second read of the old mails is OWNER-GATE | the flags of the job: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_job.py`, `test_attachment_child.py` | An order in a PDF that is too slow on a busy server is in the total after the server has time. A PDF that is always too slow costs its own order only. The answer names the mail while it waits and after the job gave up. The words of the chat and the viewer do not change | MIQ-9i, MIQ-9l, MIQ-9q | 6910 |
+| MIQ-9s | 2 | The answer of a period names each mailbox whose imported mail starts later (§6.2, D-EM-82) | HIGH (a money total over private mail) | **Merged 2026-12-27 (PR 5208).** AGENT-SAFE, with no migration. No flip of its own | the flags of the route: `EMAIL_INSIGHTS`, `EMAIL_INSIGHTS_ORGS` | `test_email_insights_route.py`, `test_email_import_floor.py` | A period before the start gives one line with the day, and a period inside gives none. All inboxes names each mailbox that starts later. An open import never counts as complete. The names follow the owner scope. With no dates the answer is the one of before | MIQ-9c, MIQ-9d | 6572 |
 | MIQ-10 | 3 | `email_counterpart_rollups`, its job, and the typed signals to `kb_facts` | HIGH (privacy) | AGENT-SAFE dark. The flip is OWNER-GATE (Q-MIQ-2) | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_email_counterpart_rollups_r8.py` (new), `test_mail_intel_privacy_r8.py`, `test_job_effects_fence.py` | The money of a month equals the sum of its facts. A signal holds no free text. A second member reads 0 rows. A second member of the org sees no signal of the first member's rollup on the timeline | MIQ-8, MIQ-9a, KG-30 (4214) | 5664 |
 | MIQ-11 | 3 | The chat tool `mail_counterpart` and the "Mail" part of the customer card | HIGH (visibility) | AGENT-SAFE dark | `EMAIL_COUNTERPART_ROLLUPS_ORGS` | `test_mail_intel_privacy_r8.py`, `chatPlacement.test.ts`, `test_no_egress_tool_audit.py`, `test_tool_packs_registry.py` | The demo question of MIQ-D3 passes on the local stack. The card shows only the asking member's mail | MIQ-10, 2920 (board only) | 5665 |
 
@@ -1301,12 +1422,15 @@ On 2026-12-08 the owner answered two questions for the facts job (task 5644): fa
 uv run pytest tests/unit/test_index_completeness.py tests/unit/test_doc_names_resolve.py tests/unit/test_cohesion_map.py -q
 uv run pytest tests/unit/test_mail_intel_eval.py -q
 uv run pytest tests/unit/test_email_attachment_texts_r8.py tests/unit/test_mail_intel_privacy_r8.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_email_insights_job.py -p no:xdist -rs -q
+uv run pytest tests/unit/test_attachment_child.py tests/unit/test_attachment_refusals.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_attachment_backfill_r8.py tests/unit/test_email_part_vectors_r8.py tests/unit/test_email_index_job_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_company_search_sources.py tests/unit/test_company_search_fusion_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_search_meaning.py tests/unit/test_email_search_meaning_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_email_thread_digests_r8.py tests/unit/test_mail_counterpart_link_r8.py tests/unit/test_email_counterpart_rollups_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_admin_member_purge.py tests/unit/test_email_mailbox_purge_durable.py tests/unit/test_email_storage_limit.py tests/unit/test_tenant_coverage.py -q
 uv run pytest tests/unit/test_company_rerank.py -q
+uv run pytest tests/unit/test_email_insights_route.py tests/unit/test_email_import_floor.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_kg_links_r8.py tests/unit/test_email_embeddings_backfill_r8.py -p no:xdist -rs -q
 uv run pytest tests/unit/test_no_egress_tool_audit.py tests/unit/test_tool_packs_registry.py tests/unit/test_email_attachment_text.py tests/unit/test_job_effects_fence.py -q
 cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
@@ -1329,12 +1453,14 @@ cd workbench/control_plane && npx vitest run src/lib/chatPlacement.test.ts
 | The stored text of a file (MIQ-2) | `apps/services/gateway/gateway/routes/email/transport/attachment_texts.py`, `infra/postgres/796_email_attachment_texts.sql` |
 | The pass over the files of older mail (MIQ-3) | `scripts/backfill_email_attachment_texts.py` |
 | Text and OCR of a file | `packages/acb_skills/acb_skills/attachment_text.py`, `attachment_ocr.py`, `attachment_tools.py` (`parse_bounded`) |
+| The child of each reader, its limits and its faults | `packages/acb_skills/acb_skills/attachment_child.py` |
 | Email search | `apps/services/gateway/gateway/routes/email/transport/search.py` |
 | The embed door | `apps/services/gateway/gateway/kb_index/embed.py` |
 | The retrieval registry and the email source | `apps/services/gateway/gateway/retrieval/sources.py` |
 | The job queue | `apps/services/gateway/gateway/jobs/queue.py` |
 | The chat tools of mail | `apps/agents/agent-email-assistant/agents.py` (`query_inbox`, `read_email_attachment`, `query_insights`) |
 | Facts | `apps/services/gateway/gateway/routes/email/automation/insights_store.py` |
+| The job that reads mail for facts | `apps/services/gateway/gateway/routes/email/automation/insights_job.py` |
 | Connection entities (KG-20) | `apps/services/gateway/gateway/kb_entities/graph_connections.py` |
 | The member purge list | `apps/services/gateway/gateway/routes/admin/members.py` (`_CREDENTIAL_CASCADES`, about line 716) |
 | The backfill script | `scripts/backfill_email_embeddings.py` |

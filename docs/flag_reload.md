@@ -893,7 +893,9 @@ registry, and it opens the connect page of the app. It connects nothing
 itself. `*` lists every org, and the default is empty. Off, `GET /shell/connect`
 answers 404 and the step is not in the list. Its one reader is
 `gateway.connect_surfaces.surfaces_on`, and a reload applies at the next call.
-The owner approves the flip (D218).
+The owner approves the flip (D218). The web build must have `NEXT_PUBLIC_MY_DAY`
+and `NEXT_PUBLIC_GET_STARTED_CARD` first, because the card draws the panel. Set
+`PROJECTS_IMPORT` and `NEXT_PUBLIC_PROJECTS_IMPORT` to the same value.
 
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
@@ -2447,7 +2449,9 @@ listed org (`onboarding.md`, OB-5, task 1346). The view names the open setup
 steps and the page of each, and it writes nothing. `*` lists every org, and
 the default is empty. It also needs `HOME_TOOLS_ORGS`. Its one reader is
 `acb_skills.home_tools.setup_view_on`, and a reload applies at the next call.
-The owner approves the flip (D218).
+The owner approves the flip (D218). The link `/?do=connect-work` of the view needs
+a web build with `NEXT_PUBLIC_MY_DAY` and `NEXT_PUBLIC_GET_STARTED_CARD`. Without
+them it opens a Home with no panel.
 
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
