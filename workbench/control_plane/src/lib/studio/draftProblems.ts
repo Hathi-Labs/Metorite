@@ -10,6 +10,7 @@
  */
 import { FIELD_TYPE_LIST } from "./blocks";
 import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
+import { MAX_SEARCH_FIELDS } from "./manifest";
 import { packageLevels } from "./packageLevels";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
@@ -134,6 +135,7 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   checkAccess(manifest, objects, err);
   checkSensitivity(objects, err);
   checkExports(manifest, objects, err);
+  checkSearch(manifest, objects, err);
   checkRestrictedReads(manifest, objects, err);
   checkNotes(objects, list(manifest.actions), err);
 
@@ -523,6 +525,48 @@ function checkExports(
       const level = levels[text(e.object)]?.[text(raw)];
       if (level !== "personal" && level !== "restricted") return;
       err(`$.exports[${i}].fields[${j}]`, `The ${text(raw)} field of ${text(e.object)} is ${level}, so no export gives it. Remove it from exports.`);
+    });
+  });
+}
+
+/** BRAIN-10a. The field types that hold a text to embed, the twin of `SEARCH_FIELD_TYPES`. */
+const SEARCH_FIELD_TYPES = ["text", "longText", "richText"];
+
+/**
+ * BRAIN-10a. The opt-in of an object to the search by meaning, the twin of `SearchDef`, `_check_search` and
+ * `studio_sensitivity.search_problems`. The server also checks the stored levels, which a draft can leave out,
+ * and the flag of the organization. The cases of both twins are in `tests/fixtures/studio_search_meaning_cases.json`.
+ */
+function checkSearch(manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void): void {
+  const shell = isObject(manifest.shell) ? manifest.shell : {};
+  const listed: unknown[] = Array.isArray(shell.search) ? shell.search : [];
+  const levels = packageLevels(objects);
+  objects.forEach((o, i) => {
+    if (o.search == null) return;
+    const at = `$.objects[${i}].search`;
+    const name = text(o.name);
+    if (!isObject(o.search)) return err(at, "The search of an object holds fields and semantic.");
+    const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
+    const few = keys.length < 1 || keys.length > MAX_SEARCH_FIELDS;
+    if (o.search.semantic !== true) err(`${at}.semantic`, "The semantic key takes the value true only. For no search by meaning, remove search.");
+    if (few) err(`${at}.fields`, `The search of ${name} names 1 to ${MAX_SEARCH_FIELDS} fields.`);
+    // The server reads the rules below only when the shape is right.
+    if (few || o.search.semantic !== true) return;
+    if (!listed.includes(name)) err(at, `The ${name} object is not in shell.search. Add it there, or remove search.`);
+    const fields = list(o.fields);
+    keys.forEach((raw, j) => {
+      const fat = `${at}.fields[${j}]`;
+      const key = text(raw);
+      const field = fields.find((f) => text(f.key) === key);
+      const level = levels[name]?.[key];
+      if (keys.indexOf(raw) !== j) err(fat, `The search names the ${key} field twice.`);
+      if (!key || !field) return err(fat, `The field ${key || "(none)"} of search is not a field of ${name}.`);
+      if (!SEARCH_FIELD_TYPES.includes(text(field.type)) || field.many === true) {
+        err(fat, `The ${key} field is not one text. Name a text, longText or richText field without many.`);
+      }
+      if (level === "personal" || level === "restricted") {
+        err(fat, `The ${key} field of ${name} is ${level}, so no search by meaning reads it. Remove it from search.`);
+      }
     });
   });
 }
