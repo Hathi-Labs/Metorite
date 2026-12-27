@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { capabilityLabel, fetchRoom, isRoomState, isShared, soloRoom } from "./rooms";
+import { capabilityLabel, fetchRoom, isRoomState, isShared, shortNames, soloRoom } from "./rooms";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -63,5 +63,14 @@ describe("capabilityLabel", () => {
     expect(capabilityLabel("integrations:use:*")).toBe("All connected apps");
     expect(capabilityLabel("agents:run:*")).toBe("All agents");
     expect(capabilityLabel("integrations:use:zoho-crm")).toBe("Zoho CRM");
+  });
+});
+
+describe("the people that lack a capability", () => {
+  const people = (n: number) => Array.from({ length: n }, (_, i) => `p${i + 1}@a.test`);
+  it("names five people at most, and counts the others", () => {
+    expect(shortNames(people(1))).toBe("p1");
+    expect(shortNames(people(5))).toBe("p1, p2, p3, p4, p5");
+    expect(shortNames(people(8))).toBe("p1, p2, p3, p4, p5 +3 more");
   });
 });

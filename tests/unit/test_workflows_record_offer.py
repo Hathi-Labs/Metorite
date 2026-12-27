@@ -29,7 +29,7 @@ from acb_common import get_settings
 from acb_common.studio_fields import FieldSpec
 from acb_skills.untrusted import has_marker_shape, open_blocks
 from gateway.routes.workflows import copilot as copilot_mod
-from gateway.routes.workflows import record_offer, record_values
+from gateway.routes.workflows import record_condition, record_offer, record_values
 from gateway.routes.workflows import search as search_mod
 from gateway.routes.workflows.engine.graph import validate_graph
 from gateway.studio import objects_store, packages_store
@@ -308,6 +308,22 @@ def test_the_rules_say_what_the_helper_must_tell_the_maker() -> None:
         assert words in rules, words
     for kind, copies in record_values.COPIES.items():
         assert not copies or re.search(rf"\b{kind}\b", rules), kind
+
+
+def test_the_rules_name_the_condition_that_the_maker_adds_in_the_trigger() -> None:
+    """BRAIN-5f-2. The graph holds no trigger, so the helper names the condition and sets none.
+
+    Mutation: say again that "only when the status is approved" cannot be built."""
+    rules = " ".join(record_offer._RULES.split())
+    for words in ("the graph cannot hold it: the maker sets it in the trigger",
+                  "In the trigger, set: only when Status becomes Approved",
+                  'You cannot build "or", "is not", "more than" or a second condition'):
+        assert words in rules, words
+    said = rules.split("The field is ")[1].split(', with no "many"')[0]
+    assert set(re.findall(r"[a-zA-Z]+", said)) - {"or"} == record_condition.TYPES
+    said = record_offer.REFUSED_CONDITION
+    assert "the owner of the workflow can open the trigger" in said and "no other step" in said
+    assert "A step cannot" not in said, "the step that writes a record reads one (5d)"
 
 
 # ══ Who gets it ══════════════════════════════════════════════════════════════
@@ -615,8 +631,8 @@ def test_a_good_write_has_the_shape_of_the_editor_and_says_what_is_left() -> Non
     assert result["reply"] == (
         "I added the step.\n\nTo start it, this workflow needs an event of Studio records for the "
         "app \"Intake\" and the kind of record \"Request\", as Record created or Record updated. "
-        "Each change of a \"Request\" that this trigger hears asks you. Add it in the trigger at "
-        "the top of the page. You approve each write on a card.")
+        "Each change of a \"Request\" that this trigger hears asks you. To be asked for one "
+        "value only, set the condition in the same trigger. Add it in the trigger at the top of the page. You approve each write on a card.")
 
 
 def test_a_write_of_fixed_values_has_the_three_keys_of_the_editor() -> None:

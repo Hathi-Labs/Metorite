@@ -875,6 +875,15 @@ The one reader of `CONNECT_GUIDE_ORGS` is
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
 
+`CONNECT_SURFACES_ORGS` turns on the step "Connect your work" in the Get
+started card of each listed org, and its panel (`onboarding.md` §12.4, OB-15a,
+task 1356). The panel shows the state of each surface from the connection
+registry, and it opens the connect page of the app. It connects nothing
+itself. `*` lists every org, and the default is empty. Off, `GET /shell/connect`
+answers 404 and the step is not in the list. Its one reader is
+`gateway.connect_surfaces.surfaces_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
@@ -1508,6 +1517,22 @@ Its one reader is
 `gateway.routes.email.automation.mark_done.mark_done_on`. Each request and
 each job asks it, so a reload applies to the next one. A flip stays
 OWNER-GATE (`enforcement-flip`).
+
+`EMAIL_OWN_LABEL_ORGS` stops the label learner from learning a label change that
+Metorite made (`email_app_master_plan.md` §6.6.1, task 6680). For each listed org,
+a label write leaves a note in `email_own_label_changes`, and the next sync reads
+it. `*` lists every org, and the default is empty. Empty reads and writes no note.
+
+A flip off keeps the open notes. After a flip on again, each one can judge one
+more sync, and then it ends. A label write from before a flip on has no note.
+
+⚠️ Do not flip it before slice S2 of task 6680 is on production. Before S2, a
+status write can still teach a false exclude pattern.
+
+Its one reader is
+`gateway.routes.email.automation.own_labels.own_label_on`. Each label write and
+each sync ask it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `EMAIL_SAVE_ATTACHMENT_ORGS` gives `read_email_attachment` the argument
 `save_file` (task 5624, FILES-1). For each listed org, `save_file` puts the
@@ -2224,6 +2249,15 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
+or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
+The row goes to the member who owns the account, and it opens the screen with
+the Reconnect button. `*` lists every org, and the default is empty. Off, the
+sources `own_mailboxes` and `own_calendars` read `absent` and send no SQL. The
+calendar rows also need `CALENDAR_SYNC_READ`. Its one reader is
+`gateway.own_reconnect.own_reconnect_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at
@@ -2429,6 +2463,13 @@ tools and the acts that wait for Confirm or a reply code. It keeps the Email ass
 pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
+they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
+every org, and the default lists none. A recording needs a clear yes, and its file
+stays when the answer is no. The browser captions stop only for a closed org. The
+OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+count of the meeting owners that the Console does not resolve.
+
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
 Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
 `app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
@@ -2439,6 +2480,9 @@ it. The gateway calls it through `routes.studio.flags.app_exports_allowed`. The
 agent edge asks it too, so set the flag for both units (BRAIN-9d). Before the
 flip, list each live version that holds `exports` for the owner. The flip opens
 those exports at once, and an outside publish named none of them before it.
+
+The same flag opens the copy of an export (`ai_studio_rows/BRAIN-9c.md`). With the flag off,
+a member who does not own an app with such a read saves nothing in it.
 
 The door also needs `STUDIO_ORGS`, and a member who does not own the
 other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner

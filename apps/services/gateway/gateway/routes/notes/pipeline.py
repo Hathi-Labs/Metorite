@@ -14,6 +14,7 @@ from pathlib import Path
 from acb_common.db import bind_tenant, current_tenant, release_tenant
 from gateway.routes.notes.core import _log, _tenant_session, media_dir
 from gateway.routes.notes.live import job_meeting_org
+from gateway.routes.notes.stt_gate import refuse_a_closed_recording
 from sqlalchemy import text
 
 
@@ -69,6 +70,12 @@ async def run_transcription(
                 text("UPDATE summary_run SET started_at = now() WHERE id = :id"),
                 {"id": run_id},
             )
+
+        # Task 6836: a closed organization does not spend. The refusal takes the
+        # failure path below, and the file of the recording stays.
+        await refuse_a_closed_recording(
+            org, owner.owner_email if owner else None, triggered_by,
+        )
 
         path = media_dir() / rec.artifact_path
         audio_bytes = Path(path).read_bytes()

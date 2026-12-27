@@ -257,6 +257,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # OB-15a (onboarding.md): the orgs whose Get started card has "Connect your
+    # work". The owner approves the flip, so only the operator writes it.
+    "CONNECT_SURFACES_ORGS",
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
@@ -398,6 +401,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ignores an old label that a late sync read. It changes which status a
     # label of the mail client sets, so only the operator writes it.
     "EMAIL_STALE_LABEL_ORGS",
+    # email_app_master_plan.md §6.6.1, task 6680: the orgs whose label learner
+    # ignores a label change of Metorite. It changes which rules the learner
+    # teaches, so only the operator writes it.
+    "EMAIL_OWN_LABEL_ORGS",
     # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
     # ON by default. It starts automatic writes in members' mailboxes, so
     # only the operator writes it.
@@ -405,6 +412,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
+    # OB-16a (onboarding.md): the orgs whose members get the Reconnect rows on
+    # My Day. The owner approves the flip, so only the operator writes it.
+    "OWN_RECONNECT_ORGS",
     # WS-17 SG-2: the orgs whose mailboxes may use a layout signature. It
     # changes the signature of each send, so only the operator writes it. The
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
@@ -795,6 +805,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
     "STATUS_SET_GUARD_ORGS",
+    # Task 6836: STT_LIFECYCLE_ORGS makes the meetings of an org ask the Console
+    # before they spend on speech-to-text. A tenant must not switch the check
+    # off, so only the owner writes it.
+    "STT_LIFECYCLE_ORGS",
     # WS-48 N3 (D93): System 1 on the decision model. It sends chat content
     # to another sub-processor and moves spend, so only the operator writes it.
     "SYSTEM_ONE_ON_DECIDE",

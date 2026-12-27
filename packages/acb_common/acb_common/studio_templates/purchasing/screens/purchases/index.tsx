@@ -224,8 +224,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       setNotice({ tone: "error", title: "This request changed. Check it, then try again.",
         text: open.mode === "edit"
-          ? "Another member changed or decided it after you opened it. Nothing is saved, and your edits are not kept. Edit it again if it still needs your change."
-          : "Another member changed or decided it after you opened it. Nothing is saved." });
+          ? "It changed after you opened it. Nothing is saved, and your edits are not kept. Edit it again if it still needs your change."
+          : "It changed after you opened it. Nothing is saved." });
       return null;
     }
     return rows;

@@ -796,6 +796,26 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             assert _put(v, wid, *other) == (422, "Unknown trigger filter key 'when'")
         assert _put(v, wid, _plain(config))["triggers"][0]["config"] == _plain(config)
 
+    def test_a_save_with_no_triggers_keeps_the_stored_condition(self, v):  # noqa: F811
+        """The editor sends the triggers only when they changed (5f-2). So an old tab and
+        another member save the name and the steps, and the condition stays."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        config = _config(v.intake[v.org_a])
+        wid = _hear(v, config)
+        for who in (OWNER_A, PUBLISHER):
+            async def go(who: str = who) -> Any:
+                token = bind_tenant(v.org_a)
+                try:
+                    return await crud.update_workflow(
+                        wid, crud.WorkflowUpdate(name=f"Of {who}"), user=_user(who, v.org_a))
+                finally:
+                    release_tenant(token)
+
+            made = _on_app_role(v, go)
+            assert made["name"] == f"Of {who}"
+            assert [t["config"] for t in made["triggers"]] == [config]
+
     def test_another_member_stores_no_condition_and_a_copy_is_checked(self, v):  # noqa: F811
         from acb_common.db import bind_tenant, release_tenant
 

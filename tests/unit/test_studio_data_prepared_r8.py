@@ -426,6 +426,37 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
 
 
+def test_r8_a_restore_names_an_export_that_an_older_install_gets(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-9f. The live version gives the field, and the org has an older version that does not.
+    The restore moves the org to the version of the backup, so the apps of its members can read the
+    field. Mutation: ``_installed`` answers no version -> red."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)
+
+    async def give(on: bool, first: bool = False) -> None:
+        def edit(d: Any) -> None:
+            if first:
+                _case(d)
+            d.pop("exports", None)
+            if on:
+                d["exports"] = [{"object": "case", "fields": ["qty"]}]
+        _ok(await _publish(world, await _draft(world, edit), None))
+
+    async def go() -> Any:
+        await give(True, first=True)
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        await give(False)
+        await _install(world, "org")
+        await give(True)
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        return early["restore"]["sync"], done["sync"], done["version"]["version"]
+
+    early, done, version = _run(world, go)
+    assert early == done == {"revealed": [], "lowered": [], "exported": [["case", "qty"]]}
+    assert _installs(world) == {"org": version}
+
+
 def test_r8_a_later_publish_takes_the_place_of_a_prepared_version(world) -> None:  # noqa: F811
     """S3f. The owner publishes the draft and not the prepared version. No press can publish that
     version any more, so the list stops to offer it. Mutation: the list gives each number -> red."""
@@ -584,14 +615,15 @@ def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(w
     async def go() -> Any:
         await _install(world, "org")
         bid = (await _export(world))["backup_id"]
-        sha = await _draft(world, lambda d: d.update(exports=[{"object": "invoice", "fields": ["title"]}]))
+        sha = await _draft(world, lambda d: d.update(exports=[{"object": "invoice", "fields": ["title"], "copy": True}]))
         _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
         _ok(await _publish(world, sha, bid))
         seen = _ok(await _read(world, bid))
         _ok(await _press(world, bid, seen))
         return seen
 
-    assert _run(world, go)["sync"] == {"exported": [["invoice", "title"]]}
+    assert _run(world, go)["sync"] == {
+        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]]}
 
 
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811

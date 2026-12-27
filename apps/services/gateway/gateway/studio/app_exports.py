@@ -42,7 +42,11 @@ from typing import Any
 from acb_common import studio_query
 from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
 from acb_common.studio_fields import NORMAL, RESTRICTED, FieldSpec
-from acb_common.studio_manifest import EXPORT_OPS, EXPORT_REFUSED_TYPES, exported_fields
+from acb_common.studio_manifest import (
+    EXPORT_OPS,
+    EXPORT_REFUSED_TYPES,
+    exported_fields,
+)
 from acb_common.studio_rules import stored_rules
 from acb_common.studio_sensitivity import LevelObject, package_levels, raw_levels
 
@@ -50,9 +54,11 @@ from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.studio import app_index, objects_store
+from gateway.studio.packages_store import CopyTerms
 from gateway.studio.reach import live_package, reach_package
 
-__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "newly_given", "reach"]
+__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "newly_open",
+           "reach"]
 
 #: The words of a catalog row whose app has no name that may show.
 OTHER_APP = "another app"
@@ -117,15 +123,31 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
                               if isinstance(e, Mapping) and isinstance(e.get("object"), str)))
 
 
-def newly_given(before: Mapping[str, Any] | None, after: Mapping[str, Any]) -> list[list[str]]:
-    """BRAIN-9d. Each object and field that *after* lets other apps read and *before*
-    did not, sorted. *before* None is a first version. Pure. ⚠️ Run it in a thread, as
-    :func:`_open_now`."""
-    def given(manifest: Mapping[str, Any] | None) -> set[tuple[str, str]]:
-        names = _names(manifest) if manifest else []
+def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, Any],
+               history: CopyTerms) -> dict[str, list[list[str]]]:
+    """BRAIN-9d and BRAIN-9f. What *after* opens to other apps, in the shape of an answer. A publish
+    and a restore both answer it, and a key with no row is absent.
+
+    ``exported``: each object and field that other apps can read, and could not with one of *before*.
+    *before* holds the live version, and each version of an install that moves to *after*. None is
+    "no version". ``copied``: the same for a copy, by the rule of the door
+    (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*.
+
+    Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
+    now = dataclasses.replace(history, every=(*history.every, after.get("exports")))
+
+    def given(manifest: Mapping[str, Any] | None, copies: CopyTerms | None) -> set[tuple[str, str]]:
+        names = [n for n in (_names(manifest) if manifest else [])
+                 if copies is None or copies.allows((manifest or {}).get("exports"), n)]
         said = raw_levels(manifest) if names and manifest else {}
         return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
-    return [list(row) for row in sorted(given(after) - given(before))]
+
+    def opened(was: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
+        held = set.intersection(*(given(m, was) for m in before)) if before else set()
+        return [list(row) for row in sorted(given(after, copies) - held)]
+
+    said = {"exported": opened(None, None), "copied": opened(history, now)}
+    return {key: rows for key, rows in said.items() if rows}
 
 
 def _open_now(manifest: Mapping[str, Any], stored: Sequence[objects_store.StudioObject],

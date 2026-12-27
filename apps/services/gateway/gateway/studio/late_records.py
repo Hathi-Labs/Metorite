@@ -14,7 +14,8 @@ writes no SQL and no words of a card. The store holds each rule of a record
 * **The rights come before the limits.** The first read lists up to
   ``objects_store.MAX_TIMER_LIST`` timers, before any right is known. A timer
   that the member may not read takes no place, and it never sets ``capped``. A
-  full list gives one log line with a count.
+  full list gives one log line with a count, and so do the objects that
+  :data:`MAX_OBJECT_WALKS` leaves out.
 * **The app.** ``app_index.live_apps`` gives the apps of the member, and it
   leaves out a paused app and an install that the member does not see. An owned
   app with the status ``archived`` leaves here. ``invoke.connected_apps`` keeps
@@ -61,10 +62,11 @@ _log = get_logger("gateway.studio.late_records")
 #: The most cards of one read, as each other source gives (``needs.PER_APP``). So
 #: a card that the member dismissed makes room for the next one.
 MAX_CARDS = 15
-#: The most timers that give cards, and the most timers that one read opens. Both
-#: count only the timers of the apps that run for the member.
-MAX_LATE_TIMERS = 10
-MAX_TIMER_READS = 30
+#: The most objects that give cards, and the most objects whose records one read
+#: walks. Both count only an object that the member may read. All timers of an object
+#: with one person field and one pause share a walk (task 6860).
+MAX_LATE_OBJECTS = 10
+MAX_OBJECT_WALKS = 30
 #: Seconds for the statements of the store. Postgres ends a slow one.
 STORE_BUDGET_S = 1.0
 #: Seconds after :data:`STORE_BUDGET_S` that the outer limit waits, so the end of a
@@ -184,25 +186,35 @@ async def _read_store(org: str, member: str) -> tuple[list[tuple[LateCard, Link 
         apps = await _running_apps(db, member, org, frozenset(t.package_id for t in timers))
         # The rights come before the limits. A timer of an app that does not run for
         # the member, and one that gives no record, takes no place.
-        mine = [(t, r) for t in timers if t.package_id in apps
-                and (r := _running_rule(apps[t.package_id].version, t)) is not None]
+        mine: dict[str, tuple[objects_store.LateTimer, list[Rule]]] = {}
+        for timer in timers:
+            app = apps.get(timer.package_id)
+            rule = None if app is None else _running_rule(app.version, timer)
+            if rule is not None:
+                mine.setdefault(timer.object_id, (timer, []))[1].append(rule)
         due: dict[tuple[str, str, str], str] = {}
-        given, capped = 0, False
-        for timer, rule in mine[:MAX_TIMER_READS]:
+        walked, given, capped = 0, 0, False
+        for place_no, (timer, rules) in enumerate(mine.values()):
+            if walked == MAX_OBJECT_WALKS:
+                _log.warning("studio.late_records.walks_full", objects=len(mine) - place_no)
+                break
             app = apps[timer.package_id]
-            found, more = await objects_store.late_records(
-                db, app.viewer, timer, rule, app=app.version, limit=MAX_CARDS, budget_s=left())
+            read = await objects_store.late_records(
+                db, app.viewer, timer, rules, app=app.version, limit=MAX_CARDS, budget_s=left())
+            if read is None:
+                continue
+            walked += 1
+            found, more = read
             if not found:
                 continue
-            if given == MAX_LATE_TIMERS:
+            if given == MAX_LATE_OBJECTS:
                 capped = True  # the member reads this record, so it is no secret
                 break
             given += 1
             capped = capped or more
-            for rec in found:
-                # Two late timers of one record give one card, the oldest due time.
-                place = (timer.package_id, timer.object_name, rec.record_id)
-                due[place] = min(rec.due_at, due.get(place, rec.due_at))
+            # Two late timers of one record give one card, with the oldest due time.
+            due.update({(timer.package_id, timer.object_name, rec.record_id): rec.due_at
+                        for rec in found})
         chosen = sorted(due, key=lambda place: (due[place], place))
         capped = capped or len(chosen) > MAX_CARDS
         chosen = chosen[:MAX_CARDS]
@@ -219,9 +231,9 @@ async def _read_store(org: str, member: str) -> tuple[list[tuple[LateCard, Link 
             except AccessChanged:
                 continue  # SHARE-1a: a publish between the two reads, so no card
             fields = app.version.project(obj).fields
-            for read in records:
-                data = app.version.project_record(name, read).data
-                rid = str(read.id)
+            for record in records:
+                data = app.version.project_record(name, record).data
+                rid = str(record.id)
                 title = record_title(fields, data) or f"A record of {obj.label or obj.name}"
                 cards[(pid, name, rid)] = (
                     LateCard(pid, name, rid, title, due[(pid, name, rid)]),
