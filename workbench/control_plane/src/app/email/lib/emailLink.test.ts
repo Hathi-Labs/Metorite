@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { isInAppPath } from "@/components/ui/EntityPill";
-import { accountToOpen, emailIdFromSearch, emailLink } from "./emailLink";
+import { accountToOpen, emailIdFromSearch, emailLink, mailboxNamed } from "./emailLink";
 
 const MAIL = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const BOX = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -53,6 +53,15 @@ describe("a link that names a mailbox and no mail (OB-16a)", () => {
     accounts: [{ id: BOX }, { id: OTHER }], selectedAccountId, viewAll,
   });
   const q = (s: string) => new URLSearchParams(s);
+
+  it("names the held mailbox of the link, also when it is in view", () => {
+    const held = view(BOX).accounts;
+    expect(mailboxNamed(q(`account=${BOX.toUpperCase()}`), held)).toBe(BOX);
+    for (const bad of ["", "account=all", `account=${MAIL}`, `account=${BOX}&email=${MAIL}`]) {
+      expect(mailboxNamed(q(bad), held), bad).toBeNull();
+    }
+    expect(mailboxNamed(null, held)).toBeNull();
+  });
 
   it("moves to the mailbox of the link from another one, and from All inboxes", () => {
     expect(accountToOpen(q(`account=${BOX}`), view(OTHER))).toBe(BOX);

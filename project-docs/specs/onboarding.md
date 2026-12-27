@@ -425,6 +425,12 @@ gives one row in the bell and one card on My Day. Two needs sources hold them:
   with the status `needs_reconnect`. The row opens `/calendar?settings=1`. It
   also needs `CALENDAR_SYNC_READ`, because the Reconnect button does.
 
+Each click works, also on a page that is open. The bell announces the click
+(`cc-in-app-link`), and the Email page leaves an open scene for its inbox. The
+Calendar page opens the sheet again after the member closed it. Fences:
+`e2e/email-deep-link.spec.ts`, `e2e/shell-bell.spec.ts` and
+`e2e/calendar-settings-link.spec.ts`.
+
 The rows never open the page of the provider, and they never hold the stored
 error. A shared mailbox gives no row, because a reader cannot sign in for it.
 The rows stay in the app: no push and no WhatsApp. The chat brief may name the
