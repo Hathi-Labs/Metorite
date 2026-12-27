@@ -22,9 +22,11 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_auth.offboard import purge_tenant_organization
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
+from gateway.routes.operator import ORG_LOCK_SQL
 from gateway.studio import objects_store as store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -106,19 +108,9 @@ def w(promoted, monkeypatch):  # noqa: F811
                 "manifest": _PACKAGE_MANIFEST}).scalar_one())
     out = SimpleNamespace(p=p, a=p.org_a, b=p.org_b, pkg=made, flag=flag, oid={}, rid={})
 
-    async def seed(org: str) -> None:
-        async with tenant_session(org) as db:
-            await store.sync_objects(db, OWNER, package_id=made[org], objects=[_note()])
-            obj = await store.get_object_by_name(db, "note", package_id=made[org])
-            rec = await store.create_record(db, OWNER, obj.id, TEXTS, package_id=made[org],
-                                            viewer=VIEWER)
-            out.oid[org], out.rid[org] = obj.id, rec.id
-        for key in ("title", "body", "loud"):
-            assert await _write(out, key, org=org) is True, key
-
     async def both() -> None:
         for org in (out.a, out.b):
-            await seed(org)
+            await _seed(out, org)
 
     _run(p, both)
     yield out
@@ -127,6 +119,17 @@ def w(promoted, monkeypatch):  # noqa: F811
         ids = {"ids": list(made.values())}
         c.execute(text("DELETE FROM studio_objects WHERE package_id = ANY(CAST(:ids AS uuid[]))"), ids)
         c.execute(text("DELETE FROM apps WHERE id = ANY(CAST(:ids AS uuid[]))"), ids)
+
+
+async def _seed(w: Any, org: str) -> None:
+    async with tenant_session(org) as db:
+        await store.sync_objects(db, OWNER, package_id=w.pkg[org], objects=[_note()])
+        obj = await store.get_object_by_name(db, "note", package_id=w.pkg[org])
+        rec = await store.create_record(db, OWNER, obj.id, TEXTS, package_id=w.pkg[org],
+                                        viewer=VIEWER)
+        w.oid[org], w.rid[org] = obj.id, rec.id
+    for key in ("title", "body", "loud"):
+        assert await _write(w, key, org=org) is True, key
 
 
 def _text_of(key: str) -> str:
@@ -220,6 +223,44 @@ def _forget(w: Any, key: str) -> None:
                        "AND field_key = :k"), {"o": w.oid[w.a], "k": key})
 
 
+def test_r8_a_roll_up_target_that_takes_a_level_loses_its_vectors(w) -> None:
+    """The level comes over a relation from another object, and in one org only. A2 refuses a number
+    in ``search``, so a direct call writes this vector. Mutation: drop the delete of
+    ``set_field_level`` -> red. Mutation: drop the ``ROLLUP`` kind of ``_taint`` -> red."""
+    team = {"name": "team", "fields": [{"key": "cost", "type": "number"}], "rules": [
+        {"name": "cost", "kind": "rollup", "target": "cost", "source": "pay", "via": "team",
+         "agg": "sum", "field": "sum_of"}]}
+
+    def pay(**level: str) -> dict[str, Any]:
+        return {"name": "pay", "fields": [
+            {"key": "sum_of", "type": "number", "hot": True, **level},
+            {"key": "team", "type": "relation", "to": "team", "hot": True}]}
+
+    async def go(org: Any) -> None:
+        await _sync(w, _note(), team, pay(), org=org)
+        async with tenant_session(org) as db:
+            ids = {n: (await store.get_object_by_name(db, n, package_id=w.pkg[org])).id
+                   for n in ("team", "pay")}
+            made = await store.create_record(db, OWNER, ids["team"], {}, package_id=w.pkg[org],
+                                             viewer=VIEWER)
+            await store.create_record(db, OWNER, ids["pay"], {"sum_of": 5, "team": {"id": made.id}},
+                                      package_id=w.pkg[org], viewer=VIEWER)
+            now = (await db.execute(text("SELECT data ->> 'cost' FROM studio_records "
+                                         "WHERE id = CAST(:r AS uuid)"), {"r": made.id})).scalar_one()
+        assert float(now) == 5
+        w.oid["team", org] = ids["team"]
+        assert await _write(w, "cost", org=org, object_id=ids["team"], record_id=made.id,
+                            content_md5=_md5(now))
+
+    for org in (w.a, w.b):
+        _run(w.p, lambda org=org: go(org))
+    assert _keys(w, ("team", w.a)) == _keys(w, ("team", w.b)) == ["cost"]
+    done = _run(w.p, lambda: _sync(w, _note(), team, pay(sensitivity="personal")))
+    assert ("team", "cost", "personal") in done.levels_set
+    assert _keys(w, ("team", w.a)) == [] and _keys(w) == ALL
+    assert _keys(w, ("team", w.b)) == ["cost"]
+
+
 async def _blocked(w: Any, task: asyncio.Task[Any]) -> bool:
     """True when a backend of this database waits for another one, False when *task* ends first."""
     async with asyncio.timeout(20):
@@ -311,6 +352,103 @@ def test_r8_a_purge_that_meets_a_write_ends_with_no_row(w) -> None:
 
     assert _run(w.p, go) == (True, 1)
     assert _keys(w) == [] and _keys(w, w.b) == ALL
+
+
+@pytest.fixture()
+def gone(w) -> SimpleNamespace:
+    """A throwaway org with the app of ``w``. The test deletes it."""
+    slug, org = f"brain10a-gone-{uuid.uuid4().hex[:8]}", str(uuid.uuid4())
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("INSERT INTO organization (id, slug, display_name) VALUES "
+                       "(CAST(:o AS uuid), :s, :s)"), {"o": org, "s": slug})
+        w.pkg[org] = str(c.execute(text(_PACKAGE_INSERT), {
+            "s": slug, "oe": OWNER, "org": org, "manifest": _PACKAGE_MANIFEST}).scalar_one())
+    _run(w.p, lambda: _seed(w, org))
+    assert _keys(w, org) == ALL
+    return SimpleNamespace(org=org, slug=slug)
+
+
+def _left(w: Any, org: str) -> list[int]:
+    with w.p.admin_engine.connect() as c:
+        return [c.execute(text(sql), {"o": org}).scalar_one() for sql in (
+            "SELECT count(*) FROM organization WHERE id = CAST(:o AS uuid)",
+            "SELECT count(*) FROM studio_record_vectors WHERE organization_id = CAST(:o AS uuid)")]
+
+
+def test_r8_an_open_purge_of_the_org_and_a_write_do_not_deadlock(w, gone) -> None:
+    """The real purge holds the org row, and then a write starts. The write waits for the org with
+    no field in its hand, so the cascade goes on. Mutation: drop the ``_SHARE_ORG_SQL`` statement of
+    ``write_record_vector`` -> red with 40P01, because the write holds the field and its insert
+    waits for the org."""
+    writes: list[asyncio.Task[bool]] = []
+
+    async def start(db: Any, org: str) -> None:
+        await db.execute(text(ORG_LOCK_SQL), {"org": org})
+        writes.append(asyncio.create_task(_write(w, "title", org=org)))
+        assert await _blocked(w, writes[0])
+
+    async def go() -> tuple[Any, Any]:
+        async with asyncio.timeout(30):
+            receipt = await purge_tenant_organization(slug=gone.slug, before_delete=start)
+            [wrote] = await asyncio.gather(*writes, return_exceptions=True)
+        return receipt, wrote
+
+    receipt, wrote = _run(w.p, go)
+    assert receipt["deleted"]["organization"] == 1
+    assert wrote is False or isinstance(wrote, store.StoreBusy), wrote
+    assert _left(w, gone.org) == [0, 0] and _keys(w) == ALL
+
+
+def test_r8_an_open_write_and_a_purge_of_the_org_do_not_deadlock(w, gone) -> None:
+    """The write holds the field, and then the real purge starts. The purge waits for the org, and
+    the write ends. Mutation: drop the ``_SHARE_ORG_SQL`` statement -> red with 40P01, because the
+    purge takes the org and waits for the field, and the insert waits for the org."""
+    class Slow:
+        """The session of the write. The purge starts after the lock of the field."""
+
+        def __init__(self, db: Any) -> None:
+            self.db, self.purge = db, None
+
+        async def execute(self, sql: Any, binds: Any = None) -> Any:
+            got = await self.db.execute(sql, binds)
+            if str(sql) == store._SHARE_NORMAL_FIELD_SQL:
+                self.purge = asyncio.create_task(purge_tenant_organization(slug=gone.slug))
+                assert await _blocked(w, self.purge)
+            return got
+
+    async def go() -> tuple[bool, Any]:
+        async with asyncio.timeout(30):
+            async with tenant_session(gone.org) as db:
+                slow = Slow(db)
+                wrote = await _put(slow, w, "title", org=gone.org)
+            return wrote, await slow.purge
+
+    wrote, receipt = _run(w.p, go)
+    assert wrote is True and receipt["deleted"]["organization"] == 1
+    assert _left(w, gone.org) == [0, 0] and _keys(w) == ALL
+
+
+def test_r8_a_write_during_an_open_edit_leaves_the_md5_of_the_old_text(w) -> None:
+    """True does not mean current. The edit is open, so the write reads the old text and answers True,
+    and the edit then commits. Only the compare of the md5 shows it. Mutation: lock the record ``FOR
+    SHARE`` in ``_PUT_VECTOR_SQL`` -> red, because the write then skips the record. Mutation: write
+    the md5 of nothing, ``CAST(md5('') AS text)`` -> red."""
+    _forget(w, "title")
+
+    async def go() -> bool:
+        async with tenant_session(w.a) as db:
+            await store.update_record(db, OWNER, w.oid[w.a], w.rid[w.a], {"title": "New"},
+                                      package_id=w.pkg[w.a], viewer=VIEWER)
+            return await asyncio.wait_for(_write(w, "title"), 5)
+
+    assert _run(w.p, go) is True
+    with w.p.admin_engine.connect() as c:
+        row = c.execute(text(
+            "SELECT v.content_md5, r.data ->> 'title', "
+            "v.content_md5 IS DISTINCT FROM md5(r.data ->> 'title') FROM studio_record_vectors v "
+            "JOIN studio_records r ON r.id = v.record_id WHERE v.field_key = 'title' "
+            "AND v.object_id = CAST(:o AS uuid)"), {"o": w.oid[w.a]}).one()
+    assert tuple(row) == (_md5(TEXTS["title"]), "New", True)
 
 
 def test_r8_a_write_needs_the_text_and_the_level_of_now(w) -> None:

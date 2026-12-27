@@ -1817,8 +1817,12 @@ _SHARE_NORMAL_FIELD_SQL = (
     "AND object_id = CAST(:oid AS uuid) AND key = :key "
     f"AND COALESCE(spec ->> 'sensitivity', '{NORMAL}') = '{NORMAL}' FOR SHARE"
 )
+#: The org row, first. The insert takes this lock for its foreign key. An org purge locks the
+#: org and then its fields, so a write with the field first would close a circle with it.
+_SHARE_ORG_SQL = f"SELECT 1 FROM organization WHERE id = {_BOUND_ORG} FOR KEY SHARE"
 #: SKIP LOCKED: this write holds the field row, so it never waits for a record that a delete
-#: holds. An edit takes a weaker lock, so it does not skip, and its new text fails the md5.
+#: holds. ⚠️ An edit takes a weaker lock, so an open edit stops nothing here: this statement
+#: reads the committed text, and the edit commits its new text after it.
 _PUT_VECTOR_SQL = (
     "INSERT INTO studio_record_vectors "
     "(object_id, record_id, field_key, content_md5, embedding, embedded_at) "
@@ -1842,10 +1846,16 @@ async def write_record_vector(db: Any, *, object_id: str, record_id: str, key: s
     Answers False, and writes nothing, when the field is gone or has a level above normal,
     or when the record is gone, goes now, or holds another text. The next sweep tries again.
 
-    ⚠️ **The locks.** The field row ``FOR SHARE`` comes first, so a raise of the level waits
-    for this transaction, or this write sees the raise. The wait has the bound of the org lock,
-    and past it :class:`StoreBusy` ends the caller's transaction. Then the record ``FOR KEY
-    SHARE``, with no wait. So this write waits only while it holds nothing, and no publish,
+    ⚠️ **True does not mean current.** An edit that is open during this write commits its text
+    after it. A later edit does the same. Only a compare of ``content_md5`` with the md5 of
+    the text of now shows a stale vector, so each reader makes it.
+
+    ⚠️ **The locks, in the order of an org purge.** The org row ``FOR KEY SHARE``, which waits
+    for a delete of the org only. Then the field row ``FOR SHARE``, so a raise of the level
+    waits for this transaction, or this write sees the raise. Each of the two waits has the
+    bound of the org lock, and past it :class:`StoreBusy` ends the caller's transaction. Then
+    the record ``FOR KEY SHARE``, with no wait. So this write waits for a field only while it
+    holds the org row, and a purge of the org locks that row before the field. No publish,
     migration, record write or purge can deadlock with it. That holds for ONE vector in one
     transaction, with no lock before it: commit after each call."""
     oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
@@ -1853,6 +1863,8 @@ async def write_record_vector(db: Any, *, object_id: str, record_id: str, key: s
     if len(vec) != VECTOR_DIMS or not all(map(math.isfinite, vec)) or not any(vec):
         raise ObjectStoreError(f"A vector is {VECTOR_DIMS} finite numbers, and not all are 0.")
     async with bounded_wait(db, ORG_LOCK_WAIT_MS):
+        if (await db.execute(text(_SHARE_ORG_SQL))).first() is None:
+            return False
         if (await db.execute(text(_SHARE_NORMAL_FIELD_SQL), {"oid": oid, "key": key})).first() is None:
             return False
     return (await db.execute(text(_PUT_VECTOR_SQL), {

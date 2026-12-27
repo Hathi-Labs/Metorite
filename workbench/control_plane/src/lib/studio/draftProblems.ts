@@ -531,6 +531,7 @@ function checkExports(
 
 /** BRAIN-10a. The field types that hold a text to embed, the twin of `SEARCH_FIELD_TYPES`. */
 const SEARCH_FIELD_TYPES = ["text", "longText", "richText"];
+const SEARCH_KEY_RE = /^[a-z][a-z0-9_]{0,47}$/;
 
 /**
  * BRAIN-10a. The opt-in of an object to the search by meaning, the twin of `SearchDef`, `_check_search` and
@@ -541,17 +542,33 @@ function checkSearch(manifest: Record<string, unknown>, objects: Record<string, 
   const shell = isObject(manifest.shell) ? manifest.shell : {};
   const listed: unknown[] = Array.isArray(shell.search) ? shell.search : [];
   const levels = packageLevels(objects);
+  // The server reads the rules below only when the shape of the whole manifest is right. A level that it does
+  // not know is a wrong shape too, and `checkSensitivity` names it.
+  let shape = objects.every((o) => list(o.fields).every((f) => f.sensitivity == null || SENSITIVITIES.includes(f.sensitivity as string)));
   objects.forEach((o, i) => {
     if (o.search == null) return;
     const at = `$.objects[${i}].search`;
-    const name = text(o.name);
-    if (!isObject(o.search)) return err(at, "The search of an object holds fields and semantic.");
+    const no = (path: string, message: string) => {
+      shape = false;
+      err(path, message);
+    };
+    if (!isObject(o.search)) return no(at, "The search of an object holds fields and semantic.");
+    for (const key of Object.keys(o.search)) {
+      if (key !== "fields" && key !== "semantic") no(`${at}.${key}`, `The search of an object takes no ${key}. Remove it.`);
+    }
+    if (o.search.semantic !== true) no(`${at}.semantic`, "The semantic key takes the value true only. For no search by meaning, remove search.");
     const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
-    const few = keys.length < 1 || keys.length > MAX_SEARCH_FIELDS;
-    if (o.search.semantic !== true) err(`${at}.semantic`, "The semantic key takes the value true only. For no search by meaning, remove search.");
-    if (few) err(`${at}.fields`, `The search of ${name} names 1 to ${MAX_SEARCH_FIELDS} fields.`);
-    // The server reads the rules below only when the shape is right.
-    if (few || o.search.semantic !== true) return;
+    if (keys.length < 1 || keys.length > MAX_SEARCH_FIELDS) return no(`${at}.fields`, `The search of ${text(o.name)} names 1 to ${MAX_SEARCH_FIELDS} fields.`);
+    keys.forEach((key, j) => {
+      if (typeof key !== "string" || !SEARCH_KEY_RE.test(key)) no(`${at}.fields[${j}]`, "A field of search is the key of a field, such as notes.");
+    });
+  });
+  if (!shape) return;
+  objects.forEach((o, i) => {
+    if (!isObject(o.search)) return;
+    const at = `$.objects[${i}].search`;
+    const name = text(o.name);
+    const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
     if (!listed.includes(name)) err(at, `The ${name} object is not in shell.search. Add it there, or remove search.`);
     const fields = list(o.fields);
     keys.forEach((raw, j) => {

@@ -30,22 +30,29 @@ Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27
 
 **BUILT, 2026-12-27 (task 6771).** What 10b must know:
 
-- `objects_store.write_record_vector` is the writer. It has no caller yet. It answers False when the level, the text or the record is not the one that was read. `StoreBusy` means that a publish holds the field.
+- `objects_store.write_record_vector` is the writer. It has no caller yet. It answers False when the level, the text or the record is not the one that was read. `StoreBusy` means that a publish holds the field, or that a purge holds the organization.
+- True does not mean current. An edit that is open during the write commits its new text after it. Only the compare of `content_md5` with the md5 of the text now shows a stale vector.
+- The writer locks the organization, then the field, and then the record. A purge of the organization uses the same order.
 - One vector goes in one transaction, with no lock before it and a commit after it. Then no publish, migration, purge or record write can deadlock with it.
 - The md5 is `md5(data ->> key)` over the whole text, also past the cut at 2,000 characters.
-- The table takes a row of a failure with no vector. 10b writes that row, and it locks the field in the same way.
+- The table takes a row of a failure with no vector. 10b builds the writer of that row in `objects_store.py`. It takes the same locks in the same order.
 - A migration and a restore write a level with no call of `set_field_level`. Both take the records out first, so the cascade deletes the vectors.
 - A restore with the flag off is not refused. The old version keeps `search`, less each field that has a level now. So the sweep asks the flag, and not the manifest alone.
-- The install consent does not name `search` of an object (`studio_consent.NO_REACH`). The owner decides before the flip if a member must agree again, because the text goes to a vendor.
+- The install consent does not name `search` of an object (`studio_consent.NO_REACH`). See "Before the flip".
 - The browser twin is `draftProblems.ts`. It does not know the flag and the stored levels. The server checks both.
 
 ## BRAIN-10b, the sweep
 
-- One tick each 120 s. It reads the live version of each app that is not paused or archived. It compares the md5 in SQL. No session is open during a call.
+- One tick each 120 s. It reads the live version of each app that is not paused or archived. No session is open during a call.
+- The compare runs in SQL: `content_md5 IS DISTINCT FROM md5(data ->> key)`. The md5 is of the full text, before the cut at 2,000 characters. With `<>`, a text that is gone gives NULL, and the old vector stays.
+- When no text is left, the sweep deletes the row and makes no call.
 - It embeds through `kb_index.embed.embed`, as the owner of the app. An owner who left, or a `system:` owner, gives no call. A field is cut at 2,000 characters.
 - The caps for an organization are 400 requests a day and 50,000 vectors. Redis counts each request before it goes out. A Redis fault sends nothing.
 - Three failures park a field for 7 days, or until its text changes. An outage counts no failure.
 - It deletes the vectors of a field that is no longer opted in.
+- It deletes all vectors of an organization whose flag goes off. The sweep then reads the table of vectors only, and no record.
+- An app that is paused or archived keeps its rows. The sweep sends nothing for it, and 10c gives no hit from it. A pause can end soon, and a delete makes Metorite send the same text to the vendor again. The rows still count in the cap. A raise of a level, a delete of a record and a delete of the app still take them. When the app goes on, the compare finds each text that changed.
+- A parked field keeps its row, because that row holds the failures. An app has no parked state.
 - A log line holds ids and counts only.
 
 ## BRAIN-10c, the read
@@ -93,14 +100,16 @@ Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27
 
 ## Before the flip (owner)
 
-The owner decides if an install must ask again when a version adds `search` (see the note of 10a).
+- The owner decides if an install must ask again when a version adds `search`, because the text goes to a vendor. The consent names no `search` now (`studio_consent.NO_REACH`).
+- The publish dialog says when a version starts to send text to a vendor. `diffObjects` of `manifestDiff.ts` does not compare `search` now, so the dialog says nothing.
+- The owner accepts a known limit. A publish drops a formula, and its target keeps the copied values at the level `normal`. A later raise of the source does not reach that target (SHARE-2a). With `search` on that target, the values also go to the vendor.
 
 SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vendor cost, the storage and the text that leaves the box, for one named organization first.
 
 ## Paths
 
 - 10a: `infra/postgres/<number>_studio_record_vectors.sql`, `infra/AGENTS.md`, `packages/acb_common/acb_common/studio_manifest.py`, `flag_registry.py`, `.env.example`, `docs/flag_reload.md`, `gateway/routes/studio/flags.py`, `gateway/studio/objects_store.py`, `workbench/control_plane/src/lib/studio/manifest.ts`
-- 10b: new `gateway/studio/record_vectors.py`, `gateway/studio/packages_store.py`, `gateway/main.py`
+- 10b: new `gateway/studio/record_vectors.py`, `gateway/studio/objects_store.py` (the writer of a failure row), `gateway/studio/packages_store.py`, `gateway/main.py`
 - 10c: `gateway/studio/objects_store.py`, `gateway/studio/search.py`, `gateway/retrieval/sources.py`, `gateway/retrieval/company.py`
 
 ## Verify with
