@@ -72,12 +72,14 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - A stale row can live for one tick or more, so the read of 10c joins the md5 of the text of now. A vector is of the first 2,000 characters, after the spaces at the two ends go.
 - An organization can have rows for 10 minutes or more after it leaves the flag. So 10c asks `search_meaning_on` before it reads.
 - The text is read right before each call, in one statement with the level, the live version, the owner and the state of the app. The flag is read after it. A raise that commits after that read cannot call the text back.
-- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below 20,000 rows loses each stale row in the next tick. At 50,000 rows, a stale row goes after 3 ticks at most.
-- The compare reads 5,000 rows in each transaction. A delete that is late stops after 0.8 seconds. The cursor stays, and the next page is 4 times smaller. So the record delete of a member waits for the sweep for less than 1 second. The other organizations go on.
+- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below 20,000 rows loses each stale row in the next tick. At 50,000 rows, a stale row goes after 3 ticks at most. Both are true only when no compare is late.
+- The compare reads 5,000 rows in each transaction. A delete that is late stops after 0.8 seconds. So the record delete of a member waits for the sweep for less than 1 second. The other organizations go on.
+- A late compare, delete by field or scan is tried again with a quarter of its size, 3 times in a tick. The memory of the process keeps the size for the next tick. After 10 good steps the size grows again. A late delete stops no later step.
+- Each text is found by its full key (`objects_store._text_of`). A plain join let the planner open each record of the organization for 64 texts. 10c must read its texts in the same way.
 - One tick sends 512 texts of an organization at most, in 16 requests at most. The objects and the organizations take turns. With 8 busy objects or fewer, each object sends 64 texts or more in a tick. With more, some objects wait for a later tick. The embed of all organizations stops after 5 minutes, and the next tick goes on.
 - After a request with no vector at all, the sweep asks for the vector of the fixed word `Metorite`. With an answer, the sweep halves the request until it finds the bad text. Each of these requests counts in the cap too.
-- No answer can be a refusal of one owner. So that owner waits 15 minutes, and the next owner goes on. After two owners in a row with no answer, the organization stops for this tick.
-- An outage of a whole day costs each owner 192 requests. With more than two owners, it can use the day cap.
+- No answer can be a refusal of one owner. So that owner waits 15 minutes, and the next owner goes on. After two owners in a row with no answer, each owner of the organization waits 15 minutes. So an outage of a whole day costs 384 requests at most, below the cap.
+- The count comes before the read of the texts, because the level must be read right before the call. A read that is late also makes the owner wait 15 minutes. So it does not use the day cap.
 - A lease in Redis keeps a second process out of the embed of an organization. It ends after 10 minutes when a process dies.
 - A Redis with no answer in 2 seconds is a fault. Nothing goes out, and the embed of all organizations stops for this tick. The erase does not use Redis. Redis can have done the command. Then the count is one too high, or the lease stays for 10 minutes. Both are on the safe side.
 - A request of fewer than 64 texts waits until 10 minutes after the last small one of the same owner in the organization. A full request goes at once, and so does the first small one. So a busy owner makes 144 small requests a day at most, and three busy owners can reach the cap of 400.
@@ -97,7 +99,8 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - Text that went to the vendor before a raise of the level cannot come back.
 - A migration of an app embeds its records again.
 - The first edit after a quiet time is found by meaning after the next tick. The next edits wait for about 12 minutes at most.
-- An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. At 50,000 records that is about 36 minutes.
+- An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. The objects of one owner share one small request and take turns.
+- So with one busy object of three pages, an edit can wait for about 36 minutes. With two busy objects of one owner, a test measured 58 minutes. More objects or late scans make it longer.
 
 ## Not in scope
 

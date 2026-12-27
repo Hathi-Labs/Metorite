@@ -1951,14 +1951,22 @@ _VECTOR_PAGE_SQL = (
     f"SELECT v.object_id::text, v.record_id::text, v.field_key FROM studio_record_vectors v "
     f"WHERE {_VECTOR_AFTER} ORDER BY {_VECTOR_ORDER} OFFSET :skip LIMIT 1"
 )
+def _text_of(oid: str, rid: str, key: str) -> str:
+    """The text of ONE record, found by its full key. ⚠️ Each statement of the sweep opens a text
+    here only. The LIMIT keeps this a lookup for each row that the caller gives. With a plain join
+    the planner can read each record of the org and open its text first."""
+    return (f"LATERAL (SELECT r.data ->> {key} AS words FROM studio_records r "
+            f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = {oid} AND r.id = {rid} "
+            "LIMIT 1) AS t")
+
+
 #: IS DISTINCT FROM: a text that is gone gives NULL, and its row must go too.
 _DROP_STALE_VECTORS_SQL = (
     "WITH gone AS (SELECT v.ctid AS at FROM studio_record_vectors v "
-    "JOIN studio_records r ON r.organization_id = v.organization_id "
-    "AND r.object_id = v.object_id AND r.id = v.record_id "
+    f"CROSS JOIN {_text_of('v.object_id', 'v.record_id', 'v.field_key')} "
     f"WHERE {_VECTOR_AFTER} AND (CAST(:to_oid AS uuid) IS NULL OR ({_VECTOR_ORDER}) <= "
     "(CAST(:to_oid AS uuid), CAST(:to_rid AS uuid), CAST(:to_key AS text))) "
-    "AND v.content_md5 IS DISTINCT FROM md5(r.data ->> v.field_key) "
+    "AND v.content_md5 IS DISTINCT FROM md5(t.words) "
     "FOR UPDATE OF v SKIP LOCKED) "
     "DELETE FROM studio_record_vectors v USING gone "
     f"WHERE v.ctid = gone.at AND v.organization_id = {_BOUND_ORG}"
@@ -1974,7 +1982,7 @@ _RECORD_PAGE_SQL = (
     "ORDER BY r.id LIMIT :page) AS p"
 )
 #: The texts of one page of records that need a vector. ``miss`` reads no text, so a page with
-#: nothing to do opens no large value.
+#: nothing to do opens no large value. It is in order, so the LIMIT opens no text past the last.
 _WAITING_TEXTS_SQL = (
     "WITH miss AS MATERIALIZED (SELECT r.id, f.key FROM studio_records r "
     "JOIN studio_object_fields f ON f.organization_id = r.organization_id "
@@ -1986,26 +1994,26 @@ _WAITING_TEXTS_SQL = (
     "AND (CAST(:upto AS uuid) IS NULL OR r.id <= CAST(:upto AS uuid)) "
     "AND (v.record_id IS NULL OR (v.embedding IS NULL AND (v.failures < :max_failures "
     "OR v.failed_at < now() - make_interval(days => :park_days))))) "
-    "SELECT m.id::text, m.key FROM miss m JOIN studio_records r "
-    f"ON r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) AND r.id = m.id "
-    "WHERE btrim(r.data ->> m.key, :blanks) <> '' ORDER BY m.id, m.key LIMIT :n"
+    "SELECT m.id::text, m.key FROM (SELECT id, key FROM miss ORDER BY id, key) AS m "
+    f"CROSS JOIN {_text_of('CAST(:oid AS uuid)', 'm.id', 'm.key')} "
+    "WHERE btrim(t.words, :blanks) <> '' ORDER BY m.id, m.key LIMIT :n"
 )
 #: The texts themselves, with the level, the version, the state and the owner of the app of now,
-#: all in one statement.
+#: all in one statement. ``ok`` reads no record.
 _READ_TEXTS_SQL = (
-    "SELECT r.object_id::text, r.id::text, f.key, md5(r.data ->> f.key), "
-    "left(btrim(r.data ->> f.key, :blanks), :chars) "
-    "FROM unnest(CAST(:oids AS text[]), CAST(:rids AS text[]), CAST(:keys AS text[]), "
+    "WITH ok AS MATERIALIZED (SELECT f.object_id, w.rid, f.key "
+    "FROM unnest(CAST(:oids AS uuid[]), CAST(:rids AS uuid[]), CAST(:keys AS text[]), "
     "CAST(:versions AS int[])) AS w(oid, rid, key, version) "
-    f"JOIN studio_records r ON r.organization_id = {_BOUND_ORG} "
-    "AND r.object_id = CAST(w.oid AS uuid) AND r.id = CAST(w.rid AS uuid) "
-    "JOIN studio_object_fields f ON f.organization_id = r.organization_id "
-    f"AND f.object_id = r.object_id AND f.key = w.key AND {_VECTOR_FIELD} "
-    "JOIN studio_objects o ON o.organization_id = r.organization_id AND o.id = r.object_id "
+    f"JOIN studio_object_fields f ON f.organization_id = {_BOUND_ORG} "
+    f"AND f.object_id = w.oid AND f.key = w.key AND {_VECTOR_FIELD} "
+    "JOIN studio_objects o ON o.organization_id = f.organization_id AND o.id = f.object_id "
     "JOIN apps a ON a.organization_id = o.organization_id AND a.id = o.package_id "
     "AND a.live_version = w.version AND a.owner_email = :owner "
-    "AND a.status <> 'archived' AND a.paused_at IS NULL "
-    "WHERE btrim(r.data ->> f.key, :blanks) <> ''"
+    "AND a.status <> 'archived' AND a.paused_at IS NULL) "
+    "SELECT ok.object_id::text, ok.rid::text, ok.key, md5(t.words), "
+    "left(btrim(t.words, :blanks), :chars) "
+    f"FROM ok CROSS JOIN {_text_of('ok.object_id', 'ok.rid', 'ok.key')} "
+    "WHERE btrim(t.words, :blanks) <> ''"
 )
 
 

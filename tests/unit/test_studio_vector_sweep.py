@@ -43,8 +43,8 @@ def test_the_bounds_fit_each_other() -> None:
     ``STALE_PAGE = 20_000`` -> red."""
     writes = embed_door.BATCH * 0.5 + 2 * store.ORG_LOCK_WAIT_MS / 1000
     assert sweep.ORG_SEND_S + embed_door.TIMEOUT_S + writes < sweep.LEASE_S
-    # Each owner with no answer costs two requests in each wait, and two owners stop an org.
-    assert 2 * 2 * 86_400 / sweep.OUTAGE_WAIT_S < sweep.DAILY_REQUESTS
+    # An owner with no answer costs two requests, and the last of these owners makes the org wait.
+    assert 2 * sweep.MAX_SILENT_IN_A_ROW * 86_400 / sweep.OUTAGE_WAIT_S < sweep.DAILY_REQUESTS
     # Two busy owners stay below the day cap.
     assert 2 * 86_400 / sweep.SMALL_WAIT_S < sweep.DAILY_REQUESTS
     # A member waits for one statement of the sweep at most, and the sweep still ends its tick.
@@ -88,6 +88,44 @@ def test_the_loop_runs_one_tick_at_a_time_and_a_fault_does_not_end_it(monkeypatc
 
     asyncio.run(go())
     assert seen["ticks"] >= 2 and seen["most"] == 1 and seen["now"] == 0
+
+
+def test_a_late_step_takes_a_quarter_and_grows_again(monkeypatch) -> None:
+    """Mutation: never grow -> red. Mutation: grow after each good step -> red. Mutation: start again
+    at the full size in the next call -> red."""
+    @contextlib.asynccontextmanager
+    async def session(_org: str, *, delete: bool = False) -> Any:
+        yield None
+
+    monkeypatch.setattr(sweep, "_timed_session", session)
+    monkeypatch.setattr(sweep, "_sizes", {})
+    seen: list[int] = []
+    most = {"size": 100}
+
+    async def work(_db: Any, size: int) -> str:
+        seen.append(size)
+        if size > most["size"]:
+            raise store.QueryError("query_timeout", "late")
+        return "good"
+
+    async def go() -> None:
+        result = sweep.TickResult()
+
+        async def step() -> Any:
+            return await sweep._sized(("org", "x"), 5_000, result, work)
+
+        assert await step() is None and seen == [5_000, 1_250, 312]
+        for _ in range(sweep.GROW_AFTER):
+            assert await step() == (78, "good")
+        assert seen[3:] == [78] * sweep.GROW_AFTER
+        seen.clear()
+        assert await step() == (78, "good") and seen == [312, 78]
+        most["size"] = 9_999
+        for _ in range(4 * sweep.GROW_AFTER):
+            await step()
+        assert seen[-1] == 5_000 and sweep._sizes == {} and result.stops == {"x_late": 4}
+
+    asyncio.run(go())
 
 
 def test_the_loop_is_background_work(monkeypatch) -> None:
@@ -200,7 +238,7 @@ def stalled(monkeypatch):
     monkeypatch.setattr(embed_door, "embed", embed)
     monkeypatch.setattr(sweep, "REDIS_TIMEOUT_S", 0.3)
     for name in ("_off_since", "_stale_after", "_scan_after", "_turn", "_outage_until",
-                 "_small_until", "_capped_on"):
+                 "_small_until", "_capped_on", "_sizes"):
         monkeypatch.setattr(sweep, name, {})
     sweep._off_since[OFF] = sweep._clock() - sweep.OFF_WAIT_S - 1
 

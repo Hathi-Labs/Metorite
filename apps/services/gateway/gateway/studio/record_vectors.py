@@ -10,8 +10,8 @@ Spec: ``project-docs/specs/ai_studio_rows/BRAIN-10.md``. A tick starts each
 * Then the md5 of :data:`STALE_PAGES` pages of rows is compared with the text of now, also in a
   paused app. A row of another text goes, and so does a row of a text that is gone. Each page is a
   short transaction, because the record delete of a member waits for a row that the sweep deletes.
-  Each statement has a time limit (``objects_store.vector_limit``). After a timeout the cursor
-  stays, and the next page is smaller, so an org with slow texts still goes on.
+  Each statement has a time limit (``objects_store.vector_limit``). :func:`_sized` makes the next
+  page smaller after a late one, so an org with slow texts still goes on.
 * An org off the flag loses all its vectors after :data:`OFF_WAIT_S`. This reads no record.
 
 **2. The embed, for each org on the flag**, until :data:`TICK_SEND_S`. It finds the texts with no
@@ -50,7 +50,10 @@ second process out of the embed of one org. The deletes need no lease: they skip
 **A failure and an outage.** The door gives None for both. After a request with no vector at all,
 the sweep asks for the vector of :data:`PROBE`, a fixed word. No answer is an outage: it counts no
 failure, and the OWNER waits :data:`OUTAGE_WAIT_S`, because a refusal can be of one owner. The next
-owner goes on. After :data:`MAX_SILENT_IN_A_ROW` owners the org stops for this tick. With an answer,
+owner goes on. After :data:`MAX_SILENT_IN_A_ROW` owners, each owner of the org waits. A late read of
+the texts counts as no answer: the request is counted before the read, because nothing may be
+between the read of a level and the call. So a read that is late again takes a request in each wait,
+and not in each tick. With an answer,
 one text of the request is bad, so the sweep halves the request until it finds that text. Three
 failures park it.
 
@@ -101,6 +104,9 @@ TICK_REQUESTS = 16
 SCAN_PAGE = 20_000
 #: The page of an object after the others took all of :data:`SCAN_PAGE`.
 SCAN_MIN = 1_000
+#: The tries of one step in one tick, each with a quarter of the size, and the good steps after
+#: which a smaller size grows again.
+SIZE_TRIES, GROW_AFTER = 3, 10
 #: The rows of one compare of the md5, which is one transaction, and the most of these in one tick.
 STALE_PAGE, STALE_PAGES = 5_000, 4
 #: The most rows of one delete by field, and the most of these deletes in one tick.
@@ -110,7 +116,7 @@ ORG_SEND_S = 90.0
 TICK_SEND_S = 300.0
 #: The life of the lease. More than :data:`ORG_SEND_S`, one call and the writes of its vectors.
 LEASE_S = 600
-#: Seconds that an owner waits after no answer, and the owners in a row that stop the org for the tick.
+#: Seconds that an owner waits after no answer, and the owners in a row that make the org wait.
 OUTAGE_WAIT_S = 900.0
 MAX_SILENT_IN_A_ROW = 2
 #: Seconds between two small requests of one owner in one org.
@@ -133,6 +139,9 @@ _clock = time.monotonic
 _off_since: dict[str, float | None] = {}
 #: Where the next compare of the md5 starts, for each org.
 _stale_after: dict[str, tuple[str, str, str]] = {}
+#: The size that ended in time, and the good steps since, for each step that was late: the org, the
+#: name of the step and what it reads. It has no entry for a step at its full size.
+_sizes: dict[tuple[str, ...], tuple[int, int]] = {}
 #: Where the next scan of the records starts, for each ``(org, object id)``.
 _scan_after: dict[tuple[str, str], str] = {}
 #: The count of the ticks of each org. It turns the order of the objects.
@@ -168,6 +177,9 @@ class TickResult:
     failed: int = 0
     stops: dict[str, int] = field(default_factory=dict)
 
+    def stop(self, reason: str) -> None:
+        self.stops[reason] = self.stops.get(reason, 0) + 1
+
 
 class _Stop(Exception):
     """The org sends no more in this tick. The one argument is the reason, a fixed word."""
@@ -183,6 +195,29 @@ async def _timed_session(org: str, *, delete: bool = False) -> AsyncIterator[Any
     ms = objects_store.VECTOR_DELETE_MS if delete else objects_store.VECTOR_READ_MS
     async with tenant_session(org) as db, objects_store.vector_limit(db, ms):
         yield db
+
+
+async def _sized(at: tuple[str, ...], full: int, result: TickResult,
+                 work: Callable[[Any, int], Awaitable[Any]], *, delete: bool = False) -> Any:
+    """``(size, answer)`` of ``work(session, size)``, or None when it was late :data:`SIZE_TRIES`
+    times. After a late one, the next try takes a quarter, also in the next tick. ``at`` is the org,
+    the name of the step and what it reads."""
+    for _ in range(SIZE_TRIES):
+        kept, good = _sizes.get(at, (full, 0))
+        size = min(kept, full)
+        try:
+            async with _timed_session(at[0], delete=delete) as db:
+                answer = await work(db, size)
+        except objects_store.QueryError:
+            result.stop(f"{at[1]}_late")
+            _sizes[at] = max(1, size // 4), 0
+            continue
+        if at in _sizes:
+            _sizes[at] = (kept, good + 1) if good + 1 < GROW_AFTER else (kept * 4, 0)
+            if _sizes[at][0] >= full:
+                del _sizes[at]
+        return size, answer
+    return None
 
 
 def _today() -> str:
@@ -228,12 +263,16 @@ async def _units(db: Any) -> tuple[list[Unit], list[tuple[str, str]]]:
 
 
 async def _drop_others(org: str, keep: Sequence[tuple[str, str]], result: TickResult) -> bool:
-    """Delete each vector that *keep* does not name, in short transactions. True when one is left."""
+    """Delete each vector that *keep* does not name, in short transactions. True when the org can
+    still hold a vector."""
     for _ in range(DROP_CHUNKS):
-        async with _timed_session(org, delete=True) as db:
-            gone = await objects_store.drop_other_vectors(db, keep, limit=DROP_CHUNK)
+        done = await _sized((org, "drop"), DROP_CHUNK, result, lambda db, size:
+                            objects_store.drop_other_vectors(db, keep, limit=size), delete=True)
+        if done is None:
+            return True
+        size, gone = done
         result.dropped += gone
-        if gone < DROP_CHUNK:
+        if gone < size:
             break
     async with _timed_session(org) as db:
         return bool(await objects_store.count_vectors(db))
@@ -249,25 +288,21 @@ async def _erase_off(org: str, result: TickResult) -> None:
 
 
 async def _erase_on(org: str, result: TickResult) -> list[Unit]:
-    """The erase of an org on the flag. Answers what may be sent."""
+    """The erase of an org on the flag. Answers what may be sent. A late delete stops no later step,
+    because the units come from the live versions."""
     _off_since.pop(org, None)
     async with _timed_session(org) as db:
         units, keep = await _units(db)
     if not await _drop_others(org, keep, result):
         _stale_after.pop(org, None)
         return units
-    page = STALE_PAGE
     for _ in range(STALE_PAGES):
-        if _stopping.is_set():
+        done = None if _stopping.is_set() else await _sized(
+            (org, "stale"), STALE_PAGE, result, lambda db, size: objects_store.drop_stale_vectors(
+                db, _stale_after.get(org), page=size), delete=True)
+        if done is None:
             break
-        try:
-            async with _timed_session(org, delete=True) as db:
-                gone, after = await objects_store.drop_stale_vectors(
-                    db, _stale_after.get(org), page=page)
-        except objects_store.QueryError:  # late: the cursor stays, and a smaller page can end
-            result.stops["stale_timeout"] = result.stops.get("stale_timeout", 0) + 1
-            page = max(1, page // 4)
-            continue
+        gone, after = done[1]
         result.dropped += gone
         if after is None:
             _stale_after.pop(org, None)
@@ -419,30 +454,33 @@ async def _send(run: _Run, owner: str, wanted: Sequence[VectorText]) -> None:
             run.result.skipped += 1
 
 
-async def _scan(org: str, units: Sequence[Unit]) -> tuple[list[VectorText], dict[str, str | None]]:
+async def _scan(org: str, units: Sequence[Unit], result: TickResult) -> tuple[list[VectorText], dict[str, str | None]]:
     """The ids of the texts of *units* that need a vector, inside the cap of the vectors, and
     where the next scan of each object starts. Each object gets an equal part of the texts that are
     left. An object reads all the records that are left, so an org below :data:`SCAN_PAGE` has each
-    record in each tick. The turn of the objects shares them in a larger org."""
+    record in each tick. The turn of the objects shares them in a larger org. A late scan ends it."""
     found: list[VectorText] = []
     after: dict[str, str | None] = {}
     records = SCAN_PAGE
     async with _timed_session(org) as db:
         room = MAX_VECTORS - await objects_store.count_vectors(db)
-        if room <= 0:
-            raise _Stop("vector_cap")
-        texts = min(TICK_TEXTS, room)
-        for at, unit in enumerate(units):
-            left = len(units) - at
-            limit = min(texts, max(embed_door.BATCH, texts // left))
-            if limit <= 0:
-                break
-            more, after[unit.object_id], read = await objects_store.waiting_texts(
-                db, unit.object_id, unit.keys, unit.version,
-                _scan_after.get((org, unit.object_id)), page=max(SCAN_MIN, records), limit=limit)
-            records -= read
-            texts -= len(more)
-            found += more
+    if room <= 0:
+        raise _Stop("vector_cap")
+    texts = min(TICK_TEXTS, room)
+    for at, unit in enumerate(units):
+        limit = min(texts, max(embed_door.BATCH, texts // (len(units) - at)))
+        if limit <= 0:
+            break
+        done = await _sized((org, "scan", unit.object_id), max(SCAN_MIN, records), result,
+                            lambda db, size, unit=unit, limit=limit: objects_store.waiting_texts(
+                                db, unit.object_id, unit.keys, unit.version,
+                                _scan_after.get((org, unit.object_id)), page=size, limit=limit))
+        if done is None:
+            break
+        more, after[unit.object_id], read = done[1]
+        records -= read
+        texts -= len(more)
+        found += more
     return found, after
 
 
@@ -476,7 +514,7 @@ async def _embed_org(org: str, units: Sequence[Unit], run: _Run) -> None:
     turn = _turn[org] = _turn.get(org, -1) + 1
     start = turn % len(ready)
     ready = ready[start:] + ready[:start]
-    found, after = await _scan(org, ready)
+    found, after = await _scan(org, ready, run.result)
     owner_of = {u.object_id: u.owner for u in ready}
     by_owner: dict[str, list[VectorText]] = {}
     for item in found:
@@ -489,11 +527,13 @@ async def _embed_org(org: str, units: Sequence[Unit], run: _Run) -> None:
                 for item in await _send_owner(run, owner, items):
                     open_items[item.object_id] -= 1
                     silent = 0
-            except _Silent:
-                _outage_until[org, owner] = _clock() + OUTAGE_WAIT_S
-                run.result.stops["outage"] = run.result.stops.get("outage", 0) + 1
+            except (_Silent, objects_store.QueryError) as exc:
+                run.result.stop("outage" if isinstance(exc, _Silent) else "read_late")
                 silent += 1
-                if silent >= MAX_SILENT_IN_A_ROW:
+                stop = silent >= MAX_SILENT_IN_A_ROW
+                for who in {u.owner for u in units} if stop else {owner}:
+                    _outage_until[org, who] = _clock() + OUTAGE_WAIT_S
+                if stop:
                     return
     finally:
         # A cursor moves only past the texts that had their turn.
@@ -522,7 +562,7 @@ async def _embed(org: str, units: Sequence[Unit], result: TickResult, until: flo
     except _Stop as stop:
         reason = str(stop)
     if reason:
-        result.stops[reason] = result.stops.get(reason, 0) + 1
+        result.stop(reason)
         _log.info("studio.record_vectors.stop", organization_id=org, reason=reason,
                   requests=run.requests)
 

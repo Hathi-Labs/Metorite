@@ -159,7 +159,7 @@ def s(world, monkeypatch):  # noqa: F811
     for name in FLAGS:
         monkeypatch.setattr(get_settings(), name, f"{w.a},{w.b}")
     for state in (sweep._off_since, sweep._stale_after, sweep._scan_after, sweep._turn,
-                  sweep._outage_until, sweep._small_until, sweep._capped_on):
+                  sweep._outage_until, sweep._small_until, sweep._capped_on, sweep._sizes):
         monkeypatch.setattr(sweep, _name_of(state), {})
     door, redis, log, clock = Door(sessions), Redis(), Log(), SimpleNamespace(now=1000.0)
     monkeypatch.setattr(embed_door, "embed", door)
@@ -941,14 +941,16 @@ def test_r8_a_fault_of_redis_stops_the_embed_of_each_org_once(two) -> None:
     assert (done.orgs, done.stops, two.door.calls) == (2, {"no_redis": 1}, [])
 
 
+async def _org_of(db: Any) -> str:
+    return str((await db.execute(store.text("SELECT current_setting('app.tenant_id', true)"))).scalar_one())
+
+
 def _slow_stale(s: Any, slow: Any, seconds: float = 30.0) -> None:
     """Make the compare of the md5 slow while ``slow(org, size of the page)`` is true."""
     real = store.drop_stale_vectors
 
     async def drop(db: Any, after: Any, *, page: int) -> Any:
-        org = str((await db.execute(store.text(
-            "SELECT current_setting('app.tenant_id', true)"))).scalar_one())
-        if slow(org, page):
+        if slow(await _org_of(db), page):
             await db.execute(store.text("SELECT pg_sleep(:n)"), {"n": seconds})
         return await real(db, after, page=page)
 
@@ -968,7 +970,7 @@ def test_r8_a_late_compare_keeps_the_cursor_and_stops_no_other_org(two) -> None:
     _admin(w, "UPDATE studio_record_vectors SET content_md5 = md5('old') WHERE organization_id = "
               "CAST(:b AS uuid)", b=str(w.b))
     done = _tick(s)
-    assert done.stops == {"stale_timeout": 2} and (done.dropped, done.failed) == (2, 0)
+    assert done.stops == {"stale_late": 2} and (done.dropped, done.failed) == (2, 0)
     _holds(s, {(w.r1, "title"): "Erased", (w.r2, "title"): "Two"})
     assert _count_b(w) == 1
     # Each page of org A is late now. The cursor stays, and org B goes on.
@@ -977,23 +979,147 @@ def test_r8_a_late_compare_keeps_the_cursor_and_stops_no_other_org(two) -> None:
     _admin(w, "UPDATE studio_record_vectors SET content_md5 = md5('old') WHERE organization_id = "
               "CAST(:b AS uuid)", b=str(w.b))
     done = _tick(s)
-    assert done.stops == {"stale_timeout": sweep.STALE_PAGES} and done.dropped == 1
+    assert done.stops == {"stale_late": sweep.SIZE_TRIES} and done.dropped == 1
     assert sweep._stale_after[str(w.a)] == at and _count_b(w) == 1
 
 
-def test_r8_a_late_delete_by_field_of_one_org_stops_no_other(two) -> None:
-    """Mutation: call ``_erase_on`` with no ``guard`` -> red."""
-    s, w, real = two, two.w, store.drop_other_vectors
+def _slow_from(s: Any, name: str, size: int, *, ms: str = "VECTOR_DELETE_MS") -> list[int]:
+    """Make ``objects_store.<name>`` late in org A for each size above *size*. Answers the sizes."""
+    real, seen = getattr(store, name), []
 
-    async def drop(db: Any, keep: Any, *, limit: int) -> int:
-        if any(o == w.inv for o, _ in keep):
+    async def slow(db: Any, *a: Any, **kw: Any) -> Any:
+        if await _org_of(db) != str(s.w.a):
+            return await real(db, *a, **kw)
+        seen.append(kw.get("limit") if name == "drop_other_vectors" else kw["page"])
+        if seen[-1] > size:
             await db.execute(store.text("SELECT pg_sleep(30)"))
-        return await real(db, keep, limit=limit)
+        return await real(db, *a, **kw)
 
-    s.patch.setattr(store, "VECTOR_DELETE_MS", 300)
-    s.patch.setattr(store, "drop_other_vectors", drop)
+    s.patch.setattr(store, ms, 200)
+    s.patch.setattr(store, name, slow)
+    return seen
+
+
+@pytest.mark.parametrize("why", ["off", "archived"])
+def test_r8_a_late_delete_by_field_ends_after_some_ticks(two, why: str) -> None:
+    """The first sizes are late, for an org off the flag and for an app that is archived. Mutation:
+    drop the write of ``_sizes`` after a late step -> red. Mutation: let the error go up -> red,
+    because org A fails."""
+    s, w = two, two.w
+    _tick(s)
+    if why == "archived":
+        _state(w, "status = 'archived'")
+    else:
+        s.patch.setattr(get_settings(), FLAGS[0], str(w.b))
+        _tick(s)
+        s.clock.now += sweep.OFF_WAIT_S
+    seen = _slow_from(s, "drop_other_vectors", 10)
+    if why == "off":
+        s.patch.setattr(sweep, "_erase_on", _nothing)
+    else:
+        s.patch.setattr(get_settings(), FLAGS[0], str(w.a))
+        s.patch.setattr(sweep, "_erase_off", _nothing)
     done = _tick(s)
-    assert (done.failed, done.requests, _count_b(w)) == (1, 1, 1)
+    assert (done.dropped, done.failed, done.stops) == (0, 0, {"drop_late": 3})
+    assert seen == [5_000, 1_250, 312] and len(_rows(w)) == 2
+    done = _tick(s)
+    assert seen[3:] == [78, 19, 4] and done.dropped == 2 and _rows(w) == {}
+
+
+async def _nothing(_org: str, _result: Any) -> None:
+    return None
+
+
+def test_r8_a_late_delete_by_field_stops_no_later_step(s) -> None:
+    """The units come from the live version, so the stale compare and the embed go on. Mutation:
+    ``return []`` from ``_erase_on`` after a late delete -> red."""
+    w = s.w
+    _tick(s)
+    _run(w, lambda: _edit(w, w.r1, title="Newer"))
+    _slow_from(s, "drop_other_vectors", 0)
+    done = _tick(s)
+    assert (done.dropped, done.embedded, done.stops) == (1, 1, {"drop_late": 3})
+    _holds(s, {(w.r1, "title"): "Newer", (w.r2, "title"): "Two"})
+
+
+def test_r8_a_late_scan_makes_progress(s) -> None:
+    """Mutation: call ``waiting_texts`` with the full page and no ``_sized`` -> red."""
+    seen = _slow_from(s, "waiting_texts", 10, ms="VECTOR_READ_MS")
+    done = _tick(s)
+    assert (done.requests, done.failed, done.stops) == (0, 0, {"scan_late": 3})
+    assert seen == [20_000, 5_000, 1_250]
+    done = _tick(s)
+    assert (done.requests, seen[3:]) == (0, [312, 78, 19])
+    assert _tick(s).embedded == 2 and set(seen[6:]) == {4}
+    assert len(_rows(s.w)) == 2
+
+
+def test_r8_a_late_read_of_the_texts_does_not_use_the_day_cap(s) -> None:
+    """The request counts before the read, and then the owner waits. Mutation: catch only
+    ``_Silent`` in ``_embed_org`` -> red, because each tick then counts one more."""
+    real = store.read_vector_texts
+
+    async def late(db: Any, *a: Any, **kw: Any) -> Any:
+        await db.execute(store.text("SELECT pg_sleep(30)"))
+
+    s.patch.setattr(store, "VECTOR_READ_MS", 300)
+    s.patch.setattr(store, "read_vector_texts", late)
+    done = _tick(s)
+    assert (done.stops, done.failed, s.door.calls) == ({"read_late": 1}, 0, [])
+    s.clock.now += sweep.OUTAGE_WAIT_S - 1
+    _tick(s)
+    assert list(s.redis.store.values()) == [1]
+    s.patch.setattr(store, "read_vector_texts", real)
+    s.clock.now += 1
+    assert _tick(s).embedded == 2
+
+
+def _nodes(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    return [plan, *[n for p in plan.get("Plans", ()) for n in _nodes(p)]]
+
+
+@pytest.mark.parametrize("shape", ["in the search", "beside it"])
+def test_r8_a_text_is_found_by_its_key_and_no_other_is_opened(s, shape: str) -> None:
+    """2,000 long texts, in the object of the search or in another one. Each of the two statements
+    opens the texts that it needs, whatever the planner knows. The app role runs them, so the
+    policy of the org is in each plan. Mutation: drop the ``LIMIT`` of ``_text_of`` -> red. Mutation:
+    drop the order of ``miss`` in ``_WAITING_TEXTS_SQL`` -> red, because the sort opens each text."""
+    w = s.w
+    oid = w.inv if shape == "in the search" else w.tic
+    _admin(w, "INSERT INTO studio_records (organization_id, object_id, data, created_by, updated_by) "
+              "SELECT CAST(:a AS uuid), CAST(:o AS uuid), jsonb_build_object('title', "
+              "repeat(md5(n::text), 100)), 'x@x.test', 'x@x.test' FROM generate_series(1, 2000) n",
+           a=str(w.a), o=oid)
+    _admin(w, "ANALYZE studio_records")
+    [(live,)] = _admin(w, "SELECT live_version FROM apps WHERE id = CAST(:p AS uuid)", p=w.pid)
+
+    async def opened(db: Any, sql: str, binds: dict[str, Any]) -> int:
+        """The texts that the statement opens: the rows of each step that reads one from ``data``."""
+        [(doc,)] = (await db.execute(store.text("EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) " + sql), binds)).all()
+        doc = json.loads(doc) if isinstance(doc, str) else doc
+        return sum(int(n["Actual Loops"] * sum(n.get(k, 0) for k in (
+            "Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter")))
+            for n in _nodes(doc[0]["Plan"])
+            if n["Node Type"] != "Limit"  # it hands on the text of the step below it
+            and "data ->>" in json.dumps({k: v for k, v in n.items() if k != "Plans"}))
+
+    async def go() -> list[tuple[int, int]]:
+        asked: list[tuple[str, dict[str, Any]]] = []
+
+        class Spy:
+            async def execute(self, statement: Any, binds: Any) -> Any:
+                asked.append((str(statement), binds))
+                return await db.execute(statement, binds)
+
+        async with tenant_session(w.a) as db:
+            found, _, _ = await store.waiting_texts(
+                Spy(), w.inv, ("title",), live, None, page=20_000, limit=64)
+            texts = await store.read_vector_texts(Spy(), found, owner=OWEN)
+            assert len(texts) == len(found) == (64 if shape == "in the search" else 2)
+            return [(await opened(db, *asked[at]), len(found)) for at in (1, 2)]
+
+    for count, wanted in _run(w, go):
+        assert wanted <= count <= wanted + 1
 
 
 def test_r8_a_record_delete_waits_for_a_stale_delete_a_bounded_time(s) -> None:
@@ -1010,7 +1136,7 @@ def test_r8_a_record_delete_waits_for_a_stale_delete_a_bounded_time(s) -> None:
         "DELETE FROM studio_record_vectors v USING (SELECT at, pg_sleep(30) FROM gone) gone ")
     assert slow != store._DROP_STALE_VECTORS_SQL
     s.patch.setattr(store, "_DROP_STALE_VECTORS_SQL", slow)
-    s.patch.setattr(sweep, "STALE_PAGES", 1)
+    s.patch.setattr(sweep, "SIZE_TRIES", 1)
 
     async def delete() -> float:
         await asyncio.sleep(0.6)
@@ -1028,7 +1154,7 @@ def test_r8_a_record_delete_waits_for_a_stale_delete_a_bounded_time(s) -> None:
         return tuple(await asyncio.wait_for(asyncio.gather(erase(), delete()), 20))  # type: ignore[return-value]
 
     done, waited = _run(w, both)
-    assert done.stops == {"stale_timeout": 1}
+    assert done.stops == {"stale_late": 1}
     assert 0.3 < waited < 4, "the member waited for the row, and not for the 30 s of the sweep"
     assert (w.r1, "title") not in _rows(w)
 
@@ -1127,15 +1253,34 @@ def test_r8_a_refusal_of_one_owner_holds_no_other_owner(owners) -> None:
     assert len(_rows(s.w)) == 4
 
 
-def test_r8_two_owners_in_a_row_with_no_answer_stop_the_org_for_the_tick(owners) -> None:
-    """Mutation: ``MAX_SILENT_IN_A_ROW = 9`` -> red."""
+def test_r8_two_owners_in_a_row_with_no_answer_stop_the_whole_org(owners) -> None:
+    """Each owner of the org then waits, so an outage takes 4 requests in each wait, with any number
+    of owners. Mutation: ``MAX_SILENT_IN_A_ROW = 9`` -> red. Mutation: give the wait to the last
+    owner only -> red."""
     s = owners
     s.door.down = True
-    done = _tick(s)
-    assert done.stops == {"outage": 2} and len({w[1] for w in s.door.who}) == 2
-    assert len(s.door.calls) == 4 and _rows(s.w) == {}
-    assert _tick(s).stops == {"outage": 1}, "the third owner asks in the next tick"
-    assert _tick(s).requests == 0
+    for wait in (1, 2):
+        assert _tick(s).stops == {"outage": 2}
+        for _ in range(3):
+            assert _tick(s).stops == {}
+        assert len(s.door.calls) == 4 * wait and _rows(s.w) == {}
+        s.clock.now += sweep.OUTAGE_WAIT_S
+
+
+def test_r8_an_answer_between_two_refused_owners_starts_the_count_again(owners) -> None:
+    """The first and the third owner get no answer. Mutation: drop ``silent = 0`` -> red, because the
+    second owner then waits too."""
+    s = owners
+
+    async def before(_texts: list[str]) -> None:
+        order = list(dict.fromkeys(who for _, who, _ in s.door.who))
+        s.door.down = order.index(s.door.who[-1][1]) != 1
+
+    s.door.before = before
+    assert _tick(s).stops == {"outage": 2}
+    order = list(dict.fromkeys(who for _, who, _ in s.door.who))
+    assert len(order) == 3
+    assert {who for _, who in sweep._outage_until} == {order[0], order[2]}
 
 
 @pytest.mark.parametrize(("bound", "calls"), [("stop", 1), ("time", 1), ("requests", 3)])
