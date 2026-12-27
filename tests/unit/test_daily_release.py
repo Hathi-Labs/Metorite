@@ -799,10 +799,11 @@ def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
 
 def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str | None = None,
                         merged: str | None = None, newest: str | None = None, waiting: int = 2,
-                        hold: str = "") -> tuple[int, str, list[str]]:
+                        hold: str = "", serving: str | None = None) -> tuple[int, str, list[str]]:
     """The step of the delivery job, in a clone whose main is 2 commits ahead
     of release, both 40 h old. `green` is "release", "main" or None (no ref).
     A curl stub gives no /version answer, so only the release check speaks.
+    `serving` makes it answer: "release" or a commit.
     `now` and `merged` (UTC) set the clock of the step and the commit time.
     `newest` gives the last waiting commit its own time. `waiting` is their count."""
     import datetime as _dt
@@ -830,7 +831,9 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
         tip = base if green == "release" else _git(work, "rev-parse", "HEAD")
         _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
     bin_.mkdir()
-    (bin_ / "curl").write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+    sha = base if serving == "release" else serving
+    answer = f"echo '{{\"sha\":\"{sha}\"}}'" if serving else "exit 7"
+    (bin_ / "curl").write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8")
     (bin_ / "curl").chmod(0o755)
     if now:
         real = shutil.which("date")
