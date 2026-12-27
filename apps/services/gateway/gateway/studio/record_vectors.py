@@ -106,7 +106,7 @@ SCAN_PAGE = 20_000
 SCAN_MIN = 1_000
 #: The tries of one step in one tick, each with a quarter of the size, and the good steps after
 #: which a smaller size grows again.
-SIZE_TRIES, GROW_AFTER = 3, 10
+SIZE_TRIES, GROW_AFTER = 3, 3
 #: The rows of one compare of the md5, which is one transaction, and the most of these in one tick.
 STALE_PAGE, STALE_PAGES = 5_000, 4
 #: The most rows of one delete by field, and the most of these deletes in one tick.
@@ -129,7 +129,7 @@ COUNTER_TTL_S = 26 * 3600
 NAMESPACE = "studio_vectors"
 MODULE_SLUG, FEATURE = "studio", "studio.record_vectors"
 #: A text of no tenant, that asks if the door answers.
-PROBE = "Metorite"
+PROBE = "hello"
 
 _task: asyncio.Task[None] | None = None
 _stopping = asyncio.Event()
