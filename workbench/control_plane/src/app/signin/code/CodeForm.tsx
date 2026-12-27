@@ -100,7 +100,7 @@ function Form() {
   const body = (
     <>
       {errorMessage && (
-        <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+        <div role="alert" className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
           {errorMessage}
         </div>
       )}

@@ -149,3 +149,19 @@ describe("the signed-out step of the Aroh form is never empty (task 6341)", () =
     expect(aroh).toMatch(/needsSignIn \? \(\s*<ArohSignedOutStep\b/);
   });
 });
+
+describe("a screen reader reads each field right, in both brands (QA-1, task 679)", () => {
+  it("each label names one field, and no field or hint is inside a label", () => {
+    for (const brand of ["", "aroh"] as const) {
+      const html = form(undefined, brand);
+      const names = [...html.matchAll(/<label\b[^>]*for="([^"]+)"[^>]*>([\s\S]*?)<\/label>/g)];
+      expect(names.length, brand).toBe(labels(html).length);
+      for (const [, id, inner] of names) {
+        expect(html.match(new RegExp(`<(?:input|select)\\b[^>]*\\bid="${id}"`, "g")), id).toHaveLength(1);
+        expect(inner).not.toMatch(/<(input|select|div|p)\b|text-destructive/);
+      }
+      // Each hint that a field points at is in the page.
+      for (const [, id] of html.matchAll(/aria-describedby="([^"]+)"/g)) expect(html).toContain(`id="${id}"`);
+    }
+  });
+});
