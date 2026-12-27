@@ -339,8 +339,8 @@ async def send_email(
     owner = user.email or "anonymous"
     # Task 6226: the sent-mail mark, first, before any read, the provider
     # sign-in and the provider call, so the window of a late press is short.
-    # Off unless CHAT_LATE_PLAIN_SEND_ORGS names the org. It never fails the
-    # send, and it never refuses or changes it.
+    # Off unless CHAT_LATE_PLAIN_SEND_ORGS or CHAT_LATE_FORWARD_DRAFT_SEND_ORGS
+    # names the org. It never fails the send, and it never refuses or changes it.
     await sent_mark.note_send(
         str(getattr(user, "organization_id", None) or ""), owner,
         subject=req.subject, to=req.to, cc=req.cc, bcc=req.bcc)

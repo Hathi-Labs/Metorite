@@ -9400,25 +9400,42 @@ async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) ->
 # ── The record of a forward card and of a draft card (task 5668, §18.9.2) ────
 
 
-def _send_card_shows(context: str, detail: str, people: list[str]) -> bool:
-    """True when neither part of the card is cut, and ``context`` holds each
-    person as a whole address (as :func:`_card_shows_mail` reads one)."""
+#: A line that hides a person or a file behind a count: "- To: +2 more", "- +4 more".
+_CARD_MORE_LINE_RE = re.compile(r"^- (?:(?:To|Cc|Bcc): )?\+\d+ more$")
+
+
+def _send_card_shows(block: str, detail: str, context: str, lists: dict[str, list[str]],
+                     files: list[dict[str, Any]], name_limit: int) -> bool:
+    """True when the card is not cut, and it shows each person and each file.
+
+    *block* is the recipient lines of the card, with no note and no text of
+    the mail. A person counts only on a line of their own list ("- Cc: a@b"),
+    so the From line and a name in the note prove nothing. A line "+N more"
+    hides a person or a file. A file counts only by its whole name, and a
+    blank name shows no file."""
     if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_LIMIT:
         return False
-    return all(re.search(rf"(?<![\w.+@-]){re.escape(p)}(?![\w.@-])", context) for p in people)
+    lines = block.splitlines()
+    if any(_CARD_MORE_LINE_RE.match(line) for line in lines):
+        return False
+    people = all(_card_text(a, _TARGET_LIMIT) == a
+                 and f"- {head}: {_draft_address_line(a)}" in lines
+                 for key, head, _ in _DRAFT_FIELDS for a in lists.get(key) or [])
+    names = [str(f.get("filename") or "file") for f in files]
+    return people and all(n.strip() and _card_file_name(n, name_limit) == " ".join(n.split())
+                          for n in names)
 
 
-def _forward_card_exact(orig: dict[str, Any], carried: list[dict[str, Any]], people: list[str],
-                        note: str | None, *, head: str, detail: str, context: str) -> bool:
+def _forward_card_exact(orig: dict[str, Any], carried: list[dict[str, Any]],
+                        lists: dict[str, list[str]], note: str | None, *, head: str,
+                        detail: str, context: str) -> bool:
     """True when the card of a forward shows all that the forward sends: each
     person, the whole subject, each file by its whole name, and the whole
-    note. ``detail`` lists the first files only, so ``context`` counts."""
-    names = [str(a.get("filename") or "file") for a in carried]
+    note. ``detail`` lists the first files only, so *head* counts: the top of
+    ``context``, with the targets and the files, and with no note."""
     subject = " ".join(str(orig.get("subject") or "(no subject)").split())
-    return (_send_card_shows(context, detail, people)
+    return (_send_card_shows(head, detail, context, lists, carried, _CARD_FILE_NAME_LIMIT)
             and f"Subject: {subject} · " in detail
-            and "\n- +" not in head
-            and all(_card_file_name(n) == " ".join(n.split()) for n in names)
             and (note or "").strip() in context)
 
 
@@ -10367,13 +10384,12 @@ async def forward_email(
     card_detail = _card_detail(sender, to=to, files=shown_files, subject=subject)
     head = _card_head(sender, to=to, cc=cc, bcc=bcc, files=_forward_file_pairs(carried))
     card_context = _card_context(head + (f"\n{warning}" if warning else ""), note)
-    people = [str(a) for a in (*to, *(cc or []), *(bcc or []))]
+    people = {"to": list(to), "cc": list(cc or []), "bcc": list(bcc or [])}
     # Task 5668 (§18.9.2): the gateway records what this card sends, so a late
     # Approve of a parked card sends it once. With no record, the card is the
     # card of before. The record names each file that the card lists.
     recorded = await _record_send_card("forward", {
-        "account_id": box, "message_id": mid, "to": to, "cc": list(cc or []),
-        "bcc": list(bcc or []), "note": note or "",
+        "account_id": box, "message_id": mid, **people, "note": note or "",
         "file_ids": [str(a.get("id") or "") for a in carried],
         "every_file": not files and bool(include_attachments),
     }, exact=_forward_card_exact(orig, carried, people, note, head=head, detail=card_detail,
@@ -10998,14 +11014,14 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # and only the draft that the card showed. The record always holds the
     # digest of the files. The live send below keeps its own ``expect``.
     warned = _lookalike_check({"subject": seal.get("subject"), "text": seal.get("body_text")})[1]
-    names = [str(f.get("filename") or "file") for f in draft.get("attachments") or []
-             if isinstance(f, dict)]
+    files = [f for f in draft.get("attachments") or [] if isinstance(f, dict)]
+    # The recipient lines only: the text of the mail comes after them.
+    block = context.partition("\n\nThe text of the draft:\n")[0]
     recorded = await _record_send_card("draft", {
         "account_id": account_id, "draft_id": draft_id,
         "expect": {**lists, "text_digest": seal["text_digest"],
                    "files_digest": _files_digest(draft)},
-    }, exact=(_send_card_shows(context, detail, [a for v in lists.values() for a in v])
-              and all(_card_file_name(n, 1000) == " ".join(n.split()) for n in names)),
+    }, exact=_send_card_shows(block, detail, context, lists, files, 1000),
         warning=warned, source=draft)
     approved = await request_confirmation(
         title="Send this draft?", detail=detail, context=context, **steer,

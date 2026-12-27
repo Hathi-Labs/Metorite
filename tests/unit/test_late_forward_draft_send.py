@@ -856,6 +856,56 @@ async def test_a_clipped_forward_card_records_nothing(monkeypatch, case: str) ->
     _drawn_as_before(gw)
 
 
+@pytest.mark.parametrize("case", ["to_in_note", "bcc_in_note", "cc_is_sender"])
+async def test_a_person_that_only_the_note_or_the_from_line_names_records_nothing(
+    monkeypatch, case: str,
+) -> None:
+    """The line "+2 more" hides a person. Mutation: search all of ``context``
+    for the address."""
+    many = [f"person{i:02d}@contoso.test" for i in range(12)]
+    over: dict[str, Any] = {
+        "to_in_note": {"to": many, "note": f"For {many[10]} and {many[11]} too."},
+        "bcc_in_note": {"bcc": many, "note": f"For {many[10]} and {many[11]} too."},
+        "cc_is_sender": {"cc": [*many[:10], F.MEMBER]}}[case]
+    gw = _Gw()
+    await _call(_agent(monkeypatch, gw), "forward", **over)
+    assert " more" in _card(gw)["context"]
+    _drawn_as_before(gw)
+
+
+async def test_ten_people_in_one_list_are_all_shown_and_recorded(monkeypatch) -> None:
+    gw, ten = _Gw(), [f"person{i:02d}@contoso.test" for i in range(10)]
+    await _call(_agent(monkeypatch, gw), "forward", to=ten)
+    assert gw.calls[0][2]["to"] == ten and _card(gw)["request_id"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("name", [" ", "\t\n", "\u200b"])
+@pytest.mark.parametrize("alone", [True, False])
+async def test_a_file_with_a_blank_name_records_nothing(monkeypatch, kind, name, alone) -> None:
+    """The forward card says "- none" or leaves the file out, and the draft
+    card shows empty quotes. Mutation: drop ``n.strip()``."""
+    gw = _Gw()
+    for mail in (gw.mail, gw.draft):
+        mail["attachments"][0]["filename"] = name
+        if alone:
+            del mail["attachments"][1]
+    await _call(_agent(monkeypatch, gw), kind)
+    _drawn_as_before(gw)
+
+
+def test_the_text_of_a_draft_proves_no_person_and_no_file() -> None:
+    """The draft card names each person, so no clip exists today. The check
+    still reads the recipient lines only."""
+    agents = F.load_email_agent("ea_late_forward_draft_lines")
+    lists = {"to": [KIM], "cc": [LEE], "bcc": []}
+    block = f"Each recipient of this draft:\n- To: {KIM}"
+    args = ("detail", f"{block}\n\n- Cc: {LEE}", lists, [], 60)
+    assert not agents._send_card_shows(block, *args)
+    assert agents._send_card_shows(f"{block}\n- Cc: {LEE}", *args)
+    assert not agents._send_card_shows(f"{block}\n- Cc: {LEE}\n- Cc: +1 more", *args)
+
+
 @pytest.mark.parametrize("kind", KINDS)
 async def test_a_held_run_records_nothing(monkeypatch, kind: str) -> None:
     gw = _Gw()
