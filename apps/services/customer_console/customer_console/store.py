@@ -202,6 +202,83 @@ def rename_org(conn: Connection, *, org_id: str, name: str) -> dict[str, Any] | 
     return None if row is None else dict(row)
 
 
+def lock_org_provision(conn: Connection, *, slug: str) -> None:
+    """Serialise ``POST /orgs/provision`` for one slug (SGN-8, task 6621).
+
+    Two creates of one slug at once each read "no organization" and "no live
+    key", and then each one wrote. This lock makes the second one wait, and it
+    then reads what the first one committed. Take it BEFORE the first read.
+    It is the idiom of :func:`lock_seat_capacity`: transaction-scoped, so a
+    409 path releases it too, and a hash collision costs a short wait only.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"org-provision:{slug}"},
+    )
+
+
+def org_for_provision(conn: Connection, *, slug: str) -> tuple[str, str] | None:
+    """``(id, status)`` of the organization that holds *slug*, or None.
+
+    ``FOR NO KEY UPDATE`` holds the row until the commit, so a lifecycle move
+    to ``cancelled`` cannot land between this read and the writes behind it.
+    It is the lock that the upsert of :func:`ensure_organization` takes, so a
+    re-provision holds nothing that it did not hold before.
+    """
+    row = conn.execute(
+        text("SELECT id, status FROM organization WHERE slug = :slug FOR NO KEY UPDATE"),
+        {"slug": slug},
+    ).first()
+    return None if row is None else (str(row[0]), str(row[1]))
+
+
+def provision_is_complete(
+    conn: Connection, *, org_id: str, slug: str, deployment_id: str,
+    owner_email: str, plan_slug: str,
+) -> bool:
+    """True when a provision of this org has nothing left to write (SGN-8).
+
+    Complete means all five: it is placed on this deployment, this address
+    holds the ``owner`` role, and the seat grant, the subscription and the run
+    row exist. One missing row means that an earlier run stopped half way, and
+    the caller then resumes it. The live key is not part of it, because only
+    the operator arm mints one (:func:`has_live_key`).
+
+    ⚠️ The grant has NO ``effective_from <= now()`` test, and that is a rule.
+    ``now()`` is the START of the transaction. A create that began first and
+    then waited on :func:`lock_org_provision` reads a grant from its own
+    future. With the test it saw no grant and gave the seats twice (measured
+    by ``test_two_creates_at_once_make_one_customer``).
+    """
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT EXISTS (SELECT 1 FROM org_placement
+                                WHERE organization_id = :org AND deployment_id = :dep)
+                   AND EXISTS (SELECT 1 FROM org_membership m
+                                 JOIN user_identity ui ON ui.id = m.user_identity_id
+                                WHERE m.organization_id = :org AND m.role = 'owner'
+                                  AND ui.email = :owner_email)
+                   AND EXISTS (SELECT 1 FROM seat_grant
+                                WHERE organization_id = :org AND plan_slug = :plan)
+                   AND EXISTS (SELECT 1 FROM org_subscription WHERE organization_id = :org)
+                   AND EXISTS (SELECT 1 FROM provisioning_run
+                                WHERE idempotency_key = :key AND organization_id = :org
+                                  AND status = 'complete')
+                """
+            ),
+            {
+                "org": org_id,
+                "dep": deployment_id,
+                "owner_email": owner_email,
+                "plan": plan_slug,
+                "key": f"provision:{slug}",
+            },
+        ).scalar_one()
+    )
+
+
 def ensure_identity(conn: Connection, *, email: str, display_name: str | None = None) -> str:
     """Create the global identity for a human, or return the existing one.
 
@@ -2827,6 +2904,29 @@ def org_owned_by_other(conn: Connection, *, org_id: str, owner_email: str) -> bo
                       AND m.role = 'owner'
                       AND ui.email <> :owner_email
                 )
+                """
+            ),
+            {"org": org_id, "owner_email": owner_email},
+        ).scalar_one()
+    )
+
+
+def org_has_only_other_owners(conn: Connection, *, org_id: str, owner_email: str) -> bool:
+    """True when the org has an owner, and *owner_email* is not one of them.
+
+    The question of the OPERATOR arm (SGN-8). :func:`org_owned_by_other` asks
+    if ANY other person is an owner, and it stays the question of the
+    deployment-key arm. An org with two owners (task 6438 "Make owner") is
+    complete for each of them on the operator arm. ``email`` is ``CITEXT``.
+    """
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT count(*) > 0 AND NOT bool_or(ui.email = :owner_email)
+                  FROM org_membership m
+                  JOIN user_identity ui ON ui.id = m.user_identity_id
+                 WHERE m.organization_id = :org AND m.role = 'owner'
                 """
             ),
             {"org": org_id, "owner_email": owner_email},

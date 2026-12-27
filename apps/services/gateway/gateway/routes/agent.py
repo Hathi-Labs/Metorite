@@ -1804,6 +1804,9 @@ async def _guard_run_thread(
 
     await chat_deleted.refuse_if_deleted(room, thread_id, org)  # task 6075
     await _refuse_forward_thread(thread_id, org)
+    from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+    await refuse_if_a_reply_is_hidden(thread_id, user)  # task 6875
     await _prepare_if_new_thread(room, thread_id, org, user, agent_name)
     return room
 
@@ -3100,7 +3103,7 @@ def fold_message_id(assistant_message_id: str | None, thread_id: str) -> str:
 def _mint_run_row(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
-    make_chat: bool = True,
+    make_chat: bool = True, authority: dict[str, Any] | None = None,
 ) -> None:
     """Create the agent row of a run before its stream opens (WS-27bm S14, §20).
 
@@ -3122,6 +3125,9 @@ def _mint_run_row(
 
     Task 6075: *make_chat* False says that the chat has a row. When a delete
     took it, the mint makes no row again and writes nothing.
+
+    Task 6875: *authority* is the label of the reply, read before the run. The
+    row keeps its first label, so the label of the fold does not replace it.
     """
     import time
 
@@ -3167,6 +3173,7 @@ def _mint_run_row(
                 author_email=agent_name, author_kind="agent",
             )],
             actor_email=run_member, agent_name=agent_name,
+            authority=authority,
             mint=True,
             organization_id=organization_id,
         )
@@ -3187,7 +3194,7 @@ _MINT_TIMEOUT_S = 2.0
 async def _mint_run_row_bounded(
     thread_id: str, message_id: str, *, member: str, agent_name: str,
     organization_id: str | None, prompt: PromptToSave | None = None,
-    make_chat: bool = True,
+    make_chat: bool = True, authority: dict[str, Any] | None = None,
 ) -> None:
     """``_mint_run_row`` in ONE worker thread, bounded by ``_MINT_TIMEOUT_S``.
 
@@ -3208,6 +3215,7 @@ async def _mint_run_row_bounded(
                 _mint_run_row, thread_id, message_id,
                 member=member, agent_name=agent_name,
                 organization_id=organization_id, prompt=prompt, make_chat=make_chat,
+                authority=authority,
             ),
             _MINT_TIMEOUT_S,
         )
@@ -3796,6 +3804,10 @@ async def run_agent_stream_endpoint(
             check_supersede,
             settle_active_run,
         )
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        # Task 6875: an edit starts a run. Ask before the live run stops.
+        await refuse_if_a_reply_is_hidden(req.thread_id, user)
         try:
             await asyncio.to_thread(
                 check_supersede, req.thread_id, _supersedes,
@@ -3939,6 +3951,18 @@ async def run_agent_stream_endpoint(
             },
         )
 
+    # Task 6875: only a turn that starts a run. A stop and a steer go on. The
+    # label of the reply comes from the same read of the people in the chat.
+    _start_label: dict[str, Any] | None = None
+    if _decision.route.name == "ENGAGE":
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        try:
+            _start_label = await refuse_if_a_reply_is_hidden(req.thread_id, user)
+        except HTTPException:
+            await _release_send_claim()
+            raise
+
     run_id = req.run_id or str(uuid.uuid4())
     user_id: str = getattr(user, "email", "") or "anonymous"
 
@@ -4052,6 +4076,17 @@ async def run_agent_stream_endpoint(
         # claim goes. A repeat of a steer then steers again (PROPOSED).
         await _release_send_claim()
         return _steered
+
+    # Task 6875: a steer that no live run heard starts a run after all.
+    if _decision.route.name != "ENGAGE":
+        from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+        try:
+            _start_label = await refuse_if_a_reply_is_hidden(req.thread_id, user)
+        except HTTPException:
+            await _give_back_taken()
+            await _release_send_claim()
+            raise
 
     # A second follow-up, or a new run, took the steers between the gate and
     # here. With no words there is nothing to answer, so no run starts.
@@ -4224,6 +4259,10 @@ async def run_agent_stream_endpoint(
         "model": req.model,
         # Task 6075: the sweep never makes a deleted chat again.
         "chatHadRow": _chat_had_row,
+        # Task 6875: the caps and the denials, and no names, because the hash of
+        # these records is not one tenant's. The sweep then hides the reply from
+        # each reader without that access. The row of the mint keeps the names.
+        **({"startLabel": {**_start_label, "members": []}} if _start_label else {}),
         # RESUME-2b, P2-1: the sweep of a same-reply run that died never
         # writes part one over either (chat_recovery).
         **({"sameReplyFallbackId": _same_reply_fallback}
@@ -4258,6 +4297,7 @@ async def run_agent_stream_endpoint(
             same_reply_parked_end=(str(_run_record.get("parkedEndId") or "") or None
                                    if _same_reply_fallback else None),
             chat_had_row=_chat_had_row,
+            start_label=_start_label,
         )
         if folded is None and await chat_deleted.run_chat_is_gone(
                 thread_id, _room_org, had_row=_chat_had_row):
@@ -4347,6 +4387,7 @@ async def run_agent_stream_endpoint(
         thread_id, _persist_message_id,
         member=_mem_user, agent_name=agent_name,
         organization_id=_room_org, prompt=_prompt, make_chat=not _chat_had_row,
+        authority=_start_label,
     )
     _shadow_join_first_message(
         room, req.thread_id, agent_name, user, _room_org, _new_user_id,
@@ -5632,6 +5673,11 @@ async def respond_user_input(
         # WS-51 S2: the card's durable row, when it has one. A PARKED run
         # ended on purpose, so its answer always starts a new run, and the
         # question comes from the row, which outlives the stream.
+        if not str(req.answer or "").strip().upper().startswith("REJECT"):
+            # Task 6875: the new run would be refused, so the card stays open.
+            from gateway.routes.chat import refuse_if_a_reply_is_hidden
+
+            await refuse_if_a_reply_is_hidden(req.thread_id, user)
         resend, has_row = await _late_answer_from_row(req, user)
         if not has_row:
             resend = await card_answer_after_restart(

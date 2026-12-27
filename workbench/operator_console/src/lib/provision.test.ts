@@ -11,7 +11,18 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { mintedKeyFrom } from "./provision";
+import type { MemberRow } from "./format";
+import {
+  alreadyThere,
+  joinSplit,
+  mayProvision,
+  mintedKeyFrom,
+  provisionBothPlanes,
+  readProvisionForm,
+  refusalWordsOf,
+  tenantOutcomeFrom,
+  UNREADABLE,
+} from "./provision";
 
 const SRC = join(__dirname, "..");
 const COMPONENT = readFileSync(join(SRC, "app", "NewCustomer.tsx"), "utf8");
@@ -102,5 +113,172 @@ describe("the create screen SHOWS the key it was handed", () => {
     // A secret with no instruction is a secret that gets pasted nowhere. The
     // box reads it from one env var.
     expect(COMPONENT).toContain("CUSTOMER_CONSOLE_ORG_KEY");
+  });
+});
+
+// ── SGN-8 (task 6621): one create, both planes ──────────────────────────────
+
+describe("the flag OPERATOR_PROVISION_BOTH_PLANES", () => {
+  const on = (v?: string) => provisionBothPlanes({ OPERATOR_PROVISION_BOTH_PLANES: v });
+
+  it("is OFF when unset, empty, or any word that is not an on-word", () => {
+    for (const v of [undefined, "", "0", "false", "off", "no", "2", "enabled"]) {
+      expect(on(v), String(v)).toBe(false);
+    }
+  });
+
+  it("is on for the same words as the other flags of this app", () => {
+    for (const v of ["1", "true", "TRUE", "yes", " on "]) expect(on(v), v).toBe(true);
+  });
+});
+
+describe("readProvisionForm", () => {
+  const GOOD = {
+    slug: " acme ",
+    name: " Acme ",
+    owner_email: " ana@acme.test ",
+    deployment_label: " gateway ",
+  };
+
+  it("trims the four fields that both planes need", () => {
+    expect(readProvisionForm(GOOD)).toEqual({
+      ok: true,
+      form: {
+        slug: "acme",
+        name: "Acme",
+        owner_email: "ana@acme.test",
+        deployment_label: "gateway",
+      },
+    });
+  });
+
+  it("refuses a missing or a bad field, because the slug goes in a URL path", () => {
+    for (const bad of [
+      null,
+      "text",
+      { ...GOOD, slug: "" },
+      { ...GOOD, slug: "../orgs" },
+      { ...GOOD, slug: "Acme" },
+      { ...GOOD, slug: "admin" },
+      { ...GOOD, name: "  " },
+      { ...GOOD, owner_email: "ana" },
+      { ...GOOD, deployment_label: 7 },
+    ]) {
+      expect(readProvisionForm(bad).ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+});
+
+describe("mayProvision asks for the editor rank", () => {
+  it("admits editor, admin and the break-glass token, and nobody below", () => {
+    const at = (role: string | null) =>
+      mayProvision({ method: "session", actor: "op@x.test", role });
+    expect(at("editor")).toBe(null);
+    expect(at("admin")).toBe(null);
+    expect(mayProvision({ method: "breakglass", actor: null, role: null })).toBe(null);
+    for (const role of ["viewer", "nonsense", null]) expect(at(role)).toContain("editor");
+  });
+});
+
+describe("the app's half of the answer", () => {
+  const of = (tenant: unknown) => tenantOutcomeFrom(JSON.stringify({ slug: "s", tenant }));
+
+  it("reads the state and the reason", () => {
+    expect(of({ state: "made" })).toEqual({ state: "made" });
+    expect(of({ state: "pending", reason: "Later." })).toEqual({
+      state: "pending",
+      reason: "Later.",
+    });
+  });
+
+  it("answers null for the flag-off body and for a shape it does not know", () => {
+    for (const odd of [undefined, null, "made", {}, { state: "done" }]) {
+      expect(of(odd), JSON.stringify(odd)).toBe(null);
+    }
+    expect(tenantOutcomeFrom("not json")).toBe(null);
+  });
+
+  it("knows a repeat only from an explicit false", () => {
+    expect(alreadyThere('{"created":false}')).toBe(true);
+    expect(alreadyThere('{"created":true}')).toBe(false);
+    expect(alreadyThere("{}")).toBe(false);
+  });
+});
+
+describe("refusalWordsOf", () => {
+  it("finds the words in each shape that a refusal comes in", () => {
+    const said = (v: unknown) => refusalWordsOf(JSON.stringify(v));
+    expect(said({ detail: "unknown label" })).toBe("unknown label");
+    expect(said({ error: "no rank" })).toBe("no rank");
+    expect(said({ detail: { reason: "x", message: "In words." } })).toBe("In words.");
+    expect(said({ detail: { reason: "seat_cap_exceeded" } })).toContain("Every seat");
+    expect(said({ detail: [{ msg: "slug is bad" }] })).toBe("slug is bad");
+    expect(said({ detail: [] })).toBe("no reason was given");
+  });
+
+  it("never shows a body that is not JSON", () => {
+    for (const raw of ["<html><h1>502 Bad Gateway</h1></html>", "", "upstream error"]) {
+      expect(refusalWordsOf(raw), raw).toBe(UNREADABLE);
+    }
+  });
+});
+
+describe("joinSplit — who joined, and who waits", () => {
+  const m = (email: string, status: string, seats: string[], role = "member"): MemberRow => ({
+    email,
+    role,
+    status,
+    seats,
+  });
+
+  it("puts each person in one list, or in none", () => {
+    expect(
+      joinSplit([
+        m("owner@acme.test", "active", ["core"], "owner"),
+        m("noseat@acme.test", "active", []),
+        m("asked@acme.test", "invited", []),
+        // A held seat does not make an invited person joined.
+        m("held@acme.test", "invited", ["core"]),
+        m("gone@acme.test", "removed", ["core"]),
+        m("paused@acme.test", "suspended", ["core"]),
+        m("odd@acme.test", "", ["core"]),
+      ]),
+    ).toEqual({
+      joined: ["owner@acme.test"],
+      waiting: [
+        { email: "noseat@acme.test", why: "Member with no seat" },
+        { email: "asked@acme.test", why: "Invited" },
+        { email: "held@acme.test", why: "Invited" },
+      ],
+    });
+  });
+
+  it("is empty for an empty roster", () => {
+    expect(joinSplit([])).toEqual({ joined: [], waiting: [] });
+  });
+});
+
+describe("the two surfaces stay behind the flag", () => {
+  const read = (...p: string[]) => readFileSync(join(SRC, "app", ...p), "utf8");
+
+  it("draws the joined panel only when the flag is on, with no control in it", () => {
+    expect(read("customers", "[slug]", "page.tsx")).toMatch(
+      /provisionBothPlanes\(\) && \(\s*<JoinedPanel/,
+    );
+    const panel = read("customers", "[slug]", "JoinedPanel.tsx");
+    expect(panel).not.toMatch(/<button|<form|<input|fetch\(|onClick/);
+    expect(panel).toContain("From the billing registry");
+    expect(panel).toContain("before the first sign-in");
+    expect(panel).toContain("can still read as invited here");
+  });
+
+  it("reads the flag on the server and defaults the form to off", () => {
+    expect(read("page.tsx")).toContain("bothPlanes={provisionBothPlanes()}");
+    expect(COMPONENT).toContain("bothPlanes = false");
+    expect(COMPONENT).toContain("bothPlanes && result ? tenantOutcomeFrom(");
+    // The intro names both writes only when the create does both.
+    expect(COMPONENT).toMatch(
+      /bothPlanes && deploymentLabel\.trim\(\) === defaultDeploymentLabel \? \(\s*<>\s*Creates the company in the app and on the billing registry/,
+    );
   });
 });
