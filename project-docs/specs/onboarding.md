@@ -202,6 +202,10 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-6** | `connect_calendar` joins the registry | Waits on CE-10 | AGENT-SAFE · LOW |
 | **OB-7** | An admin sees which members have open steps. It joins SH-8 (task 953) | Waits on SH-8 | AGENT-SAFE · MEDIUM |
 | **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |
+| **OB-16a** | Reconnect on My Day and in the bell, for each own mailbox and calendar (§12.5) | An account that needs a new sign-in gives its owner one row on the next read. A reconnect removes it, within one minute on My Day. A colleague, another org and a 429 give none | AGENT-SAFE · MEDIUM. BUILT 2026-12-26 (task 1357), dark behind `OWN_RECONNECT_ORGS`. Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` |
+| **OB-16b** | Each failed connect of a calendar or of Drive is logged by cause: declined, admin-blocked, abandoned, expired | A test for each cause shows its log line | AGENT-SAFE · MEDIUM |
+| **OB-16c** | The plain panel before each provider screen | The owner reads the words in the preview | AGENT-SAFE · MEDIUM |
+| **OB-16d** | Metorite tells the member when their Microsoft admin approved | Needs a design first | AGENT-SAFE · MEDIUM |
 | **OB-11 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
 
 **Metorite tasks.** OB-0 is 1337, OB-0b is 1339, OB-0c is 1340 and OB-0d is
@@ -261,6 +265,13 @@ OB-1c adds:
 cd workbench/control_plane
 npx vitest run src/components/inviteAddresses.test.ts src/components/inviteForm.fence.test.ts
 npx playwright test e2e/get-started-card.spec.ts --project=chromium
+```
+
+OB-16a adds:
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_own_reconnect.py tests/unit/test_own_reconnect_r8.py -q -rs
 ```
 
 Each later slice adds its own command here, in the same PR.
@@ -402,6 +413,25 @@ weekly, and OB-16 shows one-click Reconnect. A Microsoft tenant that needs admin
 consent gets a ready consent link that the member sends. OB-26 removes the
 "Unverified" label. Each failure is logged by cause, because no public data on
 consent drop-off exists.
+
+**Reconnect on My Day (OB-16a).** Each own account that needs a new sign-in
+gives one row in the bell and one card on My Day. Two needs sources hold them:
+
+- `own_mailboxes`, with `feature:email`: the private mailboxes of the member.
+  `is_auth_failure` decides, the rule under the banner of the Email page. So a
+  429 or a 503 gives no row. The row opens `/email?account=<id>`, and the page
+  moves to that mailbox (`EmailDeepLink`).
+- `own_calendars`, with `feature:tasks`: the calendar accounts of the member
+  with the status `needs_reconnect`. The row opens `/calendar?settings=1`. It
+  also needs `CALENDAR_SYNC_READ`, because the Reconnect button does.
+
+The rows never open the page of the provider, and they never hold the stored
+error. A shared mailbox gives no row, because a reader cannot sign in for it.
+The rows stay in the app: no push and no WhatsApp. The chat brief may name the
+card, with the address of the account. The bell drops the row on the next read
+after the sign-in. A card on My Day can stay for one minute, because the feed
+keeps its answer that long. `OWN_RECONNECT_ORGS`
+gates both sources, and the owner approves the flip after the preview (D218).
 
 ### 12.6 The urge (OB-19)
 
