@@ -295,6 +295,130 @@ async def test_the_console_disconnects_the_row_and_revokes(ns, app_engine) -> No
     assert again.status_code == 200 and _revoked(ns) == [S_REFRESH]
 
 
+# ── FLOW-4 (§2.11, AC9 to AC11): a reconnect keeps the organization ───────
+
+
+_TWO = [{"organization_id": "60001", "name": "A1"}, {"organization_id": "60002", "name": "A2"}]
+
+
+@pytest.fixture
+def flow4(ns, monkeypatch):
+    """The switch on for org A and org B, and a second token for a reconnect."""
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "api_reconnect_orgs", "*", raising=False)
+    return ns
+
+
+def _second_token(p: Any) -> None:
+    p.zoho.requests.clear()
+    p.zoho.token_body = {"access_token": S_ACCESS, "refresh_token": S_REFRESH_2,
+                         "expires_in": 3600, "api_domain": "https://www.zohoapis.in"}
+
+
+def _set_meta(p: Any, org: str, **meta: str) -> None:
+    import json
+
+    with p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE integration_connections SET provider_meta = provider_meta || "
+            "CAST(:m AS jsonb) WHERE organization_id = CAST(:o AS uuid) "
+            "AND provider = 'api:zoho_books'"), {"m": json.dumps(meta), "o": org})
+
+
+async def _off(p: Any, org: str, email: str) -> None:
+    (row,) = _rows(p, org)
+    res = await _call(p, _admin(email, org), "POST",
+                      f"/integrations/connections/api:zoho_books:{row.id}/disconnect")
+    assert res.json()["status"] == "disconnected", res.text
+
+
+async def test_flow4_disconnect_then_reconnect_keeps_the_organization_and_the_grant(
+        flow4, app_engine) -> None:  # noqa: F811
+    from acb_common.db import tenant_session
+    from gateway.connections import store
+
+    _assert_non_priv(app_engine)
+    flow4.books.organizations = [_TWO[1]]
+    assert (await _connect(flow4, flow4.org_a, ADMIN_A)).status_code == 302
+    _set_meta(flow4, flow4.org_a, grant="member")
+    (first,) = _rows(flow4, flow4.org_a)
+    await _off(flow4, flow4.org_a, ADMIN_A)
+    _second_token(flow4)
+    flow4.books.organizations = _TWO
+    res = await _connect(flow4, flow4.org_a, ADMIN_A)
+    assert res.headers["location"] == "/integrations?api_connected=zoho_books"
+    (row,) = _rows(flow4, flow4.org_a)
+    assert (row.id, row.status) == (first.id, "connected")
+    assert row.provider_meta["organization_id"] == "60002"
+    assert row.provider_meta["grant"] == "member"
+    assert _revoked(flow4) == [], "the disconnect revoked the old token before"
+    # The sealed blob holds the same grant, so a refresh does not undo it.
+    async with tenant_engine_scope(_app_dsn(flow4)), tenant_session(flow4.org_a) as db:
+        blob = await store.load_credential(db, flow4.org_a, "api:zoho_books", "integrations")
+        assert blob is not None and blob.refresh_token == S_REFRESH_2
+        assert blob.provider_meta["grant"] == "member"
+        await store.update_tokens(db, flow4.org_a, row.id, blob)
+    (after,) = _rows(flow4, flow4.org_a)
+    assert after.provider_meta == row.provider_meta
+
+
+async def test_flow4_a_save_of_another_admin_under_the_lock_is_not_overwritten(
+        flow4, app_engine) -> None:  # noqa: F811
+    """Two real sessions. The other one holds the connect lock while the
+    callback waits for it, and it commits another organization."""
+    import asyncio
+
+    _assert_non_priv(app_engine)
+    assert (await _connect(flow4, flow4.org_a, ADMIN_A)).status_code == 302
+    await _off(flow4, flow4.org_a, ADMIN_A)
+    _second_token(flow4)
+    flow4.books.organizations = _TWO
+    waits = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                 "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
+    other = flow4.admin_engine.connect()
+    try:
+        other.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                      {"k": f"api.connect:{flow4.org_a}:api:zoho_books"})
+        running = asyncio.create_task(_connect(flow4, flow4.org_a, ADMIN_A))
+        for _ in range(200):
+            with flow4.admin_engine.connect() as c:
+                if c.execute(waits).scalar():
+                    break
+            assert not running.done(), "the callback did not wait for the lock"
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the callback never reached the lock")
+        other.execute(text(
+            "UPDATE integration_connections SET status = 'connected', provider_meta = "
+            "provider_meta || '{\"organization_id\": \"60002\"}'::jsonb "
+            "WHERE organization_id = CAST(:o AS uuid) AND provider = 'api:zoho_books'"),
+            {"o": flow4.org_a})
+        other.commit()
+        res = await asyncio.wait_for(running, 30)
+    finally:
+        other.close()
+    assert "api_pick=" in res.headers["location"], "no person chose 60001, so the admin picks"
+    (row,) = _rows(flow4, flow4.org_a)
+    assert row.provider_meta["organization_id"] == "60002"
+    assert _revoked(flow4) == [], "the sheet needs the new token"
+
+
+async def test_flow4_the_row_of_org_a_never_decides_for_org_b(flow4, app_engine) -> None:  # noqa: F811
+    _assert_non_priv(app_engine)
+    flow4.books.organizations = [_TWO[1]]
+    assert (await _connect(flow4, flow4.org_a, ADMIN_A)).status_code == 302
+    await _off(flow4, flow4.org_a, ADMIN_A)
+    flow4.books.organizations = _TWO
+    res = await _connect(flow4, flow4.org_b, ADMIN_B)
+    pick = res.headers["location"].split("api_pick=", 1)[1]
+    seen = await _call(flow4, _admin(ADMIN_B, flow4.org_b), "GET",
+                       "/integrations/api/zoho_books", params={"pick": pick})
+    assert len(seen.json()["choices"]) == 2
+    assert seen.json()["previous_organization_id"] is None
+    assert _rows(flow4, flow4.org_b) == []
+
+
 def test_the_row_needs_no_new_migration() -> None:
     """The row fits migration 245: no CHECK names a provider or an app."""
     found = [p for p in sorted(_MIGRATIONS.glob("*.sql"))
