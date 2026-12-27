@@ -72,7 +72,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from email_ingestion.providers.base import ProviderRateLimited
-from gateway.routes.email.automation import mark_done, stale_labels
+from gateway.routes.email.automation import mark_done, own_labels, stale_labels
 from gateway.routes.email.core import _log, _tenant_session
 from sqlalchemy import text
 
@@ -469,7 +469,10 @@ async def _settle_here(
 ) -> _Plan | str:
     """Decide for each message, and repair the local rows of the ones that
     change. ``"busy"``, ``"newer"`` or ``"member"`` when nothing may go out.
-    The block holds the rows, so no sync writes between."""
+    The block holds the rows, so no sync writes between.
+
+    The block leaves the notes of the plan, before :func:`_send` sends it
+    (``own_labels``). The notes come after each UPDATE of a row."""
     async with _tenant_session() as db:
         if not await _hold(db, account_id, thread_id):
             return "busy"
@@ -501,6 +504,7 @@ async def _settle_here(
         for row in rows:
             await _settle_row(db, act, row, there.get(row.provider_message_id),
                               bool(third[row.id]), plan)
+        await own_labels.note_all(db, plan.send, account_id=account_id)
         return plan
 
 

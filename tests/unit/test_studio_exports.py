@@ -482,6 +482,42 @@ def test_the_store_closes_a_field_with_a_level():
     assert not terms(("item", "qty")).allows(gives, "item")
 
 
+def _marks(*keys, level=None):
+    """A version with a marked entry of *keys*. *level* is the level of ``qty``."""
+    qty = {"key": "qty", "type": "number", **({"sensitivity": level} if level else {})}
+    return {"objects": [{"name": "item", "label": "Item", "fields": [
+        {"key": "title", "type": "text"}, qty]}],
+        "exports": [{"object": "item", "fields": list(keys), "copy": True}]}
+
+
+def _held(*versions, levels=()):
+    return packages_store.CopyTerms(live=None, every=tuple(v["exports"] for v in versions),
+                                    levels=frozenset(levels))
+
+
+def test_a_publish_that_lowers_a_level_names_each_field_that_opens_for_a_copy():
+    """BRAIN-9e. The store held a level on `qty` until this publish, so no copy worked. Mutation:
+    ``newly_open`` judges the live version with the levels of after the sync -> red."""
+    live, after = _marks("title", level="personal"), _marks("title", "qty")
+    said = app_exports.newly_open([live], after, _held(live), _held(live, levels=[("item", "qty")]))
+    # `title` alone was marked before, and the level of `qty` is no part of that entry.
+    assert said == {"exported": [["item", "qty"]], "copied": [["item", "qty"]]}
+    both = _held(live, _marks("title", "qty"), levels=[("item", "qty")])
+    assert app_exports.newly_open([live], after, _held(live, _marks("title", "qty")), both)["copied"] == [
+        ["item", "qty"], ["item", "title"]]
+    same = _marks("title", "qty")
+    said = app_exports.newly_open([same], same, _held(same), _held(same, levels=[("item", "qty")]))
+    assert said == {"copied": [["item", "qty"], ["item", "title"]]}
+
+
+def test_a_level_of_the_new_version_stops_the_copy_before_the_store_holds_it():
+    """BRAIN-9e. A restore answers before the sync, so the store holds no level yet. Mutation:
+    ``newly_open`` drops the levels of *after* -> red."""
+    live, after = _marks("title", "qty"), _marks("title", level="personal")
+    assert app_exports.newly_open([live], after, _held(live)) == {
+        "copy_blocked": [["item", "qty", "level", "stops"]]}
+
+
 def test_only_the_operator_writes_the_flag():
     assert "STUDIO_APP_EXPORTS_ORGS" in PLATFORM_ENV_NAMES
 
