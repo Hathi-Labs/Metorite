@@ -1210,6 +1210,7 @@ A period that ends before the day gets "after this whole period" beside the day.
 12. A slow read gives null, the totals come, and the old time limit is back. Each other fault is an error.
 13. The tool gives one line with each address, its day and its state. It also covers a period that ended before the day, a null, and "and N more". It comes with rows and with none. A strange address or value breaks nothing, and an old gateway gives no line.
 14. The question of the task goes through the real route and the real tool, and the answer names the day.
+15. **Advisory: measured on 2026-12-27, with no fence.** The test data was two mailboxes of 56,000 mails each. The read took 4 to 6 ms for a mailbox with `import_since`. For a mailbox with `import_since` NULL it took 33 to 129 ms, or 4 ms when the oldest mail is in the inbox and Postgres has statistics. One read right after the load of the data ran into the limit of 2 seconds, and the key was null.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
 
