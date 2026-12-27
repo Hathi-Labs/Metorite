@@ -54,6 +54,7 @@ from acb_common.studio_access import (
     close_inputs,
     parse_access,
     rollup_withheld,
+    same_access,
     source_scope,
     withheld_keys,
 )
@@ -552,6 +553,25 @@ def with_levels(manifest: Any, levels: Levels) -> Any:
 
     objects = manifest.get("objects")
     return {**manifest, "objects": [obj(o) for o in objects]} if isinstance(objects, list) else manifest
+
+
+def as_installed(live: Any, installed: Any) -> Any:
+    """What a member of an install of the version *installed* reads now, as a manifest. It is *live*, less each
+    object that the install does not hold with the same ``access``, because the door refuses that one
+    (``studio_access.scope_for``), and less each field that it does not declare. The input does not change."""
+    if not isinstance(live, Mapping) or not isinstance(live.get("objects"), list):
+        return live
+    stored = {o.name: o.access for o in _raw_objects(live)}
+    held = {o.name: o for o in _raw_objects(installed)}
+    objects = []
+    for o in live["objects"]:
+        own = held.get(o.get("name")) if isinstance(o, Mapping) else None
+        if own is None or own.name not in stored or not same_access(own.access, stored[own.name]):
+            continue
+        keys = {f.key for f in own.fields}
+        objects.append({**o, "fields": [f for f in o.get("fields") or []
+                                        if isinstance(f, Mapping) and f.get("key") in keys]})
+    return {**live, "objects": objects}
 
 
 def raw_readers(manifest: Any, surface: str = SURFACE_APP) -> list[tuple[str, str, str]]:
