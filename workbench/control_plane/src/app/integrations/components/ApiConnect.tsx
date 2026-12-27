@@ -43,7 +43,6 @@ import { cardWithApps } from "../lib/connectResult";
 import { appNames, hasUsersList, usersKey } from "../lib/usedBy";
 import { useCachedResource } from "@/lib/useCachedResource";
 import {
-  API_CONNECT_LABEL,
   BOOKS_PROVIDER,
   CUSTOM_API_LINE,
   EMPTY_SALESFORCE_FORM,
@@ -54,8 +53,6 @@ import {
   SALESFORCE_STEPS,
   apiReturn,
   chatLaterLine,
-  apiRowState,
-  approveAgainLine,
   listedApis,
   pickErrorText,
   pickIsOver,
@@ -65,7 +62,6 @@ import {
   salesforceFormError,
   t1Apis,
   withoutApiReturn,
-  type ApiRowState,
   type BooksChoice,
   type BooksStatus,
   type ResultCard,
@@ -73,44 +69,43 @@ import {
   type SalesforceStatus,
   type UsedBy,
 } from "../lib/apiConnect";
-import { ConnectionState } from "./ConnectionList";
+import { connectionAct, type AttentionKeys, type ConnectionAct } from "../lib/connectionActs";
+import { viewHref } from "../lib/views";
+import { ActChip } from "./ConnectionList";
 import { productName } from "@/lib/brand";
 
 // ── The row of one T1 API ─────────────────────────────────────────────────
 
 export function ApiConnectorRow({
   connector,
-  state,
+  act,
   busy,
   disabled,
   error,
-  note,
   onConnect,
 }: {
   connector: Connector;
-  state: ApiRowState;
+  /** The one state and act of the connection (`connectionActs.ts`). */
+  act: ConnectionAct;
   busy?: boolean;
   disabled?: boolean;
   error?: string | null;
-  /** API-10a: the step that the row asks for, such as a new approval. */
-  note?: string;
   onConnect: () => void;
 }) {
   return (
     <li className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3" data-api-connector={connector.id}>
-      <div className="flex items-start gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <Icon name="Plug" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
+        {/* At phone width the button goes under the words, so neither is squeezed. */}
+        <div className="min-w-0 flex-1 basis-56">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-foreground">{connector.label}</span>
-            {state === "not_connected" ? null : (
-              <ConnectionState status={state === "connected" ? "connected" : "needs_reconnect"} />
-            )}
+            {act.chip ? <ActChip chip={act.chip} /> : null}
           </div>
           <p className="break-words text-xs text-muted-foreground">{connector.unlocks}</p>
-          {note ? (
-            <p className="break-words text-xs text-muted-foreground" data-approve-again="">
-              {note}
+          {act.line ? (
+            <p className="break-words text-xs text-muted-foreground" data-act-line="">
+              {act.line}
             </p>
           ) : null}
           {chatLaterLine(connector) ? (
@@ -120,15 +115,15 @@ export function ApiConnectorRow({
           ) : null}
         </div>
         <Button
-          variant={state === "connected" ? "secondary" : "primary"}
+          variant={act.kind === "manage" ? "secondary" : "primary"}
           size="sm"
-          icon={state === "connected" ? "RefreshCw" : "LogIn"}
+          icon={act.icon}
           loading={busy}
           disabled={disabled}
           onClick={onConnect}
-          data-api-connect={state}
+          data-api-connect={act.kind}
         >
-          {API_CONNECT_LABEL[state]}
+          {act.label}
         </Button>
       </div>
       {error ? (
@@ -163,6 +158,7 @@ export function ConnectApiBody({
   error,
   errorFor = BOOKS_PROVIDER,
   onConnect,
+  onManage,
   onCustom,
 }: {
   apis: readonly Connector[];
@@ -178,10 +174,15 @@ export function ConnectApiBody({
    */
   errorFor?: string;
   onConnect: (id: string) => void;
+  /** Go to the connections list. A live connection asks for no sign-in. */
+  onManage: () => void;
   onCustom: () => void;
 }) {
-  const rowState = (id: string): ApiRowState =>
-    id === BOOKS_PROVIDER ? apiRowState(status) : id === SALESFORCE_PROVIDER ? apiRowState(salesforce) : "not_connected";
+  const none: AttentionKeys = { attention: "none" };
+  const actOf = (c: Connector): ConnectionAct => {
+    const found = c.id === BOOKS_PROVIDER ? status : c.id === SALESFORCE_PROVIDER ? salesforce : null;
+    return (found && connectionAct(found, c.label, found.status !== null)) ?? connectionAct(none, c.label, false)!;
+  };
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -192,21 +193,20 @@ export function ConnectApiBody({
         <p>{CONNECT_ADMINS_NOTE}</p>
       </div>
       <ul className="flex flex-col gap-2" aria-label={`APIs that ${productName()} connects`}>
-        {listedApis(apis, salesforce).map((c) => (
+        {listedApis(apis, salesforce).map((c) => {
+          const act = actOf(c);
+          return (
           <ApiConnectorRow
             key={c.id}
             connector={c}
-            state={rowState(c.id)}
+            act={act}
             busy={busyId === c.id}
             disabled={busyId !== null && busyId !== c.id}
             error={busyId === null && c.id === errorFor ? error : null}
-            note={approveAgainLine(
-              c.id === BOOKS_PROVIDER ? status : c.id === SALESFORCE_PROVIDER ? salesforce : null,
-              c.label,
-            )}
-            onConnect={() => onConnect(c.id)}
+            onConnect={() => (act.kind === "manage" ? onManage() : onConnect(c.id))}
           />
-        ))}
+          );
+        })}
       </ul>
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <p className="text-xs text-muted-foreground">{CUSTOM_API_LINE}</p>
@@ -461,6 +461,10 @@ export function ConnectApiModal({
           busyId={busyId}
           error={error}
           onConnect={(id) => void connect(id)}
+          onManage={() => {
+            router.push(viewHref("connections", {}, true));
+            onClose();
+          }}
           onCustom={onCustom}
         />
       )}

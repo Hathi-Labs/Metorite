@@ -354,6 +354,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -453,7 +454,7 @@ from acb_common.studio_fields import (
     title_key_of,
     validate_record,
 )
-from acb_common.studio_flags import field_sensitivity_on, num_f8_org
+from acb_common.studio_flags import field_sensitivity_on, num_f8_org, search_meaning_on
 from acb_common.studio_manifest import LOGIC_NAME
 from acb_common.studio_query import Condition, Query, QueryError, parse_query
 from acb_common.studio_rules import (
@@ -523,6 +524,7 @@ from acb_common.studio_rules import (
 from acb_common.studio_sensitivity import (
     FieldRead,
     LevelObject,
+    chat_opened,
     export_problems,
     level_problems,
     opened,
@@ -530,6 +532,7 @@ from acb_common.studio_sensitivity import (
     rank,
     read_problems,
     readers,
+    search_problems,
 )
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -1777,7 +1780,11 @@ async def set_field_level(db: Any, object_id: str, key: str, level: str) -> bool
     ⚠️ Only the sync calls it, after :func:`_plan_levels` checked the
     package. A raise always passes. A lower level raises :class:`ObjectStoreError`
     while the object holds a record or change history. The locks are those of
-    :func:`set_field_hot`. Answers False when the bound org holds no such field."""
+    :func:`set_field_hot`. Answers False when the bound org holds no such field.
+
+    BRAIN-10a: a level above normal deletes the vectors of the field, with the flag of
+    the search on or off. ⚠️ The delete comes AFTER the update. The update waits for
+    each open :func:`write_record_vector` of the field, and the delete then sees its row."""
     oid = _uuid(object_id, "object_id")
     await _lock_org(db)
     row = (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first()
@@ -1792,7 +1799,78 @@ async def set_field_level(db: Any, object_id: str, key: str, level: str) -> bool
         await db.execute(text(_SET_SPEC_SQL), {
             "oid": oid, "key": key, "spec": json.dumps(spec, ensure_ascii=False)})
         await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
+    if level != NORMAL:
+        await db.execute(text(_DROP_VECTORS_SQL), {"oid": oid, "key": key})
     return True
+
+
+#: BRAIN-10a. The numbers of one vector, as the column ``studio_record_vectors.embedding``.
+VECTOR_DIMS = 1536
+_DROP_VECTORS_SQL = (
+    f"DELETE FROM studio_record_vectors WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND field_key = :key"
+)
+#: The field row, while its level is normal. A level that this code does not know is not
+#: ``normal``, so it closes the field, as ``studio_fields.stored_level`` does. After a wait
+#: for a raise, Postgres tests the WHERE again on the new row.
+_SHARE_NORMAL_FIELD_SQL = (
+    f"SELECT 1 FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND key = :key "
+    f"AND COALESCE(spec ->> 'sensitivity', '{NORMAL}') = '{NORMAL}' FOR SHARE"
+)
+#: The org row, first. The insert takes this lock for its foreign key. An org purge locks the
+#: org and then its fields, so a write with the field first would close a circle with it.
+_SHARE_ORG_SQL = f"SELECT 1 FROM organization WHERE id = {_BOUND_ORG} FOR KEY SHARE"
+#: SKIP LOCKED: this write holds the field row, so it never waits for a record that a delete
+#: holds. ⚠️ An edit takes a weaker lock, so an open edit stops nothing here: this statement
+#: reads the committed text, and the edit commits its new text after it.
+_PUT_VECTOR_SQL = (
+    "INSERT INTO studio_record_vectors "
+    "(object_id, record_id, field_key, content_md5, embedding, embedded_at) "
+    "SELECT r.object_id, r.id, CAST(:key AS text), CAST(:md5 AS text), "
+    "CAST(:vec AS vector), now() FROM studio_records r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) "
+    "AND r.id = CAST(:rid AS uuid) "
+    "AND md5(r.data ->> CAST(:key AS text)) = CAST(:md5 AS text) FOR KEY SHARE SKIP LOCKED "
+    "ON CONFLICT (organization_id, object_id, record_id, field_key) DO UPDATE SET "
+    "content_md5 = EXCLUDED.content_md5, embedding = EXCLUDED.embedding, "
+    "embedded_at = EXCLUDED.embedded_at, failures = 0, failed_at = NULL RETURNING 1"
+)
+
+
+async def write_record_vector(db: Any, *, object_id: str, record_id: str, key: str,
+                              content_md5: str, embedding: Sequence[float]) -> bool:
+    """BRAIN-10a. Store the finished vector *embedding* of the field *key* of one record.
+    It is the one writer of a vector. It makes no embed call and reads no flag.
+
+    *content_md5* is ``md5(data ->> key)`` of the text that the caller read before the embed.
+    Answers False, and writes nothing, when the field is gone or has a level above normal,
+    or when the record is gone, goes now, or holds another text. The next sweep tries again.
+
+    ⚠️ **True does not mean current.** An edit that is open during this write commits its text
+    after it. A later edit does the same. Only a compare of ``content_md5`` with the md5 of
+    the text of now shows a stale vector, so each reader makes it.
+
+    ⚠️ **The locks, in the order of an org purge.** The org row ``FOR KEY SHARE``, which waits
+    for a delete of the org only. Then the field row ``FOR SHARE``, so a raise of the level
+    waits for this transaction, or this write sees the raise. Each of the two waits has the
+    bound of the org lock, and past it :class:`StoreBusy` ends the caller's transaction. Then
+    the record ``FOR KEY SHARE``, with no wait. So this write waits for a field only while it
+    holds the org row, and a purge of the org locks that row before the field. No publish,
+    migration, record write or purge can deadlock with it. That holds for ONE vector in one
+    transaction, with no lock before it: commit after each call."""
+    oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
+    vec = [float(x) for x in embedding]
+    if len(vec) != VECTOR_DIMS or not all(map(math.isfinite, vec)) or not any(vec):
+        raise ObjectStoreError(f"A vector is {VECTOR_DIMS} finite numbers, and not all are 0.")
+    async with bounded_wait(db, ORG_LOCK_WAIT_MS):
+        if (await db.execute(text(_SHARE_ORG_SQL))).first() is None:
+            return False
+        if (await db.execute(text(_SHARE_NORMAL_FIELD_SQL), {"oid": oid, "key": key})).first() is None:
+            return False
+    return (await db.execute(text(_PUT_VECTOR_SQL), {
+        "oid": oid, "rid": rid, "key": key, "md5": content_md5,
+        "vec": json.dumps(vec)})).first() is not None
 
 
 async def drop_object(db: Any, object_id: str) -> bool:
@@ -2036,6 +2114,9 @@ class SyncResult:
     #: and the new level).
     revealed: tuple[tuple[str, str, str], ...] = ()
     lowered: tuple[tuple[str, str, str, str], ...] = ()
+    #: Task 6886. Each sensitive field that a role now reads in the AI chat too: the object, the role and the
+    #: key (``studio_sensitivity.chat_opened``).
+    chat_readers: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -2057,6 +2138,8 @@ class _Item:
     add: list[Mapping[str, Any]] = dc_field(default_factory=list)
     heat: list[tuple[str, bool]] = dc_field(default_factory=list)
     set_rules: bool = False
+    #: BRAIN-10a. The fields of ``search`` that the search by meaning may read, or None.
+    semantic: tuple[str, ...] | None = None
     #: C8a. The grants of the manifest, or None for an open object.
     access: tuple[Grant, ...] | None = None
     set_access: bool = False
@@ -2069,6 +2152,8 @@ class _Item:
     #: SHARE-2c-2. The new pairs of a role and a key, and the key, the old and the new level of a lower one.
     revealed: list[tuple[str, str]] = dc_field(default_factory=list)
     lowered: list[tuple[str, str, str]] = dc_field(default_factory=list)
+    #: Task 6886. The new pairs of a role and a key of the AI chat.
+    chat: list[tuple[str, str]] = dc_field(default_factory=list)
 
 
 async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
@@ -2347,7 +2432,17 @@ def _read_entry(entry: Any, problems: list[SyncProblem],
         problems.append(SyncProblem(STORE_REFUSED, clean, message=str(exc)))
         return None
     return _Item(clean, label, raw_fields, fields, raw_rules, rules, access=access,
-                 append_only=append_only, writer=writer)
+                 append_only=append_only, writer=writer, semantic=_semantic_keys(entry))
+
+
+def _semantic_keys(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """BRAIN-10a. The keys of ``search.fields`` of one object, or None with no ``search``.
+    A2 owns the shape. A ``search`` of another shape still counts, so the flag refuses it."""
+    search = entry.get("search")
+    if search is None:
+        return None
+    keys = search.get("fields") if isinstance(search, Mapping) else None
+    return tuple(k for k in (keys if isinstance(keys, list) else ()) if isinstance(k, str))
 
 
 def manifest_object(entry: Mapping[str, Any], stored: StudioObject | None
@@ -2574,6 +2669,9 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
     filter, sort, group or measure a ``restricted`` field, also when only the
     stored level says so (SHARE-2c-2).
 
+    BRAIN-10a: each ``search`` of an object needs ``STUDIO_SEARCH_MEANING_ORGS``, also when
+    an earlier version had it. No field of it may have a level, declared, computed or stored.
+
     *held* names the objects whose records a migration lifted before the sync (STU-MCP
     S3b). Such an object holds values, although its table is empty now."""
     def refuse(name: str, key: str, message: str) -> None:
@@ -2612,16 +2710,23 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
             for f in lower:
                 refuse(it.name, f.key, _LOWERED.format(
                     key=f.key, name=it.name, old=stored[f.key]))
-    for problem in (*level_problems(objects), *export_problems(objects, exports)):
+    semantic = {it.name: it.semantic for it in items if it.semantic is not None}
+    if semantic and not search_meaning_on((await db.execute(text(_BOUND_ORG_SQL))).scalar_one()):
+        problems.extend(SyncProblem(
+            SENSITIVITY_REFUSED, name, message="Your organization cannot use `search` of an object "
+            f"yet. Remove `search` of `{name}`.") for name in semantic)
+    for problem in (*level_problems(objects), *export_problems(objects, exports),
+                    *search_problems(objects, semantic)):
         refuse(problem.object, problem.field, problem.message)
     levels = package_levels(objects)
     for read, said in read_problems(reads, levels):
         refuse(read.object, read.field, f"{said} It is at `{read.path}`.")
     # The rights before and after, not the text of the grants: an object that turns open, or a `hide` that
     # goes, opens a field too, and a computed field with it.
-    before = readers([LevelObject(it.name, (), it.row.constraints, it.row.access)
-                      for it in items if it.row is not None], {o.name: o.stored for o in objects})
-    after = readers(objects, levels)
+    old = [LevelObject(it.name, (), it.row.constraints, it.row.access) for it in items if it.row is not None]
+    stored_levels = {o.name: o.stored for o in objects}
+    before, after = readers(old, stored_levels), readers(objects, levels)
+    chat = chat_opened(old, stored_levels, objects, levels)
     for it, obj in zip(items, objects, strict=True):
         # A new field takes its declared level from `define_object` or `add_field`.
         it.levels = [(f.key, levels[it.name][f.key]) for f in it.fields
@@ -2629,6 +2734,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         it.lowered = [(k, obj.stored[k], level) for k, level in it.levels
                       if rank(level) < rank(obj.stored.get(k, NORMAL))]
         it.revealed = opened(before.get(it.name, set()), after[it.name])
+        it.chat = chat[it.name]
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).
@@ -2891,7 +2997,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
         tuple(done.accessed), tuple(done.optioned), tuple(done.levelled),
         tuple((it.name, role, key) for it in items for role, key in it.revealed),
-        tuple((it.name, *row) for it in items for row in it.lowered))
+        tuple((it.name, *row) for it in items for row in it.lowered),
+        tuple((it.name, role, key) for it in items for role, key in it.chat))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
@@ -9247,6 +9354,9 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
       names a field that is not there.
     - A field that has a level now leaves ``exports`` (BRAIN-9a). The door gives no such
       field to another app, so the export must not stop an undo.
+    - A field that has a level now leaves ``search`` (BRAIN-10a), and so does an object that is
+      not in ``shell.search``. The version keeps the rest. The sync of a restore gets no
+      ``search``, so a flag that is off now never stops an undo. The sweep reads the flag.
     - A field with a stored level declares it (S3f). Then ``packages_store.declared_levels``,
       which reads the versions only, never gives a lower level than the store."""
     held = {r.name: r for r in rows}
@@ -9292,6 +9402,8 @@ def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[
     synced = [e if (row := held.get(e["name"])) is None else {**e, "fields": [
         _fit_hot(f, next((x for x in row.fields if x.key == f["key"]), None),
                  (row.name, f["key"]) in needs) for f in e["fields"]]} for e in synced]
+    synced = [{k: v for k, v in e.items() if k != "search"} for e in synced]
+    entries = _fit_search(manifest, entries, rows)
     fitted = {**manifest, "objects": entries, **({"roles": roles} if roles else {})}
     if manifest.get("exports"):
         fitted["exports"] = _fit_exports(manifest["exports"], entries, rows)
@@ -9339,6 +9451,24 @@ def _fit_exports(exports: Sequence[Mapping[str, Any]], entries: Sequence[Mapping
         left = [k for k in e["fields"] if own.get(k) == NORMAL]
         if left:
             out.append({**e, "fields": left})
+    return out
+
+
+def _fit_search(manifest: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """BRAIN-10a. The *entries* of an old version, each ``search`` less the fields that have a
+    level now or that its entry does not declare. A ``search`` with no field left goes, and so
+    does one of an object outside ``shell.search``: a ledger can bring it from another version."""
+    if not any(e.get("search") for e in entries):
+        return [dict(e) for e in entries]
+    levels = _entry_levels(entries, rows)
+    listed = (manifest.get("shell") or {}).get("search") or []
+    out = []
+    for e in entries:
+        keys = _semantic_keys(e) if e["name"] in listed else None
+        left = [k for k in keys or () if levels.get(e["name"], {}).get(k) == NORMAL]
+        kept = {k: v for k, v in e.items() if k != "search"}
+        out.append({**kept, "search": {**e["search"], "fields": left}} if left else kept)
     return out
 
 

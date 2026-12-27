@@ -125,16 +125,16 @@ def test_the_group_is_on_the_JOB_and_not_the_workflow(parsed: dict) -> None:
     "cancelled" reads like tidy supersession rather than like a fault.
 
     CIV-4 gives `test` a group of its own, and only that one group. The next
-    section pins it. `lint` and `publish-release` still have none.
+    section pins it. `release-commit` and `publish-release` still have none.
     """
     assert parsed.get("concurrency") is None, (
         "deploy.yml declares concurrency at WORKFLOW level. That queues — and "
-        "then cancels — `lint`, `test` and `publish-release` too. None of them "
+        "then cancels — `release-commit`, `test` and `publish-release` too. None of them "
         "touch the box, and `publish-release` is how a box that cannot be "
         "reached inbound still learns what to converge on. Put the group on the "
         "`deploy` job."
     )
-    for job in ("lint", "publish-release"):
+    for job in ("release-commit", "publish-release"):
         assert "concurrency" not in parsed["jobs"][job], (
             f"`{job}` must not be serialised behind a deploy — it never touches "
             "the box"
@@ -889,7 +889,7 @@ def test_the_r8_jobs_read_the_planned_conditions(parsed: dict) -> None:
     jobs = parsed["jobs"]
     assert jobs[R8_SUITE]["if"] == f"${{{{ {R8_RELEASE} }}}}"
     # CIV-30: each shard checks out the release commit.
-    assert jobs[R8_SUITE]["needs"] == ["lint", "release-commit"]
+    assert jobs[R8_SUITE]["needs"] == "release-commit"
     # `!cancelled()`: a failed or skipped shard must turn the gate red, and a
     # cancelled run must not ship. Task 6915: it reads the unit shards
     # too, so one job stands between all shards and the clock.
@@ -1242,7 +1242,7 @@ def test_the_r8_cover_step_runs_after_the_unit_run_and_only_on_its_success(parse
 
 def test_the_r8_cover_step_leaves_the_jobs_alone(parsed: dict) -> None:
     jobs = parsed["jobs"]
-    assert jobs["test"]["needs"] == ["lint", "release-commit"]
+    assert jobs["test"]["needs"] == "release-commit"
     assert jobs["test"]["if"] == "${{ !inputs.skip_tests }}"
     assert "ci_batch_checks" not in str(jobs[R8_SUITE]), "the R8 shards keep their own design"
 

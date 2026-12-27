@@ -3727,6 +3727,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-6.md.
     studio_search_default_orgs: str = ""
 
+    # BRAIN-10a (task 6771): STUDIO_SEARCH_MEANING_ORGS lists the org ids where
+    # a publish may opt an object in to the search by meaning (`search` of an
+    # object). The text of each named field then goes to the vendor of the
+    # embeddings. `*` opens every org. Empty opens none, and a publish with the
+    # key is refused. It also needs STUDIO_ORGS, STUDIO_SEARCH_ORGS and
+    # STUDIO_FIELD_SENSITIVITY_ORGS. Reader:
+    # `acb_common.studio_flags.search_meaning_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-10.md.
+    studio_search_meaning_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and
