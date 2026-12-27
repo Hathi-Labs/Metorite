@@ -13,6 +13,7 @@ project-docs/specs/note_taker_app.md §3.6).
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +87,8 @@ class SummaryRunModel(BaseModel):
     error: str | None = None
     created_at: str | None = None
     finished_at: str | None = None
+    #: The run still reads queued or running, and no job works on it any more.
+    stalled: bool = False
 
 
 class MeetingListItem(BaseModel):
@@ -262,12 +265,28 @@ def row_to_recording(r: Any) -> RecordingModel:
     )
 
 
+#: Task 6836: a gateway restart kills a job and leaves its run "running" for ever.
+#: The slowest real run is under this: the vendor client stops at 100 minutes, and
+#: the speaker pass at 10. A shorter time could pay for one recording twice.
+RUN_STALLED_AFTER = timedelta(hours=2)
+
+
+def run_is_stalled(status: str, created_at: Any) -> bool:
+    """Whether a run is active by its row and too old for a job to still work on it."""
+    return (
+        status in ("queued", "running")
+        and created_at is not None
+        and datetime.now(UTC) - created_at > RUN_STALLED_AFTER
+    )
+
+
 def row_to_run(r: Any) -> SummaryRunModel:
     return SummaryRunModel(
         id=str(r.id), kind=r.kind, status=r.status, stage=r.stage,
         chunk_done=r.chunk_done or 0, chunk_total=r.chunk_total or 0,
         model=r.model, error=r.error, created_at=_iso(r.created_at),
         finished_at=_iso(r.finished_at),
+        stalled=run_is_stalled(r.status, r.created_at),
     )
 
 

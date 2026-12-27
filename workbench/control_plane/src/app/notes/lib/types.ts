@@ -71,6 +71,8 @@ export interface SummaryRun {
   error: string | null;
   created_at: string | null;
   finished_at: string | null;
+  /** The row reads active, and no job works on it (see lib/runState.ts). */
+  stalled?: boolean;
 }
 
 export interface Attendee {
@@ -186,6 +188,7 @@ export interface MeetingEvent {
     chunk_done: number;
     chunk_total: number;
     error: string | null;
+    stalled?: boolean;
   }[];
 }
 

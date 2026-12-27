@@ -21,6 +21,7 @@ from gateway.routes.notes.core import (
     _tenant_session,
     require_owned_meeting,
     router,
+    run_is_stalled,
 )
 from sqlalchemy import text
 
@@ -44,7 +45,7 @@ async def _snapshot(meeting_id: str) -> dict | None:
         runs = (
             await db.execute(
                 text(
-                    "SELECT kind, status, stage, chunk_done, chunk_total, error "
+                    "SELECT kind, status, stage, chunk_done, chunk_total, error, created_at "
                     "FROM summary_run WHERE meeting_id=:id "
                     "ORDER BY created_at DESC LIMIT 4"
                 ),
@@ -63,6 +64,7 @@ async def _snapshot(meeting_id: str) -> dict | None:
                 "chunk_done": r.chunk_done,
                 "chunk_total": r.chunk_total,
                 "error": r.error,
+                "stalled": run_is_stalled(r.status, r.created_at),
             }
             for r in runs
         ],

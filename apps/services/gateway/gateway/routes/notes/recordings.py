@@ -21,6 +21,7 @@ from gateway.routes.notes.core import (
     load_owned_meeting,
     media_dir,
     router,
+    run_is_stalled,
 )
 from gateway.routes.notes.pipeline import run_transcription
 from pydantic import BaseModel
@@ -385,6 +386,34 @@ async def retranscribe(
         order = {"mixed": 0, "upload": 1, "mic": 2, "system": 3}
         best = sorted(rows, key=lambda r: order.get(r.channel, 9))[0]
         recording_id = str(best.id)
+        # Task 6836. The status write comes first: it locks the meeting row, so two
+        # clicks at once make one run. A refusal rolls it back.
+        await db.execute(
+            text("UPDATE meeting SET status='processing' WHERE id=:id"),
+            {"id": meeting_id},
+        )
+        active = (
+            await db.execute(
+                text(
+                    "SELECT id, status, created_at FROM summary_run WHERE "
+                    "meeting_id=:id AND kind='transcribe' "
+                    "AND status IN ('queued','running')"
+                ),
+                {"id": meeting_id},
+            )
+        ).fetchall()
+        if any(not run_is_stalled(r.status, r.created_at) for r in active):
+            raise HTTPException(
+                status_code=409, detail="This recording is being transcribed now."
+            )
+        for r in active:
+            await db.execute(
+                text(
+                    "UPDATE summary_run SET status='failed', finished_at=now(), "
+                    "error='The server restarted during this run.' WHERE id=:id"
+                ),
+                {"id": str(r.id)},
+            )
         run_row = (
             await db.execute(
                 text(
@@ -394,10 +423,6 @@ async def retranscribe(
                 {"mid": meeting_id},
             )
         ).fetchone()
-        await db.execute(
-            text("UPDATE meeting SET status='processing' WHERE id=:id"),
-            {"id": meeting_id},
-        )
 
     run_id = str(run_row.id)
     _log.info("notes.retranscribe", meeting_id=meeting_id, recording_id=recording_id)

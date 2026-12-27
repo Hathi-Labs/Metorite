@@ -20,6 +20,7 @@ import MeetingOutcomes from "../../components/MeetingOutcomes";
 import MeetingPrep from "../../components/MeetingPrep";
 import { speakerAvatar, speakerText } from "../../lib/speakers";
 import { isHeldAction } from "../../lib/held";
+import { canRetranscribe, failureWords, isBusy, isStalled } from "../../lib/runState";
 import {
   approveAllActions,
   audioUrl,
@@ -357,15 +358,10 @@ export default function MeetingPage({
     }
   }
 
-  const summaryRun = meeting?.runs.find((r) => r.kind === "summary");
-  const transcribeRun = meeting?.runs.find((r) => r.kind === "transcribe");
-  // Busy reads the meeting's OWN runs too, not just SSE snapshots — a
-  // regenerate creates a queued run the stream may never report (it closes
-  // once terminal), and this flag is what drives the poll fallback below.
-  const busy =
-    meeting?.status === "processing" ||
-    progress?.runs.some((r) => r.status === "queued" || r.status === "running") ||
-    meeting?.runs.some((r) => r.status === "queued" || r.status === "running");
+  // This flag also drives the poll fallback below.
+  const busy = isBusy(meeting, progress?.runs);
+  const stalled = isStalled(meeting, busy);
+  const canRetry = canRetranscribe(meeting, busy);
 
   // Poll while the pipeline works. The SSE stream is the fast path, but it
   // dies silently (proxy blip, terminal-then-regenerate); this is the
@@ -752,17 +748,30 @@ export default function MeetingPage({
             </div>
           )}
 
-          {meeting?.status === "failed" && !botFailed && (
+          {/* A failed notetaker has its own card above. This one still shows when
+              it left audio behind, because only this one can try again. */}
+          {(stalled || (meeting?.status === "failed" && (!botFailed || canRetry))) && (
             <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4">
               <p className="text-sm font-semibold text-destructive">
-                Pipeline failed
+                {stalled ? "Transcription stopped" : "Transcription failed"}
               </p>
-              <p className="text-xs text-muted-foreground mt-1 font-mono break-all">
-                {summaryRun?.error ??
-                  transcribeRun?.error ??
-                  bot?.error ??
-                  "No error detail recorded."}
+              <p className="text-xs text-muted-foreground mt-1 break-words">
+                {stalled
+                  ? "The server restarted during the transcription. The recording is saved."
+                  : failureWords(meeting) ?? bot?.error ?? "No error detail recorded."}
               </p>
+              {canRetry && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="RefreshCw"
+                  className="mt-3"
+                  loading={retranscribing}
+                  onClick={() => void onRetranscribe()}
+                >
+                  Re-transcribe
+                </Button>
+              )}
             </div>
           )}
 
@@ -831,18 +840,16 @@ export default function MeetingPage({
                         This transcript doesn&apos;t show who said what. You can
                         re-transcribe the recording to try again.
                       </p>
-                      <button
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon="RefreshCw"
+                        loading={retranscribing}
+                        disabled={busy}
                         onClick={() => void onRetranscribe()}
-                        disabled={retranscribing || busy}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted tech-transition disabled:opacity-60"
                       >
-                        {retranscribing ? (
-                          <Icon name="Loader2" className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Icon name="RefreshCw" className="w-3 h-3" />
-                        )}
                         Re-transcribe
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 </div>
