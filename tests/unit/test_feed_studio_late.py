@@ -385,10 +385,10 @@ def test_the_budgets_fit_in_the_limit_of_one_provider() -> None:
 
 
 def test_one_helper_holds_the_check_of_a_timer() -> None:
-    """The bell and the late read share :func:`_open_timer`, with no copy."""
+    """The bell and the late read share :func:`_open_timers`, with no copy."""
     for reader in (objects_store.timers_soon, objects_store.late_records):
         source = inspect.getsource(reader)
-        assert "_open_timer(" in source
+        assert "_open_timers(" in source
         for step in ("_bell_reach(", "maybe_hidden(", "check_rules_fit(", "_view("):
             assert step not in source, (reader.__name__, step)
     # The new module writes no SQL.

@@ -412,6 +412,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
+    # OB-16a (onboarding.md): the orgs whose members get the Reconnect rows on
+    # My Day. The owner approves the flip, so only the operator writes it.
+    "OWN_RECONNECT_ORGS",
     # WS-17 SG-2: the orgs whose mailboxes may use a layout signature. It
     # changes the signature of each send, so only the operator writes it. The
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that

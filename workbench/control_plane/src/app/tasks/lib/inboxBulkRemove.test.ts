@@ -142,6 +142,19 @@ describe("a mixed selection is one act", () => {
     expect(purged()).toEqual([]);
   });
 
+  it("counts the board rows as processed, and Undo takes the count back", async () => {
+    useTaskStore.setState({ processedThisSession: 4 });
+    press([mine, board], ["mine", "board"]);
+    expect(state().processedThisSession).toBe(5);
+    state().undoLastChange();
+    expect(state().processedThisSession).toBe(4);
+    await flush();
+    // The bulk path of board rows only counts the same.
+    press([board], ["board"]);
+    expect(state().processedThisSession).toBe(5);
+    useTaskStore.setState({ processedThisSession: 0 });
+  });
+
   it("purges my rows only, when the window closes", async () => {
     press([mine, board], ["mine", "board"]);
     state().dismissUndo();

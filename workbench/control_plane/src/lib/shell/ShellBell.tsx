@@ -53,6 +53,7 @@ import NavBadge from "@/components/NavBadge";
 import Button from "@/components/ui/Button";
 import Modal, { type ModalPlacement } from "@/components/ui/Modal";
 import { onClear } from "@/lib/dataCache";
+import { announceInAppLink } from "@/lib/inAppLink";
 
 import { usePanelHeld } from "./panelHold";
 import { cardsFor, seesApprovals } from "./myDay";
@@ -410,7 +411,12 @@ export function BellPanel({
         className="flex min-h-0 flex-1 flex-col"
         onClick={(e) => {
           // A row is a link to its app. The panel goes with the member.
-          if ((e.target as Element).closest("a[href]")) onClose();
+          const link = (e.target as Element).closest("a[href]");
+          if (!link) return;
+          // The page of the link may be open already, with the same address. So
+          // it hears the click, as it hears the click of a chat link.
+          if (!e.metaKey && !e.ctrlKey && !e.shiftKey) announceInAppLink(link.getAttribute("href") ?? "");
+          onClose();
         }}
       >
         <div className="min-h-0 flex-1 overflow-y-auto p-2">

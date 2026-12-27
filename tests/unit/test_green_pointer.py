@@ -67,7 +67,7 @@ TESTED_REF = "${{ needs.tip.outputs.tested }}"
 BATCH = WORKFLOW.parent / "unit-batch.yml"
 #: Every job that builds, tests, gates or deploys the release, and checks out.
 RELEASE_JOBS = {
-    "lint", "test", "r8-suite", "r8-gate", "publish-release",
+    "lint", "test", "r8-suite", "release-gate", "publish-release",
     "deploy", "pull-delivery", "chat-smoke", "release-record",
     # Task 6303: the workbench type check of the release commit.
     "workbench-types",
@@ -75,7 +75,7 @@ RELEASE_JOBS = {
 #: The jobs of a push only. Neither builds nor ships a release.
 PUSH_ONLY = {"publish-staging", "mark-green"}
 #: Release jobs that check out nothing. `smoke` names the commit in its log.
-NO_CHECKOUT = {"release-hold", "release-window", "smoke"}
+NO_CHECKOUT = {"release-hold", "smoke"}
 RESOLVER = "release-commit"
 MARK = "mark-green"
 MARK_STEP = "Move green/main forward to the tested commit"
@@ -435,7 +435,12 @@ def test_the_header_names_each_job_that_the_skew_reaches(parsed: dict) -> None:
                if name in RELEASE_JOBS - {"test"}}
     reached["test"] = set().union(*(_tree_scripts(j) for j in _batch_jobs().values()))
     reached = {name: found for name, found in reached.items() if found}
-    assert {"test", "r8-gate", "deploy", "release-record"} <= set(reached)
+    # Task 6915: the gate runs scripts/ci_batch_checks.sh, and that file runs
+    # three scripts of the release tree.
+    called = (WORKFLOW.parents[2] / "scripts" / "ci_batch_checks.sh").read_text(encoding="utf-8")
+    reached["release-gate"] |= _tree_scripts({"steps": [{"run": called}]})
+    assert "scripts/affected_tests.py" in reached["release-gate"]
+    assert {"test", "release-gate", "deploy", "release-record"} <= set(reached)
     for name, found in reached.items():
         row = re.search(rf"^#   {re.escape(name)} +(.*(?:\n#    {{5,}}.*)*)", block, re.M)
         assert row, f"the CIV-30b header does not name the job {name}"
@@ -483,6 +488,19 @@ def test_no_release_step_reads_the_run_commit(parsed: dict, event: str) -> None:
             assert "if" in step and not _gh_eval(step["if"], github, {"nightly": True}), (
                 f"{name} / {step.get('name') or step.get('uses')} reads the run commit on a release"
             )
+
+
+def test_one_release_step_reads_the_commit_of_the_workflow(parsed: dict) -> None:
+    """Task 6915. The gate takes two scripts from the commit of the workflow
+    file, because an older release tree does not hold them. They are glue, as
+    the steps are. Nothing else on the release may read that commit."""
+    readers = [(name, s.get("name")) for name, job in parsed["jobs"].items() for s in job.get("steps", [])
+               if "workflow_sha" in _release_step_text(s)]
+    assert readers == [("release-gate", "Take the check scripts of this workflow's commit")]
+    step = _step(parsed, *readers[0])
+    shown = re.findall(r'git show "\$\{GATE_SHA\}:([^"]+)" > "\$RUNNER_TEMP/', step["run"])
+    assert shown == ["scripts/ci_batch_checks.sh", "scripts/batch_verdict.py"]
+    assert step["run"].count("${GATE_SHA}:scripts/") == len(shown), "each read goes to a file outside the release tree"
 
 
 def test_the_deploy_path_names_the_release_commit(parsed: dict) -> None:
@@ -643,7 +661,7 @@ def test_a_read_with_no_exact_green_main_line_holds_the_release(
 # tests/fences.json (`r8` key). Before CIV-33c-2 the lists sat in deploy.yml,
 # so a release commit with no `r8` key is read the old way.
 
-GUARD_JOB = "r8-gate"
+GUARD_JOB = "release-gate"
 GUARD_STEP = "The R8 suites ran, and no fence skipped"
 _FENCES = WORKFLOW.parents[2] / "tests" / "fences.json"
 _BS = chr(92)

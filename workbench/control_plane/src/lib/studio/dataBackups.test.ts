@@ -124,13 +124,14 @@ describe("the prepared version at the press of Publish (S3d)", () => {
 
 describe("who sees what after a restore (S3f, task 6864)", () => {
   const RESTORE = {
-    sync: { revealed: [["case", "hr", "pay"], ["case", "*", "iban"]], lowered: [] }, closed_objects: ["staff"],
+    sync: { revealed: [["case", "hr", "pay"], ["case", "*", "iban"]], lowered: [], chat_readers: [["case", "hr", "note"]] }, closed_objects: ["staff"],
     labels: { case: "Case", staff: "Staff" }, live_version: 4, more_roles: [["case", "total"]],
   };
   it("names each role and field before the press", async () => {
     const f = answers([200, { ...RAW, restore: RESTORE }]);
     expect(await readRestore("p", "b1", f)).toEqual({
       opens: ["The role «hr» will read the field «pay» in «Case».", "Every member who reaches the app will read the field «iban» in «Case».",
+        "The role «hr» will read the field «note» in «Case» in the AI chat too.",
         "A member with more than one role will read the field «total» in «Case»."],
       backupId: "b1", liveVersion: 4,
       closes: ["«Staff» closes: a person with no role for it no longer sees its records."],
@@ -166,6 +167,7 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
     expect(end.kind === "done" && doneLine(end.done)).toBe(
       "The backup is back, as version 5. The role «hr» reads the field «pay» in «Case» now."
       + " Every member who reaches the app reads the field «iban» in «Case» now."
+      + " The role «hr» reads the field «note» in «Case» in the AI chat too now."
       + " A member with more than one role reads the field «total» in «Case» now."
       + " «Staff» closed: a person with no role for it no longer sees its records.");
   });
