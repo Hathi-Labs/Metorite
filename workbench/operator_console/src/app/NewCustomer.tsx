@@ -2,7 +2,13 @@
 
 import { useState } from "react";
 import { slugProblem, suggestSlug } from "@/lib/slug";
-import { mintedKeyFrom, type MintedKey } from "@/lib/provision";
+import {
+  alreadyThere,
+  mintedKeyFrom,
+  refusalWordsOf,
+  tenantOutcomeFrom,
+  type MintedKey,
+} from "@/lib/provision";
 import { brand, signInPlace } from "@/lib/brand";
 
 // The "create a new customer" ACTION on the customers list. Create-only: it
@@ -37,8 +43,12 @@ async function post(path: string, body: unknown): Promise<Result> {
 
 export default function NewCustomer({
   defaultDeploymentLabel,
+  bothPlanes = false,
 }: {
   defaultDeploymentLabel: string;
+  /** SGN-8: the create makes the company in the app too. The server page reads
+   *  the flag, because this file cannot. Off draws the panel of before. */
+  bothPlanes?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [slug, setSlug] = useState("");
@@ -119,13 +129,43 @@ export default function NewCustomer({
   }
 
   if (done) {
+    // SGN-8. Null when the answer says nothing about the app: the flag is off.
+    const tenant = bothPlanes && result ? tenantOutcomeFrom(result.text) : null;
+    const repeat = bothPlanes && result !== null && alreadyThere(result.text);
     return (
       <div className="panel success-panel">
-        <h2 style={{ marginTop: 0 }}>✓ Customer created</h2>
-        <p>
-          <strong>{name.trim()}</strong> is set up with {coreSeats} seat
-          {Number(coreSeats) === 1 ? "" : "s"} on a free trial.
-        </p>
+        <h2 style={{ marginTop: 0 }}>
+          {repeat ? "✓ This customer already exists" : "✓ Customer created"}
+        </h2>
+        {repeat ? (
+          <p>
+            <strong>{name.trim()}</strong> was on the billing registry before this
+            create. Open the customer to see its plan and its seats.
+          </p>
+        ) : (
+          <p>
+            <strong>{name.trim()}</strong> is set up with {coreSeats} seat
+            {Number(coreSeats) === 1 ? "" : "s"} on a free trial.
+          </p>
+        )}
+        {tenant?.state === "made" && (
+          <p>
+            Their company is in the app, and <strong>{ownerEmail.trim()}</strong> is
+            its owner.
+          </p>
+        )}
+        {tenant && tenant.state !== "made" && (
+          <div className="banner">
+            <strong>Their company is not in the app yet.</strong>{" "}
+            {tenant.reason ?? "The app gave no reason."}
+            {tenant.state === "pending" && (
+              <p>
+                {ownerEmail.trim()} cannot sign in until it is. Create the same
+                customer again to retry. A retry never makes a second one.
+              </p>
+            )}
+          </div>
+        )}
         {/* 🔴 The organization key, shown ONCE and never again.
             Placed ABOVE "what to tell them" on purpose: everything below is
             advice the operator can come back for, and this is the one thing on
@@ -174,12 +214,14 @@ export default function NewCustomer({
             (lib/console.ts: never to a tenant deployment), and the flag is off
             by default. So the honest thing is to name the symptom and the
             remedy, which are true in both positions. */}
-        <p className="muted">
-          If they see <strong>“No organization is linked to this email”</strong>
-          , their workspace is still being prepared on the server. Wait a minute
-          and retry. If it persists, the deployment&apos;s bootstrap sweep is
-          not running — see <code>CONSOLE_BOOTSTRAP_ENABLED</code>.
-        </p>
+        {!tenant && (
+          <p className="muted">
+            If they see <strong>“No organization is linked to this email”</strong>
+            , their workspace is still being prepared on the server. Wait a minute
+            and retry. If it persists, the deployment&apos;s bootstrap sweep is
+            not running — see <code>CONSOLE_BOOTSTRAP_ENABLED</code>.
+          </p>
+        )}
         <button type="button" onClick={() => window.location.reload()}>
           Done
         </button>
@@ -298,7 +340,14 @@ export default function NewCustomer({
           Cancel
         </button>
       </div>
-      {result && !result.ok && (
+      {result && !result.ok && bothPlanes && (
+        <div className="result err">
+          Could not create the customer.
+          {"\n"}
+          {refusalWordsOf(result.text)}
+        </div>
+      )}
+      {result && !result.ok && !bothPlanes && (
         <div className="result err">
           Could not create the customer. The Console said:
           {"\n"}
