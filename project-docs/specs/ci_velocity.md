@@ -666,12 +666,12 @@ jobs and about 160 runner-minutes, 3 times a day. On 2026-12-27 the 05:30 cron c
 - It goes on when the box did not start the slot, and when that run failed or was
   cancelled.
 - It also goes on when GitHub gives no answer. The step `once` still ships a slot
-  one time.
+  one time, unless GitHub gives no answer there too.
 - A limit: in three cases no backup comes, and the next slot ships. The run of the
   box fails after the cron run ended. The run of the box never ends. Or the owner
   clears `RELEASE_HOLD` in the window, after the run of the box ended.
-- A cron run that ended early is green, and it tested nothing. Only a push run or a
-  full release shows that `main` is green.
+- A cron run that ended early is green, and it tested nothing. Only a push run shows
+  that `main` is green. A slot release tests `green/main`, and not the tip.
 
 **Not built, on purpose:**
 - `release-commit` still runs on a push. GitHub skips a job when any job before
