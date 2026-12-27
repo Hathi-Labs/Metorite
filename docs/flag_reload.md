@@ -2518,6 +2518,9 @@ asks it at the start of each run, so a reload applies to the next run. The route
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
+hand-off in a shared chat, a delegated run or a batch run does the same for the CRM and
+Projects, and it runs no other retired assistant. A WhatsApp run of an org off
+`CHAT_PACKS_BATCH_ORGS` keeps its hand-off. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
 tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
 pack is off, its module does not load, a covered org, or the member has an MCP server or an API
