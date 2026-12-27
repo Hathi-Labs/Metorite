@@ -4933,7 +4933,7 @@ html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-empty] .text-x
 
 /* Task 5618: the date heads of the chat list (11 px at compact density) and
    the "Files" head of the file pane (11.96 px). */
-html[data-refresh] [data-design-refresh="artifacts"] h3.text-\[11px\] {
+html[data-refresh] [data-design-refresh="artifacts"] h2.text-\[11px\] {
   font-size: max(12px, 0.75rem);
 }
 html[data-refresh] [data-design-refresh="artifacts"] [data-rf-art-pane="files"] aside .text-xs.font-semibold {

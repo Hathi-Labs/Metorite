@@ -1001,11 +1001,14 @@ function ArohSignUpForm({
         />
       ) : (
         <form className="mt-6 flex flex-col gap-6" onSubmit={onSubmit}>
-          <label className="flex flex-col gap-2 text-left">
-            <span className="text-sm font-medium text-foreground">
-              What is your company called?
-            </span>
+          <div className="flex flex-col gap-2 text-left">
+            <label htmlFor="signup-org">
+              <span className="text-sm font-medium text-foreground">
+                What is your company called?
+              </span>
+            </label>
             <Input
+              id="signup-org"
               ref={nameRef}
               inputSize="lg"
               value={displayName}
@@ -1020,11 +1023,11 @@ function ArohSignUpForm({
               aria-describedby={nameMissing ? "signup-name-error" : undefined}
             />
             {nameMissing && (
-              <span id="signup-name-error" className="text-xs text-destructive">
+              <span id="signup-name-error" role="alert" className="text-xs text-destructive">
                 Type the name of your company.
               </span>
             )}
-          </label>
+          </div>
 
           {/* The web address, made from the name. One quiet line, and the
               field opens only on "Change" or when the address cannot be used. */}
@@ -1050,11 +1053,16 @@ function ArohSignUpForm({
           )}
 
           {showSlugField && (
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                Your address
-              </span>
+            <div className="flex flex-col gap-1 text-left">
+              <label htmlFor="signup-slug">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Your address
+                </span>
+              </label>
               <Input
+                id="signup-slug"
+                aria-describedby="signup-slug-hint"
+                aria-invalid={((trimmedSlug !== "" && !slugOk) || (trimmedSlug === "" && nameGiven)) || undefined}
                 ref={slugRef}
                 inputSize="lg"
                 icon="Globe"
@@ -1072,6 +1080,7 @@ function ArohSignUpForm({
                 autoCorrect="off"
                 spellCheck={false}
               />
+              <div id="signup-slug-hint" aria-live="polite" className="contents">
               {trimmedSlug === "" && nameGiven && (
                 <span className="text-xs text-destructive">
                   Choose an address for your company.
@@ -1096,7 +1105,8 @@ function ArohSignUpForm({
                   Your company&apos;s short, permanent ID on {productName()}.
                 </span>
               )}
-            </label>
+              </div>
+            </div>
           )}
 
           {/* Task 6341: the form without the flag (Metorite) asks the three
@@ -1104,9 +1114,12 @@ function ArohSignUpForm({
               The one-field form of Aroh asks none of them. */}
           {!oneField && (
             <>
-              <label className="flex flex-col gap-2 text-left">
-                <span className="text-sm font-medium text-foreground">Registered state</span>
+              <div className="flex flex-col gap-2 text-left">
+                <label htmlFor="signup-state">
+                  <span className="text-sm font-medium text-foreground">Registered state</span>
+                </label>
                 <Select
+                  id="signup-state"
                   ref={stateRef}
                   inputSize="lg"
                   value={state}
@@ -1128,17 +1141,21 @@ function ArohSignUpForm({
                   ))}
                 </Select>
                 {stateMissing && (
-                  <span id="signup-state-error" className="text-xs text-destructive">
+                  <span id="signup-state-error" role="alert" className="text-xs text-destructive">
                     Choose the state where your company is registered.
                   </span>
                 )}
-              </label>
+              </div>
 
-              <label className="flex flex-col gap-2 text-left">
-                <span className="text-sm font-medium text-foreground">
-                  How many people will use {productName()}?
-                </span>
+              <div className="flex flex-col gap-2 text-left">
+                <label htmlFor="signup-team">
+                  <span className="text-sm font-medium text-foreground">
+                    How many people will use {productName()}?
+                  </span>
+                </label>
                 <Input
+                  id="signup-team"
+                  aria-describedby="signup-team-hint"
                   ref={teamSizeRef}
                   inputSize="lg"
                   type="number"
@@ -1149,6 +1166,7 @@ function ArohSignUpForm({
                   autoComplete="off"
                   aria-invalid={(teamSize.trim() !== "" && !teamSizeOk) || undefined}
                 />
+                <div id="signup-team-hint" aria-live="polite" className="contents">
                 {teamSize.trim() !== "" && !teamSizeOk ? (
                   <span className="text-xs text-destructive">
                     Enter a whole number between 1 and {MAX_TEAM_SIZE}.
@@ -1163,13 +1181,18 @@ function ArohSignUpForm({
                       : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
                   </span>
                 )}
-              </label>
+                </div>
+              </div>
 
-              <label className="flex flex-col gap-2 text-left">
-                <span className="text-sm font-medium text-foreground">
-                  GSTIN <span className="font-normal text-muted-foreground">(optional)</span>
-                </span>
+              <div className="flex flex-col gap-2 text-left">
+                <label htmlFor="signup-gstin">
+                  <span className="text-sm font-medium text-foreground">
+                    GSTIN <span className="font-normal text-muted-foreground">(optional)</span>
+                  </span>
+                </label>
                 <Input
+                  id="signup-gstin"
+                  aria-describedby="signup-gstin-hint"
                   ref={gstinRef}
                   inputSize="lg"
                   value={gstin}
@@ -1180,12 +1203,14 @@ function ArohSignUpForm({
                   spellCheck={false}
                   aria-invalid={(trimmedGstin !== "" && !gstinOk) || undefined}
                 />
+                <div id="signup-gstin-hint" aria-live="polite" className="contents">
                 {trimmedGstin !== "" && !gstinOk && (
                   <span className="text-xs text-destructive">
                     That GSTIN does not look valid.
                   </span>
                 )}
-              </label>
+                </div>
+              </div>
             </>
           )}
 

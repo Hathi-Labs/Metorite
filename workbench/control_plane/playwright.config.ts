@@ -179,8 +179,8 @@ export default defineConfig({
     // NEXT_PUBLIC_TEAM_CHATS_SHARE: `team-chats.spec.ts` tests the share sheet
     // of Android, which is dark in a build (TC-L7).
     //
-    // SELF_SERVE_SIGNUP_ENABLED: `a11y.spec.ts` opens `/signup`, which sends a
-    // person away when the flag is off (QA-1).
+    // SELF_SERVE_SIGNUP_ENABLED: `a11y.spec.ts` opens `/signup`, which draws no
+    // form when the flag is off (QA-1).
     env: { GATEWAY_RETRY_DEADLINE_MS: "0", E2E_NO_TURBOPACK_CACHE: "1", NEXT_PUBLIC_TEAM_CHATS_SHARE: "1", SELF_SERVE_SIGNUP_ENABLED: "true" },
   },
 });
