@@ -11,11 +11,11 @@
  * characters, loses « and », and stops at 36 characters (the rule of the chat card names).
  */
 import { stableJson } from "./dataDoor";
-import { closedOf, EVERY, type Levels, moreRolesOf, packageLevels, rankOf, readersOf } from "./packageLevels";
+import { chatOpenedOf, closedOf, EVERY, type Levels, MORE, moreRolesOf, openedOf, packageLevels, rankOf, readersOf } from "./packageLevels";
 
 export type ChangeKind =
   | "app-name" | "app-purpose"
-  | "reveal-add" | "more-roles" | "level-down" | "object-closes"
+  | "reveal-add" | "chat-add" | "more-roles" | "level-down" | "object-closes"
   | "object-add" | "object-remove" | "object-label" | "object-rules" | "object-access"
   | "field-add" | "field-remove" | "field-label" | "field-type" | "field-required" | "field-optional"
   | "field-options" | "field-other"
@@ -150,6 +150,7 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
   const now = packageLevels(after, was);
   const could = readersOf(before, was);
   const can = readersOf(after, now);
+  const chat = chatOpenedOf(before, was, after, now);
   // No single line can name a member who reads a computed field only with two roles together.
   const more: Change[] = moreRolesOf(before, was, after, now).size > 0 ? [{ kind: "more-roles", name: "" }] : [];
   // A loss too (SHARE-2c-2c): a member with no role no longer sees the records of an open record type that closes.
@@ -158,12 +159,14 @@ function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] 
   return [...byKey(list(after), "name")].flatMap(([name, o]) => {
     const fields = byKey(list(o.fields), "key");
     const word = (k: string) => shown(fields.get(k) ?? { key: k }, "key");
-    const had = new Set((could.get(name) ?? []).map((p) => `${p.role} ${p.key}`));
-    const reveals = (can.get(name) ?? []).filter((p) => !had.has(`${p.role} ${p.key}`) && !had.has(`${EVERY} ${p.key}`))
+    const reveals = openedOf(could.get(name) ?? [], can.get(name) ?? [])
       .map((p): Change => ({ kind: "reveal-add", name: word(p.key), in: shown(o, "name"), ...(p.role === EVERY ? {} : { to: cleanName(p.role) }) }));
     const lower = Object.entries(now[name]).filter(([k, level]) => rankOf(level) < rankOf(was[name]?.[k]))
       .map(([k, level]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: was[name][k], to: level }));
-    return [...reveals, ...lower];
+    // Task 6886. The role read the field in the app before. Now its AI chat reads it too.
+    const chats = (chat.get(name) ?? [])
+      .map((p): Change => ({ kind: "chat-add", name: word(p.key), in: shown(o, "name"), ...(p.role === MORE ? {} : { to: cleanName(p.role) }) }));
+    return [...reveals, ...lower, ...chats];
   }).concat(more);
 }
 
@@ -347,6 +350,7 @@ export function changeLine(c: Change, first = false): string {
     case "app-purpose": return "changes the purpose of the app";
     case "reveal-add": return c.to === undefined ? `lets every member who reaches the app read the sensitive field ${n}${inn}`
       : `lets the role ${q(c.to)} read the sensitive field ${n}${inn}`;
+    case "chat-add": return `lets ${c.to === undefined ? "a member with more than one role" : `the role ${q(c.to)}`} read the sensitive field ${n}${inn} in the AI chat too`;
     case "more-roles": return MORE_ROLES;
     case "object-closes": return `closes ${n}: ${NO_ROLE_LOSES}`;
     case "level-down": return `protects ${n}${inn} less: it goes from ${c.from} to ${c.to}`;
@@ -391,7 +395,7 @@ export function changeLine(c: Change, first = false): string {
 }
 
 /** The changes that can let somebody read more. {@link shownCount} hides none of them. Add each new kind that opens data. */
-const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"]);
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"]);
 
 /** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
 export const shownCount = (changes: Change[], limit: number): number =>
