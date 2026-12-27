@@ -109,6 +109,15 @@ drops the sealed key, in one transaction under the same lock. Fences:
 ``tests/unit/test_api_org_templates.py``,
 ``tests/unit/test_api_org_templates_r8.py`` (R8).
 
+**A reconnect (FLOW-4, §2.11).** While ``API_RECONNECT_ORGS`` holds the org,
+the callback takes the organization of the row with no pick when the row asks
+for a sign-in and the consent holds that organization. ``connect.reconnect_pick``
+is the rule. A pick that no person made never replaces an organization that
+another admin saved: ``_finish`` compares again under the lock. The save keeps
+the grant for the same organization. Fences:
+``tests/unit/test_api_connect_reconnect.py``,
+``tests/unit/test_api_connect_r8.py`` (R8).
+
 **The draft of the model (SEM-18b-1, ``semantic_model.md`` §10.15).** After
 the save commits, ``_finish``, ``connect_salesforce`` and
 ``connect_org_template`` call ``profile_trigger.queue_api_profile`` with the id
@@ -144,7 +153,11 @@ from typing import Annotated, Any
 import httpx
 from acb_auth import UserContext, get_current_user, require_feature_router, require_permission
 from acb_common import get_logger, tenant_redis
-from acb_common.api_connections_flag import api_connections_allowed, api_discovery_allowed
+from acb_common.api_connections_flag import (
+    api_connections_allowed,
+    api_discovery_allowed,
+    api_reconnect_allowed,
+)
 from acb_common.connector_result_card import result_card
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
@@ -271,6 +284,10 @@ class StatusOut(BaseModel):
     updated_at: datetime | None = None
     #: The organizations of a pending pick, with ``?pick=``.
     choices: list[Choice] = []
+    #: FLOW-4: with ``choices``, the organization that the connection used
+    #: before. The sheet marks it, or says that this account does not hold it.
+    #: ``None`` while ``API_RECONNECT_ORGS`` does not hold the org.
+    previous_organization_id: str | None = None
     #: API-5: the result card (IN-9) of a connected row, from
     #: ``acb_common.connector_result_card``. ``None`` while not connected.
     card: dict[str, Any] | None = None
@@ -296,6 +313,11 @@ class PickIn(BaseModel):
 
 class _TestReadFailed(Exception):
     """The test read did not answer the list of the op."""
+
+
+class _OrganizationChanged(Exception):
+    """FLOW-4: another connect saved another organization after the read of
+    the row. No person chose the one of this consent, so the admin picks."""
 
 
 def _organization(user: UserContext) -> str:
@@ -545,8 +567,10 @@ async def _test_read(credential: SourceCredential, host: str, books_org: str) ->
     return connect.read_answer_ok(TEMPLATE, connect.TEST_READ_OP, answer.body)
 
 
-async def _old_credential_locked(db: Any, org: str) -> SourceCredential | None:
-    """The stored credential under the connect lock, or ``None``.
+async def _old_credential_locked(
+    db: Any, org: str,
+) -> tuple[store.Connection | None, SourceCredential | None]:
+    """The row and its stored credential under the connect lock, or ``None``.
 
     The advisory lock makes two first connects at one time wait for each
     other, so the second one reads the token of the first and revokes it. A
@@ -555,30 +579,84 @@ async def _old_credential_locked(db: Any, org: str) -> SourceCredential | None:
     await db.execute(text(_LOCK_SQL), {"key": f"api.connect:{org}:{PROVIDER}"})
     row = await store.get(db, org, PROVIDER, OWNING_APP)
     if row is None:
-        return None
+        return None, None
     try:
-        return await store.load_credential_locked(db, org, row.id)
+        return row, await store.load_credential_locked(db, org, row.id)
     except store.Undecryptable:
         _log.warning("api.connect_old_blob_unopened")
-        return None
+        return row, None
+
+
+async def _reconnect_pick(org: str, credential: SourceCredential,
+                          choices: list[tuple[str, str]]) -> str | None:
+    """FLOW-4: the organization to take with no sheet, or ``None``: ask.
+
+    ``connect.reconnect_pick`` holds the rule. While ``API_RECONNECT_ORGS``
+    does not hold the org, it reads no row, and only one choice connects. A
+    fault of the read revokes the new token, because nothing keeps it.
+    """
+    ids = [i for i, _ in choices]
+    if not api_reconnect_allowed(org):
+        return connect.reconnect_pick(None, connect.ATTENTION_NONE, ids)
+    try:
+        async with tenant_session(org) as db:
+            row = await store.get(db, org, PROVIDER, OWNING_APP)
+    except Exception:
+        await _revoke(credential, "row_unread")
+        raise
+    stored = connect.stored_organization(row.provider_meta) if row else None
+    return connect.reconnect_pick(stored, _row_attention(TEMPLATE, row)["attention"], ids)
+
+
+async def _open_pick(org: str, member: str, nonce: str, credential: SourceCredential,
+                     choices: list[tuple[str, str]]) -> RedirectResponse:
+    """Keep the sealed consent and send the admin to the pick sheet."""
+    record = connect.pending_record(
+        member, store.seal_value(connect.credential_text(credential)), choices)
+    try:
+        await _keep_pending(org, member, nonce, record)
+    except Exception as exc:  # the class only
+        _log.warning("api.connect_pending_unavailable", error=type(exc).__name__)
+        await _revoke(credential, "pending_unavailable")
+        return _failed("pending_unavailable")
+    _log.info("api.connect_pick_pending", template=TEMPLATE.id, choices=len(choices))
+    return RedirectResponse(f"{RETURN_PICK}{nonce}", status_code=302)
 
 
 async def _finish(org: str, member: str, credential: SourceCredential,
-                  books_org: str) -> store.Connection:
+                  books_org: str, *, automatic: bool = False,
+                  keep_token: bool = False) -> store.Connection:
     """The test read, then the save, then the revoke of the old token.
 
     Raises :class:`_TestReadFailed` after it revokes the new token. A failure
     writes no row and leaves an older row as it is.
+
+    FLOW-4, under ``API_RECONNECT_ORGS`` only. The save keeps the grant of
+    the row (``connect.keep_grant``). *automatic* says that no person picked
+    *books_org*: when the row names another organization under the lock, it
+    raises :class:`_OrganizationChanged`, saves nothing and revokes nothing.
+    *keep_token* leaves the new token alive after a failed test read, for the
+    pick sheet that follows.
     """
+    reconnect = api_reconnect_allowed(org)
     host = connect.template_host(TEMPLATE, auth.meta(credential, auth.META_API_DOMAIN))
     credential = replace(credential, provider_meta=connect.provider_meta(
         TEMPLATE, credential.provider_meta, organization_id=books_org))
     if not await _test_read(credential, host, books_org):
-        await _revoke(credential, "test_read_failed")
+        if not keep_token:
+            await _revoke(credential, "test_read_failed")
         raise _TestReadFailed()
     try:
         async with tenant_session(org) as db:
-            old = await _old_credential_locked(db, org)
+            before, old = await _old_credential_locked(db, org)
+            if reconnect and before is not None:
+                stored = connect.stored_organization(before.provider_meta)
+                if automatic and stored is not None and stored != books_org:
+                    raise _OrganizationChanged()
+                # Before the save: the sealed blob holds a copy of the meta,
+                # and a refresh writes that copy over the column.
+                credential = replace(credential, provider_meta=connect.keep_grant(
+                    credential.provider_meta, before.provider_meta))
             row = await store.save_credential(
                 db, org, PROVIDER, OWNING_APP, credential,
                 # API-10c: the scopes of the consent that made this
@@ -586,6 +664,8 @@ async def _finish(org: str, member: str, credential: SourceCredential,
                 # refresh never writes the column (``store.update_tokens``).
                 connected_by=member, scopes=credential.scopes,
             )
+    except _OrganizationChanged:
+        raise  # the token stays: the pick sheet uses it
     except Exception:
         await _revoke(credential, "save_failed")
         raise
@@ -597,6 +677,30 @@ async def _finish(org: str, member: str, credential: SourceCredential,
     # door never raises, so the answer of the connect never changes.
     await profile_trigger.queue_api_profile(org, row.id)
     return row
+
+
+async def _connect_or_pick(user: UserContext, org: str, member: str, nonce: str,
+                           credential: SourceCredential,
+                           choices: list[tuple[str, str]]) -> RedirectResponse:
+    """Steps 5 to 7 of the callback, for a consent with one or more *choices*."""
+    # FLOW-4: a reconnect takes the organization of the row with no sheet.
+    books_org = await _reconnect_pick(org, credential, choices)
+    if books_org is None:
+        return await _open_pick(org, member, nonce, credential, choices)
+    # 6 and 7. The test read, the save and the old token.
+    several = len(choices) > 1
+    try:
+        await _finish(org, member, credential, books_org, automatic=True, keep_token=several)
+    except _OrganizationChanged:
+        _log.info("api.connect_organization_changed")
+        return await _open_pick(org, member, nonce, credential, choices)
+    except _TestReadFailed:
+        if several:  # the person may lack that organization now, so they pick
+            return await _open_pick(org, member, nonce, credential, choices)
+        return _failed("test_read_failed")
+    _audit(user, org, organizations=len(choices))
+    _log.info("api.connect_connected", template=TEMPLATE.id)
+    return RedirectResponse(RETURN_OK, status_code=302)
 
 
 # ── Routes ──────────────────────────────────────────────────────────────────
@@ -695,25 +799,7 @@ async def zoho_books_callback(
     if not choices:
         await _revoke(credential, "no_organization")
         return _failed("no_books_organization")
-    if len(choices) > 1:
-        record = connect.pending_record(
-            member, store.seal_value(connect.credential_text(credential)), choices)
-        try:
-            await _keep_pending(org, member, nonce, record)
-        except Exception as exc:  # the class only
-            _log.warning("api.connect_pending_unavailable", error=type(exc).__name__)
-            await _revoke(credential, "pending_unavailable")
-            return _failed("pending_unavailable")
-        _log.info("api.connect_pick_pending", template=TEMPLATE.id, choices=len(choices))
-        return RedirectResponse(f"{RETURN_PICK}{nonce}", status_code=302)
-    # 6 and 7. The test read, the save and the old token.
-    try:
-        await _finish(org, member, credential, choices[0][0])
-    except _TestReadFailed:
-        return _failed("test_read_failed")
-    _audit(user, org, organizations=1)
-    _log.info("api.connect_connected", template=TEMPLATE.id)
-    return RedirectResponse(RETURN_OK, status_code=302)
+    return await _connect_or_pick(user, org, member, nonce, credential, choices)
 
 
 @router.post(PICK_ROUTE, response_model=StatusOut,
@@ -831,7 +917,10 @@ async def zoho_books_status(
             choices = [Choice(id=i, name=n) for i, n in pending.choices]
     async with tenant_session(org) as db:
         row = await store.get(db, org, PROVIDER, OWNING_APP)
-    return _status(row, choices, finishing=finishing)
+    out = _status(row, choices, finishing=finishing)
+    if choices and row is not None and api_reconnect_allowed(org):
+        out.previous_organization_id = connect.stored_organization(row.provider_meta)
+    return out
 
 
 # ── The console disconnect ──────────────────────────────────────────────────
