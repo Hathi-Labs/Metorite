@@ -1794,7 +1794,7 @@ Each fence is advisory until its slice builds (R7).
 
 ## 9f. The plain flow: plain words, the guess before Enter, and the sort card (2026-12-23)
 
-**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. Its eval has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
+**Status:** ACTIVE, approved by the owner on 2026-12-23 in chat, on the clickable mock of task 6559. PF-2 (§9f.5) is BUILT 2026-12-23, dark behind `PLAIN_FLOW_ORGS`. PF-3a, the safety of the guess (§9f.5), is BUILT 2026-12-27, dark behind the same flag. Its eval has not run on real tasks, so do not flip the flag. Verified against code on 2026-12-23, at `c1415b498a`. The board holds the state (D118): epic 6575. The decision is D274.
 
 **Intent page.** `project-docs/research/projects_plain_flow_2026-12/README.md` holds the owner's words, the mock and the counts. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
