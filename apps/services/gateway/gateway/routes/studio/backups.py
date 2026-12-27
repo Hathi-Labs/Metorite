@@ -239,10 +239,12 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
     record and no chat. Pure. ⚠️ Run it in a thread."""
     held, new = _stored_levels(was), with_levels(after, _stored_levels(now))
     old = with_levels(live, held)
-    olds = [old]
+    olds, gave = [old], [old]
     for m in installed:
         if (reads := as_installed(old, m)) not in olds:
             olds.append(reads)
+        # Another app reads the exports of the installed version, by the same door (task 6927).
+        gave.append(reads and {**reads, "exports": m.get("exports")})
     revealed = sorted({row for o in olds for row in raw_opened(o, new)[0]})
     lowered = raw_opened(old, new)[1]
     # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
@@ -250,7 +252,7 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
               for m in (after, live) for o in (m or {}).get("objects") or []}
     return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
                      "chat_readers": [list(r) for r in raw_chat_opened(old, new)],
-                     **app_exports.newly_open([old, *installed], new, history)},
+                     **app_exports.newly_open(gave, new, history)},
             "more_roles": [list(row) for row in sorted({r for o in olds for r in raw_more_roles(o, new)})],
             "closed_objects": closed_objects(old, new), "labels": labels}
 

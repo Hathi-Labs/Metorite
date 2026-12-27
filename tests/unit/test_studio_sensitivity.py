@@ -904,6 +904,27 @@ def test_a_restore_compares_with_what_an_older_install_reads(live, installed, ba
     assert ({**out["sync"], **out})[key] == rows
 
 
+def test_a_restore_reads_the_fields_and_the_exports_of_an_older_install() -> None:
+    """Tasks 6901 and 6927. An install that does not declare `pay` shows it to nobody. An export of a table that
+    the door refuses to the install gives other apps nothing. Mutations: ``as_installed`` keeps each field, or
+    ``newly_open`` reads the installed manifest itself, or the exports of the live version -> red."""
+    from gateway.routes.studio.backups import _opens
+    from gateway.studio.packages_store import CopyTerms
+
+    def opens(live: Any, installed: Any) -> Any:
+        back = {**_case_of(HR), "exports": gives}
+        return _opens(live, [], back, [], [installed], CopyTerms(None, (gives,), frozenset()))["sync"]
+
+    gives = [{"object": "case", "fields": ["name"], "copy": True}]
+    live, wide = ({**_case_of(*g), "exports": gives} for g in ((HR,), (HR, SALES)))
+    short = {**live, "objects": [{**live["objects"][0], "rules": [], "fields": live["objects"][0]["fields"][:1]}]}
+    assert opens(live, short)["revealed"] == [["case", "hr", "pay"]]
+    assert not {"exported", "copied"} & opens(live, live).keys()
+    for held in (wide, {**live, "exports": []}):
+        found = opens(live, held)
+        assert found["exported"] == found["copied"] == [["case", "name"]]
+
+
 def test_the_consent_lists_a_sensitive_field() -> None:
     fields = [{"key": k, "type": "text", "sensitivity": level}
               for k, level in (("iban", "personal"), ("note", "normal"), ("free", None))]

@@ -17,7 +17,7 @@ Task: 6885
 `app_exports.newly_open` is the one rule, for a publish, a prepared version and a restore. `_opens` of `routes/studio/backups.py` gives it the manifest that the restore writes, with the stored levels. So a field that is sensitive now is never named.
 
 - **A copy follows the door.** `copied` asks `CopyTerms.allows` with the history of the app (`packages_store.copy_history`). So it names no field while an older version still blocks each copy. It names each field of an entry that opens again. This closes point 3 of BRAIN-9e (task 6872) for a publish too.
-- **An older install.** A restore moves the installs of the org and of the groups. So `exported` and `copied` also compare with each version that they have now (`_installed`).
+- **An older install.** A restore moves the installs of the org and of the groups. So `exported` and `copied` also compare with each version that they have now (`_installed`), by the rule of the door. An install whose table has another `access` than the live one gives other apps nothing of it now (task 6927).
 
 ## Limits
 
