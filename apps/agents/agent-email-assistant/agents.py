@@ -11013,16 +11013,20 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # Task 5668 (§18.9.2): a late Approve of this card sends the draft once,
     # and only the draft that the card showed. The record always holds the
     # digest of the files. The live send below keeps its own ``expect``.
-    warned = _lookalike_check({"subject": seal.get("subject"), "text": seal.get("body_text")})[1]
     files = [f for f in draft.get("attachments") or [] if isinstance(f, dict)]
     # The recipient lines only: the text of the mail comes after them.
     block = context.partition("\n\nThe text of the draft:\n")[0]
-    recorded = await _record_send_card("draft", {
-        "account_id": account_id, "draft_id": draft_id,
-        "expect": {**lists, "text_digest": seal["text_digest"],
-                   "files_digest": _files_digest(draft)},
-    }, exact=_send_card_shows(block, detail, context, lists, files, 1000),
-        warning=warned, source=draft)
+    # No digest of the text, no record: the record step never stops the live send.
+    recorded = None
+    if isinstance(seal, dict) and seal.get("text_digest"):
+        warned = _lookalike_check({"subject": seal.get("subject"),
+                                   "text": seal.get("body_text")})[1]
+        recorded = await _record_send_card("draft", {
+            "account_id": account_id, "draft_id": draft_id,
+            "expect": {**lists, "text_digest": seal["text_digest"],
+                       "files_digest": _files_digest(draft)},
+        }, exact=_send_card_shows(block, detail, context, lists, files, 1000),
+            warning=warned, source=draft)
     approved = await request_confirmation(
         title="Send this draft?", detail=detail, context=context, **steer,
         **({"request_id": recorded[0]} if recorded else {}),
