@@ -39,7 +39,8 @@
 #      diff since the merge base), on the merge result (CIV-MT, task 3277).
 #      The two sides need not share a file: PR A makes an argument required,
 #      PR B calls the function without it, and no file overlaps.
-#      A test that fails here and passes on the branch alone blocks. The run
+#      A test that fails here and passes on the branch alone blocks, unless it passes
+#      a second try on the merge result (task 6766, as `--reruns 1` in pr-check). The run
 #      sits under PREMERGE_TEST_TIMEOUT seconds (default 420; merge_bot allows 900 in all). A timeout
 #      at the cap that main's version gives is not a red: the script says UNPROVEN and still
 #      exits 0. A cap that the budget cut below it, and a picker with no verdict, FAIL. It prints
@@ -374,6 +375,7 @@ if ! git merge --no-ff --no-edit -q "$BASE" > "$logs/merge.log" 2>&1; then
   fi
   fail "merging $BASE conflicts in: $conflicts. Merge it, resolve, push, and wait for pr-check."
 fi
+trial_head="$(git rev-parse HEAD)"
 
 # ── 3. The collision fences, on the merge result ───────────────────────────
 present=()
@@ -737,6 +739,34 @@ rerun_fail() {
   failed_ids "$log"
 }
 
+# second_try <ids>: the ids that a second try on the merge result did not clear (task 6766).
+# Hundreds of tests share the box in the first try, so a test with a time limit can go red by
+# load only. The re-runs on the two sides have little load, so they pass, and the merge took
+# the blame. pr-check gives each red test the same second try.
+# An id is cleared only by proof: a PASSED line, no FAILED or ERROR line, and a run that ended
+# by itself with no skip. A re-run with no answer clears nothing.
+second_try() {
+  local ids="$1" log="$logs/second_try.log" rc=0 rcap=$RERUN_TIMEOUT id passed red
+  [ "$rcap" -gt $(( $(remaining) - 20 )) ] && rcap=$(( $(remaining) - 20 ))
+  if [ "$rcap" -lt 15 ]; then
+    say "no time is left for a second try on the merge result." >&2
+    printf '%s\n' "$ids"; return 0
+  fi
+  # shellcheck disable=SC2086
+  timeout -k 10 "$rcap" bash -c "$RERUN_CMD \"\$@\"" _ -rfEp $ids > "$log" 2>&1 || rc=$?
+  if [ "$rc" -gt 1 ] || grep -qE '(^|[ ,])[0-9]+ (skipped|xfailed|xpassed|deselected)' "$log"; then
+    say "the second try on the merge result is no proof (exit $rc, or a skipped test)." >&2
+    printf '%s\n' "$ids"; return 0
+  fi
+  passed="$({ grep '^PASSED ' "$log" || true; } | tr -d '\r' | awk '{print $2}' | sed 's/\[.*//' | sort -u)"
+  red="$(failed_ids "$log")"
+  for id in $ids; do
+    # An id with no `::` is a whole file: each test of the file counts.
+    if has_id "$red" "$id" || ! has_id "$passed" "$id"; then printf '%s\n' "$id"; fi
+  done
+}
+has_id() { printf '%s\n' "$1" | awk -v id="$2" '$0 == id || index($0, id "::") == 1 { f = 1 } END { exit !f }'; }
+
 if [ -n "$overlap" ]; then
   say "both sides changed: $(printf '%s' "$overlap" | tr '\n' ' ')"
 fi
@@ -776,6 +806,7 @@ else
   rc=0; test_t=$SECONDS
   timeout -k 10 "$TEST_TIMEOUT" bash -c "$AFFECTED_CMD" > "$logs/affected.log" 2>&1 || rc=$?
   merged_fail="$(failed_ids "$logs/affected.log")"
+  had_red="$merged_fail"
   if [ "$rc" != 0 ]; then
     keep_logs=1
     # Both print here and not from the trap: merge_bot.sh sends the LAST 3 lines to the
@@ -813,6 +844,19 @@ else
     back
     caused="$(comm -23 <(printf '%s\n' "$merged_fail") <(printf '%s\n%s\n' "$alone_fail" "$main_fail" | sort -u))"
     if [ -n "$caused" ]; then
+      git checkout -q --detach "$trial_head"
+      again="$(second_try "$caused")"
+      back
+      cleared="$(comm -23 <(printf '%s\n' "$caused") <(printf '%s\n' "$again" | sort -u))"
+      if [ -n "$cleared" ]; then
+        say "red once under load. These tests failed one time on the merge result and passed a second try there, so they do not block:"
+        # shellcheck disable=SC2086
+        printf '  %s\n' $cleared
+        merged_fail="$(comm -23 <(printf '%s\n' "$merged_fail") <(printf '%s\n' "$cleared"))"
+      fi
+      caused="$again"
+    fi
+    if [ -n "$caused" ]; then
       printf '  %s\n' $caused >&2
       stage "tests (a red)"
       if [ -s "$logs/rerun_cut" ]; then
@@ -820,10 +864,12 @@ else
       fi
       fail "these tests pass on the branch alone (or are not there) and pass on $BASE alone, and fail once the two are merged. Merge $BASE into the branch, fix, push, and wait for pr-check."
     fi
-    say "these tests fail on the branch alone or on $BASE alone, so the merge did not cause them (this machine, or already red):"
-    printf '  %s\n' $merged_fail
+    if [ -n "$merged_fail" ]; then
+      say "these tests fail on the branch alone or on $BASE alone, so the merge did not cause them (this machine, or already red):"
+      printf '  %s\n' $merged_fail
+    fi
   fi
-  hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -n "$merged_fail" ] && say "UNPROVEN in part. The run hit ${TEST_TIMEOUT}s after the failures above, so the tests behind them did not finish."
+  hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -n "$had_red" ] && say "UNPROVEN in part. The run hit ${TEST_TIMEOUT}s after the failures above, so the tests behind them did not finish."
   if grep -q '^workbench/' "$logs/union.txt"; then
     say "a frontend file changed. pr-check runs vitest. To run it here:"
     # shellcheck disable=SC2046
