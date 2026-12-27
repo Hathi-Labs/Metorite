@@ -158,7 +158,7 @@ def test_a_cancelled_run_starts_no_gate_and_publishes_nothing(ctx: dict) -> None
 def test_a_push_batch_keeps_its_aggregate() -> None:
     graph = _graph(PUSH)
     assert graph["test/aggregate"] == ["test/tip", "test/shard"]
-    assert graph["mark-green"][1:] == ["test/tip", "test/shard", "test/aggregate"]
+    assert graph["mark-green"] == ["test/tip", "test/shard", "test/aggregate"]
 
 
 @pytest.mark.parametrize("ctx", RELEASES)
@@ -183,7 +183,7 @@ def test_the_gate_reads_and_never_writes(deploy: dict) -> None:
     assert job["permissions"] == {"contents": "read", "actions": "read"}
     assert "concurrency" not in job, "the next run must not cancel a release"
     assert "GITHUB_TOKEN" not in str(job) and "secrets." not in str(job)
-    assert _needs(deploy["jobs"]["publish-release"])[3] == GATE
+    assert GATE in _needs(deploy["jobs"]["publish-release"])
 
 
 def test_the_gate_and_the_aggregate_run_the_same_checks(deploy: dict) -> None:
@@ -409,7 +409,7 @@ class Release:
     def publishes(self, gate: Gate) -> bool:
         return bool(_eval(str(_yaml("deploy.yml")["jobs"]["publish-release"]["if"]), {
             "github.ref": "refs/heads/main", "vars.RELEASE_HOLD": self.hold, **self.ctx,
-            "needs.lint.result": "success", "needs.workbench-types.result": "success",
+            "needs.release-commit.result": "success", "needs.workbench-types.result": "success",
             "needs.test.result": self.unit, "needs.release-gate.result": gate.result,
             "needs.release-gate.outputs.open": gate.open,
         }))

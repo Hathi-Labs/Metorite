@@ -80,6 +80,15 @@ export function parseSurfaces(raw: unknown): SurfaceRow[] | null {
   return out;
 }
 
+/**
+ * The rows with a page in this build. The server reads its own import flag, and the
+ * Import section of Projects needs `NEXT_PUBLIC_PROJECTS_IMPORT` too. With only the
+ * first one on, the row would open settings with no Import section.
+ */
+export function offeredRows(rows: SurfaceRow[] | null, importOn: boolean): SurfaceRow[] | null {
+  return rows && !importOn ? rows.filter((r) => r.id !== "import") : rows;
+}
+
 /** The rows in the order of the member's preset. */
 export function rankSurfaces(rows: readonly SurfaceRow[], preset: PresetId): SurfaceRow[] {
   const order = SURFACE_RANK[preset];
