@@ -462,10 +462,6 @@ function restoreLive(
   ids: string[],
   prior: (id: string) => Disposition | null | undefined,
 ): void {
-  for (const id of ids) {
-    const act = _trash.get(id);
-    if (act) act.undone = true;
-  }
   const writes = ids.map((id) => trashLanded(id).then(() => apiRestoreItem(id, prior(id))));
   void Promise.allSettled(writes).then((done) => {
     const failed = ids.filter((_, i) => done[i].status === "rejected");
@@ -2396,7 +2392,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       lastCaptureIds: [],
     }));
     if (get().backend === "live") {
-      sync(Promise.all(ids.map((id) => apiDeleteItem(id))));
+      // `sync` reads the list at a failure, so each delete must answer first.
+      sync(
+        Promise.allSettled(ids.map((id) => apiDeleteItem(id))).then((writes) => {
+          const failed = writes.find((w) => w.status === "rejected");
+          if (failed) throw (failed as PromiseRejectedResult).reason;
+        }),
+      );
     }
   },
 
@@ -3630,8 +3632,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const board = targets.filter((t) => !canPurge(t, scope)).map((t) => t.id);
     flushPendingPurge(get().undoSnapshot, get().backend, scope);
     const label = removalReceipt(placeOf(targets, scope), targets.length);
+    // A board task that leaves the Inbox is processed, as in `bulkDispose`.
+    const decided = targets.filter((t) => t.disposition === "INBOX" && !canPurge(t, scope)).length;
     set((s) => ({
       items: s.items.filter((i) => !remove.has(i.id)),
+      processedThisSession: s.processedThisSession + decided,
       selectedItemId:
         s.selectedItemId && remove.has(s.selectedItemId)
           ? null
@@ -4052,6 +4057,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       // snapshot, so a reload agrees with the screen. An untriaged row is
       // cleared (null), never given a triage the member did not make.
       const before = new Map(items.map((i) => [i.id, i]));
+      // Here, and not in `restoreLive`: its Retry can come after a new delete.
+      for (const id of softDeletedIds) {
+        const act = _trash.get(id);
+        if (act) act.undone = true;
+      }
       restoreLive(get, softDeletedIds, (id) => {
         const p = before.get(id);
         return p ? (p.isTriaged === false ? null : p.disposition) : undefined;

@@ -829,7 +829,7 @@ async def test_the_health_view_reads_the_health_route_only(monkeypatch) -> None:
         "stale_waiting": 1, "projects_without_next_action": 3}}))
     out = await skill_projects.my_work(view="health")
     assert [c["path"] for c in calls] == ["/projects/my/health"]
-    assert "list: next 4, waiting 2\n" in out and "2026-12-01" in out
+    assert "list: My tasks 4, Waiting on someone 2\n" in out and "2026-12-01" in out
     assert "more than 5 days: 1" in out and "no first step: 3" in out
 
 

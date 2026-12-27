@@ -15,7 +15,7 @@ import {
   setColumnVisible,
   subscribeColumns,
 } from "../lib/columns";
-import { TASK_WORDS } from "../lib/viewTitles";
+import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
 // Task Manager settings (mirror of the email app's AI Settings): pick the
 // model tier per AI function + behaviour toggles. The gate pattern is the
@@ -253,8 +253,8 @@ function SettingsPanel() {
               <Icon name="Columns3" className="h-3.5 w-3.5" /> Stages
             </h3>
             <p className="px-1 text-[11px] leading-snug text-muted-foreground">
-              Stages come from each project&rsquo;s lanes in Projects. Next
-              Actions groups them by category: To do, In progress and Done. Each
+              Stages come from each project&rsquo;s lanes in Projects.
+              {" "}{VIEW_TITLES.next} groups them by category: To do, In progress and Done. Each
               task keeps its own lane name, so &ldquo;Building&rdquo; in one project
               and &ldquo;In progress&rdquo; in another both sit under In progress.
               To add or rename a lane, edit the project in Projects.

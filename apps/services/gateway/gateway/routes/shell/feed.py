@@ -1789,10 +1789,14 @@ def _broken_line(_facts: dict[str, Any]) -> str:
     return "An app needs this connection, and it stopped working. Open the connect page."
 
 
-def _attention_line(_facts: dict[str, Any]) -> str:
-    """The why line of ``connection_attention`` (LCJ-5). The source gives no
-    feed signal today, so no card uses it. A fixed sentence: it names no
-    member and no computer."""
+def _attention_line(facts: dict[str, Any]) -> str:
+    """The why line of ``connection_attention``. OB-16a gives the only cards:
+    the member's own mailbox or calendar (``own``). A row of the org (LCJ-5)
+    gives no feed signal today. Each line is fixed: it names no member and no
+    computer."""
+    own = needs.OWN_RECONNECT_WHY.get(str(facts.get("own") or ""))
+    if own:
+        return own
     return "A connection of your company needs an admin. Open it to connect it again."
 
 
@@ -1892,7 +1896,7 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
     "connection_ask": ("connection_ask", lambda f, _tz, _today: _ask_line(f)),
     # WS-STU I10a-2b: an org connection that an app needs broke.
     "connection_broken": ("connection_broken", lambda f, _tz, _today: _broken_line(f)),
-    # LCJ-5: a connection of the org that needs an admin.
+    # LCJ-5: a connection of the org that needs an admin. OB-16a: the member's own.
     "connection_attention": ("connection_attention",
                              lambda f, _tz, _today: _attention_line(f)),
     # CSY-12: an MCP server that stopped answering the chat.
