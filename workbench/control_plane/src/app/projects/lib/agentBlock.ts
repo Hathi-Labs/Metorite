@@ -42,6 +42,8 @@ export interface BlockPlace {
   order: number;
   /** CLD-1: the group of the picker. Absent from a server with no groups. */
   group?: string;
+  /** FORGE-8d-1: the hidden connections of the same machine (`withAliases`). */
+  aliases?: readonly string[];
 }
 
 const STARTS: readonly PlaceStarts[] = ["now", "when_open", "offline"];
@@ -68,6 +70,19 @@ export function placesOf(rows: readonly AgentConnection[] | null | undefined): B
       order: index,
       group: row.place?.group,
     };
+  });
+}
+
+/**
+ * FORGE-8d-1. The same places, each with the ids of the hidden rows that name
+ * it in `place.same_as` (§11.4). A claim moves a run to the agent token of a
+ * machine, and that row is not in the list. `rows` is the full list. One hop
+ * only: a row that names another hidden row gives nothing.
+ */
+export function withAliases(places: BlockPlace[], rows: readonly AgentConnection[]): BlockPlace[] {
+  return places.map((place) => {
+    const aliases = rows.filter((r) => r.id !== place.id && r.place?.same_as === place.id).map((r) => r.id);
+    return aliases.length ? { ...place, aliases } : place;
   });
 }
 
@@ -257,14 +272,17 @@ export function blockState(run: AgentRun | null, questionOpen: boolean): BlockSt
 
 /**
  * The name of the machine of a session: its place when the connection is
- * known, else the machine that the agent reported, else the box. Null when
+ * known, also as a hidden token of that machine (`withAliases`), else the machine that the agent reported, else the box. Null when
  * nothing names one.
  */
 export function machineNameOf(
   run: Pick<AgentRun, "connection_id" | "agent_host" | "box">,
   places: readonly BlockPlace[] | null | undefined,
 ): string | null {
-  const place = run.connection_id ? places?.find((p) => p.id === run.connection_id) : undefined;
+  const cid = run.connection_id;
+  const place = cid
+    ? (places?.find((p) => p.id === cid) ?? places?.find((p) => p.aliases?.includes(cid)))
+    : undefined;
   if (place) return place.name;
   return placeText(run.agent_host) ?? placeText(run.box) ?? null;
 }

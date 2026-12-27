@@ -54,7 +54,7 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - Fences: `test_run_org_guard.py`, `test_run_org_guard_design_g.py`, `test_run_control_tenant.py`, `test_chat_deploy_recovery.py`, `test_redis_key_sites.py`, `test_tenant_keys_real_redis.py` (a private real Redis).
 6. All agents must go through MAF. No raw Copilot SDK path for business execution.
 7. mutation_runner.py runs inside the Docker sandbox and uses the Copilot SDK directly (by design).
-8. workflow_tools.py gives published workflows to every agent as a trio: `list_workflows`, `run_workflow` and `get_workflow_run` (spec `workflows_app.md` F13). The gated `_tool_injection` pipeline injects it.
+8. workflow_tools.py gives published workflows to every agent as a trio: `list_workflows`, `run_workflow` and `get_workflow_run` (spec `workflows_app.md` F13). The gated `_tool_injection` pipeline injects it. `_run_reader` names the member who reads a run, from the run binding only (SHARE-1e). When the cut hid something, the tool adds `HIDDEN_NOTE`.
    - Calls go in-process to `gateway.routes.workflows.service`, so the approval gates bind an agent run too.
    - The trio binds the run's org from `executor._current_run_org()`. No tool takes an org argument. With no org, a tool returns `NO_ORG` and reads nothing.
    - `run_workflow` refuses a workflow with a wait that can pause. Fence: `test_workflows_tool_rls_r8.py`.

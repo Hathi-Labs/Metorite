@@ -56,6 +56,7 @@ import httpx
 from acb_auth import UserContext, UserRole, build_access, get_current_user
 from acb_common.db import bind_tenant, release_tenant
 from fastapi import FastAPI
+from gateway.calendar_sync import google as google_calendar
 from gateway.routes.tasks import calendar_connections as cal
 from sqlalchemy import text
 
@@ -201,6 +202,19 @@ async def test_the_flag_off_keeps_the_connect_a_404(unit, monkeypatch) -> None:
                        json={"login_hint": "ana@gmail.test"})
     assert resp.status_code == 404
     assert unit.signed == []
+
+
+@pytest.mark.parametrize(("provider", "send", "scopes", "more"), [
+    ("google_calendar", True, google_calendar.SCOPES, True),
+    ("google_calendar", True, (*google_calendar.SCOPES, google_calendar.SCOPE_SEND), False),
+    ("google_calendar", False, google_calendar.SCOPES, False),
+    ("outlook_calendar", True, (), False),
+])
+def test_a_row_says_when_a_reconnect_asks_for_more(monkeypatch, provider, send, scopes, more) -> None:
+    """OB-16c: the panel shows before a Reconnect only when Google asks for a new scope."""
+    monkeypatch.setattr(cal.flags, "send_invites_allowed", lambda org, me: send)
+    conn = SimpleNamespace(provider=provider, scopes=scopes, status="needs_reconnect")
+    assert cal._asks_more(conn, ORG_A, ME) is more
 
 
 def test_the_offer_read_names_no_credential_and_binds_the_org() -> None:
