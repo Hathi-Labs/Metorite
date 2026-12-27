@@ -656,7 +656,7 @@ def test_r8_the_read_counts_the_version_that_the_org_has_now(world) -> None:  # 
         return _ok(await _read(world, bid))
 
     assert _run(world, go)["sync"] == {
-        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]]}
+        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
 
 
 def test_r8_no_copy_stops_when_only_the_version_of_the_org_had_the_mark(world) -> None:  # noqa: F811
@@ -680,7 +680,8 @@ def test_r8_no_copy_stops_when_only_the_version_of_the_org_had_the_mark(world) -
         _ok(await _publish(world, sha, bid))
         return _ok(await _read(world, bid))
 
-    assert _run(world, go)["sync"] == {"copy_blocked": [["invoice", "amount", "older", "waits"]]}
+    assert _run(world, go)["sync"] == {
+        "copy_blocked": [["invoice", "amount", "older", "waits"]], "chat_readers": []}
 
 
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811
