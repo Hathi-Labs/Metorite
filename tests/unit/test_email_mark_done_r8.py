@@ -8786,7 +8786,8 @@ async def test_a_newer_act_loses_its_cleanup_labels_known_limit(
     label in its list: a rule can have put one on since, and the repair would take
     that one off. ⚠️ The cost: a late sync brings the Newsletter back in the app
     and no repair runs. The next sync then teaches a false exclude. An act with no
-    sweep beside it teaches none."""
+    sweep beside it teaches none. With ``EMAIL_OWN_LABEL_ORGS`` on, the note of the
+    act closes this limit, so this test is for that flag off."""
     w = _fix_world(db, monkeypatch, flag="on")
     _rule(db, w.box, "Newsletter", "Newsletter", None)
     real = w.server.set_labels

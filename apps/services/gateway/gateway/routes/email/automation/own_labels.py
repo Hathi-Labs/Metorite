@@ -23,8 +23,10 @@ So only the holder of a mail has its notes. :func:`settle` runs in a
 transaction of its own, and its DELETE skips a row that a writer holds. So a
 sync never waits for a note. A writer can wait a moment for the commit of that
 DELETE, and it cannot deadlock, because :func:`settle` then waits for nothing.
-Never write a note before the UPDATE of the mail, and never call
-:func:`settle` inside another transaction.
+Never write a note before the first UPDATE of the mail, and never call
+:func:`settle` inside another transaction. A second UPDATE after the note is
+safe, because :func:`settle` waits for nobody.
+``replyzero._reconcile_thread_labels`` does that.
 """
 
 from __future__ import annotations

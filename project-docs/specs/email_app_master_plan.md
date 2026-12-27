@@ -1201,7 +1201,7 @@ row below names the block that writes them, always before the push or in its blo
 | `label_settle._push_rounds` | `_mirror_step`, from the labels before and after | A cleanup label or "Follow-up" that went |
 | `label_sweep._send` | `_settle_here`, from the plan of the sends | A cleanup label or "Follow-up" that goes, and a "Follow-up" that comes |
 | `mark_done.converge` | Its first block | What the open act replaced, or the labels of `only` |
-| `mark_done.recheck_after_io` | `settle_labels` | A "Follow-up" that went |
+| `mark_done.recheck_after_io`, a Done, a Move back and the label job | `settle_labels` | A "Follow-up" that went |
 | `replyzero._reconcile_thread_labels` | Its own block, after the last removal | A cleanup label or "Follow-up" that went |
 | `followups._remind` | `_look_and_mirror` | "Follow-up", added |
 | `capture_email._tag_thread_task_category` | Its own block, after the sign-in | "Task", added |
@@ -1209,7 +1209,10 @@ row below names the block that writes them, always before the push or in its blo
 - `settle_labels` notes "Follow-up" only. A Done by hand takes a cleanup label off in the app,
   and the mail server hears of it in `converge` only, and only for an open act.
 - The repair of a sync (`stale_labels._repair`) tells the mail server nothing, so it leaves no
-  note. A label step with a refused sign-in leaves none either.
+  note. A label step of `label_settle` with a refused sign-in leaves none either.
+- `settle_labels` writes its note before the sign-in. When the sign-in is refused, the note of
+  a Done, of a Move back and of the label job stays. The next removal of "Follow-up" by the
+  member in the next 10 minutes then teaches nothing, one time.
 - With this flag on, one known limit of §6.6 is closed: a newer act that loses its cleanup
   labels teaches no false exclude. The note does not read `labels_before`.
 
@@ -1297,6 +1300,8 @@ the next read of the mail ends it.
 - `converge` tells each mail of the thread to drop the labels that the act replaced, and it
   does not know which mail wears them. So a mail that wore none gets a note too. The first
   later removal of that label by the member can teach nothing.
+- `followups._remind` still sends "Follow-up" when its write of our copy fails. It then writes
+  no note, and a rule on "Follow-up" can learn a false include, as before.
 - `converge` holds no mail. When another writer holds one, that mail gets no note, and the push
   goes out. The race of that one mail is then open, as before.
 - A "Follow-up" that only the mail server shows, with no open act, goes in `converge` with no
