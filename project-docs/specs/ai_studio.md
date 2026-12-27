@@ -2322,7 +2322,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5f-3a and 5g-1 built, dark, 2026-12-26, task 6882) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5f-3a and 5g-1 to 5g-3 built, dark, 2026-12-27, task 6884) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
@@ -2334,6 +2334,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
 | **BRAIN-9c** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-26, task 6672) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |
 | **BRAIN-9d** | 🔨 BUILT (2026-12-25, task 6777) | STD | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9d.md) |
+| **BRAIN-9e** | 🔨 BUILT (2026-12-26, task 6872) | STD | AGENT-SAFE. After BRAIN-9f, before the flip | [row](ai_studio_rows/BRAIN-9e.md) |
 | **BRAIN-9f** | 🔨 BUILT (2026-12-26, task 6885) | STD | AGENT-SAFE. After BRAIN-9c, before the flip | [row](ai_studio_rows/BRAIN-9f.md) |
 | **BRAIN-10** | open, three slices. 10a BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-27, task 6771) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |

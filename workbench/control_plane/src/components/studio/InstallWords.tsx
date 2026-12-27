@@ -141,6 +141,7 @@ export function InstallDialogBody({ view, onInstall, onClose, purpose, labels }:
             </ul>
           </div>
         ) : null}
+        {answer.copy_blocked.map((line) => <p key={line} className="text-xs text-muted-foreground" data-copy-blocked>{line}</p>)}
         <ConsentBody answer={answer} purpose={purpose} labels={labels} />
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border p-3">

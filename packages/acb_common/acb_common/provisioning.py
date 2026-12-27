@@ -96,6 +96,9 @@ class OwnerBelongsElsewhere(ProvisioningRefused):
     member between tenants (S1-1's cross-tenant write) and attach this org's
     ``owner`` role to a row that stays in the other tenant. Distinct from
     :class:`SlugOwnedByAnother`: this is about the EMAIL, not the slug.
+
+    ⚠️ **Never relay or log ``str()`` of this.** The text of ``P1001`` holds
+    the address and the id of the OTHER organization. Name the type only.
     """
 
 
@@ -109,8 +112,19 @@ class SlugOwnedByAnother(ProvisioningRefused):
     """
 
 
+class AlreadyProvisioned(ProvisioningRefused):
+    """A ``create_only`` call met an organization that holds the slug (SGN-8).
+
+    Nothing was written, and the owner was not read. The caller decides what a
+    company that exists means: the sweep skips it, and the operator door asks
+    who owns it. The upsert of ``provision_org_owner`` sets a removed or a
+    suspended owner back to ``active``, so neither caller may reach it.
+    """
+
+
 #: SQLSTATE → typed refusal. The ONLY dispatch table; classification reads this
-#: keyed on the driver's SQLSTATE and nothing else (constraint C).
+#: keyed on the driver's SQLSTATE and nothing else (constraint C). The one case
+#: beside it is :func:`_owner_is_hidden_by_rls`, which has no code of its own.
 _REFUSAL_BY_SQLSTATE: dict[str, type[ProvisioningRefused]] = {
     SQLSTATE_OWNER_BELONGS_ELSEWHERE: OwnerBelongsElsewhere,
     SQLSTATE_SLUG_OWNED_BY_ANOTHER: SlugOwnedByAnother,
@@ -132,6 +146,37 @@ def _sqlstate(exc: Exception) -> str | None:
     return code
 
 
+#: The SQLSTATE of a row-security refusal (``insufficient_privilege``).
+_SQLSTATE_RLS_REFUSED = "42501"
+
+#: What Postgres says when the ``USING`` expression refuses the CONFLICTING row
+#: of an ``ON CONFLICT DO UPDATE`` on ``app_user``.
+_HIDDEN_OWNER_TEXT = '(USING expression) for table "app_user"'
+
+
+def _owner_is_hidden_by_rls(exc: Exception) -> bool:
+    """True when row security hides the owner's row in ANOTHER organization.
+
+    SGN-8 (task 6621). ``P1001`` comes from a read of ``app_user`` that finds
+    the address in another org. ``provision_organization`` binds the NEW org
+    first, and ``app_user`` is FORCE RLS. So under the production login that
+    read finds no row and ``P1001`` never fires. The upsert behind it then
+    meets the row on the unique index, and Postgres refuses it with 42501 and
+    the words "USING expression". Measured on the non-bypass login of
+    ``test_operator_provision_both_planes_r8.py``.
+
+    ⚠️ **This is the one place that reads the message, and it must.** A
+    ``WITH CHECK`` refusal of the NEW row has the same code. So has a missing
+    grant. Both are defects, so both stay errors. It is the rule that
+    ``routes/admin/_common._is_hidden_conflict`` applies to the member writer,
+    and the table name makes this one narrower.
+    """
+    return (
+        _sqlstate(exc) == _SQLSTATE_RLS_REFUSED
+        and _HIDDEN_OWNER_TEXT in str(getattr(exc, "orig", exc))
+    )
+
+
 def _translate_refusal(exc: Exception) -> ProvisioningRefused | None:
     """Map a dedicated-SQLSTATE refusal to its typed exception, else ``None``.
 
@@ -139,7 +184,13 @@ def _translate_refusal(exc: Exception) -> ProvisioningRefused | None:
     the human-readable detail onto the typed exception, never to CLASSIFY.
     ``None`` means "not one of the two caller-recoverable refusals", so the seam
     re-raises the original error unchanged (constraints B + C).
+
+    One case has no code of its own: :func:`_owner_is_hidden_by_rls`.
     """
+    if _owner_is_hidden_by_rls(exc):
+        return OwnerBelongsElsewhere(
+            "the address already has a row that this organization cannot see"
+        )
     cls = _REFUSAL_BY_SQLSTATE.get(_sqlstate(exc) or "")
     if cls is None:
         return None
@@ -164,6 +215,15 @@ SELECT provision_organization(
 """
 
 
+#: One create of a slug at a time (SGN-8). The key names the SLUG, because the
+#: organization may not exist yet. It ends with the transaction.
+_LOCK_SLUG_SQL = "SELECT pg_advisory_xact_lock(hashtext('provision-org:' || btrim(:slug)))"
+
+#: ``organization`` is RLS-EXEMPT, so the read needs no bound tenant. 179 trims
+#: the slug that it stores, and so does this read.
+_SLUG_EXISTS_SQL = "SELECT 1 FROM organization WHERE slug = btrim(:slug)"
+
+
 async def provision_local_organization(
     slug: str,
     display_name: str | None = None,
@@ -173,6 +233,8 @@ async def provision_local_organization(
     tier: str = "pool",
     target: str = "primary",
     region: str = "ap-south-1",
+    create_only: bool = False,
+    dry_run: bool = False,
 ) -> str:
     """Provision *slug* on THIS deployment's tenant database. Idempotent.
 
@@ -202,8 +264,16 @@ async def provision_local_organization(
         target: Which database within the placement. ``primary`` on day one for
             everyone — the INDIRECTION is the point, not the value.
         region: Placement region.
+        create_only: Refuse with :class:`AlreadyProvisioned` when the slug is
+            taken, and write nothing. The check runs under the lock of the
+            slug, so of two callers at once exactly one creates (SGN-8).
+        dry_run: Run the SAME statement and roll it back. No row and no mirror
+            stays. The returned id names nothing. It answers "would this be
+            refused?" from the database itself, and a second set of checks
+            could not agree with it for ever (SGN-8 preflight).
 
     Raises:
+        AlreadyProvisioned: ``create_only``, and the slug is taken.
         OwnerBelongsElsewhere: the ``owner_email`` already belongs to a
             DIFFERENT organization (migration 180's SQLSTATE ``P1001``).
         SlugOwnedByAnother: the target slug's organization is already owned by
@@ -230,6 +300,11 @@ async def provision_local_organization(
     factory = get_session_factory()
     try:
         async with factory() as session:
+            await session.execute(text(_LOCK_SLUG_SQL), {"slug": slug})
+            if create_only and (
+                await session.execute(text(_SLUG_EXISTS_SQL), {"slug": slug})
+            ).first() is not None:
+                raise AlreadyProvisioned("the slug already names an organization here")
             row = (
                 await session.execute(
                     text(_PROVISION_SQL),
@@ -247,6 +322,9 @@ async def provision_local_organization(
             # A function that RETURNS UUID and did not raise returned a row; if
             # it somehow did not, committing would bank an unknown state.
             assert row is not None, "provision_organization returned no row"
+            if dry_run:
+                await session.rollback()
+                return str(row["organization_id"])
             await session.commit()
     except DBAPIError as exc:
         # Map the two caller-recoverable refusals (180's dedicated SQLSTATEs) to

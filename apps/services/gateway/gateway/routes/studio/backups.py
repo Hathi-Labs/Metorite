@@ -72,6 +72,7 @@ from gateway.routes.studio.packages import (
     _InstallMove,
     _job_failed,
     _keep_install,
+    _manifests_of,
     _migrate,
     _move_installs,
     _move_refused,
@@ -221,9 +222,7 @@ async def _installed(db: Any, user: UserContext, pid: str, live: int | None) -> 
     """BRAIN-9f. The manifest of each other version that the org or a group has installed. A
     restore moves those installs, so their members can get an export that the live version has."""
     behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=live or 0)
-    found = [await store.get_version(db, user.email, pid, n)
-             for n in sorted({n for _, n in behind if n is not None})]
-    return [v.manifest for v in found if v is not None]
+    return await _manifests_of(db, user, pid, behind)
 
 
 def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
@@ -576,12 +575,13 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             old = await store.get_version(db, user.email, pid, was)
             if old is None or old.manifest is None:
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
+            # Before the rows come back, because the box read the levels then too (BRAIN-9e).
+            history = await store.copy_history(db, pid)
             done = await data_restore.put_back(db, backup)
             fitted = objects_store.fit_to_rows(
                 old.manifest, _objects_of(live), await objects_store.list_objects(db, pid),
                 before, done.stay)
             installed = await _installed(db, user, pid, package.live_version) if made else []
-            history = await store.copy_history(db, pid)
             try:
                 version = (await store.rollback(db, user.email, pid, was, catalog=known,
                                                 author=_draft_author(user), fitted=fitted.manifest,
@@ -727,7 +727,7 @@ async def read_prepared(package_id: str, backup_id: str,
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it (`exported`: BRAIN-9d).
             "sync": {**{k: v for k, v in waits["answer"]["sync"].items()
-                        if k in ("revealed", "lowered", "exported", "copied")},
+                        if k in ("revealed", "lowered", "exported", "copied", "copy_blocked")},
                      # Task 6886: computed now, because an older gateway stored no such list.
                      "chat_readers": [list(r) for r in raw_chat_opened(*sides)]},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
