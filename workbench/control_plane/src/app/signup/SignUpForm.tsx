@@ -1002,7 +1002,7 @@ function ArohSignUpForm({
       ) : (
         <form className="mt-6 flex flex-col gap-6" onSubmit={onSubmit}>
           <div className="flex flex-col gap-2 text-left">
-            <label htmlFor="signup-org">
+            <label htmlFor="signup-org" className="flex">
               <span className="text-sm font-medium text-foreground">
                 What is your company called?
               </span>
@@ -1054,7 +1054,7 @@ function ArohSignUpForm({
 
           {showSlugField && (
             <div className="flex flex-col gap-1 text-left">
-              <label htmlFor="signup-slug">
+              <label htmlFor="signup-slug" className="flex">
                 <span className="text-xs font-medium text-muted-foreground">
                   Your address
                 </span>
@@ -1115,7 +1115,7 @@ function ArohSignUpForm({
           {!oneField && (
             <>
               <div className="flex flex-col gap-2 text-left">
-                <label htmlFor="signup-state">
+                <label htmlFor="signup-state" className="flex">
                   <span className="text-sm font-medium text-foreground">Registered state</span>
                 </label>
                 <Select
@@ -1148,7 +1148,7 @@ function ArohSignUpForm({
               </div>
 
               <div className="flex flex-col gap-2 text-left">
-                <label htmlFor="signup-team">
+                <label htmlFor="signup-team" className="flex">
                   <span className="text-sm font-medium text-foreground">
                     How many people will use {productName()}?
                   </span>
@@ -1185,7 +1185,7 @@ function ArohSignUpForm({
               </div>
 
               <div className="flex flex-col gap-2 text-left">
-                <label htmlFor="signup-gstin">
+                <label htmlFor="signup-gstin" className="flex">
                   <span className="text-sm font-medium text-foreground">
                     GSTIN <span className="font-normal text-muted-foreground">(optional)</span>
                   </span>
