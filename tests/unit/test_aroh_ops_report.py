@@ -78,10 +78,10 @@ def test_the_filter_keeps_only_the_fixed_forms() -> None:
 
 @needs_bash
 @pytest.mark.parametrize("fails", [False, True])
-# A good run with a dropped line is not a result: the line can be a finding.
 def test_a_run_drops_each_other_line_and_the_error_text(tmp_path: Path, fails: bool) -> None:
     """A fake release and a fake sudo. The real script runs with only the names
-    that it needs, and a failure gives the class of the error and no text."""
+    that it needs, and a failure gives the class of the error and no text. A good run with a
+    dropped line is not a result, because the line can be a finding."""
     app, bindir = tmp_path / "app", tmp_path / "bin"
     for d in (app / ".venv/bin", app / "scripts", app / "workbench/operator_console",
               app / "apps/services/customer_console", bindir):
