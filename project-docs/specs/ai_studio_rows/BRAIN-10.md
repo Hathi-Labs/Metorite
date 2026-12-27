@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
 Task: 6543
 
-Status: open, 2026-12-24. Audited at `22ad3fb656`. The build needs no part of C9 that is open. The flip waits for SHARE-2c-2c.
+Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27, migration 864. 10b and 10c are open. Audited at `22ad3fb656`. The build needs no part of C9 that is open. The flip waits for SHARE-2c-2c.
 
 ## What
 
@@ -27,6 +27,17 @@ Status: open, 2026-12-24. Audited at `22ad3fb656`. The build needs no part of C9
 - `studio_record_vectors` has one row for each record and field: the org, the object, the record, `field_key`, `content_md5`, `embedding vector(1536)`, `embedded_at`, `failures` and `failed_at`. It holds no text. It cascades from the record by `(organization_id, object_id, id)`. FORCE RLS, with the NULLIF policy of migration 608. Expand only.
 - `set_field_level` deletes the vectors of a field whose level goes above `normal`. It deletes after the update of the spec, in the same transaction, with the flag on or off.
 - The vector write locks the field row with `FOR SHARE`. It writes only when the level is `normal` and the md5 is the one that was read. An unknown level counts as `restricted`.
+
+**BUILT, 2026-12-27 (task 6771).** What 10b must know:
+
+- `objects_store.write_record_vector` is the writer. It has no caller yet. It answers False when the level, the text or the record is not the one that was read. `StoreBusy` means that a publish holds the field.
+- One vector goes in one transaction, with no lock before it and a commit after it. Then no publish, migration, purge or record write can deadlock with it.
+- The md5 is `md5(data ->> key)` over the whole text, also past the cut at 2,000 characters.
+- The table takes a row of a failure with no vector. 10b writes that row, and it locks the field in the same way.
+- A migration and a restore write a level with no call of `set_field_level`. Both take the records out first, so the cascade deletes the vectors.
+- A restore with the flag off is not refused. The old version keeps `search`, less each field that has a level now. So the sweep asks the flag, and not the manifest alone.
+- The install consent does not name `search` of an object (`studio_consent.NO_REACH`). The owner decides before the flip if a member must agree again, because the text goes to a vendor.
+- The browser twin is `draftProblems.ts`. It does not know the flag and the stored levels. The server checks both.
 
 ## BRAIN-10b, the sweep
 
@@ -81,6 +92,8 @@ Status: open, 2026-12-24. Audited at `22ad3fb656`. The build needs no part of C9
 14. EXPLAIN on 50,000 vectors shows no scan of the whole table, and the read stays in its time.
 
 ## Before the flip (owner)
+
+The owner decides if an install must ask again when a version adds `search` (see the note of 10a).
 
 SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vendor cost, the storage and the text that leaves the box, for one named organization first.
 
