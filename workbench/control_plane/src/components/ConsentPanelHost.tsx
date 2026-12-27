@@ -4,6 +4,7 @@
  * Draws the panel before the page of a provider (`onboarding.md` §12.5, OB-16c). Mounted once,
  * in `AppShell`, beside `SubtaskPromptHost`. `lib/consent.ts` holds the words and the question.
  */
+import { usePathname } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { installPressGate } from "@/app/tasks/components/SubtaskPromptHost";
@@ -17,6 +18,9 @@ export default function ConsentPanelHost() {
   if (surface && surface !== held) setHeld(surface);
   // The second press of a double click on Connect answers nothing.
   useEffect(() => installPressGate(window, () => consentAsked() !== null), []);
+  // The question belongs to the page that asked. Back or a link ends it with a no.
+  const path = usePathname();
+  useEffect(() => () => { if (consentAsked()) answerConsent(false); }, [path]);
   const words = consentWords(surface ?? held);
   return (
     <ConfirmDialog

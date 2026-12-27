@@ -10,10 +10,12 @@
  * here in the same pull request. The scopes are in `calendar_sync/google.py`,
  * `calendar_sync/outlook.py` and `kb_sources/google_drive/auth.py`.
  *
- * No chat tool reads a synced event today. The slice that adds one adds a sentence here.
+ * The AI reads an event through `my_tasks_list_events`: the title, the time and the place, never
+ * the notes. No code reads the text of a Drive file yet. KC-5b does that, and changes the words.
  *
  * The mailbox has its own step, because Google asks for one there (task 648).
- * A Reconnect asks nothing: the member agreed before, and it stays one click (OB-16a).
+ * A Reconnect asks nothing: the member agreed before, and it stays one click (OB-16a). The one
+ * exception is a Reconnect that asks the provider for more than before (`asks_more` of the row).
  *
  * Off (`NEXT_PUBLIC_CONSENT_PANEL`), the answer is true at once and nothing draws.
  * Fence: `consent.test.ts`.
@@ -41,7 +43,7 @@ export function consentWords(surface: ConsentSurface): ConsentWords {
         {
           id: "reads",
           label: `What ${us} reads`,
-          text: `The names of your files and folders, and who can open them. An admin of Knowledge can see this list too. ${us} reads the text of a file only in a folder that you choose. Google calls this permission "See and download all your Google Drive files".`,
+          text: `The names of the files and folders that you can open in Drive, and who else can open them. An admin of Knowledge can see this list too. ${us} does not read the text in your files. Google has only a wider permission for this: "See and download all your Google Drive files".`,
         },
         { id: "never", label: "What it never does", text: `${us} never changes, moves, shares or deletes a file in your Drive.` },
         {
@@ -62,12 +64,12 @@ export function consentWords(surface: ConsentSurface): ConsentWords {
       {
         id: "reads",
         label: `What ${us} reads`,
-        text: `The events of your calendars: the title, the time, the place, the notes and the guests. Only you see them in ${us}.`,
+        text: `The events of your calendars: the title, the time, the place, the notes, the guests and the call link. Other members cannot open them in ${us}. The AI reads the title, the time and the place when it helps you with your calendar.`,
       },
       {
         id: "writes",
         label: `What ${us} writes`,
-        text: `Your tasks with a time go to a calendar named ${us} in ${name}. You can turn this off.${google ? "" : ' Microsoft has one permission for this and for reading: "Have full access to your calendars".'}`,
+        text: `${us} can copy your tasks that have a time to a calendar named ${us} in ${name}. A switch in Calendar settings turns this off. ${google ? `If your company lets ${us} send invites, Google also asks to let it change events on calendars that you own. ${us} uses that only for a meeting that you send, change or cancel.` : 'Microsoft has one permission for reading and writing: "Have full access to your calendars".'}`,
       },
       {
         id: "never",
@@ -77,7 +79,7 @@ export function consentWords(surface: ConsentSurface): ConsentWords {
       {
         id: "stop",
         label: "How to stop",
-        text: `Open Calendar settings and choose Disconnect. The copied events leave ${us}. Your tasks stay.`,
+        text: `Open Calendar settings and choose Disconnect. The copied events leave ${us}, and your tasks stay. The ${us} calendar in ${name} stays until you delete it. You can also remove the permission in your ${google ? "Google" : "Microsoft"} account.`,
       },
     ],
     confirm: google ? "Continue to Google" : "Continue to Microsoft",

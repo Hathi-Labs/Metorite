@@ -434,7 +434,10 @@ reason to come back, at a time that the member picks.
 what Metorite reads, what it writes, what it never does without the member, and how to
 stop. Each sentence must be true for every org, so it names the widest access that the
 provider may ask for. `consent.test.ts` reads the scopes of the gateway, so a new scope
-turns it red. A Reconnect asks nothing, because the member agreed before.
+turns it red. A Reconnect asks nothing, because the member agreed before. One case asks:
+the Google grant is older than the right to send invites, so Google asks for more. The
+list marks that row with `asks_more`. The words also say that the AI reads the title, the
+time and the place of an event. KC-5b changes the Drive words when it reads file text.
 `NEXT_PUBLIC_CONSENT_PANEL` is off by default, and the owner approves the words first.
 The mailbox is not in this slice. PR 1604 (WS-17) holds the step that Google asks for.
 

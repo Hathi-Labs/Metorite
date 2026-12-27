@@ -122,7 +122,8 @@ export default function ConfirmDialog({
         ) ?? true
       }
     >
-      <div className="space-y-2 px-3 py-3">
+      {/* A low screen scrolls the words, never the buttons (OB-16c). */}
+      <div className="min-h-0 space-y-2 overflow-y-auto px-3 py-3">
         {words.subject ? (
           <p className="max-h-24 overflow-y-auto break-words text-xs text-muted-foreground [overflow-wrap:anywhere]">
             &ldquo;{words.subject}&rdquo;
@@ -139,7 +140,7 @@ export default function ConfirmDialog({
       </div>
       <div
         ref={footer}
-        className="flex items-center justify-end gap-2 border-t border-border px-3 py-2"
+        className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-3 py-2"
       >
         <Button
           variant={cancelVariant}

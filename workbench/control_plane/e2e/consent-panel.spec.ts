@@ -84,6 +84,23 @@ test("a Reconnect asks nothing", async ({ page }) => {
   expect(started).toEqual(["google"]);
 });
 
+test("a Reconnect that asks for more shows the panel, and a low screen keeps its buttons", async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.setViewportSize({ width: 667, height: 375 });
+  const started = await install(page, { rows: [{ ...ROW, asks_more: true }] });
+  await page.goto("/calendar?settings=1");
+  await page.getByRole("dialog").getByRole("button", { name: /reconnect/i }).first().click({ timeout: 90_000 });
+  const go = panel(page).getByRole("button", { name: "Continue to Google" });
+  await expect(go).toBeInViewport({ ratio: 1 });
+  await panel(page).getByRole("button", { name: "Not now" }).last().click();
+  await expect(panel(page)).toHaveCount(0);
+  expect(started).toEqual([]);
+  await page.getByRole("dialog").getByRole("button", { name: /reconnect/i }).first().click();
+  await go.click();
+  await expect(page.getByRole("heading", { name: "accounts.google.com" })).toBeVisible();
+  expect(started).toEqual(["google"]);
+});
+
 test("with the flag off, a connect goes to the provider at once", async ({ page }) => {
   test.setTimeout(300_000);
   const started = await install(page, { on: false });

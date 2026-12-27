@@ -10,7 +10,7 @@ import { useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/Toast";
 import { askConsent, type ConsentSurface } from "@/lib/consent";
-import { put } from "@/lib/dataCache";
+import { peek, put } from "@/lib/dataCache";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -36,6 +36,10 @@ const CONSENT_SURFACE: Record<Provider, ConsentSurface> = {
   outlook: "outlook_calendar",
 };
 
+/** Does a new consent of this provider ask for more than the member gave (`asks_more`)? */
+const asksMore = (p: Provider) =>
+  (peek<ConnectionsList | null>(CONNECTIONS_KEY)?.data?.connections ?? []).some((c) => c.provider === p && c.asks_more);
+
 /** The list, read through the cache. `null` data means "not enabled". */
 export function useCalendarConnections() {
   return useCachedResource<ConnectionsList | null>(CONNECTIONS_KEY, () => getConnections());
@@ -46,7 +50,7 @@ export function useCalendarConnections() {
  * address of a connected mailbox (CE-10d).
  *
  * The plain panel comes first (OB-16c). `again` is a Reconnect: the member agreed before, so it
- * stays one click.
+ * stays one click. A Reconnect that asks the provider for more than before shows the panel.
  */
 export function useConnect() {
   const [connecting, setConnecting] = useState<Provider | null>(null);
@@ -56,7 +60,7 @@ export function useConnect() {
     // One press at a time: a double click sends one POST and assigns the location once.
     if (inFlight.current) return;
     inFlight.current = true;
-    if (!again && !(await askConsent(CONSENT_SURFACE[p]))) {
+    if ((!again || asksMore(p)) && !(await askConsent(CONSENT_SURFACE[p]))) {
       inFlight.current = false;
       return;
     }

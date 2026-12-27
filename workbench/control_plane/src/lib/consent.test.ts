@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { disconnectCopy } from "@/app/calendar/lib/calendarConnections";
 import { answerConsent, askConsent, consentAsked, consentWords, subscribeConsent, type ConsentSurface } from "./consent";
 
 const SURFACES: ConsentSurface[] = ["google_calendar", "outlook_calendar", "google_drive"];
 const repo = (path: string) => readFileSync(fileURLToPath(new URL(`../../../../${path}`, import.meta.url)), "utf8");
+const text = (s: ConsentSurface, id: string) => consentWords(s).points.find((p) => p.id === id)!.text;
 const src = (path: string) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8");
 
 afterEach(() => {
@@ -41,6 +43,9 @@ describe("the words", () => {
     expect(repo(`${gateway}/calendar_sync/google.py`)).toContain(
       'SCOPES: tuple[str, ...] = ("openid", "email", SCOPE_READ, SCOPE_APP)',
     );
+    // The one scope outside the tuple: only an org that may send invites (MEET-1).
+    expect(repo(`${gateway}/calendar_sync/google.py`)).toContain('"scope": " ".join((*SCOPES, SCOPE_SEND) if send else SCOPES)');
+    expect(text("google_calendar", "writes")).toContain("Google also asks to let it change events on calendars that you own.");
     const outlook = repo(`${gateway}/calendar_sync/outlook.py`);
     expect([...outlook.matchAll(/"https:\/\/graph\.microsoft\.com\/([A-Za-z.]+)"/g)].map((m) => m[1])).toEqual([
       "User.Read",
@@ -49,6 +54,32 @@ describe("the words", () => {
     expect(new Set(repo(`${gateway}/kb_sources/google_drive/auth.py`).match(/auth\/drive[a-z.]*/g))).toEqual(
       new Set(["auth/drive.readonly"]),
     );
+  });
+});
+
+describe("the facts behind the words", () => {
+  it("the AI reads the title, the time and the place of an event, and nothing more", () => {
+    const line = repo("apps/skills/skill-my-tasks/skill_my_tasks/core.py").split("def _event_line")[1].split("\nasync def")[0];
+    expect(new Set([...line.matchAll(/entry\.get\("(\w+)"/g)].map((m) => m[1]))).toEqual(
+      new Set(["source", "status", "busy", "title", "location"]),
+    );
+    for (const s of ["google_calendar", "outlook_calendar"] as const) {
+      expect(text(s, "reads")).toContain("The AI reads the title, the time and the place");
+    }
+  });
+
+  it("no code reads the text of a Drive file yet", () => {
+    // KC-5b turns this red. That slice names the text in the panel, and who sees it.
+    expect(repo("apps/services/gateway/gateway/kb_sources/google_drive/client.py")).toContain("raise NotImplementedError(NOT_IN_KC5A)");
+    expect(text("google_drive", "reads")).toContain("does not read the text in your files");
+  });
+
+  it("a disconnect leaves the calendar at the provider, as its own dialog says", () => {
+    for (const [s, p] of [["google_calendar", "google"], ["outlook_calendar", "outlook"]] as const) {
+      const stays = `calendar in ${p === "google" ? "Google" : "Outlook"} stays until you delete it.`;
+      expect(text(s, "stop")).toContain(stays);
+      expect(disconnectCopy(p).body).toContain(stays);
+    }
   });
 });
 
@@ -92,7 +123,7 @@ describe("the question", () => {
 
 describe("each connect asks first", () => {
   it("in the calendar hook and in the Drive view, and a Reconnect does not", () => {
-    expect(src("app/calendar/lib/useCalendarConnect.ts")).toContain("if (!again && !(await askConsent(CONSENT_SURFACE[p])))");
+    expect(src("app/calendar/lib/useCalendarConnect.ts")).toContain("if ((!again || asksMore(p)) && !(await askConsent(CONSENT_SURFACE[p])))");
     expect(src("app/knowledge/components/SourcesView.tsx")).toContain('if (!again && !(await askConsent("google_drive")))');
     expect(src("app/knowledge/components/SourcesView.tsx")).toContain("onReconnect={() => void connect(true)}");
     expect(src("components/AppShell.tsx").match(/<ConsentPanelHost \/>/g)).toHaveLength(1);
