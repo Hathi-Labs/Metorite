@@ -13218,14 +13218,30 @@ async def digest(account_id: str, period: str = "day", send: bool = False) -> st
 
 # ── Account sync ─────────────────────────────────────────────────────────────
 
+async def _hard_resync(account_id: str) -> str:
+    """The Hard resync, after ONE card (WS-17 EM-T6h). The words of the card
+    and of a refusal come from the gateway, as in the Email app. A mailbox
+    that cannot have one now gets its reason and no card."""
+    plan = await _get(f"/email/accounts/{account_id}/hard-resync")
+    if not plan.get("allowed"):
+        return str(plan.get("reason") or "Nothing was deleted. Try again later.")
+    refusal = await _card_refusal(
+        "Hard resync this mailbox?", "\n\n".join(plan.get("lines") or []),
+        "Nothing was deleted.")
+    if refusal:
+        return refusal
+    await _post(f"/email/accounts/{account_id}/resync?purge=true", {})
+    return "Hard resync started. The mail comes in again, newest first."
+
+
 @_annotate_risk(destructive=True, open_world=False)
 async def sync_account(
     account_id: str, full: bool = False, purge: bool = False,
     load_older: bool = False, folder: str | None = None, pages: int = 1,
 ) -> str:
     """Sync the account with the provider now, incrementally. ``full=true``
-    re-syncs all and deletes nothing first. ``purge=true`` (Hard resync) is
-    off: it changes nothing.
+    re-syncs all and deletes nothing first. ``purge=true`` (Hard resync)
+    deletes the stored mail and reads it again, after a card.
 
     ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
     "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
@@ -13237,10 +13253,7 @@ async def sync_account(
             return "Nothing changed. A load of older mail is its own call. Ask for it alone."
         return await _load_older_mail(account_id, folder, pages)
     if purge:
-        # Task 6919: the route refuses it too. EM-T6h brings the card back.
-        return ("Hard resync is off while it is repaired. Nothing was deleted. "
-                "Offer full=true. It reads the mail again and deletes nothing "
-                "first.")
+        return await _hard_resync(account_id)
     if full:
         res = await _post(
             f"/email/accounts/{account_id}/resync?purge=false", {})
@@ -13756,8 +13769,8 @@ _TOOLS = [
 #: (``_card_refusal``, or ``request_confirmation`` in the send tools) before
 #: its first write. A branch that writes nothing asks none: a dry run of the
 #: rules, a preview of ``auto_categorize_inbox``, a draft that only shows in
-#: the chat, a digest preview, a sync that loads no older mail, a pause of a rule, a
-#: settings change that turns no write on. With no card channel each one
+#: the chat, a digest preview, a sync that deletes nothing and loads no older
+#: mail, a pause of a rule, a settings change that turns no write on. With no card channel each one
 #: answers ``_NO_CARD_CHANNEL`` and writes nothing.
 #: Fence: ``tests/unit/test_email_agent_write_cards.py``.
 MAILBOX_WRITE_TOOLS: frozenset[str] = frozenset({

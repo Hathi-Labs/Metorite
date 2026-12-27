@@ -2699,6 +2699,8 @@ class GmailProvider(BaseEmailProvider):
     #: member act reconciles the deletions from it (WS-17 EM-G5b item 7).
     #: ``message_gone`` confirms each candidate by its id before a trash.
     import_full_snapshot = True
+    #: One list of all mail, spam and trash too (WS-17 EM-T6h).
+    import_reads_all = True
     #: Gmail gives a draft a new message id at each update (O-GM-2), so the
     #: reconcile leaves out each row in drafts (EM-G5b item 9, C3). The
     #: history removes an old draft row (EM-G4b E-B2).

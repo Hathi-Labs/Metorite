@@ -2123,7 +2123,7 @@ async def hold_mailbox(account_id: str, *, wait_secs: float) -> AsyncIterator[No
 async def _sync_account(
     account_id: str, *, organization_id: str | None = None,
     deep: bool | None = None, since: datetime | None = None,
-    if_busy: str = "wait", purge: bool = False, reset_cursor: bool = False,
+    if_busy: str = "wait", reset_cursor: bool = False,
     from_loop: bool = False, background: bool = False,
 ) -> dict[str, Any]:
     """Run one sync cycle of a mailbox, and never two at once (EM-T4f part 2).
@@ -2149,8 +2149,8 @@ async def _sync_account(
     caller waits, the holder runs ONE more shallow cycle (``_rerun_once``).
     The rerun keeps the tenant binding of the holder.
 
-    ``purge`` and ``reset_cursor`` (the resync) run in phase (a) of the
-    cycle, under the lock, so a running tick cannot write the cursor back.
+    ``reset_cursor`` (the resync) runs in phase (a) of the cycle, under the
+    lock, so a running tick cannot write the cursor back.
 
     ``from_loop`` is true for the background loop only. Only a loop cycle
     adds to the count of short catch-ups (fix round 4,
@@ -2190,7 +2190,7 @@ async def _sync_account(
             try:
                 result = await _sync_cycle(
                     account_id, organization_id=organization_id,
-                    deep=deep, since=since, purge=purge,
+                    deep=deep, since=since,
                     reset_cursor=reset_cursor, from_loop=from_loop)
             finally:
                 release_background(bg)
@@ -2253,11 +2253,12 @@ async def _rerun_once(
 
 
 async def _apply_resync(
-    db: Any, account_id: str, row: Any, *, purge: bool, reset_cursor: bool,
+    db: Any, account_id: str, row: Any, *, reset_cursor: bool,
 ) -> Any:
-    """The purge and the cursor reset of a resync, inside phase (a).
+    """The cursor reset of a plain resync, inside phase (a). It deletes no
+    mail. The Hard resync has its own act (``hard_resync.run``, EM-T6h).
 
-    The caller passes the open block of phase (a), so both writes run under
+    The caller passes the open block of phase (a), so the write runs under
     the mailbox lock. Returns the cursor that the fetch uses: ``None`` after
     a reset, else the stored one.
 
@@ -2267,11 +2268,6 @@ async def _apply_resync(
     and it never reads the rest. The cursor also holds the point of a catch-up
     in shares. A cursor that Gmail no longer knows gives the sweep back to the
     watermark."""
-    if purge:
-        await db.execute(
-            text("DELETE FROM email_messages WHERE account_id = :id"),
-            {"id": account_id},
-        )
     if reset_cursor and not import_window.long_pause(
             _catch_up_watermark(row), import_window.sync_floor(
                 since=None, import_since=None,
@@ -2329,17 +2325,16 @@ async def _record_cycle_failure(
 async def _sync_cycle(
     account_id: str, *, organization_id: str | None = None,
     deep: bool | None = None, since: datetime | None = None,
-    purge: bool = False, reset_cursor: bool = False, from_loop: bool = False,
+    reset_cursor: bool = False, from_loop: bool = False,
 ) -> dict[str, Any]:
     """Run a full sync cycle for a single account.  Returns sync summary.
 
     Call ``_sync_account``, never this, so one cycle runs for each mailbox at
     a time (EM-T4f part 2).
 
-    ``purge`` deletes the local messages of the account, and
     ``reset_cursor`` clears ``last_history_id``, but not after a long pause
-    (``_apply_resync``). Both run in phase (a), after the row read, so the
-    resync applies them under the mailbox lock.
+    (``_apply_resync``). It runs in phase (a), after the row read, so the
+    resync applies it under the mailbox lock.
 
     This is the same logic as POST /email/sync but usable from background tasks.
 
@@ -2435,12 +2430,11 @@ async def _sync_cycle(
                 if not row:
                     return dict(ACCOUNT_GONE)
 
-            # The resync (EM-T4f fix round 2): the purge and the cursor reset
-            # run here, under the mailbox lock, so a tick that ran before it
-            # cannot write the old cursor back.
+            # The resync (EM-T4f fix round 2): the cursor reset runs here,
+            # under the mailbox lock, so a tick that ran before it cannot
+            # write the old cursor back.
             history_id = await _apply_resync(
-                db, account_id, row,
-                purge=purge, reset_cursor=reset_cursor)
+                db, account_id, row, reset_cursor=reset_cursor)
 
             await db.execute(
                 text(

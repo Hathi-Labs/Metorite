@@ -5327,7 +5327,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - It is no draft. So a scheduled mail still goes out.
     - It has a date.
   - **E. The marks.** `history_before` takes the later of its value, the last good sync, and "now less `max_days`". Each deleted mail is older than that point, so it comes back as history (D-EM-74). It starts no rule, webhook, notice or auto-lead. A mail of the last hour stays in place, with its marks. New mail of a pause still runs the rules, and mail older than the window does not (D-EM-86).
-  - **F. What a member loses.** Snoozes, labels that only Metorite holds, and a mail that is no longer at the provider. Insights reads the mail again with AI credits, below half of the daily calls. The confirm and the chat card name all of them. Both take their words from `hard_resync.confirm_text`.
+  - **F. What a member loses.** Snoozes, labels that only Metorite holds, and a mail that is no longer at the provider. A mail comes back with a new row id, so a link from a task or a chat to it no longer opens. Insights reads the mail again with AI credits, below half of the daily calls. The confirm and the chat card name all of them. Both take their words from `hard_resync.confirm_lines`.
   - **G. The import does not end with a folder missing.** A failed folder list of Outlook now fails the import, and the next cycle goes on. Before, the import read the system folders only and wrote `done`. A Sent folder of IMAP that answers `[UNAVAILABLE]` or `[INUSE]` fails it too.
   - **A crash.** Before the commit, nothing changed. After it, the row says `initial_sync_done = false`, and the loop goes on from the point that it reached, also after a restart or a long lost sign-in.
   - **Named limits.**

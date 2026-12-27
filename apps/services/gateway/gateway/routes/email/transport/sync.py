@@ -322,7 +322,7 @@ async def trigger_sync(
 
 async def _run_manual_sync(
     account_id: str, background: BackgroundTasks, *, full: bool,
-    purge: bool = False, reset_cursor: bool = False,
+    reset_cursor: bool = False,
 ) -> dict[str, Any]:
     """Run one manual sync through the shared core and shape the API response.
 
@@ -338,14 +338,14 @@ async def _run_manual_sync(
     mailbox: the Control Plane proxy gives this POST 30 seconds, and each
     waiter would run one more full cycle later. ``if_busy="skip"`` answers at
     once and marks the mailbox for one rerun, so the 409 is true when it says
-    that new mail appears after the running sync. ``purge`` and
-    ``reset_cursor`` (the resync) run inside the cycle, under the lock.
+    that new mail appears after the running sync. ``reset_cursor`` (the
+    resync) runs inside the cycle, under the lock.
     """
     from email_ingestion.scheduler import _sync_account  # noqa: PLC0415
 
     res = await _sync_account(
         account_id, deep=True if full else None, if_busy="skip",
-        purge=purge, reset_cursor=reset_cursor)
+        reset_cursor=reset_cursor)
     if isinstance(res, dict) and res.get("skipped") == "busy":
         raise HTTPException(
             status_code=409,
@@ -362,14 +362,70 @@ async def _run_manual_sync(
     return {"ok": True, "messages_synced": synced, "messages_skipped": 0}
 
 
-#: Hard resync is off until its repair, EM-T6h (owner answer, 2026-12-27, task
-#: 6919). It deletes the stored mail, drafts included, before the sign-in at the
-#: provider, and its read keeps no resume point. EM-T6h removes this switch.
-HARD_RESYNC_READY = False
+class HardResyncModel(BaseModel):
+    """What a Hard resync of one mailbox does now, for the confirm."""
 
-HARD_RESYNC_OFF_TEXT = (
-    "Hard resync is off while we repair it. Nothing was deleted. "
-    "Use Resync mailbox. It deletes nothing first.")
+    #: False when the mailbox cannot have one now. ``reason`` then says why.
+    allowed: bool
+    reason: str | None = None
+    #: The start of the mail that goes and comes back.
+    since: str
+    #: The confirm, one paragraph for each item.
+    lines: list[str]
+
+
+async def _managed_account(db: Any, account_id: str, email: str) -> tuple[str, str]:
+    """The id and the organization of a mailbox that *email* manages, else a
+    404."""
+    account_id = await resolve_account_filter(db, account_id, email, required=True)
+    own = (await db.execute(text(
+        "SELECT organization_id FROM email_accounts WHERE id = :id AND "
+        + mailbox_predicate(uid="uid", level="manage")
+    ), {"id": account_id, "uid": email})).fetchone()
+    if not own:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return account_id, str(own.organization_id)
+
+
+@router.get("/accounts/{account_id}/hard-resync", response_model=HardResyncModel)
+async def hard_resync_preview(
+    account_id: str, user: UserContext = Depends(get_current_user),
+):
+    """What a Hard resync deletes and keeps, before the member says yes (WS-17
+    EM-T6h). It writes nothing. The menu and the chat card show ``lines`` as
+    they are, so both say the same (``hard_resync.confirm_lines``)."""
+    from email_ingestion import hard_resync  # noqa: PLC0415
+
+    async with _tenant_session() as db:
+        account_id, _ = await _managed_account(
+            db, account_id, user.email or "anonymous")
+        row = await hard_resync.read_row(db, account_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    reason = hard_resync.refusal(row)
+    return HardResyncModel(
+        allowed=reason is None, reason=reason,
+        since=hard_resync.plan_of(row).floor.isoformat(),
+        lines=hard_resync.confirm_lines(row))
+
+
+async def _hard_resync(account_id: str, organization_id: str) -> None:
+    """Run the Hard resync, then start the loop that reads the mail again. A
+    refusal answers 409 with its reason, and it deleted nothing."""
+    from email_ingestion import hard_resync, scheduler  # noqa: PLC0415
+
+    try:
+        await hard_resync.run(account_id, organization_id)
+    except hard_resync.HardResyncRefused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    try:
+        await scheduler.refresh_account_sync(
+            account_id, organization_id=organization_id)
+    except Exception as exc:
+        # The act is done. The loop that runs, or the next start of the
+        # process, reads the mail.
+        _log.warning("email.hard_resync_loop_failed", account_id=account_id,
+                     error_type=type(exc).__name__)
 
 
 @router.post("/accounts/{account_id}/resync")
@@ -388,26 +444,24 @@ async def resync_account(
     deep backfill on an account whose
     ``initial_sync_done`` is already set (the recurring poll and a plain sync
     stay shallow), so it's how an account connected before deep-sync shipped
-    pulls its history back to the floor. ``purge=true`` (Hard resync) answers
-    409 and changes nothing while :data:`HARD_RESYNC_READY` is false. Returns
-    the sync result."""
+    pulls its history back to the floor. Returns the sync result.
+
+    ``purge=true`` is the Hard resync (WS-17 EM-T6h, ``hard_resync.run``). It
+    deletes the stored mail and starts a first import again. The answer says
+    ``started``, because the read can take hours. Each refusal answers 409 and
+    deletes nothing."""
     async with _tenant_session() as db:
-        account_id = await resolve_account_filter(
-            db, account_id, user.email or "anonymous", required=True)
-        own = (await db.execute(text(
-            "SELECT id FROM email_accounts WHERE id = :id AND "
-            + mailbox_predicate(uid="uid", level="manage")
-        ), {"id": account_id, "uid": user.email or "anonymous"})).fetchone()
-        if not own:
-            raise HTTPException(status_code=404, detail="Account not found")
-    if purge and not HARD_RESYNC_READY:
-        # Here, and not only in the UI: an old browser tab still sends it.
-        raise HTTPException(status_code=409, detail=HARD_RESYNC_OFF_TEXT)
-    # The purge and the cursor reset run inside the sync cycle, under the
+        account_id, org = await _managed_account(
+            db, account_id, user.email or "anonymous")
+    if purge:
+        await _hard_resync(account_id, org)
+        return {"resynced": True, "purged": True, "started": True,
+                "messages_synced": None}
+    # The cursor reset runs inside the sync cycle, under the
     # mailbox lock (EM-T4f fix round 2). Here, before the lock, a running
     # tick could write the old cursor back, and the resync then fetched
-    # nothing new. When a sync runs, the resync answers 409 and purges
-    # nothing. The cursor reset makes the provider do a full sweep.
+    # nothing new. When a sync runs, the resync answers 409. The cursor
+    # reset makes the provider do a full sweep.
     # Re-fetch through the shared core, forcing the DEEP (all-folder) backfill
     # to the import floor — ``full=True`` overrides the ``initial_sync_done``
     # gate so an already-initialised account actually pulls its older mail
@@ -418,8 +472,8 @@ async def resync_account(
     # direct resync crashed with a 500 before reaching the provider. Calling
     # the shared helper instead of a route handler is the structural fix.)
     result = await _run_manual_sync(
-        account_id, background, full=True, purge=purge, reset_cursor=True)
-    return {"resynced": True, "purged": purge,
+        account_id, background, full=True, reset_cursor=True)
+    return {"resynced": True, "purged": False,
             "messages_synced": result.get("messages_synced")}
 
 

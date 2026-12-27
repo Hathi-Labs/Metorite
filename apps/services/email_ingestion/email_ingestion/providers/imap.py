@@ -1063,7 +1063,9 @@ class IMAPProvider(BaseEmailProvider):
         top = None if until is None else _aware(until)
         size = max(size, 1)
 
+        self.import_folders = frozenset()
         pending = await self._in_imap(_plan_import, floor, top)
+        self.import_folders = frozenset(p.canon for p in pending)
         if on_estimate is not None:
             await on_estimate(len(pending))
 
@@ -1339,14 +1341,18 @@ class _Planned(NamedTuple):
 
 def _select_for_import(imap: Any, mailbox: str, canon: str) -> bool:
     """Select ``mailbox`` for a read. False when the server refuses a folder
-    other than INBOX. A refusal of INBOX raises."""
+    other than INBOX. A refusal of INBOX raises. So does a refusal that means
+    "not now" (``_TRANSIENT_SELECT``, WS-17 EM-T6h), or the import ends as
+    ``done`` with no mail of that folder."""
     inbox = canon == "inbox"
-    status, _ = imap.select(
+    status, answer = imap.select(
         "INBOX" if inbox else _imap_quote(mailbox), readonly=True)
     if status == "OK":
         return True
     if inbox:
         raise RuntimeError("Cannot select INBOX")
+    if _refused_for_now(answer):
+        raise RuntimeError(f"Cannot select the {canon} folder now")
     return False
 
 
@@ -1436,6 +1442,14 @@ _THREAD_ITEMS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES
 _TRANSIENT_SELECT = ("[UNAVAILABLE]", "[INUSE]")
 
 
+def _refused_for_now(answer: Any) -> bool:
+    """True when the answer of a refused SELECT means "not now"."""
+    said = " ".join(
+        x.decode("ascii", "replace") if isinstance(x, bytes) else str(x)
+        for x in (answer or [])).upper()
+    return any(code in said for code in _TRANSIENT_SELECT)
+
+
 def _fetch_thread_headers(
     imap: Any, by_box: dict[str, dict[str, str]],
 ) -> dict[str, tuple[str | None, list[str]]]:
@@ -1451,11 +1465,8 @@ def _fetch_thread_headers(
             # A folder that is gone is skipped: its mails read as no answer.
             # A short refusal raises, so the rows stay NULL and the next run
             # reads them again (review P2, 2026-12-10).
-            said = " ".join(
-                x.decode("ascii", "replace") if isinstance(x, bytes) else str(x)
-                for x in (answer or [])).upper()
-            if any(code in said for code in _TRANSIENT_SELECT):
-                raise RuntimeError(f"IMAP SELECT of folder {box!r} answered {status}: {said[:80]}")
+            if _refused_for_now(answer):
+                raise RuntimeError(f"IMAP SELECT of folder {box!r} answered {status}")
             continue
         typ, data = imap.uid("FETCH", ",".join(uids), _THREAD_ITEMS)
         if typ != "OK":

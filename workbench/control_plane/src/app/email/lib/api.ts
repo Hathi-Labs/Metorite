@@ -1352,8 +1352,27 @@ export async function triggerSync(accountId: string): Promise<{ ok: boolean }> {
   });
 }
 
-/** Force a COMPLETE re-sync from the provider. It deletes nothing first. The
- *  Hard resync (purge=true) is off until its repair, EM-T6h (task 6919). */
+/** What a Hard resync of a mailbox does now. The gateway owns the words, so
+ *  this dialog and the chat card say the same (EM-T6h). */
+export interface HardResyncPlan {
+  /** False when the mailbox cannot have one now. `reason` says why. */
+  allowed: boolean;
+  reason: string | null;
+  /** The confirm, one paragraph for each item. */
+  lines: string[];
+}
+
+export async function getHardResyncPlan(accountId: string): Promise<HardResyncPlan> {
+  return gatewayFetch<HardResyncPlan>(`/email/accounts/${accountId}/hard-resync`);
+}
+
+/** Delete the stored mail and read it again (EM-T6h). It answers when the read
+ *  starts. A refusal is a 409 with its reason, and it deleted nothing. */
+export async function hardResyncAccount(accountId: string): Promise<{ started: boolean }> {
+  return gatewayFetch(`/email/accounts/${accountId}/resync?purge=true`, { method: "POST" });
+}
+
+/** Force a COMPLETE re-sync from the provider. It deletes nothing first. */
 export async function resyncAccount(
   accountId: string,
 ): Promise<{ resynced: boolean; purged: boolean; messages_synced: number | null }> {

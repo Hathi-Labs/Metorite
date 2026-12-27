@@ -1017,6 +1017,17 @@ class BaseEmailProvider(ABC):
     #: writes the later of the two (``scheduler._run_import``).
     import_floor: datetime | None = None
 
+    #: True when :meth:`import_batches` reads all mail in one list, whatever
+    #: the folder. Only Gmail does (WS-17 EM-T6h).
+    import_reads_all: bool = False
+
+    #: The stored folder names that the last :meth:`import_batches` found mail
+    #: in, once it gave its first batch (WS-17 EM-T6h). A Hard resync deletes
+    #: the mail of these folders only. So a folder that did not open, that was
+    #: empty, or whose name two folders share stays out. A provider with
+    #: ``import_reads_all`` leaves it empty.
+    import_folders: frozenset[str] = frozenset()
+
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
     #: with ``getattr``.

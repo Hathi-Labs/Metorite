@@ -885,6 +885,9 @@ class OutlookProvider(BaseEmailProvider):
         # HTTP status of each ``childFolders`` read that failed twice in the
         # last ``list_folders`` (0 = no HTTP answer, e.g. a network error).
         self._folder_list_failures: list[int] = []
+        #: The names of the user folders that no sweep and no import reads,
+        #: because a system folder has the same name (WS-17 EM-T6h).
+        self._folders_not_read: set[str] = set()
         #: The account id, set by the gateway. It scopes the shared cache.
         self.folder_cache_scope: str | None = None
 
@@ -2255,7 +2258,9 @@ class OutlookProvider(BaseEmailProvider):
                     len(out))
         return out
 
-    async def _user_sweep_folder_list(self) -> tuple[list[tuple[str, str]], bool]:
+    async def _user_sweep_folder_list(
+        self, *, strict: bool = False,
+    ) -> tuple[list[tuple[str, str]], bool]:
         """The user folders of a full sweep, and True when the folder list
         answered.
 
@@ -2269,17 +2274,28 @@ class OutlookProvider(BaseEmailProvider):
         ``childFolders`` read gives the folders it has and False, so the
         delta keeps the links of the folders it left out (review round 1
         F2). The sweep reads only the folders, so its result stays the same.
-        """
+
+        The import passes ``strict`` (WS-17 EM-T6h). A list that fails then
+        raises, and so does a ``childFolders`` read that a later cycle can
+        do. Else the import ends as ``done`` with no mail of those folders. A
+        403 or a 404 of ``childFolders`` stays a skip."""
         try:
             folders = await self.list_folders()
         except Exception:
+            if strict:
+                raise
             return [], False
+        if strict and any(code not in _ABSENT_STATUSES
+                          for code in self._folder_list_failures):
+            raise RuntimeError("a part of the Outlook folder list did not answer")
+        self._folders_not_read = set()
         out: list[tuple[str, str]] = []
         for f in folders:
             if f.type == "system":
                 continue
             canon = canonical_folder(f.name)
             if canon in _CORE_CANONICAL:
+                self._folders_not_read.add(canon)
                 continue
             out.append((f.provider_folder_id, canon))
         return out, not self._folder_list_partial
@@ -2559,9 +2575,11 @@ class OutlookProvider(BaseEmailProvider):
         when a folder gives no count.
         """
         size = max(size, 1)
+        self.import_folders = frozenset()
         streams: list[_FolderStream] = []
         folders = [(f, None) for f in SWEEP_SYSTEM_FOLDERS]
-        for folder, canon in folders + await self._user_sweep_folders():
+        folders += (await self._user_sweep_folder_list(strict=True))[0]
+        for folder, canon in folders:
             stream = _FolderStream(folder, canon)
             try:
                 await self._read_page(stream, size, since=since, until=until)
@@ -2574,6 +2592,8 @@ class OutlookProvider(BaseEmailProvider):
             streams.append(stream)
         if not streams:
             raise RuntimeError("the import found no folder of the mailbox")
+        self.import_folders = self._folders_with_mail(
+            [canon or folder for folder, canon in folders], streams)
         if on_estimate is not None:
             await on_estimate(await self._import_estimate(streams, since, until))
 
@@ -2594,6 +2614,17 @@ class OutlookProvider(BaseEmailProvider):
                 batch = []
         if batch:
             yield batch
+
+    def _folders_with_mail(
+        self, tried: list[str], streams: list[_FolderStream],
+    ) -> frozenset[str]:
+        """``import_folders`` of this import (WS-17 EM-T6h). A name that two
+        folders share is not in it, because one of them can be the folder that
+        did not open or that the import never reads."""
+        return frozenset(
+            name for s in streams if s.buffer
+            for name in [s.canonical or s.folder]
+            if tried.count(name) == 1 and name not in self._folders_not_read)
 
     async def _read_page(
         self, stream: _FolderStream, size: int, *,
