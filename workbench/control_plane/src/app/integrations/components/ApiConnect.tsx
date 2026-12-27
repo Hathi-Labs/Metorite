@@ -30,6 +30,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
@@ -64,6 +65,7 @@ import {
   withoutApiReturn,
   type BooksChoice,
   type BooksStatus,
+  type PickCopy,
   type ResultCard,
   type SalesforceForm,
   type SalesforceStatus,
@@ -476,6 +478,7 @@ export function ConnectApiModal({
 
 export function BooksPickBody({
   choices,
+  copy,
   pickingId,
   error,
   over,
@@ -484,6 +487,8 @@ export function BooksPickBody({
   onStartAgain,
 }: {
   choices: readonly BooksChoice[];
+  /** The words of the sheet, and the mark of the organization used before (`pickCopy`). */
+  copy: PickCopy;
   pickingId: string | null;
   error: string | null;
   /** True when the pick cannot go on, so the sheet offers a new connect. */
@@ -495,9 +500,12 @@ export function BooksPickBody({
 }) {
   return (
     <div className="flex flex-col gap-3 p-4">
-      <p className="text-xs text-muted-foreground">
-        Your Zoho account has {choices.length} Zoho Books organizations. Pick the one that the chat reads.
-      </p>
+      <p className="text-xs text-muted-foreground">{copy.line}</p>
+      {copy.note ? (
+        <p className="break-words rounded-lg bg-secondary px-3 py-2 text-xs text-foreground" data-books-previous="">
+          {copy.note}
+        </p>
+      ) : null}
       <ul className="flex flex-col gap-2" aria-label="Zoho Books organizations">
         {choices.map((c) => (
           <li
@@ -507,7 +515,10 @@ export function BooksPickBody({
           >
             <Icon name="Building2" className="h-4 w-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
-              <div className="break-words text-sm text-foreground">{c.name}</div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 break-words text-sm text-foreground">{c.name}</span>
+                {copy.marked === c.id ? <Badge size="md">{copy.markLabel}</Badge> : null}
+              </div>
               <div className="text-[11px] text-muted-foreground">Organization ID {c.id}</div>
             </div>
             <Button
@@ -650,7 +661,7 @@ export function ApiConnectReturn({
   const { isMobile } = useViewMode();
   const ret = apiReturn(searchParams);
   const handled = useRef<string | null>(null);
-  const [pick, setPick] = useState<{ handle: string; choices: BooksChoice[] } | null>(null);
+  const [pick, setPick] = useState<{ handle: string; choices: BooksChoice[]; copy: PickCopy } | null>(null);
   const [pickingId, setPickingId] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const [pickOver, setPickOver] = useState(false);
@@ -667,6 +678,7 @@ export function ApiConnectReturn({
     if (!ret || key === null || handled.current === key) return;
     handled.current = key;
     let live = true;
+    let done = false;
     void (async () => {
       let status: BooksStatus | SalesforceStatus | null = null;
       try {
@@ -680,11 +692,12 @@ export function ApiConnectReturn({
         status = null;
       }
       if (!live) return;
+      done = true;
       // `returnDecision` holds every rule. A null status (the route is dark,
       // or this member may not manage it) does nothing at all.
       const next = returnDecision(ret, status);
       if (next.kind === "pick" && ret.kind === "pick") {
-        setPick({ handle: ret.pick, choices: next.choices });
+        setPick({ handle: ret.pick, choices: next.choices, copy: next.copy });
         return;
       }
       if (next.kind === "card") {
@@ -697,6 +710,9 @@ export function ApiConnectReturn({
     })();
     return () => {
       live = false;
+      // A cleanup before the answer drops that answer, so the next run reads
+      // again. React runs each effect twice in development.
+      if (!done) handled.current = null;
     };
     // `clear` and `toast` change on each render. The key holds the one return.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -774,6 +790,7 @@ export function ApiConnectReturn({
         >
           <BooksPickBody
             choices={pick.choices}
+            copy={pick.copy}
             pickingId={pickingId}
             error={pickError}
             over={pickOver}

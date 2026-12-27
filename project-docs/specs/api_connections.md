@@ -1411,7 +1411,7 @@ hold, each route answers 404 before the feature gate and the permission.
    refuses a whole consent for one unknown scope, so each name is copied from
    Zoho's OAuth page (https://www.zoho.com/books/api/v3/oauth/).
 
-**Reconnect (FLOW-4, task 5243. The gateway half is built dark behind
+**Reconnect (FLOW-4, task 5243. Built dark behind
 `API_RECONNECT_ORGS`).** A reconnect is a new
 consent on an org that has a row, connected or disconnected.
 
@@ -1443,16 +1443,20 @@ With the flag on, the callback decides with `connect.reconnect_pick`:
 - **A disconnect during a consent.** The save connects the row again, as
   before.
 - **The mark.** With `?pick=`, the status names the stored organization in
-  `previous_organization_id`. The console half (after PR 5187) marks it in
-  the sheet. The row holds the id only, and no name.
+  `previous_organization_id`. The row holds the id only, and no name. The
+  sheet (`pickCopy` in `lib/apiConnect.ts`) marks that organization "In use
+  now" on a row that works, else "Used before". When this Zoho account does
+  not have it, the sheet names its id and says how to keep it. When the row
+  needs attention and the sheet still lists it, the test read failed, and the
+  sheet says that.
 - **Salesforce and the OAuth MCP servers.** They have no pick, so only the
   grant rule can apply. No route writes another grant, so nothing changes.
 
 - **Another pending pick of the same admin.** An automatic connect ends it and
   revokes its token, as a new start does.
-- **⚠️ The order of the flip.** Do not flip the flag before the console half
-  is live. Without it, the sheet cannot say that the old organization is not
-  in this account.
+- **⚠️ The order of the flip.** Do not flip the flag before a release holds the
+  marked sheet. Without it, the sheet cannot say that the old organization is
+  not in this account.
 
 **An open question for the owner.** D256 point 5 says that a reconnect picks
 the same organization. The row that works and a consent with several is the
