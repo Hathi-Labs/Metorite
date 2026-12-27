@@ -39,7 +39,8 @@ from sqlalchemy import text
 #: True for a type whose value copies as it is. Nothing converts, so a relation, a
 #: file and each other type is refused: its value has a meaning in its own list
 #: only. ``record_links.LINKS`` holds the one link that copies, and the ``types`` of
-#: :func:`offer` never name it: the helper compares types only. A new type needs a decision
+#: :func:`offer` never name it: two plain fields fit by type only, and a link also needs its
+#: kind (``record_links.fits``), for the write and for the helper. A new type needs a decision
 #: here, and the test of this file fails until it has one. A type with no entry never
 #: copies.
 COPIES: Mapping[str, bool] = {

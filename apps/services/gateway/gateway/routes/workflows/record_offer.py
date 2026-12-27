@@ -9,6 +9,11 @@ that the owner owns, with one create action each. It holds no update and no dele
 record is read. A field that the card hides, a field that the store fills and a type
 that no step copies stay out. Their names never reach the model.
 
+**A link to a CRM record** (BRAIN-5g-3) is in the offer with its ``kind``, and
+``record_links`` decides which links these are and which two fit. A link takes a copied
+value only, so each fixed value is a problem. The model could name no record there that
+the owner chose.
+
 **The names are data.** A member wrote each name, so each one goes through
 ``record_write.shown`` into ONE ``UntrustedFrame`` block. The words outside it are ours.
 
@@ -32,7 +37,7 @@ from typing import Any
 from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, check_value, is_blank
 from acb_common.studio_manifest import parse_uses
 from acb_skills.untrusted import UntrustedFrame, neutralise
-from gateway.routes.workflows import record_values, record_write
+from gateway.routes.workflows import record_links, record_values, record_write
 from gateway.routes.workflows.core import _log, _uid, studio_write_on
 from gateway.routes.workflows.engine import record_refs
 from gateway.routes.workflows.engine.graph import APPROVED_STEP_TYPES, studio_write_prints
@@ -41,7 +46,7 @@ MAX_APPS = 10
 MAX_LISTS = 20
 MAX_FIELDS = 30
 #: The most characters of the lines of the lists. The rules and the frame come on top, so the
-#: whole message holds at most about 11,600 (``BRAIN-5.md``, 5e, point 5).
+#: whole message holds at most 12,500 (``BRAIN-5.md``, 5e, point 5).
 MAX_CHARS = 8_000
 #: The most characters of the reply of the model before the words of :func:`_trigger_words`.
 #: The chat tool cuts a reply at 2,000.
@@ -104,6 +109,8 @@ def _whole_options(f: FieldSpec) -> list[str]:
 
 def _field_words(f: FieldSpec) -> dict[str, Any]:
     said: dict[str, Any] = {"key": f.key, "type": f.type}
+    if (kind := record_links.link_kind(f)) is not None:
+        said["kind"] = kind  # the one name of the kind, and never an older name
     if f.label:
         said["label"] = record_write.shown(f.label)
     for flag in ("required", "many"):
@@ -136,6 +143,11 @@ line. Always set it when the maker names that list.
 - A value is a fixed value, or it is exactly "{{trigger.record.<key>}}" with a "key" of the source \
 list. A reference is the whole value, with no other text. Its field and the field of the target \
 have the same "type" and the same "many". Nothing converts.
+- A "relation" is a link to a CRM record of its "kind". It takes only a reference, to a link with \
+the same "kind" and the same "many". Never write an id, a name or an object in it, also when the \
+maker gives you one. If the maker asks for a link, or it has "required", and the source list has \
+no such link, or there is no source list, say in "reply" which link is missing and return \
+"graph": null.
 - Fixed values: text, longText, url, email, select: a string (select: one of "options"); phone: \
 "+" and digits; number: a number; checkbox: true or false; date: "YYYY-MM-DD"; datetime: with an \
 offset, "2026-01-31T09:00:00+05:30"; money: {"minor": <whole number>, "currency": "INR"}; percent: \
@@ -158,8 +170,8 @@ than studio_write. This limit is for Studio records only. A condition on another
 the stage of a CRM deal, stays possible.
 - You cannot set the trigger. In "reply", say which trigger the maker must add: an event of Studio \
 records, with the app and the kind of record. Say also that the maker approves each write on a card.
-- A field that is sensitive, computed, linked, a file or a person is not in the block. If the maker \
-needs one, or a list that is not there, say so and return "graph": null.
+- A field that is sensitive, computed, a file, a person or a link to something else than a CRM \
+record is not in the block. If the maker needs one, or a list that is not there, say so and return "graph": null.
 """
 _MISSING = ("Some lists or fields are not in the block, because it has a size limit. If the maker "
             "names one that you do not see, say so.\n")
@@ -189,12 +201,13 @@ def _creates(manifest: Any) -> dict[str, str]:
 
 
 def _open_fields(obj: Any) -> tuple[FieldSpec, ...] | None:
-    """The fields of *obj* that a step may set or copy, or None when a required one is
+    """The fields of *obj* that a step may set or copy, and its links to CRM records, or None when a required one is
     not among them, or shows no option. A create could then never pass."""
     kept: list[FieldSpec] = []
     for f in obj.fields:
         if (record_write._must_hide(f, f.key) or f.key in obj.computed or f.fill is not None
-                or f.lines is not None or not record_values.COPIES.get(f.type, False)):
+                or f.lines is not None
+                or not (record_values.COPIES.get(f.type, False) or record_links.link_kind(f))):
             if f.required:
                 return None
             continue
@@ -392,6 +405,13 @@ def _find(lists: Collection[OfferedList], package_id: Any, **part: Any) -> Offer
                  and all(getattr(one, k) == v for k, v in part.items())), None)
 
 
+def _copies(target: FieldSpec, source: FieldSpec) -> bool:
+    """True when a value of *source* copies to *target*, as ``RecordValues._fit`` decides."""
+    return record_links.fits(target, source) or (
+        record_values.COPIES.get(target.type, False) and target.type == source.type
+        and target.many == source.many)
+
+
 def _value_problems(target: OfferedList, source: OfferedList | None,
                     config: dict[str, Any]) -> list[str]:
     """What is wrong with ``data``, by the key of the field and never by a value."""
@@ -406,16 +426,24 @@ def _value_problems(target: OfferedList, source: OfferedList | None,
             if have is None:
                 out.append(f"`{key}` takes {_said_key(refs[key])}, and the source list in the "
                            "block has no such field")
-            elif not (record_values.COPIES.get(f.type, False) and have.type == f.type
-                      and have.many == f.many):
-                out.append(f"`{key}` and `{have.key}` do not have the same type and the same many")
-        elif not is_blank(value):
+            elif not _copies(f, have):
+                out.append(f"`{key}` and `{have.key}` do not have the same type, the same kind "
+                           "and the same many")
+        elif is_blank(value):
+            continue
+        elif record_links.link_kind(f) is not None:
+            out.append(f"`{key}` is a link to a CRM record. It takes only a reference to a link "
+                       "of the source list, and never an id, a name, an object or a list")
+        else:
             try:
                 check_value(f, value)
             except FieldError as exc:
                 out.append(str(exc))
-    out.extend(f"`{f.key}` is required and has no value" for f in target.fields
-               if f.required and is_blank(data.get(f.key)))
+    for f in target.fields:
+        if f.required and is_blank(data.get(f.key)):
+            out.append(f"`{f.key}` is required and has no value" + (
+                ". If the source list has no link of its kind, say which link is missing and "
+                "return no graph" if record_links.link_kind(f) else ""))
     return out
 
 
@@ -487,7 +515,7 @@ def _bad_writes(offer: Offer, graph: Any, stored: Any) -> list[str]:
 
 REFUSED = ("I could not build a correct step that writes a record, so I did not "
            "change the workflow. I can only add a step that adds a record to a list of an app that you own. Name the app, the "
-           "list and a value for each field that it needs. You can also add the step yourself: "
+           "list and a value for each field that it needs. A link to a CRM record can only come from the record that starts the workflow. You can also add the step yourself: "
            "search for \"Add a record\" in the list of steps.")
 REFUSED_OTHER = ("Only the owner of this workflow can add or change a step that writes a record. "
                  "So I did not change the workflow.")
@@ -515,6 +543,12 @@ def _like_the_editor(graph: Any, stored: Any, node: dict[str, Any]) -> None:
             above["data"] = {"label": GATE_LABEL, "config": {"message": GATE_MESSAGE}}
 
 
+def _set_fields(offer: Offer, config: dict[str, Any]) -> list[FieldSpec]:
+    """The fields of the target that the good write *config* gives a value."""
+    target = _find(offer.lists, config["package_id"], action=config["action"])
+    return [f for f in target.fields if not is_blank(config["data"].get(f.key))] if target else []
+
+
 def _trigger_words(offer: Offer, writes: list[dict[str, Any]]) -> str:
     """What the owner must do for the new *writes*. The code says it, because the graph
     cannot hold the trigger and the model can forget it."""
@@ -531,8 +565,11 @@ def _trigger_words(offer: Offer, writes: list[dict[str, Any]]) -> str:
     if None in sources:
         out.append("To start it, this workflow needs an event of Studio records for the app and "
                    "the kind of record that you want, or a schedule.")
-    return " ".join([*out, "Add it in the trigger at the top of the page. "
-                           "You approve each write on a card."])
+    out.append("Add it in the trigger at the top of the page. You approve each write on a card.")
+    if any(record_links.link_kind(f) for n in writes for f in _set_fields(offer, _config(n))):
+        out.append("The card shows the name of each linked CRM record. If you cannot open one in "
+                   "the CRM, the step stops and adds nothing.")
+    return " ".join(out)
 
 
 def settle(offer: Offer | None, result: dict[str, Any], stored: Any) -> None:

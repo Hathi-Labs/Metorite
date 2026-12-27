@@ -5,6 +5,8 @@ the rule of the kinds. The rest runs the real event door, the real park, the rea
 the real answer and the real write on the scratch cluster, as a NOBYPASSRLS role with two
 organizations. The fixtures are those of ``test_studio_workflow_write_values_r8.py``.
 
+BRAIN-5g-3 (task 6884) adds the way from the graph of the workflow helper to the write.
+
 ``Claims`` is the source app of the owner of the workflow, and ``Pay`` is the target app.
 """
 from __future__ import annotations
@@ -27,6 +29,7 @@ from tests.unit import test_studio_workflow_write_r8 as base
 from tests.unit import test_studio_workflow_write_values_r8 as vals
 from tests.unit import test_workflows_record_condition_r8 as cond
 from tests.unit import test_workflows_record_loss_r8 as loss
+from tests.unit import test_workflows_record_offer_r8 as helper
 from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
     _DB_GATE,
     OWNER_A,
@@ -306,6 +309,57 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert rid not in said and rid[:8] not in said
         assert _yes(k, got).status == "succeeded", _run(k, got.run).error
         assert _written(k) == [{"title": "Paid", "company": _id(rid)}]
+
+    def test_the_graph_of_the_helper_saves_publishes_and_writes_the_same_customer(
+            self, k, monkeypatch):
+        """BRAIN-5g-3. The words of the owner, the real save, the real publish, the card and
+        the payment. Only the model is a fake.
+
+        Mutation: drop ``link_kind`` from ``record_offer._open_fields``."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.routes.workflows import crud, publish
+        from gateway.routes.workflows.engine.graph import compile_graph
+
+        app = k.intake[k.org_a]
+        wid = base._flow(k, serialized=compile_graph(helper._START), source=app[0], obj="request")
+        helper._draft(k, wid, helper._START)
+        data = {"title": _ref("need"), **_PAY}
+        out, prompts = helper._ask(k, monkeypatch, wid, helper._pair(k, data=data))
+        assert len(prompts) == 1 and out["problems"] == [] and out["issues"] == []
+        said = prompts[0][2]["content"]
+        assert '"key": "customer", "type": "relation", "kind": "crm.company"' in said
+        assert "crm.account" not in said
+        for hidden in ("illness", "health", "door_pin"):
+            assert f'"key": "{hidden}"' not in said, hidden
+
+        async def body() -> None:
+            token = bind_tenant(k.org_a)
+            try:
+                user = helper._as(k, OWNER_A, k.org_a)
+                await crud.update_workflow(
+                    wid, crud.WorkflowUpdate(graph=out["graph"]), user=user)
+                await publish.publish_workflow(wid, user=user)
+            finally:
+                release_tenant(token)
+
+        _on_app_role(k, body)
+        stored = _one(k, "SELECT graph FROM workflows WHERE id = CAST(:i AS uuid)", i=wid).graph
+        assert stored == out["graph"]
+        assert next(n for n in stored["nodes"] if n["id"] == "write")["data"]["config"] == {
+            "package_id": k.desk[0], "action": "add", "data": data,
+            "source": {"package_id": app[0], "object": "request"}}
+        rid, other = _company(k), _company(k, "Zebra Works", "Paper")
+        rec = _record(k, app, "request", {"need": "Claim 7", "customer": _id(rid)})
+        _fire(k, app, "request", rec)
+        [run] = _runs_of(k, wid)
+        assert run.status == "paused", run.error
+        [card] = _decisions_of(k, run.id)
+        got = SimpleNamespace(card=card, run=run.id)
+        text_of = _said(k, got)
+        assert "`Zebra Works` (`Company · Pumps`)" in text_of
+        assert rid not in text_of and other not in text_of
+        assert _yes(k, got).status == "succeeded", _run(k, run.id).error
+        assert _written(k) == [{"title": "Claim 7", "company": _id(rid)}]
 
     def test_each_kind_and_many_links_are_named_in_order(self, k):
         with k.admin_engine.begin() as conn:

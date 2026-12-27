@@ -33,7 +33,7 @@ from acb_common.studio_fields import (
 )
 
 #: The types whose value can be a link that copies. ``record_values.COPIES`` stays the
-#: list of the plain types, because the helper reads that one.
+#: list of the plain types: two of those fit by type only, and a link asks :func:`fits`.
 LINKS = frozenset({"relation"})
 #: The most copied links of one step. One call of the CRM reader gives at most 100 rows
 #: of one kind (``invoke.CORE_NAMES_CHUNK``).
