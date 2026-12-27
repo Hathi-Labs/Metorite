@@ -351,7 +351,8 @@ whole conf file and `startup.sh`, not one key.
    render kept the landing off.
 5. Read `SIGNIN_LANDING_ENABLED` in the output of
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. It shows the
-   gateway side. A `signin.landed` line in `infra.sh logs` proves both sides.
+   gateway side. After a sign-in, a `signin.landed` line proves both sides:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh logs 30m acb-gateway`.
 
 **Off, at once and with no outage:**
 
