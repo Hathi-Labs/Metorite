@@ -8,9 +8,9 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkDraft } from "./draftProblems";
 import { diffLines, diffManifests, MORE_ROLES, NO_ROLE_LOSES } from "./manifestDiff";
-import { EVERY, moreRolesOf, packageLevels, readersOf, type Levels } from "./packageLevels";
+import { chatOpenedOf, EVERY, moreRolesOf, packageLevels, readersOf, type Levels } from "./packageLevels";
 
-const CASES: { before?: unknown; objects: unknown; readers: string[][]; more: string[][] }[] = JSON.parse(
+const CASES: { before?: unknown; objects: unknown; readers: string[][]; more: string[][]; chat: string[][] }[] = JSON.parse(
   readFileSync(resolve(__dirname, "../../../../../tests/fixtures/studio_readers_cases.json"), "utf-8"),
 ).cases;
 const rights = (objects: unknown) => [...readersOf(objects, packageLevels(objects))]
@@ -22,6 +22,9 @@ describe("who reads a sensitive field", () => {
     const now = packageLevels(c.objects);
     expect([...moreRolesOf(c.before, packageLevels(c.before), c.objects, now)].sort()).toEqual(c.more.map((r) => JSON.stringify(r)).sort());
     expect(moreRolesOf(c.objects, now, c.objects, now).size).toBe(0);
+    // Task 6886. Mutations: no `chat` in `needsOf`, or no `both` in `chatOpenedOf` -> red.
+    const chat = [...chatOpenedOf(c.before, packageLevels(c.before), c.objects, now)].flatMap(([o, own]) => own.map((p) => [o, p.role, p.key].join(" ")));
+    expect(chat.sort()).toEqual(c.chat.map((r) => r.join(" ")).sort());
   });
   it("reads no grant of an app with no level", () => {
     // SHARE-2c-2c. Mutation: drop the early return of `readersOf` -> red.
