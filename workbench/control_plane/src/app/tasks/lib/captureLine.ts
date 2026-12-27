@@ -297,6 +297,8 @@ export interface CaptureLineState {
   filed: Filed;
   /** PF-4 — the due instant that the task has already, when its day did not change. */
   dueAt?: string;
+  /** PF-4 — the due instant to write after the filing, or "" for no date. Organize cannot clear a date, and a hand-over keeps the old one. */
+  dueAfter?: string;
   /** PF-4 — the steps to make with it, from the sort card. */
   steps?: string[];
 }

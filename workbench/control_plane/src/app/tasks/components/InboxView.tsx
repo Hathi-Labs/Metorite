@@ -418,6 +418,16 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   const selectionActive = selectedIds.size > 0 && !cards;
   const hasRows = allRows.length > 0;
 
+  // Inbox zero only when BOTH kinds are empty (S6g). The shared box, with
+  // this app's copy (`lib/emptyState.ts`).
+  const inboxZero = (
+    <InboxEmptyState
+      empty={!hasRows || cards}
+      processed={processed}
+      onMyTasks={plain === "on" ? () => (embedded ? router.push(MY_TASKS_HREF) : selectView("next")) : undefined}
+    />
+  );
+
   return (
     <div className="flex h-full flex-col bg-background">
       {/* Mobile heading — the hero is hidden on mobile, so orient the user. */}
@@ -783,9 +793,10 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             <SkeletonRows count={6} />
           ) : showTickler ? (
             <TicklerList items={tickler} onUndefer={undeferItem} />
-          ) : cards && cardRows.length ? (
+          ) : cards ? (
             <SortCards
               rows={cardRows}
+              empty={inboxZero}
               kindOf={kindOf}
               paused={Boolean(clarifyModalOpen || quickCaptureOpen || promote || pasted || subtaskPrompt || deleting)}
               onDetails={(id) => {
@@ -793,14 +804,8 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
                 openClarify(id);
               }}
             />
-          ) : !hasRows || visible.length === 0 || cards ? (
-            /* Inbox zero only when BOTH kinds are empty (S6g). The shared
-               box, with this app's copy (`lib/emptyState.ts`). */
-            <InboxEmptyState
-              empty={!hasRows || cards}
-              processed={processed}
-              onMyTasks={plain === "on" ? () => (embedded ? router.push(MY_TASKS_HREF) : selectView("next")) : undefined}
-            />
+          ) : !hasRows || visible.length === 0 ? (
+            inboxZero
           ) : (
             <>
               {(search || dateFilter !== "all") && (

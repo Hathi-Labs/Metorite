@@ -103,7 +103,9 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     expect(view).toMatch(/const hasRows = allRows\.length > 0;/);
     // Continuity P3: one shared box draws both empty states, and `empty` is
     // what picks "Inbox zero" over "the filter hid everything".
-    expect(view).toMatch(/\) : !hasRows \|\| visible\.length === 0 \|\| cards \? \(/);
+    expect(view).toMatch(/\) : !hasRows \|\| visible\.length === 0 \? \(/);
+    // PF-4 — the cards stay after the last one, so Ctrl+Z still brings it back.
+    expect(view).toMatch(/\) : cards \? \(\s*<SortCards\s+rows=\{cardRows\}\s+empty=\{inboxZero\}/);
     expect(view).toMatch(/<InboxEmptyState\s+empty=\{!hasRows \|\| cards\}/);
     expect(view).toMatch(/\{\(hasRows \|\| tickler\.length > 0\) && \(/);
     expect(view).not.toMatch(/FromProjectsGroup/);

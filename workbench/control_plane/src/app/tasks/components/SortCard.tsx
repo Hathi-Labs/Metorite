@@ -10,7 +10,7 @@
  * ⚠️ The keys are Enter, the left and right arrows, Escape and Ctrl+Z. The
  * card adds no letter key (owner, 2026-10-13, `noLetterKeys.test.ts`).
  */
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
@@ -36,8 +36,10 @@ import { WherePicker } from "./WherePicker";
 const dayOfIso = (iso: string): string => dayOf(new Date(iso), 0);
 
 /** The cards of To sort, one at a time. *rows* is the walk, oldest first. */
-export function SortCards({ rows, kindOf, paused, onDetails }: {
+export function SortCards({ rows, empty, kindOf, paused, onDetails }: {
   rows: readonly MyTask[];
+  /** What shows after the last card. This component stays, so Ctrl+Z still brings that card back. */
+  empty: ReactNode;
   kindOf: (item: MyTask) => InboxKind;
   /** A dialog over the card has the keys. */
   paused: boolean;
@@ -80,6 +82,11 @@ export function SortCards({ rows, kindOf, paused, onDetails }: {
 
   // ── The arrows ──
   const go = (by: 1 | -1) => setSpot(stepCard(ids, index, by));
+  /** After a mouse press the next card takes the focus, so Enter files it and does not press Skip again. */
+  const press = (e: MouseEvent<HTMLButtonElement>, by: 1 | -1) => {
+    if (e.detail > 0) e.currentTarget.blur();
+    go(by);
+  };
   const goRef = useRef(go);
   useEffect(() => {
     goRef.current = go;
@@ -90,7 +97,9 @@ export function SortCards({ rows, kindOf, paused, onDetails }: {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
       const at = e.target as HTMLElement | null;
-      if (isTypingTarget(at) || at?.closest('[role="dialog"], [role="tablist"]')) return;
+      if (isTypingTarget(at)) return;
+      // A picker is a panel outside the card, and it keeps its own arrows.
+      if (at && at !== document.body && !at.closest("[data-sort-cards]")) return;
       e.preventDefault();
       goRef.current(e.key === "ArrowRight" ? 1 : -1);
     };
@@ -98,9 +107,9 @@ export function SortCards({ rows, kindOf, paused, onDetails }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [paused]);
 
-  if (!item) return null;
+  if (!item) return empty;
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col max-sm:flex-1 sm:pt-4">
+    <div data-sort-cards className="mx-auto flex w-full max-w-2xl flex-col max-sm:flex-1 sm:pt-4">
       <SortCard
         key={item.id}
         item={item}
@@ -110,11 +119,11 @@ export function SortCards({ rows, kindOf, paused, onDetails }: {
         onDetails={() => onDetails(item.id)}
       />
       <div className="flex items-center justify-between py-2 text-xs text-muted-foreground max-sm:order-first">
-        <Button type="button" variant="ghost" size="sm" icon="ArrowLeft" className={PART} disabled={index === 0} onClick={() => go(-1)}>
+        <Button type="button" variant="ghost" size="sm" icon="ArrowLeft" className={PART} disabled={index === 0} onClick={(e) => press(e, -1)}>
           Back
         </Button>
         <span role="status">{index + 1} of {rows.length}</span>
-        <Button type="button" variant="ghost" size="sm" className={PART} disabled={rows.length < 2} onClick={() => go(1)}>
+        <Button type="button" variant="ghost" size="sm" className={PART} disabled={rows.length < 2} onClick={(e) => press(e, 1)}>
           Skip <Icon name="ArrowRight" className="h-3.5 w-3.5" />
         </Button>
       </div>

@@ -824,6 +824,12 @@ interface UndoSnapshot {
    *  Undo re-patches their scheduled_start/end + flexible from the snapshot
    *  rows, so a mis-drag on the calendar is always one tap from safe. */
   scheduleRevertIds?: string[];
+  /** PF-4 — the writes of a sorted card. An Undo waits for them, so it is the last word. Never rejects. */
+  sent?: Promise<unknown>;
+  /** PF-4 — put the place and the date of a sorted card back, after the disposition. */
+  restore?: () => Promise<void>;
+  /** The member undid it, so a write that did not go yet stays away. */
+  undone?: boolean;
   /** The live writes of this change have not all answered yet. The Undo
    *  toast waits, so it never offers Undo for a write that failed (UXD-1). */
   pending?: boolean;
@@ -1090,6 +1096,8 @@ function clarifyLabel(d: ClarifyDecision, place: TaskPlace): string {
   }
 }
 
+const DATE_STAYED = "The task is sorted, but its date did not change. Open the task and set the date.";
+
 /** The due instant of a line: the task's own when the day did not change, else the end of the picked day. */
 const dueOf = (line: CaptureLineState): string | undefined =>
   line.dueAt ?? (line.day ? dueInstantForDay(line.day) : undefined);
@@ -1128,7 +1136,7 @@ async function fileOne(
     projectName: project.name,
     words: filingWords(line, note),
     commit: async () => {
-      const outcome = await get().sendFiling(id, project.name, body);
+      const outcome = await get().sendFiling(id, project.name, body, line.dueAfter);
       opts.filed?.();
       return outcome;
     },
@@ -1348,7 +1356,7 @@ interface TaskState {
    */
   fileMany: (lines: readonly CaptureLineState[]) => Promise<FileResult>;
   /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
-  sendFiling: (id: string, projectName: string, body: OrganizeBody) => Promise<PromoteOutcome>;
+  sendFiling: (id: string, projectName: string, body: OrganizeBody, dueAfter?: string) => Promise<PromoteOutcome>;
   /**
    * Cancel the pending promote. True when nothing was sent. With *key*, only
    * that one: a toast of an older promote must not cancel the newer one.
@@ -2167,13 +2175,15 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   fileSorted: async (id, line) => {
     const item = get().items.find((i) => i.id === id);
     if (!item || !line.title) return "failed";
-    // The member took the date away. No request body says that, so it goes first.
-    if (item.dueAt && !line.day) get().updateItem(id, { dueAt: "" });
+    // The member changed the date, and organize cannot write this change. It
+    // goes AFTER the filing, so an Undo or a refusal leaves the date alone.
+    const dueAfter = item.dueAt && !line.dueAt && (!line.day || line.person) ? (dueOf(line) ?? "") : undefined;
     const to = line.project;
-    if (get().backend === "live" && to?.kind === "project" && to.id !== item.projectId) return get().fileTask(id, line);
+    if (get().backend === "live" && to?.kind === "project" && to.id !== item.projectId) return get().fileTask(id, { ...line, dueAfter });
     const { areas, personalRootId } = get();
     const inArea = areas.some((a) => a.id === item.projectId);
-    void get().clarify(id, {
+    const moves = Boolean((to && to.id !== item.projectId) || (!to && inArea));
+    const sent = get().clarify(id, {
       kind: "next",
       nextAction: line.title,
       context: item.context ?? "",
@@ -2185,6 +2195,35 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       filed: line.filed,
       ...(line.person ? { assignee: { name: line.person.name, email: line.person.email } } : {}),
     });
+    if (get().backend !== "live") {
+      if (dueAfter !== undefined) get().updateItem(id, { dueAt: dueAfter });
+      return "filed";
+    }
+    const snap = get().undoSnapshot;
+    const write = Promise.resolve(sent).then(
+      async () => {
+        if (dueAfter === undefined || snap?.undone) return;
+        try {
+          const server = await apiPatchItem(id, { due_at: dueAfter });
+          if (!snap?.undone) set((s) => ({ items: s.items.map((i) => (i.id === id ? server : i)) }));
+        } catch {
+          get().reportSyncFailure(DATE_STAYED);
+        }
+      },
+      // `clarify` said the refusal already.
+      () => undefined,
+    );
+    if (!snap?.changedIds?.includes(id)) return "filed";
+    // Another person has the task now, so there is no Undo here.
+    if (line.person) snap.sharedChangeTaskId = id;
+    snap.sent = write;
+    const home = item.projectId ?? personalRootId;
+    snap.restore = async () => {
+      if (moves && home) await apiMoveTask(id, { projectId: home });
+      if ((dueOf(line) ?? "") !== (item.dueAt ?? "")) await apiPatchItem(id, { due_at: item.dueAt ?? "" });
+      await get().refreshItem(id);
+      if (moves) void get().loadAreas();
+    };
     return "filed";
   },
 
@@ -2301,9 +2340,16 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return "filing";
   },
 
-  sendFiling: async (id, projectName, body) => {
+  sendFiling: async (id, projectName, body, dueAfter) => {
     try {
-      const item = await apiOrganize(id, body);
+      let item = await apiOrganize(id, body);
+      if (dueAfter !== undefined) {
+        // The task is filed, so a refused date is no refused filing.
+        item = await apiPatchItem(id, { due_at: dueAfter }).catch(() => {
+          get().reportSyncFailure(DATE_STAYED);
+          return item;
+        });
+      }
       set((s) => ({ items: s.items.map((i) => (i.id === id ? item : i)) }));
       return { left: false, item };
     } catch (err) {
@@ -4291,6 +4337,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // The change wrote the shared task too. Restoring my overlay alone would
     // show a state the board does not have, so there is no undo here.
     if (snap.sharedChangeTaskId) return;
+    snap.undone = true;
     const { items, projects, processed, selectedItemId, changedIds,
       deletedItems, softDeletedIds, removedIds, archivedIds, archivedTo,
       scheduleRevertIds, untriagedIds, statusRevert, refiled } = snap;
@@ -4334,7 +4381,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       if (result === "closed") closedAgain.add(statusRevert.id);
     });
     const after = (write: () => Promise<unknown>) => {
-      const writes = statusFirst.then(write);
+      const writes = statusFirst.then(() => snap.sent).then(write);
       if (statusRevert) holdRow(statusRevert.id, writes);
       sync(writes);
     };
@@ -4485,8 +4532,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
               .catch(() => {})
               .then(() => (statusRevert ? get().refreshItem(id) : undefined));
           }),
-        ).then(() => {
+        ).then(async () => {
           if (keptClosed.length) get().reportSyncFailure(STAYS_CLOSED);
+          try {
+            await snap.restore?.();
+          } catch {
+            get().reportSyncFailure("Not all of it came back. Open the task and look at its place and its date.");
+            await Promise.all(changedIds.map((id) => get().refreshItem(id)));
+          }
         }),
       );
     } else if (statusRevert) {
