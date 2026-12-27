@@ -722,8 +722,9 @@ async def _send_card_record(user: UserContext, request_id: str, thread_id: str
 
 async def _recorded(user: UserContext, request_id: str, thread_id: str
                     ) -> tuple[str, str, _Mail] | None:
-    """``(kind, answer of the claim, mail)`` of a bare ``APPROVE``, or None for the old path. Each flag reads its own records
-    only, so with both flags off nothing is read."""
+    """``(kind, answer of the claim, mail)`` of a bare ``APPROVE``, or None for
+    the old path. Each flag reads its own records only, so with both flags off
+    nothing is read."""
     from gateway.routes.email.automation import send_card
 
     if _plain_send_on(user):
