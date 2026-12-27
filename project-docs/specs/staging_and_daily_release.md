@@ -422,7 +422,7 @@ The owner said "go ahead with the development" on 2026-10-16. Phase 1 uses the
 
 | Part | What it does | Fence |
 |---|---|---|
-| `deploy.yml`, a push | lint, then the unit tests as a signal, then `publish-staging`. No deploy | `tests/unit/test_daily_release.py` |
+| `deploy.yml`, a push | the type check, and the unit tests as a signal. No deploy. The jobs `lint` and `publish-staging` went on 2026-12-27 (task 6921) | `tests/unit/test_daily_release.py` |
 | `deploy.yml`, the schedule | lint, then the unit tests as a **gate**, then `release-gate` (the last checks and the clock), then `publish-release`, then the deploy of that exact commit | same |
 | `deploy.yml`, a dispatch | as the schedule, plus a `reason` input. On a plain dispatch, `skip_tests` is the one way past the tests. A `nightly` dispatch (D178) is a nightly run, and it cannot skip them | same |
 | `RELEASE_HOLD=1` | a repository variable. A nightly run (the schedule or a `nightly` dispatch) moves nothing, and a `Release held` job says so. A plain dispatch still runs | same |

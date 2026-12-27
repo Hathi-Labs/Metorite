@@ -87,16 +87,6 @@ def test_a_push_still_runs_the_workflow(deploy: dict) -> None:
     assert _on(deploy)["push"]["branches"] == ["main"]
 
 
-def test_a_push_publishes_staging(deploy: dict) -> None:
-    job = deploy["jobs"]["publish-staging"]
-    cond = _if(job)
-    assert "github.event_name == 'push'" in cond
-    assert "github.ref == 'refs/heads/main'" in cond
-    body = "\n".join(s.get("run", "") for s in job["steps"])
-    assert '"${GITHUB_SHA}:refs/heads/staging"' in body
-    assert "--force" not in body and " -f " not in body, "staging is fast-forward only"
-
-
 def test_a_push_never_publishes_release(deploy: dict) -> None:
     assert "github.event_name != 'push'" in _if(deploy["jobs"]["publish-release"])
 
@@ -209,7 +199,7 @@ def test_the_tests_gate_the_release(deploy: dict) -> None:
     job = deploy["jobs"]["publish-release"]
     assert "test" in _needs(job)
     cond = _if(job)
-    assert "needs.lint.result == 'success'" in cond
+    assert "needs.release-commit.result == 'success'" in cond
     assert "needs.test.result == 'success'" in cond
     # The one way past: a person's PLAIN dispatch with skip_tests. A nightly
     # dispatch with skip_tests does not publish (CIV-13).
@@ -483,7 +473,7 @@ def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = N
         "inputs.nightly": nightly,
         "inputs.skip_tests": skip_tests,
         "vars.RELEASE_HOLD": hold,
-        "needs.lint.result": "success",
+        "needs.release-commit.result": "success",
         # Task 6303: the type check gates every release, skip_tests too.
         "needs.workbench-types.result": types,
         "needs.test.result": test,
@@ -561,13 +551,6 @@ def test_a_type_check_that_did_not_pass_publishes_nothing(
     }[kind]
     assert _runs(deploy, "publish-release", ctx), "the green case must publish"
     assert not _runs(deploy, "publish-release", {**ctx, "needs.workbench-types.result": types})
-
-
-@pytest.mark.parametrize("types", ["failure", "cancelled", "skipped"])
-def test_a_type_check_that_did_not_pass_stops_staging(deploy: dict, types: str) -> None:
-    ctx = _ctx("push")
-    assert _runs(deploy, "publish-staging", ctx), "the green case must publish"
-    assert not _runs(deploy, "publish-staging", {**ctx, "needs.workbench-types.result": types})
 
 
 def test_a_push_never_releases_or_reads_the_window(deploy: dict) -> None:

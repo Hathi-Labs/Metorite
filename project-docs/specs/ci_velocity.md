@@ -23,6 +23,8 @@ CIV-33f are BUILT.
 
 **The one gate of a release is BUILT on 2026-12-27** (task 6915, branch
 `mt-1feed7b8-release-gate`). The section "One gate for a release" holds it.
+**A shorter line for a release is BUILT on 2026-12-27** (task 6921, branch
+`mt-6e9cd931-release-line`). The section "One line for each workflow file" holds it.
 
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
@@ -622,6 +624,46 @@ clock (CIV-13). `publish-release` now needs the job green, so `once` has
 
 **Fence:** `tests/unit/test_release_gate.py`. It computes the waits from the
 two workflow files, and it runs the steps of the gate in bash.
+
+### One line for each workflow file (task 6921, HIGH: deploy path)
+
+**Status: BUILT (2026-12-27).** Branch `mt-6e9cd931-release-line`.
+
+**The finding.** At the limit of 20 jobs at once, the waiting jobs of one
+workflow FILE start in turn, and each file has its own line. GitHub does not
+document this. The measurement of 26 and 27 December:
+
+| | Jobs of `deploy.yml` | Jobs of `unit-batch.yml`, called from it |
+|---|---|---|
+| Median wait, 27 December, 00:00 to 07:00 UTC | 98 min | 23 min |
+| Started out of turn by more than 3 minutes | 10 of 416 | not measured |
+
+So the pushes to PR branches do not hold a release back much. The merges do.
+Each merge added five jobs to the line of `deploy.yml`, and a release joined that
+line six times. At 06:55 UTC, 23 jobs of older merges stood in front of one job of
+the 05:30 release.
+
+**Built:**
+- The job `lint` is gone. It ran ruff and mypy "info only", so it could stop
+  nothing. pr-check lints each PR. A release waited for it before each suite.
+- The job `publish-staging` is gone. D144 retired staging, and no box polls the
+  ref. The ref `staging` stays where it is.
+- A merge now adds three jobs: `release-commit`, `workbench-types` and
+  `mark-green`. A release joins the line five times.
+
+**Not built, on purpose:**
+- `release-commit` still runs on a push. GitHub skips a job when any job before
+  it in the chain skipped (actions/runner issue 2205). Nobody has shown what the
+  inner jobs of `unit-batch.yml` do then.
+- `workbench-types` joins no group on a push. A fold cancels a job, and
+  `batch_verdict.py` reads a cancelled type check as a red gate.
+
+**A lost slot opens an issue.** `vps-health.yml` named each lost slot before, and
+it only turned its own run red. Now `scripts/release_alarm.sh` keeps one open issue
+with the label `release-stuck`. One slot sends one message. Only a proven recovery
+closes the issue.
+
+**Fence:** `tests/unit/test_release_line.py`, `tests/unit/test_release_alarm.py`.
 **Verify:** `uv run pytest tests/unit/test_release_gate.py tests/unit/test_daily_release.py tests/unit/test_deploy_pipeline.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_batch_verdict.py -q`.
 
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
@@ -1985,8 +2027,8 @@ step 1c keep the old table.
 `.github/workflows/deploy.yml` holds it. The fence is
 `tests/unit/test_green_pointer.py`.
 
-- **Mark.** The job `mark-green` runs after a push batch. When `lint` and
-  `test` pass, it moves `green/main` to the commit that `test` tested. That
+- **Mark.** The job `mark-green` runs after a push batch. When `test`
+  passes, it moves `green/main` to the commit that `test` tested. That
   is the tip of main when the batch started. It moves forward only. It does
   not move to a commit that is off main or that does not contain the current
   pointer. A folded, cancelled, failed or skipped `test` does not move it. It
@@ -1996,7 +2038,7 @@ step 1c keep the old table.
   schedule run, or a dispatch with `nightly=true`), it reads the head of
   `green/main`. Since CIV-30c, it takes a newer commit with the status
   `green/main` when one exists. Each job that builds, tests, gates or deploys the release
-  checks out that one commit: `lint`, `test`, `r8-suite`, `release-gate`,
+  checks out that one commit: `workbench-types`, `test`, `r8-suite`, `release-gate`,
   `publish-release`, `deploy`, `pull-delivery` and `chat-smoke`. The box
   applies it as `DEPLOY_REF`. A push and a plain dispatch use their own
   commit, as before.
