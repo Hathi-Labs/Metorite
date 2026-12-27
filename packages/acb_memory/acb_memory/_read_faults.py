@@ -10,7 +10,9 @@ A ContextVar carries the list, because the block is built with
 list. Outside of :func:`collect_read_faults`, a note goes nowhere.
 
 ⚠️ **Only a fault is a note.** A flag that is off, a refusal of the tenant guard
-and a missing package are the state of the process, and not a fault of one read.
+a missing package and a bad address are the state of the process, and not a fault
+of one read. A graph client that could not be built is such a state too, after
+the first read noted it: nothing builds it again before a restart.
 
 Fence: ``tests/unit/test_session_memory_cache.py``.
 """

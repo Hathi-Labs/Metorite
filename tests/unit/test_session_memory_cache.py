@@ -6,6 +6,7 @@ turns, so ``[stable prefix + memory]`` stays byte-stable and cache-eligible.
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -457,7 +458,7 @@ async def test_the_guard_notes_a_fault_and_not_a_refusal(monkeypatch):
 
 
 async def test_a_store_that_does_not_start_is_a_fault(monkeypatch):
-    """The database or Neo4j can be down at the first read of the process."""
+    """The client of a store can fail while the first read of the process builds it."""
     from acb_memory import graphiti_client, mem0_client
 
     async def ok() -> bool:
@@ -477,3 +478,36 @@ async def test_a_store_that_does_not_start_is_a_fault(monkeypatch):
         assert await mem0_client.MemoryClient().search("a@example.com", "q") == []
         assert await graphiti_client.GraphitiClient().search("q", organization_id=ORG) == []
     assert faults == ["mem0.start: ConnectionError", "graphiti.start: ConnectionError"]
+
+
+async def test_a_graph_that_hangs_does_not_hold_the_turn(turn, monkeypatch):
+    """While Neo4j is down, its driver tries again for about 30 s."""
+    from acb_memory import graphiti_client
+
+    class _Graph:
+        async def search(self, **_: Any) -> list:
+            await asyncio.sleep(30)
+            return []
+
+    assert graphiti_client.SEARCH_TIMEOUT_S <= 5
+    monkeypatch.setattr(graphiti_client, "SEARCH_TIMEOUT_S", 0.05)
+    at = time.monotonic()
+    got = await turn.run({"a@example.com": [{"memory": "likes tea"}]}, graph=_Graph())
+    assert time.monotonic() - at < 10 and "- likes tea" in got
+    assert turn.logs[0][1]["faults"] == ["graphiti.search: TimeoutError"]
+
+
+async def test_the_warning_of_a_failed_search_holds_no_private_text(turn, monkeypatch):
+    from acb_memory import graphiti_client, mem0_client
+
+    said: list[Any] = []
+    log = SimpleNamespace(warning=lambda *a, **kw: said.append((a, kw)), debug=lambda *_, **__: None)
+    for module in (mem0_client, graphiti_client):
+        monkeypatch.setattr(module, "_log", log)
+
+    class _Graph:
+        async def search(self, **_: Any) -> list:
+            raise ValueError("the plan of a@example.com")
+
+    await turn.run({"a@example.com": ValueError("the plan of a@example.com")}, graph=_Graph())
+    assert len(said) == 2 and "example.com" not in str(said) and "plan" not in str(said)

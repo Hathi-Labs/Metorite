@@ -267,7 +267,8 @@ class MemoryClient:
                 return await asyncio.to_thread(_sync)
         except Exception as exc:  # noqa: BLE001
             note_read_fault("mem0.search", exc)
-            _log.warning("mem0.search_error", error=type(exc).__name__, detail=str(exc)[:100])
+            _log.warning("mem0.search_error", error=type(exc).__name__)
+            _log.debug("mem0.search_error_text", error=str(exc)[:100])
             return []
 
     async def add(
