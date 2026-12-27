@@ -538,6 +538,18 @@ It is also the kill switch of a late "Build it" in AI Studio (task 6012,
 `ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
 list sees the plan card again after each late answer, as before.
 
+`CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` turns on the late Send of the forward card and
+of the draft card (`email_app_master_plan.md` §18.9.2, task 5668). For each listed
+org, the email tool records what the card sends before the card. A late `APPROVE`
+of that parked card then sends the record once. It needs `CHAT_DURABLE_ASKS`, and
+it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. `*` lists every org, and the default
+is empty. Empty means that both cards are as before.
+
+Each of the two flags turns on the sent-mail mark (`transport/sent_mark.py`). The
+one reader of this flag is `acb_skills.reply_card.late_forward_draft_send_on`. A
+reload applies at once. The flip stays OWNER-GATE (`enforcement-flip`), because the
+flag sends mail.
+
 `CHAT_LATE_PLAIN_SEND_ORGS` turns on the late Send of the plain send card
 (`email_app_master_plan.md` §18.9.2, task 6226). For each listed org, the email
 tool records the exact mail of the plain card "Send this email?" before the
@@ -546,8 +558,9 @@ also needs `CHAT_DURABLE_ASKS`. `*` lists every org, and the default is empty.
 Empty means the card is as before: the tool records nothing, and a late
 `APPROVE` takes the old path.
 
-With the flag on, each send of the email app also writes the member's sent-mail
-mark (`transport/sent_mark.py`). Off, no send path writes it.
+With this flag or `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` on, each send of the email app
+also writes the member's sent-mail mark (`transport/sent_mark.py`). With both off, no
+send path writes it.
 
 Its one reader is `acb_skills.reply_card.late_plain_send_on`. The tool asks it
 before each plain card. The gateway asks it at each record, at each send and at

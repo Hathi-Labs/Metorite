@@ -30,6 +30,7 @@ async function world(platform, body) {
   fs.mkdirSync(state, { recursive: true });
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(root, 'node'), '', { mode: 0o755 }); // the service looks at the real file
   for (const n of ['claude', 'git']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\n', { mode: 0o755 });
   const win = platform === 'win32';
   const local = path.join(home, 'AppData', 'Local');
@@ -231,7 +232,7 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
     for (const f of service) fs.writeFileSync(f, 'x');
     m.known = true;
   } else {
-    service = installService({ ...o, find: () => 'x' }).files;
+    service = installService({ ...o, node: path.join(root, 'node'), find: () => 'x' }).files;
     assert.ok(service[0].endsWith(p === 'linux' ? UNIT : `${LABEL}.plist`));
   }
   const copy = path.join(root, 'work-agents', 'abc');
@@ -276,7 +277,7 @@ for (const p of ['linux', 'darwin', 'win32']) {
       fs.mkdirSync(path.join(base, 'service'));
       fs.writeFileSync(path.join(base, 'service', 'service-aaaaaaaa.vbs'), `\ufeff' x\r\nenv("FOREMAN_HOME") = "${dir}"\r\nenv("X") = own\r\n`, 'utf16le');
       m.known = true;
-    } else installService({ ...o, find: () => 'x', env: { ...o.env, FOREMAN_HOME: dir } });
+    } else installService({ ...o, node: path.join(root, 'node'), find: () => 'x', env: { ...o.env, FOREMAN_HOME: dir } });
     assert.equal(serviceHome(o), dir);
     const was = files(home);
     m.sys.length = 0;
@@ -308,7 +309,7 @@ test('uninstall says only what it removed', { skip }, () => world('linux', async
   assert.ok(none.includes(state) && none.includes('another FOREMAN_HOME'));
   assert.doesNotMatch(none, /both tokens|one token|the service/);
   await install({ ...o, from: program(root) });
-  installService({ ...o, find: () => 'x' });
+  installService({ ...o, node: path.join(root, 'node'), find: () => 'x' });
   assert.match(await said(), /^Removed from this machine: the service, both tokens, the program\.\nTo end a token itself, revoke it/);
   assert.match(await said(), /^Nothing of Metorite Foreman was set up here\./);
 }));
@@ -325,7 +326,7 @@ test('uninstall waits for agents that work, and removes nothing', { skip }, () =
 
 test('a service that does not stop keeps the tokens and the program, so the command can run again', { skip }, () => world('linux', async ({ root, base, m, o }) => {
   await install({ ...o, from: program(root) });
-  installService({ ...o, find: () => 'x' });
+  installService({ ...o, node: path.join(root, 'node'), find: () => 'x' });
   const stuck = { ...o, run: (cmd, args, x) => (args.includes('disable') || args.includes('stop') ? { status: 1, stdout: '' } : o.run(cmd, args, x)) };
   await assert.rejects(uninstall(stuck), /did not stop the service/);
   assert.ok(connectionInfo() && hasRunner() && fs.existsSync(path.join(base, 'app', 'foreman.mjs')));

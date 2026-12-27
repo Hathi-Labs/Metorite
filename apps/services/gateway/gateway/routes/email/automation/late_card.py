@@ -25,6 +25,13 @@ sent-mail mark (:func:`_refuse_sent_mail`, then :func:`_take_mail` after the
 claim), and each newer approved card of the chat
 (:func:`_refuse_live_plain`), unless it provably sent another mail.
 
+Task 5668 slice C (owner answer d18f14c1, 2026-12-27): the forward card and
+the draft card too. ``forward_email`` and ``send_draft`` record what the card
+sends (``send_card``). A bare ``APPROVE`` on that parked card runs the same
+steps, and ``send_card.act_send_card`` calls the send route of the live card.
+Dark behind ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS``, which needs no other flag of
+this module. Each of the two flags reads its own records only.
+
 **Exactly once.** The steps run in this order, and each claim is one atomic
 statement, never a read and then a write:
 
@@ -62,6 +69,7 @@ which ``respond_user_input`` checked against the room (R5, R11). Fences:
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 from acb_auth import UserContext
@@ -273,10 +281,53 @@ def _mail_key(kind: str, answer: str) -> tuple[str, str, frozenset[str]] | None:
             return None
         people = frozenset(a.strip().lower() for a in (*mail.to, *mail.cc))
         return ("new", _subject_key(mail.subject), people)
+    if kind != "reply":  # a forward or a draft card has no form answer
+        return None
     reply = parse_reply_answer(answer)
     if reply is None or reply.action != "send":
         return None
     return ("reply", reply.message_id.strip().lower(), frozenset())
+
+
+@dataclass(frozen=True)
+class _Mail:
+    """The mail of a card whose bare ``APPROVE`` sends its record: a plain
+    new-mail card (task 6226), a forward card or a draft card (task 5668)."""
+
+    subject: str
+    #: Each person: To, Cc and Bcc.
+    people: tuple[str, ...]
+    #: The mail key (:func:`_mail_key`), as the newer-card check compares it.
+    key: tuple[str, str, frozenset[str]]
+    #: A newer approved REPLY form is another mail. False for a draft card: a
+    #: draft can be the reply that the form answered (rule 20).
+    reply_is_other: bool = True
+    #: The live mark that the late send writes, or None. The row of a forward
+    #: or draft card holds a bare APPROVE, so only the mark says which mail
+    #: went. The row of a plain card holds the mail itself.
+    live: dict[str, Any] | None = None
+
+
+def _plain_mail(answer: str) -> _Mail:
+    """The mail of a plain record's own answer (task 6226)."""
+    from acb_skills.reply_card import parse_new_mail_answer
+
+    mail, key = parse_new_mail_answer(answer), _mail_key("new", answer)
+    if mail is None or key is None:  # the record's own answer always parses: a defect
+        _log.warning("email.card_late_refused", reason="record_unparsed")
+        raise HTTPException(status_code=503, detail=UNCHECKED)
+    return _Mail(mail.subject, (*mail.to, *mail.cc, *mail.bcc), key)
+
+
+def _recorded_mail(rec: dict[str, Any]) -> _Mail:
+    """The mail of a forward or a draft record (task 5668)."""
+    from gateway.routes.email.automation import send_card
+
+    subject, people = str(rec.get("subject") or ""), send_card.record_people(rec)
+    return _Mail(subject, tuple(people),
+                 ("new", _subject_key(subject), frozenset(p.strip().lower() for p in people)),
+                 reply_is_other=rec.get("kind") == send_card.FORWARD,
+                 live=send_card.record_digests(rec))
 
 
 def _same_mail(mine: tuple[str, str, frozenset[str]],
@@ -331,6 +382,10 @@ async def _refuse_newer(org: str, me: str, row: dict[str, Any], kind: str,
     if twin != late_approve.TWIN_NONE:  # a fault is no answer: the card stays
         _log.warning("email.card_late_refused", reason="twin_unread")
         raise HTTPException(status_code=503, detail=UNCHECKED)
+    if kind not in ("new", "reply"):
+        # A forward or a draft card: :func:`_refuse_live_plain` reads each
+        # newer approved card, so this narrower read adds nothing.
+        return
     mine = _mail_key(kind, answer)
     try:
         rows = await asyncio.wait_for(asyncio.to_thread(
@@ -363,28 +418,27 @@ def _same_digests(mine: tuple[str, str, frozenset[str]], mark: dict[str, Any]) -
             and bool(set(have["people"]) & {str(p) for p in mark.get("people") or []}))
 
 
-def _other_mail(mine: tuple[str, str, frozenset[str]] | None, said: str,
-                mark: dict[str, Any] | None) -> bool:
+def _other_mail(mail: _Mail, said: str, mark: dict[str, Any] | None) -> bool:
     """True only when a newer approved card provably sent ANOTHER mail than
-    *mine*: its live mark names another mail, or its form answer parses as
+    *mail*: its live mark names another mail, or its form answer parses as
     a reply (a reply answers an email) or as a new mail with another subject
-    or no shared person. Everything else may be the same mail."""
+    or no shared person. For a draft card a reply form proves nothing, because
+    the draft can be that reply. Everything else may be the same mail."""
     from acb_skills.reply_card import parse_reply_answer
 
-    if mine is None:
-        return False
     if mark is not None:
-        return not _same_digests(mine, mark)
+        return not _same_digests(mail.key, mark)
     theirs = _mail_key("new", said)
     if theirs is not None:
-        return not _same_mail(mine, theirs)
-    reply = parse_reply_answer(said)
+        return not _same_mail(mail.key, theirs)
+    reply = parse_reply_answer(said) if mail.reply_is_other else None
     return reply is not None and reply.action == "send"
 
 
-async def _refuse_live_plain(org: str, me: str, row: dict[str, Any], answer: str,
+async def _refuse_live_plain(org: str, me: str, row: dict[str, Any], mail: _Mail,
                              user: UserContext) -> None:
-    """The second fence of a late plain act (task 6226, reviews of 41961414).
+    """The second fence of a late act of a recorded card (task 6226, reviews
+    of 41961414, and task 5668).
 
     Each card of the chat that the member approved after this card was asked
     may have sent this mail: a newer plain card ("Send this email?"), a draft
@@ -410,29 +464,18 @@ async def _refuse_live_plain(org: str, me: str, row: dict[str, Any], answer: str
         _log.warning("email.card_late_refused", reason="live_unread",
                      error=type(exc).__name__)
         raise HTTPException(status_code=503, detail=UNCHECKED) from None
-    mine = _mail_key("new", answer)
     full = len(rows) >= pending_ask.APPROVALS_MAX
     for other, mark in zip(rows, marks, strict=True):
-        if not full and _other_mail(mine, str(other.get("answer") or ""), mark):
+        if not full and _other_mail(mail, str(other.get("answer") or ""), mark):
             continue
         _log.info("email.card_late_refused", reason="newer_live" if mark else "newer_unknown")
         await _close_spent(org, me, rid)
         raise refusal(NEWER_ANSWERED)
 
 
-def _mail_parts(answer: str) -> tuple[str, list[str]]:
-    """The subject and each person (To, Cc and Bcc) of a new-mail answer."""
-    from acb_skills.reply_card import parse_new_mail_answer
-
-    mail = parse_new_mail_answer(answer)
-    if mail is None:  # the record's own answer always parses: a defect
-        raise ValueError("not a new mail")
-    return mail.subject, [*mail.to, *mail.cc, *mail.bcc]
-
-
-async def _refuse_sent_mail(org: str, me: str, row: dict[str, Any], answer: str) -> None:
-    """The first fence of a late plain act (task 6226, reviews of 41961414):
-    the member's sent-mail mark (``transport.sent_mark``).
+async def _refuse_sent_mail(org: str, me: str, row: dict[str, Any], mail: _Mail) -> None:
+    """The first fence of a late act of a recorded card (task 6226, reviews of
+    41961414, and task 5668): the member's sent-mail mark (``transport.sent_mark``).
 
     Each outbound send of the email app writes the mark before its provider
     call: a live card, a draft, a schedule, the held rows card, a forward, in
@@ -443,8 +486,7 @@ async def _refuse_sent_mail(org: str, me: str, row: dict[str, Any], answer: str)
 
     rid = str(row.get("request_id") or "")
     try:
-        subject, people = _mail_parts(answer)
-        sent = await sent_mark.sent_since(org, me, subject=subject, people=people,
+        sent = await sent_mark.sent_since(org, me, subject=mail.subject, people=mail.people,
                                           since=str(row.get("asked_at") or ""))
     except Exception as exc:  # the class only
         _log.warning("email.card_late_refused", reason="sent_unread",
@@ -456,26 +498,25 @@ async def _refuse_sent_mail(org: str, me: str, row: dict[str, Any], answer: str)
         raise refusal(NEWER_SENT)
 
 
-async def _take_mail(org: str, me: str, row: dict[str, Any], answer: str,
-                     user: UserContext, request_id: str, *, plain: bool) -> None:
-    """After THE claim and the ``sending`` mark of a late plain act: read the
+async def _take_mail(org: str, me: str, row: dict[str, Any], mail: _Mail | None,
+                     user: UserContext, request_id: str) -> None:
+    """After THE claim and the ``sending`` mark of a recorded card: read the
     sent-mail mark again, then take the one late send of this mail
     (``sent_mark.claim_late``, ``SET NX``). A mark, a lost claim and a fault
     each settle ``not_sent`` and refuse, so the act never runs. The row has
     left the waiting states at the claim, so no fault can leave it parked.
-    The act itself sends through ``POST /email/send``, which writes the mark
-    of its own send. A card that is not plain does nothing here."""
+    The act itself sends through a send route, which writes the mark of its
+    own send. A form card (*mail* None) does nothing here."""
     from gateway.routes.email.transport import sent_mark
 
-    if not plain:
+    if mail is None:
         return
 
     try:
-        subject, people = _mail_parts(answer)
-        sent = await sent_mark.sent_since(org, me, subject=subject, people=people,
+        sent = await sent_mark.sent_since(org, me, subject=mail.subject, people=mail.people,
                                           since=str(row.get("asked_at") or ""))
         took = not sent and await sent_mark.claim_late(
-            org, me, subject=subject, people=people, card_id=request_id,
+            org, me, subject=mail.subject, people=mail.people, card_id=request_id,
             since=str(row.get("asked_at") or ""))
     except Exception as exc:  # the class only
         _log.warning("email.card_late_refused", reason="take_failed",
@@ -486,6 +527,8 @@ async def _take_mail(org: str, me: str, row: dict[str, Any], answer: str,
         _log.info("email.card_late_refused", reason="sent_mark" if sent else "take_lost")
         await card_sent.settle(user, request_id, card_sent.NOT_SENT)
         raise refusal(NEWER_SENT) if sent else refusal(NOT_SENT, TAKE_LOST)
+    if mail.live is not None:
+        await card_sent.note_live(user, request_id, mail.live)
 
 
 async def _close_spent(org: str, me: str, request_id: str) -> None:
@@ -522,9 +565,13 @@ def _refuse_lookalike(kind: str, answer: str) -> None:
     if kind == "new":
         mail = parse_new_mail_answer(answer)
         texts = {"subject": mail.subject, "text": mail.body} if mail else {}
-    else:
+    elif kind == "reply":
         reply = parse_reply_answer(answer)
         texts = {"text": reply.body} if reply else {}
+    else:
+        # A forward or a draft card: the tool records none that shows the
+        # look-alike warning (rule 18), and the member edits no text here.
+        return
     said = lookalike_refusal({k: v for k, v in texts.items() if v})
     if said:
         _log.info("email.card_late_refused", reason="lookalike")
@@ -541,10 +588,11 @@ def _words_of(exc: HTTPException) -> str:
 
 
 def _is_expired(kind: str, exc: HTTPException) -> bool:
-    from gateway.routes.email.automation.new_mail_card import NO_CARD
-    from gateway.routes.email.automation.reply_card import CARD_EXPIRED
+    from gateway.routes.email.automation import new_mail_card, reply_card, send_card
 
-    return exc.status_code == 409 and exc.detail == (NO_CARD if kind == "new" else CARD_EXPIRED)
+    gone = {"new": new_mail_card.NO_CARD, "reply": reply_card.CARD_EXPIRED,
+            send_card.FORWARD: send_card.NO_CARD, send_card.DRAFT: send_card.NO_CARD}
+    return exc.status_code == 409 and kind in gone and exc.detail == gone[kind]
 
 
 async def _act(kind: str, card_id: str, answer: str, thread_id: str,
@@ -557,6 +605,12 @@ async def _act(kind: str, card_id: str, answer: str, thread_id: str,
 
         return await act_new_mail(card_id, answer, background, user, progress=progress,
                                   plain=plain)
+    if kind != "reply":
+        from gateway.routes.email.automation.send_card import act_send_card
+
+        # It raises for a kind that it does not know, before any send.
+        return await act_send_card(card_id, kind, thread_id, background, user,
+                                   progress=progress)
     from acb_skills.reply_card import parse_reply_answer
     from gateway.routes.email.automation.reply_card import (
         ReplyCardActRequest,
@@ -572,7 +626,7 @@ async def _act(kind: str, card_id: str, answer: str, thread_id: str,
 
 
 async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind: str,
-                       answer: str, user: UserContext, *, plain: bool = False
+                       answer: str, user: UserContext, *, mail: _Mail | None = None
                        ) -> dict[str, Any] | None:
     """The waiting row of the card when a late act may claim it, or None for
     the old path. Each check reads, and none claims. A refusal raises."""
@@ -595,9 +649,9 @@ async def _checked_row(org: str, me: str, request_id: str, thread_id: str, kind:
     # The checks of the answer (review P1-b and P1-a).
     _refuse_lookalike(kind, answer)
     await _refuse_newer(org, me, row, kind, answer)
-    if plain:
-        await _refuse_sent_mail(org, me, row, answer)
-        await _refuse_live_plain(org, me, row, answer, user)
+    if mail is not None:
+        await _refuse_sent_mail(org, me, row, mail)
+        await _refuse_live_plain(org, me, row, mail, user)
     return row
 
 
@@ -645,6 +699,45 @@ async def _plain_mail_answer(user: UserContext, request_id: str, thread_id: str
     return plain_answer(rec) if rec is not None else None
 
 
+async def _send_card_record(user: UserContext, request_id: str, thread_id: str
+                            ) -> dict[str, Any] | None:
+    """The forward or draft record of a late ``APPROVE`` (task 5668), or None
+    for the old path. It reads as :func:`_plain_mail_answer` does: the mark
+    first, then the record of the session's member in the request's thread.
+    A fault of either read keeps the old path, because the card can belong to
+    another app. That path sends nothing."""
+    from gateway.routes.email.automation.send_card import peek_send_card
+
+    try:
+        mark = await card_sent.read(user, request_id)
+        rec = None if mark is not None else await peek_send_card(user, request_id, thread_id)
+    except Exception as exc:  # the class only
+        _log.warning("email.card_late_record_unread", error=type(exc).__name__)
+        return None
+    if mark is not None:
+        _log.info("email.card_late_refused", reason="marked", state=mark.get("state", ""))
+        raise _from_mark(mark)
+    return rec
+
+
+async def _recorded(user: UserContext, request_id: str, thread_id: str
+                    ) -> tuple[str, str, _Mail] | None:
+    """``(kind, answer of the claim, mail)`` of a bare ``APPROVE``, or None for
+    the old path. Each flag reads its own records only, so with both flags off
+    nothing is read."""
+    from gateway.routes.email.automation import send_card
+
+    if _plain_send_on(user):
+        answer = await _plain_mail_answer(user, request_id, thread_id)
+        if answer is not None:
+            return "new", answer, _plain_mail(answer)
+    if send_card.send_on(user):
+        rec = await _send_card_record(user, request_id, thread_id)
+        if rec is not None:
+            return str(rec["kind"]), APPROVE, _recorded_mail(rec)
+    return None
+
+
 async def act_parked_card(
     *, request_id: str, answer: str, thread_id: str | None, user: UserContext,
     background: BackgroundTasks,
@@ -664,18 +757,19 @@ async def act_parked_card(
     if not org or not me or not thread_id or not request_id:
         return None
     kind = card_kind(answer, org)
-    # Task 6226: a bare APPROVE on the plain card of a new mail sends the
-    # card's recorded mail. The answer of the claim and of the act is the
-    # record's own, so each check below reads the recorded mail.
-    plain = False
-    if kind is None and answer.strip() == APPROVE and _plain_send_on(user):
-        recorded = await _plain_mail_answer(user, request_id, thread_id)
-        if recorded is not None:
-            kind, answer, plain = "new", recorded, True
+    # A bare APPROVE on a card with a record sends the recorded mail: the plain
+    # card of a new mail (task 6226), a forward card or a draft card (task
+    # 5668). For a new mail, the answer of the claim and of the act is the
+    # record's own.
+    mail: _Mail | None = None
+    if kind is None and answer.strip() == APPROVE:
+        found = await _recorded(user, request_id, thread_id)
+        if found is not None:
+            kind, answer, mail = found
     if kind is None:
         return None
     # 1. The read-only checks. None takes the old path.
-    row = await _checked_row(org, me, request_id, thread_id, kind, answer, user, plain=plain)
+    row = await _checked_row(org, me, request_id, thread_id, kind, answer, user, mail=mail)
     if row is None:
         return None
     # 2. THE claim: one statement moves the row once.
@@ -709,12 +803,12 @@ async def act_parked_card(
     if not claimed:
         raise refusal(NOT_SENT, NOT_RECORDED)
     # Task 6226: the sent-mail mark again, then the one late send of the mail.
-    await _take_mail(org, me, row, answer, user, request_id, plain=plain)
+    await _take_mail(org, me, row, mail, user, request_id)
     # 4. The one act of the card, which takes the record once.
     progress = {"sending": False}
     try:
         out = await _act(kind, request_id, answer, thread_id, background, user, progress,
-                         plain=plain)
+                         plain=kind == "new" and mail is not None)
     except HTTPException as exc:
         if progress["sending"] and exc.status_code >= 500:
             await card_sent.settle(user, request_id, card_sent.UNKNOWN)
@@ -739,7 +833,8 @@ async def act_parked_card(
 
 
 #: The act kind of the sent record of a late card act (``card_record``).
-_ACT_KINDS = {"new": "late_card.new_mail", "reply": "late_card.reply"}
+_ACT_KINDS = {"new": "late_card.new_mail", "reply": "late_card.reply",
+              "forward": "late_card.forward", "draft": "late_card.draft"}
 
 
 async def _note_sent(org: str, me: str, thread_id: str, card_id: str, kind: str,

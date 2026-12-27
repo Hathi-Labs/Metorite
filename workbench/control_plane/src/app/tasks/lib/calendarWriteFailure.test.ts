@@ -10,7 +10,8 @@
  *     the server answers, and a refused write leaves no Undo.
  *   * `task-sync-never-silent`: any other fire-and-forget write that fails
  *     reads the list back and reports on `syncFailure`.
- *   * `calendar-mounts-failure-toast`: /calendar mounts `SyncFailureToast`.
+ *   * `calendar-mounts-failure-toast`: the shell mounts `SyncFailureToast` for
+ *     /calendar and each other page (PF-3).
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -146,9 +147,9 @@ describe("task-sync-never-silent", () => {
 });
 
 describe("calendar-mounts-failure-toast", () => {
-  it("mounts SyncFailureToast beside UndoToast", () => {
+  it("the shell mounts SyncFailureToast, so /calendar has it", () => {
     const src = readFileSync(
-      fileURLToPath(new URL("../../calendar/page.tsx", import.meta.url)),
+      fileURLToPath(new URL("../../../components/AppShell.tsx", import.meta.url)),
       "utf-8",
     );
     expect(src).toContain("<SyncFailureToast />");

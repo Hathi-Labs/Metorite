@@ -31,7 +31,7 @@ export function ProjectPathChip({
       className="inline-flex min-w-0 max-w-full items-center gap-1 text-[10px] text-muted-foreground"
     >
       <Icon name="FolderKanban" className="h-3 w-3 shrink-0" aria-hidden />
-      <span className="truncate">{text.label}</span>
+      <span data-ux="member" className="truncate">{text.label}</span>
       {isPrivate ? (
         <Icon name="Lock" className="h-3 w-3 shrink-0" role="img" aria-label={PRIVATE_TASK_LABEL} />
       ) : null}

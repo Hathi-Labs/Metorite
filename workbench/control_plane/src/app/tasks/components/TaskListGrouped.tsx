@@ -724,7 +724,7 @@ function RowContent({
           <span className="flex min-w-0 items-center gap-2">
             <NestedRowMark depth={depth} />
             {showStage && <StatusPill item={item} />}
-            <span className="min-w-0 truncate text-sm text-foreground">
+            <span data-ux="member" className="min-w-0 truncate text-sm text-foreground">
               {item.title}
             </span>
           </span>
@@ -815,7 +815,7 @@ function SubtaskRows({
                 <Icon name="Circle" className="h-4 w-4" />
               )}
             </button>
-            <button
+            <button data-ux="member"
               type="button"
               onClick={() => openFocus(c.id)}
               className={[

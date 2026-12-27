@@ -491,12 +491,12 @@ describe("the title of a my_work read (RSA-2e)", () => {
     listLabel({ name: "my_work", args } as unknown as Parameters<typeof listLabel>[0]);
 
   it("names the list that the tool read", () => {
-    expect(label({ view: "waiting" })).toBe("Waiting on other people");
-    expect(label({ view: "NEXT " })).toBe("My Next list");
-    expect(label({ view: "someday" })).toBe("My Someday list");
-    expect(label({ view: "reference" })).toBe("My Reference list");
+    expect(label({ view: "waiting" })).toBe("Waiting on someone");
+    expect(label({ view: "NEXT " })).toBe("Next in My tasks");
+    expect(label({ view: "someday" })).toBe("Maybe later");
+    expect(label({ view: "reference" })).toBe("Kept as a note");
     expect(label({ view: "archived" })).toBe("My archive");
-    expect(label({ view: "inbox" })).toBe("My task inbox");
+    expect(label({ view: "inbox" })).toBe("To sort");
   });
 
   it("keeps the title of the assigned list and of new work", () => {

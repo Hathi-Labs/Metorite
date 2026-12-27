@@ -9237,20 +9237,19 @@ async def send_email(
         files=detail_files if detail_files else None,
         subject=(subject or "(none)")[:120],
     )
-    card_context = _card_context(
-        _card_head(
-            sender, to=to, cc=cc, bcc=bcc,
-            # A workspace path keeps its extension when it is long. A
-            # Metorite file shows its name and its size (H-392).
-            files=card_files if card_files else None,
-        ) + "".join(f"\n{n}" for n in reply_notices),
-        body,
+    targets = _card_head(
+        sender, to=to, cc=cc, bcc=bcc,
+        # A workspace path keeps its extension when it is long. A
+        # Metorite file shows its name and its size (H-392).
+        files=card_files if card_files else None,
     )
+    card_context = _card_context(targets + "".join(f"\n{n}" for n in reply_notices), body)
     # Task 6226 (§18.9.2): the gateway records the exact mail of a new mail's
     # card under the card's id, so a late Approve of a parked card sends it
     # once. With no record, the card is the card of before.
-    plain = await _record_plain_card(payload, card_detail, card_context,
-                                     reply=bool(reply_to_email_id))
+    plain = await _record_plain_card(
+        payload, card_detail, card_context, head=targets,
+        files=[{"filename": f.get("name")} for f in shared], reply=bool(reply_to_email_id))
     approved = await request_confirmation(
         title=f"Send this {verb}?",
         detail=card_detail,
@@ -9296,6 +9295,7 @@ _PLAIN_CARD_TIMEOUT_S = 2.0
 
 
 async def _record_plain_card(payload: dict[str, Any], detail: str, context: str, *,
+                             head: str, files: list[dict[str, Any]],
                              reply: bool) -> tuple[str, str] | None:
     """The card id under which the gateway recorded this new mail, and the
     chat thread of the record, or None.
@@ -9320,8 +9320,8 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     * the run has no chat thread (``_run_thread``);
     * the mail has a workspace file, which carries no digest, so a late send
       could not prove it unchanged (review P3);
-    * the card does not show the whole mail: each person, the subject and
-      the text (:func:`_card_shows_mail`).
+    * the card does not show the whole mail: each person, each of *files*,
+      the subject and the text (:func:`_card_shows_mail`).
 
     Each fault gives None too, and so does an answer slower than
     :data:`_PLAIN_CARD_TIMEOUT_S`. A record that the gateway writes after
@@ -9336,7 +9336,8 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     except Exception:
         return None
     thread = _run_thread()
-    if not thread or payload.get("artifacts") or not _card_shows_mail(payload, detail, context):
+    if not thread or payload.get("artifacts") or not _card_shows_mail(
+            payload, detail, context, head=head, files=files):
         return None
     try:
         out = await asyncio.wait_for(_post("/email/new-card/plain", {
@@ -9354,23 +9355,19 @@ async def _record_plain_card(payload: dict[str, Any], detail: str, context: str,
     return (card_id, thread) if _CARD_ID_RE.fullmatch(card_id) else None
 
 
-def _card_shows_mail(payload: dict[str, Any], detail: str, context: str) -> bool:
+def _card_shows_mail(payload: dict[str, Any], detail: str, context: str, *,
+                     head: str, files: list[dict[str, Any]]) -> bool:
     """True when the plain card shows the whole mail that a late send would
     send: no field of the card is clipped, ``detail`` holds the whole
-    subject, and ``context`` holds each person and the whole text."""
-    if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_MAX:
-        return False
+    subject, and ``context`` holds the whole text. *head* is the top of
+    ``context``, with the targets and the files. It shows each person and
+    each of *files* (:func:`_send_card_shows`), because the text of the mail
+    can name a person that a "+2 more" line hides (task 6941)."""
     subject = str(payload.get("subject") or "")
-    if f"Subject: {subject or '(none)'}" not in detail:
-        return False
-    people = [*(payload.get("to") or []), *(payload.get("cc") or []),
-              *(payload.get("bcc") or [])]
-    text = str(payload.get("body_text") or "").strip()
-    # A person counts only as a whole address: "a@b.test" inside
-    # "xa@b.test" is not shown.
-    shown = all(re.search(rf"(?<![\w.+@-]){re.escape(str(p))}(?![\w.@-])", context)
-                for p in people)
-    return shown and text in context
+    lists = {key: [str(p) for p in payload.get(key) or []] for key, _, _ in _DRAFT_FIELDS}
+    return (_send_card_shows(head, detail, context, lists, files, _CARD_FILE_NAME_LIMIT)
+            and f"Subject: {subject or '(none)'}" in detail
+            and str(payload.get("body_text") or "").strip() in context)
 
 
 async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) -> None:
@@ -9395,6 +9392,105 @@ async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) ->
             _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only
         _log.warning("email.plain_card_unspent", error=type(exc).__name__)
+
+
+# ── The record of a forward card and of a draft card (task 5668, §18.9.2) ────
+
+
+#: A line that hides a person or a file behind a count: "- To: +2 more", "- +4 more".
+_CARD_MORE_LINE_RE = re.compile(r"^- (?:(?:To|Cc|Bcc): )?\+\d+ more$")
+
+
+def _send_card_shows(block: str, detail: str, context: str, lists: dict[str, list[str]],
+                     files: list[dict[str, Any]], name_limit: int) -> bool:
+    """True when the card is not cut, and it shows each person and each file.
+
+    *block* is the recipient lines of the card, with no note and no text of
+    the mail. A person counts only on a line of their own list ("- Cc: a@b"),
+    so the From line and a name in the note prove nothing. A line "+N more"
+    hides a person or a file. A file counts only by its whole name, and a
+    blank name shows no file."""
+    if len(detail) > _CARD_DETAIL_LIMIT or len(context) > _CARD_CONTEXT_LIMIT:
+        return False
+    lines = block.splitlines()
+    if any(_CARD_MORE_LINE_RE.match(line) for line in lines):
+        return False
+    people = all(_card_text(a, _TARGET_LIMIT) == a
+                 and f"- {head}: {_draft_address_line(a)}" in lines
+                 for key, head, _ in _DRAFT_FIELDS for a in lists.get(key) or [])
+    names = [str(f.get("filename") or "file") for f in files]
+    return people and all(n.strip() and _card_file_name(n, name_limit) == " ".join(n.split())
+                          for n in names)
+
+
+def _forward_card_exact(orig: dict[str, Any], carried: list[dict[str, Any]],
+                        lists: dict[str, list[str]], note: str | None, *, head: str,
+                        detail: str, context: str) -> bool:
+    """True when the card of a forward shows all that the forward sends: each
+    person, the whole subject, each file by its whole name, and the whole
+    note. ``detail`` lists the first files only, so *head* counts: the top of
+    ``context``, with the targets and the files, and with no note."""
+    subject = " ".join(str(orig.get("subject") or "(no subject)").split())
+    return (_send_card_shows(head, detail, context, lists, carried, _CARD_FILE_NAME_LIMIT)
+            and f"Subject: {subject} · " in detail
+            and (note or "").strip() in context)
+
+
+async def _record_send_card(kind: str, body: dict[str, Any], *, exact: bool,
+                            warning: str | None, source: dict[str, Any]
+                            ) -> tuple[str, str] | None:
+    """The card id under which the gateway recorded this forward or draft
+    send, and the chat thread, or None (§18.9.2 rules 17 and 18).
+
+    The card takes the id as its ``request_id``, so a late Approve of the
+    parked card sends exactly the record, once. None means the card of before:
+
+    * ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS`` leaves the run's org out. Then the
+      tool makes no call at all.
+    * the run has no chat card channel, it is a WhatsApp run, or it has no
+      chat thread. A held run never comes here (``_held_card_mode``).
+    * the card clips a part (*exact* is False), or it shows a look-alike
+      *warning* (H-393).
+    * the read of the mail (*source*) could not read its files.
+    * the gateway refuses the record, faults, or is slower than
+      :data:`_PLAIN_CARD_TIMEOUT_S`."""
+    try:
+        from acb_skills.ask_tools import rows_card_channel_open
+        from acb_skills.reply_card import late_forward_draft_send_on
+
+        if not late_forward_draft_send_on() or not rows_card_channel_open():
+            return None
+    except Exception:
+        return None
+    thread = _run_thread()
+    if not thread or not exact or warning or source.get("attachments_status") == "failed":
+        return None
+    try:
+        out = await asyncio.wait_for(
+            _post(f"/email/send-card/{kind}", {**body, "card_thread_id": thread}),
+            _PLAIN_CARD_TIMEOUT_S)
+    except Exception as exc:  # the class only: the mail stays out of the log
+        _log.info("email.send_card_unrecorded", kind=kind, error=type(exc).__name__)
+        return None
+    card_id = str((out or {}).get("card_id") or "") if isinstance(out, dict) else ""
+    return (card_id, thread) if _CARD_ID_RE.fullmatch(card_id) else None
+
+
+async def _spend_send_card(card: tuple[str, str] | None, *, approved: bool) -> None:
+    """Spend the record of a forward or draft card that this run answered: an
+    Approve, a decline or a close (§18.9.2 rule 22). A fault or a slow answer
+    only logs, and the live send goes on. The ask row then waits no more, so
+    no late press can claim the card."""
+    if not card:
+        return
+    card_id, thread = card
+    try:
+        await asyncio.wait_for(_request(
+            "DELETE", f"/email/send-card/{card_id}", timeout=_PLAIN_CARD_TIMEOUT_S,
+            params={"card_thread_id": thread, "approved": str(approved).lower()}),
+            _PLAIN_CARD_TIMEOUT_S)
+    except Exception as exc:  # the class only
+        _log.warning("email.send_card_unspent", error=type(exc).__name__)
 
 
 # ── The one email card of a new mail (§18.10, owner 2026-11-03) ──────────────
@@ -10279,18 +10375,27 @@ async def forward_email(
         return refusal.replace("Not sent", "Not forwarded", 1)
 
     from acb_skills.ask_tools import request_confirmation
+    # Each target and each file in ``context``, which the cut of ``detail``
+    # never reaches. ``detail`` keeps the short form, with the files last
+    # (verifier F1).
+    card_detail = _card_detail(sender, to=to, files=shown_files, subject=subject)
+    head = _card_head(sender, to=to, cc=cc, bcc=bcc, files=_forward_file_pairs(carried))
+    card_context = _card_context(head + (f"\n{warning}" if warning else ""), note)
+    people = {"to": list(to), "cc": list(cc or []), "bcc": list(bcc or [])}
+    # Task 5668 (§18.9.2): the gateway records what this card sends, so a late
+    # Approve of a parked card sends it once. With no record, the card is the
+    # card of before. The record names each file that the card lists.
+    recorded = await _record_send_card("forward", {
+        "account_id": box, "message_id": mid, **people, "note": note or "",
+        "file_ids": [str(a.get("id") or "") for a in carried],
+        "every_file": not files and bool(include_attachments),
+    }, exact=_forward_card_exact(orig, carried, people, note, head=head, detail=card_detail,
+                                 context=card_context), warning=warning, source=orig)
     approved = await request_confirmation(
-        title="Forward this email?",
-        # Each target and each file in ``context``, which the cut of
-        # ``detail`` never reaches. ``detail`` keeps the short form, with the
-        # files last (verifier F1).
-        detail=_card_detail(sender, to=to, files=shown_files, subject=subject),
-        context=_card_context(
-            _card_head(sender, to=to, cc=cc, bcc=bcc, files=_forward_file_pairs(carried))
-            + (f"\n{warning}" if warning else ""),
-            note),
-        close_on_steer=True,
+        title="Forward this email?", detail=card_detail, context=card_context,
+        close_on_steer=True, **({"request_id": recorded[0]} if recorded else {}),
     )
+    await _spend_send_card(recorded, approved=approved is True)
     if not approved:
         if _revised(approved):
             # HRD-8a: the redraft stays a forward of this email (task 2987).
@@ -10902,9 +11007,28 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     detail = await _with_recent_reply(draft_id, detail)
     # Task 3814: with CHAT_CARD_REVISE_ORGS on, a chat message closes this card.
     steer = {"close_on_steer": True} if _card_revise_on() else {}
+    # Task 5668 (§18.9.2): a late Approve of this card sends the draft once,
+    # and only the draft that the card showed. The record always holds the
+    # digest of the files. The live send below keeps its own ``expect``.
+    files = [f for f in draft.get("attachments") or [] if isinstance(f, dict)]
+    # The recipient lines only: the text of the mail comes after them.
+    block = context.partition("\n\nThe text of the draft:\n")[0]
+    # No digest of the text, no record: the record step never stops the live send.
+    recorded = None
+    if isinstance(seal, dict) and seal.get("text_digest"):
+        warned = _lookalike_check({"subject": seal.get("subject"),
+                                   "text": seal.get("body_text")})[1]
+        recorded = await _record_send_card("draft", {
+            "account_id": account_id, "draft_id": draft_id,
+            "expect": {**lists, "text_digest": seal["text_digest"],
+                       "files_digest": _files_digest(draft)},
+        }, exact=_send_card_shows(block, detail, context, lists, files, 1000),
+            warning=warned, source=draft)
     approved = await request_confirmation(
         title="Send this draft?", detail=detail, context=context, **steer,
+        **({"request_id": recorded[0]} if recorded else {}),
     )
+    await _spend_send_card(recorded, approved=approved is True)
     if not approved:
         if _revised(approved):
             return _closed_by_message("send_draft")
