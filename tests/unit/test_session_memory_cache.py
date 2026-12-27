@@ -5,8 +5,14 @@ turns, so ``[stable prefix + memory]`` stays byte-stable and cache-eligible.
 """
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 from acb_common.tenant_redis import TenantRedis
+from acb_memory import session_cache, tenant_guard
+from acb_memory._read_faults import collect_read_faults, note_read_fault
 from acb_memory.session_cache import (
     get_session_memory,
     invalidate_session_memory,
@@ -297,3 +303,154 @@ async def test_a_raw_string_client_path_is_gone():
     )
     assert out == "fresh"
     assert redis.store["session_mem:t12"] == "STALE RAW BLOCK"
+
+
+# ---------------------------------------------------------------------------
+# Task 6865: a read that failed is not "no memory" for ten minutes.
+# ---------------------------------------------------------------------------
+
+
+class _TtlRedis(_FakeRedis):
+    """Keeps the TTL of each write too."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ttls: list[int] = []
+
+    async def setex(self, key: str, ttl: int, value: str) -> None:
+        self.ttls.append(ttl)
+        await super().setex(key, ttl, value)
+
+
+class _Mem0:
+    """The mem0 client. ``answer`` maps a scope to its rows or its fault."""
+
+    def __init__(self, answer: dict[str, Any]) -> None:
+        self.answer = answer
+
+    def search(self, *, query: str, top_k: int, filters: dict) -> dict:
+        got = self.answer.get(filters["user_id"], [])
+        if isinstance(got, BaseException):
+            raise got
+        return {"results": got}
+
+
+@pytest.fixture
+def turn(monkeypatch):
+    """One chat turn through the real pre-read, the real clients and the cache."""
+    from acb_common.db import bind_tenant, release_tenant
+    from acb_memory import graphiti_client, mem0_client
+    from gateway import memory_preread
+
+    redis, logs = _TtlRedis(), []
+
+    async def ok() -> bool:
+        return True
+
+    class _Log:
+        def warning(self, event: str, **kw: Any) -> None:
+            logs.append((event, kw))
+
+        def debug(self, *_: Any, **__: Any) -> None: ...
+
+        info = debug
+
+    async def run(answer: dict[str, Any], graph: Any = None) -> str:
+        client = mem0_client.MemoryClient()
+        client._client = _Mem0(answer)
+        monkeypatch.setattr(mem0_client, "get_memory_client", lambda: client)
+        kg = graphiti_client.GraphitiClient()
+        kg._init_attempted, kg._graphiti = True, graph
+        monkeypatch.setattr(graphiti_client, "get_graphiti_client", lambda: kg)
+        token = bind_tenant(ORG)
+        try:
+            return await memory_preread.memory_preread(
+                user_id="a@example.com", agent_name="orchestrator", thread_id="t6865", message="the plan")
+        finally:
+            release_tenant(token)
+
+    monkeypatch.setattr(mem0_client, "memory_tenancy_ok", ok)
+    monkeypatch.setattr(graphiti_client, "memory_tenancy_ok", ok)
+    monkeypatch.setattr(memory_preread, "_redis_client", lambda: TenantRedis(redis))
+    monkeypatch.setattr(session_cache, "_log", _Log())
+    return SimpleNamespace(run=run, redis=redis, logs=logs)
+
+
+async def test_a_read_that_found_nothing_stays_for_the_full_time(turn):
+    assert await turn.run({}) == ""
+    assert turn.redis.ttls == [600] and turn.logs == []
+
+
+async def test_a_read_that_failed_stays_for_a_short_time_and_the_log_says_why(turn):
+    assert await turn.run({"a@example.com": TimeoutError("the plan of a@example.com")}) == ""
+    assert turn.redis.ttls == [session_cache.FAULT_TTL_S] and session_cache.FAULT_TTL_S <= 60
+    assert turn.logs == [("session_mem.not_read", {
+        "thread": "t6865", "faults": ["mem0.search: TimeoutError"], "ttl": session_cache.FAULT_TTL_S})]
+    # The time is over, and the store answers again: the next turn has memory.
+    turn.redis.store.clear()
+    assert "- likes tea" in await turn.run({"a@example.com": [{"memory": "likes tea"}]})
+    assert turn.redis.ttls[-1] == 600 and len(turn.logs) == 1
+
+
+async def test_a_block_with_one_failed_read_is_a_short_block_too(turn):
+    """The facts that did arrive reach the turn, and the rest gets its chance soon."""
+    got = await turn.run({"a@example.com": [{"memory": "likes tea"}], f"org:{ORG}": RuntimeError("x")})
+    assert "- likes tea" in got
+    assert turn.redis.ttls == [session_cache.FAULT_TTL_S]
+
+
+async def test_a_graph_search_that_failed_counts_too(turn):
+    class _Graph:
+        async def search(self, **_: Any) -> list:
+            raise ConnectionError("down")
+
+    await turn.run({}, graph=_Graph())
+    assert turn.logs[0][1]["faults"] == ["graphiti.search: ConnectionError"]
+
+
+async def test_a_fault_never_makes_a_block_stay_longer(turn, monkeypatch):
+    monkeypatch.setenv("SESSION_MEMORY_CACHE_TTL", "5")
+    await turn.run({"a@example.com": TimeoutError()})
+    assert turn.redis.ttls == [5]
+
+
+async def test_the_fault_of_one_turn_does_not_reach_the_next(turn):
+    """The list is of one build, also when two builds run at the same time."""
+    async def bad() -> str:
+        await asyncio.sleep(0)
+        note_read_fault("x", TimeoutError())
+        return "bad"
+
+    async def good() -> str:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return "good"
+
+    redis = TenantRedis(turn.redis)
+    await asyncio.gather(*(
+        get_session_memory(redis=redis, organization_id=ORG, thread_id=build.__name__, build=build)
+        for build in (bad, good)))
+    assert sorted(turn.redis.ttls) == [session_cache.FAULT_TTL_S, 600]
+    note_read_fault("outside", TimeoutError())  # no build listens, and nothing breaks
+
+
+async def test_the_guard_notes_a_fault_and_not_a_refusal(monkeypatch):
+    """Two organizations are the state of the box. A database that does not
+    answer is a fault."""
+    monkeypatch.setattr(tenant_guard, "memory_flags_on", lambda: ("mem0",))
+
+    async def two() -> tuple[str, ...]:
+        return ("a", "b")
+
+    async def down() -> tuple[str, ...]:
+        raise ConnectionError("down")
+
+    try:
+        for probe, want in ((down, ["tenant_guard: ConnectionError"]), (two, [])):
+            tenant_guard.reset_memory_tenancy()
+            monkeypatch.setattr(tenant_guard, "_probe_organizations", probe)
+            with collect_read_faults() as faults:
+                assert await tenant_guard.memory_tenancy_ok() is False
+            assert faults == want
+    finally:
+        tenant_guard.reset_memory_tenancy()

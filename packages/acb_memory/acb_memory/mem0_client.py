@@ -56,6 +56,7 @@ from acb_memory.compartments import (
 
 from ._embed_limit import embed_timeout, search_scope
 from ._gateway_env import gateway_only_env
+from ._read_faults import note_read_fault
 from .tenant_guard import memory_tenancy_ok
 
 _log = get_logger("acb_memory.mem0")
@@ -231,6 +232,7 @@ class MemoryClient:
             )
             return None
         except Exception as exc:  # noqa: BLE001
+            note_read_fault("mem0.start", exc)
             _log.warning("mem0.init_failed", error=str(exc)[:200])
             return None
 
@@ -264,7 +266,8 @@ class MemoryClient:
             with search_scope():
                 return await asyncio.to_thread(_sync)
         except Exception as exc:  # noqa: BLE001
-            _log.debug("mem0.search_error", user_id=user_id[:20], error=str(exc)[:100])
+            note_read_fault("mem0.search", exc)
+            _log.warning("mem0.search_error", error=type(exc).__name__, detail=str(exc)[:100])
             return []
 
     async def add(

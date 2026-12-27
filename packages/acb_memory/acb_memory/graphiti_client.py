@@ -43,6 +43,7 @@ from acb_common import get_logger, get_settings
 
 from ._embed_limit import embed_timeout, search_scope
 from ._gateway_env import gateway_only_env
+from ._read_faults import note_read_fault
 from .tenant_guard import memory_tenancy_ok
 
 _log = get_logger("acb_memory.graphiti")
@@ -217,6 +218,7 @@ class GraphitiClient:
             )
             return None
         except Exception as exc:
+            note_read_fault("graphiti.start", exc)
             _log.warning("graphiti.init_failed", error=str(exc)[:300])
             return None
 
@@ -268,7 +270,8 @@ class GraphitiClient:
                 )
             return facts
         except Exception as exc:
-            _log.debug("graphiti.search_error", error=str(exc)[:100])
+            note_read_fault("graphiti.search", exc)
+            _log.warning("graphiti.search_error", error=type(exc).__name__, detail=str(exc)[:100])
             return []
 
     async def add_episode(
