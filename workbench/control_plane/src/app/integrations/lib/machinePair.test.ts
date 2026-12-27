@@ -105,6 +105,9 @@ describe("the pair (P1)", () => {
 
   it.each<[string, AgentConnection[]]>([
     ["two box tokens on one runner", [...LIVE, agentRow({ place: hidden("r") }, "a2")]],
+    // Two names, so the rule of one press says nothing. Only the count of links refuses.
+    ["two order claims on one runner", [agentRow({ client_name: "Builder", place: hidden("r"), last_used_at: USED }), ...LIVE]],
+    ["two order claims with two other names", [agentRow({ client_name: "Builder", place: hidden("r") }), agentRow({ client_name: "Spare", place: hidden("r") }, "a2"), LIVE[1]]],
     [
       "an old and a new runner token of one machine",
       [
