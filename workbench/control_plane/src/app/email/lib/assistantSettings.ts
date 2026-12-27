@@ -42,15 +42,61 @@ export const AUTO_RUN_DESCRIPTION =
   "Turn it off to stop all three on new mail. Your rules still apply when you run them yourself or process past emails.";
 
 /**
- * The settings with no Auto-run marker (task 2305,
- * `email_app_master_plan.md` §12.3.13.7). The settings screen keeps this as
- * its state, and each save of another field sends it. So a later save cannot
- * carry the marker of an earlier act.
+ * The settings with no choice marker: not `auto_run_choice` (task 2305,
+ * `email_app_master_plan.md` §12.3.13.7) and not `insights_choice` (task
+ * 6933). The settings screen keeps this as its state, and each save of
+ * another field sends it. So a later save cannot carry the marker of an
+ * earlier act.
  */
 export function withoutAutoRunChoice(s: AssistantSettingsSave): AssistantSettings {
-  const { auto_run_choice: _marker, ...rest } = s;
-  void _marker;
+  const { auto_run_choice: _autoRun, insights_choice: _insights, ...rest } = s;
+  void _autoRun;
+  void _insights;
   return rest;
+}
+
+/**
+ * The line of the Insights row (task 6933). The job reads Inbox and Archive
+ * mail with its files (`insights_job._SKIP_CASE`), history too (D-EM-76).
+ */
+export const INSIGHTS_DESCRIPTION =
+  "An AI model reads the mail and files in Inbox and Archive, and saves facts such as invoices and due dates. " +
+  "It reads imported older mail too. This can use AI credits. When you turn it off, the saved facts stay.";
+
+/** True only when the server says that Insights exists here. A body with no
+ *  answer hides the row. */
+export function insightsRowShown(
+  settings: Partial<Pick<AssistantSettings, "insights_available">> | null | undefined,
+): boolean {
+  return settings?.insights_available === true;
+}
+
+/**
+ * The body of the member's own Insights act: the switch in AI settings. It
+ * sets `insights_enabled` and adds the marker `insights_choice`, so the
+ * server stores and stamps the choice. No other save sends the marker.
+ */
+export function insightsChoiceBody(s: AssistantSettingsSave, on: boolean): AssistantSettingsSave {
+  return { ...withoutAutoRunChoice(s), insights_enabled: on, insights_choice: true };
+}
+
+/**
+ * Saves the member's Insights choice on top of the STORED settings. It never
+ * throws. `settings` is the server's answer with no marker, or the stored
+ * settings, unchanged, after a refusal. So a refused save never shows an OFF
+ * that did not save.
+ */
+export async function saveInsightsChoice(
+  stored: AssistantSettings,
+  on: boolean,
+  save: (next: AssistantSettingsSave) => Promise<AssistantSettings>,
+): Promise<{ settings: AssistantSettings; error: string | null }> {
+  try {
+    const answer = await save(insightsChoiceBody(stored, on));
+    return { settings: withoutAutoRunChoice(answer), error: null };
+  } catch (e) {
+    return { settings: stored, error: (e as Error).message || "Failed to save settings" };
+  }
 }
 
 /**

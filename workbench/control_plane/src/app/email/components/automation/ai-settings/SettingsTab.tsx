@@ -21,7 +21,8 @@ import {
 } from "../../../lib/api";
 import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
-  settingsSaveBody, withoutAutoRunChoice,
+  INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice, settingsSaveBody,
+  withoutAutoRunChoice,
 } from "../../../lib/assistantSettings";
 import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
@@ -262,6 +263,25 @@ function AlwaysCopyCard({ accountId }: { accountId: string }) {
   );
 }
 
+/** The Insights switch of one mailbox (task 6933, EM-T14d-2a). */
+export function InsightsCard({
+  enabled,
+  busy,
+  onChange,
+}: {
+  enabled: boolean;
+  busy: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <SettingCard
+      title="Insights"
+      description={INSIGHTS_DESCRIPTION}
+      right={<Toggle enabled={enabled} onChange={onChange} disabled={busy} label="Insights" />}
+    />
+  );
+}
+
 export function SettingsTab({
   accountId,
   top = null,
@@ -337,6 +357,22 @@ export function SettingsTab({
     } finally {
       setSaving(false);
     }
+  };
+
+  // Task 6933: the Insights switch moves only after the server answers. A
+  // refused save then shows the stored choice, never an OFF that did not save.
+  const chooseInsights = async (on: boolean) => {
+    if (!settings) return;
+    setSaving(true);
+    setError(null);
+    setSaved(false);
+    const result = await saveInsightsChoice(settings, on, saveAssistantSettings);
+    setSettings(result.settings);
+    setSaving(false);
+    setError(result.error);
+    if (result.error) return;
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
   };
 
   if (!accountId) return <Empty>Select an account first.</Empty>;
@@ -520,6 +556,13 @@ export function SettingsTab({
               />
             }
           />
+          {insightsRowShown(s) && (
+            <InsightsCard
+              enabled={s.insights_enabled === true}
+              busy={saving}
+              onChange={(v) => void chooseInsights(v)}
+            />
+          )}
           <SettingCard
             title="Multi-rule execution"
             description="When on, the AI applies every rule that matches an email (inbox-zero multi-rule). Off = only the single best-matching rule runs."

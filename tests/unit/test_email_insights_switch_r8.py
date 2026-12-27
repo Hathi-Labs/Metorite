@@ -1,0 +1,136 @@
+"""The Insights switch of a mailbox, on a real database (task 6933, R8).
+
+Spec: ``project-docs/specs/email_app_master_plan.md`` §13.9.4, EM-T14d-2a.
+The bodies here are the bodies of the page (``lib/assistantSettings.ts``): the
+switch sends the settings with ``insights_choice``, and each other save sends
+them with no marker. The job is the real ``extract_insights``.
+
+⚠️ This suite SKIPS without ``TENANT_LADDER_DATABASE_URL``, and a skip is not
+a pass::
+
+    eval "$(bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_email_insights_switch_r8.py -p no:xdist -rs -q
+"""
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from fastapi import HTTPException
+from gateway.routes.email.automation import assistant
+from gateway.routes.email.automation import insights_job as job
+from sqlalchemy import text
+
+from tests.unit.test_email_insights_job import (  # noqa: F401 — fixtures
+    _DB_GATE,
+    Model,
+    _as_app,
+    _box,
+    _facts,
+    _message,
+    _purge,
+    app_engine,
+    promoted,
+    ready,
+)
+
+
+def _stored(admin, aid: str):
+    with admin.connect() as c:
+        return c.execute(text(
+            "SELECT insights_enabled, insights_chosen_at, about "
+            "FROM email_assistant_settings WHERE account_id = CAST(:a AS uuid)"),
+            {"a": aid}).one_or_none()
+
+
+async def _read(box) -> dict:
+    return await assistant.get_assistant_settings(
+        account_id=box.aid, user=SimpleNamespace(email=box.owner))
+
+
+async def _save(box, body: dict, **change) -> dict:
+    req = assistant.AssistantSettingsModel.model_validate({**body, **change})
+    return await assistant.put_assistant_settings(
+        req=req, user=SimpleNamespace(email=box.owner))
+
+
+@_DB_GATE
+async def test_r8_an_ordinary_save_is_no_choice(
+    promoted, app_engine, ready, monkeypatch,  # noqa: F811
+) -> None:
+    p, tag = promoted, uuid.uuid4().hex[:8]
+    box = _box(p, p.org_a, tag)
+    try:
+        async with _as_app(p, p.org_a):
+            body = await _read(box)
+            assert body["insights_available"] is True
+            assert body["insights_enabled"] is True
+            # The first save makes the row, and a second one updates it.
+            await _save(box, await _save(box, body, about="one"), about="two")
+            row = _stored(p.admin_engine, box.aid)
+            assert (row.insights_chosen_at, row.about) == (None, "two")
+            assert (await _read(box))["insights_enabled"] is True
+    finally:
+        _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+async def test_r8_off_stops_the_job_and_no_other_save_moves_it(
+    promoted, app_engine, ready, monkeypatch,  # noqa: F811
+) -> None:
+    p, tag = promoted, uuid.uuid4().hex[:8]
+    box = _box(p, p.org_a, tag)
+    model = Model(monkeypatch)
+    _message(p.admin_engine, org=p.org_a, aid=box.aid)
+    try:
+        async with _as_app(p, p.org_a):
+            off = await _save(box, await _read(box),
+                              insights_enabled=False, insights_choice=True)
+            assert off["insights_enabled"] is False
+            chosen = _stored(p.admin_engine, box.aid)
+            assert chosen.insights_enabled is False and chosen.insights_chosen_at
+
+            stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "opted_out"
+            assert model.screens == [] and model.calls == []
+            assert _facts(p.admin_engine, box.aid) == []
+
+            # The page keeps the answer and sends it with the next change. A
+            # stale tab still says ON. Neither one moves the choice.
+            await _save(box, off, about="one")
+            await _save(box, off, about="two", insights_enabled=True)
+            kept = _stored(p.admin_engine, box.aid)
+            assert (kept.insights_enabled, kept.insights_chosen_at, kept.about) == (
+                False, chosen.insights_chosen_at, "two")
+            assert (await job.extract_insights(box.aid)).stopped == "opted_out"
+
+            # The member turns it on again, and the job reads the mail.
+            on = await _save(box, await _read(box),
+                             insights_enabled=True, insights_choice=True)
+            assert on["insights_enabled"] is True
+            await job.extract_insights(box.aid)
+            assert len(_facts(p.admin_engine, box.aid)) == 1
+    finally:
+        _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+async def test_r8_a_member_with_no_right_changes_no_choice(
+    promoted, app_engine, ready,  # noqa: F811
+) -> None:
+    p, tag = promoted, uuid.uuid4().hex[:8]
+    box = _box(p, p.org_a, tag)
+    other = SimpleNamespace(aid=box.aid, owner=f"other-{tag}@t14b2.test")
+    try:
+        async with _as_app(p, p.org_a):
+            body = await _read(box)
+            with pytest.raises(HTTPException) as refused:
+                await _save(other, body, insights_enabled=False, insights_choice=True)
+            assert refused.value.status_code == 404
+            assert _stored(p.admin_engine, box.aid) is None
+    finally:
+        _purge(p.admin_engine, tag)

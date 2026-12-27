@@ -16,7 +16,7 @@
 >
 > (3) Only the switch sends the marker `insights_choice`, so no other save changes or stamps the choice. The right is that of each other setting of the page: a member who can manage the mailbox.
 >
-> (4) `query_insights` named a switch that did not exist. It now names this row. Fences: `insightsSwitch.test.tsx`, `tests/unit/test_email_insights_switch.py` (R8) and `tests/unit/test_email_insights_route.py`.
+> (4) `query_insights` named a switch that did not exist. It now names this row. Fences: `insightsSwitch.test.tsx`, `tests/unit/test_email_insights_switch.py`, `tests/unit/test_email_insights_switch_r8.py` (R8) and `tests/unit/test_email_insights_route.py`.
 
 > **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** S1 is merged (PR 5140). S2, the status writers, is BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-s2`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
 
