@@ -1571,7 +1571,7 @@ REPLACE_INPUT = "replace"
 #: publish that migrates records. An answer holds the outputs only after such a call.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
                           "record_problems", "problem_count", "stale_views", "stale_workflows",
-                          "revealed", "lowered"})
+                          "revealed", "lowered", "chat_readers"})
 
 #: BRAIN-9d and BRAIN-9c. The outputs of ``studio_publish`` that name what other apps can
 #: read now, and what they can keep a copy of now.
@@ -10669,12 +10669,17 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
         {k: _SHAPED_OR_NULL for k in ("object", "role", "field")})},
     "lowered": {"type": "array", "items": _object(
         {k: _SHAPED_OR_NULL for k in ("object", "field", "was", "now")})},
+    # Task 6886. Who read the field in the app before, and can read it in the AI chat too now. The role `+`
+    # is a member with more than one role.
+    "chat_readers": {"type": "array", "items": _object(
+        {k: _SHAPED_OR_NULL for k in ("object", "role", "field")})},
 }
 
 #: The name of a table or a field in a manifest.
 _OBJECT_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
 #: The role of a new right to a sensitive field, or `*` for each member (``studio_sensitivity.EVERY``).
-_READER_RE = re.compile(r"\*|[A-Za-z][A-Za-z0-9_]{0,99}")
+#: `+` is a member with more than one role (``studio_sensitivity.MORE``).
+_READER_RE = re.compile(r"[*+]|[A-Za-z][A-Za-z0-9_]{0,99}")
 #: A scope of an install: ``org`` or ``group:<slug>``.
 _INSTALL_SCOPE_RE = re.compile(r"org|group:[a-z0-9][a-z0-9_-]{0,99}")
 
@@ -10731,6 +10736,7 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
         "state": state,
         "revealed": _sync_rows(body, "revealed", ("object", "role", "field")),
         "lowered": _sync_rows(body, "lowered", ("object", "field", "was", "now")),
+        "chat_readers": _sync_rows(body, "chat_readers", ("object", "role", "field")),
         "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
                       **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
                      for name, n in moved.items() if isinstance(n, dict)]
@@ -10878,7 +10884,8 @@ _MIGRATE_NOTE = (
     " table or a field that is gone, and stale_workflows lists the workflows that may no"
     " longer start, because of a table, a field or a value that goes or that they can no longer"
     " read. An empty name is a workflow of another member. revealed names each sensitive field that a role can read now,"
-    " and lowered each field that is less protected. With state prepared, that starts at the"
+    " lowered each field that is less protected, and chat_readers each one that a role can now"
+    " read in the AI chat too. With state prepared, that starts at the"
     " press. Tell the member about them. State prepared"
     " says that the organization or a group installed the app: the version waits, and nothing is"
     " live. Ask the member to open studio_url and to press Publish there. You cannot do it for"
@@ -11396,6 +11403,7 @@ _STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
     # S3f. Who can read a sensitive field again, as a publish says it.
     "revealed": _STUDIO_PUBLISH_OUTPUT["properties"]["revealed"],
+    "chat_readers": _STUDIO_PUBLISH_OUTPUT["properties"]["chat_readers"],
     "more_roles": {"type": "array", "items": _object({
         "object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL})},
     "stale_views": {"type": "array", "items": _object({
@@ -11451,6 +11459,7 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         "unindexed": [{k: shaped(u.get(k), _OBJECT_NAME_RE) for k in ("object", "field")}
                       for u in _dicts(out.get("unindexed"))],
         "revealed": _sync_rows(out, "revealed", ("object", "role", "field")),
+        "chat_readers": _sync_rows(out, "chat_readers", ("object", "role", "field")),
         **_exported_out(ctx, out.get("sync") if isinstance(out.get("sync"), dict) else {}),
         "more_roles": _sync_rows({"sync": out}, "more_roles", ("object", "field")),
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
@@ -11474,7 +11483,8 @@ STUDIO_RESTORE_DATA = Tool(
         " append-only table, which keeps the rows of now. unindexed names each field that came"
         " back without its index, because the organization has no room for it. revealed names"
         " each sensitive field that a role can read again, and more_roles each one that a person"
-        " with two roles or more can read again. Tell the member about each one."
+        " with two roles or more can read again. chat_readers names each one that a role can now"
+        " read in the AI chat too. Tell the member about each one."
         + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,

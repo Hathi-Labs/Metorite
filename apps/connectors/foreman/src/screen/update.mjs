@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { findProgram, launchable } from '../resolve.mjs';
+import { fromInstaller } from '../setup.mjs';
 import { homeDir, writeFileAtomic } from '../store.mjs';
 import { ownScreen } from './server.mjs';
 import { spawnScreen, stopScreen } from './desktop.mjs';
@@ -30,6 +31,7 @@ function npm(args, cwd) {
 
 /** @param {{from?:string}} values */
 export async function updateCommand(values, out) {
+  if (fromInstaller()) throw new Error('The install command of Metorite put this Foreman here. To update it, run that install command again.');
   let source = typeof values.from === 'string' ? path.resolve(values.from) : null;
   if (!source) { try { source = fs.readFileSync(sourceFile(), 'utf8').trim() || null; } catch { /* none yet */ } }
   if (!source || !fs.existsSync(source)) throw new Error('Name the new Foreman one time. Run: foreman update --from <folder or .tgz>');

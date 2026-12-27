@@ -10,6 +10,9 @@ describe("providerLabel", () => {
     expect(providerLabel("zoho_books")).toBe("Zoho books");
     expect(providerLabel("acme-crm")).toBe("Acme crm");
   });
+  it("keeps an own API apart from the service of the same name, for the install consent", () => {
+    expect(providerLabel("api:github")).not.toBe(providerLabel("github"));
+  });
   it("returns an empty text for no provider", () => {
     expect(providerLabel(null)).toBe("");
   });
