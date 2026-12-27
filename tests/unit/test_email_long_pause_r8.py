@@ -30,6 +30,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+import email_ingestion.providers.gmail as gmail_mod
 import email_ingestion.scheduler as sched
 from email_ingestion import storage
 from email_ingestion.providers.gmail import GmailProvider
@@ -101,11 +102,24 @@ def _lost_sign_in(m: SimpleNamespace, provider: str, gmail: Any,  # noqa: F811
     return lambda: _imap_box(server)
 
 
-def _synced(m: SimpleNamespace) -> datetime | None:
+def _account(m: SimpleNamespace) -> Any:
     with m.admin.connect() as c:
         return c.execute(text(
-            "SELECT last_synced_at FROM email_accounts "
-            "WHERE id = CAST(:a AS uuid)"), {"a": m.aid}).scalar_one()
+            "SELECT last_synced_at, last_history_id, sync_error "
+            "FROM email_accounts WHERE id = CAST(:a AS uuid)"),
+            {"a": m.aid}).one()
+
+
+def _synced(m: SimpleNamespace) -> datetime | None:
+    return _account(m).last_synced_at
+
+
+def _cursor(m: SimpleNamespace) -> str | None:
+    return _account(m).last_history_id
+
+
+def _note(m: SimpleNamespace) -> str | None:
+    return _account(m).sync_error
 
 
 def _held(m: SimpleNamespace) -> set[str]:
@@ -200,6 +214,186 @@ async def test_a_gmail_reset_in_shares_keeps_the_old_floor(
         assert cycles >= 3 and len(_stored(m)) == len(dates)
         old = {f"g-{n:04d}" for n, at in enumerate(dates) if at < _ago(180)}
         assert old and _held(m) == old
+    finally:
+        _drop(m)
+
+
+def _history(monkeypatch: Any, gmail: Any, *, known: bool) -> list[str]:  # noqa: F811
+    """The history of Gmail, and the ids that a sync asks it for. ``100`` is
+    the stored cursor. Gmail still knows it, or answers 404. A new seed is
+    always known, and nothing changed since."""
+    asked: list[str] = []
+
+    async def _page(_self: Any, _client: Any, params: dict[str, Any]) -> dict:
+        start = params["startHistoryId"]
+        asked.append(start)
+        if start != "100":
+            return {"historyId": "500"}
+        if not known:
+            raise gmail_mod._StaleCursor
+        return {"historyId": "500", "history": [
+            {"id": str(400 + n), "messagesAdded": [{"message": {"id": mid}}]}
+            for n, mid in enumerate(gmail.mail) if mid != "g-0000"]}
+
+    monkeypatch.setattr(GmailProvider, "_history_page", _page)
+    return asked
+
+
+async def _until_synced(m: SimpleNamespace, monkeypatch: Any,
+                        make: Callable[[], Any]) -> None:
+    """Loop cycles until the last good sync moves, 6 at most."""
+    before = _synced(m)
+    for _ in range(6):
+        if _synced(m) != before:
+            return
+        await _sync(m, monkeypatch, make(), from_loop=True)
+    raise AssertionError("the catch-up never ended")
+
+
+@_PROVIDERS
+async def test_a_member_act_after_a_short_pause_loses_no_mail(
+        promoted, app_engine, monkeypatch, gmail, provider):  # noqa: F811
+    """40 days with no sync, then Process past emails for 7 days. The act moves
+    the last good sync, so the days 8 to 40 must come in now."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    pause = (38, 20, 8, 5, 1)
+    try:
+        make = _lost_sign_in(m, provider, gmail, _dates(50, *pause), held=1)
+        await _sync(m, monkeypatch, make(), deep=True, since=_ago(7))
+        # Outlook reads its newest page down to the floor, so it has day 50.
+        assert set(_kept(m)) - {50} == set(pause), (
+            "the range of the act cut the pause")
+        assert _near(_synced(m), _now()) and _held(m) == set()
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize(("start", "since", "want"), [
+    (None, 7, 180), (30, 7, 30), (30, 100, 100)])
+async def test_the_range_of_an_act_never_cuts_its_sweep(
+        promoted, app_engine, monkeypatch, start, since, want):  # noqa: F811
+    """The import takes the range of the act. The sweep takes the floor of a
+    normal cycle, or the range of the act when that goes further back."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=start, synced=_ago(40))
+    box = _Mailbox({"a": _ago(2)})
+    try:
+        await _sync(m, monkeypatch, box, deep=True, since=_ago(since))
+        floors = {kind: at for kind, at, _ in box.calls}
+        assert _near(floors["import"], _ago(since))
+        assert _near(floors["sweep"], _ago(want))
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("provider", ["gmail", "imap"])
+async def test_a_member_act_between_two_shares_loses_no_mail(
+        promoted, app_engine, monkeypatch, gmail, provider):  # noqa: F811
+    """The catch-up of 40 days runs in shares, and the act comes after the
+    first share. Outlook reads its catch-up in one cycle."""
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(GmailProvider, "IMPORT_CYCLE_MAILS", 100)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(40))
+    count = 250 if provider == "gmail" else 1200
+    dates = [_ago(39 - n * 38 / count) for n in range(count)]
+    try:
+        make = _lost_sign_in(m, provider, gmail, [_ago(50), *dates], held=1)
+        before = _synced(m)
+        await _sync(m, monkeypatch, make(), from_loop=True)
+        assert _synced(m) == before and len(_stored(m)) < count
+        await _sync(m, monkeypatch, make(), deep=True, since=_ago(7))
+        await _until_synced(m, monkeypatch, make)
+        assert len(_stored(m)) == count, "mail of the pause is missing"
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("case", ["gmail-live", "gmail-stale", "outlook", "imap"])
+async def test_a_plain_resync_after_a_long_pause_loses_no_mail(
+        promoted, app_engine, monkeypatch, gmail, case):  # noqa: F811
+    """The Resync asks for a cursor reset. Its import reads 180 days, so the
+    sweep must read the rest. Gmail still knows the history id, or not."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(240))
+    provider = case.split("-")[0]
+    pause = (238, 200, 182, 90, 3)
+    try:
+        make = _lost_sign_in(m, provider, gmail, _dates(250, *pause), held=1)
+        asked = _history(monkeypatch, gmail, known=case == "gmail-live")
+        await _sync(m, monkeypatch, make(), deep=True, reset_cursor=True)
+        assert _kept(m) == sorted(pause), "a part of the pause is missing"
+        assert _near(_synced(m), _now())
+        assert asked == (["100"] if provider == "gmail" else [])
+        if provider == "gmail":
+            assert _cursor(m) == "500"
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("provider", ["gmail", "imap"])
+async def test_a_plain_resync_between_two_shares_loses_no_mail(
+        promoted, app_engine, monkeypatch, gmail, provider):  # noqa: F811
+    """The reset must not drop the point where the catch-up stands."""
+    _assert_non_priv(app_engine)
+    monkeypatch.setattr(GmailProvider, "IMPORT_CYCLE_MAILS", 100)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(240))
+    count = 250 if provider == "gmail" else 1200
+    dates = [_ago(239 - n * 238 / count) for n in range(count)]
+    try:
+        make = _lost_sign_in(m, provider, gmail, [_ago(250), *dates], held=1)
+        _history(monkeypatch, gmail, known=False)
+        before = _synced(m)
+        await _sync(m, monkeypatch, make(), from_loop=True)
+        first = _cursor(m)
+        assert len(_stored(m)) < count
+        await _sync(m, monkeypatch, make(), deep=True, reset_cursor=True)
+        second = _cursor(m)
+        if _synced(m) == before:
+            await _until_synced(m, monkeypatch, make)
+        old = sum(at < _ago(180) for at in dates)
+        assert len(_stored(m)) == count, "mail of the pause is missing"
+        assert len(_held(m)) == old > 0
+        assert second != first, "the catch-up started again"
+    finally:
+        _drop(m)
+
+
+async def test_a_plain_resync_after_a_short_pause_still_resets(
+        promoted, app_engine, monkeypatch, gmail):  # noqa: F811
+    """The import of the Resync covers the pause, so the cursor starts new."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(170))
+    try:
+        make = _lost_sign_in(m, "gmail", gmail, _dates(169, 3), held=0)
+        asked = _history(monkeypatch, gmail, known=True)
+        await _sync(m, monkeypatch, make(), deep=True, reset_cursor=True)
+        assert asked == ["500"] and _kept(m) == [3, 169]
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("fault", ["select", "status"])
+async def test_an_inbox_that_does_not_open_keeps_the_last_good_sync(
+        promoted, app_engine, monkeypatch, fault):  # noqa: F811
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(240))
+    pause = (238, 100, 3)
+    server = DatedImap(_dates(250, *pause))
+    try:
+        _set(m, provider="imap", last_history_id="1:7")
+        before = _synced(m)
+        with monkeypatch.context() as broken:
+            if fault == "select":
+                broken.setattr(server, "refused", {"INBOX"})
+            else:
+                broken.setattr(server, "status", lambda *_a: ("NO", [b"busy"]))
+            await _sync(m, monkeypatch, _imap_box(server), from_loop=True)
+        assert _synced(m) == before, "a sweep that read nothing counted as good"
+        assert _cursor(m) == "1:7" and "inbox" in (_note(m) or "")
+        await _sync(m, monkeypatch, _imap_box(server), from_loop=True)
+        assert _kept(m) == sorted(pause)
+        assert _near(_synced(m), _now()) and _note(m) is None
     finally:
         _drop(m)
 

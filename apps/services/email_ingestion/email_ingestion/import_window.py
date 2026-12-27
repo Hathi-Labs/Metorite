@@ -289,6 +289,14 @@ def below_floor(received_at: datetime | None, floor: datetime) -> bool:
     return _aware(received_at) < _aware(floor)
 
 
+def long_pause(watermark: datetime | None, rolled: datetime | None) -> bool:
+    """True when the last good sync (``watermark``) is older than ``rolled``,
+    the floor of a normal cycle (WS-17 EM-T6i, D-EM-86). An import of the
+    window then leaves a part of the pause out."""
+    return (watermark is not None and rolled is not None
+            and _aware(watermark) < _aware(rolled))
+
+
 def sweep_floor(
     floor: datetime, history_before: datetime | None, *,
     rolled: datetime | None = None, watermark: datetime | None = None,
@@ -298,18 +306,20 @@ def sweep_floor(
     ``history_before`` (WS-17 HIST-2, §14.4.5b).
 
     ``rolled`` is ``now - max_days``, and ``watermark`` is the last good sync.
-    A watermark older than ``rolled`` is a long pause (WS-17 EM-T6i, D-EM-86).
+    A watermark older than ``rolled`` is a long pause (``long_pause``).
     The sweep then goes back to the watermark, ``MAX_WINDOW_DAYS`` at most, or
     the first months of the pause never come in. ``import_since`` still binds,
-    so a removal keeps its date. The ``floor`` of a member act does not bind
-    there, because the end of each sweep moves the watermark past the pause.
-    With a newer watermark, the answer is the one of a normal cycle.
+    so a removal keeps its date. With a newer watermark, the answer is the one
+    of a normal cycle.
+
+    ``floor`` must not come from the range of a member act, because the end of
+    each sweep moves the watermark past the pause. The caller takes that range
+    only when it goes further back than a normal cycle.
 
     The extend act moves ``import_since`` earlier. Only the history run and a
     deep sync may read below the old start, so the sweep keeps it as its
     floor. A mailbox with ``history_before`` NULL keeps ``floor``."""
-    if (watermark is not None and rolled is not None
-            and _aware(watermark) < _aware(rolled)):
+    if watermark is not None and long_pause(watermark, rolled):
         floor = max(_aware(watermark), _now(now) - timedelta(days=MAX_WINDOW_DAYS))
         if import_since is not None:
             floor = max(floor, _aware(import_since))

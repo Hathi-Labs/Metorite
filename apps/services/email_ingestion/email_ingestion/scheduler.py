@@ -2253,19 +2253,29 @@ async def _rerun_once(
 
 
 async def _apply_resync(
-    db: Any, account_id: str, cursor: Any, *, purge: bool, reset_cursor: bool,
+    db: Any, account_id: str, row: Any, *, purge: bool, reset_cursor: bool,
 ) -> Any:
     """The purge and the cursor reset of a resync, inside phase (a).
 
     The caller passes the open block of phase (a), so both writes run under
     the mailbox lock. Returns the cursor that the fetch uses: ``None`` after
-    a reset, else the stored one."""
+    a reset, else the stored one.
+
+    After a pause longer than the window, the stored cursor stays, whatever
+    the caller asks (WS-17 EM-T6i). The import of the resync reads the window
+    only, and the sweep reads the rest. With no cursor, Gmail starts at now,
+    and it never reads the rest. The cursor also holds the point of a catch-up
+    in shares. A cursor that Gmail no longer knows gives the sweep back to the
+    watermark."""
     if purge:
         await db.execute(
             text("DELETE FROM email_messages WHERE account_id = :id"),
             {"id": account_id},
         )
-    if reset_cursor:
+    if reset_cursor and not import_window.long_pause(
+            _catch_up_watermark(row), import_window.sync_floor(
+                since=None, import_since=None,
+                max_days=window_policy.window_max_days(row))):
         await db.execute(
             text(
                 """UPDATE email_accounts
@@ -2275,7 +2285,7 @@ async def _apply_resync(
             {"id": account_id},
         )
         return None
-    return cursor
+    return row.last_history_id
 
 
 async def _record_cycle_failure(
@@ -2327,8 +2337,9 @@ async def _sync_cycle(
     a time (EM-T4f part 2).
 
     ``purge`` deletes the local messages of the account, and
-    ``reset_cursor`` clears ``last_history_id``. Both run in phase (a), after
-    the row read, so the resync applies them under the mailbox lock.
+    ``reset_cursor`` clears ``last_history_id``, but not after a long pause
+    (``_apply_resync``). Both run in phase (a), after the row read, so the
+    resync applies them under the mailbox lock.
 
     This is the same logic as POST /email/sync but usable from background tasks.
 
@@ -2428,7 +2439,7 @@ async def _sync_cycle(
             # run here, under the mailbox lock, so a tick that ran before it
             # cannot write the old cursor back.
             history_id = await _apply_resync(
-                db, account_id, row.last_history_id,
+                db, account_id, row,
                 purge=purge, reset_cursor=reset_cursor)
 
             await db.execute(
@@ -2525,10 +2536,17 @@ async def _sync_cycle(
         # the history run and a deep sync read below it (§14.4.5b). After a
         # pause longer than the window, it goes back to the last good sync
         # (EM-T6i, D-EM-86). The provider and the backstop take this value.
+        # The range of a member act binds its import only. The end of the
+        # sweep moves the watermark, so a sweep that stops at that range
+        # loses the mail of a pause that is longer. A range that goes further
+        # back than a normal cycle still counts.
         rolled = import_window.sync_floor(
             since=None, import_since=None, max_days=max_days)
         swept = import_window.sweep_floor(
-            floor, getattr(row, "history_before", None), rolled=rolled,
+            min(floor, import_window.sync_floor(
+                since=None, import_since=getattr(row, "import_since", None),
+                max_days=max_days)),
+            getattr(row, "history_before", None), rolled=rolled,
             watermark=_catch_up_watermark(row),
             import_since=getattr(row, "import_since", None))
         stopped_at_limit = False

@@ -5260,9 +5260,10 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **The fault, before this slice.** The sweep went back 180 days at most, and never further. Example: a member connects on 1 January, and the sign-in is lost on 2 January. It comes back on 1 September. The mail of 2 January to 5 March never came in, and `done` did not say so.
   - **A. The floor of the sweep (D-EM-86).** `import_window.sweep_floor` is the one owner. When the last good sync is newer than "now less `max_days`", nothing changes. Else the floor is the latest of the last good sync, "now less 730 days", `import_since` and `history_before`. The provider and the backstop `_drop_below_floor` take the same value.
     - **The last good sync** is `last_synced_at` less 1 hour. For a mailbox that never ended a sync, it is `created_at`.
-    - A plain Resync and Process past emails also run a sweep, and that sweep moves the last good sync. So their sweep takes the same floor. The range of the act does not change.
+    - A plain Resync and Process past emails also run a sweep, and that sweep moves the last good sync. So the range of the act binds its import only, after a short pause too. The sweep takes the floor of a normal cycle, or the range of the act when that goes further back.
+    - **A plain Resync asks for a cursor reset.** After a pause longer than the window, the stored cursor stays (`_apply_resync`). Without it, Gmail starts at now, and it never reads the mail before the window. The cursor also holds the point of a catch-up in shares. When Gmail no longer knows the cursor, the sweep reads back to the last good sync. After a shorter pause the reset runs as before, because the import of the Resync covers the pause. The sweep of Outlook uses no cursor. IMAP with no cursor reads back to the last good sync by date.
     - IMAP no longer clamps the floor of its sweep a second time.
-  - **B. IMAP keeps the last good sync until it caught up.** One cycle reads 500 new mails. When more are left, the result says `rate_limited`, as a Gmail share does. The cursor moves, the last good sync stays, and the loop comes back soon. After a rebuild of the INBOX, the sweep reads the lowest UIDs first, so it loses no mail of the pause.
+  - **B. IMAP keeps the last good sync until it caught up.** One cycle reads 500 new mails. When more are left, the result says `rate_limited`, as a Gmail share does. The cursor moves, the last good sync stays, and the loop comes back soon. After a rebuild of the INBOX, the sweep reads the lowest UIDs first, so it loses no mail of the pause. A sweep that cannot open INBOX read nothing, so it sets `catch_up_incomplete`, and the last good sync stays.
   - **C. A Stop keeps the held mail.** See §14.4.5b, ends 2 and 3 of the history run.
   - **D. The old mail of a pause starts no rule.** A mail that this sweep inserts, and that is older than "now less `max_days`", gets `rules_held_back_at` in the same transaction. So no automatic rule and no auto-lead reads it, and it costs no credit there. Process past emails still reaches it. The newer mail of the pause runs as before.
   - **E. Outlook at its cap** writes the log line `outlook.catch_up_capped`, with the kind of the folder and the count.
@@ -5270,7 +5271,17 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - A pause of more than 730 days loses the mail before that.
     - Outlook reads 200 pages of 100 mails for each folder. Older mail of the pause stays out, and only the log says so.
     - The sweep of IMAP reads INBOX only. A plain Resync brings back 180 days of the sent mail.
-    - After 6 short cycles the loop gives up, and the note says so.
+    - After 6 short cycles the loop gives up, and the note says so. The last good sync then moves. So an INBOX that does not open for about 3 hours after a long pause loses the mail before the window.
+    - After a rebuild of an IMAP mailbox with a new UID order, a stored UID can name another mail. With a short pause and more than 500 new mails, held mail can come in twice, and rules can run on it again.
+    - After a long pause, the mail of today waits behind the old mail on IMAP, 500 for each cycle.
+    - One Outlook cycle can hold up to 20,000 full mails for each folder in memory. Nobody measured it.
+    - A failed list of the Outlook folders gives no user folder and no mark, so the last good sync moves. After a pause, mail of a user folder that is past its newest pages can stay out.
+    - The hold mark covers the automatic rules and auto-lead only. Other jobs can take that mail, and none of them sends a mail:
+      - **The thread status** (`_maybe_classify_threads`) asks a model, and it costs credits. It takes a thread whose last mail arrived after the oldest enabled rule. A cycle takes 40 sent threads and 25 inbox threads at most. With Auto-run on, it also writes labels at the provider, and it can move a mail back to the inbox.
+      - **Insights** asks a model for each such mail, when it is on for the mailbox. Mail of a pause is backlog, so the job reads it only below half of the daily calls (`EMAIL_LLM_DAILY_CALLS`).
+      - **The follow-up reminders** take a thread of the last 30 days only, so an old mail never starts one. A nudge is a draft, and no job sends it.
+      - **The label sweep and the auto-archive** ask no model. They can write a label or move a mail at the provider.
+      - **The invite job** asks no model. It adds an event only when the meeting is still ahead.
     - The storage limit does not stop new mail, so a long pause can pass it.
     - A mailbox that lost such mail before this slice gets no repair. No column proves the gap.
   - **Non-goals.** No Hard resync (EM-T6h). No UI. No change of the 180 days for a normal cycle.
@@ -5285,6 +5296,9 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     8. A mailbox with a fresh sync reads no more than before.
     9. A Gmail sweep in shares keeps the rest of its range.
     10. A second organization keeps its rows and marks.
+    11. A pause of 40 days, and then Process past emails for 7 days, stores each mail of the 40 days, for Gmail, Outlook and IMAP. The same holds between two shares of a catch-up (Gmail and IMAP).
+    12. A plain Resync after a pause of 240 days stores each mail of the pause, for Gmail, Outlook and IMAP. Gmail can still know the cursor, or not. The same holds between two shares.
+    13. An INBOX that does not open keeps the last good sync and the cursor, and the next cycle reads the pause.
   - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_history_extend.py tests/unit/test_email_imap_import.py tests/unit/test_gmail_history_cursor.py`.
 
 ##### Recorded risks (EM-T6)

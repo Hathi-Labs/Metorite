@@ -948,21 +948,27 @@ class IMAPProvider(BaseEmailProvider):
 
         A sweep that left mail for the next one sets ``rate_limited``, so the
         scheduler keeps its watermark (EM-T6i). It trusts ``since``
-        (``import_window.sweep_floor``) and clamps no floor of its own.
+        (``import_window.sweep_floor``) and clamps no floor of its own. A
+        sweep that could not open INBOX read nothing, so it sets
+        ``catch_up_incomplete``. The scheduler never reads ``errors``.
 
         ``deep=True`` reads the import of ``import_batches`` back to
         ``since``. ``delta_shadow`` is for interface parity and unused.
         """
         imap = await self._get_imap()
 
+        def _unread(error: str) -> SyncResult:
+            return SyncResult(errors=[error], catch_up_incomplete=True,
+                              catch_up_folders=["inbox"])
+
         def _sync(read_mail: bool) -> SyncResult:
             s, _ = imap.select("INBOX", readonly=True)
             if s != "OK":
-                return SyncResult(errors=["Cannot select INBOX"])
+                return _unread("Cannot select INBOX")
             try:
                 uidnext, uidvalidity = _mailbox_status(imap, "INBOX")
             except RuntimeError:
-                return SyncResult(errors=["Cannot get mailbox status"])
+                return _unread("Cannot get mailbox status")
 
             last_uid = 0
             stored_validity = None
