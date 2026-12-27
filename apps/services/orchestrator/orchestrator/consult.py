@@ -184,9 +184,9 @@ def handoff_retired(agent_name: Any) -> str | None:
 
     None keeps the hand-off: another agent, an org off ``SPECIALISTS_RETIRED_ORGS``, a
     covered org (row K), or a run with a record, where ``PackRun.retired`` decides. A
-    WhatsApp run keeps it too: row E gives that run a record, and without
-    ``CHAT_PACKS_BATCH_ORGS`` only a specialist has its acts. It reads the run binding of
-    the CALLING run and never a tool argument (R5)."""
+    WhatsApp run of an org off ``CHAT_PACKS_BATCH_ORGS`` keeps it too, because row E
+    gives it no pack there, so only a specialist has its acts. It reads the run binding
+    of the CALLING run and never a tool argument (R5)."""
     from acb_common.assistant_profile import channel
     from acb_skills import tool_packs
     from acb_skills.write_artifact import artifact_context
@@ -197,9 +197,10 @@ def handoff_retired(agent_name: Any) -> str | None:
         return None
     if isinstance((artifact_context() or {}).get(tool_packs.PACKS_KEY), tool_packs.PackRun):
         return None
-    if channel() == "whatsapp":
+    org = _current_run_org()
+    if channel() == "whatsapp" and not tool_packs.packs_batch_on(org):
         return None
-    return owner if org_retired(_current_run_org()) else None
+    return owner if org_retired(org) else None
 
 
 async def _room_may_read(member: str, feature: str) -> bool:

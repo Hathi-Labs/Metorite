@@ -182,8 +182,9 @@ async def test_what_keeps_its_hand_off(room: Any, monkeypatch: Any, case: str) -
         monkeypatch.setattr(get_settings(), "specialists_retired_orgs", g2.ORG_B)
     if case == "covered":
         monkeypatch.setattr(ti, "_run_covered", lambda *_a: True)
-    if case == "whatsapp":  # row E decides there, and its acts need a specialist
+    if case == "whatsapp":  # row E gives it no pack, so its acts need a specialist
         monkeypatch.setattr("acb_common.assistant_profile.channel", lambda: "whatsapp")
+        monkeypatch.setattr(get_settings(), "chat_packs_batch_orgs", "")
     assert consult.handoff_retired(agent) is None
     assert await _call("call_agent", agent) == "ran"
     assert room.ran == [agent] and room.asked == []
@@ -197,6 +198,14 @@ async def test_a_consult_with_no_answer_starts_no_specialist(room: Any, fail: An
     room.fail = fail
     assert await _call("call_agent", CRM) == said
     assert room.ran == [] and mt._get_memory_user_id() == ROOM
+
+
+async def test_a_whatsapp_run_with_packs_starts_no_specialist(room: Any, monkeypatch: Any) -> None:
+    """A child of a WhatsApp turn holds no record. Mutation: keep each WhatsApp hand-off ->
+    the zero-run count of RSA-4 starts again -> red."""
+    monkeypatch.setattr("acb_common.assistant_profile.channel", lambda: "whatsapp")
+    monkeypatch.setattr(get_settings(), "chat_packs_batch_orgs", ORG)
+    assert consult.handoff_retired(PA) == PA
 
 
 async def test_no_finding_is_said(room: Any) -> None:
@@ -238,14 +247,16 @@ def test_a_real_consult_of_a_room_acts_as_the_member(run: Any, monkeypatch: Any)
             bind_run_context(user=MEMBER, member_verified=True)
             bind_artifact_context(run_id="r-1", session_id="t-room", agent_name="orchestrator",
                                   member=MEMBER, workspace_root="/tmp/x")
-            bound = mt._bind_memory_user_id(ROOM)
+            bound, solo = mt._bind_memory_user_id(ROOM), ex._bind_solo_room(True)
             try:
                 said = await consult.retired_handoff(CRM, "Where is Acme?")
                 assert mt._get_memory_user_id() == ROOM
                 return said
             finally:
+                ex._release_solo_room(solo)
                 mt._unbind_memory_user_id(bound)
 
+    # The parent says solo here, so the False below comes from the consult itself.
     monkeypatch.setattr(ex, "_run_with_maf_agent", look)
     monkeypatch.setattr("acb_auth.resolve_session_access", fold)
     monkeypatch.setattr(ti, "_run_covered", lambda *_a: False)

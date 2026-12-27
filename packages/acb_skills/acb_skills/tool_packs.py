@@ -4696,7 +4696,8 @@ def seamless_any() -> bool:
 # for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
 # run, a run with no card, a batch run, an exit of the apply with None) still
 # lists each specialist, but a hand-off starts none: ``orchestrator.consult.retired_handoff``
-# answers it (RSA-3 rows C and D). Fences: ``tests/unit/test_specialists_retired.py`` and
+# answers it (RSA-3 rows C and D). Only a WhatsApp run of an org off
+# ``CHAT_PACKS_BATCH_ORGS`` keeps its hand-off. Fences: ``tests/unit/test_specialists_retired.py`` and
 # ``tests/unit/test_retired_handoff.py``.
 #
 # RSA-3 built two rows. Row H: ``/agent/run`` and ``/agent/run/async`` refuse a run
@@ -4998,7 +4999,7 @@ def packs_batch_on(org: object) -> bool:
     fault in the settings read each give False. It asks only its own
     setting. The caller holds the allowed packs of :func:`packs_on`. The
     caller passes the bound tenant of the run, never a value from request
-    input (R5). Its one caller is ``orchestrator.executor``.
+    input (R5). Its callers are ``orchestrator.executor`` and ``orchestrator.consult``.
     """
     org_id = str(org or "").strip().lower()
     if not org_id:
