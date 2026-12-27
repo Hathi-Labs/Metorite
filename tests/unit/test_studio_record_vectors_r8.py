@@ -212,6 +212,14 @@ def test_r8_a_lookup_target_in_another_object_loses_its_vectors(w) -> None:
     assert _keys(w, "job") == [] and _keys(w) == ["body", "loud"]
 
 
+def _forget(w: Any, key: str) -> None:
+    """Take the vector of a field out, so the next write inserts a row. With a row in place, the
+    delete of a raise waits for the row of the write, and the lock of the field proves nothing."""
+    with w.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM studio_record_vectors WHERE object_id = CAST(:o AS uuid) "
+                       "AND field_key = :k"), {"o": w.oid[w.a], "k": key})
+
+
 async def _blocked(w: Any, task: asyncio.Task[Any]) -> bool:
     """True when a backend of this database waits for another one, False when *task* ends first."""
     async with asyncio.timeout(20):
@@ -230,6 +238,8 @@ def test_r8_a_write_that_starts_before_a_raise_and_ends_after_it_leaves_no_row(w
     delete then sees the row. Mutation: drop ``FOR SHARE`` of ``_SHARE_NORMAL_FIELD_SQL`` -> red,
     because the raise ends first and the row lands after its delete. Mutation: put the delete of
     ``set_field_level`` before the update -> red."""
+    _forget(w, "title")
+
     async def go() -> bool:
         async with tenant_session(w.a) as db:
             assert await _put(db, w, "title")
@@ -246,6 +256,8 @@ def test_r8_a_write_that_starts_before_a_raise_and_ends_after_it_leaves_no_row(w
 def test_r8_a_write_that_starts_during_a_raise_writes_nothing(w) -> None:
     """Done when 3, the other order. The raise is open, so the write waits for it and then reads the
     new level. Mutation: drop ``FOR SHARE`` -> red, because the write reads the old level."""
+    _forget(w, "title")
+
     async def go() -> tuple[bool, bool]:
         async with tenant_session(w.a) as db:
             await store.sync_objects(db, OWNER, package_id=w.pkg[w.a],
@@ -374,9 +386,9 @@ def test_r8_the_table_holds_no_text_and_the_migration_runs_twice(w) -> None:
     with w.p.admin_engine.connect() as c:
         _exec_file(c, str(_MIGRATION))
         c.commit()
-        columns = dict(c.execute(text(
+        columns = {name: kind for name, kind in c.execute(text(
             "SELECT column_name, udt_name FROM information_schema.columns "
-            "WHERE table_name = 'studio_record_vectors'")).tuples())
+            "WHERE table_name = 'studio_record_vectors'"))}
         rls = c.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
                              "WHERE oid = 'studio_record_vectors'::regclass")).one()
     assert columns == {
