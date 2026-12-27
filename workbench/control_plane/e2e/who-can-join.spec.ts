@@ -171,3 +171,42 @@ test("a removal that leaves a claim never says that the domain is gone", async (
   await expect(page.getByRole("alert").filter({ hasText: "Somebody else changed this setting too" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Removed" })).toHaveCount(0);
 });
+
+test("nothing else starts while the page reads before the question", async ({ page }) => {
+  const sent: string[] = [];
+  let hold: Promise<void> | null = null;
+  let free = () => {};
+  await open(page, async (route) => {
+    sent.push(route.request().method());
+    if (hold) await hold;
+    await route.fulfill({ json: HELD });
+  });
+  const remove = page.getByRole("button", { name: "Remove domain" });
+  await expect(remove).toBeVisible();
+  sent.length = 0;
+  hold = new Promise((r) => { free = r; });
+  await remove.click();
+  await expect(page.getByRole("status").filter({ hasText: "Checking…" })).toBeVisible();
+  await remove.click();
+  await page.getByRole("switch", { name: /can join/ }).click();
+  free();
+  const dialog = page.getByRole("dialog", { name: "Remove @acmelabs.com?" });
+  await expect(dialog).toBeVisible();
+  expect(sent).toEqual(["GET"]);
+  await dialog.locator("[data-cancel]").click();
+  await expect(dialog).toHaveCount(0);
+  // The focus goes back to what had it when the question opened: the switch.
+  await expect(page.getByRole("switch", { name: /can join/ })).toBeFocused();
+});
+
+test("a domain that somebody else removed says so, and keeps the focus in the card", async ({ page }) => {
+  let state = HELD;
+  await open(page, (route) => route.fulfill({ json: state }));
+  const remove = page.getByRole("button", { name: "Remove domain" });
+  await expect(remove).toBeVisible();
+  state = STATE;
+  await remove.click();
+  await expect(page.getByRole("status").filter({ hasText: "Somebody else removed it." })).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Who can join" })).toBeFocused();
+});

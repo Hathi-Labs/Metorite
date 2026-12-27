@@ -74,6 +74,7 @@ export function WhoCanJoinCard({
   busy,
   error,
   done = "",
+  checking = false,
   headingRef,
   onChange,
   onRemove,
@@ -83,6 +84,8 @@ export function WhoCanJoinCard({
   error: string;
   /** What the last act did, when the screen no longer shows it. */
   done?: string;
+  /** A read before the question is out. */
+  checking?: boolean;
   headingRef?: Ref<HTMLHeadingElement>;
   onChange: (join: boolean) => void;
   onRemove: () => void;
@@ -135,7 +138,8 @@ export function WhoCanJoinCard({
       ) : null}
       <p role="status" className="text-xs text-muted-foreground">
         {busy ? <span className="mt-2 block">Saving…</span> : null}
-        {!busy && done ? <span className="mt-2 block break-words">{done}</span> : null}
+        {checking ? <span className="mt-2 block">Checking…</span> : null}
+        {!busy && !checking && done ? <span className="mt-2 block break-words">{done}</span> : null}
       </p>
       {error ? (
         <p
@@ -158,6 +162,9 @@ export default function WhoCanJoin() {
   const [done, setDone] = useState("");
   /** The domains that the open confirm step names, or null when it is closed. */
   const [removing, setRemoving] = useState<string[] | null>(null);
+  /** A read before the question is out. No other act starts, so no late answer wins. */
+  const [checking, setChecking] = useState(false);
+  const reading = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   /** Empty until a removal takes its own button away. Then focus goes to the heading. */
   const focusAfter = useRef<HTMLElement | null>(null);
@@ -225,13 +232,28 @@ export default function WhoCanJoin() {
     }
   };
 
-  /** Read first, so the question names each domain that the removal takes. */
+  /**
+   * Read first, so the question names each domain that the removal takes. The
+   * button stays enabled, because a disabled one loses the focus, and the
+   * dialog gives the focus back to the element that had it.
+   */
   const askRemove = async () => {
+    if (reading.current || busy) return;
+    reading.current = true;
+    setChecking(true);
     focusAfter.current = null;
     setError("");
     setDone("");
     const now = await load();
-    if (now.kind === "ready" && now.state.claimed.length > 0) setRemoving(now.state.claimed);
+    reading.current = false;
+    setChecking(false);
+    if (now.kind !== "ready") return;
+    if (now.state.claimed.length > 0) {
+      setRemoving(now.state.claimed);
+    } else {
+      setDone("Your company has no domain here now. Somebody else removed it.");
+      heading.current?.focus();
+    }
   };
 
   const change = (join: boolean) =>
@@ -288,7 +310,10 @@ export default function WhoCanJoin() {
         error={error}
         done={done}
         headingRef={heading}
-        onChange={(join) => void change(join)}
+        checking={checking}
+        onChange={(join) => {
+          if (!reading.current) void change(join);
+        }}
         onRemove={() => void askRemove()}
       />
       <ConfirmDialog
