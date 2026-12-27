@@ -109,6 +109,10 @@ NO_REACH: dict[str, str] = {
                            "carries the link, and the fields part reads it"),
     "ObjectDef.samples": ("the sample rows of the preview of the Studio IDE (STU-CF-R3). Only the draft "
                           "of the owner shows them. A viewer and the live door never read them"),
+    "ObjectDef.search": ("an object that `shell.search` names, and consent counts that read. A vector only "
+                         "picks ids, and the one reader of the store decides what a member sees"),
+    "SearchDef.fields": "fields that the search of the object already reads",
+    "SearchDef.semantic": "always true",
     "FieldDef.label": "display text",
     "FieldDef.required": "a check on a value that a member types, inside the app",
     "FieldDef.options": "the values of a select, inside the app",
@@ -226,7 +230,10 @@ FIELD_PARTS: dict[str, dict[str, str]] = {
         "notes_of": "none",
         # STU-CF-R3: sample rows for the preview only. No live read or write reads them.
         "samples": "none",
+        # BRAIN-10a: how the search finds a record that `shell.search` opens.
+        "search": "none",
     },
+    "SearchDef": {"fields": "none", "semantic": "none"},
     "FieldDef": {
         "key": "fields", "type": "fields", "label": "none", "required": "none",
         "many": "fields", "options": "none", "to": "fields links", "hot": "fields",

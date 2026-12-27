@@ -412,3 +412,16 @@ describe("the sensitivity table that both twins read (SHARE-2a)", () => {
     expect([...new Set(found)].sort()).toEqual(c.at);
   });
 });
+
+describe("the table of the search by meaning that both twins read (BRAIN-10a)", () => {
+  // Mutation: drop the `checkSearch` call in `checkDraft`. Each case with a path turns red.
+  const table = JSON.parse(readFileSync(new URL("../../../../../tests/fixtures/studio_search_meaning_cases.json", import.meta.url), "utf8")) as {
+    cases: { name: string; at: string[]; objects: Record<string, unknown>[] }[];
+  };
+  const head = { studio: 1, id: "note_app", name: "Notes", purpose: "Notes.", roles: ["hr"], actions: [], views: [] };
+
+  it.each(table.cases.map((c) => [c.name, c] as const))("%s", (_name, c) => {
+    const found = checkDraft({ ...head, ...c }).filter((p) => p.severity === "error").map((p) => p.path);
+    expect([...new Set(found)].sort()).toEqual(c.at);
+  });
+});
