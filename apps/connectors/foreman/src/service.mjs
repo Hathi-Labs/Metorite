@@ -5,7 +5,7 @@
  *
  *   Linux    a systemd user unit
  *   macOS    a LaunchAgent
- *   Windows  a scheduled task at logon, and a hidden launcher (wscript) in the Foreman home
+ *   Windows  a scheduled task at logon, and a hidden launcher (wscript) in %LOCALAPPDATA%\MetoriteForeman\service
  *
  * The jobs must outlive the watcher. A supervisor is a detached process, and the unit must not end it:
  *   Linux    KillMode=process, so systemd ends the watcher alone.
@@ -183,8 +183,10 @@ WantedBy=default.target
     },
     start: () => { must('daemon-reload'); must('enable', UNIT); must('restart', UNIT); },
     stop: () => {
-      // `disable` fails when a person deleted the file. The unit can still run then.
-      if (!ctl('disable', '--now', UNIT).ok && (fs.existsSync(file) || !ctl('stop', UNIT).ok)) throw new Error('Linux did not stop the service, so Foreman removed nothing. Run the command again in a normal sign-in of this person.');
+      // `disable` fails when a person deleted the file, and `stop` fails when the unit is not loaded any more. So the
+      // state decides, and not the exit code. No answer at all is no proof that the watcher ended.
+      if (!ctl('disable', '--now', UNIT).ok) ctl('stop', UNIT);
+      if (['active', 'activating', ''].includes(ctl('is-active', UNIT).out)) throw new Error('Linux did not stop the service, so Foreman removed nothing. Run the command again in a normal sign-in of this person.');
       if (linked()) drop(wants);
       drop(file);
       ctl('daemon-reload');

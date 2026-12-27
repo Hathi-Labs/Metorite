@@ -10,6 +10,7 @@
  * exact path and nothing beside it. `authFailsClosed.test.ts` owns the auth
  * posture, and this file uses the same stand-in request.
  */
+import { FOREMAN_INSTALL_PATHS } from "@/lib/foremanInstallNames";
 import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -284,6 +285,38 @@ describe("proxy — the machine health files (MCAP-5a, task 5122)", () => {
     "/machine-health/%2e%2e/integrations",
     "/machine-health/machine_health_report.py/x",
     "/Machine-Health/machine_health_report.py",
+  ])("still stops a signed-out %s", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(false);
+    expect([307, 401]).toContain(res.status);
+  });
+});
+
+describe("proxy — the installer of the Foreman (FORGE-8b, task 6829)", () => {
+  it("opens three paths and no more", () => {
+    expect(FOREMAN_INSTALL_PATHS).toEqual(["/foreman/install.sh", "/foreman/install.ps1", "/foreman/bundle.json"]);
+  });
+
+  it.each(FOREMAN_INSTALL_PATHS)("passes a signed-out GET to %s, with no session read", async (path) => {
+    const res = await proxy(request(path));
+    expect(passed(res)).toBe(true);
+    expect(posture.authCalls).toBe(0);
+  });
+
+  // Mutation: a `startsWith("/foreman")` in place of the exact paths.
+  it.each([
+    "/foreman",
+    "/foreman/",
+    "/foreman/sync",
+    "/foreman/map",
+    "/foreman/other.sh",
+    "/foreman/install.sh/",
+    "/foreman/install.shx",
+    "/foreman/install.sh/x",
+    "/foreman/../integrations",
+    "/foreman/%2e%2e/integrations",
+    "/Foreman/install.sh",
+    "/api/foreman/install.sh",
   ])("still stops a signed-out %s", async (path) => {
     const res = await proxy(request(path));
     expect(passed(res)).toBe(false);

@@ -9,9 +9,29 @@ FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built 
 
 ## What you need
 
-- Node 20 or newer.
-- Git, for `foreman watch` in a git project.
-- No dependency. Install Foreman in its own place, so that no agent can change it. Run these two commands in this folder:
+- Node 20 or newer, Claude Code and Git.
+- No other dependency.
+
+## Install it
+
+Run one command in your own terminal, as an ordinary user.
+
+- Linux and macOS: `bash <(curl -fsSL https://app.metorite.com/foreman/install.sh)`
+- Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
+
+1. The command downloads Foreman and checks it. A file that is not complete installs nothing.
+2. It asks for two tokens at hidden prompts: first the token of the agents, then the runner token.
+3. It starts `foreman watch`, now and at each sign-in.
+4. Then allow one folder. The command prints the line for it.
+
+- To update Foreman, run the same command again. Press Enter to keep your sign-in.
+- To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
+- `foreman uninstall` refuses while an agent works. Run `foreman stop --all` first. That command also closes the sessions that are still open.
+- The program is in `~/.local/share/metorite-foreman/app`. On Windows it is in `%LOCALAPPDATA%\MetoriteForeman\app`. No agent may work there.
+- When your terminal does not find `foreman`, use the full path that the installer prints.
+- We tested the Windows and macOS parts with a pretend system only.
+
+From a checkout, install it in its own place, so that no agent can change it. Run these two commands in this folder:
 
 ```
 npm pack
@@ -44,6 +64,7 @@ Each command accepts `--json`.
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
 | `foreman watch --status`, `--off` or `--on` | Shows the watcher, or stops or allows new agents here. |
+| `foreman uninstall` | Removes the service, the desktop entries, both tokens and the program. Only a person can do this. |
 | `foreman service install`, `uninstall` or `status` | Starts `foreman watch` when you sign in, removes that start, or shows it. Only a person can install it. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
@@ -286,7 +307,7 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 | `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
 | `foreman app uninstall` | Removes both. |
 | `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
-| `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. |
+| `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. A Foreman of the install command refuses it: run that command again. |
 
 ### The Machines view (FORGE-W12)
 

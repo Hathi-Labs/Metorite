@@ -30,6 +30,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth, isAuthEnabled, isAuthConfigured } from "@/auth";
 import { isSlotCookieName } from "@/lib/accountSlots";
+import { FOREMAN_INSTALL_PATHS } from "@/lib/foremanInstallNames";
 import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 
 /** NextAuth's own endpoints, which must stay reachable to sign anybody in. */
@@ -109,6 +110,12 @@ const PUBLIC_PAGES = new Set([
   // request (`lib/machineHealthFiles.ts`). These exact paths only, from the
   // fixed allow-list. Fences: `proxy.test.ts` and `lib/machineHealthFiles.test.ts`.
   ...MACHINE_HEALTH_PATHS,
+  // FORGE-8b (task 6829): the installer of the Foreman and the program that it
+  // downloads. A terminal has no session. Fixed text of this build, from public
+  // repo code, with no member data and no value of the request
+  // (`lib/foremanInstallFiles.ts`). These exact paths only, from the fixed
+  // allow-list. Fences: `proxy.test.ts` and `lib/foremanInstallFiles.test.ts`.
+  ...FOREMAN_INSTALL_PATHS,
 ]);
 
 /**

@@ -17,6 +17,7 @@ import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { inAgent } from './src/safety.mjs';
 import { noteService, serviceCommand } from './src/service.mjs';
+import { uninstallCommand } from './src/setup.mjs';
 import { allowFolder, allowedFolders, bindings, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
@@ -54,6 +55,7 @@ foreman app install | uninstall | status
 foreman addon add <folder> | remove <id> | list
                                         Load a tab and its routes into the screen.
 foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
+foreman uninstall                       Remove the service, the desktop entries, both tokens and the program. Copies of projects stay.
 Add --json to any command for machine output.`;
 
 /** One plain sentence for any error. A file error names the file. */
@@ -188,6 +190,7 @@ export async function main(argv) {
     }
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
     case 'service': return serviceCommand(rest, out);
+    case 'uninstall': if (rest.length) throw new Error('Give nothing after "foreman uninstall".'); return uninstallCommand(out);
     case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }

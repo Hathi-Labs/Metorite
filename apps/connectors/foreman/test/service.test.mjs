@@ -387,6 +387,24 @@ for (const p of ['linux', 'darwin']) {
   }));
 }
 
+test('S8 linux: a unit that is gone, with only its link left, is removed, and a unit that still runs is not', { skip }, () => world('linux', ({ m, o }) => {
+  const [file] = installService(o).files;
+  const link = path.join(path.dirname(file), 'default.target.wants', UNIT);
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(file, link);
+  fs.unlinkSync(file);
+  // systemd does not know the unit any more, so `disable` and `stop` fail each time.
+  const say = (state) => ({ ...o, run: (cmd, args, x) => (/^(disable|stop)$/.test(args[1]) ? { status: 1, stdout: '' } : args[1] === 'is-active' ? { status: 3, stdout: state } : o.run(cmd, args, x)) });
+  for (const state of ['active\n', 'activating\n', '']) {
+    assert.throws(() => uninstallService(say(state)), /did not stop the service, so Foreman removed nothing/);
+    assert.ok(fs.lstatSync(link));
+  }
+  assert.equal(uninstallService(say('inactive\n')).there, true);
+  assert.throws(() => fs.lstatSync(link), /ENOENT/);
+  m.known = false;
+  assert.equal(uninstallService(say('inactive\n')).there, false);
+}));
+
 each('S8 a failed install leaves nothing, and a failed change puts the old unit back', (p, { home, m, o }) => {
   const step = { linux: 'restart', darwin: 'bootstrap', win32: '/Create' }[p];
   const was = tree(home);
