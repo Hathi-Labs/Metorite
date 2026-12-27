@@ -1,7 +1,7 @@
 // The two tokens of one machine (FORGE-8d-3, task 6932). No DOM: the runner is
 // node. Spec: `metorite_forge.md` §14.2, P1 to P14. The drawing and the wiring
 // are in `../components/MachinePair.test.tsx`.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentConnection, AgentPlace } from "./agents";
 import { lastUsedLabel, rotateBoxToken, rotateBoxTokenOutcome } from "./box";
@@ -10,6 +10,7 @@ import {
   LIST_NOT_READ,
   NEW_PAIR_MS,
   PAIR_CHANGED,
+  ROTATE_BOTH_TIP,
   TRY_AGAIN,
   freeLock,
   idsOf,
@@ -23,6 +24,7 @@ import {
   oldTokenWords,
   retryRunner,
   revokePair,
+  rotateOne,
   rotatePair,
   rotatedSeenWords,
   runnerAlone,
@@ -141,6 +143,33 @@ describe("the pair (P1)", () => {
     expect(ids([...rows].reverse())).toEqual([]);
   });
 
+  // The server gives `same_as` for two equal names too. So with one name the link
+  // proves no more than the name, and a plain box of another server has that name.
+  const S1 = runnerRow({ client_name: "vps", place: place(), last_used_at: USED }, "s1");
+  const A1 = agentRow({ client_name: "vps", place: hidden("s1"), last_used_at: USED }, "a1");
+  const A2 = agentRow(
+    { client_name: "VPS", created_at: "2026-12-27T15:00:00+00:00", place: hidden("s1"), last_used_at: USED },
+    "a2",
+  );
+  it.each<[string, AgentConnection[]]>([
+    ["the first box token was revoked alone", [S1, A2]],
+    ["the first box token never called, so it has no link", [S1, { ...A1, last_used_at: null, place: hidden() }, A2]],
+    [
+      "the same, with the second server made in the 2 minutes",
+      [S1, { ...A1, last_used_at: null, place: hidden() }, { ...A2, created_at: S1.created_at }],
+    ],
+    ["the runner token is silent, and the link points to the other server", [{ ...S1, place: hidden("a2") }, { ...A2, place: place() }]],
+    ["one time has no zone", [S1, { ...A1, created_at: "2026-12-27T10:00:00" }]],
+  ])("never pairs another server by one name: %s", (_, rows) => {
+    // Mutation: return true from `linked` for each link.
+    expect(ids(rows)).toEqual([]);
+    expect(ids([...rows].reverse())).toEqual([]);
+  });
+  it("keeps the link of one name for the two rows of one press, and of two names at any time", () => {
+    expect(ids([S1, A1])).toEqual([["a1", "s1"]]);
+    expect(ids([S1, { ...A2, client_name: "Builder" }])).toEqual([["a2", "s1"]]);
+  });
+
   it("wants the two rows of one press: 2 minutes at most, and a zone on both times", () => {
     const at = (ms: number) => new Date(Date.parse("2026-12-27T10:00:00Z") + ms).toISOString();
     const made = (a: string, r: string) => ids([agentRow({ created_at: a }), runnerRow({ created_at: r })]);
@@ -167,7 +196,7 @@ describe("the pair (P1)", () => {
 });
 
 describe("the list", () => {
-  const rows = [row("editor", { credential: "oauth" }), LIVE[1], row("other"), LIVE[0]];
+  const rows = [row("editor", { credential: "oauth" }), LIVE[1], row("other", { client_name: "Other" }), LIVE[0]];
   const pairs = machinePairs(rows, true);
   const shape = (gone: string[] = [], p = pairs) =>
     listItems(rows, p, new Set(gone)).map((i) => ("pair" in i ? `${i.pair.agent.id}+${i.pair.runner.id}` : i.row.id));
@@ -422,8 +451,10 @@ describe("revoke both (P6 and P7)", () => {
 });
 
 describe("rotate both (P8 and P9)", () => {
+  let memory = new Set<string>();
+  beforeEach(() => void (memory = new Set()));
   const good = async (now: boolean) => {
-    const out = await rotatePair(pair, now);
+    const out = await rotatePair(pair, now, memory);
     if (!out.ok) throw new Error(out.message);
     return out.tokens;
   };
@@ -469,7 +500,7 @@ describe("rotate both (P8 and P9)", () => {
 
     // "Try again" sends the runner token only. Mutation: rotate the pair again.
     const before = s.calls.length;
-    const next = await retryRunner(tokens);
+    const next = await retryRunner(tokens, memory);
     expect(s.calls.slice(before).map((c) => c.at)).toEqual(["GET connections", CHECK, ROT_R]);
     expect(s.calls.at(-1)!.body).toMatchObject({ days: 90, now: true });
     expect(next.agent?.token).toBe("mbt_new_a");
@@ -480,7 +511,7 @@ describe("rotate both (P8 and P9)", () => {
   it("says that nothing changed only when that is true: never of the runner after a lost answer", async () => {
     server(LIVE, { [CHECK]: [{ status: 200, json: { ticket: "t" } }, { status: 200, json: { ticket: "t" } }, DOWN], [ROT_R]: ["drop"] });
     const tokens = await good(false);
-    const next = await retryRunner(tokens);
+    const next = await retryRunner(tokens, memory);
     // The second try was refused, but the first one can still have changed the token.
     expect(next.trouble?.lost).toBe(true);
     expect(next.trouble?.message).toContain("may have changed");
@@ -496,7 +527,7 @@ describe("rotate both (P8 and P9)", () => {
     const sent = s.writes().length;
     for (const next of [null, [LIVE[0]]]) {
       rows = next;
-      const out = await retryRunner(tokens);
+      const out = await retryRunner(tokens, memory);
       expect(out.agent?.token).toBe("mbt_new_a");
       expect(out.trouble?.message).toContain("sent");
       expect(out.trouble?.message).toContain("The runner token did not change.");
@@ -509,9 +540,9 @@ describe("rotate both (P8 and P9)", () => {
     const s = server(LIVE);
     const both = await good(false);
     const n = s.calls.length;
-    expect(await retryRunner(both)).toBe(both);
+    expect(await retryRunner(both, memory)).toBe(both);
     const alone: NewTokens = { ...both, agent: null, ids: null };
-    expect(await retryRunner(alone)).toBe(alone);
+    expect(await retryRunner(alone, memory)).toBe(alone);
     expect(s.calls).toHaveLength(n);
   });
 });
@@ -564,16 +595,78 @@ describe("a lost answer (P10)", () => {
   });
 });
 
+describe("a good rotation after a lost one (P10)", () => {
+  const LATE = "The token on the machine may have stopped already. Give the machine the new one now.";
+  const words = (t: NewTokens) => oldTokenWords(t);
+
+  it("never says 24 hours of the runner token after Try again", async () => {
+    // Mutation: drop `late` from the answer of `retryRunner`.
+    server(LIVE, { [ROT_R]: ["drop", { status: 200, json: { token: "mbt_second", connection_id: "r", name: "My PC", scopes: [], expires_at: "2027-03-27T00:00:00Z" } }] });
+    const lost = new Set<string>();
+    const first = await rotatePair(pair, false, lost);
+    if (!first.ok) throw new Error(first.message);
+    expect([...lost]).toEqual(["r"]);
+    const next = await retryRunner(first.tokens, lost);
+    expect(next.runner?.token).toBe("mbt_second");
+    expect(next.late).toEqual(["runner"]);
+    expect(words(next)).toContain("The runner token on the machine may have stopped already.");
+    expect(words(next)).toContain("The old box token works for 24 hours at most.");
+    expect(words(next)).not.toContain("The old tokens work");
+    expect(lost.size).toBe(0);
+  });
+
+  it("remembers a lost box token until the next Rotate, and then forgets it", async () => {
+    const s = server(LIVE, { [ROT_A]: ["drop", undefined as unknown as Answer] });
+    const lost = new Set<string>();
+    expect((await rotatePair(pair, false, lost)).ok).toBe(false);
+    expect([...lost]).toEqual(["a"]);
+    const second = await rotatePair(pair, false, lost);
+    if (!second.ok) throw new Error(second.message);
+    expect(second.tokens.late).toEqual(["agent"]);
+    expect(words(second.tokens)).toContain("The box token on the machine may have stopped already.");
+    const third = await rotatePair(pair, false, lost);
+    if (!third.ok) throw new Error(third.message);
+    expect(third.tokens.late).toEqual([]);
+    expect(s.writes().filter((w) => w === ROT_R)).toHaveLength(2);
+  });
+
+  it("remembers a lost runner token when the dialog closes, and a runner token alone", async () => {
+    server(LIVE, { [ROT_R]: ["drop", undefined as unknown as Answer] });
+    const lost = new Set<string>();
+    const first = await rotateOne("r", false, lost);
+    expect(first).toMatchObject({ late: false, out: { lost: true } });
+    const second = await rotateOne("r", false, lost);
+    expect(second).toMatchObject({ late: true, out: { lost: false } });
+    if (!second.out.result.ok) throw new Error("no token");
+    const alone: NewTokens = { name: "n", now: false, agent: null, runner: second.out.result.value, ids: null, trouble: null, late: ["runner"] };
+    expect(words(alone)).toBe(LATE);
+  });
+
+  it("keeps the lost fact after a refusal", async () => {
+    server(LIVE, { [ROT_R]: ["drop", REFUSED, undefined as unknown as Answer] });
+    const lost = new Set<string>();
+    await rotateOne("r", false, lost);
+    await rotateOne("r", false, lost);
+    expect((await rotateOne("r", false, lost)).late).toBe(true);
+  });
+});
+
 describe("the words of the dialog (P11 and P12)", () => {
   const token = { token: "mbt_x", connection_id: "r", name: "n", scopes: [], expires_at: "" };
   it("gives two fixed commands", () => {
     expect(CONNECT_COMMAND).toEqual({ agent: "foreman connect", runner: "foreman connect --runner" });
   });
+  it("says that a Rotate before the machine has the last tokens stops its tokens", () => {
+    expect(ROTATE_BOTH_TIP).toContain("If the machine does not have the tokens of the last Rotate yet, its tokens stop at once.");
+    const said = "If the machine did not get the tokens of the last Rotate, its tokens stopped already.";
+    expect(oldTokenWords({ now: false, agent: token, runner: token, late: [] })).toContain(said);
+    expect(oldTokenWords({ now: true, agent: token, runner: token, late: [] })).not.toContain(said);
+  });
   it("speaks only of the tokens that changed", () => {
-    expect(oldTokenWords({ now: false, agent: token, runner: token })).toContain("The old tokens work for 24 hours at most.");
-    expect(oldTokenWords({ now: true, agent: token, runner: token })).toContain("The old tokens stopped.");
-    expect(oldTokenWords({ now: true, agent: token, runner: null })).toContain("The old box token stopped.");
-    expect(oldTokenWords({ now: false, agent: null, runner: token })).toContain("The old runner token works for 24 hours at most.");
+    expect(oldTokenWords({ now: false, agent: token, runner: token, late: [] })).toContain("The old tokens work for 24 hours at most.");
+    expect(oldTokenWords({ now: true, agent: token, runner: token, late: [] })).toContain("The old tokens stopped.");
+    expect(oldTokenWords({ now: true, agent: token, runner: null, late: [] })).toContain("The old box token stopped.");
+    expect(oldTokenWords({ now: false, agent: null, runner: token, late: [] })).toContain("The old runner token works for 24 hours at most.");
   });
   it("claims a call only after a plain Rotate, and the runner token after Rotate now", () => {
     const keep = rotatedSeenWords(false);

@@ -11,7 +11,9 @@
 //
 // ⚠️ ANY DOUBT IS NO PAIR (P1). A wrong pair revokes the token of another
 // machine. A name proves only the choice of the member, so a name alone never
-// pairs, and an editor sign-in never does.
+// pairs, and an editor sign-in never does. ⚠️ The link `place.same_as` can be a
+// name alone too: the server gives it for two equal names. So two rows with one
+// name pair only when they are also of one press.
 //
 // ⚠️ NO SECOND SEND (P10). After a lost answer of a rotation the server can hold
 // a token that nobody saw. A second rotation then kills the token that the
@@ -63,10 +65,25 @@ function isAgentToken(row: AgentConnection): boolean {
   );
 }
 
-/** Rule A: the server says that one row stands for the other, and for no third one. */
+const nameOf = (row: AgentConnection) => pairingName(row.client_name ?? "");
+
+/** Two rows with one name, made by one press: no third live box token has the name, and the times are near. */
+function onePress(rows: readonly AgentConnection[], one: AgentConnection, other: AgentConnection): boolean {
+  const named = rows.filter((r) => isBox(r) && nameOf(r) === nameOf(one));
+  if (named.length !== 2 || !named.includes(one) || !named.includes(other)) return false;
+  const born = [serverStamp(one.created_at), serverStamp(other.created_at)];
+  return born[0] !== null && born[1] !== null && Math.abs(born[0] - born[1]) <= NEW_PAIR_MS;
+}
+
+/**
+ * Rule A: the server says that one row stands for the other, and for no third
+ * one. With two names the link is an order claim. With one name it can be the
+ * name alone, and a plain box of another server can have that name.
+ */
 function linked(rows: readonly AgentConnection[], one: AgentConnection, other: AgentConnection): boolean {
   if (one.place?.same_as !== other.id || other.place?.same_as) return false;
-  return rows.filter((r) => r.place?.same_as === other.id).length === 1;
+  if (rows.filter((r) => r.place?.same_as === other.id).length !== 1) return false;
+  return nameOf(one) !== nameOf(other) || onePress(rows, one, other);
 }
 
 /** Rule B: a pair of one press that never called, so the server has no link yet. */
@@ -75,11 +92,7 @@ function brandNew(rows: readonly AgentConnection[], agent: AgentConnection, runn
   const ids = [agent.id, runner.id];
   if (agent.place?.same_as || runner.place?.same_as) return false;
   if (rows.some((r) => r.place?.same_as && ids.includes(r.place.same_as))) return false;
-  const name = pairingName(agent.client_name ?? "");
-  const named = rows.filter((r) => isBox(r) && pairingName(r.client_name ?? "") === name);
-  if (named.length !== 2 || !named.includes(agent) || !named.includes(runner)) return false;
-  const born = [serverStamp(agent.created_at), serverStamp(runner.created_at)];
-  return born[0] !== null && born[1] !== null && Math.abs(born[0] - born[1]) <= NEW_PAIR_MS;
+  return onePress(rows, agent, runner);
 }
 
 /**
@@ -184,7 +197,10 @@ export const TOKEN_USE: Record<TokenKind, string> = {
   runner: "The program that starts the agents uses it.",
 };
 
-export const ROTATE_BOTH_TIP = "Make two new tokens. The old tokens work for 24 hours at most.";
+/** The server keeps only the newest token of before. When the machine never got it, the machine has a dead one. */
+export const ROTATE_BOTH_TIP =
+  "Make two new tokens. The old tokens work for 24 hours at most. " +
+  "If the machine does not have the tokens of the last Rotate yet, its tokens stop at once.";
 export const ROTATE_BOTH_NOW_TIP = "Make two new tokens. The old tokens stop at once.";
 
 /** The confirm of one Revoke below "Show the two tokens". */
@@ -363,6 +379,8 @@ export interface NewTokens {
   ids: PairIds | null;
   /** What is known of the runner token when it did not come. */
   trouble: RunnerTrouble | null;
+  /** New tokens that came after a lost answer. The machine can hold a dead token then, also after a plain Rotate. */
+  late: readonly TokenKind[];
 }
 
 export interface RunnerTrouble {
@@ -396,17 +414,35 @@ function whyNot({ result, status }: RotateOutcome): string {
 
 export type RotateResult = { ok: true; tokens: NewTokens } | { ok: false; message: string; sent: boolean };
 
+/**
+ * One rotation, with the memory of the lost answers. `lost` holds the ids whose
+ * last answer was lost, and this function keeps it. `late` says that the token on
+ * the machine may be dead: the rotation before made a newer one that nobody saw.
+ */
+export async function rotateOne(
+  id: string,
+  now: boolean,
+  lost: Set<string>,
+): Promise<{ out: RotateOutcome; late: boolean }> {
+  const late = lost.has(id);
+  const out = await rotateBoxTokenOutcome(id, { days: BOX_DAYS_DEFAULT, now });
+  if (out.result.ok) lost.delete(id);
+  else if (out.lost) lost.add(id);
+  return { out, late };
+}
+
 /** The runner half of a rotation. It never throws, so it never takes the box token away. */
 async function rotateRunner(
   id: string,
   now: boolean,
-  lostBefore: boolean,
-): Promise<{ runner: IssuedBoxToken | null; trouble: RunnerTrouble | null }> {
-  const out = await rotateBoxTokenOutcome(id, { days: BOX_DAYS_DEFAULT, now });
-  if (out.result.ok) return { runner: out.result.value, trouble: null };
-  const lost = out.lost || lostBefore;
+  memory: Set<string>,
+): Promise<{ runner: IssuedBoxToken | null; trouble: RunnerTrouble | null; late: boolean }> {
+  const { out, late } = await rotateOne(id, now, memory);
+  if (out.result.ok) return { runner: out.result.value, trouble: null, late };
+  const lost = memory.has(id);
   return {
     runner: null,
+    late: false,
     trouble: {
       lost,
       message: lost ? lostWords("runner", now, TRY_AGAIN) : `The runner token did not change. ${whyNot(out)}`,
@@ -415,33 +451,39 @@ async function rotateRunner(
 }
 
 /** Rotate the box token, then the runner token, with the same days and the same `now`. */
-export async function rotatePair(pair: MachineRows, now: boolean): Promise<RotateResult> {
+export async function rotatePair(
+  pair: MachineRows,
+  now: boolean,
+  lost: Set<string> = new Set(),
+): Promise<RotateResult> {
   const ids = idsOf(pair);
   const seen = await look(ids);
   if (seen === null) return { ok: false, message: LIST_NOT_READ, sent: false };
   if (!seen.whole) return { ok: false, message: PAIR_CHANGED, sent: false };
-  const agent = await rotateBoxTokenOutcome(ids.agent, { days: BOX_DAYS_DEFAULT, now });
+  const { out: agent, late } = await rotateOne(ids.agent, now, lost);
   if (!agent.result.ok) {
     const message = agent.lost
       ? `${lostWords("agent", now, "A new Rotate")} The runner token did not change.`
       : `Nothing changed. ${whyNot(agent)}`;
     return { ok: false, message, sent: true };
   }
-  const rest = await rotateRunner(ids.runner, now, false);
-  return { ok: true, tokens: { name: machineName(pair), now, agent: agent.result.value, ids, ...rest } };
+  const rest = await rotateRunner(ids.runner, now, lost);
+  const kinds: TokenKind[] = [...(late ? (["agent"] as const) : []), ...(rest.late ? (["runner"] as const) : [])];
+  return { ok: true, tokens: { name: machineName(pair), now, agent: agent.result.value, ids, ...rest, late: kinds } };
 }
 
 /** "Try again" in the dialog: the runner token only (P9). It keeps the box token, whatever happens. */
-export async function retryRunner(tokens: NewTokens): Promise<NewTokens> {
+export async function retryRunner(tokens: NewTokens, memory: Set<string>): Promise<NewTokens> {
   if (!tokens.ids || tokens.runner) return tokens;
-  const lost = tokens.trouble?.lost === true;
+  const lost = memory.has(tokens.ids.runner);
   const seen = await look(tokens.ids);
   if (seen === null || !seen.whole) {
     const why = seen === null ? LIST_NOT_READ : PAIR_CHANGED_KEEP;
     const known = lost ? ` ${lostWords("runner", tokens.now, TRY_AGAIN)}` : " The runner token did not change.";
     return { ...tokens, trouble: { lost, message: why + known } };
   }
-  return { ...tokens, ...(await rotateRunner(tokens.ids.runner, tokens.now, lost)) };
+  const rest = await rotateRunner(tokens.ids.runner, tokens.now, memory);
+  return { ...tokens, ...rest, late: rest.late ? [...tokens.late, "runner"] : tokens.late };
 }
 
 // ── The dialog (P11, P12) ──────────────────────────────────────────────────
@@ -452,12 +494,35 @@ export const CONNECT_COMMAND: Record<TokenKind, string> = {
   runner: "foreman connect --runner",
 };
 
-/** What happened to the old tokens. It speaks of a token that changed, and of no other. */
-export function oldTokenWords({ now, agent, runner }: Pick<NewTokens, "now" | "agent" | "runner">): string {
-  const both = agent !== null && runner !== null;
-  const what = both ? "old tokens" : agent ? "old box token" : "old runner token";
-  if (now) return `The ${what} stopped. Give the machine the new ${both ? "tokens" : "one"} now.`;
-  return `The ${what} ${both ? "work" : "works"} for 24 hours at most. Give the machine the new ${both ? "tokens" : "one"} before that.`;
+/**
+ * What happened to the old tokens. It speaks of a token that changed, and of no
+ * other. ⚠️ "24 hours" is false for a token of `late`: the server revoked it when
+ * it made the new one.
+ */
+export function oldTokenWords({ now, agent, runner, late }: Pick<NewTokens, "now" | "agent" | "runner" | "late">): string {
+  const shown: TokenKind[] = [...(agent ? (["agent"] as const) : []), ...(runner ? (["runner"] as const) : [])];
+  const both = shown.length === 2;
+  const name = (kind: TokenKind) => TOKEN_LABEL[kind].toLowerCase();
+  const old = both ? "old tokens" : `old ${name(shown[0])}`;
+  const them = both ? "ones" : "one";
+  if (now) return `The ${old} stopped. Give the machine the new ${them} now.`;
+  const dead = shown.filter((kind) => late.includes(kind));
+  if (dead.length === shown.length) {
+    return `The ${both ? "tokens" : "token"} on the machine may have stopped already. Give the machine the new ${them} now.`;
+  }
+  if (dead.length > 0) {
+    const live = shown.find((kind) => !late.includes(kind))!;
+    return (
+      `The ${name(dead[0])} on the machine may have stopped already. ` +
+      `The old ${name(live)} works for 24 hours at most. Give the machine the new ones now.`
+    );
+  }
+  return (
+    `The ${old} ${both ? "work" : "works"} for 24 hours at most. Give the machine the new ${them} before that. ` +
+    (both
+      ? "If the machine did not get the tokens of the last Rotate, its tokens stopped already."
+      : "If the machine did not get the token of the last Rotate, its token stopped already.")
+  );
 }
 
 /**

@@ -72,7 +72,6 @@ import {
   ROTATE_TIP,
   isBox,
   lastUsedLabel,
-  rotateBoxTokenOutcome,
   showRevokeAll,
   type IssuedBoxToken,
 } from "../lib/box";
@@ -89,6 +88,7 @@ import {
   machineRevokeCopy,
   machineRow,
   retryRunner,
+  rotateOne,
   revokePair,
   rotatePair,
   runnerAlone,
@@ -652,6 +652,9 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   // the token that the first one made.
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const rotateLock = useRef<Set<string>>(new Set());
+  // The ids whose last rotation got no answer (P10). The next rotation of one
+  // stops the token on the machine, so its dialog must not say "24 hours".
+  const lostIds = useRef<Set<string>>(new Set());
 
   const off = mine.data === null;
   const changeAccess = mine.data?.changeAccess === true;
@@ -672,18 +675,27 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
     rotateLock.current.add(row.id);
     setRotatingId(row.id);
     setBusy(true);
-    let outcome: Awaited<ReturnType<typeof rotateBoxTokenOutcome>>;
+    let rotated: Awaited<ReturnType<typeof rotateOne>>;
     try {
-      outcome = await rotateBoxTokenOutcome(row.id, { now });
+      rotated = await rotateOne(row.id, now, lostIds.current);
     } finally {
       rotateLock.current.delete(row.id);
       setRotatingId(null);
       setBusy(false);
       setRotating(null);
     }
+    const { out: outcome, late } = rotated;
     const { result } = outcome;
     if (result.ok && alone) {
-      setNewTokens({ name: agentHost(row), now, agent: null, runner: result.value, ids: null, trouble: null });
+      setNewTokens({
+        name: agentHost(row),
+        now,
+        agent: null,
+        runner: result.value,
+        ids: null,
+        trouble: null,
+        late: late ? ["runner"] : [],
+      });
       invalidate(AGENTS_KEY_PREFIX);
     } else if (result.ok) {
       setIssuedNow(now);
@@ -707,7 +719,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
     setBusy(true);
     let result: Awaited<ReturnType<typeof rotatePair>>;
     try {
-      result = await rotatePair(pair, now);
+      result = await rotatePair(pair, now, lostIds.current);
     } finally {
       freeLock(rotateLock.current, ids);
       setRotatingId(null);
@@ -733,7 +745,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
     const ids = held.ids ? Object.values(held.ids) : [];
     if (!takeLock(rotateLock.current, ids)) return held;
     try {
-      return await retryRunner(held);
+      return await retryRunner(held, lostIds.current);
     } finally {
       freeLock(rotateLock.current, ids);
       invalidate(AGENTS_KEY_PREFIX);

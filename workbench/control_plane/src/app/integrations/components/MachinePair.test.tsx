@@ -134,6 +134,7 @@ const BOTH: NewTokens = {
   runner: issued("r", "mbt_runner_secret"),
   ids: { agent: "a", runner: "r" },
   trouble: null,
+  late: [],
 };
 const panel = (over: Partial<NewTokens> = {}) =>
   renderToStaticMarkup(
@@ -161,6 +162,9 @@ describe("the new tokens (P11 and P12)", () => {
 
   it("says what happened to the old tokens", () => {
     expect(panel()).toContain("The old tokens work for 24 hours at most.");
+    expect(panel()).toContain("If the machine did not get the tokens of the last Rotate, its tokens stopped already.");
+    expect(panel({ late: ["agent", "runner"] })).toContain("may have stopped already. Give the machine the new ones now.");
+    expect(panel({ late: ["agent", "runner"] })).not.toContain("24 hours");
     expect(panel({ now: true })).toContain("The old tokens stopped.");
     expect(panel({ now: true })).not.toContain("24 hours");
   });
@@ -283,7 +287,7 @@ describe("the wiring in AgentsView", () => {
       "const ids = Object.values(idsOf(pair));",
       "if (rotateLock.current.size > 0 || !takeLock(rotateLock.current, ids)) return;",
       "setRotatingId(pair.agent.id);",
-      "result = await rotatePair(pair, now);",
+      "result = await rotatePair(pair, now, lostIds.current);",
       "freeLock(rotateLock.current, ids);",
       "setRotatingId(null);",
       "setRotatingPair(null);",
@@ -306,7 +310,7 @@ describe("the wiring in AgentsView", () => {
   it("holds the lock in the second try too", () => {
     has(fn("retryRotate"), [
       "if (!takeLock(rotateLock.current, ids)) return held;",
-      "return await retryRunner(held);",
+      "return await retryRunner(held, lostIds.current);",
       "freeLock(rotateLock.current, ids);",
       "invalidate(AGENTS_KEY_PREFIX);",
     ]);
@@ -362,8 +366,12 @@ describe("the wiring in AgentsView", () => {
     has(fn("rotate"), [
       "const alone = runnerAlone(row, pairs, quickStart);",
       "if (alone && rotateLock.current.size > 0) return;",
+      "rotated = await rotateOne(row.id, now, lostIds.current);",
       "if (result.ok && alone) {",
-      "agent: null, runner: result.value, ids: null, trouble: null",
+      "agent: null,",
+      "runner: result.value,",
+      "ids: null,",
+      'late: late ? ["runner"] : []',
       "} else if (result.ok) {",
       "setIssued(result.value);",
       'alone && outcome.lost ? lostWords("runner", now, "A new Rotate") : result.message',
