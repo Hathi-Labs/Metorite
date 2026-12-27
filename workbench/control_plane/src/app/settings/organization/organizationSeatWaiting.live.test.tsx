@@ -9,6 +9,8 @@
  * M3. The answer is not stored: each case that shows a person who waits.
  * M4. The waiting read goes back into the `Promise.all` of the roster: "does not
  *     hold the members back".
+ * M5. `|| !waitingSettled` dropped from the seat rows: "holds the seat rows".
+ * M6. The limit of the hold dropped: "ends the hold".
  */
 import { miniDocument } from "@/lib/testing/miniDom";
 
@@ -53,7 +55,7 @@ const DANA = { count: 1, people: [{ email: "Dana@example.com", waiting_since: "2
 let root: Root;
 let waitingReads: number;
 /** `waiting` answers the read of who waits. The seat plane answers the 403 of most admins. */
-async function open(waiting: () => Promise<Response>, query = "") {
+async function open(waiting: () => Promise<Response>, query = "", seats?: object) {
   h.query = query;
   waitingReads = 0;
   vi.stubGlobal("fetch", async (url: string) => {
@@ -63,6 +65,7 @@ async function open(waiting: () => Promise<Response>, query = "") {
     }
     if (url.startsWith("/api/admin/members/requests") || url === "/api/admin/roles") return Response.json([]);
     if (url.startsWith("/api/admin/members")) return Response.json(ROSTER);
+    if (seats && url === "/api/org/seats") return Response.json(seats);
     return Response.json({ detail: "no" }, { status: 403 });
   });
   const box = miniDocument.createElement("div");
@@ -98,30 +101,27 @@ it("gives the count to the tab and the notice to the Seat assignments tab", asyn
   expect(words()).toContain("You cannot see which members hold a seat. The person who manages the seats of this organization can.");
 });
 
+const SEATS = {
+  plans: [{ plan_slug: "core", purchased: 1, assigned: 1, available: 0, oversubscribed: false }],
+  members: [{ email: "admin@example.com", seats: ["core"] }],
+};
+
 it("holds the seat rows until the first waiting read, so the notice moves no row", async () => {
   let send: (r: Response) => void = () => {};
-  await open(() => new Promise((done) => { send = done; }), "tab=seats");
-  expect(words()).toContain("Loading");
-  expect(words()).not.toContain("Seats are managed by");
+  await open(() => new Promise((done) => { send = done; }), "tab=seats", SEATS);
+  expect(words()).toContain("Loading seats");
+  expect(words()).not.toContain("Ada Admin");
   send(Response.json(DANA));
   await settle();
   expect(words()).toContain("1 person waits for a seat");
-  expect(words()).toContain("Seats are managed by");
+  expect(words()).toContain("Ada Admin");
 });
 
-it("stops the hold of the seat rows when the waiting read never answers", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    h.query = "tab=seats";
-    const opened = open(() => new Promise(() => {}), "tab=seats");
-    await vi.advanceTimersByTimeAsync(WAITING_HOLD_MS - 100);
-    await opened;
-    expect(words()).not.toContain("Seats are managed by");
-    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(words()).toContain("Seats are managed by");
-  } finally {
-    vi.useRealTimers();
-  }
+it("ends the hold of the seat rows when the waiting read never answers", async () => {
+  await open(() => new Promise(() => {}), "tab=seats", SEATS);
+  expect(words()).toContain("Loading seats");
+  await act(() => new Promise((r) => setTimeout(r, WAITING_HOLD_MS + 50)));
+  expect(words()).toContain("Ada Admin");
 });
 
 it("draws the page of before when nobody waits", async () => {
