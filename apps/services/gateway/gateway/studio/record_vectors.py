@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -311,7 +312,9 @@ async def _ask(run: _Run, owner: str, load: Callable[[], Awaitable[list[Any]]],
     run.result.requests += 1
     with job_member_scope(owner, app=MODULE_SLUG, agent=FEATURE):
         got = list(await embed_door.embed([text_of(i) for i in items], org=run.org))
-    vectors = (got + [None] * len(items))[:len(items)]
+    # The store refuses a number that is not finite, so such a vector is a failure of its text.
+    vectors = [v if v is not None and all(map(math.isfinite, v)) else None
+               for v in (got + [None] * len(items))[:len(items)]]
     run.answers = run.answers or any(v is not None for v in vectors)
     return list(zip(items, vectors, strict=True))
 

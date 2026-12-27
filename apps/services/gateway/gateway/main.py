@@ -890,9 +890,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # and loses its vectors, so the loop starts with the list empty too.
     try:
         from gateway.studio.record_vectors import start_record_vectors
-        _log.info("gateway.studio_record_vectors", started=await start_record_vectors())
+        _log.info("gateway.studio_vector_sweep", started=await start_record_vectors())
     except Exception as exc:
-        _log.warning("gateway.studio_record_vectors_skipped", error=type(exc).__name__)
+        _log.warning("gateway.studio_vector_sweep_skipped", error=type(exc).__name__)
 
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each

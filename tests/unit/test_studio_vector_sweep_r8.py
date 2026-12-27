@@ -120,6 +120,8 @@ class Door:
         # One bad text gives no vector for the whole request, as the real door does.
         if self.down or any("POISON" in t for t in texts):
             return [None] * len(texts)
+        if any("NAN" in t for t in texts):
+            return [[float("nan") if "NAN" in t else 1.0] * 1536 for t in texts]
         return [None if "ZERO" in t else [_code(t)] + [0.0] * 1535 for t in texts]
 
     @property
@@ -627,6 +629,15 @@ def test_r8_three_failures_park_a_text_and_a_new_text_goes_on(s) -> None:
     _run(w, lambda: _edit(w, rid, title="Good"))
     _tick(s)
     _holds(s, {(w.r1, "title"): "One", (w.r2, "title"): "Two", (rid, "title"): "Good"})
+
+
+def test_r8_a_vector_that_is_no_number_is_a_failure_of_its_text(s) -> None:
+    """Mutation: drop the ``isfinite`` test of ``_ask`` -> red, because the store then refuses the
+    vector and the org stops in each tick."""
+    rid = _run(s.w, lambda: _add(s.w, title="NAN"))
+    done = _tick(s)
+    assert (done.embedded, done.failures, done.failed) == (2, 1, 0)
+    assert _fail_state(s.w, rid) == (None, 1)
 
 
 def test_r8_one_bad_text_fails_alone_and_holds_no_other(s) -> None:
