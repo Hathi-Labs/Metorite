@@ -5257,6 +5257,9 @@ overrule any numbered item)*:
    (`_undo_tenant_org`), and the founder resubmits. Fences:
    `test_signup_provision_route.py::TestTheTenantPlaneConverges` and
    `test_signup_reconciler.py::TestSignupConsoleFailureLeavesMarkerNull`.
+   ⚠️ Since SGN-8 the same bare 409 also means that the customer left, or that
+   no seat is free for the owner. So the reconciler tells a person to read the
+   Console first. It orders no act on the tenant org.
 
    ⚠️ **Adjudicated 2026-08-19 (D46.6, after slice 4's NO-GO
    audit): the provision route has TWO arms, and each ticket owns exactly
@@ -6040,6 +6043,21 @@ case** between an operator creating a customer and that customer being able to
 sign in. The Operator Console therefore names the symptom and the remedy, and
 promises no duration, because it cannot read a gateway flag.
 `scripts/bootstrap_placed_orgs.py` runs one pass by hand.
+
+**SGN-8 (task 6621, 2026-12-27) adds a direct road, and the sweep stays as the
+repair.** The rules are in `signin_and_joining.md` §4.6.
+
+- The gateway door `POST /internal/operator/organizations/{slug}/provision` makes
+  one company at once. It reads the same roster, and it shares
+  `create_placed_org` with the sweep.
+- The operator create calls that door through `tenantDoor.ts`, the one exception
+  to the first rule above. It does so only behind `OPERATOR_PROVISION_BOTH_PLANES`,
+  which is OFF by default. With the flag OFF, this section stays the full story.
+- `POST /orgs/provision` now refuses an organization that `can_be_provisioned`
+  denies, on both arms. A repeat on a complete organization writes nothing.
+- The body of that door gains `created`. The owner seat passes `decide_assignment`.
+- The sweep logs the type of a refusal and never its text, because the text of
+  the database names the other organization.
 
 **The self-serve seat bound is TEN. Owner-ruled 2026-09-15.** An agent proposed
 fifty and the owner set it, so it is a decision rather than a default now. Every

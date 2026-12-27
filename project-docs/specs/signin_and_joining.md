@@ -1,12 +1,16 @@
 # Sign-in and joining: a person signs in and lands in the right company (WS-SGN)
 
-**Status: ACTIVE for SGN-1 and SGN-2 only, 2026-12-24. The rest is PROPOSED, and it
-waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
+**Status: ACTIVE for SGN-1, SGN-2 and SGN-8 only, 2026-12-27. The rest is PROPOSED,
+and it waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
 built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
 
 SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
+
+Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
+behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
+on the Console provision are not behind the flag (§4.6).
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
@@ -312,10 +316,22 @@ and the gateway checks its signature.
 
 ### 4.6 The operator console
 
-- **Create a customer writes both planes.** Task 6592 plans the gateway door `POST /internal/operator/organizations/{slug}/provision`, over `provision_local_organization`. It is not built at `880e935bcd`. SGN-8 calls it from the create act, so SGN-8 waits for it, or builds it if task 6592 does not. The sweep stays as the repair.
-- **Each deployment names the new act.** Aroh lists its acts in `GATEWAY_OPERATOR_ACTS` (`deploy/gcp/env/app.env.template:117`), so SGN-8 adds the act to that template.
-- **The Console provision gets two checks** that it lacks (`customer_console/main.py:5827-6039`): it refuses a `deleted` or `cancelled` org, and it seats the owner through `decide_assignment`.
-- **The hand doors go OFF.** SGN-9 makes `member_add` an opt-in act, as `member_make_owner` is. Aroh names both acts today (`deploy/gcp/env/app.env.template:117`), and SGN-9 takes both out of that template. §4.8 lists the effect. Assign seat stops adding a member. The code stays for one release as a repair path, then a later slice removes it.
+**SGN-8 is built (2026-12-27). These rules are the code.**
+
+- **Create a customer writes both planes.** The create act runs five steps in this order: the door is configured, the rank, the check of the app, the Console, the app. The code is `operator_console/src/app/api/operator/provision/route.ts`. The flag is `OPERATOR_PROVISION_BOTH_PLANES`.
+- **The gateway door** is `POST /internal/operator/organizations/{slug}/provision` (`gw/routes/operator.py`, `provision_company`). It reads the name and the owner from the Console, and it takes no body. It makes one company and never sweeps.
+- **The door changes no company that exists.** It answers `created: false` when the Console owner is an active owner there. Else it refuses. So it cannot set a removed or suspended owner back to active.
+- **The check** is the same door with `?check=true`. It runs the same SQL in a transaction that it rolls back. It is the only call that can say that an address is in another company.
+- **After the Console write the answer is a 200.** It holds the minted key, which exists nowhere else. When the app does not make the company, the answer says `pending` and the reason.
+- **A customer of another server** gets the Console write only, and the answer says so. The tenant door of this console reaches one gateway.
+- **The sweep stays as the repair.** It shares one function with the door, `create_placed_org` (`auth/console_resolve.py`).
+- **Each deployment names the new act.** `organization_provision` is an opt-in act. Aroh names it in `GATEWAY_OPERATOR_ACTS` (`deploy/gcp/env/app.env.template:124`).
+- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org writes nothing. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
+- **The customer page** shows who joined and who waits, from the billing registry. An owner reads as joined from the create, before the first sign-in.
+
+SGN-9 is not built. Its rule stays the plan:
+
+- **The hand doors go OFF.** SGN-9 makes `member_add` an opt-in act, as `member_make_owner` is. Aroh names both acts today (`deploy/gcp/env/app.env.template:124`), and SGN-9 takes both out of that template. §4.8 lists the effect. Assign seat stops adding a member. The code stays for one release as a repair path, then a later slice removes it.
 
 ### 4.7 Both products, one path
 
@@ -381,8 +397,8 @@ dispatch. Paths: `cp/` is `workbench/control_plane/src/`, `gw/` is
 | G9 | The session token keeps the address and the provider only | `cp/auth.ts:444-457` | The claims reach the gateway, and rung 4 stores the key | SGN-4, rung 4 |
 | G10 | No code compares the domain of a join with `hd` or `tid` | `cp/lib/entraEmailVerified.ts:58-66` | The `directory` proof mode | SGN-4 |
 | G11 | A new company gets 1 seat (Metorite), 25 (Aroh), or 5 only in the operator form | `packages/acb_common/acb_common/settings.py:1264`, `cc/main.py:505`, `workbench/operator_console/src/app/NewCustomer.tsx:56` | 5 on each path | SGN-6 |
-| G12 | The operator create writes the Console only. The sweep makes the org and its owner, later | `workbench/operator_console/src/app/api/operator/provision/route.ts`, `auth/console_resolve.py:1778-1920` | One act, both planes | SGN-8 |
-| G13 | The Console provision has no lifecycle check and no cap check for the owner | `cc/main.py:6033-6039`, `cc/store.py:152-157` | Both checks | SGN-8 |
+| G12 | Closed by SGN-8, behind its flag. With the flag OFF, the operator create writes the Console only, and the sweep makes the org and its owner later | `workbench/operator_console/src/app/api/operator/provision/route.ts`, `auth/console_resolve.py`, `bootstrap_placed_orgs` | One act, both planes | SGN-8 |
+| G13 | Closed by SGN-8. The Console provision had no lifecycle check and no cap check for the owner | `cc/main.py`, `_refuse_existing_org` and `_seat_the_owner` | Both checks | SGN-8 |
 | G14 | Assign seat on Aroh makes a member by hand. Make owner gives a role by hand | `workbench/operator_console/src/app/api/operator/seats/route.ts:118-171`, `gw/routes/operator.py:611-716`, `:834` | OFF, then removed | SGN-9 |
 | G15 | Break-glass has no rank, and on Aroh it is the only operator path | `cc/auth.py:492-518`, `workbench/operator_console/src/lib/makeOwner.ts:80` | A named operator | Rung 8 |
 | G16 | A `deleted` org is terminal. Purge is off on Aroh | `cc/lifecycle.py:162-172`, `gw/routes/operator.py:186-205` | Purge with a rank check | Rung 8 |
@@ -525,7 +541,7 @@ colleague. No operator act names a member.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-8** | 6621 | The create act makes the company in the app at once | HIGH | The door of task 6592, or SGN-8 builds it | One create writes the Console org and the tenant org, with the owner active as owner. A second create writes nothing. A `deleted` or `cancelled` org is refused. The owner seat passes `decide_assignment`. An owner with a row in another company is refused with a clear reason. The Aroh template names the new act. The customer page shows who joined and who waits | `tests/unit/test_operator_provision_both_planes_r8.py` (new, R8), `tests/unit/test_customer_console_lifecycle.py`, `workbench/operator_console/src/lib/provision.test.ts` | `OPERATOR_PROVISION_BOTH_PLANES` | None |
+| **SGN-8** | 6621 | The create act makes the company in the app at once | HIGH | None. SGN-8 built the door | One create writes the Console org and the tenant org, with the owner active as owner. A second create writes nothing. A `deleted` or `cancelled` org is refused. The owner seat passes `decide_assignment`. An owner with a row in another company is refused with a clear reason. The Aroh template names the new act. The customer page shows who joined and who waits | `tests/unit/test_operator_provision_both_planes_r8.py` (new, R8), `tests/unit/test_customer_console_lifecycle.py`, `workbench/operator_console/src/lib/provision.test.ts` | `OPERATOR_PROVISION_BOTH_PLANES` | None |
 | **SGN-9** | 6622 | No operator button makes a member | HIGH | The demo of SGN-8, Q4 | `member_add` joins `OPT_IN_ACTS`. No env template names `member_add` or `member_make_owner`. Assign seat writes a seat count only. The customer page holds no "Make owner" | `tests/unit/test_operator_door.py`, `tests/unit/test_operator_member_add.py`, `workbench/operator_console/src/lib/seatAssign.test.ts` | `GATEWAY_OPERATOR_ACTS` | None |
 
 ### Later rungs, one line each

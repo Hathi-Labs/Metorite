@@ -97,7 +97,16 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   `editor`. The Console makes the person a registry owner first. Then the
   gateway adds the tenant `owner` role. `src/lib/makeOwner.ts` holds the
   rules. Fences: `members/make-owner/route.test.ts` and `makeOwner.test.ts`.
-  A seventh gateway act added here is a defect until a spec says otherwise.
+  SGN-8 added the seventh act on 2026-12-27 (task 6621,
+  `signin_and_joining.md` §4.6). `provisionTenantOrg` makes the company of one
+  Console org, and `checkTenantProvision` is its no-write check.
+  `api/operator/provision` calls both, behind `OPERATOR_PROVISION_BOTH_PLANES`
+  (default OFF). That route reads the caller's rank BEFORE the check, because
+  the check tells whether an address is in use. It needs `editor`. After the Console
+  write the route always answers 200, because that body holds the only copy of
+  the minted key. `src/lib/provision.ts` holds the rules. Fences:
+  `provision/route.test.ts` and `provision.test.ts`.
+  An eighth gateway act added here is a defect until a spec says otherwise.
 - `src/lib/staff.ts` — the **INTERIM** staff-secret gate
   (`OPERATOR_CONSOLE_STAFF_SECRET`), marked for replacement by staff Entra.
   Fails closed when unset.
