@@ -2583,17 +2583,26 @@ async def run_published_workflow(
     }
 
 
-async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
+async def run_summary(
+    run_id: str, *, organization_id: str, reader: str = "",
+) -> dict[str, Any]:
     """Status + outputs for one run of *organization_id* (the polling half).
 
     A run of another org reads as ``no run``: RLS hides the row.
+
+    SHARE-1e: *reader* is the member that the caller verified, never input. The
+    output of a Studio event run takes the cut of ``runs._cut_for`` when that
+    member does not own the app, and when there is no member. ``hidden`` is in
+    the answer only when the cut changed the output.
     """
     org = _require_org(organization_id)
     async with _tenant_session(org) as db:
         row = (
             await db.execute(
                 text(
-                    "SELECT r.status, r.error, r.output, r.workflow_name, "
+                    "SELECT r.id, r.workflow_id, r.version, r.status, r.error, r.output, "
+                    "r.workflow_name, r.started_by, r.trigger_kind, r.run_mode, "
+                    "r.trigger_payload, r.organization_id, r.package_id, "
                     "(SELECT p.reason FROM workflow_run_pauses p "
                     " WHERE p.run_id = r.id AND p.status = 'pending' "
                     " ORDER BY p.created_at DESC LIMIT 1) AS waits_for "
@@ -2607,11 +2616,17 @@ async def run_summary(run_id: str, *, organization_id: str) -> dict[str, Any]:
     status = row.status
     if status == "running" and hub_for(run_id) is None:
         status = "failed"
+    from gateway.routes.workflows.runs import _cut_for  # late: runs imports service
+
+    output = parse_jsonb(row.output, None)
+    cut = await _cut_for(row, reader.strip().lower())
+    shown = output if cut is None else cut.copies(output)
     return {
         "run_id": run_id,
         "workflow_name": row.workflow_name,
         "status": status,
         "error": row.error,
-        "output": parse_jsonb(row.output, None),
+        "output": shown,
+        **({"hidden": True} if shown != output else {}),
         **({"waits_for": row.waits_for} if status == "paused" else {}),
     }

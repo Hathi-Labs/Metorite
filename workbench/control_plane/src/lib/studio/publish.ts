@@ -162,16 +162,19 @@ export async function publishDraft(
  * With *ahead* (STU-MCP S3d) nothing is live yet, and it gives the words of the page for a table. */
 export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
   const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
+  // BRAIN-9d and BRAIN-9c. One line for each record type.
+  const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
+    `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${ahead ? key : cleanName(key)}»`).join(", ")} in «${ahead ? ahead(o) : cleanName(o)}»`);
+  const others = [
+    ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
+    ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+  ];
   if (ahead) {
-    // BRAIN-9d and BRAIN-9c. One line for each record type.
-    const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
-      `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${ahead(o)}»`);
     return [
       ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
       ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
       ...raw(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}» in the AI chat too.`),
-      ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
-      ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+      ...others,
       ...copyBlockedLines(sync.copy_blocked, ahead),
     ];
   }
@@ -181,6 +184,7 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
     ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
     ...rows(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${role}»`} reads the field «${key}» in «${o}» in the AI chat too now.`),
+    ...others,
     ...copyBlockedLines(sync.copy_blocked),
   ];
 }

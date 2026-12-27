@@ -148,7 +148,9 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def connection_dict(conn: store.Connection, count: int) -> dict[str, Any]:
+def connection_dict(
+    conn: store.Connection, count: int, *, asks_more: bool = False,
+) -> dict[str, Any]:
     return {
         "id": conn.id,
         "provider": connections.PROVIDER_WORDS.get(conn.provider, conn.provider),
@@ -160,6 +162,7 @@ def connection_dict(conn: store.Connection, count: int) -> dict[str, Any]:
         "push_tasks": connections.push_tasks_enabled(conn),
         "entry_count": count,
         "calendars": calendar_choices(conn),
+        "asks_more": asks_more,  # OB-16c: the panel shows before this Reconnect
     }
 
 
@@ -225,7 +228,8 @@ async def list_connections(user: UserContext = Depends(get_current_user)) -> dic
             available[word] = {"available": False}
     return {"enabled": True, "providers": available,
             "multi_account": multi, "account_limit": MAX_ACCOUNTS if multi else 1,
-            "connections": [connection_dict(c, counts.get(c.id, 0)) for c in rows],
+            "connections": [connection_dict(c, counts.get(c.id, 0),
+                                            asks_more=_asks_more(c, org, me)) for c in rows],
             "mailbox_offers": offers[:MAX_OFFERS]}
 
 
@@ -307,6 +311,12 @@ def _needs_consent(conn: store.Connection, org: str, me: str) -> bool:
     scope (MEET-1, ``needs_permission``)."""
     if conn.status != store.STATUS_CONNECTED:
         return True
+    return _asks_more(conn, org, me)
+
+
+def _asks_more(conn: store.Connection, org: str, me: str) -> bool:
+    """True when the consent page asks for a scope that this grant lacks: the
+    org may send invites, and the member connected Google before that."""
     return (conn.provider == ROWS["google"] and flags.send_invites_allowed(org, me)
             and not google_can_send(conn.scopes))
 

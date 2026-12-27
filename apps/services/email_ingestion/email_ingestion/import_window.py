@@ -18,6 +18,12 @@ This module is the ONE owner of four rules. Do not copy them:
   later of ``import_since`` and ``now - max_days``. A row with
   ``import_since`` NULL connected before EM-T6, and ``now - max_days`` alone
   binds it.
+* **An import that is not finished (WS-17 EM-T6g part A, D-EM-83).** Its
+  ``max_days`` count from the day of the choice, and not from now (owner,
+  2026-12-27). So an import that stood still reads down to the chosen start.
+  :func:`choice_anchor` is the ONE owner of that day, and
+  :func:`sync_floor` takes it as ``anchor``. Only a first import and a
+  history run pass one. The recurring sweep and each member act never do.
 * **The start (WS-MIQ MIQ-9s, D-EM-82).** :func:`held_from` says how far back
   the imported mail goes with no gap. It is not ``import_since``: that is the
   date that was asked for, and an import that runs did not reach it yet.
@@ -59,6 +65,7 @@ __all__ = [
     "HeldFrom",
     "below_floor",
     "ceiling",
+    "choice_anchor",
     "first_connect_columns",
     "held_from",
     "history_cut_sql",
@@ -85,6 +92,12 @@ DEFAULT_IMPORT_MONTHS = 1
 #: older than this many days (D-EM-10, D-EM-54). It is a named constant, and
 #: it no longer comes from ``MAX_IMPORT_MONTHS`` (§14.4.5 item 1).
 CEILING_DAYS = 180
+
+#: The margin of a floor that counts from the day of the choice. A connect
+#: counts ``import_since`` in Python a moment before the database writes
+#: ``created_at``, and a custom start is a whole day. Without it, the import
+#: ends some seconds or hours above the start that the member chose.
+CHOICE_MARGIN = timedelta(days=1)
 
 #: The longest window that a member can choose: 24 months of 30 days
 #: (D-EM-56). Only ``window_policy.window_max_days`` gives it.
@@ -157,14 +170,35 @@ def first_connect_columns(
     }
 
 
+def choice_anchor(row: Any, now: datetime | None = None) -> datetime | None:
+    """The day from which the window of an import that is not finished counts
+    (WS-17 EM-T6g part A, owner answer of 2026-12-27 on task 6929).
+
+    ``row`` is an ``email_accounts`` row, read with ``getattr``. The day is
+    ``window_chosen_at``, else ``created_at``, because a first connect writes
+    no ``window_chosen_at``. It is never in the future.
+
+    None says "count from now". A row with ``import_since`` NULL made no
+    choice, so an old ``created_at`` must not open its floor. A new range of
+    an IMAP mailbox writes ``import_since`` only, so its day can be too early.
+    That is harmless, because ``import_since`` always binds."""
+    if getattr(row, "import_since", None) is None:
+        return None
+    chosen = getattr(row, "window_chosen_at", None) or getattr(
+        row, "created_at", None)
+    return None if chosen is None else min(_aware(chosen), _now(now))
+
+
 def sync_floor(
     *,
     since: datetime | None,
     import_since: datetime | None,
     now: datetime | None = None,
     max_days: int = CEILING_DAYS,
+    anchor: datetime | None = None,
 ) -> datetime:
-    """The floor of one sync. It is never older than ``now - max_days``.
+    """The floor of one sync. With no ``anchor`` it is never older than
+    ``now - max_days``.
 
     ``since`` is the explicit floor of a member act, or ``None``. With no
     ``since``, the choice of the member (``import_since``) binds. With neither,
@@ -173,8 +207,14 @@ def sync_floor(
     ``max_days`` is ``CEILING_DAYS`` by default. A caller passes
     ``window_policy.window_max_days(row)`` and never a number of its own
     (§14.4.5 item 1).
+
+    ``anchor`` is :func:`choice_anchor` of the mailbox, and only an import
+    that is not finished passes it. The floor is then never older than
+    ``anchor - max_days - 1 day``, so it does not roll.
     """
     top = _now(now) - timedelta(days=max_days)
+    if anchor is not None:
+        top = _aware(anchor) - timedelta(days=max_days) - CHOICE_MARGIN
     chosen = since if since is not None else import_since
     if chosen is None:
         return top
