@@ -76,6 +76,7 @@ from acb_skills import team_chat_tools as tc
 from acb_skills import tool_packs as tp
 from gateway.team_channels import chat_messages
 
+from tests.unit._held_lock import LIMIT_MS, held_lock
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401 (fixtures)
     _DB_GATE,
@@ -535,16 +536,24 @@ async def test_a_search_that_stopped_early_leads_to_the_message(ns, gateway, mon
 
 
 async def test_a_search_of_many_one_letter_words_says_what_to_do(ns, gateway, monkeypatch) -> None:  # noqa: F811
-    """The route gives a 503 ``search_timeout`` for it. The limit here is so
-    short that each search reaches it."""
+    """The route gives a 503 ``search_timeout`` for it. The search statement
+    also reads ``pm_tasks``, and another session holds a lock on it, so the
+    search waits until it reaches its limit. The tool reads the messages before
+    the search with no limit, so a lock on the messages does not fit here."""
     chat = await _group(ns, "asha", title="Dispatch")
-    await _fill(ns, chat, [_msg(f"k{i}", _noon(5) + timedelta(seconds=i), "x " * 4_000)
-                           for i in range(400)])
-    monkeypatch.setattr(chat_messages, "SEARCH_TIMEOUT_MS", 1)
+    await _fill(ns, chat, [_msg("k0", _noon(5), "x " * 4_000)])
+    monkeypatch.setattr(chat_messages, "SEARCH_TIMEOUT_MS", LIMIT_MS)
+    real_found = chat_messages.found_sql
+
+    def gated(**shape: Any) -> str:
+        return f"SELECT x.* FROM (SELECT count(*) FROM pm_tasks) g CROSS JOIN ({real_found(**shape)}) x"
+
+    monkeypatch.setattr(chat_messages, "found_sql", gated)
     letters = " ".join("abcdefghijklmnopqrstuvwxyz0123456789")
     sid = _chat(ns, "asha")
-    assert await _ask(ns, "asha", "search_team_chats", sid, words=letters) == (
-        tc.refusal("search_timeout"))
+    with held_lock(ns.p.admin_engine, "pm_tasks"):
+        assert await _ask(ns, "asha", "search_team_chats", sid, words=letters) == (
+            tc.refusal("search_timeout"))
     assert _used(ns, sid)
 
 

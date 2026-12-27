@@ -3311,6 +3311,37 @@ class TestALateFile:
         stats = await self._run(w)
         assert (stats.late, stats.drops["files_left_out"], len(w.fetched)) == (1, 0, 4)
 
+    async def test_five_orders_in_five_pdfs(self, w, monkeypatch):
+        """MIQ-9q (task 6740), through the real job, the real parse, the real route and the
+        real tool. The total holds 3 of the 5 orders, and the answer names the mail."""
+        self._flag(monkeypatch, "")
+        model = Model(monkeypatch)
+
+        async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            line = re.search(r"Purchase order (PO-\d+) for (INR [\d,]+)", messages[-1]["content"])
+            return {"facts": [] if line is None else [{
+                "type": "purchase_order", "quote": line[0], "ref": line[1], "amount": line[2],
+                "due_on": None, "direction": "receivable"}]}, "", name
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+
+        async def _bytes(db, row, **_kw):
+            n = int(row.filename[3])
+            return SimpleNamespace(row=row, stopped=None, content=pdf(
+                [f"Purchase order PO-{n} for INR {n},000"]))
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body="Five new orders.")
+        for n in range(1, 6):
+            self._add_file(w, mid, name=f"po-{n}.pdf")
+        stats = await self._run(w)
+        assert (stats.facts, stats.drops["files_left_out"], len(model.calls)) == (3, 2, 4)
+        assert self._refs(w) == ["PO-1", "PO-2", "PO-3"]
+        out = (await TestTheStoredText._answer(w, monkeypatch)).splitlines()
+        assert "• INR receivable: 6000.00 (3 facts)" in out
+        [line] = [x for x in out if x.startswith("1 mail of these facts has more files")]
+        assert f": [mail with 5 files](/email?email={mid}). " in line
+        assert (await self._run(w)).read == 0
+
     async def test_the_late_files_of_another_mailbox(self, w, monkeypatch):
         """Two mailboxes of one organization. The count, the estimate and the
         batch of one never see the late files of the other. The read of the files
