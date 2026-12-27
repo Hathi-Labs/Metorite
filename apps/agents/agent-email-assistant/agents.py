@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
-from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
+from acb_common.paging import bounds, first_names, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     PROVIDER_DID_NOT_ANSWER,
@@ -3608,8 +3608,8 @@ def _insight_import_start(data: dict[str, Any]) -> list[str]:
         named.append(f"{address} ({', '.join([*parts, *([state] if state else [])])})")
     if not named:
         return []
-    more = len(named) - _INSIGHT_STARTS_MAX
-    which = ", ".join(named[:_INSIGHT_STARTS_MAX]) + (f", and {more} more" if more > 0 else "")
+    shown, more = first_names(named, _INSIGHT_STARTS_MAX)
+    which = ", ".join(shown) + (f", and {more} more" if more else "")
     return [
         f"The imported mail starts later than this period: {which}. "
         f"Mail {'before these days' if dated else 'of this period'} can be missing, so a "
