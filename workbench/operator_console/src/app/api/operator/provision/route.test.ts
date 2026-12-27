@@ -53,6 +53,7 @@ vi.mock("@/lib/route", async (importOriginal) => {
   return { ...real, gate: () => gate() };
 });
 
+import { UNREADABLE } from "@/lib/provision";
 import { POST } from "./route";
 
 const OWNER = "ana@acme.test";
@@ -66,6 +67,8 @@ const FORM = {
 // Low entropy on purpose (`provision.test.ts` says why).
 const KEY = { prefix: "cc_live_fixture", token: "cc_live_fixture_notarealsecret" };
 const CREATED = { organization_id: "o1", slug: "acme", created: true, key: KEY };
+
+const HTML = "<html><body><h1>Bad gateway</h1></body></html>";
 
 const post = (body: unknown = FORM) =>
   POST(
@@ -192,6 +195,30 @@ describe("with the flag on", () => {
     expect(calls).toEqual(["session", "check"]);
   });
 
+  it("shows the refusal of a second owner, and writes nothing", async () => {
+    // The text is the gateway's (`_check_provision`, reason `owner_is_another`).
+    const message =
+      "The billing registry names another owner for this customer. Open the " +
+      "customer to see its owner, and use that address.";
+    checkTenantProvision.mockResolvedValue(
+      answers(409, { detail: { reason: "owner_is_another", message } }),
+    );
+    const res = await post();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe(`${message} This create changed nothing.`);
+    expect(calls).toEqual(["session", "check"]);
+  });
+
+  for (const status of [200, 404, 502]) {
+    it(`never shows an HTML ${status} of the check, and stops there`, async () => {
+      checkTenantProvision.mockResolvedValue(answers(status, HTML));
+      const res = await post();
+      expect(res.status).toBe(status === 404 ? 404 : 502);
+      expect((await res.json()).error).toBe(`${UNREADABLE} This create changed nothing.`);
+      expect(calls).toEqual(["session", "check"]);
+    });
+  }
+
   for (const [name, mock] of [
     ["a 503", () => checkTenantProvision.mockResolvedValue(answers(503, { detail: "x" }))],
     ["a 204", () => checkTenantProvision.mockResolvedValue(answers(204, ""))],
@@ -258,6 +285,16 @@ describe("the minted key survives each failure of the app", () => {
         tenant: { state: "pending", reason },
       });
       expect(calls.filter((c) => c === "tenant")).toHaveLength(tries);
+    });
+  }
+
+  for (const status of [200, 502]) {
+    it(`an HTML ${status} is pending with a fixed sentence, never "made"`, async () => {
+      provisionTenantOrg.mockResolvedValue(answers(status, HTML));
+      expect(await (await post()).json()).toEqual({
+        ...CREATED,
+        tenant: { state: "pending", reason: UNREADABLE },
+      });
     });
   }
 

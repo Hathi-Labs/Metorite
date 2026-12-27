@@ -1022,6 +1022,17 @@ async def _check_provision(slug: str, org: dict[str, Any] | None,
         raise HTTPException(status_code=400, detail="A valid owner email is required.")
     if org is not None and org.get("provisionable") is not True:
         raise _not_provisionable()
+    # The write makes the company for the owner of the ROSTER. An org can hold
+    # two owners, and the roster names the first one. So a typed second owner
+    # stops here: the write would seat the first one, and the form would name
+    # the second.
+    named = str((org or {}).get("owner_email") or "").strip()
+    if named and named.lower() != owner.lower():
+        raise _provision_refused(
+            "owner_is_another",
+            "The billing registry names another owner for this customer. Open "
+            "the customer to see its owner, and use that address.",
+        )
     existing = await _existing_org_of(slug, owner)
     if existing is None:
         await provision_local_organization(
@@ -1110,7 +1121,8 @@ async def provision_company(
     and rolls it back, so a refusal here stops the act before either plane
     changes. It gives no 404 for the roster, because the Console org does not
     exist yet. It still reads the roster, so a deployment key without the
-    ``provision`` capability stops the act too. A fault is a 503 and never an
+    ``provision`` capability stops the act too. When the roster names an owner,
+    the typed address must be that owner, or the answer is 409. A fault is a 503 and never an
     "eligible".
     """
     _require_operator_token(x_operator_token, "organization_provision")

@@ -290,11 +290,19 @@ class ConsoleProvisionRefused(Exception):
 
 
 class ConsoleProvisionSlugTaken(ConsoleProvisionRefused):
-    """The Console answered 409: another org holds this slug. Permanent.
+    """The Console answered a bare 409, "slug unavailable". Permanent.
 
-    Task 6336 (Fault 2). The deployment-key arm answers 409 "slug unavailable"
-    when the slug is placed on another box, or has an owner who is not this
-    request's owner. The class docstring of :class:`ConsoleProvisionUnavailable`
+    Task 6336 (Fault 2). The deployment-key arm answers it when the slug is
+    placed on another box, or has an owner who is not this request's owner.
+
+    ⚠️ Since SGN-8 the same 409 also means that THIS customer left (its Console
+    state is ``cancelled`` or ``deleted``), or that no seat is free for the
+    owner. The wire does not say which one, on purpose: a split answer tells a
+    stranger about another org. So this type is never a reason to rename or
+    remove a tenant org that exists. A cancelled customer still has its export
+    window there.
+
+    The class docstring of :class:`ConsoleProvisionUnavailable`
     said a fresh slug cannot meet that. It can: a tenant slug is unique only on
     its own box, and a Console org of another tenant can hold the same slug. The
     signup route answers ``SlugTaken`` and removes the tenant org it made, so no
@@ -633,7 +641,7 @@ async def _post_provision(
     # distinct type the reconciler counts as REFUSED and reports, rather than
     # burying at warning level in a retry loop nobody reads.
     if response.status_code == 409:
-        raise ConsoleProvisionSlugTaken("HTTP 409: the slug is held by another org")
+        raise ConsoleProvisionSlugTaken("HTTP 409: slug unavailable")
     if response.status_code in (400, 422):
         raise ConsoleProvisionRefused(
             f"HTTP {response.status_code}: {response.text[:200]}"
@@ -1654,7 +1662,9 @@ async def reconcile() -> ReconcileSummary:
             # summary's fields are the operator's, not a taxonomy; the LOG is
             # what distinguishes the two, and it is the thing somebody reads.
             # Task 6336: a 409 (`ConsoleProvisionSlugTaken`) arrives here too.
-            # Then another Console org holds the slug, and the detail says so.
+            # The Console gives one bare answer for several causes, so the
+            # detail names them and orders no act on the tenant org (SGN-8): for
+            # a cancelled customer that org is their own, in its export window.
             summary["unavailable"] += 1
             taken = isinstance(exc, ConsoleProvisionSlugTaken)
             _log.error(
@@ -1662,9 +1672,10 @@ async def reconcile() -> ReconcileSummary:
                 slug=slug, error=str(exc)[:200],
                 cause="slug_taken" if taken else "shape",
                 detail=(
-                    "another Console org holds this slug (409), and the "
-                    "Console will refuse it on every future pass. A human has "
-                    "to rename or remove the tenant org"
+                    "the Console refuses this slug (409): another org holds "
+                    "it, or this customer left, or no seat is free for the "
+                    "owner. Read the org on the Console before any act, and "
+                    "change nothing in the app"
                     if taken else
                     "the Console refused this org's SHAPE and will refuse it "
                     "on every future pass — a human has to fix the row"

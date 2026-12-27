@@ -96,7 +96,7 @@ export async function POST(request: Request): Promise<Response> {
     if (refusal !== null) return own(403, refusal);
 
     const check = await answer(() => checkTenantProvision(form.slug, form));
-    if (check.status !== 200) {
+    if (!said(check, (b) => b.eligible === true)) {
       const refused = check.status >= 400 && check.status < 500;
       return json(refused ? check.status : 502, {
         error: `${sentence(refusalWordsOf(check.body))} This create changed nothing.`,
@@ -127,7 +127,7 @@ const DOOR_UNCONFIGURED =
 const DOOR_DEADLINE_MS = 10_000;
 
 /** The gateway writes some refusals with no full stop. */
-const sentence = (said: string) => (/[.!?]$/.test(said) ? said : `${said}.`);
+const sentence = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);
 
 function own(status: number, error: string): Response {
   return json(status, { error, refused_by: OWN_REFUSAL });
@@ -139,6 +139,13 @@ function parseOr(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** Did the app answer 200 with the words that we wait for? A proxy can answer
+ *  200 with an HTML page, and that is not a yes. */
+function said(r: ConsoleResult, yes: (body: Record<string, unknown>) => boolean): boolean {
+  const body = r.status === 200 ? parseOr(r.body) : null;
+  return typeof body === "object" && body !== null && yes(body as Record<string, unknown>);
 }
 
 /** Run one call of the app. A throw or a late answer reads as a 502. */
@@ -168,7 +175,7 @@ async function makeCompany(form: ProvisionForm): Promise<TenantOutcome> {
   try {
     let door = await answer(() => provisionTenantOrg(form.slug));
     if (door.status >= 500) door = await answer(() => provisionTenantOrg(form.slug));
-    if (door.status === 200) return { state: "made" };
+    if (said(door, (b) => typeof b.created === "boolean")) return { state: "made" };
     return { state: "pending", reason: sentence(refusalWordsOf(door.body)) };
   } catch {
     return { state: "pending", reason: "The app did not answer." };

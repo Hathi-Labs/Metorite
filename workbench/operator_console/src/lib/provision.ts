@@ -185,8 +185,14 @@ export function refusalWords(body: unknown): string {
   return "no reason was given";
 }
 
-export const refusalWordsOf = (text: string): string =>
-  refusalWords(parse(text) ?? text);
+//: For an HTML page of a proxy, or any other body that is not JSON. The raw
+//: text is never shown: it is not for the operator, and it can be a full page.
+export const UNREADABLE = "The server gave an answer that this console cannot read.";
+
+export const refusalWordsOf = (text: string): string => {
+  const body = parse(text);
+  return body === null ? UNREADABLE : refusalWords(body);
+};
 
 function parse(text: string): unknown {
   try {
@@ -209,14 +215,16 @@ export type JoinSplit = { joined: string[]; waiting: WaitingRow[] };
  * list, because no step of theirs is open. An unknown status is left out too.
  *
  * ⚠️ The registry marks an OWNER active at the create, before the first
- * sign-in. The panel says so.
+ * sign-in. It can also keep a person `invited` after a sign-in, because on Aroh
+ * no sign-in writes the registry. So the label never says "not signed in", and
+ * the panel says both facts.
  */
 export function joinSplit(members: MemberRow[]): JoinSplit {
   const joined: string[] = [];
   const waiting: WaitingRow[] = [];
   for (const m of members) {
     if (m.status === "invited") {
-      waiting.push({ email: m.email, why: "Invited, not signed in yet" });
+      waiting.push({ email: m.email, why: "Invited" });
     } else if (m.status === "active") {
       if (isSeated(m)) joined.push(m.email);
       else waiting.push({ email: m.email, why: "Member with no seat" });

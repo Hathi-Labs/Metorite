@@ -387,6 +387,77 @@ async def test_an_owner_of_another_company_is_refused_before_any_write(world, ca
     assert world.owners(theirs) == [(owner, "active")]
 
 
+class _Log:
+    """Keeps each line of a structlog logger, with every field."""
+
+    def __init__(self) -> None:
+        self.lines: list[tuple[str, dict]] = []
+
+    def __getattr__(self, _level):
+        return lambda event, **kw: self.lines.append((event, kw))
+
+    def of(self, event: str) -> list[dict]:
+        return [kw for ev, kw in self.lines if ev == event]
+
+
+@r8
+@pytest.mark.parametrize("name", ["OwnerBelongsElsewhere", "SlugOwnedByAnother"])
+async def test_no_log_line_holds_the_text_of_a_refusal(world, monkeypatch, name) -> None:
+    """The text of ``P1001`` holds the other company's id. A test through the
+    database cannot see a leak here, because row security hides that text. So
+    this one raises each refusal with a secret in it."""
+    from acb_auth import console_resolve
+    from acb_common import provisioning
+    from gateway.routes import operator as op
+
+    secret = f"org {uuid.uuid4()}"
+
+    async def refuse(*_a, **_k):
+        raise getattr(provisioning, name)(f"already belongs to {secret}")
+
+    door, sweep = _Log(), _Log()
+    monkeypatch.setattr(op, "_log", door)
+    monkeypatch.setattr(console_resolve, "_log", sweep)
+    monkeypatch.setattr(op, "provision_local_organization", refuse)
+    monkeypatch.setattr(provisioning, "provision_local_organization", refuse)
+    owner, slug = _owner(), _slug()
+    checked = await world.check(slug, owner)
+    world.create_on_console(slug, owner)
+    written = await world.door(slug)
+    summary = await world.sweep()
+
+    assert (checked.status_code, written.status_code, summary.refused) == (409, 409, 1)
+    assert [kw["error"] for kw in door.of("operator_provision_refused")] == [name, name]
+    assert [kw["error"] for kw in sweep.of("console_resolve.bootstrap_refused")] == [name]
+    said = f"{checked.text}{written.text}{door.lines}{sweep.lines}"
+    assert secret not in said
+
+
+@r8
+async def test_a_second_owner_of_the_customer_is_refused_by_the_check(world) -> None:
+    """The write takes the owner of the roster, and the form names the typed one.
+    So a typed second owner stops before any write (SGN-8 review)."""
+    first, second, slug = _owner("first"), _owner("second"), _slug()
+    world.create_on_console(slug, first)
+    world.console_sql(
+        "WITH p AS (INSERT INTO user_identity (email) VALUES (:e) RETURNING id) "
+        "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+        "SELECT o.id, p.id, 'owner', 'active' FROM organization o, p WHERE o.slug = :s",
+        e=second, s=slug)
+    before = world.snapshot()
+
+    r = await world.check(slug, second)
+
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["reason"] == "owner_is_another"
+    assert first not in r.text, "the refusal named the other owner"
+    assert world.snapshot() == before
+    # The owner of the roster passes, in any case, and the write is for them.
+    assert (await world.check(slug, first.upper())).status_code == 200
+    assert (await world.door(slug)).json()["created"] is True
+    assert world.owners(slug) == [(first, "active")]
+
+
 class _Orig(Exception):
     def __init__(self, message: str, sqlstate: str) -> None:
         super().__init__(message)

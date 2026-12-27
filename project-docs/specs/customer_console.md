@@ -5257,6 +5257,9 @@ overrule any numbered item)*:
    (`_undo_tenant_org`), and the founder resubmits. Fences:
    `test_signup_provision_route.py::TestTheTenantPlaneConverges` and
    `test_signup_reconciler.py::TestSignupConsoleFailureLeavesMarkerNull`.
+   ⚠️ Since SGN-8 the same bare 409 also means that the customer left, or that
+   no seat is free for the owner. So the reconciler tells a person to read the
+   Console first. It orders no act on the tenant org.
 
    ⚠️ **Adjudicated 2026-08-19 (D46.6, after slice 4's NO-GO
    audit): the provision route has TWO arms, and each ticket owns exactly

@@ -20,7 +20,8 @@ import { brand, signInPlace } from "@/lib/brand";
 // the list where the new org now appears (provision grants Core seats + a trial
 // sub + placement, so it is immediately manageable via the detail page).
 
-type Result = { ok: boolean; text: string } | null;
+/** `ours`: the words are this page's own, not the body of an answer. */
+type Result = { ok: boolean; text: string; ours?: true } | null;
 
 // ⚠️ Must not THROW: submit() flips a busy flag around the await, and a
 // rejected fetch would leave "Creating…" on screen forever with no message.
@@ -36,6 +37,7 @@ async function post(path: string, body: unknown): Promise<Result> {
   } catch {
     return {
       ok: false,
+      ours: true,
       text: "no answer — the network dropped before the Console replied. Check the customer list before retrying: the create may or may not have landed.",
     };
   }
@@ -244,9 +246,19 @@ export default function NewCustomer({
             behind CONSOLE_BOOTSTRAP_ENABLED, off by default, and unreadable
             from this app by construction. The success panel carries the symptom
             and the remedy; this paragraph must not undo it. */}
-        Creates the company with its owner and seats on the billing registry,
-        and starts a free trial. Safe to retry — creating the same
-        company twice converges on one.
+        {bothPlanes && deploymentLabel.trim() === defaultDeploymentLabel ? (
+          <>
+            Creates the company in the app and on the billing registry, with its
+            owner and seats, and starts a free trial. Safe to retry — creating
+            the same company twice converges on one.
+          </>
+        ) : (
+          <>
+            Creates the company with its owner and seats on the billing registry,
+            and starts a free trial. Safe to retry — creating the same
+            company twice converges on one.
+          </>
+        )}
       </p>
 
       <label htmlFor="nc-name">Company name</label>
@@ -348,7 +360,7 @@ export default function NewCustomer({
         <div className="result err">
           Could not create the customer.
           {"\n"}
-          {refusalWordsOf(result.text)}
+          {result.ours ? result.text : refusalWordsOf(result.text)}
         </div>
       )}
       {result && !result.ok && !bothPlanes && (

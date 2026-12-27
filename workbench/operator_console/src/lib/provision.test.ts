@@ -21,6 +21,7 @@ import {
   readProvisionForm,
   refusalWordsOf,
   tenantOutcomeFrom,
+  UNREADABLE,
 } from "./provision";
 
 const SRC = join(__dirname, "..");
@@ -213,8 +214,12 @@ describe("refusalWordsOf", () => {
     expect(said({ detail: { reason: "seat_cap_exceeded" } })).toContain("Every seat");
     expect(said({ detail: [{ msg: "slug is bad" }] })).toBe("slug is bad");
     expect(said({ detail: [] })).toBe("no reason was given");
-    expect(refusalWordsOf("<html>502</html>")).toBe("<html>502</html>");
-    expect(refusalWordsOf("")).toBe("no reason was given");
+  });
+
+  it("never shows a body that is not JSON", () => {
+    for (const raw of ["<html><h1>502 Bad Gateway</h1></html>", "", "upstream error"]) {
+      expect(refusalWordsOf(raw), raw).toBe(UNREADABLE);
+    }
   });
 });
 
@@ -242,8 +247,8 @@ describe("joinSplit — who joined, and who waits", () => {
       joined: ["owner@acme.test"],
       waiting: [
         { email: "noseat@acme.test", why: "Member with no seat" },
-        { email: "asked@acme.test", why: "Invited, not signed in yet" },
-        { email: "held@acme.test", why: "Invited, not signed in yet" },
+        { email: "asked@acme.test", why: "Invited" },
+        { email: "held@acme.test", why: "Invited" },
       ],
     });
   });
@@ -264,11 +269,16 @@ describe("the two surfaces stay behind the flag", () => {
     expect(panel).not.toMatch(/<button|<form|<input|fetch\(|onClick/);
     expect(panel).toContain("From the billing registry");
     expect(panel).toContain("before the first sign-in");
+    expect(panel).toContain("can still read as invited here");
   });
 
   it("reads the flag on the server and defaults the form to off", () => {
     expect(read("page.tsx")).toContain("bothPlanes={provisionBothPlanes()}");
     expect(COMPONENT).toContain("bothPlanes = false");
     expect(COMPONENT).toContain("bothPlanes && result ? tenantOutcomeFrom(");
+    // The intro names both writes only when the create does both.
+    expect(COMPONENT).toMatch(
+      /bothPlanes && deploymentLabel\.trim\(\) === defaultDeploymentLabel \? \(\s*<>\s*Creates the company in the app and on the billing registry/,
+    );
   });
 });

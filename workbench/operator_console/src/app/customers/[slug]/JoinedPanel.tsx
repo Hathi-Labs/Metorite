@@ -28,7 +28,8 @@ export default function JoinedPanel({
         <h2>Who joined, who waits</h2>
         <p>
           From the billing registry, not from the app. An owner reads as joined
-          from the create, before the first sign-in.
+          from the create, before the first sign-in. A person who is in the app
+          can still read as invited here.
         </p>
       </div>
       {membersError ? (
