@@ -70,6 +70,7 @@ from gateway.routes.email.core import (
     router,
     signed_in_provider,
 )
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -90,12 +91,8 @@ _DOMAIN_MIN_DOMINANCE = 0.9
 # Free-mail and other shared domains where "same domain" implies nothing about
 # the sender — consensus there would tar every personal contact with whatever
 # category one newsletter from the same host happened to get.
-_SHARED_DOMAINS = {
-    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
-    "yahoo.com", "yahoo.co.uk", "icloud.com", "me.com", "aol.com",
-    "proton.me", "protonmail.com", "gmx.com", "mail.com", "zoho.com",
-    "qq.com", "163.com", "126.com", "yandex.ru", "msn.com",
-}
+# The one list, never a copy (task 6670). `learning.py` reads this name.
+_SHARED_DOMAINS = CONSUMER_DOMAINS
 
 # The sweep pages through the mailbox until it runs out of uncategorized mail.
 # _MAX_SWEEP is a runaway backstop, not a product limit: a cap low enough to
