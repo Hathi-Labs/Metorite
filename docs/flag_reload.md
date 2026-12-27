@@ -2276,6 +2276,10 @@ server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
+Task 6815 (item 38): in the member's own WhatsApp turn, the reads of mail and of a
+connected system work together. Each change stays blocked there. It needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`.
+
 PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
@@ -2464,8 +2468,10 @@ asks it at the start of each run, so a reload applies to the next run. The route
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
-tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
-pack is off, or where the member has an MCP server or an API connection. Any
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
+pack is off, its module does not load, a covered org, or the member has an MCP server or an API
+connection. A check of the last case that fails counts as yes. With `PERM_READ_GRANT_ORGS` on
+too, the last case does not keep it (task 6815). Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
