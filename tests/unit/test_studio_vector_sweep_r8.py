@@ -72,6 +72,7 @@ class Redis:
         self.store: dict[str, Any] = {}
         self.ttl: dict[str, int] = {}
         self.fail = False
+        self.no_count = False
 
     def _check(self) -> None:
         if self.fail:
@@ -88,6 +89,8 @@ class Redis:
 
     async def incr(self, name: str, amount: int = 1) -> int:
         self._check()
+        if self.no_count:
+            raise ConnectionError("down")
         self.store[name] = int(self.store.get(name, 0)) + amount
         return self.store[name]
 
@@ -283,8 +286,7 @@ def _spec_level(w: Any, key: str, level: str) -> None:
 def test_r8_only_a_normal_text_that_the_live_version_opts_in_goes_out(s) -> None:
     """Done when 5. The live manifest names each field, so only the stored level can stop one.
     ``odd`` has a level that this code does not know. Mutation: drop the level of
-    ``_VECTOR_FIELD`` -> red. Mutation: test ``<> 'restricted'`` there -> red. Mutation: send the
-    keys of the manifest with no ``vector_fields`` -> the statement still refuses them."""
+    ``_VECTOR_FIELD`` -> red. Mutation: test ``<> 'restricted'`` there -> red. """
     w = s.w
     _run(w, lambda: _clear(w))
     _run(w, lambda: _publish_with(w, _opt("title", more=_secrets)))
@@ -306,8 +308,7 @@ def test_r8_an_object_outside_shell_search_sends_nothing(s) -> None:
 
 @pytest.mark.parametrize("between", ["level", "edit", "pause", "archive", "version", "owner", "flag"])
 def test_r8_the_texts_are_read_again_right_before_the_call(s, between: str) -> None:
-    """The scan ends, and then the state changes, before the call. Mutation: give ``_ask`` the
-    texts of the scan -> red for ``level``. Mutation: drop one test of ``_READ_TEXTS_SQL``, or the
+    """The scan ends, and then the state changes, before the call. Mutation: drop one test of ``_READ_TEXTS_SQL``, or the
     ``search_meaning_on`` of ``_ask`` -> red for its case."""
     w, real = s.w, sweep._count_request
     apps = "UPDATE apps SET {} WHERE id = CAST(:p AS uuid)"
@@ -417,7 +418,9 @@ def test_r8_a_long_text_is_cut_and_its_md5_is_of_the_whole_text(s) -> None:
     w, long = s.w, "  " + "x" * 2_000 + "tail"
     _run(w, lambda: _publish_with(w, _opt("body", more=_body)))
     rid = _run(w, lambda: _add(w, body=long))
-    blank = _run(w, lambda: _add(w, body="\u00a0\u2003 "))
+    blank = _run(w, lambda: _add(w, body="x"))
+    _admin(w, "UPDATE studio_records SET data = jsonb_set(data, '{body}', to_jsonb(CAST(:v AS text))) "
+              "WHERE id = CAST(:r AS uuid)", v="\u00a0\u2003 ", r=blank)
     _tick(s)
     assert s.door.texts == ["x" * 2_000]
     assert _rows(w)[rid, "body"][0] == _md5(long)
@@ -463,8 +466,7 @@ def test_r8_a_paused_app_keeps_its_rows_less_each_stale_one_and_sends_nothing(s)
     """Rule 1 of the review, and "Done when" 7. A member erases one text and changes no other. The
     app goes on, and only the new text goes out. Mutation: skip the paused apps in
     ``_MEANING_APPS_SQL`` -> red, because each row goes. Mutation: drop the ``paused`` test of
-    ``_units`` and of ``_READ_TEXTS_SQL`` -> red. Mutation: join the running apps in
-    ``_DROP_STALE_VECTORS_SQL`` -> red."""
+    ``_units`` -> red, because the tick counts a request."""
     w = s.w
     _tick(s)
     s.door.calls.clear()
@@ -472,6 +474,7 @@ def test_r8_a_paused_app_keeps_its_rows_less_each_stale_one_and_sends_nothing(s)
     _state(w, PAUSE)
     done = _tick(s)
     assert (done.dropped, done.requests, s.door.calls) == (1, 0, [])
+    assert len(s.redis.store) == 1 and list(s.redis.store.values()) == [1], "no new request counts"
     _holds(s, {(w.r2, "title"): "Two"})
     _tick(s)
     assert s.door.calls == []
@@ -527,7 +530,7 @@ def test_r8_an_org_off_the_flag_waits_and_then_loses_its_vectors(s) -> None:
 
 
 def test_r8_a_restart_starts_the_wait_again(s) -> None:
-    """The memory of the process holds the time. Mutation: read the age from ``embedded_at`` -> red."""
+    """The memory of the process holds the time. Mutation: drop the wait -> red."""
     _tick(s)
     s.patch.setattr(get_settings(), FLAGS[0], "")
     _tick(s)
@@ -541,12 +544,17 @@ def test_r8_a_restart_starts_the_wait_again(s) -> None:
 
 
 def test_r8_the_day_cap_and_a_fault_of_redis_send_nothing(s) -> None:
-    """Done when 8. The erase still runs. Mutation: call the door before ``_count_request`` -> red.
-    Mutation: go on after the fault -> red. Mutation: drop ``ex`` of the counter -> red."""
+    """Done when 8. The erase still runs. Mutation: go on after a fault of the
+    counter -> red. Mutation: drop ``ex`` of the counter -> red."""
     w = s.w
     s.redis.fail = True
     assert _tick(s).stops == {"no_redis": 1} and s.door.calls == []
     s.redis.fail = False
+    # The lease works, and the counter does not.
+    s.redis.no_count = True
+    assert _tick(s).stops == {"no_redis": 1} and s.door.calls == []
+    s.redis.no_count = False
+    s.redis.store.clear()
     s.patch.setattr(sweep, "DAILY_REQUESTS", 1)
     _tick(s)
     assert len(s.door.calls) == 1
@@ -686,6 +694,11 @@ def test_r8_a_failure_row_takes_the_locks_and_the_tests_of_a_vector(s, monkeypat
 
     assert _run(w, go) == [False, False, True, False]
     assert _fail_state(w, w.r1) == (None, 1)
+    assert _run(w, lambda: fail(_md5("One"))) and _fail_state(w, w.r1) == (None, 2)
+    # The sweep deletes the row of an old text first. The writer is right alone too.
+    _run(w, lambda: _edit(w, w.r1, title="New"))
+    assert _run(w, lambda: fail(_md5("New"))) and _fail_state(w, w.r1) == (None, 1)
+    _run(w, lambda: _edit(w, w.r1, title="One"))
     _tick(s)
     assert _run(w, lambda: fail(_md5("One"))) is False
     assert _fail_state(w, w.r1)[0] is not None
@@ -733,10 +746,11 @@ def test_r8_a_small_page_reaches_each_record_and_each_stale_row(s) -> None:
     _holds(s, {(rid, "title"): f"new {rid}" for rid in ids})
 
 
-def test_r8_a_full_tick_gives_each_object_a_part(s) -> None:
-    """``invoice`` has many texts, and ``ticket`` one. Mutation: give each object the whole limit
-    -> red, because ``ticket`` waits. Mutation: drop the turn of the order -> red when the parts are
-    one text."""
+@pytest.mark.parametrize(("texts", "ticks"), [(4, 1), (2, 2)])
+def test_r8_a_full_tick_gives_each_object_a_part(s, texts: int, ticks: int) -> None:
+    """``invoice`` has many texts, and ``ticket`` one. With 2 texts for a tick, one object takes them
+    all, and the turn gives the next tick to the other. Mutation: give each object the whole limit
+    -> red. Mutation: ``start = 0`` in ``_embed_org`` -> red."""
     w = s.w
 
     def note(doc: dict[str, Any]) -> None:
@@ -751,11 +765,12 @@ def test_r8_a_full_tick_gives_each_object_a_part(s) -> None:
 
     _run(w, more)
     s.patch.setattr(embed_door, "BATCH", 2)
-    s.patch.setattr(sweep, "TICK_TEXTS", 4)
-    _tick(s)
+    s.patch.setattr(sweep, "TICK_TEXTS", texts)
+    for _ in range(ticks):
+        _tick(s)
     assert "the ticket" in s.door.texts and len(s.door.texts) <= 4
     assert all(len(c) <= 2 for c in s.door.calls)
-    for _ in range(4):
+    for _ in range(8):
         _tick(s)
     assert len(_rows(w)) == 11
 
@@ -788,8 +803,9 @@ def test_r8_two_ticks_at_one_time_send_each_text_once(s) -> None:
 
 
 def test_r8_the_sweep_of_one_org_changes_no_other_org(s) -> None:
-    """Org A leaves the flag, and org B holds a vector of its own. Mutation: drop FORCE RLS and the
-    ``organization_id`` test of ``_DROP_OTHER_VECTORS_SQL`` -> red."""
+    """Org A leaves the flag, and org B holds a vector of its own. FORCE RLS and the test of the org
+    in the statement both hold, so no mutation of one alone is red. Mutation: open the session of
+    org B in ``drop`` -> red."""
     w = s.w
     _tick(s)
     with w.p.admin_engine.begin() as c:

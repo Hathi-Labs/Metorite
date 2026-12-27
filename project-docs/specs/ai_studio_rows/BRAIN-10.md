@@ -6,7 +6,7 @@ Gate: AGENT-SAFE to build dark. The flip is OWNER-GATE (`enforcement-flip`)
 
 Task: 6543
 
-Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27, migration 864. 10b and 10c are open. Audited at `22ad3fb656`. The build needs no part of C9 that is open. The flip waits for SHARE-2c-2c.
+Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27. 10a has migration 864, and 10b has none. 10c is open. Audited at `22ad3fb656`. The flip waits for SHARE-2c-2c.
 
 ## What
 
@@ -50,10 +50,32 @@ Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27
 - The caps for an organization are 400 requests a day and 50,000 vectors. Redis counts each request before it goes out. A Redis fault sends nothing.
 - Three failures park a field for 7 days, or until its text changes. An outage counts no failure.
 - It deletes the vectors of a field that is no longer opted in.
-- It deletes all vectors of an organization whose flag goes off. The sweep then reads the table of vectors only, and no record.
-- An app that is paused or archived keeps its rows. The sweep sends nothing for it, and 10c gives no hit from it. A pause can end soon, and a delete makes Metorite send the same text to the vendor again. The rows still count in the cap. A raise of a level, a delete of a record and a delete of the app still take them. When the app goes on, the compare finds each text that changed.
 - A parked field keeps its row, because that row holds the failures. An app has no parked state.
 - A log line holds ids and counts only.
+
+**Three rules of the review of 10a (2026-12-27).**
+
+1. **A stale row goes, also in a paused app.** The delete runs in SQL, with no vendor call. So a text that a member erased or changed leaves no vector.
+2. **An archived app loses its rows**, so it cannot fill the cap. A paused app keeps its current rows, because a pause can end soon. The sweep sends nothing for it, and 10c gives no hit from it. Its rows count in the cap.
+3. **An organization that leaves the flag waits 10 minutes, and then it loses all its vectors.** Nothing goes to the vendor from the first tick. The sweep then reads the table of vectors only, and no record.
+   - The time is in the memory of the process. A short mistake then costs no new embed of each record.
+   - A Redis fault changes nothing, because Redis does not hold the time.
+   - A restart starts the wait again. So the rows go 10 minutes and one tick after the last restart.
+   - A key in Redis can end early, or a fault can stop its write. The memory can only make the wait longer, and that is the safe side.
+
+**BUILT, 2026-12-27 (task 6772).** `gateway/studio/record_vectors.py`. What 10c must know:
+
+- **The live version decides which texts have a vector**, for an owner and for each install. The store has one set of records for an app. An install of an older version can name a field with no vector, and 10c must still show the fields of its own version only.
+- `objects_store.vector_fields` gives the fields that may have a vector by the stored type and level. `record_vectors.opted_in` reads the yes of a manifest. It needs `shell.search` and `search.semantic`.
+- A row with no vector is a failure. Read `embedding IS NOT NULL`.
+- A stale row can live for one tick or more, so the read of 10c joins the md5 of the text of now. A vector is of the first 2,000 characters, after the spaces at the two ends go.
+- An organization can have rows for 10 minutes or more after it leaves the flag. So 10c asks `search_meaning_on` before it reads.
+- The text is read right before each call, in one statement with the level, the live version, the owner and the state of the app. The flag is read after it. A raise that commits after that read cannot call the text back.
+- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below both numbers has each edit in the next tick. At 50,000 rows, a stale row goes after 3 ticks at most.
+- One tick sends 512 texts of an organization at most, in 16 requests at most. The objects and the organizations take turns.
+- After a request with no vector at all, the sweep asks for the vector of the fixed word `Metorite`. No answer is an outage, and the organization waits 15 minutes. With an answer, the sweep halves the request until it finds the bad text. This request counts in the cap too.
+- A lease in Redis keeps a second process out of the embed of an organization. It ends after 10 minutes when a process dies.
+- One edit in each tick makes 720 requests a day, and the cap is 400. A busy organization can so reach the cap, and its new texts then wait until midnight UTC. The word search finds them.
 
 ## BRAIN-10c, the read
 
@@ -67,7 +89,7 @@ Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27
 - Text past 2,000 characters is not found by meaning.
 - Text that went to the vendor before a raise of the level cannot come back.
 - A migration of an app embeds its records again.
-- An edit is found by meaning after the next tick.
+- An edit is found by meaning after the next tick. An organization with more than 20,000 records in the search waits for more ticks.
 
 ## Not in scope
 
@@ -86,8 +108,8 @@ Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27
 
 5. R8 with a fake door that keeps each text: no sensitive value reaches it, also for an unknown level. Red without the level test.
 6. R8: an edit, a derived write, a migration and a restore each end with the vector of the new text. A delete leaves none.
-7. R8: a field that leaves `search.fields` loses its vectors. A paused or archived app sends nothing.
-8. The daily cap, the vector cap, a Redis fault and an owner who left each send nothing. With the flag off, the sweep reads no record.
+7. R8: a field that leaves `search.fields` loses its vectors, and so does an archived app. A paused app loses its stale rows only. Neither app sends anything.
+8. The daily cap, the vector cap, a Redis fault and an owner who left each send nothing. With the flag off, the sweep reads no record, and it deletes the vectors after 10 minutes.
 
 **10c**
 
@@ -101,7 +123,7 @@ Status: open. 10a is BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2026-12-27
 ## Before the flip (owner)
 
 - The owner decides if an install must ask again when a version adds `search`, because the text goes to a vendor. The consent names no `search` now (`studio_consent.NO_REACH`).
-- The publish dialog says when a version starts to send text to a vendor. `diffObjects` of `manifestDiff.ts` does not compare `search` now, so the dialog says nothing.
+- The publish dialog says when a version starts to send text to a vendor. `manifestDiff.ts` does not compare `search`. When only `search` changes, it adds the general line "changes other parts of the app". When another line exists, it adds nothing. No line names the vendor.
 - The owner accepts a known limit. A publish drops a formula, and its target keeps the copied values at the level `normal`. A later raise of the source does not reach that target (SHARE-2a). With `search` on that target, the values also go to the vendor.
 
 SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vendor cost, the storage and the text that leaves the box, for one named organization first.
@@ -117,8 +139,8 @@ SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vend
 ```text
 export METORITE_SCRATCH_SLOT=<slot>
 eval "$(bash scripts/dev_db.sh --export)"
-timeout 900 uv run pytest -q tests/unit/test_studio_record_vectors.py tests/unit/test_studio_record_vectors_r8.py tests/unit/test_studio_search.py tests/unit/test_studio_search_r8.py tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_data_migrate_r8.py tests/unit/test_studio_data_backup_r8.py tests/unit/test_company_search_sources.py tests/unit/test_company_search_vector_read.py tests/unit/test_db_engine_seam.py tests/unit/test_tenant_policy_nullif.py tests/unit/test_flag_reload.py
+timeout 900 uv run pytest -q tests/unit/test_studio_record_vectors.py tests/unit/test_studio_record_vectors_r8.py tests/unit/test_studio_vector_sweep.py tests/unit/test_studio_vector_sweep_r8.py tests/unit/test_studio_search.py tests/unit/test_studio_search_r8.py tests/unit/test_studio_sensitivity.py tests/unit/test_studio_sensitivity_r8.py tests/unit/test_studio_row_rules.py tests/unit/test_studio_row_rules_r8.py tests/unit/test_studio_manifest.py tests/unit/test_studio_manifest_ts_parity.py tests/unit/test_studio_data_migrate_r8.py tests/unit/test_studio_data_backup_r8.py tests/unit/test_company_search_sources.py tests/unit/test_company_search_vector_read.py tests/unit/test_db_engine_seam.py tests/unit/test_tenant_policy_nullif.py tests/unit/test_flag_reload.py
 cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/lib/studio
 ```
 
-The first two files are new. A skipped R8 test is no pass.
+The first four files are new. A skipped R8 test is no pass.

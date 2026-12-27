@@ -1366,6 +1366,12 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ `set_field_level` deletes the vectors of a field above `normal`, with the flag on or off, AFTER the update of the spec. A new statement that writes a level goes through it, or it takes the records out first, as a migration and a restore do. Fence: `test_each_statement_that_writes_a_field_row_is_known`.
         - ⚠️ `studio_sensitivity.search_problems` is the ONE refusal of a field with a level. A2 and the sync of a publish call it. The sync also asks the flag. A restore passes no `search` to the sync, and `_fit_search` drops each field that has a level now.
         - Fences: `test_studio_record_vectors.py`, `test_studio_record_vectors_r8.py` (R8) and `draftProblems.test.ts`. Both twins read `tests/fixtures/studio_search_meaning_cases.json`.
+    - **WS-STU BRAIN-10b, the sweep of the vectors** (task 6772, `studio/record_vectors.py`). It starts with the flag off too, because an org that leaves the flag loses its vectors after 10 minutes. It holds no SQL.
+        - ⚠️ A text goes to the vendor only from `objects_store.read_vector_texts`, inside `_ask`, right before the call. The scan gives ids. Never pass a text from one step to the next.
+        - ⚠️ The erase needs no Redis and no lease, and it runs for a paused app too. The embed needs both. A fault of Redis sends nothing.
+        - ⚠️ The deletes and the reads of the sweep skip a locked row, so they wait for no lock. `write_vector_failure` takes the locks of `write_record_vector`.
+        - Do not use `studio_records.updated_at` to find an edit. `_FOLLOW_SQL` changes a text and leaves the time.
+        - Fences: `test_studio_vector_sweep.py` and `test_studio_vector_sweep_r8.py` (R8).
     - **WS-STU SHARE-2b, the right to a sensitive field** (task 6586). A stored level binds with the flag on or off.
         - ⚠️ `studio_access.scope_for(sensitive=)` is the ONE place of the right. A grant hides each sensitive key that it does not `reveal`, so `hide` carries it to each read, query, write and refusal text. Pass the STORED levels, never those of the installed manifest. Only a call that asks for the row rule alone passes none.
         - ⚠️ `studio_access.withheld_keys` is the ONE seam of the surface (SHARE-2c-1, below). Its keys leave each answer, query and text of a viewer who HAS the right, and they block no write. It never sits behind `scope.open`.
