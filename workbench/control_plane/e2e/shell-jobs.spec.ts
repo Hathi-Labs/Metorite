@@ -312,3 +312,114 @@ test("phone: a row that saves says so in the sheet, and a refusal gives the name
   await expect(name).toHaveValue("", { timeout: 15_000 });
   await expect(name).toBeFocused();
 });
+
+// Task 6823: the command bar is a dialog, and it gave the focus back to its opener when it closed. The new row had
+// just taken the focus, so it lost it, and an empty row that loses the focus closes itself.
+for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {
+  test(`${where}: New space from the command bar on Projects leaves one empty row with the cursor in it`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height });
+    await stub(page);
+    await page.goto("/projects");
+    const name = page.getByRole("textbox", { name: "New space" });
+    const field = page.getByRole("dialog", { name: "Search or ask" }).locator("input");
+    // The shell binds the key after its first read.
+    await expect(async () => {
+      if (!(await field.isVisible())) await page.keyboard.press("Control+k");
+      await expect(field).toBeVisible({ timeout: 1_500 });
+    }).toPass({ timeout: 30_000 });
+    await field.fill("new space");
+    await expect(page.getByRole("option", { name: /New space/ }).first()).toBeVisible();
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    // Longer than the exit move of the bar: a late return of the focus has its chance.
+    await page.waitForTimeout(1_000);
+    await expect(name).toHaveCount(1);
+    await expect(name).toHaveValue("");
+    await expect(name).toBeFocused();
+    await page.keyboard.type("Ops");
+    await expect(name).toHaveValue("Ops");
+  });
+}
+
+test("phone: a refused name of the member's own row comes back, and only Enter sends it again", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stub(page);
+  let sent = 0;
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/projects/nodes", async (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    sent += 1;
+    await held;
+    return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "boom" }) });
+  });
+  await page.goto("/projects?do=new-project");
+  const name = page.getByRole("textbox", { name: "New space" });
+  await expect(name).toBeFocused({ timeout: 15_000 });
+  await name.fill("Ops");
+  await name.press("Enter");
+  await expect(page.getByText("Saving…", { exact: true })).toBeVisible();
+  // The sheet closes and opens again while the create runs. Then the server refuses it.
+  await page.mouse.click(195, 200);
+  await expect(name).toHaveCount(0);
+  await page.getByRole("button", { name: "Projects", exact: true }).last().click();
+  await expect(name).toHaveValue("Ops");
+  release();
+  await expect(name).toBeEditable();
+  await expect(name).toHaveValue("Ops");
+  expect(sent).toBe(1);
+  await name.focus();
+  await name.blur();
+  await page.waitForTimeout(500);
+  expect(sent).toBe(1);
+  await expect(name).toHaveValue("Ops");
+  await name.press("Enter");
+  await expect.poll(() => sent).toBe(2);
+});
+
+test("a new press after a refusal starts an empty row, and a blur sends nothing", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page);
+  let sent = 0;
+  await page.route("**/api/projects/nodes", (r) => {
+    if (r.request().method() !== "POST") return r.fallback();
+    sent += 1;
+    return r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "boom" }) });
+  });
+  await page.goto("/projects?do=new-project");
+  const name = page.getByRole("textbox", { name: "New space" });
+  await expect(name).toBeFocused({ timeout: 15_000 });
+  await name.fill("Ops");
+  await name.press("Enter");
+  await expect.poll(() => sent).toBe(1);
+  await expect(name).toBeEditable();
+  await expect(name).toHaveValue("Ops");
+  await page.getByRole("button", { name: "New space" }).first().click();
+  await expect(name).toHaveValue("");
+  await expect(name).toBeFocused();
+  await name.blur();
+  await page.waitForTimeout(500);
+  expect(sent).toBe(1);
+});
+
+test("Escape in the command bar still gives the focus back to its opener", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await stub(page);
+  await page.goto("/projects");
+  const opener = page.getByRole("button", { name: "New space" }).first();
+  const field = page.getByRole("dialog", { name: "Search or ask" }).locator("input");
+  await expect(async () => {
+    if (!(await field.isVisible())) {
+      await opener.focus();
+      await page.keyboard.press("Control+k");
+    }
+    await expect(field).toBeFocused({ timeout: 1_500 });
+  }).toPass({ timeout: 30_000 });
+  await field.press("Escape");
+  await expect(field).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});

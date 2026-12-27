@@ -11,6 +11,10 @@ path/env/package mapping is in D41.1.)*
 Console and in the app. The gateway act is opt-in. The block after the task
 6348 block is the contract.
 
+🆕 **A stopped stream has its own fault, `client_left` (task 3638), BUILT on
+branch `mt-931e347d-stopped-stream` (2026-12-26).** Console migration 046 adds
+the code. CP-4b done-when 3 holds the rule, and it has no flag.
+
 🆕 **CP-13 MINTED 2026-09-23 (D75): the `decide` task.** TypeSafe's Jev serves
 fast typed decisions through a new `POST /v1/decide` door. The Operator Console
 comes first, and the app layer follows. CP-13a to CP-13d are BUILT and on
@@ -1483,11 +1487,18 @@ provider call.
 2. **Exactly one `usage_event` per stream**, written after the final frame, with
    the token counts the stream reported. Fence:
    `test_one_stream_writes_one_usage_row`.
-3. **A client that disconnects mid-stream is still metered** for what the
-   provider actually delivered, and still writes exactly one row. Fence:
-   `test_an_abandoned_stream_is_metered_once`. (Dropping it is a revenue hole
-   that scales with flaky networks; writing it twice is the credibility event
-   `request_id UNIQUE` exists to prevent.)
+3. **A client that disconnects mid-stream still writes exactly one row**
+   (rewritten by task 3638, 2026-12-26). The counts that the provider reported
+   decide the bill, and we never estimate (`credit_pricing.md` §3.2a).
+   - The usage frame arrived before the client left. The call bills as usual.
+   - It did not arrive. The call bills zero, and the row says `client_left`.
+   - The provider ended or broke with no usage. The call bills zero, and the
+     row says `usage_unreadable`.
+
+   The first text of this clause said "metered for what the provider actually
+   delivered". The owner's rule of 2026-09-05 overrides it. Fences:
+   `test_an_abandoned_stream_is_metered_once` and
+   `test_customer_console_stream_left.py` (R8).
 4. **A stream that fails before its first frame writes NO usage row** — the
    phantom-row defect that produced the 501, restated as a permanent fence:
    `test_a_stream_that_never_starts_writes_no_usage_row`.
