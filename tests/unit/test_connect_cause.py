@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +20,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway import connect_cause as cc
 from gateway.calendar_sync.provider import ProviderError
+from gateway.crm_sources.base import SourceCredential
 from gateway.kb_sources.base import SourceError
 from gateway.routes.email.transport import oauth
 from gateway.routes.email.transport.signing import OAUTH_STATE_TTL_SECONDS, sign_state
@@ -44,7 +46,11 @@ class Provider:
     async def exchange_code(self, code: str) -> Any:
         if self.fails:
             raise self.fails
-        return SimpleNamespace(scopes=self.scopes, refresh_token="rt", provider_meta={})
+        later = datetime.now(UTC) + timedelta(hours=1)
+        return SourceCredential("at", "rt", later, scopes=self.scopes)
+
+    async def account_identity(self, _cred: Any) -> Any:
+        return SimpleNamespace(email="ana@cause.test", account_id="1")
 
 
 @pytest.fixture
@@ -78,7 +84,9 @@ def _state(purpose: str, *, age: float = 0, member: str = ME) -> str:
 
 
 def _lines(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The lines of the connect, and the proof that they name nobody."""
+    """The lines of the connect, and the proof that the module adds no name.
+
+    ``capture_logs`` skips the request context, which names the signed-in member."""
     found = [e for e in logs if str(e.get("event", "")).startswith("connect.")]
     for line in found:
         assert set(line) <= {"event", "log_level", "surface", "provider", "attempt", "cause", "reason"}
@@ -161,6 +169,26 @@ def test_an_abandoned_connect_is_a_start_with_no_other_line(world, flow) -> None
     assert [e["event"] for e in (gone, back, end)] == ["connect.started"] * 2 + ["connect.failed"]
     assert back["attempt"] == end["attempt"] != gone["attempt"]
     assert not any(s in str(_lines(logs)) for s in states)
+
+
+def _down() -> Any:
+    raise RuntimeError("the database is down: ann@x.test")
+
+
+@pytest.mark.parametrize("flow", FLOWS)
+def test_a_fault_of_our_own_is_a_failed_line_and_never_an_abandoned_try(world, monkeypatch, flow) -> None:
+    """The save fails after the consent. The member still gets the 500 of before."""
+    surface, path, purpose = FLOWS[flow]
+    monkeypatch.setattr(cal, "_tenant_session", _down)
+    monkeypatch.setattr(sources.core, "_tenant_session", _down)
+    monkeypatch.setattr(sources, "drive_grant_refusal", lambda _cred: None)
+    http = TestClient(world.http.app, follow_redirects=False, raise_server_exceptions=False)
+    with capture_logs() as logs:
+        answer = http.get(path, params={"state": _state(purpose), "code": "c"})
+    assert answer.status_code == 500
+    [line] = _lines(logs)
+    assert (line["event"], line["surface"], line["provider"]) == ("connect.failed", surface, flow)
+    assert (line["cause"], line["reason"]) == ("failed", cc.INTERNAL_ERROR)
 
 
 def test_a_finished_connect_shares_the_attempt_of_its_start() -> None:

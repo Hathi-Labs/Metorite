@@ -458,13 +458,19 @@ gates both sources, and the owner approves the flip after the preview (D218).
 **Failures by cause (OB-16b).** The calendar and the Drive connects log
 `connect.started`, then `connect.finished` or `connect.failed`. A failed line has a
 `cause`: `declined`, `admin_blocked`, `expired` or `failed`. `reason` holds the plain
-code. No line holds an address, a token or the state. `gateway.connect_cause` owns
-the map.
+code, and a fault on our side has the reason `internal_error`. The module adds no
+address, no token and no state to a line. The log context of the request names the
+signed-in member, as on each line of the gateway. `gateway.connect_cause` owns the map.
 
 An abandoned try has no line of its own, because the provider sends nobody back.
 Google also shows an admin block on its own page. So count an `attempt` with a start
 and no end after ten minutes as abandoned. The mail connect keeps its own line,
 `email.oauth_bounced`.
+
+Count one end for each `attempt`, and let `finished` win. A second load of the callback
+adds a `failed` line. A late return turns an abandoned try into an `expired` one.
+For Outlook, `declined` also holds some admin blocks. A member who leaves the page
+"Need admin approval" comes back with a plain `access_denied`.
 
 ### 12.6 The urge (OB-19)
 

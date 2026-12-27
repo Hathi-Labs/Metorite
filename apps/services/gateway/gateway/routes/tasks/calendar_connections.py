@@ -393,6 +393,16 @@ async def finish_consent(
     payload = verify_state(state, purpose=STATE_PURPOSE[provider])
     if payload is None or payload["org"] != org or payload["member"] != me:
         raise HTTPException(status_code=400, detail="invalid_state")
+    with connect_cause.our_fault("calendar", provider, state):  # OB-16b
+        return await _finish_proved(
+            org, me, provider, code, state, error, base=base, error_description=error_description)
+
+
+async def _finish_proved(
+    org: str, me: str, provider: str, code: str | None, state: str | None,
+    error: str | None, *, base: str, error_description: str | None,
+) -> RedirectResponse:
+    """The rest of ``finish_consent``, for a state that is proved."""
 
     def _refused(reason: str) -> RedirectResponse:
         connect_cause.failed("calendar", provider, state, reason)  # OB-16b

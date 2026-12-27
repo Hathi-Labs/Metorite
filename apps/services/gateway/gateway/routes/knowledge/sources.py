@@ -536,6 +536,15 @@ async def google_drive_callback(
         connect_cause.note_expired(
             SURFACE, GOOGLE_DRIVE, state, purpose=STATE_PURPOSE, org=org, member=member)
         raise HTTPException(status_code=400, detail="invalid_state")
+    with connect_cause.our_fault(SURFACE, GOOGLE_DRIVE, state):  # OB-16b
+        return await _finish_proved(background, org, member, code, state, error)
+
+
+async def _finish_proved(
+    background: BackgroundTasks, org: str, member: str, code: str | None,
+    state: str | None, error: str | None,
+) -> RedirectResponse:
+    """The rest of the callback, for a state that is proved."""
 
     def _refused(reason: str) -> RedirectResponse:
         connect_cause.failed(SURFACE, GOOGLE_DRIVE, state, reason)  # OB-16b

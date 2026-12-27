@@ -11,10 +11,18 @@ The calendar and the Google Drive connects write three log lines:
 closes the page of the provider. Google also shows an admin block on its own
 page and sends nobody back. The three lines carry one ``attempt``. An attempt with
 ``started`` and no other line after ten minutes, the life of a state, is an
-abandoned one.
+abandoned one. A gateway that stops during a callback leaves the same trace.
 
-A line holds no address, no token and no state. ``attempt`` is a short hash of
-the signed state. The mail connect keeps its own line, ``email.oauth_bounced``.
+How to count: one end for each ``attempt``, and ``finished`` wins. A second load of
+the callback adds a ``failed`` line, and a late return turns an abandoned attempt
+into an ``expired`` one, whatever the provider said. For Outlook, ``declined`` is
+also some admin blocks: a member who leaves the page "Need admin approval" comes
+back with a plain ``access_denied``.
+
+This module adds no address, no token and no state. ``attempt`` is a short hash of
+the signed state. The log context of the request names the signed-in member, as it
+does on each line of the gateway. The mail connect keeps its own line,
+``email.oauth_bounced``.
 
 Fence: ``tests/unit/test_connect_cause.py``.
 """
@@ -23,6 +31,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from acb_common import get_logger
 
@@ -32,6 +42,9 @@ DECLINED = "declined"
 ADMIN_BLOCKED = "admin_blocked"
 EXPIRED = "expired"
 FAILED = "failed"
+
+#: The reason of a fault on our side, such as a save that failed.
+INTERNAL_ERROR = "internal_error"
 
 #: The codes of the two callbacks, and of the providers. ``scope_missing`` means
 #: that the member cleared a permission on the consent page.
@@ -72,6 +85,18 @@ def failed(surface: str, provider: str, state: str | None, reason: str | None) -
     _log.warning(
         "connect.failed", surface=surface, provider=provider, attempt=_attempt(state),
         cause=cause_of(raw), reason=raw if _CODE.fullmatch(raw) else "not_a_code")
+
+
+@contextmanager
+def our_fault(surface: str, provider: str, state: str | None) -> Iterator[None]:
+    """Write a ``failed`` line for an exception of the block, and raise it again.
+
+    Without it, a database fault reads as a member who closed the page."""
+    try:
+        yield
+    except Exception:
+        failed(surface, provider, state, INTERNAL_ERROR)
+        raise
 
 
 def note_expired(
