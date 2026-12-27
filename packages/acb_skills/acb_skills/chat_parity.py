@@ -359,6 +359,9 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # ── Team chats ── TC-3b (task 6037): the reads of the page (TC-4, task 6038, and TC-9b, task 6321).
     "GET /api/team-chats": ("list_team_chats", "GET /team-chats"),
     "GET /api/team-chats/{}/messages": ("read_team_chat", "GET /team-chats/{}/messages"),
+    "GET /api/team-chats/{}/files": ("search_team_chats", "POST /team-chats/search"),
+    "GET /api/team-chats/{}/files/{}/content": (
+        "open_team_chat_file", "GET /team-chats/{}/files/{}/content"),
     "POST /api/team-chats/search": ("search_team_chats", "POST /team-chats/search"),
     # TC-9b (task 6321): the day of each group, for the Daily brief of the page (TC-9c).
     "GET /api/team-chats/day": ("team_chats_day", "GET /team-chats/day"),

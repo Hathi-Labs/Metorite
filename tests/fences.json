@@ -648,6 +648,7 @@
       "tests/unit/test_notes_meeting_write_tools_r8.py",
       "tests/unit/test_notes_regenerate_once_r8.py",
       "tests/unit/test_notes_scheduled_at_r8.py",
+      "tests/unit/test_notes_stalled_run_r8.py",
       "tests/unit/test_notes_stt_gate_r8.py",
       "tests/unit/test_notes_tenant_isolation_r8.py",
       "tests/unit/test_notes_write_tools_r8.py",
