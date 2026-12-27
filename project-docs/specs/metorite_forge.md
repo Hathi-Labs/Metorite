@@ -1271,7 +1271,8 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **P3, the safe links.** `/usr/local/bin`, a merged `/usr` (`/bin` to `usr/bin`) and the links of Homebrew stay in.
   - **P4, Windows.** It gets P1 only.
   - **P5, the Node.** The Node of the unit passes the same check, and so does the `node` that Foreman takes from the PATH. With no safe Node, the install refuses with one sentence, and it writes nothing.
-- **FORGE-8d-2, known limits.** "Can write" means the owner, or write access for all users. A folder with write access for a group stays in, because Homebrew uses one. Foreman does not read access lists. It checks the folder of `claude` and `git`, and not a link with that name in a safe folder. A service that is there already keeps its PATH until the next `foreman service install`. No real Windows and no real macOS ran it.
+  - **P6, the programs.** Foreman checks `claude`, `git` and `node` in each folder of the PATH in the same way. When one fails, the folder stays out, and the output names it. A link to a file that an agent can make later fails too. On Windows, Foreman checks each name with an end of `PATHEXT`. The folders of Homebrew, volta, fnm, nvm, snap and npm stay in.
+- **FORGE-8d-2, known limits.** "Can write" means the owner, or write access for all users. A folder with write access for a group stays in, because Homebrew uses one. Foreman does not read access lists. It checks no program but `claude`, `git` and `node`, and it does not read what a `.cmd` file of Windows starts. A folder stays out when one of the three belongs to a third user. A service that is there already keeps its PATH until the next `foreman service install`. No real Windows and no real macOS ran it.
 - **FORGE-8d-2, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`
 - **After it, and before FORGE-11.** FORGE-8d-3 rotates and revokes the two tokens together (task 6932).
 
@@ -2171,4 +2172,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-26. FORGE-8c (task 6830): a machine that runs the Foreman is one place in "Ask an agent" (§11.4).
 - 2026-12-27. FORGE-8b (task 6829): one command installs the Foreman, and `foreman uninstall` removes it. §14.2 holds the criteria A1 to A9. It is dark behind `FORGE_INSTALL_ENABLED`. S6 now says that Windows has no check of folders that another user can write.
 - 2026-12-27. FORGE-8d-1 (task 6831): the dialog "Run agents on this machine". §14.2 holds the criteria D1 to D14. New rows: FORGE-8d-2 (task 6931) and FORGE-8d-3 (task 6932), both before FORGE-11.
-- 2026-12-27. FORGE-8d-2 (task 6931): the PATH and the Node of the service leave out a link that an agent or another person can replace. §14.2 holds the criteria P1 to P5. The first text of the row named a repair by the installer, and no slice builds that.
+- 2026-12-27. FORGE-8d-2 (task 6931): the PATH and the Node of the service leave out a link that an agent or another person can replace. §14.2 holds the criteria P1 to P6. The first text of the row named a repair by the installer, and no slice builds that.

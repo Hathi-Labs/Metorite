@@ -388,8 +388,10 @@ for (const p of ['linux', 'darwin']) {
     const project = folder(w.root, 'project');
     allowFolder(project);
     // The name on the PATH is a link through the folder of an agent, and it leads to the good Node.
-    linkTo(linkTo(w.node, project, 'node'), w.bin, 'node');
-    const t = unitText(p, installService(w.o).files);
+    const tools = folder(w.root, 'tools');
+    linkTo(linkTo(w.node, project, 'node'), tools, 'node');
+    assert.deepEqual(pathWith(p, w, [tools]), { kept: [], left: [tools] });
+    const t = unitText(p, serviceStatus(w.o).files);
     assert.ok(t.includes(p === 'linux' ? `ExecStart="${w.node}" ` : `<array><string>${w.node}</string>`), t);
   }));
 
@@ -400,12 +402,49 @@ for (const p of ['linux', 'darwin']) {
     const inside = path.join(project, 'node22');
     fs.writeFileSync(inside, '', { mode: 0o755 });
     for (const node of [inside, path.join(project, 'node')]) {
-      fs.rmSync(path.join(w.bin, 'node'), { force: true });
-      fs.symlinkSync(node, path.join(w.bin, 'node'));
-      refused(w, { ...w.o, node }, /can change the Node at ".*project.*so Foreman set up nothing/);
+      const tools = folder(w.root, `tools-${path.basename(node)}`);
+      linkTo(node, tools, 'node');
+      refused(w, { ...w.o, node, env: { ...w.o.env, PATH: `${tools}:${w.bin}` } }, /can change the Node at ".*project.*so Foreman set up nothing/);
     }
   }));
 }
+
+for (const name of ['claude', 'git', 'node']) {
+  each(`FORGE-8d-2 a safe folder whose ${name} is a link that an agent can replace stays out`, (p, w) => {
+    const file = p === 'win32' ? `${name}.${name === 'claude' ? 'CMD' : 'EXE'}` : name;
+    const project = folder(w.root, 'project');
+    allowFolder(project);
+    const dir = (n, to) => { const d = folder(w.root, n); linkTo(to, d, file); return d; };
+    fs.writeFileSync(path.join(project, 'x'), '', { mode: 0o755 });
+    const bad = [
+      dir('direct', path.join(project, 'x')),
+      dir('through', linkTo(w.node, project, 'safe-today')),
+      dir('later', path.join(project, 'not-there-yet')), // an agent can make it after the install
+    ];
+    assert.deepEqual(pathWith(p, w, bad), { kept: [], left: bad });
+  });
+}
+
+each('FORGE-8d-2 the folders of Homebrew, volta, fnm, nvm, snap and npm stay in', (p, w) => {
+  allowFolder(folder(w.root, 'project'));
+  const names = ['claude', 'git', 'node'].map((n) => (p === 'win32' ? `${n}.EXE` : n));
+  const real = (...d) => { const f = path.join(folder(w.root, ...d), 'program'); fs.writeFileSync(f, '', { mode: 0o755 }); return f; };
+  const links = (to, ...d) => { const at = folder(w.root, ...d); for (const n of names) linkTo(to, at, n); return at; };
+  real('brew', 'Cellar', 'node', '22.1.0', 'bin');
+  real('volta');
+  real('lib', 'node_modules', 'claude');
+  const good = [
+    links('../Cellar/node/22.1.0/bin/program', 'brew', 'bin'),
+    links('../program', 'volta', 'bin'),
+    links(real('usr', 'bin'), 'snap', 'bin'),
+    links('../lib/node_modules/claude/program', 'npm'),
+    links('../../program', 'fnm', 'node-versions', 'v22', 'installation'),
+    path.dirname(real('nvm', 'versions', 'node', 'v22.1.0', 'bin')),
+    links(path.join(w.root, 'gone'), 'old'), // a link to nothing, where only this person can make a file
+  ];
+  real('fnm', 'node-versions');
+  assert.deepEqual(pathWith(p, w, good), { kept: good, left: [] });
+});
 
 test('S6 linux: a program path with a $ is written as it is, and systemd reads it', { skip: skip || !fs.existsSync('/usr/bin/systemd-analyze') }, () => world('linux', ({ root, o }) => {
   const dir = path.join(root, 'n$ode');

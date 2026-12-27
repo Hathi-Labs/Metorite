@@ -23,7 +23,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { connectionInfo, hasRunner, loadRunner, loadToken, NO_RUNNER, NOT_CONNECTED } from './connection.mjs';
-import { findProgram } from './resolve.mjs';
+import { findProgram, programNames } from './resolve.mjs';
 import { inAgent, isInside, withoutTokens } from './safety.mjs';
 import { hasScreen, put, xml } from './screen/desktop.mjs';
 import { loopRuns } from './forge.mjs';
@@ -90,7 +90,7 @@ const agentFolders = () => [...allowedFolders(), ...Object.keys(copies()), fs.re
  * Can an agent or another person of this machine put a program at this path? The service follows the path again at each
  * start, so a link counts too, and not only the place that it leads to today. This takes the path one name at a time,
  * as the system does. No name on it may lie in a folder of `theirs`. On Linux and macOS, another person may not be able
- * to change a name either. Windows has no such check here.
+ * to change a name either. Windows has no such check here. A name that is not there counts when one of them can make it.
  * @param {Ctx} c @param {string[]} theirs real paths @param {string} p a folder or a file
  */
 function othersReach(c, theirs, p) {
@@ -111,8 +111,10 @@ function othersReach(c, theirs, p) {
       const name = /** @type {string} */ (rest.shift());
       if (name === '..') { at = path.dirname(at); continue; }
       const here = path.join(fs.realpathSync.native(at), name); // the names as the disk has them, for `isInside`
-      const s = fs.lstatSync(here);
-      if (touch(here) || open(s)) return true;
+      if (touch(here)) return true;
+      const s = fs.lstatSync(here, { throwIfNoEntry: false });
+      if (!s) return posix && Boolean(fs.statSync(at).mode & 0o002);
+      if (open(s)) return true;
       if (!s.isSymbolicLink()) { at = here; continue; }
       if (++links > 40) return true;
       const to = flat(at, fs.readlinkSync(here));
@@ -127,26 +129,27 @@ function othersReach(c, theirs, p) {
  * The PATH of the unit: the folders of this terminal that are there and stay there. A service starts with a short
  * PATH, and then it finds no `claude`. A folder that lives only as long as this terminal (fnm) becomes its real folder.
  * A folder where an agent or another person can put a program stays out, and `left` names it. So does a link that one
- * of them can replace.
+ * of them can replace, and a folder whose `claude`, `git` or `node` is such a link.
  * @param {Ctx} c @returns {{dirs:string[],left:string[]}}
  */
 function pathOf(c) {
   const win = c.platform === 'win32';
   const sep = win ? ';' : ':';
   const theirs = agentFolders();
+  const programs = ['claude', 'git', 'node'].flatMap((n) => programNames(n, c.env, win));
   /** @type {string[]} */ const dirs = [];
   /** @type {string[]} */ const left = [];
   for (let d of String(c.env.PATH || c.env.Path || '').split(sep)) {
     if (/[\\/]fnm_multishells[\\/]/.test(d)) { try { d = fs.realpathSync(d); } catch { continue; } }
     if (!(win ? path.win32 : path).isAbsolute(d) || /[\p{C}"]/u.test(d) || hasToken(d) || dirs.includes(d) || left.includes(d) || !c.isDir(d)) continue;
-    (othersReach(c, theirs, d) ? left : dirs).push(d);
+    ([d, ...programs.map((n) => path.join(d, n))].some((p) => othersReach(c, theirs, p)) ? left : dirs).push(d);
   }
   for (const name of ['claude', 'git']) {
     if (!c.find(name, dirs.join(sep))) throw new Error(`Foreman did not find "${name}" on the PATH of this terminal, so it set up nothing. ${left.length ? `${leftText(left)} ` : ''}Install it, open a new terminal, then run: foreman service install`);
   }
   return { dirs, left };
 }
-const leftText = (left) => `Foreman left out these folders of the PATH, because an agent or another person can put a program there: ${left.join(', ')}.`;
+const leftText = (left) => `Foreman left out these folders of the PATH, because an agent or another person can put or change a program there: ${left.join(', ')}.`;
 
 /**
  * The Node of the unit. The real path of a Homebrew Node has the version in it, and an upgrade deletes it. So the unit
