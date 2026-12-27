@@ -25127,7 +25127,8 @@ is not the sender is never `thread`.
 5. **Usual colleagues.** The card adds an `org` colleague from Sent. The
    member copied that colleague on two Sent mails to the same domain, or on
    one of the thread. The card notes it, for example "Added kiran@…, veena@…. You copy
-   them on mail to jainuniversity.ac.in."
+   them on mail to jainuniversity.ac.in." At a free mail host, the same address
+   counts and not the domain (task 6903). The note then names that person.
 6. **Words on each row.** A person of the mail shows "on Dr Sagar's original
    email". A colleague from Sent shows "you usually copy them". The server
    cannot know that the member named a person (review P1-b). In a held run,
@@ -26584,6 +26585,8 @@ none, and the HTML had the signature block inside the sentence.
 - **The first compare stays.** The fold reads a form of one line only. The first compare covers a
   form of two or more lines, with the `spaced` strips. Fences of the learning rule:
   `test_email_learning.py` and `test_email_draft_stale_body.py`.
+- **Only a memory whose resolved scope is GLOBAL goes to Mem0 (task 6903).** Mem0 holds no scope, so
+  the drafter can find its text for any sender. Fence: `test_email_learning.py`.
 - **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
   starts with a small letter comes directly under it. The two copies then read as different, so the
   draft counts as the one of the member and stays.
