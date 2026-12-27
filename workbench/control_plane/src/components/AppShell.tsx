@@ -97,7 +97,11 @@ import { SidebarFoldProvider } from "@/components/SidebarFold";
 // in the SHELL so the running timer stays visible across every app in the
 // control plane; renders nothing when no focus session is active.
 import { FocusSession } from "@/app/tasks/components/FocusMode";
+import { PromoteHost } from "@/app/tasks/components/PromoteHost";
+import { PromoteToast } from "@/app/tasks/components/PromoteToast";
+import { SyncFailureToast } from "@/app/tasks/components/SyncFailureToast";
 import { SubtaskPromptHost } from "@/app/tasks/components/SubtaskPromptHost";
+import ConsentPanelHost from "@/components/ConsentPanelHost";
 // The note-taker's live recording dock — same shell-level pattern, so an
 // in-progress meeting recording follows the user across every app (spec §5.2).
 import { LiveDock } from "@/app/notes/components/LiveDock";
@@ -355,9 +359,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {/* Focus Mode session: full-screen room, or, minimized, a compact timer
           strip that extends the bottom bar upward on a phone. */}
       <FocusSession />
+      {/* PF-3 — a capture box on any page files a task, so its toast, its
+          "fill in the field" dialog and its failure speak from here. */}
+      <PromoteToast />
+      <PromoteHost />
+      <SyncFailureToast />
       {/* D-PM-38 (S5) — the store's subtask question. Global, like the
           store: Focus Mode and the Calendar complete tasks too. */}
       <SubtaskPromptHost />
+      {/* OB-16c: the plain panel before the page of a provider. Any app may ask. */}
+      <ConsentPanelHost />
       {/* Live recording dock — on a phone it sits above the bottom nav (and
           above the Focus pill when both are up), so the menu bar never clips it. */}
       <RecordingDock />

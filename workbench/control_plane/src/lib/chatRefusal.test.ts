@@ -115,6 +115,9 @@ describe("the words of a refusal", () => {
       CHAT_REFUSAL_WORDS.roomSize],
     ["Forbidden: agent 'orchestrator' is not runnable by every participant of this shared session.",
       CHAT_REFUSAL_WORDS.roomAccess],
+    // HIDDEN_REPLY_REFUSAL in gateway/routes/chat.py.
+    ["This chat holds a reply that a person in it may not read, so no agent runs in it. Start a new chat.",
+      CHAT_REFUSAL_WORDS.hiddenReply],
   ])("names the rule of a shared chat, with no Retry: %s", (detail, words) => {
     expect(refusalWordsFor(view(403, JSON.stringify({ detail })))).toBe(words);
     expect(words.retry).toBe(false);

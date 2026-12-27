@@ -950,7 +950,7 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `secret` | The member types a password, a key or a token |
 | `device` | An act of one device. Only the browser holds the push address and its key |
 | `file-upload` | The bytes of a file come from the member's device, through a file picker or the chat paperclip |
-| `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access or makes a credential |
+| `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access, makes a credential, or is the yes of a person to work that an agent prepared |
 | `operator-ui` | An operator read that the owner keeps in the UI, because the chat cannot show it safely |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
@@ -981,11 +981,16 @@ upload is an act of the UI, so the owner ruled that the clear goes with it.
 
 **The `member-only` kind** (ruling 2 of the owner answer 144a6c64, task 4920,
 2026-12-04). Only the member does this act, in Metorite, and never an agent.
-Two rows are `member-only` exemptions. `PUT /api/auth/me/agent-access` sets
+The ruling made two rows `member-only` exemptions. `PUT /api/auth/me/agent-access` sets
 the agent-access switch (EA-6h), and a model must never change its own access.
 `POST /api/me/whatsapp-link/code` makes the link code of the phone, and that
 code is a credential. WhatsApp stays under the D115 freeze, so only the label
 of the row changes.
+
+The kind also holds the yes of a person to work that an agent prepared (owner answer 62e27de6,
+task 6734, 2026-12-27: "Only my press in Studio"). The one row is the press of Publish on a
+prepared version of a Studio app (`ai_studio.md` §6.9, S3d). `studio_backups` reads that version
+for the chat. The studio ceiling goes from 10 to 9.
 
 ## 3. The fence and the ratchet (R7)
 
@@ -1082,7 +1087,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | projects | 7 | 7 | F3 | `projects_agent_parity.md` §6.4 owns it |
 | tasks | 11 | 7 | P-1 | 3922 (P-1a, task 3112, paid 2) |
 | calendar | 1 | 4 | P-1 | 3923 (P-1a, task 3112, paid 1) |
-| email | 13 | 1 | P-2 | 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
+| email | 13 | 4 | P-2 | 2182 (SG-6) pays the three rows of the signature form that SG-3b added (1 to 4). 3111 (P-2a built), 3919 (P-2c built), 3918 (P-2b built). PAR-13c exempted the signature image upload as `file-upload`. HIST-3 added three rows of the mail history (1 to 4), and HIST-3b paid them with modes of `update_account` and `get_rules_and_settings` (4 to 1) |
 | crm | 74 | 0 | P-3 | 3678 (task 3951 paid 5, task 3954 paid 7, task 3953 paid 8, task 3955 paid 9, task 3994 paid 3, task 3952 paid 9, task 3956 paid 9, task 3957 paid 6, task 3958 paid 7, task 3959 paid 9) |
 | notes | 51 | 51 | P-4 | 3113 |
 | whatsapp | 25 | 25 | P-4 | 3113. PAR-13b exempted the link code as `member-only` |

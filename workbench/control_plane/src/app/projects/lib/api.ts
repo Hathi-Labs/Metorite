@@ -3082,6 +3082,18 @@ export const projectsApi = {
     }),
 
   /**
+   * WS-64 PF-3: which project a typed line belongs to (`one_projects_app.md`
+   * §9f.5). It writes nothing. With `PLAIN_FLOW_ORGS` off for the organization
+   * it answers 404, and the capture boxes keep their controls of today.
+   */
+  guessProject: (text: string, signal?: AbortSignal) =>
+    call<import("@/app/tasks/lib/captureLine").GuessAnswer>("my/guess", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+      signal,
+    }),
+
+  /**
    * The directory-backed assignee picker (WS-28e, people_center_app.md §6.1).
    * People and agents in one response; the HR half (load, skills, contracted)
    * follows the CALLER's grants and `hr_visible` says which emptiness an empty

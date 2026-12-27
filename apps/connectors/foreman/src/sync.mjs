@@ -21,7 +21,7 @@ import { agentRows, log, newForeman, runForeman } from './forge.mjs';
 import { machineKey } from './machine.mjs';
 import { createReader } from './metorite.mjs';
 import { reportReach } from './reach.mjs';
-import { testOn } from './store.mjs';
+import { settings, testOn } from './store.mjs';
 import { isOff, newWatcher, tidy } from './watch.mjs';
 
 /** A test gives a made-up number, so it needs no number of its own system. */
@@ -31,6 +31,13 @@ const sys = () => (testOn() && process.env.FOREMAN_TEST_MACHINE ? { platform: /*
 const LAST_REPORT_MS = 30000;
 /** The report that runs now. One for the whole process, so two never overlap, also after a new sign-in. @type {Promise<void>|null} */
 let reporting = null;
+
+/**
+ * May Metorite update this CLI here now (§20.6)? The person must agree. `--once` takes no
+ * order, because it does not wait for the result. A given `--agent` leaves each other CLI out.
+ * @param {string} agent @param {{limit:{agent:string|null},once:boolean}} o
+ */
+export const mayUpdate = (agent, o) => !o.once && settings().cliUpdates && (!o.limit.agent || o.limit.agent === agent);
 
 /**
  * Read the inputs, and make the loop. It throws one sentence when an input is not there.
@@ -79,6 +86,9 @@ export async function prepareSync(o) {
     token: () => { const t = loadRunner(); if (!same()) throw new Error('The sign-in of this machine changed. Foreman reads it again.'); return t; },
     reader: first,
     mayStart: () => !isOff() && same(),
+    // An update order (§20.6) needs the consent of the person, and not that watching is on.
+    signedIn: same,
+    mayUpdate: (agent) => mayUpdate(agent, o),
     changed: () => { if (!same()) end.abort(); return !same() || isOff() !== off; },
   });
   const w = newWatcher({ agent: '', folder: '', say });

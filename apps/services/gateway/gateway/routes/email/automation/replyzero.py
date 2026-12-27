@@ -40,6 +40,7 @@ from gateway.routes.email.automation.label_settle import (
     Mailbox,
     label_step,
     once_more,
+    push_carried,
     settle_step,
     settle_thread,
     status_stamp,
@@ -168,8 +169,9 @@ async def _upsert_thread_status(
                THEN NULL ELSE email_thread_status.follow_up_reminded_at END"""
     status_expr, at_expr, reason_expr, classified_expr, reminder_expr = (
         mark_done.upsert_expressions(automated, status_expr, reminder_expr))
-    # Task 6501: a Done that this write keeps, with a label push still open.
-    carry = stale_labels.carry_sql(classified_expr) if preserve_done else ""
+    # Tasks 6501 and 6905: an act of the member whose label push is still open.
+    carry = (stale_labels.carry_sql(status_expr, classified_expr)
+             if preserve_done or guard else "")
     if preserve_done or guard:
         # The label learner (``keep_held``) stores "Fix correction" itself.
         reason = mark_done.automated_reason(reason)
@@ -2756,6 +2758,7 @@ async def _mark_thread_replied(
             return
         await settle_thread(mailbox, thread_id, status=rz_status,
                             label=new_cat, written_at=written_at)
+        await push_carried(mailbox, thread_id, new_cat)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.mark_thread_replied_failed", error=str(exc)[:160])
 
@@ -3028,7 +3031,7 @@ async def _swap_labels(
         if not repaired:
             # An old label can still be there. While this status stays open, no
             # sync learns it, and the label sweep takes it off (task 6778). A
-            # rule that writes a newer status first ends that (§6.6).
+            # job that writes a newer status first carries it on (task 6905).
             await stale_labels.open_again(account_id, SimpleNamespace(
                 thread_id=thread_id, status="", labels_before=refused[1]))
     if automated:

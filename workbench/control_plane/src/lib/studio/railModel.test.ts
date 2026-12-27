@@ -156,4 +156,15 @@ describe("landingPage (task 6781)", () => {
     expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), null, "gone")).toBe("people");
     expect(landingPage(PAGES, NAV, railFor(PAGES, NAV), "jobs", "home")).toBe("jobs");
   });
+  // SHARE-1g-2. Mutation: drop `!roles &&` of `landingPage`. The first expectation turns red.
+  it("with roles and no menu, opens on the first page that the rail shows, and never on a hidden one", () => {
+    const all = railFor(PAGES, null);
+    const rest = all.map((s) => ({ ...s, rows: s.rows.slice(1) }));
+    expect(landingPage(PAGES, null, rest, null, null, true)).toBe(PAGES[1].id);
+    expect(landingPage(PAGES, null, all, null, null, true)).toBe(PAGES[0].id);
+    // A wider role does not take the open page away, and the address still wins.
+    expect(landingPage(PAGES, null, all, null, PAGES[1].id, true)).toBe(PAGES[1].id);
+    expect(landingPage(PAGES, null, rest, PAGES[0].id, null, true)).toBe(PAGES[0].id);
+    expect(landingPage(PAGES, null, [], null, null, true)).toBeNull();
+  });
 });

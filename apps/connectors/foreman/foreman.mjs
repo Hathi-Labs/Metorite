@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 import { connectCommand, whoIs } from './src/connect.mjs';
 import { liveText } from './src/clis.mjs';
 import { updateCli, updateText } from './src/cliupdate.mjs';
+import { ORDER_ENV, saveOutcome } from './src/cliorder.mjs';
 import { ATTEMPT_ENV, saveResult } from './src/dailyupdate.mjs';
 import { loadToken, redact } from './src/connection.mjs';
 import { bindFolder, checkBinding } from './src/bindings.mjs';
@@ -38,8 +39,9 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off).
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off).
                                         With dailyCliUpdate on, foreman watch updates a native Claude Code once a day.
+                                        With cliUpdates on, an admin can ask for that update in Metorite.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
 foreman watch [--once] [--agent <id>] [--folder <path>]
@@ -110,9 +112,14 @@ export async function main(argv) {
       if (rest[0] === 'update') {
         if (rest.length > 2) throw new Error('Give one agent. Run: foreman agents update claude');
         const attempt = process.env[ATTEMPT_ENV];
+        const order = process.env[ORDER_ENV];
         delete process.env[ATTEMPT_ENV];
-        /** The daily check started this command, and it wants the result, also of a refusal. */
-        const told = (r) => { if (attempt) { try { log(saveResult(attempt, r)); } catch { /* disk */ } } };
+        delete process.env[ORDER_ENV];
+        /** The daily check or an order of Metorite started this command, and it wants the result, also of a refusal. */
+        const told = (r) => {
+          if (attempt) { try { log(saveResult(attempt, r)); } catch { /* disk */ } }
+          if (order) { try { saveOutcome(order, r); } catch { /* disk: the sync reads `lost` */ } }
+        };
         const u = await updateCli(rest[1], { say: (t) => { if (!values.json) console.log(t); } }).catch((e) => { told(e); throw e; });
         told(u);
         out(u, updateText(u, liveText));
@@ -183,6 +190,7 @@ export async function main(argv) {
     }
     case 'config': {
       if (rest[0] === 'dailyCliUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the daily check. Run this command yourself, in your own terminal.');
+      if (rest[0] === 'cliUpdates' && rest[1] === 'on' && inAgent()) throw new Error('A person must let Metorite update a CLI here. Run this command yourself, in your own terminal.');
       if (rest.length >= 2) setSetting(rest[0], rest[1]);
       const s = settings();
       out(s, Object.entries(s).map(([k, v]) => `${k} ${v}`).join('\n'));

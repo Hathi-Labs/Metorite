@@ -420,7 +420,7 @@ Rules that make it work:
   does `pytest tests/unit -k calendar` (WS-21). A directory run with a `-k`
   filter that deselects those suites completes. Prefer naming the files you
   mean.
-- `uv run pytest …` is the runner. Frontend: `npx tsc --noEmit && npx vitest run`
+- `uv run pytest …` is the runner. Frontend: `node scripts/typecheck.mjs && npx vitest run`
   in `workbench/control_plane`.
 - **The home server is the CI and agent machine** (task 1534). It is a
   Windows PC with Ubuntu 24.04 in WSL, on the tailnet as `metorite-home`.

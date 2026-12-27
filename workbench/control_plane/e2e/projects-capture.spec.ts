@@ -80,7 +80,7 @@ async function mock(page: Page): Promise<string[]> {
   return written;
 }
 
-const CAPTURE_INPUT = (page: Page) => page.getByRole("textbox", { name: "Capture to my task inbox" });
+const CAPTURE_INPUT = (page: Page) => page.getByRole("textbox", { name: "Capture to To sort" });
 
 // MOB-10 (task 2003): the bar names the whole company, so "Projects" took the
 // place of "My tasks". My tasks is a row of the Projects sheet.
@@ -123,13 +123,13 @@ test("Menu opens the global drawer, and Projects opens the Projects sheet at onc
   await page.waitForLoadState("networkidle");
   await bar.getByRole("button", { name: "Menu" }).dispatchEvent("click");
   await expect(page.getByRole("button", { name: "Search or ask anything" })).toBeVisible({ timeout: 30_000 });
-  // The Menu is not the Projects sheet: the sheet row "My task inbox" is not there.
-  await expect(page.getByRole("button", { name: /^My task inbox/ })).toHaveCount(0);
+  // The Menu is not the Projects sheet: the sheet row "To sort" is not there.
+  await expect(page.getByRole("button", { name: /^To sort/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Close", exact: true }).first().click();
   await expect(page.getByRole("button", { name: "Search or ask anything" })).toHaveCount(0);
   // MOB-10: one tap on Projects opens the Projects sheet, with "My work" on top.
   await bar.getByRole("button", { name: "Projects", exact: true }).click();
-  await expect(page.getByRole("button", { name: /^My task inbox/ }).first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: /^To sort/ }).first()).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("My work", { exact: true }).first()).toBeVisible();
   // Its "My tasks" row opens the My tasks space on its List, with the chip row (OP-11).
   await page.getByRole("button", { name: /^My tasks/ }).first().click();

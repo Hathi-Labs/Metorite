@@ -125,7 +125,8 @@ def test_only_the_mark_writes_a_status(parsed: dict) -> None:
     jobs = parsed["jobs"]
     writers = sorted(n for n, j in jobs.items() if (j.get("permissions") or {}).get("statuses") == "write")
     assert writers == ["mark-green"], writers
-    assert jobs["release-commit"]["permissions"] == {"contents": "read", "statuses": "read"}
+    assert jobs["release-commit"]["permissions"] == {
+        "contents": "read", "statuses": "read", "actions": "read"}
     assert parsed["permissions"] == {"contents": "read"}, "no new right for the other jobs"
 
 

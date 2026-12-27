@@ -32,6 +32,9 @@
  * also carries the Box badge, the expiry colour, the new-address mark and
  * Rotate, Rotate now and Revoke. `BoxConnect.tsx` draws those parts.
  *
+ * The connect card also holds the entry "Run agents on this machine"
+ * (FORGE-8d-1, `RunAgentsHere.tsx`), only while four switches are on.
+ *
  * The decisions live in `../lib/agents.ts`, fenced by `agents.test.ts`. The
  * BFF rules are in `app/api/agent-access/connections/relay.ts`.
  */
@@ -54,6 +57,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import AgentKitDownload from "./AgentKitDownload";
 import AgentAccessPanel from "./AgentAccessPanel";
 import ClaudeCloudPlace from "./ClaudeCloudPlace";
+import { RunAgentsRow } from "./RunAgentsHere";
 import WaitingRequests from "./WaitingRequests";
 import { AGENT_SETUP_TEXT } from "../lib/agentSetupText";
 import { BoxBadges, BoxTokenModal, ConnectBoxButton, NewAddressMark, RevokeAllBoxes } from "./BoxConnect";
@@ -116,7 +120,7 @@ function useCopy(): (text: string, what: string) => void {
 
 // ── 1. The connect card ────────────────────────────────────────────────────
 
-function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
+function ConnectCard({ onBoxMade, quickStart }: { onBoxMade: () => void; quickStart: boolean }) {
   const copy = useCopy();
   const { access } = useAccess();
   const clients = useMemo(() => agentClients(access.organization?.slug), [access.organization?.slug]);
@@ -205,6 +209,7 @@ function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
         </div>
       </div>
 
+      <RunAgentsRow quickStart={quickStart} onMade={onBoxMade} />
       <div
         data-testid="agents-box-connect"
         className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4"
@@ -657,7 +662,9 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
 
   return (
     <div data-testid="agents-view" className="flex flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-6">
-      {off ? null : <ConnectCard onBoxMade={() => invalidate(AGENTS_KEY_PREFIX)} />}
+      {off ? null : (
+        <ConnectCard onBoxMade={() => invalidate(AGENTS_KEY_PREFIX)} quickStart={mine.data?.quickStart === true} />
+      )}
 
       {off ? null : <DeleteSwitchCard />}
 

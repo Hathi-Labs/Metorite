@@ -1032,8 +1032,14 @@ async def _keep_install(db: Any, user: UserContext, pid: str,
         raise HTTPException(status_code=exc.status, detail=exc.detail_for(user.email)) from None
 
 
-def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any]:
-    """The audit detail of a sync that changed rows: names and counts, no value."""
+#: BRAIN-9d and BRAIN-9c. The lists of ``sync`` that name what other apps can read and copy now.
+GIVEN_KEYS = ("exported", "copied")
+
+
+def _sync_audit(version: int, result: objects_store.SyncResult,
+                sync: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The audit detail of a sync that changed rows: names and counts, no value. *sync* is the one of
+    the answer, for what other apps can read and copy now (task 6900)."""
     return {
         "op": "package.objects_sync", "version": version,
         "objects": list(result.objects_created)[:MAX_AUDIT_NAMES],
@@ -1052,6 +1058,8 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
            if result.revealed else {}),
         **({"chat_readers": [".".join(row) for row in result.chat_readers][:MAX_AUDIT_NAMES]}
            if result.chat_readers else {}),
+        **{key: [".".join(row) for row in rows][:MAX_AUDIT_NAMES]
+           for key in GIVEN_KEYS if (rows := (sync or {}).get(key))},
     }
 
 
@@ -2441,16 +2449,17 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                 raise _not_found()
             answer, result = await _land(db, user, pid, version, origin, reach=tree is not None,
                                          migration=migration, live_version=live_version)
-    await _sync_audited(user, pid, version.version, result)
+    await _sync_audited(user, pid, version.version, result, answer["sync"])
     return answer
 
 
 async def _sync_audited(user: UserContext, pid: str, version: int,
-                        result: objects_store.SyncResult) -> None:
-    if result.changed:
+                        result: objects_store.SyncResult, sync: Mapping[str, Any]) -> None:
+    # A publish can change its exports only, and that changes no row of a table.
+    if result.changed or any(sync.get(key) for key in GIVEN_KEYS):
         await record_app_audit_bound(
             app_id=pid, user_email=user.email, kind="action",
-            app_version=version, detail=_sync_audit(version, result))
+            app_version=version, detail=_sync_audit(version, result, sync))
 
 
 async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVersion, origin: str,
@@ -2910,9 +2919,9 @@ async def _publish_prepared(user: UserContext, pid: str, migration: Migration,
                 db, user.email, pid, press.version, catalog=known, studio_held=held)
             if version is None:
                 raise _not_found()
-            _, result = await _land(db, user, pid, version, ORIGIN_IDE, reach=True,
-                                    migration=migration, live_version=package.live_version)
-    await _sync_audited(user, pid, press.version, result)
+            answer, result = await _land(db, user, pid, version, ORIGIN_IDE, reach=True,
+                                         migration=migration, live_version=package.live_version)
+    await _sync_audited(user, pid, press.version, result, answer["sync"])
 
 
 PREPARED_CHANGED = ("The prepared version changed after you read it, so nothing was published. Read it "

@@ -29,6 +29,8 @@ else if (args[0] === 'update') {
   console.log('Checking for updates');
   console.error(plan.said || 'vendor line');
   if (plan.updateCode) process.exitCode = plan.updateCode;
+  // `hold`: the update runs until the test makes the file `go` in its home, so no test depends on a time.
+  if (plan.hold) { process.on('SIGTERM', () => {}); const go = path.join(process.env.HOME, 'go'); const end = Date.now() + 150000; const t = setInterval(() => { if (fs.existsSync(go) || Date.now() > end) clearInterval(t); }, 50); }
   if (plan.hang) { process.on('SIGTERM', () => {}); stay(plan.hangMs || 30000); }
 } else if (args[0] === 'install') { if (plan.installFails) { console.error('no install'); process.exitCode = 1; }
   // The real 2.1.356 does this: it says success and leaves the launcher where it is.

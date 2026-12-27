@@ -154,6 +154,7 @@ const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; 
   "app/integrations/lib/agentKit.ts": { uses: 1, kind: "skin", why: "the brand key in the zip file name" },
   "lib/studio/outsideKit/download.ts": { uses: 1, kind: "skin", why: "the brand key in the zip file name" },
   "app/integrations/lib/box.ts": { uses: 4, kind: "skin", why: "the default argument: the brand of this build (task 6275 converged the fork)" },
+  "app/integrations/lib/runAgents.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build (task 6831)" },
   "lib/connectBoxScripts.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build (task 6275)" },
   "lib/foremanInstallFiles.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build. A brand with another MCP address gets 404 (task 6829)" },
   "app/integrations/lib/connectorPairing.ts": { uses: 1, kind: "skin", why: "the default argument: the brand of this build" },
