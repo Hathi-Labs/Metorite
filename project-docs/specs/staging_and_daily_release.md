@@ -174,7 +174,7 @@ clock step of the job `release-gate` between **21:00 and 02:00 UTC** (02:30 to
 The step runs after the tests and after each check of the gate. The restart comes
 later, because `publish-release` and `deploy` each wait for a runner. Outside the window, production stays on its current release, and
 the next night ships the tip of `main`. The run shows a "Release waits a day"
-warning. The `vps-health.yml` delivery check reports it 2.5 hours after the slot.
+warning. The `vps-health.yml` delivery check reports it 5 hours after the slot.
 
 - A dispatch never waits, as with `RELEASE_HOLD` (§4.3). A person's rerun of a
   schedule run (`run_attempt` 2 or more) never waits either.
@@ -423,7 +423,7 @@ The owner said "go ahead with the development" on 2026-10-16. Phase 1 uses the
 | Part | What it does | Fence |
 |---|---|---|
 | `deploy.yml`, a push | the type check, and the unit tests as a signal. No deploy. The jobs `lint` and `publish-staging` went on 2026-12-27 (task 6921) | `tests/unit/test_daily_release.py` |
-| `deploy.yml`, the schedule | lint, then the unit tests as a **gate**, then `release-gate` (the last checks and the clock), then `publish-release`, then the deploy of that exact commit | same |
+| `deploy.yml`, the schedule | the type check and the unit tests as a **gate**, then `release-gate` (the last checks and the clock), then `publish-release`, then the deploy of that exact commit | same |
 | `deploy.yml`, a dispatch | as the schedule, plus a `reason` input. On a plain dispatch, `skip_tests` is the one way past the tests. A `nightly` dispatch (D178) is a nightly run, and it cannot skip them | same |
 | `RELEASE_HOLD=1` | a repository variable. A nightly run (the schedule or a `nightly` dispatch) moves nothing, and a `Release held` job says so. A plain dispatch still runs | same |
 | `release-gate`, the clock (2026-10-29, one job since task 6915) | a nightly run that reaches the release outside the window of each slot moves nothing, and says so (§4.1a, §4.1b). Since D178, it also holds a nightly run when another one published in that slot. A plain dispatch still runs | same |

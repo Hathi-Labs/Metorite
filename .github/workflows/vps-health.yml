@@ -206,7 +206,7 @@ jobs:
     name: "The deployed commit must match release"
     runs-on: ubuntu-26.04
     timeout-minutes: 45
-    # `gh run list` reads when `release` last moved (see below). `issues`
+    # The activity log of `release` says when it moved (see below). `issues`
     # is for the alarm (task 6921): a red run alone reached nobody.
     permissions:
       contents: read
@@ -258,7 +258,7 @@ jobs:
             green="$(git rev-parse origin/green/main)"
           fi
           got="$(curl -s -m 25 "${BASE}/version" 2>/dev/null \
-                 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha",""))' \
+                 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha") or "")' \
                  2>/dev/null || true)"
           now="$(date +%s)"
           rc=0
@@ -268,8 +268,11 @@ jobs:
 
           # ── 2. The last closed slot shipped (CIV-21b, task 2219) ──────
           # The OLDEST commit on main that release does not hold. A squash
-          # merge's committer date is its merge time. A slot closes here
-          # 2.5 h after its start: a release needs about 70 min to publish.
+          # merge's committer date is its merge time. A slot closes here 5 h
+          # after its start: its window in deploy.yml ends after 4.5 h, and the
+          # publish needs some minutes. It was 2.5 h until task 6921, and then
+          # the check called a slot lost that shipped 3 h 38 min after its
+          # start. The fence reads the hours of the windows.
           # A commit that was 6 h old at the slot, and still waits after the
           # slot closed, means that the slot did not ship it: the slot shipped
           # nothing, or a green/main that was hours old. A healthy slot can
@@ -288,7 +291,7 @@ jobs:
           oldest="$(git log --format=%ct origin/release..origin/main | tail -n 1)"
           if [ -n "$oldest" ]; then
             lag=$(( (now - oldest) / 3600 ))
-            closed=$(( now - 9000 ))
+            closed=$(( now - 18000 ))
             day=$(( closed - closed % 86400 ))
             slot=$(( day - 86400 + 77400 ))
             # 05:30, 13:30 and 21:30 UTC, as seconds of the day.
@@ -304,7 +307,7 @@ jobs:
                 red_since="$(git log --format=%H origin/green/main..origin/main | tail -n 1)"
                 echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. main has been red since ${red_since:0:12}. green/main holds the release."
                 echo "         Check: gh run list --workflow deploy.yml --event push --branch main"
-                tell "red-main ${slot_at}" "The ${slot_at} UTC slot had nothing new to ship. No batch of main passed since ${red_since:0:12}. ${pending} commit(s) wait, the oldest for ${lag} h."
+                tell "slot ${slot_at}" "The ${slot_at} UTC release slot left old commits behind. No batch of main passed since ${red_since:0:12}. ${pending} commit(s) wait, the oldest for ${lag} h."
               else
                 echo "::error::release is ${pending} commit(s) behind main, and the oldest has waited ${lag}h. The ${slot_at} UTC release slot did not ship it."
                 echo "         Check: gh run list --workflow deploy.yml --event workflow_dispatch"
@@ -337,28 +340,32 @@ jobs:
 
           # A deploy in flight is normal. Only call it a failure once the gap
           # has outlived any plausible deploy (the deploy job's own worst case
-          # is ~117 minutes). The clock starts when `release` MOVED, which is
-          # the newest deploy run of that sha. Without one, fall back to the
-          # commit's own date, which can only make the alarm come sooner.
+          # is ~117 minutes). The clock starts when `release` MOVED, from the
+          # activity log of the branch. The head of a deploy run does not name
+          # it: a slot run starts at the tip of main, and it ships green/main.
+          # With no answer, fall back to the commit's own date. That date is
+          # hours too early, so it turns this run red and it sends no message.
           if git merge-base --is-ancestor "$got" "$want" 2>/dev/null; then
             behind="$(git rev-list --count "$got..$want")"
-            moved="$(gh run list --workflow deploy.yml --limit 60 --json headSha,createdAt,event \
+            moved="$(gh api "repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/release&per_page=30" 2>/dev/null \
                      | python3 -c '
           import datetime, json, sys
-          want = sys.argv[1]
-          runs = [r for r in json.load(sys.stdin)
-                  if r["headSha"] == want and r["event"] in ("schedule", "workflow_dispatch")]
-          if runs:
-              t = max(r["createdAt"] for r in runs).replace("Z", "+00:00")
-              print(int(datetime.datetime.fromisoformat(t).timestamp()))
+          at = [r["timestamp"] for r in json.load(sys.stdin) if r["after"] == sys.argv[1]]
+          if at:
+              print(int(datetime.datetime.fromisoformat(max(at).replace("Z", "+00:00")).timestamp()))
           ' "$want" 2>/dev/null || true)"
-            [ -n "$moved" ] || moved="$(git log -1 --format=%ct "$want")"
+            sure=1
+            if [ -z "$moved" ]; then sure=0; moved="$(git log -1 --format=%ct "$want")"; fi
             hours=$(( (now - moved) / 3600 ))
             echo "serving ${got:0:8}, release is ${want:0:8} (${behind} commit(s) ahead, moved ${hours}h ago)"
             if [ "$hours" -ge 3 ]; then
               echo "::error::release has been ${behind} commit(s) ahead of the box for ${hours}h — delivery is NOT landing"
               echo "         Check: ssh metorite 'systemctl show acb-pull.service -p Result'"
               echo "         A green stack proves nothing here (H-100)."
+              if [ "$sure" = 0 ]; then
+                echo "::warning::GitHub did not say when release moved. The time above is the age of the commit, so no message goes out."
+                exit 1
+              fi
               tell "box ${want}" "The box serves ${got:0:8}. \`release\` has been at ${want:0:8} for ${hours} h, and the box did not install it."
               exit 1
             fi
@@ -380,6 +387,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLEAN: ${{ steps.compare.outputs.clean }}
+          # A GitHub user name. Only the owner sets it.
+          ALARM_TO: ${{ vars.RELEASE_ALARM_TO }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash scripts/release_alarm.sh "$RUNNER_TEMP/release_alarm.tsv" "$CLEAN"
 

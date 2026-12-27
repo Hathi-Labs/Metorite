@@ -12,7 +12,8 @@
 #
 # ⚠️ ONE LINE FOR THIS FILE (task 6921, 2026-12-27). GitHub gives this account
 # 20 jobs at once. The jobs that wait start in turn within one workflow FILE,
-# and each file has its own line. Measured from 2026-12-26: 416 jobs of this
+# and each file has its own line. GitHub does not document this. We measured
+# it from 2026-12-26: 416 jobs of this
 # file, 10 out of turn. On 12-27 a job of this file waited 98 min (median),
 # and a job of unit-batch.yml waited 23 min. So a job that a PUSH adds here
 # stands in front of the RELEASE, and a release joins the line at each step

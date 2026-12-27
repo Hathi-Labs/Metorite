@@ -661,7 +661,9 @@ the 05:30 release.
 **A lost slot opens an issue.** `vps-health.yml` named each lost slot before, and
 it only turned its own run red. Now `scripts/release_alarm.sh` keeps one open issue
 with the label `release-stuck`. One slot sends one message. Only a proven recovery
-closes the issue.
+closes the issue. GitHub tells only the assignee, because nobody watches the
+repository. The repository variable `RELEASE_ALARM_TO` names that person, and the
+owner sets it. With no name, the issue opens and tells nobody.
 
 **Fence:** `tests/unit/test_release_line.py`, `tests/unit/test_release_alarm.py`.
 **Verify:** `uv run pytest tests/unit/test_release_gate.py tests/unit/test_daily_release.py tests/unit/test_deploy_pipeline.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_batch_verdict.py -q`.
@@ -2160,8 +2162,8 @@ The fences are `tests/unit/test_batch_verdict.py`,
   stretch. The new key `batch_main.no_verdict` counts the runs with no verdict.
   A red run with no suite verdict stays in `no_verdict`, because the metrics
   measure the test batches.
-- **The hourly health check.** It looks at the last slot that started 2.5 hours
-  ago or more. It fails when a commit that was 6 hours old at that slot still
+- **The hourly health check.** It looks at the last slot that started 5 hours
+  ago or more. Until task 6921 it was 2.5 hours, and a slot can still ship then. It fails when a commit that was 6 hours old at that slot still
   waits for a release (CIV-21b, task 2219). When `green/main` equals `release`,
   the slots ran. The check then says "main has been red since <sha>. green/main
   holds the release." Otherwise it names the slot that did not ship the commit.

@@ -11,6 +11,11 @@
 # The key names the slot or the commit. The issue holds each key that it told,
 # so a slot sends one message and not one for each run of the job.
 #
+# GitHub tells only the watchers, the assignees and the people in an issue, and
+# nobody watches this repository. So ALARM_TO names the person, and the issue is
+# assigned to them. It comes from the repository variable RELEASE_ALARM_TO. With
+# no name the issue still opens, and the run warns that it told nobody.
+#
 # `clean` is true only when the job SAW that production serves `release` and
 # that no slot left an old commit behind. Then the issue closes. With no alarm
 # line and no proof (a crash, /version silent, RELEASE_HOLD) it does nothing.
@@ -23,6 +28,7 @@ clean="${2:-}"
 repo="${GITHUB_REPOSITORY:?}"
 run_url="${RUN_URL:-}"
 label="release-stuck"
+to="${ALARM_TO:-}"
 at="$(date -u '+%Y-%m-%d %H:%M') UTC"
 
 open="$(gh issue list --repo "$repo" --label "$label" --state open --limit 1 \
@@ -38,9 +44,20 @@ if [ ! -s "$file" ]; then
   exit 0
 fi
 
+# Assign the person. A wrong name must not stop the message.
+assign() {
+  if [ -z "$to" ]; then
+    echo "::warning::RELEASE_ALARM_TO is empty, so issue #$1 tells no person. Set the repository variable to a GitHub user name."
+  elif ! gh issue edit "$1" --repo "$repo" --add-assignee "$to" > /dev/null; then
+    echo "::warning::GitHub did not assign ${to} to issue #$1. Check the repository variable RELEASE_ALARM_TO."
+  fi
+}
+
+# The repository is public, so only the marks of this job count.
 told=""
 if [ -n "$open" ]; then
-  told="$(gh issue view "$open" --repo "$repo" --json body,comments --jq '.body, .comments[].body')"
+  told="$(gh issue view "$open" --repo "$repo" --json body,comments \
+    --jq '.body, (.comments[] | select(.author.login == "github-actions") | .body)')"
 fi
 
 body="$(mktemp)"
@@ -70,10 +87,14 @@ if [ "$new" = 0 ]; then
   exit 0
 fi
 if [ -n "$open" ]; then
+  # Before the comment, because the comment tells the assignees.
+  assign "$open"
   gh issue comment "$open" --repo "$repo" --body-file "$body"
 else
   gh label create "$label" --repo "$repo" \
     --description "A release does not reach production" --color "B60205" 2>/dev/null || true
-  gh issue create --repo "$repo" --title "A release did not reach production" \
-    --label "$label" --body-file "$body"
+  url="$(gh issue create --repo "$repo" --title "A release did not reach production" \
+    --label "$label" --body-file "$body")"
+  echo "$url"
+  assign "${url##*/}"
 fi

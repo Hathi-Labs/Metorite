@@ -2,10 +2,10 @@
 
 Spec: ``project-docs/specs/ci_velocity.md``.
 
-GitHub gives this account 20 jobs at once, and the waiting jobs of one workflow
-FILE start in turn. On 2026-12-27 each merge put five jobs into the line of
+GitHub gives this account 20 jobs at once. We measured that the waiting jobs of
+one workflow FILE start in turn. GitHub does not document it. On 2026-12-27 each merge put five jobs into the line of
 ``deploy.yml``, and the job ``Lint & type-check`` of the 05:30 release waited
-behind 23 of them. Three of the five did nothing that anybody read. These tests
+behind 23 of them. Two of the five did nothing that anybody read. These tests
 hold the two rules of the note in ``deploy.yml``.
 """
 

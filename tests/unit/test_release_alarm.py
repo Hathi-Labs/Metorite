@@ -27,7 +27,7 @@ SCRIPT = ROOT / "scripts" / "release_alarm.sh"
 
 #: A gh with one repository of issues in a file. It refuses a call that it does not know.
 _GH = '''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, subprocess, sys
 path = os.environ["FAKE_ISSUES"]
 db = json.load(open(path, encoding="utf-8"))
 a = sys.argv[1:]
@@ -40,11 +40,20 @@ elif a[:2] == ["issue", "list"]:
     hit = [i for i in db["issues"] if i["open"] and i["label"] == "release-stuck"]
     if hit: print(hit[-1]["number"])
 elif a[:2] == ["issue", "view"]:
-    print("\\n".join(db["issues"][int(a[2]) - 1]["texts"]))
+    i = db["issues"][int(a[2]) - 1]
+    row = {"body": i["texts"][0], "comments": [
+        {"body": t, "author": {"login": "stranger" if t.startswith("STRANGER") else "github-actions"}}
+        for t in i["texts"][1:]]}
+    sys.stdout.write(subprocess.run(["jq", "-r", flag("--jq")], input=json.dumps(row), text=True,
+                                    capture_output=True, check=True).stdout)
+elif a[:2] == ["issue", "edit"]:
+    if flag("--add-assignee") == "nobody": sys.exit("not found")
+    db["issues"][int(a[2]) - 1].setdefault("told", []).append(flag("--add-assignee"))
 elif a[:2] == ["issue", "create"]:
     assert flag("--label") in db["labels"], "gh refuses a label that does not exist"
     db["issues"].append({"number": len(db["issues"]) + 1, "open": True, "label": flag("--label"),
                          "texts": [open(flag("--body-file"), encoding="utf-8").read()]})
+    print(f"https://github.com/o/r/issues/{len(db['issues'])}")
 elif a[:2] == ["issue", "comment"]:
     db["issues"][int(a[2]) - 1]["texts"].append(open(flag("--body-file"), encoding="utf-8").read())
 elif a[:2] == ["issue", "close"]:
@@ -66,16 +75,19 @@ class _Repo:
         gh.write_text(_GH, encoding="utf-8")
         gh.chmod(0o755)
 
-    def run(self, lines: str = "", clean: str = "", *, missing: bool = False) -> list[dict]:
+    def run(self, lines: str = "", clean: str = "", *, missing: bool = False,
+            to: str = "owner") -> list[dict]:
         alarm = self.tmp / "alarm.tsv"
         alarm.unlink(missing_ok=True)
         if not missing:
             alarm.write_text(lines, encoding="utf-8")
         env = {**os.environ, "PATH": f"{self.tmp / 'ghbin'}{os.pathsep}{os.environ['PATH']}",
-               "FAKE_ISSUES": str(self.db), "GITHUB_REPOSITORY": "o/r", "RUN_URL": "https://run/1"}
+               "FAKE_ISSUES": str(self.db), "GITHUB_REPOSITORY": "o/r", "RUN_URL": "https://run/1",
+               "ALARM_TO": to}
         p = subprocess.run([daily._BASH, str(SCRIPT), str(alarm), clean], env=env,
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert p.returncode == 0, p.stdout + p.stderr
+        self.out = p.stdout
         return json.loads(self.db.read_text(encoding="utf-8"))["issues"]
 
 
@@ -100,6 +112,33 @@ def test_a_lost_slot_opens_one_issue_and_sends_one_message(repo: _Repo) -> None:
     repo.run(_TWO)
     issues = repo.run(_TWO)
     assert len(issues) == 1 and len(issues[0]["texts"]) == 2
+
+
+def test_the_issue_is_assigned_to_a_person(repo: _Repo) -> None:
+    """GitHub tells nobody of an issue with no assignee that nobody watches."""
+    assert repo.run(_ONE)[0]["told"] == ["owner"]
+    assert "::warning::" not in repo.out
+    # The assignee comes before the comment, so the comment tells them.
+    script = SCRIPT.read_text(encoding="utf-8")
+    assert script.index('assign "$open"') < script.index('gh issue comment "$open"')
+    assert repo.run(_TWO)[0]["told"] == ["owner", "owner"]
+
+
+@pytest.mark.parametrize("to", ["", "nobody"])
+def test_no_person_to_tell_still_opens_the_issue_and_warns(repo: _Repo, to: str) -> None:
+    issues = repo.run(_ONE, to=to)
+    assert len(issues) == 1 and "told" not in issues[0]
+    assert "::warning::" in repo.out and "RELEASE_ALARM_TO" in repo.out
+    assert len(repo.run(_TWO, to=to)[0]["texts"]) == 2
+
+
+def test_a_comment_of_a_stranger_silences_nothing(repo: _Repo) -> None:
+    """The repository is public, and a slot key is easy to guess."""
+    repo.run(_ONE)
+    db = json.loads(repo.db.read_text(encoding="utf-8"))
+    db["issues"][0]["texts"].append("STRANGER <!-- release-alarm: slot 2026-12-27 05:30 -->")
+    repo.db.write_text(json.dumps(db), encoding="utf-8")
+    assert len(repo.run(_TWO)[0]["texts"]) == 3
 
 
 def test_two_faults_of_one_run_go_in_one_message(repo: _Repo) -> None:
@@ -139,23 +178,44 @@ def test_the_job_may_write_issues_and_sends_the_alarm_after_a_red_check() -> Non
     send = job["steps"][-1]
     assert names[-2] == "compare" and "scripts/release_alarm.sh" in send["run"]
     assert send["if"] == "${{ !cancelled() }}", "the check before it ends red on each fault"
+    assert send["env"]["ALARM_TO"] == "${{ vars.RELEASE_ALARM_TO }}"
     assert send["env"]["CLEAN"] == "${{ steps.compare.outputs.clean }}"
     assert job["steps"][-2]["env"]["ALARM_FILE"] == "${{ runner.temp }}/release_alarm.tsv"
     assert '"$RUNNER_TEMP/release_alarm.tsv"' in send["run"]
 
 
 @daily.needs_bash
-@pytest.mark.parametrize(("green", "kind"), [("main", "slot"), ("release", "red-main")])
-def test_a_lost_slot_writes_its_line(tmp_path: Path, monkeypatch, green: str, kind: str) -> None:
+@pytest.mark.parametrize("green", ["main", "release"])
+def test_a_lost_slot_writes_its_line(tmp_path: Path, monkeypatch, green: str) -> None:
+    """One key for both causes, so a slot sends one message."""
     alarm, output = tmp_path / "alarm.tsv", tmp_path / "output"
     monkeypatch.setenv("ALARM_FILE", str(alarm))
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    rc, out, _ = daily._run_delivery_check(tmp_path, green=green, now="2026-12-22 16:54",
+    rc, out, _ = daily._run_delivery_check(tmp_path, green=green, now="2026-12-22 18:54",
                                            merged="2026-12-22 05:42")
     assert rc == 1, out
     key, text = alarm.read_text(encoding="utf-8").rstrip("\n").split("\t")
-    assert key == f"{kind} 2026-12-22 13:30" and "The 2026-12-22 13:30 UTC" in text
+    assert key == "slot 2026-12-22 13:30" and "The 2026-12-22 13:30 UTC" in text
     assert not output.exists()
+
+
+@daily.needs_bash
+@pytest.mark.parametrize(("moved", "rc", "said"), [
+    # The commit is 40 h old, and `release` moved to it one hour ago.
+    ("2026-12-22T11:00:00Z", 0, []),
+    ("2026-12-22T08:59:00Z", 1, ["box"]),
+    # GitHub does not say when. The run is red, and no false time goes out.
+    (None, 1, []),
+])
+def test_a_box_behind_release_counts_from_the_move(tmp_path: Path, monkeypatch, moved: str | None,
+                                                   rc: int, said: list[str]) -> None:
+    alarm = tmp_path / "alarm.tsv"
+    monkeypatch.setenv("ALARM_FILE", str(alarm))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    got, out, _ = daily._run_delivery_check(tmp_path, green="main", waiting=0, serving="before", moved=moved,
+                                            now="2026-12-22 12:00", merged="2026-12-20 20:00")
+    lines = alarm.read_text(encoding="utf-8").splitlines() if alarm.exists() else []
+    assert (got, [line.split()[0] for line in lines]) == (rc, said), out
 
 
 @daily.needs_bash
