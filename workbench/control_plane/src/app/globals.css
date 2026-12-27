@@ -4690,7 +4690,7 @@ html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent a {
    The selector starts with `html[data-refresh]`, because the THEME-1f dim rule
    (0,4,1) beat the shorter form and painted the second ink on the fill (task
    5639). Fence: `refreshTextFloor.test.ts`. */
-html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-muted-foreground\/60 {
+html[data-refresh] aside[data-design-refresh] .glass\:bg-sidebar-accent .text-foreground\/80 {
   color: var(--primary-foreground);
 }
 /* A count pill on the active row is the row's pair, turned around: the ink is
