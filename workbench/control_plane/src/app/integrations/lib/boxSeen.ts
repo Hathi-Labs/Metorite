@@ -79,6 +79,12 @@ export interface WatchBoxSeenOptions {
   /** A rotation: the row has a stamp already, so the first poll sets the reference. */
   rotate: boolean;
   onState: (state: BoxSeenState) => void;
+  /**
+   * FORGE-8d-1. What "connected" means for this caller, from the row of
+   * `connectionId`. With it, the stamp `last_used_at` proves nothing. Absent:
+   * the stamp decides, as before.
+   */
+  isSeen?: (row: AgentConnection) => boolean;
   /** The list of the member's connections, or `null` when agent access is off. */
   fetchRows?: () => Promise<AgentConnection[] | null>;
   /** True while the tab is hidden. */
@@ -102,6 +108,7 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
     connectionId,
     rotate,
     onState,
+    isSeen,
     fetchRows = listMine,
     isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden",
     everyMs = BOX_SEEN_EVERY_MS,
@@ -138,7 +145,9 @@ export function watchBoxSeen(opts: WatchBoxSeenOptions): () => void {
       if (ended) return;
       if (rows === null) return finish("stopped");
       const row = rows.find((r) => r.id === connectionId);
-      if (row) {
+      if (row && isSeen) {
+        if (isSeen(row)) return finish("connected");
+      } else if (row) {
         const last = row.last_used_at ?? null;
         if (baseline === undefined) baseline = last;
         else if (stampMoved(last, baseline)) return finish("connected");

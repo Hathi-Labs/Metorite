@@ -143,7 +143,7 @@ function Stepper({ email }: { email: string | null }) {
   return (
     <ol className="mb-6 flex items-start justify-center gap-0">
       {steps.map((s, i) => (
-        <li key={s.label} className="flex flex-1 flex-col items-center text-center">
+        <li key={s.label} aria-current={s.state === "current" ? "step" : undefined} className="flex flex-1 flex-col items-center text-center">
           <div className="flex w-full items-center">
             <div
               className={`h-px flex-1 ${i === 0 ? "bg-transparent" : "bg-border"}`}
@@ -157,7 +157,7 @@ function Stepper({ email }: { email: string | null }) {
                     : "border border-border text-muted-foreground"
               }`}
             >
-              {s.state === "done" ? "✓" : i + 1}
+              <span aria-hidden>{s.state === "done" ? "✓" : i + 1}</span>
             </div>
             <div
               className={`h-px flex-1 ${i === steps.length - 1 ? "bg-transparent" : "bg-border"}`}
@@ -169,6 +169,7 @@ function Stepper({ email }: { email: string | null }) {
             }`}
           >
             {s.label}
+            {s.state === "done" && <span className="sr-only">, done</span>}
           </div>
           {s.sub && (
             <div className="mt-0.5 max-w-[12rem] truncate text-xs text-muted-foreground">
@@ -376,7 +377,7 @@ function ClassicSignUpForm({
       {/* AROH-8 (task 4947): the refresh keeps this warning one step back,
           on the no-organization page, so the form stays short. */}
       {!frame && (
-        <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-muted-foreground">
+        <div className="mt-4 rounded-md border border-border bg-secondary px-4 py-3 text-sm text-foreground/80">
           Does your company already use {productName()}? Don&apos;t create a
           duplicate — ask your organization&apos;s admin to invite your email
           address, then simply sign in.
@@ -384,7 +385,7 @@ function ClassicSignUpForm({
       )}
 
       {error && (
-        <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+        <div role="alert" className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
           {error}
           {/* The mistake and its way out in one place: the member who used
               the address of an organization they already have changes it
@@ -431,12 +432,15 @@ function ClassicSignUpForm({
           )}
         </div>
       ) : (
+        // QA-1 (task 679): the hint is outside the label, so the name of a field stays short.
+        // `aria-describedby` reads the hint after it, and the live region reads an error.
         <form className="mt-6 flex flex-col gap-4" onSubmit={onSubmit}>
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              Organization name
-            </span>
+          <div className="flex flex-col gap-1 text-left">
+            <label htmlFor="signup-org" className="text-xs font-medium text-muted-foreground">
+              <span>Organization name</span>
+            </label>
             <Input
+              id="signup-org"
               inputSize="lg"
               value={displayName}
               onChange={(e) => {
@@ -446,13 +450,16 @@ function ClassicSignUpForm({
               placeholder="Acme Inc"
               autoComplete="organization"
             />
-          </label>
+          </div>
 
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              Workspace address
-            </span>
+          <div className="flex flex-col gap-1 text-left">
+            <label htmlFor="signup-slug" className="text-xs font-medium text-muted-foreground">
+              <span>Workspace address</span>
+            </label>
             <Input
+              id="signup-slug"
+              aria-describedby="signup-slug-hint"
+              aria-invalid={(trimmedSlug !== "" && !slugOk) || undefined}
               inputSize="lg"
               icon="Globe"
               value={slug}
@@ -467,6 +474,7 @@ function ClassicSignUpForm({
               autoCorrect="off"
               spellCheck={false}
             />
+            <div id="signup-slug-hint" aria-live="polite" className="contents">
             {trimmedSlug !== "" && !slugShapeOk && (
               <span className="text-xs text-destructive">
                 Lowercase letters, numbers and hyphens only — no leading or
@@ -499,13 +507,15 @@ function ClassicSignUpForm({
                 )}
               </span>
             )}
-          </label>
+            </div>
+          </div>
 
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              Registered state
-            </span>
+          <div className="flex flex-col gap-1 text-left">
+            <label htmlFor="signup-state" className="text-xs font-medium text-muted-foreground">
+              <span>Registered state</span>
+            </label>
             <Select
+              id="signup-state"
               inputSize="lg"
               value={state}
               onChange={(e) => setState(e.target.value)}
@@ -520,13 +530,16 @@ function ClassicSignUpForm({
                 </option>
               ))}
             </Select>
-          </label>
+          </div>
 
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              How many people will use {productName()}?
-            </span>
+          <div className="flex flex-col gap-1 text-left">
+            <label htmlFor="signup-team" className="text-xs font-medium text-muted-foreground">
+              <span>How many people will use {productName()}?</span>
+            </label>
             <Input
+              id="signup-team"
+              aria-describedby="signup-team-hint"
+              aria-invalid={(teamSize.trim() !== "" && !teamSizeOk) || undefined}
               inputSize="lg"
               type="number"
               min={1}
@@ -535,6 +548,7 @@ function ClassicSignUpForm({
               onChange={(e) => setTeamSize(e.target.value)}
               autoComplete="off"
             />
+            <div id="signup-team-hint" aria-live="polite" className="contents">
             {teamSize.trim() !== "" && !teamSizeOk ? (
               <span className="text-xs text-destructive">
                 Enter a whole number between 1 and {MAX_TEAM_SIZE}.
@@ -549,13 +563,17 @@ function ClassicSignUpForm({
                   : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
               </span>
             )}
-          </label>
+            </div>
+          </div>
 
-          <label className="flex flex-col gap-1 text-left">
-            <span className="text-xs font-medium text-muted-foreground">
-              GSTIN <span className="opacity-70">(optional)</span>
-            </span>
+          <div className="flex flex-col gap-1 text-left">
+            <label htmlFor="signup-gstin" className="text-xs font-medium text-muted-foreground">
+              <span>GSTIN (optional)</span>
+            </label>
             <Input
+              id="signup-gstin"
+              aria-describedby="signup-gstin-hint"
+              aria-invalid={!gstinOk || undefined}
               inputSize="lg"
               value={gstin}
               onChange={(e) => setGstin(e.target.value)}
@@ -564,12 +582,14 @@ function ClassicSignUpForm({
               autoCorrect="off"
               spellCheck={false}
             />
+            <div id="signup-gstin-hint" aria-live="polite" className="contents">
             {trimmedGstin !== "" && !gstinOk && (
               <span className="text-xs text-destructive">
                 That GSTIN does not look valid.
               </span>
             )}
-          </label>
+            </div>
+          </div>
 
           {/* THEME-1 (task 4966): the colour mode, with the design refresh
               only. The first screen after this page uses the answer. With
@@ -950,7 +970,7 @@ function ArohSignUpForm({
       )}
 
       {error && (
-        <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+        <div role="alert" className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
           {error}
           {/* The mistake and its way out in one place: the member who used
               the address of an organization they already have changes it
@@ -981,11 +1001,14 @@ function ArohSignUpForm({
         />
       ) : (
         <form className="mt-6 flex flex-col gap-6" onSubmit={onSubmit}>
-          <label className="flex flex-col gap-2 text-left">
-            <span className="text-sm font-medium text-foreground">
-              What is your company called?
-            </span>
+          <div className="flex flex-col gap-2 text-left">
+            <label htmlFor="signup-org" className="flex">
+              <span className="text-sm font-medium text-foreground">
+                What is your company called?
+              </span>
+            </label>
             <Input
+              id="signup-org"
               ref={nameRef}
               inputSize="lg"
               value={displayName}
@@ -1000,11 +1023,11 @@ function ArohSignUpForm({
               aria-describedby={nameMissing ? "signup-name-error" : undefined}
             />
             {nameMissing && (
-              <span id="signup-name-error" className="text-xs text-destructive">
+              <span id="signup-name-error" role="alert" className="text-xs text-destructive">
                 Type the name of your company.
               </span>
             )}
-          </label>
+          </div>
 
           {/* The web address, made from the name. One quiet line, and the
               field opens only on "Change" or when the address cannot be used. */}
@@ -1030,11 +1053,16 @@ function ArohSignUpForm({
           )}
 
           {showSlugField && (
-            <label className="flex flex-col gap-1 text-left">
-              <span className="text-xs font-medium text-muted-foreground">
-                Your address
-              </span>
+            <div className="flex flex-col gap-1 text-left">
+              <label htmlFor="signup-slug" className="flex">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Your address
+                </span>
+              </label>
               <Input
+                id="signup-slug"
+                aria-describedby="signup-slug-hint"
+                aria-invalid={((trimmedSlug !== "" && !slugOk) || (trimmedSlug === "" && nameGiven)) || undefined}
                 ref={slugRef}
                 inputSize="lg"
                 icon="Globe"
@@ -1052,6 +1080,7 @@ function ArohSignUpForm({
                 autoCorrect="off"
                 spellCheck={false}
               />
+              <div id="signup-slug-hint" aria-live="polite" className="contents">
               {trimmedSlug === "" && nameGiven && (
                 <span className="text-xs text-destructive">
                   Choose an address for your company.
@@ -1076,7 +1105,8 @@ function ArohSignUpForm({
                   Your company&apos;s short, permanent ID on {productName()}.
                 </span>
               )}
-            </label>
+              </div>
+            </div>
           )}
 
           {/* Task 6341: the form without the flag (Metorite) asks the three
@@ -1084,9 +1114,12 @@ function ArohSignUpForm({
               The one-field form of Aroh asks none of them. */}
           {!oneField && (
             <>
-              <label className="flex flex-col gap-2 text-left">
-                <span className="text-sm font-medium text-foreground">Registered state</span>
+              <div className="flex flex-col gap-2 text-left">
+                <label htmlFor="signup-state" className="flex">
+                  <span className="text-sm font-medium text-foreground">Registered state</span>
+                </label>
                 <Select
+                  id="signup-state"
                   ref={stateRef}
                   inputSize="lg"
                   value={state}
@@ -1108,17 +1141,21 @@ function ArohSignUpForm({
                   ))}
                 </Select>
                 {stateMissing && (
-                  <span id="signup-state-error" className="text-xs text-destructive">
+                  <span id="signup-state-error" role="alert" className="text-xs text-destructive">
                     Choose the state where your company is registered.
                   </span>
                 )}
-              </label>
+              </div>
 
-              <label className="flex flex-col gap-2 text-left">
-                <span className="text-sm font-medium text-foreground">
-                  How many people will use {productName()}?
-                </span>
+              <div className="flex flex-col gap-2 text-left">
+                <label htmlFor="signup-team" className="flex">
+                  <span className="text-sm font-medium text-foreground">
+                    How many people will use {productName()}?
+                  </span>
+                </label>
                 <Input
+                  id="signup-team"
+                  aria-describedby="signup-team-hint"
                   ref={teamSizeRef}
                   inputSize="lg"
                   type="number"
@@ -1129,6 +1166,7 @@ function ArohSignUpForm({
                   autoComplete="off"
                   aria-invalid={(teamSize.trim() !== "" && !teamSizeOk) || undefined}
                 />
+                <div id="signup-team-hint" aria-live="polite" className="contents">
                 {teamSize.trim() !== "" && !teamSizeOk ? (
                   <span className="text-xs text-destructive">
                     Enter a whole number between 1 and {MAX_TEAM_SIZE}.
@@ -1143,13 +1181,18 @@ function ArohSignUpForm({
                       : "Sets how many seats your workspace starts with, you included. You can change this later from Settings."}
                   </span>
                 )}
-              </label>
+                </div>
+              </div>
 
-              <label className="flex flex-col gap-2 text-left">
-                <span className="text-sm font-medium text-foreground">
-                  GSTIN <span className="font-normal text-muted-foreground">(optional)</span>
-                </span>
+              <div className="flex flex-col gap-2 text-left">
+                <label htmlFor="signup-gstin" className="flex">
+                  <span className="text-sm font-medium text-foreground">
+                    GSTIN <span className="font-normal text-muted-foreground">(optional)</span>
+                  </span>
+                </label>
                 <Input
+                  id="signup-gstin"
+                  aria-describedby="signup-gstin-hint"
                   ref={gstinRef}
                   inputSize="lg"
                   value={gstin}
@@ -1160,12 +1203,14 @@ function ArohSignUpForm({
                   spellCheck={false}
                   aria-invalid={(trimmedGstin !== "" && !gstinOk) || undefined}
                 />
+                <div id="signup-gstin-hint" aria-live="polite" className="contents">
                 {trimmedGstin !== "" && !gstinOk && (
                   <span className="text-xs text-destructive">
                     That GSTIN does not look valid.
                   </span>
                 )}
-              </label>
+                </div>
+              </div>
             </>
           )}
 

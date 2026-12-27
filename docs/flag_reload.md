@@ -255,6 +255,17 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`API_RECONNECT_ORGS` makes a reconnect of Zoho Books one click
+(`api_connections.md` §2.11, FLOW-4). The callback takes the organization of
+the connection with no pick sheet, and the save keeps the grant of the
+connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+and the default is empty. Empty keeps each consent as before. Its one reader
+is `acb_common.api_connections_flag.api_reconnect_allowed`.
+
+A reload applies a change at the next consent. ⚠️ The flip needs the console
+half of FLOW-4 first, because the pick sheet must name the old organization.
+The owner approves the flip after the preview (D218).
+
 `APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
 on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
 and the default is empty. Empty opens each app on its old first page. The
@@ -3031,6 +3042,12 @@ it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
+
+The sweep of the vectors asks it too, each 120 seconds
+(`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
+text of each named field to the vendor of the embeddings. An org that leaves the
+list, or one of the other three lists, sends nothing from the next tick. After 10
+minutes it loses its vectors. A restart starts the 10 minutes again.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the

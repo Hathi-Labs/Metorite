@@ -271,6 +271,32 @@ class TestAMachineWithAForeman:
         assert {i for i, p in got.items() if "same_as" in p} == {"a"}
         assert not any("same_as" in p for p in places(rows).values()), "with no seats, as before"
 
+    def test_the_dialog_refuses_the_names_that_pair_here(self) -> None:
+        """FORGE-8d-1. ``pairingName`` of ``runAgents.ts`` copies the rule of the
+        name in ``make_places``. Both read these cases, so one that changes alone
+        fails. Mutation: change ``NAME_MAX``, ``_plain`` or ``_cut``."""
+        root = Path(__file__).resolve().parents[2]
+        cases = json.loads((root / "workbench/control_plane/src/app/integrations/lib"
+                            "/machineNames.json").read_text(encoding="utf-8"))
+        assert len(cases) > 10
+        for name, paired in cases:
+            row = box("s", name, ago(minutes=1), scopes=RUNNER)
+            assert places([row])["s"]["name"].lower() == paired, ascii(name)
+
+    @pytest.mark.parametrize("agents", [frozenset(), frozenset("e")])
+    def test_an_editor_sign_in_is_never_a_token_of_the_machine(self, agents) -> None:
+        """FORGE-8d-1. An editor with the name of the seat, or with an id among
+        the claims of the seat, stays offered and names no other row. Only a box
+        token pairs. Mutation: drop ``d["box"]`` in ``_one_row_per_machine``."""
+        editor = Row("e", client_name="Claude Code (claude.ai)", last_used_at=ago(minutes=1))
+        uses = {"e": [ap.RunUse("vj-pc", "computer", ago(seconds=5))]}
+        name = places([editor], uses)["e"]["name"]
+        assert name == "Claude Code on vj-pc"
+        rows = [editor, box("s", name if not agents else "vj-pc", ago(minutes=2), scopes=RUNNER)]
+        got = ap.make_places(rows, uses, NOW, seats={"s": ap.SeatUse(ago(minutes=2), agents)})
+        assert got["e"]["offer"] is True
+        assert "same_as" not in got["e"]
+
     def test_an_old_seat_of_a_machine_goes_when_a_new_one_works(self) -> None:
         """A new runner token under another name, with the old one not revoked."""
         rows = [box("a", "my laptop", ago(days=9)),

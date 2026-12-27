@@ -140,6 +140,7 @@ from acb_common.studio_access import Viewer
 from acb_common.studio_query import QueryError
 from gateway.studio import objects_store as store
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, PendingRollbackError
 
 from tests.unit._held_lock import LIMIT_MS, held_lock
 from tests.unit._tenant_ladder import tenant_engine_scope
@@ -686,6 +687,26 @@ def test_r8_a_query_past_the_timeout_stops_with_query_timeout(world, monkeypatch
     assert code == "query_timeout"
     assert rec is not None and rec.data["name"] == "Alpha"
     assert after == "42s"
+
+
+def test_r8_a_lost_connection_gives_its_first_error(world) -> None:
+    """Postgres ends the session in the middle of a query. The old timeout
+    cannot come back then. The caller gets the error of the lost connection,
+    and not the one of the restore. The session stays broken until a rollback.
+    Mutation: let the restore of ``_time_limit`` raise. Then the first error is
+    a ``PendingRollbackError``."""
+    async def go() -> tuple[DBAPIError, Exception]:
+        async with tenant_session(world.a) as db:
+            with pytest.raises(DBAPIError) as lost:
+                async with store._time_limit(db, store._clock() + 30) as timed:
+                    await timed.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"), {})
+            with pytest.raises(PendingRollbackError) as after:
+                await db.execute(text("SELECT 1"))
+            await db.rollback()
+            return lost.value, after.value
+
+    lost, _ = _run(world.p.app_url, go)
+    assert lost.connection_invalidated, lost
 
 
 def test_r8_the_old_timeout_is_back_after_a_query(world) -> None:
