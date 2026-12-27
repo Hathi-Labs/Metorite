@@ -89,6 +89,9 @@ WS-STU BRAIN-4a (task 6662) added the dark pack ``studio-history`` of one tool, 
 no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
 and no row of the golden file changed.
 
+STU-MCP S5 (task 6734) added ``studio_backups`` to ``studio-history``, which stays dark,
+so no row of the golden file changed.
+
 WS-STU SHARE-3a-3b (task 6701) added the dark pack ``studio-people`` of one tool, with
 no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
 and no row of the golden file changed.
