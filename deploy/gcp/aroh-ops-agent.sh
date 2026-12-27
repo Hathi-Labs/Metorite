@@ -185,8 +185,8 @@ run_req() {  # ID CMD SHA BACKUP
       rm -f "$copy" ;;
     logs|sql|restart|flags|report)
       # $3 and $4 are the checked slots of release_request.py: the seconds
-      # and the unit for logs, the template for sql, the unit for restart.
-      # Rows go to port 2 only. logs and sql end after OPS_TIMEOUT (rc 124).
+      # and the unit for logs, the template for sql, the name for report, the unit for restart.
+      # Rows go to port 2 only. logs, sql and report end after OPS_TIMEOUT (rc 124).
       case "$cmd" in
         logs)
           timeout "$OPS_TIMEOUT" "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
