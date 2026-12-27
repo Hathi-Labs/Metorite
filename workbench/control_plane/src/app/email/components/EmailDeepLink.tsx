@@ -19,6 +19,12 @@
  * "Open in inbox" opens the mail first and then pushes the link
  * (`EmailToolCards.tsx`), so the query trigger skips an id it handled.
  *
+ * It also reads `/email?account=<id>`, the Reconnect link of My Day (OB-16a).
+ * The store reads that name on its first load only, so a member with a mailbox
+ * in view came to the wrong one. The store writes the name of the mailbox in
+ * view into the address, so the reader asks the address of now, never an old
+ * render of it.
+ *
  * `page.tsx` mounts it inside `<Suspense>`, the boundary `useSearchParams`
  * needs, so the rest of the page still renders on the server.
  * Fences: `lib/emailLink.test.ts` and `e2e/email-deep-link.spec.ts`.
@@ -29,7 +35,7 @@ import { useSearchParams } from "next/navigation";
 
 import { IN_APP_LINK_EVENT, announcedHref } from "@/lib/inAppLink";
 
-import { emailIdFromSearch } from "../lib/emailLink";
+import { accountToOpen, emailIdFromSearch } from "../lib/emailLink";
 import { useEmailStore } from "../lib/emailStore";
 
 export function EmailDeepLink({ ready }: { ready: boolean }) {
@@ -54,6 +60,15 @@ export function EmailDeepLink({ ready }: { ready: boolean }) {
     if (!ready || !id || handled.current === id) return;
     open(id);
   }, [ready, id, open]);
+
+  const account = params.get("account");
+  useEffect(() => {
+    if (!ready || !account) return;
+    const now = new URLSearchParams(window.location.search);
+    if (now.get("account") !== account) return;
+    const box = accountToOpen(now, useEmailStore.getState());
+    if (box) useEmailStore.getState().selectAccount(box);
+  }, [ready, account]);
 
   // Each click on a chat link, the same link again included.
   useEffect(() => {
