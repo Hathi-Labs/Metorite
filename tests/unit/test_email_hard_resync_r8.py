@@ -453,7 +453,9 @@ async def test_drafts_undated_mail_and_the_last_hour_stay(
             "draft_id, owner_email, send_at, expect, subject) VALUES (CAST(:o AS "
             "uuid), CAST(:a AS uuid), CAST(:d AS uuid), :w, now() + interval "
             "'1 day', '{}'::jsonb, 'S')"), d=draft, w=m.owner)
-        await _hard(m, monkeypatch, _Box({"goes": _ago(3)}))
+        box = _Box({"goes": _ago(3)})
+        box.import_reads_all = True  # as Gmail does, so no folder name helps
+        await _hard(m, monkeypatch, box)
         assert set(_stored(m)) == {"draft", "upper", "undated", "last-hour"}
         sends = _exec(m, "SELECT status, draft_id::text AS draft FROM "
                          "email_scheduled_sends WHERE account_id = CAST(:a AS uuid)").one()
