@@ -138,10 +138,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   // PF-3 — a task that waits to be filed is on its way out, so it does not show
   // here in the seconds of its Undo. An Undo or a failure shows it again.
   const filing = useTaskStore((s) => (s.pendingPromote?.filing ? s.pendingPromote : null));
-  const allRows = useMemo(() => {
-    const going = filing ? (filing.ids ?? [filing.id]) : [];
-    return inboxRows(items).filter((i) => !going.includes(i.id));
-  }, [items, filing]);
+  const allRows = useMemo(() => inboxRows(items).filter((i) => !(filing?.ids ?? [filing?.id]).includes(i.id)), [items, filing]);
   const activeInbox = allRows;
   // Tickler = deferred captures.
   const tickler = useMemo(
