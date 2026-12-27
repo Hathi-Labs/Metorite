@@ -52,6 +52,8 @@
 
 > **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
+> **Dated 2026-12-27, a late Approve of a forward card or of a draft card sends its mail once (task 5668 slice C, Rung 0, §18.9.2).** Built on branch `late5668c`, not merged. It adds no migration. It ships dark behind the new per-org flag `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` (default empty, off). It needs `CHAT_DURABLE_ASKS`, and it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. Fences: `tests/unit/test_late_forward_draft_send.py` and `tests/unit/test_late_forward_draft_send_r8.py` (R8).
+
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Merged as PR 4533 (`5183bdc308`). It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
@@ -23545,7 +23547,9 @@ Save made an orphan draft.
 #### 18.9.2 Send on a card that parked: the mail goes once (2026-12-08, task 5642, Rung 0)
 
 **Status:** ✅ MERGED as PR 4084 (`8da3ce67dc`, Metorite task 5642). Rule 3a changed on
-2026-12-25 (task 5668 slice A, built on branch `late5668`): a fault of the twin read keeps the card.
+2026-12-25: a fault of the twin read keeps the card. That is task 5668 slice A, ✅ MERGED as
+PR 5065 (`394dcca297`). Slice C, for the forward card and the draft card, is built on branch
+`late5668c` and not merged. It is dark.
 No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on. A new-mail card
 also needs `EMAIL_EDIT_CARD_ORGS`, as its act does.
 
@@ -23561,8 +23565,9 @@ press sent nothing, and the old card read "Approved". The RESUME path of
   is the member's consent at the time of the tap, for the life of the row.
 - **D-RES-2** (same table). It kept a reply form on the resend path. The owner's design
   call on task 5642 (2026-12-08) amends it for the reply card and the new-mail card only.
-  A Send of either acts on the old card with no model. A held card, a rows card, a
-  forward and a draft card keep D-RES-2.
+  A Send of either acts on the old card with no model. A held card, a rows card and a
+  WhatsApp card keep the old path. A forward card and a draft card keep it only while
+  `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is off (slice C, owner answer of 2026-12-27).
 - **D-RES-6** (same table). A parked card looks the same as a live wait, so its Send
   must act the same way.
 - **HRD-16** (owner decision 2026-11-23). A repeat of an answer that a card already took
@@ -23666,7 +23671,8 @@ press sent nothing, and the old card read "Approved". The RESUME path of
   card. The member can then ask for the mail again, and a new card can send it twice.
   The sent record closes this for the model only where `CHAT_CARD_RECORD_ORGS` names the
   org.
-- A held card (§21), a draft card and a WhatsApp card keep the old path.
+- A held card (§21), a rows card and a WhatsApp card keep the old path. A forward card and
+  a draft card keep it only while `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is off (slice C below).
 - The newer-card check has four limits. A card payload over 64 KB has no title to
   compare, so rule 3a refuses it. `answered_since` does not see a held `rows` card
   or a bare `APPROVE` of `send_draft`. It reads 50 rows at most. A stored answer cut at
@@ -23800,6 +23806,158 @@ Known gaps. Each one stays open, and the first one waits for an owner decision.
    (`tasks/invite_reply.py`). The fence `test_email_sent_mark.py` lists each one with
    its reason. A new provider send fails the fence until it writes the mark or gets
    a line there.
+
+**2026-12-27, task 5668 slice C: the forward card and the draft card, too.**
+**Status:** BUILT on branch `late5668c`, dark, not merged. The owner answered on 2026-12-27 at 09:08 UTC: "Yes, send it
+once (ship dark behind a flag)". The answer id is `d18f14c1-5a18-44fc-8af2-1b06cd05baab`, on
+task 5668. The build is AGENT-SAFE. The flag flip is OWNER-GATE (`enforcement-flip`),
+because the flag sends mail.
+
+| Slice | Rung | What the member sees (the demo) | State |
+|---|---|---|---|
+| A | Rung 0 | A database fault during a late press keeps the card. The next press sends the mail once | ✅ MERGED as PR 5065 (`394dcca297`) |
+| B | Not set here | This section does not define slice B. Metorite task 5668 holds it | Not in slice C |
+| C | Rung 0 | A late Approve of "Forward this email?" or "Send this draft?" sends that mail on the first press, once. No second card shows | Built, dark, not merged |
+
+Rung 0 has no demo task (`orchestration_playbook.md` §6d). The captures and the test output
+of each slice go on task 5668.
+
+**Dark.** `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is a per-org flag. It is a comma list of
+organization ids, or `*`. Its default is empty, which is off. It needs `CHAT_DURABLE_ASKS`.
+It does not need `CHAT_LATE_PLAIN_SEND_ORGS`. One reader fails closed, beside
+`reply_card.late_plain_send_on`. A SIGHUP applies a change (`docs/flag_reload.md`).
+
+The defect. `forward_email` and `send_draft` draw a plain confirmation card. Neither card
+records its mail. So a late `APPROVE` of a parked one goes to the chat as a message. No mail
+goes on that press, and the model draws a second card.
+
+17. **The record.** Before the card, the tool asks the gateway to record what the card will
+    send. The card takes the minted id as its `request_id`, as in rule 11. The gateway takes
+    the org and the member from the session, and it checks the mailbox (level send). The
+    record holds the chat thread, and it lives as long as the ask row
+    (`card_record_ttl_s`). The tool waits 2 seconds at most, and each fault draws the card
+    of before.
+
+    | Card | What the record holds | What the late act calls |
+    |---|---|---|
+    | Forward | The mailbox, the id of the mail, To, Cc, Bcc, the note, the ids of the files on the card, and the subject that the forward sends | `POST /email/forward`, with the file ids as `attachment_ids` |
+    | Draft | The mailbox, the id of the draft, its subject, and `expect`: To, Cc, Bcc, `text_digest` and `files_digest` | `send_draft_endpoint`, with that `expect` |
+
+    The forward names its files also when it carries each file of the mail. An empty list
+    carries no file. So a file that arrived after the card never goes. On Outlook, such a
+    file turns the forward into a subset, and the route refuses it with a 422. The draft
+    record always holds `files_digest`, also while `CHAT_CARD_PRECONDITION_ORGS` is off. The
+    live Approve keeps its `expect` of before.
+18. **When the tool records nothing.** The card is then the card of before, with no
+    `request_id`, and a late `APPROVE` takes the old path. The cases are:
+    - The flag leaves the org out, or `CHAT_DURABLE_ASKS` is off.
+    - The run sends through the held card, it is a WhatsApp run, or it has no chat card
+      channel.
+    - The run has no chat thread.
+    - The card clips the note, the subject, a person or the file list. A "+N more" line and
+      a cut file name count as a clip.
+    - The card shows a look-alike warning (H-393).
+    - A forward carries each file of the mail, and the ids on the card are not the ids of
+      all stored rows. A named file with no stored row counts too.
+    - The read of the mail answers `attachments_status: "failed"`.
+19. **The late Approve.** A bare `APPROVE` reads the mark, then the record of the session's
+    member in the request's thread. The record lives apart from the records that
+    `act_new_mail` takes, because that act takes a record before it checks its kind. No
+    edit reaches the act. It sends the record whole, or nothing. A fault of the first mark
+    read or of the record read keeps the old path, as in rule 12, because the card can
+    belong to another app.
+20. **The send-once key and the guards, in order.** The key of one mail is the member, the
+    subject digest, and the digest of all people of To, Cc and Bcc. The subject of a forward
+    is `forward_subject` of the mail, "Fwd: ...". The guards run in this order:
+    1. The mark of an earlier press (`card_sent.read`).
+    2. The ask row waits, for the member, in the thread (rule 3).
+    3. The twin read (rule 3a, four answers).
+    4. The member's sent-mail mark (rule 15). It refuses with `newer_sent`.
+    5. Each newer approved card of the chat (rule 16). It refuses with `newer_answered`. A
+       draft can be a reply. So for a draft card, an approved reply form in the chat never
+       proves another mail, and it refuses.
+    6. THE claim, `pending_ask.move_ask`, one statement.
+    7. The `sending` mark (`card_sent.claim`).
+    8. The sent-mail mark again, then `sent_mark.claim_late` (`SET NX`) on the key.
+    9. The take of the record (`GETDEL`).
+    10. The checks of the send route, before the provider call. For a draft, these are the
+        advisory lock of rule 8, the recipients, the files and the text seal.
+21. **The sent-mail mark needs either flag.** `sent_mark.mark_on` is true for an org that
+    `CHAT_LATE_PLAIN_SEND_ORGS` or `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` names. If not, an org
+    with only the new flag has no mark to read. The claim stores a bare `APPROVE`, so the late
+    send also writes the live mark of its card. An older card of another mail can then send.
+22. **The live path.** After the card returns with any answer, the tool spends the record, as
+    in rule 13. An Approve, a decline and a close each spend it. The live Approve still
+    sends the payload of the tool.
+
+**Known limits of slice C.**
+
+- Two forwards with the same subject to the same person read as one mail. After one goes,
+  the older parked card refuses, also when it forwards another email.
+- The text seal ignores case and white space (`draft_text_seal`). A draft whose text
+  changed only in case or in spacing still goes.
+- `files_digest` reads the local rows of `email_attachments`. A file that changed at the
+  provider, with no sync yet, does not show in it.
+- The forward card never showed the quoted original. It shows the subject, the people, the
+  files and the note. So a late Approve sends an original that the card did not show, as
+  the live Approve does.
+- A draft send writes its sent-mail mark before its checks. So a refused draft send can
+  stop an older parked card of the same mail. It costs a send, and it never doubles one.
+- Known gaps 1 to 7 above stay open for a forward. A sent draft leaves Drafts, so a second
+  send of the same draft finds no draft.
+
+**Not in slice C.** Slice B, the flag flip, held cards, rows cards, WhatsApp cards, plain
+reply cards, and scheduled sends.
+
+**Done when.** The flag is on for the org, unless a line says other words.
+
+1. A bare `APPROVE` on a parked forward card sends one forward. It carries the recorded
+   mail, people, note and file ids. The answer is a 200 with `card.action` `send`. No new
+   run starts, and no new card shows.
+2. A bare `APPROVE` on a parked draft card does the same through `send_draft_endpoint`, with
+   the recorded `expect`. That `expect` holds `files_digest` also while
+   `CHAT_CARD_PRECONDITION_ORGS` is off.
+3. Two presses at once send once, and six presses at once send once. Each loser gets a 409
+   `card_act`. A later press reads `already_sent`.
+4. A draft with changed people, subject, text or files sends nothing. The outcome is
+   `not_sent`.
+5. A draft that the member sent or deleted in another place sends nothing.
+6. A forward whose mail or file is gone sends nothing. A file that arrived after the card
+   never goes.
+7. A live Approve, a decline and a close each spend the record.
+8. The same mail went another way after the card asked. The press refuses with
+   `newer_sent`. The test sets ONLY the new flag.
+9. A newer approved reply form in the chat stops a parked draft card.
+10. Another member, another org or another thread sends nothing, and the row stays parked.
+11. After the record is found, a fault before the claim is a 503, and the row stays. A
+    fault before that keeps the old path, and no mail goes. A fault after the claim never
+    sends. A fault after the send started reads `unknown`.
+12. Each case of rule 18 draws the card of before, with no `request_id`. One test covers
+    each case: a held-card run, a WhatsApp run, no thread, a clipped note, a clipped
+    subject, a clipped person, a clipped file list, a look-alike warning, file ids that
+    differ from all stored rows, and `attachments_status` failed.
+13. With the flag off, or for another org, the tool makes no record call. No path makes a
+    new read or a new write.
+14. `act_new_mail` and a form answer never take a forward record or a draft record.
+
+**Verification.** The R8 files need a database (`bash scripts/dev_db.sh`). A skip is not a
+pass.
+
+```bash
+uv run pytest tests/unit/test_late_forward_draft_send.py tests/unit/test_late_forward_draft_send_r8.py
+uv run pytest tests/unit/test_late_card_send.py tests/unit/test_late_card_send_r8.py \
+  tests/unit/test_late_plain_card_send.py tests/unit/test_late_plain_card_send_r8.py
+uv run pytest tests/unit/test_email_sent_mark.py tests/unit/test_email_forward.py \
+  tests/unit/test_email_forward_r8.py tests/unit/test_email_card_precondition.py \
+  tests/unit/test_email_send_files_precondition_r8.py \
+  tests/unit/test_email_forward_imap.py tests/unit/test_email_send_later.py
+uv run ruff check .
+uv run pytest tests/unit/test_flag_reload.py tests/unit/test_email_owner_scope_fence.py \
+  tests/unit/test_pack_outside_text_digest.py
+```
+
+The two files of the first command are the fences of rules 17 to 22. The records and the
+act are in `automation/send_card.py`. The checks and the claim stay in `late_card.py`.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 
@@ -25864,8 +26022,8 @@ no migration). SG-5c, the composers ask by kind, is MERGED as `84492fb68b` (task
 no migration). SG-3d, the earlier signatures, is MERGED as `068f3e21b5`
 (task 2498, PR 4995, migration 845).
 SG-3e, the earlier pasted signatures, is BUILT (task 6757, no migration), dark behind
-`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, SG-3c,
-SG-4 and SG-6 to SG-9 are not built.**
+`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, the form, is BUILT (task 2496, no migration),
+behind the flag of SG-2. SG-3c, SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -26366,6 +26524,12 @@ holds items a, b and d.
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
 | No `people` row for the member | The form starts the name from the session name, else the mailbox address. Each other profile field starts empty |
+| The settings do not load | "Your signature did not load. Try again." with a "Try again" button |
+| The flag is off | The window of before SG-3b, after one request |
+
+SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
+and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
+save treat a `data:` image as before SG-3b.
 
 #### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
 
@@ -26403,12 +26567,14 @@ already holds each column and CHECK.
 - The form reads the profile through `GET /people/me` (`routes/people/selfservice.py`), and the
   company name through `GET /me` (`routes/admin/me.py`). It needs no new profile route.
 - `people.links` is a JSON object, such as `{"linkedin": "..."}`. The renderer wants a list of
-  `{label, url}`. The form maps the first four keys, and the key becomes the label.
+  `{label, url}`. The form maps the first four that open as a link. The key becomes the label, and
+  the form writes "LinkedIn" and "GitHub" as the brands do.
 - `people.phone` is one column in the private tier. It starts the Phone field only. Mobile
   starts empty. SG-Q3 (answered): the form leaves Phone empty, with a "Use my profile phone"
   button.
 - "Edit as HTML" saves the HTML through `PUT /email/assistant/settings` first. Only then does it
-  set `custom`. A cancel then loses no layout signature.
+  set `custom`. A cancel then loses no STORED signature. An edit that is not saved ends with the
+  window.
 - For a `custom` row, the `html` of the SG-3a PUT answer is the render of the kept layout. The
   send uses the stored HTML. So the form must not show that `html` as the live signature of a
   `custom` row.
@@ -26504,7 +26670,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-2** | The renderer, the five layouts, the signature table (mode, layout, fields, `reply_mode`), the resolver at each reader of 23.3.3, the grep fence, the preview route | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-1 | 2178, merged (`623948e7f`) |
 | **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
-| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496 |
+| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496, built |
 | **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-3e** | The same for an edit of a pasted signature: `{html}` entries in the list | HIGH (the send path) | AGENT-SAFE, dark behind its own flag | SG-3d | 6757, built |
@@ -26602,11 +26768,65 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   can refuse a map that passes the size rule. The writer maps 23514 to 422.
 - The writer maps 40P01, 40001 and 55P03 to 409, a class 22 error to 422, and 23503 to 404.
   23503 means that a disconnect removed the mailbox during the save.
-- The UI sends no request to the two routes yet, so `chat_parity.py` needs no row. SG-3b adds
-  the UI calls and the rows.
+- SG-3a added no UI call, so it added no row to `chat_parity.py`. SG-3b added both.
 - Fences: `test_email_signature_writer.py`, `test_email_signature_settings_r8.py`
   (`TestTheWriterOnRealSql`), and a case each in `test_email_owner_scope_fence.py` and
   `test_email_account_ref.py`. 14 mutations went red (first build).
+
+**SG-3b as built (2026-12-26): the form.** These points narrow 23.3.1, 23.3.9 and 23.3.10:
+
+- `SignatureSetup.tsx` is the window, and `SignatureForm.tsx` holds its parts. `signatureForm.ts`
+  holds the logic with no DOM. The editor is the same `SignatureEditor` as before.
+- No answer of today names the flag. So the window sends `GET /email/signature/settings` when it
+  opens, and it shows "Loading your signature…" until the answer. A 404 draws the window of before,
+  after that one request. A member who may not send from
+  the mailbox gets the same 404, and the same window.
+- The gallery draws a grey box for a logo or a photo that the member did not add. Without it, three
+  layouts look the same. The box is in the gallery only, and no save sends it.
+- A mailbox with an own signature opens in the editor, with "Try a layout". A new layout signature
+  starts with Short for replies. A mailbox that has a signature keeps its choice (SG-Q2).
+- For free HTML the reply choice shows Full and None. The free HTML has no short form, so the server
+  sends the full one for `short`.
+- "Edit as HTML" starts from the drawn layout. The editor cannot hold each style of a layout, so an
+  edit can change the spacing and the colours. With no edit, the
+  form sends the drawn HTML unchanged. The server then cleans it, as each HTML save. The clean adds
+  spaces in `style` and removes `role="presentation"`, so the stored bytes differ from the drawing.
+- The line above the editor says what the mail carries now, by the stored mode, and what a save does.
+  When a free signature exists, it says that Save replaces it, and offers "Use my earlier signature".
+- "Dark" is an estimate. It inverts the colours and keeps the pictures, as some mail apps do.
+- The editor dropped `width` and `height` of an image at load, because DOMPurify held each attribute
+  to the list of schemes. SG-3b repaired that. The repair also runs with the flag off.
+- The flag reads `*` in the snapshot of 23.5. So the form can be live at the release, and not dark.
+
+**SG-3b fix round 1 (2026-12-26).** The diff review found these points:
+
+- `signatureWindow.ts` holds the steps of the window as pure functions. A change of a field builds on
+  the state of now, so an upload that ends late erases no text. The uploads live above the form, so a
+  change of the layout loses neither the picture nor its error. Save waits for an
+  upload of the form. A line says so, or shows the error, where the picture has no row.
+- The saved view draws and saves the stored signature only. When the member leaves changes in the
+  form, the view says so, keeps them for Edit, and offers "Drop my changes". A save of the reply
+  choice there keeps the window open while such changes exist.
+- The member's own text and the text drawn from a layout are two drafts. Back brings the own text
+  back. When a changed detail replaces an edit of the drawing, the window says so.
+- During a save, and while a drawing loads, the window locks its fields and its steps. Only the close
+  works then.
+- A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
+  not the open changes of the form.
+- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
+  An image that arrives after the save is not in the signature.
+- "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
+  signature.
+- After a save of the HTML, the window has no layout view to go back to.
+- A drag of an image in the editor writes the width and a height that keeps the ratio. This repair
+  also runs with the flag off.
+- A member who may only send from a shared mailbox reads the next step at a save of the HTML too.
+- A save drops the forms of the composer first, and then reads them again. A read that began before
+  the save does not put the old forms back. The settings page takes the signature only from that
+  read.
+- `compact` draws Mobile when Phone is empty, so its form shows both fields and says so.
+- **Known limit.** Escape, the close button and a click outside the window end an edit that is not
+  saved. The shared `Modal` does this in each window of the assistant.
 
 **SG-3a fix round 1 (2026-11-22).** The verifier and the diff review found these points:
 
@@ -27074,6 +27294,11 @@ person who flips it names the flag and the box in the same message.
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
 | A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q16 |
 | Each writer of `email_assistant_settings.signature` calls `keep_pasted`. One function reads the flag | `tests/unit/test_email_signature_resolver.py` section 14 and `test_templates_on_is_the_one_reader_of_the_flag` (SG-3e) |
+| With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
+| The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
+| The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
+| The editor keeps the size of an image when it loads the HTML, and its ratio after a drag | `src/app/email/components/SignatureEditor.test.ts` (SG-3b) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |
@@ -27162,7 +27387,7 @@ decision.
 | **SG-Q3** | `people.phone` is private. A signature goes to people outside the company. Should the form fill Phone from the profile? | No. Leave Phone empty, with a "Use my profile phone" button | SG-3b |
 | **SG-Q4** | A draft written before a signature edit gets two signatures at the send. Fix it now in SG-3d (one migration), or in SG-5? | SG-3d, before any flip of the flag | SG-3d |
 | **SG-Q5** | Warn on a dark logo when 10% or more of it is clear and 50% or more of it is dark? | Yes. The owner may tune the numbers later | SG-3c |
-| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update" | SG-3b |
+| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update". The note was for the time before SG-5. SG-5a to SG-5c merged first, and a reply follows the choice now. So SG-3b shows the choice with no note | SG-3b |
 
 ---
 

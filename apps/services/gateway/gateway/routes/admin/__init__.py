@@ -27,6 +27,10 @@ from gateway.routes.admin import (  # noqa: F401
 
 # `chat_decisions` attaches `/auth/me/chat-decisions` to `me_router` (HRD-12b).
 from gateway.routes.admin import chat_decisions as _chat_decisions  # noqa: F401
+
+# `domain_join` attaches `/admin/organization/domain-join` (SGN-3,
+# signin_and_joining.md §4.2). Dark behind `DOMAIN_JOIN_ORGS`.
+from gateway.routes.admin import domain_join as _domain_join  # noqa: F401
 from gateway.routes.admin import groups as _groups  # noqa: F401
 
 # `integration_access` attaches `/admin/integration-access` (ACC-1,

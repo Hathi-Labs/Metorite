@@ -154,7 +154,8 @@ async def schedule_draft(
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         # Task 6226: the address columns only while the sent-mail mark is on,
-        # so with CHAT_LATE_PLAIN_SEND_ORGS off the statement is as before.
+        # so with CHAT_LATE_PLAIN_SEND_ORGS and
+        # CHAT_LATE_FORWARD_DRAFT_SEND_ORGS off the statement is as before.
         from gateway.routes.email.transport import sent_mark
 
         people = (", to_addresses, cc_addresses, bcc_addresses"
@@ -189,7 +190,8 @@ async def schedule_draft(
             raise HTTPException(
                 status_code=409, detail="This draft is already scheduled.") from None
     # Task 6226: the sent-mail mark at the time of the schedule, because the
-    # send comes later. Off unless CHAT_LATE_PLAIN_SEND_ORGS names the org.
+    # send comes later. Off unless CHAT_LATE_PLAIN_SEND_ORGS or
+    # CHAT_LATE_FORWARD_DRAFT_SEND_ORGS names the org.
     await _note_scheduled(user, owner, draft)
     out = _row(row)
     _log.info("email.send_later_scheduled", schedule_id=out.id)

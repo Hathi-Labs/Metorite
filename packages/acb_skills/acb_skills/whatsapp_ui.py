@@ -227,6 +227,10 @@ class WhatsAppRun:
     #: Lays out a document layout as a PDF (WAC-12). ``bot_run`` gives it when
     #: ``WHATSAPP_DOCUMENTS`` is on, through ``gateway.pdf_render``. None: off.
     document: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None
+    #: Task 6815: True when the thread of the run is the member's own, and no
+    #: shared room. Only ``bot_run`` sets it, from the server's read of the
+    #: thread. ``egress.own_whatsapp_reads`` asks it.
+    own_thread: bool = False
 
 
 _RUN: ContextVar[WhatsAppRun | None] = ContextVar("whatsapp_run", default=None)
@@ -239,16 +243,18 @@ def whatsapp_run(agent: str, *,
                  notify: Callable[[str], Awaitable[bool]] | None = None,
                  writes: bool = False,
                  document: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
+                 own_thread: bool = False,
                  ) -> Iterator[WhatsAppRun]:
     """Open the WhatsApp profile for the run of *agent* in this context.
 
     Like ``refuse_cards``: a nested ``run_agent`` and each task the run starts
     copy the context, so they see the profile too. Closing it restores the
     value it found. *writes* lets the run park one write (WAC-4), and one
-    egress call after an untrusted answer (WAC-P4).
+    egress call after an untrusted answer (WAC-P4). *own_thread* says that no
+    other person reads the thread (task 6815). It defaults to False.
     """
     run = WhatsAppRun(agent=agent, views=views, org=org, notify=notify,
-                      writes=writes, document=document)
+                      writes=writes, document=document, own_thread=own_thread is True)
     token = _RUN.set(run)
     try:
         yield run

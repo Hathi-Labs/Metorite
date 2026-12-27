@@ -2,9 +2,9 @@
 /**
  * `foreman agents update claude` (metorite_forge.md §20.4, CLI-2): run the vendor's own
  * updater, check the new program, and go back to the version before when a check fails.
- * Only `foreman.mjs` imports this file. A person starts it, or the daily check that a
- * person turned on (§20.7). No wire, chat, job or screen path reaches it. Foreman gets no
- * program itself, and it stops no session.
+ * Only `foreman.mjs` imports this file. A person starts it, or the daily check (§20.7), or
+ * an order of Metorite (§20.6). A person turns on each of the last two. No chat, job or
+ * screen path reaches it. Foreman gets no program itself, and it stops no session.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,7 +48,7 @@ function versionOf(r) {
   return m ? m[1] : null;
 }
 
-/** An error with a word that §20.7 may save. The sentence stays on this machine. @param {string} code @param {string} text */
+/** An error with a closed word, for §20.6 and §20.7. The sentence stays on this machine. @param {string} code @param {string} text */
 const refuse = (code, text) => Object.assign(new Error(text), { code });
 const busy = () => refuse('busy', 'Another update runs now. Wait until it ends, then run the command again.');
 
@@ -186,14 +186,14 @@ function takeLock() {
  * @param {string|undefined} id @param {{say?:(text:string)=>void}} [o] @returns {Promise<UpdateResult>}
  */
 export async function updateCli(id, { say = () => {} } = {}) {
-  if (!id) throw new Error('Give the agent. Run: foreman agents update claude');
+  if (!id) throw refuse('bad_order', 'Give the agent. Run: foreman agents update claude');
   const adapter = getAdapter(id);
-  if (id !== 'claude') throw new Error(`Foreman updates only Claude Code. Update "${id}" with the tool of its vendor.`);
+  if (id !== 'claude') throw refuse('bad_order', `Foreman updates only Claude Code. Update "${id}" with the tool of its vendor.`);
   const program = adapter.programs.map((p) => findProgram(p)).find(Boolean);
-  if (!program) throw new Error('Claude Code is not installed. Run: foreman agents');
+  if (!program) throw refuse('not_installed', 'Claude Code is not installed. Run: foreman agents');
   const { install } = cliFacts(id, program);
-  if (install === 'npm') throw new Error('Foreman updates only the native install of Claude Code, and this one is from npm. Update it with npm.');
-  if (install !== 'native') throw new Error(`Foreman updates only the native install of Claude Code, and it does not know how "${program}" was installed. Update it the way you installed it.`);
+  if (install === 'npm') throw refuse('not_native', 'Foreman updates only the native install of Claude Code, and this one is from npm. Update it with npm.');
+  if (install !== 'native') throw refuse('not_native', `Foreman updates only the native install of Claude Code, and it does not know how "${program}" was installed. Update it the way you installed it.`);
 
   const release = takeLock();
   const runner = makeRunner();

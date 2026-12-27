@@ -329,7 +329,8 @@ async def forward_email(
             raise HTTPException(status_code=404, detail=FORWARD_NOT_IN_MAILBOX)
         # Task 6226: the sent-mail mark, as soon as the mail is known, before
         # the file reads and the provider sign-in. Off unless
-        # CHAT_LATE_PLAIN_SEND_ORGS names the org. It never fails the send.
+        # CHAT_LATE_PLAIN_SEND_ORGS or CHAT_LATE_FORWARD_DRAFT_SEND_ORGS names
+        # the org. It never fails the send.
         from gateway.routes.email.transport import sent_mark
 
         await sent_mark.note_send(str(getattr(user, "organization_id", None) or ""), owner,
