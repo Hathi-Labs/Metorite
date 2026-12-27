@@ -207,17 +207,20 @@ async def test_a_gmail_reset_in_shares_keeps_the_old_floor(
 # ── 2. IMAP keeps the last good sync until it caught up ─────────────────────
 
 
-@pytest.mark.parametrize("rebuilt", [False, True])
+@pytest.mark.parametrize("rebuilt", ["no", "same-order", "new-order"])
 async def test_imap_keeps_the_watermark_until_it_caught_up(
         promoted, app_engine, monkeypatch, rebuilt):  # noqa: F811
-    """1,200 new mails over 8 months, and 500 for each cycle. ``rebuilt`` is a
-    new UIDVALIDITY, so the cursor names nothing."""
+    """1,200 new mails over 8 months, and 500 for each cycle. A rebuild
+    gives a new UIDVALIDITY, so the cursor names nothing. The UIDs can keep the
+    order of the dates, or not."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, since_days=300, synced=_ago(240))
     server = DatedImap([_ago(250), *[_ago(239 - n * 0.199) for n in range(1200)]])
     try:
         _set(m, provider="imap", last_history_id="1:7")
-        if rebuilt:
+        if rebuilt == "same-order":
+            server.validity += 1
+        elif rebuilt == "new-order":
             server.renumber()
         before = _synced(m)
         for want in (500, 1000):
@@ -333,6 +336,13 @@ async def test_the_old_mail_of_a_pause_runs_no_rule(
         assert set(_stored(m)) == set(mail)
         assert _held(m) == {"old"} and _held(other) == set()
 
+        # The automatic run takes only mail after its first enabled rule.
+        with m.admin.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_rules (account_id, name, instructions, enabled, "
+                "created_at, organization_id) VALUES (CAST(:a AS uuid), 'r', 'r', "
+                "true, :at, CAST(:o AS uuid))"),
+                {"a": m.aid, "at": _ago(290), "o": m.org})
         monkeypatch.setattr(runner, "read_classification", _spy)
         async with _as_member(m):
             await runner._run_rules_job(m.aid, 50, True, runner._SCHEDULER)
