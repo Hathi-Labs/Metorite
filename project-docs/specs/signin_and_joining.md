@@ -16,6 +16,10 @@ SGN-3 is built dark behind `DOMAIN_JOIN_ORGS`, with migration 865, and no box
 has the flag on. §4.2 holds what it built. Nobody can join by a domain before
 SGN-4. §7 holds what must be true before the flip.
 
+SGN-5 is built dark behind `SIGNUP_DOMAIN_CLAIM_ENABLED`, and no box has the
+flag on. §7 holds the order of the flips. The operator create makes no claim,
+and the SGN-5 row of §8 says why.
+
 Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
@@ -512,7 +516,7 @@ names the effects of §4.8.
 |---|---|---|---|
 | `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
-| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment | The domain line on the new company form and on the operator create | The same |
+| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. Each new claim also counts in the live request queue, so read risk 10 of §10 before the flip | The same |
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
@@ -558,7 +562,7 @@ That person presses Join, and is in the company with no invite.
 |---|---|---|---|---|---|---|---|---|
 | **SGN-3** | 6616 | An owner turns on "people at my domain can join" | HIGH | Q1, and the table class point of §6.2 | The table exists, with a unique domain only where the proof is `dns`. Only `acb_auth/access.py` names it. A session bound to org A cannot write a row of org B, and any session can read. The owner claims only the domain of the session address. A public domain is refused, from the one copied list, and a subdomain does not match. `_organization_for_email` reads the new table. Two orgs on a real database can each hold a `founder_address` claim on one domain | `tests/unit/test_organization_domain_r8.py` (new, R8), `tests/unit/test_organization_domain_source.py` (new, structural), `tests/unit/test_organization_domain_route.py`, `tests/unit/test_public_mail_domains.py`, `tests/unit/test_signin_requests.py`, `cp/app/settings/organization/whoCanJoin.test.tsx` | `DOMAIN_JOIN_ORGS` | 865: `organization_domain` |
 | **SGN-4** | 6617 | A person with that domain presses Join and is a member | HIGH | SGN-1, SGN-3, Q1, Q2, Q5. For the demo, the new key capability on the box | Case 6 holds for Google, Microsoft and the email code, by the proof mode of the company. The join screen lists each company with the join on, at most five. A press makes a member with the role `member`, through `provision_member`. The Console gets the join through its new door under the deployment key, with no stand-in actor, and the joiner gets a seat at that sign-in. An address that matches a suspended or removed row, with the plus tag off both sides, gets no join. The join screen shows the owner's address and the member count of each company. Join 11 in 24 hours becomes a request. Each admin gets one notice, and one audit row exists. The structural test finds no new member writer | `tests/unit/test_domain_join_r8.py` (new, R8, with mutation testing), `tests/unit/test_member_writers.py` (new, structural), `cp/lib/entraEmailVerified.test.ts` | `DOMAIN_JOIN_ORGS` | None |
-| **SGN-5** | 6618 | A new company offers its founder's domain at creation | STANDARD | SGN-3, Q1 | The new company form shows the domain line and its switch for a non-public address. Signup and the operator create pass the domain and the switch. Captures in both brands | `tests/unit/test_signup_provision_route.py`, `cp/app/signup/signup.test.ts` | `SIGNUP_DOMAIN_CLAIM_ENABLED` | None |
+| **SGN-5** | 6618 | A new company offers its founder's domain at creation | STANDARD | SGN-3, Q1 | **Built (2026-12-27).** The new company form shows the domain line and its switch for a non-public address. The switch is ON (1A). The browser sends the choice only, and the server takes the domain from the session address. The claim is the last act of the sign-up, in its own transaction, and only for a company that this request made. A claim that fails leaves the company and an error line. **The operator create makes no claim.** The operator types the address of the owner, and nobody proved it, so the proof `founder_address` would be false. The owner turns the join on in Settings after the first sign-in. Captures in both brands | `tests/unit/test_signup_domain_r8.py` (new, R8), `tests/unit/test_signup_domain_route.py` (new), `tests/unit/test_signup_provision_route.py`, `cp/app/signup/domainJoin.test.tsx` (new), `cp/e2e/signup-domain.spec.ts` (new) | `SIGNUP_DOMAIN_CLAIM_ENABLED` | None |
 
 ### Rung 2: five seats, and the sixth person waits with a clear card
 
