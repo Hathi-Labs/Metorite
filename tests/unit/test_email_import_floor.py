@@ -1217,6 +1217,26 @@ def test_the_days_of_an_open_import_count_from_the_choice() -> None:
     assert floor(start - timedelta(days=99), anchor) == start - timedelta(days=1)
 
 
+def test_the_sweep_goes_back_to_the_last_good_sync() -> None:
+    """EM-T6i (D-EM-86). A pause inside the window changes nothing."""
+    def ago(days):
+        return None if days is None else NOW - timedelta(days=days)
+
+    def swept(watermark, *, floor=CEILING_DAYS, mark=None, start=None):
+        return (NOW - import_window.sweep_floor(
+            ago(floor), ago(mark), rolled=ago(CEILING_DAYS),
+            watermark=ago(watermark), import_since=ago(start), now=NOW)).days
+
+    assert [swept(w) for w in (None, 1, 179, 180)] == [CEILING_DAYS] * 4
+    assert swept(40, floor=20) == 20
+    assert swept(240) == 240
+    assert swept(240, floor=20) == 240, "a member act does not cut the pause"
+    assert swept(1095) == MAX_WINDOW_DAYS
+    assert swept(240, start=100) == 100
+    assert swept(240, start=300) == 240
+    assert swept(240, start=300, mark=200) == 200
+
+
 def test_the_day_of_the_choice() -> None:
     day = NOW - timedelta(days=50)
     old = NOW - timedelta(days=900)

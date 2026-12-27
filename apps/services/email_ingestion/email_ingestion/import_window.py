@@ -36,7 +36,9 @@ This module is the ONE owner of four rules. Do not copy them:
 
 **History (WS-17 HIST-2, D-EM-74).** An extend of the window brings in
 older mail, and that mail is history. :func:`history_sql` is the ONE
-predicate of history, and :func:`sweep_floor` keeps the recurring sweep
+predicate of history. After a pause longer than ``max_days``,
+:func:`sweep_floor` goes back to the last good sync (EM-T6i, D-EM-86). It
+keeps the recurring sweep
 above ``history_before``. :func:`history_cut_sql` is the ONE test of a history
 run that a Stop ended. No other module writes a copy of any of the three.
 
@@ -66,6 +68,7 @@ __all__ = [
     "below_floor",
     "ceiling",
     "choice_anchor",
+    "cut_start_sql",
     "first_connect_columns",
     "held_from",
     "history_cut_sql",
@@ -286,13 +289,30 @@ def below_floor(received_at: datetime | None, floor: datetime) -> bool:
     return _aware(received_at) < _aware(floor)
 
 
-def sweep_floor(floor: datetime, history_before: datetime | None) -> datetime:
+def sweep_floor(
+    floor: datetime, history_before: datetime | None, *,
+    rolled: datetime | None = None, watermark: datetime | None = None,
+    import_since: datetime | None = None, now: datetime | None = None,
+) -> datetime:
     """The floor of the recurring sweep: the later of ``floor`` and
     ``history_before`` (WS-17 HIST-2, §14.4.5b).
+
+    ``rolled`` is ``now - max_days``, and ``watermark`` is the last good sync.
+    A watermark older than ``rolled`` is a long pause (WS-17 EM-T6i, D-EM-86).
+    The sweep then goes back to the watermark, ``MAX_WINDOW_DAYS`` at most, or
+    the first months of the pause never come in. ``import_since`` still binds,
+    so a removal keeps its date. The ``floor`` of a member act does not bind
+    there, because the end of each sweep moves the watermark past the pause.
+    With a newer watermark, the answer is the one of a normal cycle.
 
     The extend act moves ``import_since`` earlier. Only the history run and a
     deep sync may read below the old start, so the sweep keeps it as its
     floor. A mailbox with ``history_before`` NULL keeps ``floor``."""
+    if (watermark is not None and rolled is not None
+            and _aware(watermark) < _aware(rolled)):
+        floor = max(_aware(watermark), _now(now) - timedelta(days=MAX_WINDOW_DAYS))
+        if import_since is not None:
+            floor = max(floor, _aware(import_since))
     if history_before is None:
         return floor
     return max(_aware(floor), _aware(history_before))
@@ -371,13 +391,35 @@ def history_sql(alias: str = "em") -> str:
     )
 
 
+def cut_start_sql() -> str:
+    """The SET clauses of a history run that a Stop or the storage limit cuts
+    (WS-17 HIST-2, EM-T6i). The ONE owner of that start.
+
+    * The start is the earlier of ``import_reached_at`` and
+      ``history_before``. A run that a removal kept open before its first
+      batch has the day of the extend as its point (task 6934). The mail
+      between the last good sync (``history_before``) and that day is new
+      mail, and the sweep brings it in only when the start is not after it.
+    * It is never before ``import_since``, so the date of a removal binds.
+    * Both columns get the one value, so the run reads as cut
+      (:func:`history_cut_sql`). No reached point gives NULL, as before.
+
+    Each expression reads the old row. Fence:
+    ``tests/unit/test_email_long_pause_r8.py``."""
+    start = ("CASE WHEN import_reached_at IS NULL THEN NULL"
+             " ELSE GREATEST(import_since,"
+             " LEAST(import_reached_at, history_before)) END")
+    return f"import_since = {start}, import_reached_at = {start}"
+
+
 def history_cut_sql(alias: str = "ea") -> str:
     """The SQL test that the last history run of the ``email_accounts`` row
     ``alias`` was cut before its date (WS-MIQ MIQ-3, ``mail_intelligence.md``
     §5.2).
 
-    A Stop of the member and the storage limit both write ``import_since =
-    import_reached_at`` with the phase ``done``, so the two look the same. A run
+    A Stop of the member and the storage limit both write one value to
+    ``import_since`` and ``import_reached_at`` (:func:`cut_start_sql`), with the
+    phase ``done``, so the two look the same. A run
     that ends at its date keeps ``import_since``, or moves it up to the floor
     that it read to (:func:`true_start_sql`). Both are before
     ``import_reached_at``. Each other pair of dates reads as cut: a NULL, and an
