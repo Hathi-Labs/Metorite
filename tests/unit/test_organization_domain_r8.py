@@ -1,4 +1,5 @@
-"""SGN-3 (task 6616): the claims of a company domain, on a real database (R8).
+"""SGN-3 and SGN-4a (tasks 6616, 6944): the claims of a company domain, on a real
+database (R8).
 
 Spec: ``project-docs/specs/signin_and_joining.md`` §4.2. Migration: found by
 content. Code: ``acb_auth/access.py`` and ``gateway/routes/admin/domain_join.py``.
@@ -10,6 +11,7 @@ The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -204,12 +206,78 @@ def legacy(promoted):  # noqa: F811
         c.execute(text("UPDATE organization SET domain = NULL WHERE slug LIKE 'h3rls-%'"))
 
 
+class Companies:
+    """More companies, each with its own members. ``clean_up`` takes them away."""
+
+    def __init__(self, admin_engine: Any) -> None:
+        self.engine, self.ids = admin_engine, []
+
+    def person(self, org: str, *, role: str | None = None, status: str = "active",
+               age: int = 0, app_user: bool = True, mirror: bool = True) -> str:
+        """One person on both planes: ``app_user``, and the ``org_membership`` mirror."""
+        email = f"m{uuid.uuid4().hex[:10]}@sgn4a.example"
+        with self.engine.begin() as c:
+            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+            if app_user:
+                uid = c.execute(text(
+                    "INSERT INTO app_user (email, role, status, organization_id, created_at) VALUES "
+                    "(:e, 'employee', :s, CAST(:o AS uuid), now() - make_interval(days => :a)) "
+                    "RETURNING id"), {"e": email, "s": status, "o": org, "a": age}).scalar_one()
+                if role:
+                    rid = c.execute(text(
+                        "INSERT INTO org_role (organization_id, slug, display_name, rank) VALUES "
+                        "(CAST(:o AS uuid), :r, :r, 10) ON CONFLICT (organization_id, slug) DO "
+                        "UPDATE SET display_name = EXCLUDED.display_name RETURNING id"),
+                        {"o": org, "r": role}).scalar_one()
+                    c.execute(text("INSERT INTO user_role (user_id, role_id, organization_id) "
+                                   "VALUES (:u, :r, CAST(:o AS uuid))"), {"u": uid, "r": rid, "o": org})
+            if mirror:
+                iid = c.execute(text("INSERT INTO user_identity (email) VALUES (:e) RETURNING id"),
+                                {"e": email}).scalar_one()
+                c.execute(text("INSERT INTO org_membership (organization_id, user_id, status) "
+                               "VALUES (CAST(:o AS uuid), :u, :s)"), {"o": org, "u": iid, "s": status})
+        return email
+
+    def add(self, domain: str | None, members: int = 1, *, owner: str | None = "active",
+            word: str | None = None, age: int = 0) -> tuple[str, str | None]:
+        """``(org id, owner address)`` of a company with ``members`` active people in all."""
+        with self.engine.begin() as c:
+            org = str(c.execute(text(
+                "INSERT INTO organization (slug, display_name, registry_status) VALUES (:s, :s, :w) "
+                "RETURNING id"), {"s": f"sgn4a-{uuid.uuid4().hex[:8]}", "w": word}).scalar_one())
+            self.ids.append(org)
+            if domain:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+                c.execute(text("INSERT INTO organization_domain VALUES (CAST(:o AS uuid), :d, 'on', "
+                               "'founder_address', now() - make_interval(days => :a))"),
+                          {"o": org, "d": domain, "a": age})
+        email = self.person(org, role="owner", status=owner) if owner else None
+        for _ in range(members - (owner == "active")):
+            self.person(org, role="member")
+        return org, email
+
+    def clean_up(self) -> None:
+        with self.engine.begin() as c:
+            for org in self.ids:
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+                c.execute(text("DELETE FROM app_user WHERE organization_id = CAST(:o AS uuid)"), {"o": org})
+                c.execute(text("DELETE FROM organization WHERE id = CAST(:o AS uuid)"), {"o": org})
+            c.execute(text("DELETE FROM user_identity WHERE email LIKE '%@sgn4a.example'"))
+
+
+@pytest.fixture
+def companies(promoted) -> Iterator[Companies]:  # noqa: F811
+    made = Companies(promoted.admin_engine)
+    yield made
+    made.clean_up()
+
+
 async def _queue_org(p: Any, email: str) -> str | None:
     async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
         return await access._organization_for_email(email)
 
 
-async def _open_to(p: Any, email: str) -> list[dict[str, str]]:
+async def _open_to(p: Any, email: str) -> list[access.OpenCompany]:
     async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
         return await access.companies_open_to_domain(email)
 
@@ -242,50 +310,182 @@ async def test_the_queue_never_guesses_between_two_companies(promoted, act, lega
     assert await _queue_org(promoted, f"new@{e}") is None, "one claim, and one old column"
 
 
-async def test_a_subdomain_and_a_public_domain_match_nobody(promoted, act, flag, legacy) -> None:  # noqa: F811
+#: The statement of the queue as SGN-3 left it, and as it was before SGN-3.
+_QUEUE_BEFORE_SGN4A = """
+    SELECT organization_id AS id FROM organization_domain WHERE domain = :domain
+    UNION SELECT id FROM organization WHERE domain IS NOT NULL AND lower(domain) = :domain LIMIT 2
+"""
+_QUEUE_BEFORE_SGN3 = """
+    SELECT id FROM organization WHERE domain IS NOT NULL AND lower(domain) = :domain LIMIT 2
+"""
+
+
+async def test_the_live_queue_of_the_old_column_does_not_change(promoted, act, legacy) -> None:  # noqa: F811
+    """⚠️ The queue is LIVE, and no flag covers it. No box has a claim row, because
+    the flag is off. So each case here has the old column alone, and the answer
+    must be that of the two older statements, also for a domain of the wide list
+    and for two companies of one domain."""
+    alone, twice, listed = _domain(), _domain(), "samsung.co.in"
+    assert listed in access.PUBLIC_MAIL_DOMAINS and listed not in access._PUBLIC_MAIL_DOMAINS
+    assert act(None, "SELECT count(*) FROM organization_domain") == [(0,)]
+    both = (promoted.org_a, promoted.org_b)
+    for held, domain, want in (
+        ({promoted.org_a: alone.upper()}, alone, promoted.org_a),
+        ({promoted.org_b: listed}, listed, promoted.org_b),
+        (dict.fromkeys(both, twice), twice, None),
+        ({}, _domain(), None),
+        ({promoted.org_a: "gmail.com"}, "gmail.com", None),
+    ):
+        for org in both:
+            legacy(org, held.get(org))
+        assert await _queue_org(promoted, f"new@{domain}") == want
+        for claims in (True, False):
+            now = {str(i) for (i,) in act(None, access._ORG_FOR_DOMAIN_SQL, domain=domain, claims=claims)}
+            assert now == set(held), "the statement finds the companies of the column"
+            for old in (_QUEUE_BEFORE_SGN4A, _QUEUE_BEFORE_SGN3):
+                assert now == {str(i) for (i,) in act(None, old, domain=domain)}
+
+
+async def test_a_claim_that_is_off_never_stops_another_company(promoted, act, legacy) -> None:  # noqa: F811
+    """SGN-4a, risk 10. A rival with the join off takes nothing from the first company."""
+    a, b, d = promoted.org_a, promoted.org_b, _domain()
+    for org in (a, b):
+        act(org, INSERT, o=org, d=d, p="founder_address")
+    off = "UPDATE organization_domain SET join_mode = 'off'"
+    assert await _queue_org(promoted, f"new@{d}") is None, "two claims that are on"
+    act(b, off)
+    assert await _queue_org(promoted, f"new@{d}") == a
+    act(a, off)
+    assert await _queue_org(promoted, f"new@{d}") is None, "two claims that are off"
+    act(b, "DELETE FROM organization_domain")
+    assert await _queue_org(promoted, f"new@{d}") == a, "a sole claim that is off"
+    # The old column is firm, as a claim that is on. So a rival that is off loses to it.
+    e = _domain()
+    act(b, INSERT, o=b, d=e, p="founder_address")
+    act(b, off)
+    legacy(a, e)
+    assert await _queue_org(promoted, f"new@{e}") == a
+    # One company in both places is firm by its column, with its claim off.
+    act(a, INSERT, o=a, d=e, p="founder_address")
+    act(a, off)
+    act(b, "UPDATE organization_domain SET join_mode = 'on'")
+    assert await _queue_org(promoted, f"new@{e}") is None, "one column, and one claim that is on"
+
+
+async def test_the_claim_arm_of_the_queue_reads_the_wide_list(promoted, act, legacy) -> None:  # noqa: F811
+    """A claim row can hold a domain that came on the list later. No route makes one."""
+    a, b, listed = promoted.org_a, promoted.org_b, "samsung.co.in"
+    act(a, INSERT, o=a, d=listed, p="founder_address")
+    assert await _queue_org(promoted, f"new@{listed}") is None
+    legacy(b, listed)
+    assert await _queue_org(promoted, f"new@{listed}") == b, "the old column has its own list"
+
+
+async def test_a_subdomain_and_a_public_domain_match_nobody(promoted, act, flag, legacy, companies) -> None:  # noqa: F811
     d = _domain()
+    org, _ = companies.add(d)
     act(promoted.org_a, INSERT, o=promoted.org_a, d=d, p="founder_address")
     act(promoted.org_a, INSERT, o=promoted.org_a, d="gmail.com", p="founder_address")
     legacy(promoted.org_b, "outlook.com")
     for email in (f"new@eu.{d}", "new@gmail.com", "new@outlook.com", "nobody"):
         assert await _queue_org(promoted, email) is None
         assert await _open_to(promoted, email) == []
-    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == [promoted.org_a]
+    # The org of the fixture has no owner row, so only the other one is on the list.
+    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == [org]
 
 
-async def test_a_join_lists_the_companies_that_are_on(promoted, act, flag, legacy) -> None:  # noqa: F811
-    d = _domain()
-    for org in (promoted.org_a, promoted.org_b):
-        act(org, INSERT, o=org, d=d, p="founder_address")
-    act(promoted.org_a, "UPDATE organization_domain SET join_mode = 'off'")
-    assert await _open_to(promoted, f"new@{d}") == [{"id": promoted.org_b, "name": "h3rls-b"}]
+async def test_a_join_lists_the_companies_that_are_on(promoted, act, flag, legacy, companies) -> None:  # noqa: F811
+    d, e = _domain(), _domain()
+    (on, owner), (off, _) = companies.add(d, 3), companies.add(d, 4)
+    act(off, "UPDATE organization_domain SET join_mode = 'off'")
+    [found] = await _open_to(promoted, f"New@{d.upper()}")
+    assert found == {"id": on, "name": found["name"], "owner": owner, "members": 3}
+    assert found["name"].startswith("sgn4a-")
     # The old column alone opens nothing: nobody turned the join on there.
-    e = _domain()
-    legacy(promoted.org_a, e)
+    bare, _ = companies.add(None)
+    legacy(bare, e)
     assert await _open_to(promoted, f"new@{e}") == []
 
 
-async def test_the_flag_filters_the_companies_before_the_limit(promoted, flag) -> None:  # noqa: F811
-    d, orgs = _domain(), []
-    with promoted.admin_engine.begin() as c:
-        for i in range(7):
-            org = str(c.execute(text(
-                "INSERT INTO organization (slug, display_name) VALUES (:s, :s) RETURNING id"),
-                {"s": f"sgn3-many-{i}-{uuid.uuid4().hex[:6]}"}).scalar_one())
-            c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
-            c.execute(text("INSERT INTO organization_domain VALUES (CAST(:o AS uuid), :d, 'on', "
-                           "'founder_address', now() + make_interval(secs => :i))"),
-                      {"o": org, "d": d, "i": i})
-            orgs.append(org)
-    try:
-        assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == orgs[:5]
-        flag(f"{orgs[6].upper()},{orgs[5]}")
-        assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == orgs[5:]
-        flag("")
-        assert await _open_to(promoted, f"new@{d}") == []
-    finally:
-        with promoted.admin_engine.begin() as c:
-            c.execute(text("DELETE FROM organization WHERE slug LIKE 'sgn3-many-%'"))
+async def test_the_five_companies_with_the_most_members_come_first(promoted, flag, companies) -> None:  # noqa: F811
+    """Six real companies. The smallest claimed FIRST, so the date alone would keep it."""
+    d = _domain()
+    made = {n: companies.add(d, n, age=age) for n, age in
+            ((1, 9), (4, 1), (2, 8), (6, 2), (3, 3), (5, 7))}
+    found = await _open_to(promoted, f"new@{d}")
+    assert [(c["id"], c["owner"], c["members"]) for c in found] == [
+        (*made[n], n) for n in (6, 5, 4, 3, 2)]
+    # An invited, a suspended and a removed person are not members.
+    for status in ("invited", "suspended", "removed"):
+        for _ in range(3):
+            companies.person(made[1][0], status=status)
+    assert await _open_to(promoted, f"new@{d}") == found
+    # The older claim comes first when the counts are equal.
+    companies.person(made[1][0])
+    companies.person(made[1][0])
+    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == [
+        made[n][0] for n in (6, 5, 4, 1, 3)]
+
+
+async def test_a_dead_company_takes_no_place(promoted, act, flag, companies) -> None:  # noqa: F811
+    d, small = _domain(), []
+    for word in ("suspended", "cancelled", "deleted"):
+        companies.add(d, 6, word=word)
+    for word in (None, "active", "trial", "past_due"):
+        small.append(companies.add(d, 2, word=word, age=10 - len(small))[0])
+    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == small
+
+
+@pytest.mark.parametrize("owner", [None, "suspended", "removed", "invited"])
+async def test_a_company_with_no_active_owner_takes_no_place(promoted, flag, companies, owner) -> None:  # noqa: F811
+    """Six real companies, and two big ones that nobody owns now."""
+    d = _domain()
+    for _ in range(2):
+        companies.add(d, 4, owner=owner)
+    real = [companies.add(d, 2, age=10 - i)[0] for i in range(6)]
+    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == real[:5]
+
+
+async def test_the_owner_on_the_list_is_active_and_always_the_same(promoted, act, flag, companies) -> None:  # noqa: F811
+    d = _domain()
+    org, founder = companies.add(d, 1)
+    left = companies.person(org, role="owner", status="removed", age=30)
+    older = companies.person(org, role="owner", age=20)
+    companies.person(org, role="admin", age=40)
+    [found] = await _open_to(promoted, f"new@{d}")
+    assert (found["owner"], found["members"]) == (older, 3)
+    assert older not in (founder, left)
+    # Two owners of one age: the address decides.
+    act(org, "UPDATE app_user SET created_at = now()")
+    for _ in range(2):
+        [found] = await _open_to(promoted, f"new@{d}")
+        assert found["owner"] == min(founder, older)
+
+
+async def test_an_owner_that_the_mirror_missed_is_one_member(promoted, act, flag, companies) -> None:  # noqa: F811
+    d = _domain()
+    org, owner = companies.add(d, 1)
+    act(None, "DELETE FROM org_membership WHERE organization_id = CAST(:o AS uuid)", o=org)
+    [found] = await _open_to(promoted, f"new@{d}")
+    assert (found["owner"], found["members"]) == (owner, 1)
+
+
+async def test_the_flag_filters_the_companies_before_the_limit(promoted, flag, companies) -> None:  # noqa: F811
+    d = _domain()
+    orgs = [companies.add(d, age=10 - i)[0] for i in range(7)]
+    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == orgs[:5]
+    flag(f"{orgs[6].upper()},{orgs[5]}")
+    assert [c["id"] for c in await _open_to(promoted, f"new@{d}")] == orgs[5:]
+    flag("")
+    assert await _open_to(promoted, f"new@{d}") == []
+
+
+async def test_a_fault_of_the_owner_read_is_not_no_owner(promoted, flag, companies, monkeypatch) -> None:  # noqa: F811
+    d = _domain()
+    companies.add(d)
+    monkeypatch.setattr(access, "_ACTIVE_OWNER_SQL", "SELECT 1/0")
+    with pytest.raises(DBAPIError):
+        await _open_to(promoted, f"new@{d}")
 
 
 async def test_a_database_that_fails_is_not_no_company(flag) -> None:
@@ -334,6 +534,21 @@ class World:
     async def read(self, user: UserContext) -> dict[str, Any]:
         return await self._call(user, lambda: route.read_domain_join(user))
 
+    async def withdraw(self, user: UserContext) -> dict[str, Any]:
+        return await self._call(user, lambda: route.withdraw_domain_join(user))
+
+    def trail(self) -> list[tuple]:
+        """The audit rows that a withdraw wrote, with the tenant of each one."""
+        with self.p.admin_engine.connect() as c:
+            found: list[tuple] = []
+            for org in (self.p.org_a, self.p.org_b):
+                c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
+                found += [tuple(r) for r in c.execute(text(
+                    "SELECT actor, target, organization_id::text, payload FROM audit_event WHERE "
+                    "action = 'org.domain_join_withdrawn' AND organization_id = CAST(:o AS uuid) "
+                    "ORDER BY payload->>'domain'"), {"o": org})]
+            return found
+
     async def put(self, user: UserContext, join: bool) -> dict[str, Any]:
         return await self._call(
             user, lambda: route.set_domain_join(route.DomainJoinChange(join=join), user))
@@ -355,19 +570,20 @@ def world(promoted, flag, monkeypatch):  # noqa: F811
         with promoted.admin_engine.begin() as c:
             c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": org})
             c.execute(text("DELETE FROM app_user WHERE email LIKE 'p%.example' OR email LIKE 'p%@gmail.com'"))
+            c.execute(text("DELETE FROM audit_event WHERE action = 'org.domain_join_withdrawn'"))
 
 
 async def test_an_owner_turns_the_join_on_and_off(world) -> None:
     priya, org = world.person("owner"), world.p.org_a
-    off = {"domain": world.domain, "public": False, "join": False, "domains": []}
-    on = {**off, "join": True, "domains": [world.domain]}
+    off = {"domain": world.domain, "public": False, "join": False, "domains": [], "claimed": []}
+    on = {**off, "join": True, "domains": [world.domain], "claimed": [world.domain]}
     assert await world.read(priya) == off
     assert world.rows() == [], "a read writes no claim"
     assert await world.put(priya, True) == on
     assert await world.read(priya) == on
     assert world.rows() == [(org, world.domain, "on", "founder_address")]
     assert await world.put(priya, True) == on
-    assert await world.put(priya, False) == off
+    assert await world.put(priya, False) == {**off, "claimed": [world.domain]}
     assert world.rows() == [(org, world.domain, "off", "founder_address")]
     actor = f"user:{priya.email}"
     assert world.audit == [
@@ -383,11 +599,16 @@ async def test_an_owner_turns_the_join_on_and_off(world) -> None:
 async def test_nobody_else_reads_or_changes_it(world, role, status) -> None:
     """Each caller here holds ``*``. Only the active owner role opens the doors."""
     user = world.person(role, status=status)
-    for call in (world.read(user), world.put(user, True), world.put(user, False)):
+    ana = world.person("owner")
+    await world.put(ana, True)
+    held, trail = world.rows(), list(world.audit)
+    for call in (world.read(user), world.put(user, True), world.put(user, False),
+                 world.withdraw(user)):
         with pytest.raises(HTTPException) as err:
             await call
         assert err.value.status_code == 403
-    assert world.rows() == [] and world.audit == []
+    assert world.rows() == held and len(held) == 1
+    assert world.audit == trail and world.trail() == []
 
 
 async def test_an_owner_of_another_org_changes_only_that_org(world) -> None:
@@ -410,7 +631,7 @@ async def test_a_public_address_claims_nothing_and_can_still_turn_it_off(world) 
     assert world.rows() == []
     await world.put(priya, True)
     assert await world.read(guest) == {"domain": "gmail.com", "public": True, "join": True,
-                                       "domains": [world.domain]}
+                                       "domains": [world.domain], "claimed": [world.domain]}
     # The owner who turned it on can leave. The next owner still closes the company.
     assert (await world.put(guest, False))["join"] is False
 
@@ -431,3 +652,76 @@ async def test_the_writer_refuses_a_session_of_another_tenant(world) -> None:
             async with tenant_session(p.org_a) as db:
                 await access.open_company_to_domain(db, p.org_b, f"x@{world.domain}")
     assert world.rows() == []
+
+
+# ── The withdraw (SGN-4a) ───────────────────────────────────────────────────
+
+
+async def test_an_owner_withdraws_each_claim_with_one_audit_row_for_each(world, act) -> None:
+    priya, org, other = world.person("owner"), world.p.org_a, _domain()
+    act(org, INSERT, o=org, d=other, p="founder_address")
+    act(org, "UPDATE organization_domain SET join_mode = 'off'")
+    await world.put(priya, True)
+    ben = world.person("owner", org=world.p.org_b)
+    await world.put(ben, True)
+    gone = {"domain": world.domain, "public": False, "join": False, "domains": [], "claimed": []}
+    before = await world.read(priya)
+    assert before["claimed"] == sorted([world.domain, other]) and before["domains"] == [world.domain]
+    assert await world.withdraw(priya) == gone
+    # The claim of the other company on the SAME domain stays.
+    assert world.rows() == [(world.p.org_b, world.domain, "on", "founder_address")]
+    want = [(f"user:{priya.email}", "org:h3rls-a", org, {"domain": d})
+            for d in sorted([world.domain, other])]
+    assert world.trail() == want
+    # A second withdraw is a quiet success, and a claim can come back.
+    assert await world.withdraw(priya) == gone
+    assert world.trail() == want
+    assert (await world.put(priya, True))["claimed"] == [world.domain]
+
+
+async def test_the_queue_goes_back_to_the_other_company_after_a_withdraw(world) -> None:
+    """Risk 10: one owner of two rivals withdraws, and the queue of the other works."""
+    ana, ben = world.person("owner"), world.person("owner", org=world.p.org_b)
+    await world.put(ana, True)
+    await world.put(ben, True)
+    assert await _queue_org(world.p, f"new@{world.domain}") is None
+    await world.withdraw(ben)
+    assert await _queue_org(world.p, f"new@{world.domain}") == world.p.org_a
+    await world.withdraw(ana)
+    assert await _queue_org(world.p, f"new@{world.domain}") is None
+
+
+async def test_the_audit_and_the_delete_land_together_or_not_at_all(world, monkeypatch) -> None:
+    priya = world.person("owner")
+    await world.put(priya, True)
+    held = world.rows()
+    real = route.write_admin_change
+
+    async def then_fail(*args: Any, **kw: Any) -> None:
+        await real(*args, **kw)
+        raise RuntimeError("the audit failed")
+
+    monkeypatch.setattr(route, "write_admin_change", then_fail)
+    with pytest.raises(RuntimeError):
+        await world.withdraw(priya)
+    assert world.rows() == held and world.trail() == []
+
+
+async def test_a_withdraw_in_a_session_of_another_tenant_takes_nothing(world) -> None:
+    """The guard behind the door: RLS keeps the claim, although the org id is right."""
+    p, priya = world.p, world.person("owner")
+    await world.put(priya, True)
+    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
+        async with tenant_session(p.org_b) as db:
+            assert await access.withdraw_company_domains(db, p.org_a) == []
+            assert await access.withdraw_company_domains(db, p.org_b) == []
+    assert len(world.rows()) == 1
+
+
+async def test_the_flag_off_keeps_the_claims_from_a_withdraw(world, flag) -> None:
+    priya = world.person("owner")
+    await world.put(priya, True)
+    flag(world.p.org_b)
+    with pytest.raises(HTTPException) as err:
+        await world.withdraw(priya)
+    assert err.value.status_code == 404 and len(world.rows()) == 1
