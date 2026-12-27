@@ -94,6 +94,8 @@ export const useRecordingStore = create<RecordingState>((set, get) => ({
       },
       onError: (m) => set({ error: m }),
       onCaption: (c) => {
+        // Captions that work again after a refusal must show again.
+        if (get().liveOff) set({ liveOff: false, liveRefusal: null });
         if (c.isFinal) {
           set((st) => ({
             captions: [...st.captions.slice(-60), { text: c.text, speaker: c.speaker }],

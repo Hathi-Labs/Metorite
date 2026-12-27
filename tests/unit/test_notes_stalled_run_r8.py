@@ -128,13 +128,59 @@ async def test_the_page_and_the_stream_name_a_dead_run(world, age, stalled):  # 
     assert [r["stalled"] for r in snap["runs"]] == [stalled]
 
 
+def _finish(world: Any, ago: timedelta, segments: int = 2) -> None:  # noqa: F811
+    """The state right after a transcription, before its notes start."""
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE summary_run SET status = 'done', finished_at = :t, "
+                       "result = CAST(:j AS jsonb) WHERE id = CAST(:r AS uuid)"),
+                  {"t": datetime.now(UTC) - ago, "j": f'{{"segments": {segments}}}',
+                   "r": world.b["run"]})
+        c.execute(text("UPDATE meeting SET status = 'ready', summary_md = 'old notes' "
+                       "WHERE id = CAST(:m AS uuid)"), {"m": world.b["meeting"]})
+
+
+@pytest.mark.parametrize(("ago", "segments", "due"), [
+    (timedelta(seconds=20), 2, True), (timedelta(minutes=10), 2, False), (timedelta(seconds=20), 0, False),
+])
+async def test_the_stream_stays_open_until_the_notes_start(
+    world, ago, segments, due,  # noqa: F811
+):
+    """A page that stops reading in this gap offers a second paid notes run."""
+    _finish(world, ago, segments)
+    mid = world.b["meeting"]
+    page = await _bound(world, lambda: meetings.get_meeting(mid, user=_user(world)))
+    snap = await _bound(world, lambda: events._snapshot(mid))
+    assert (page.notes_due, snap["notes_due"], events._is_terminal(snap)) == (due, due, not due)
+
+
+async def test_a_dead_run_does_not_hold_the_stream_of_a_ready_meeting(world):  # noqa: F811
+    _finish(world, timedelta(hours=9))
+    _age(world, DEAD)
+    snap = await _bound(world, lambda: events._snapshot(world.b["meeting"]))
+    assert events._is_terminal(snap)
+
+
+async def test_an_abandoned_recording_does_not_win(world, spawned):  # noqa: F811
+    """A reload in the middle of a recording leaves a row with no size."""
+    _age(world, timedelta(0), "failed")
+    with world.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE meeting_recording SET channel = 'mic' WHERE id = CAST(:r AS uuid)"),
+                  {"r": world.b["recording"]})
+        for age, size in (("1 hour", 0), ("2 hours", 10)):
+            c.execute(text(
+                "INSERT INTO meeting_recording (meeting_id, organization_id, channel, "
+                "artifact_path, mime, byte_size, created_at) VALUES (CAST(:m AS uuid), "
+                "CAST(:o AS uuid), 'mic', 'x.webm', 'audio/webm', :s, now() - CAST(:a AS interval))"),
+                {"m": world.b["meeting"], "o": world.org_b, "s": size, "a": age})
+    got = await _bound(world, lambda: _again(world))
+    assert got["recording_id"] == world.b["recording"]
+
+
 def test_only_an_active_run_is_stalled():
     old = datetime.now(UTC) - DEAD
     assert run_is_stalled("running", old) and run_is_stalled("queued", old)
     assert not any(run_is_stalled(s, old) for s in ("done", "failed", "cancelled"))
     assert not run_is_stalled("running", None)
-    # The slowest vendor client stops at 100 minutes, and the speaker pass at 10.
-    assert timedelta(minutes=110) < RUN_STALLED_AFTER
 
 
 def test_this_suite_is_in_the_must_run_list():

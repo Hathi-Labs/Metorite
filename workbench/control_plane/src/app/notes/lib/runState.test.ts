@@ -13,6 +13,8 @@ const meeting = (status: MeetingStatus, runs: SummaryRun[], recordings = [audio(
   status, runs, recordings,
 });
 
+const stream = (runs: SummaryRun[], notes_due = false) => ({ runs, notes_due });
+
 describe("the runs of a meeting", () => {
   it("offers Re-transcribe on a failed meeting that has audio", () => {
     const m = meeting("failed", [run({ status: "failed", error: "x" })]);
@@ -38,7 +40,7 @@ describe("the runs of a meeting", () => {
 
   it("stops the spinner of a run that a restart killed, and offers a new one", () => {
     const m = meeting("processing", [run({ stalled: true })]);
-    const busy = isBusy(m, [run({ stalled: true })]);
+    const busy = isBusy(m, stream([run({ stalled: true })]));
     expect(busy).toBe(false);
     expect(isStalled(m, busy)).toBe(true);
     expect(canRetranscribe(m, busy)).toBe(true);
@@ -46,7 +48,7 @@ describe("the runs of a meeting", () => {
 
   it("is busy again when a new run follows a dead one", () => {
     expect(isBusy(meeting("processing", [run({ status: "queued" }), run({ stalled: true })]))).toBe(true);
-    expect(isBusy(meeting("processing", [run({ stalled: true })]), [run({})])).toBe(true);
+    expect(isBusy(meeting("processing", [run({ stalled: true })]), stream([run({})]))).toBe(true);
   });
 
   it("offers nothing on a ready or a recording meeting", () => {
@@ -54,12 +56,22 @@ describe("the runs of a meeting", () => {
       expect(canRetranscribe(meeting(s, [run({ status: "done" })]), false)).toBe(false);
   });
 
-  it("shows the words of the newest failure", () => {
-    const m = meeting("failed", [
-      run({ status: "failed", error: "Your organization is suspended or closed" }),
-      run({ kind: "summary", status: "failed", error: "old notes error" }),
-    ]);
-    expect(failureWords(m)).toMatch(/suspended or closed/);
+  it("stays busy between a transcription and its notes", () => {
+    const m = meeting("ready", [run({ status: "done" })]);
+    expect(isBusy(m)).toBe(false);
+    expect(isBusy({ ...m, notes_due: true })).toBe(true);
+    expect(isBusy(m, stream([run({ status: "done" })], true))).toBe(true);
+  });
+
+  it("offers no paid second run when a late notetaker failed a good meeting", () => {
+    expect(canRetranscribe(meeting("failed", [run({ status: "done" })]), false)).toBe(false);
+  });
+
+  it("shows the words of the last transcription, and of no other run", () => {
+    const old = run({ kind: "summary", status: "failed", error: "old notes error" });
+    const closed = run({ status: "failed", error: "Your organization is suspended or closed" });
+    expect(failureWords(meeting("failed", [closed, old]))).toMatch(/suspended or closed/);
+    expect(failureWords(meeting("failed", [old, run({ status: "done" })]))).toBeNull();
     expect(failureWords(meeting("failed", []))).toBeNull();
   });
 });

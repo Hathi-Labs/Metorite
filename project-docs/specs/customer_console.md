@@ -9725,8 +9725,8 @@ because no code repairs such a run. The recorder shows the words of the 403, bec
 today it drops them and only hides the captions.
 
 **A stopped run (2b).** `core.run_is_stalled` names an active run that is older than two
-hours. The slowest real run takes 110 minutes, so a shorter time could pay the vendor
-twice. Before that time, `POST /notes/meetings/{id}/retranscribe` answers 409. After it,
+hours. A vendor call ends in about 40 minutes on the usual paths. The local speaker pass
+has no hard limit, so a shorter time could pay the vendor twice. Before that time, `POST /notes/meetings/{id}/retranscribe` answers 409. After it,
 the route closes the dead run and starts one new run.
 
 **Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So

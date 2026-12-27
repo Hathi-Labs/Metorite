@@ -69,6 +69,8 @@ export default function MeetingPage({
   const [notesMd, setNotesMd] = useState<string | null>(null);
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [progress, setProgress] = useState<MeetingEvent | null>(null);
+  // The stream of a failed meeting ends after one snapshot. A new run opens it again.
+  const [streamKey, setStreamKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [summarizing, setSummarizing] = useState(false);
   const [actioning, setActioning] = useState<string | null>(null);
@@ -147,9 +149,14 @@ export default function MeetingPage({
       es.close();
       router.push("/notes");
     });
-    es.onerror = () => es.close();
+    // A closed stream sends nothing more, so its last snapshot must not outvote
+    // the poll below.
+    es.onerror = () => {
+      es.close();
+      setProgress(null);
+    };
     return () => es.close();
-  }, [id, refresh, router]);
+  }, [id, refresh, router, streamKey]);
 
   async function onSummarize() {
     setSummarizing(true);
@@ -170,6 +177,7 @@ export default function MeetingPage({
     setError(null);
     try {
       await retranscribe(id);
+      setStreamKey((k) => k + 1);
       await refresh(); // status → processing; live progress takes over
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -359,7 +367,7 @@ export default function MeetingPage({
   }
 
   // This flag also drives the poll fallback below.
-  const busy = isBusy(meeting, progress?.runs);
+  const busy = isBusy(meeting, progress);
   const stalled = isStalled(meeting, busy);
   const canRetry = canRetranscribe(meeting, busy);
 
@@ -628,7 +636,7 @@ export default function MeetingPage({
           {/* The notetaker's own story — was it sent, is it in the call, why
               did it fail. Without this card a failed join reads as a meeting
               with mysteriously "No transcript." */}
-          {bot && (botActive || botFailed) && (
+          {bot && ((botActive && !stalled) || botFailed) && (
             <div
               className={`rounded-xl border p-4 ${
                 botFailed
@@ -729,7 +737,9 @@ export default function MeetingPage({
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-foreground">
                   {progress?.runs.find((r) => r.status === "running")?.kind ===
-                  "summary"
+                    "summary" ||
+                  progress?.notes_due ||
+                  meeting?.notes_due
                     ? "Writing notes…"
                     : "Transcribing…"}
                 </p>
@@ -740,7 +750,7 @@ export default function MeetingPage({
                     );
                     if (run?.chunk_total && run.chunk_total > 1)
                       return `${run.stage ?? "working"} — chunk ${run.chunk_done}/${run.chunk_total}`;
-                    return run?.stage ?? "queued";
+                    return run?.stage ?? "starting";
                   })()}{" "}
                   — updates live.
                 </p>
@@ -753,7 +763,11 @@ export default function MeetingPage({
           {(stalled || (meeting?.status === "failed" && (!botFailed || canRetry))) && (
             <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4">
               <p className="text-sm font-semibold text-destructive">
-                {stalled ? "Transcription stopped" : "Transcription failed"}
+                {stalled
+                  ? "Transcription stopped"
+                  : failureWords(meeting)
+                    ? "Transcription failed"
+                    : "Recording failed"}
               </p>
               <p className="text-xs text-muted-foreground mt-1 break-words">
                 {stalled

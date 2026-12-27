@@ -2,21 +2,28 @@
  *
  *  The gateway names a run `stalled` when a restart killed its job: the row still
  *  reads "running", and nothing works on it. Such a run is not work in progress, and
- *  the member needs a way to start again. */
-import type { MeetingDetail, MeetingStatus, SummaryRun } from "./types";
+ *  the member needs a way to start again. `notes_due` is the opposite case: no run is
+ *  active, and the notes of a finished transcription start in a moment.
+ *
+ *  The gateway sends the newest run first. */
+import type { MeetingDetail, MeetingEvent, MeetingStatus, SummaryRun } from "./types";
 
-type RunBit = { status: string; stalled?: boolean };
-type MeetingBit = { status: MeetingStatus; runs: SummaryRun[] } & Pick<MeetingDetail, "recordings">;
+type MeetingBit = { status: MeetingStatus; runs: SummaryRun[]; notes_due?: boolean } & Pick<
+  MeetingDetail,
+  "recordings"
+>;
+type Stream = Pick<MeetingEvent, "runs" | "notes_due">;
 
-const active = (r: RunBit) => r.status === "queued" || r.status === "running";
-const live = (r: RunBit) => active(r) && !r.stalled;
+const active = (r: { status: string }) => r.status === "queued" || r.status === "running";
+const live = (r: { status: string; stalled?: boolean }) => active(r) && !r.stalled;
+const lastTranscribe = (m: MeetingBit) => m.runs.find((r) => r.kind === "transcribe");
 
 /** Busy reads the meeting's own runs too, not just the stream: a regenerate makes a
  *  queued run that the stream can miss. */
-export function isBusy(meeting: MeetingBit | null, progressRuns: RunBit[] = []): boolean {
-  if (progressRuns.some(live)) return true;
+export function isBusy(meeting: MeetingBit | null, stream: Stream | null = null): boolean {
+  if (stream?.notes_due || stream?.runs.some(live)) return true;
   if (!meeting) return false;
-  if (meeting.runs.some(live)) return true;
+  if (meeting.notes_due || meeting.runs.some(live)) return true;
   return meeting.status === "processing" && !meeting.runs.some((r) => active(r) && r.stalled);
 }
 
@@ -25,13 +32,17 @@ export function isStalled(meeting: MeetingBit | null, busy: boolean): boolean {
   return !!meeting && !busy && meeting.status === "processing";
 }
 
-/** The meeting has audio, and the last try gave no transcript. */
+/** The meeting has audio, and the last try gave no transcript. A notetaker that fails
+ *  after a good transcription also makes the meeting "failed", and a new run would
+ *  then pay for a transcript that is there. */
 export function canRetranscribe(meeting: MeetingBit | null, busy: boolean): boolean {
   if (!meeting || busy || !meeting.recordings.some((r) => r.byte_size > 0)) return false;
-  return meeting.status === "failed" || isStalled(meeting, busy);
+  if (isStalled(meeting, busy)) return true;
+  return meeting.status === "failed" && lastTranscribe(meeting)?.status !== "done";
 }
 
-/** The words of the newest failed run. The gateway sends the newest run first. */
+/** The words of the last transcription, when it failed. */
 export function failureWords(meeting: MeetingBit | null): string | null {
-  return meeting?.runs.find((r) => r.status === "failed" && r.error)?.error ?? null;
+  const run = meeting ? lastTranscribe(meeting) : undefined;
+  return run?.status === "failed" ? run.error : null;
 }

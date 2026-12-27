@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 from gateway.routes.notes.core import (
     _log,
     _tenant_session,
+    notes_are_due,
     require_owned_meeting,
     router,
     run_is_stalled,
@@ -45,7 +46,8 @@ async def _snapshot(meeting_id: str) -> dict | None:
         runs = (
             await db.execute(
                 text(
-                    "SELECT kind, status, stage, chunk_done, chunk_total, error, created_at "
+                    "SELECT kind, status, stage, chunk_done, chunk_total, error, created_at, "
+                    "finished_at, result "
                     "FROM summary_run WHERE meeting_id=:id "
                     "ORDER BY created_at DESC LIMIT 4"
                 ),
@@ -56,6 +58,7 @@ async def _snapshot(meeting_id: str) -> dict | None:
         "status": m.status,
         "title": m.title,
         "has_summary": bool(m.has_summary),
+        "notes_due": notes_are_due(runs),
         "runs": [
             {
                 "kind": r.kind,
@@ -72,10 +75,13 @@ async def _snapshot(meeting_id: str) -> dict | None:
 
 
 def _is_terminal(snap: dict) -> bool:
-    # Done when the meeting failed, or it's ready AND no run is still active.
+    # Done when the meeting failed, or it's ready AND no run is still active. A dead
+    # run is not active, and notes that start in a moment are (task 6836).
     if snap["status"] == "failed":
         return True
-    active = any(r["status"] in ("queued", "running") for r in snap["runs"])
+    active = snap["notes_due"] or any(
+        r["status"] in ("queued", "running") and not r["stalled"] for r in snap["runs"]
+    )
     return snap["status"] == "ready" and snap["has_summary"] and not active
 
 

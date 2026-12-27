@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveTranscription } from "./live";
+import { MeetingRecorder } from "./recorder";
 
 /** Task 6836. The gateway refuses the captions of a closed organization with words
  *  for the member. The recorder dropped them, and asked again each 30 seconds. */
@@ -30,9 +31,29 @@ describe("refused live captions", () => {
     expect((await refusal(403, "<html>"))[0]).toEqual(["token 403", false]);
   });
 
-  it("stops the retry only for a refusal, and shows the words on the page", () => {
+  it.each([
+    [403, "Live captions are off.", 1],
+    [409, "copilot_off", 3],
+  ])("after a %i the recorder asks this often in 70 seconds", async (status, detail, asks) => {
+    vi.useFakeTimers();
+    try {
+      const fetched = vi.fn(async () => new Response(JSON.stringify({ detail }), { status }));
+      vi.stubGlobal("fetch", fetched);
+      // Only the parts of a started recorder that the captions read.
+      const rec = new MeetingRecorder("m1") as unknown as {
+        audioCtx: object; stream: object; setupLive: () => Promise<void>;
+      };
+      Object.assign(rec, { audioCtx: {}, stream: {} });
+      await rec.setupLive();
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(fetched).toHaveBeenCalledTimes(asks);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the words on the page", () => {
     const read = (p: string) => readFileSync(join(__dirname, p), "utf-8");
-    expect(read("recorder.ts")).toContain("if (!refusedForGood) this.scheduleLiveRetry();");
     expect(read("recordingStore.ts")).toContain("liveRefusal: refused ? reason : null");
     expect(read("../session/[id]/page.tsx")).toMatch(/role="status"[\s\S]{0,300}\{liveRefusal\}/);
   });
