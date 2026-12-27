@@ -884,16 +884,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.studio_backups_skipped", error=type(exc).__name__)
 
-    # Start the sweep of the vectors of the Studio records (gateway/studio/
-    # record_vectors.py; spec ai_studio_rows/BRAIN-10.md, BRAIN-10b). Each tick
-    # reads STUDIO_SEARCH_MEANING_ORGS itself. An org off the list sends no text
-    # and loses its vectors, so the loop starts with the list empty too.
-    try:
-        from gateway.studio.record_vectors import start_record_vectors
-        _log.info("gateway.studio_vector_sweep", started=await start_record_vectors())
-    except Exception as exc:
-        _log.warning("gateway.studio_vector_sweep_skipped", error=type(exc).__name__)
-
     # Start the daily expiry of the package host (gateway/package_host/
     # expiry_loop.py; spec package_host.md section 6.2, WS-PKG PKG-10b). Each
     # day it archives each due install, and it deletes each install that
@@ -1159,13 +1149,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.studio.backups_loop import stop_studio_backups
         await stop_studio_backups()
-    except Exception:
-        pass
-
-    # Stop the sweep of the vectors of the Studio records.
-    try:
-        from gateway.studio.record_vectors import stop_record_vectors
-        await stop_record_vectors()
     except Exception:
         pass
 

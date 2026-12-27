@@ -9679,7 +9679,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a AND 2a BUILT 2026-12-26
+### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a AND 2b BUILT
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9708,7 +9708,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
 | 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
-| 2b | A Re-transcribe button on a failed meeting that has a recording | Open. It must land before the flip |
+| 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
 | 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Open. Gateway only, and the worker does not change |
 
 **The flag of Notes.** `STT_LIFECYCLE_ORGS`, default empty. The flip is OWNER-GATE
@@ -9735,6 +9735,12 @@ click starts a run. A meeting whose run stopped with a gateway restart shows it 
 because no code repairs such a run. The recorder shows the words of the 403, because
 today it drops them and only hides the captions.
 
+**A stopped run (2b).** `core.run_is_stalled` names an active run that is older than two
+hours. A vendor call ends in about 40 minutes on the usual paths. The local speaker pass
+has no hard limit, so a shorter time could pay the vendor twice. Before that time,
+`POST /notes/meetings/{id}/retranscribe` answers 409. After it, the route closes the
+dead run and starts one new run.
+
 **Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
 the worker opens no stream, and it closes an open one at its next question. For
 `unknown`, a payer who left, or no payer, the answer does not change.
@@ -9757,7 +9763,9 @@ download and no vendor call, and the note stays `pending`. A later click works.
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
 button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
-`tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+
+In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+`tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)
 

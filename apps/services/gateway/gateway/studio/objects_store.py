@@ -363,7 +363,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Collection,
-    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -456,7 +455,7 @@ from acb_common.studio_fields import (
     validate_record,
 )
 from acb_common.studio_flags import field_sensitivity_on, num_f8_org, search_meaning_on
-from acb_common.studio_manifest import LOGIC_NAME, SEARCH_FIELD_TYPES
+from acb_common.studio_manifest import LOGIC_NAME
 from acb_common.studio_query import Condition, Query, QueryError, parse_query
 from acb_common.studio_rules import (
     FORMULA,
@@ -525,6 +524,7 @@ from acb_common.studio_rules import (
 from acb_common.studio_sensitivity import (
     FieldRead,
     LevelObject,
+    chat_opened,
     export_problems,
     level_problems,
     opened,
@@ -1863,259 +1863,14 @@ async def write_record_vector(db: Any, *, object_id: str, record_id: str, key: s
     vec = [float(x) for x in embedding]
     if len(vec) != VECTOR_DIMS or not all(map(math.isfinite, vec)) or not any(vec):
         raise ObjectStoreError(f"A vector is {VECTOR_DIMS} finite numbers, and not all are 0.")
-    if not await _hold_normal_field(db, oid, key):
-        return False
-    return (await db.execute(text(_PUT_VECTOR_SQL), {
-        "oid": oid, "rid": rid, "key": key, "md5": content_md5,
-        "vec": json.dumps(vec)})).first() is not None
-
-
-async def _hold_normal_field(db: Any, oid: str, key: str) -> bool:
-    """The first two locks of each writer of a row of a vector: the org, and then the field, while
-    its level is normal. The order and the bound are in :func:`write_record_vector`."""
     async with bounded_wait(db, ORG_LOCK_WAIT_MS):
         if (await db.execute(text(_SHARE_ORG_SQL))).first() is None:
             return False
-        return (await db.execute(text(_SHARE_NORMAL_FIELD_SQL),
-                                 {"oid": oid, "key": key})).first() is not None
-
-
-#: BRAIN-10b. One failure of one text. The count starts again at 1 for a new text. A vector of
-#: the same text stays, because it is right.
-_FAIL_VECTOR_SQL = (
-    "INSERT INTO studio_record_vectors AS v "
-    "(object_id, record_id, field_key, content_md5, failures, failed_at) "
-    "SELECT r.object_id, r.id, CAST(:key AS text), CAST(:md5 AS text), 1, now() "
-    f"FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
-    "AND r.object_id = CAST(:oid AS uuid) AND r.id = CAST(:rid AS uuid) "
-    "AND md5(r.data ->> CAST(:key AS text)) = CAST(:md5 AS text) FOR KEY SHARE SKIP LOCKED "
-    "ON CONFLICT (organization_id, object_id, record_id, field_key) DO UPDATE SET "
-    "failures = CASE WHEN v.content_md5 = EXCLUDED.content_md5 "
-    "THEN LEAST(v.failures + 1, 1000) ELSE 1 END, "
-    "content_md5 = EXCLUDED.content_md5, embedding = NULL, embedded_at = NULL, failed_at = now() "
-    "WHERE v.embedding IS NULL OR v.content_md5 <> EXCLUDED.content_md5 RETURNING 1"
-)
-
-
-async def write_vector_failure(db: Any, *, object_id: str, record_id: str, key: str,
-                               content_md5: str) -> bool:
-    """BRAIN-10b. Count one failure of the embed of one text, in a row with no vector. The locks,
-    their order, the bound, the answer and the rule of one call in one transaction are those of
-    :func:`write_record_vector`."""
-    oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
-    if not await _hold_normal_field(db, oid, key):
-        return False
-    return (await db.execute(text(_FAIL_VECTOR_SQL), {
-        "oid": oid, "rid": rid, "key": key, "md5": content_md5})).first() is not None
-
-
-# --- the reads and the deletes of the sweep of the vectors (BRAIN-10b) -------
-
-#: The characters of one text that go to the vendor.
-VECTOR_TEXT_CHARS = 2000
-#: The failures of one text that park it, and the days that it then waits.
-VECTOR_FAILURES, VECTOR_PARK_DAYS = 3, 7
-#: Each character that ``str.strip`` takes. A text of these only goes to no vendor, because the
-#: vendor refuses the whole request for one empty text.
-_BLANKS = "".join(chr(c) for c in range(0x3001) if chr(c).isspace())
-#: A field that may go to the vendor: one text, at the level ``normal``. An unknown level is closed.
-_VECTOR_FIELD = (
-    f"COALESCE(f.spec ->> 'sensitivity', '{NORMAL}') = '{NORMAL}' "
-    "AND COALESCE(f.spec ->> 'many', 'false') = 'false' "
-    f"AND f.type IN ({', '.join(repr(t) for t in sorted(SEARCH_FIELD_TYPES))})"
-)
-_VECTOR_FIELDS_SQL = (
-    "SELECT o.package_id::text, o.name, o.id::text, f.key FROM studio_objects o "
-    "JOIN studio_object_fields f ON f.organization_id = o.organization_id AND f.object_id = o.id "
-    f"WHERE o.organization_id = {_BOUND_ORG} "
-    "AND o.package_id IN (SELECT CAST(i AS uuid) FROM unnest(CAST(:pids AS text[])) AS i) "
-    f"AND {_VECTOR_FIELD}"
-)
-#: SKIP LOCKED: a delete of the sweep waits for nothing, so it closes no circle of locks.
-_DROP_OTHER_VECTORS_SQL = (
-    "WITH gone AS (SELECT v.ctid AS at FROM studio_record_vectors v "
-    f"WHERE v.organization_id = {_BOUND_ORG} AND NOT EXISTS ("
-    "SELECT 1 FROM unnest(CAST(:oids AS text[]), CAST(:keys AS text[])) AS k(oid, key) "
-    "WHERE CAST(k.oid AS uuid) = v.object_id AND k.key = v.field_key) "
-    "LIMIT :n FOR UPDATE SKIP LOCKED) "
-    "DELETE FROM studio_record_vectors v USING gone "
-    f"WHERE v.ctid = gone.at AND v.organization_id = {_BOUND_ORG}"
-)
-_VECTOR_ORDER = "v.object_id, v.record_id, v.field_key"
-_VECTOR_AFTER = (
-    f"v.organization_id = {_BOUND_ORG} AND (CAST(:oid AS uuid) IS NULL OR ({_VECTOR_ORDER}) > "
-    "(CAST(:oid AS uuid), CAST(:rid AS uuid), CAST(:key AS text)))"
-)
-#: The last row of the next page of vectors. No row means that the page ends the table.
-_VECTOR_PAGE_SQL = (
-    f"SELECT v.object_id::text, v.record_id::text, v.field_key FROM studio_record_vectors v "
-    f"WHERE {_VECTOR_AFTER} ORDER BY {_VECTOR_ORDER} OFFSET :skip LIMIT 1"
-)
-def _text_of(oid: str, rid: str, key: str) -> str:
-    """The text of ONE record, found by its full key. ⚠️ Each statement of the sweep opens a text
-    here only. The LIMIT keeps this a lookup for each row that the caller gives. With a plain join
-    the planner can read each record of the org and open its text first."""
-    return (f"LATERAL (SELECT r.data ->> {key} AS words FROM studio_records r "
-            f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = {oid} AND r.id = {rid} "
-            "LIMIT 1) AS t")
-
-
-#: IS DISTINCT FROM: a text that is gone gives NULL, and its row must go too.
-_DROP_STALE_VECTORS_SQL = (
-    "WITH gone AS (SELECT v.ctid AS at FROM studio_record_vectors v "
-    f"CROSS JOIN {_text_of('v.object_id', 'v.record_id', 'v.field_key')} "
-    f"WHERE {_VECTOR_AFTER} AND (CAST(:to_oid AS uuid) IS NULL OR ({_VECTOR_ORDER}) <= "
-    "(CAST(:to_oid AS uuid), CAST(:to_rid AS uuid), CAST(:to_key AS text))) "
-    "AND v.content_md5 IS DISTINCT FROM md5(t.words) "
-    "FOR UPDATE OF v SKIP LOCKED) "
-    "DELETE FROM studio_record_vectors v USING gone "
-    f"WHERE v.ctid = gone.at AND v.organization_id = {_BOUND_ORG}"
-)
-_VECTOR_COUNT_SQL = (
-    f"SELECT count(*) FROM studio_record_vectors WHERE organization_id = {_BOUND_ORG}")
-#: The count and the last record of the next page of one object. It opens no text.
-_RECORD_PAGE_SQL = (
-    "SELECT count(*), max(CAST(p.id AS text) COLLATE \"C\") FROM ("
-    f"SELECT r.id FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
-    "AND r.object_id = CAST(:oid AS uuid) "
-    "AND (CAST(:after AS uuid) IS NULL OR r.id > CAST(:after AS uuid)) "
-    "ORDER BY r.id LIMIT :page) AS p"
-)
-#: The texts of one page of records that need a vector. ``miss`` reads no text, so a page with
-#: nothing to do opens no large value. It is in order, so the LIMIT opens no text past the last. Each
-#: vector is a lookup too: with old statistics a join compared each record with each vector.
-_WAITING_TEXTS_SQL = (
-    "WITH miss AS MATERIALIZED (SELECT r.id, f.key FROM studio_records r "
-    "JOIN studio_object_fields f ON f.organization_id = r.organization_id "
-    f"AND f.object_id = r.object_id AND f.key = ANY(CAST(:keys AS text[])) AND {_VECTOR_FIELD} "
-    "LEFT JOIN LATERAL (SELECT v.record_id, v.embedding, v.failures, v.failed_at "
-    f"FROM studio_record_vectors v WHERE v.organization_id = {_BOUND_ORG} "
-    "AND v.object_id = r.object_id AND v.record_id = r.id AND v.field_key = f.key LIMIT 1) AS v ON true "
-    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) "
-    "AND (CAST(:after AS uuid) IS NULL OR r.id > CAST(:after AS uuid)) "
-    "AND (CAST(:upto AS uuid) IS NULL OR r.id <= CAST(:upto AS uuid)) "
-    "AND (v.record_id IS NULL OR (v.embedding IS NULL AND (v.failures < :max_failures "
-    "OR v.failed_at < now() - make_interval(days => :park_days))))) "
-    "SELECT m.id::text, m.key FROM (SELECT id, key FROM miss ORDER BY id, key) AS m "
-    f"CROSS JOIN {_text_of('CAST(:oid AS uuid)', 'm.id', 'm.key')} "
-    "WHERE btrim(t.words, :blanks) <> '' ORDER BY m.id, m.key LIMIT :n"
-)
-#: The texts themselves, with the level, the version, the state and the owner of the app of now,
-#: all in one statement. ``ok`` reads no record.
-_READ_TEXTS_SQL = (
-    "WITH ok AS MATERIALIZED (SELECT f.object_id, w.rid, f.key "
-    "FROM unnest(CAST(:oids AS uuid[]), CAST(:rids AS uuid[]), CAST(:keys AS text[]), "
-    "CAST(:versions AS int[])) AS w(oid, rid, key, version) "
-    f"JOIN studio_object_fields f ON f.organization_id = {_BOUND_ORG} "
-    f"AND f.object_id = w.oid AND f.key = w.key AND {_VECTOR_FIELD} "
-    "JOIN studio_objects o ON o.organization_id = f.organization_id AND o.id = f.object_id "
-    "JOIN apps a ON a.organization_id = o.organization_id AND a.id = o.package_id "
-    "AND a.live_version = w.version AND a.owner_email = :owner "
-    "AND a.status <> 'archived' AND a.paused_at IS NULL) "
-    "SELECT ok.object_id::text, ok.rid::text, ok.key, md5(t.words), "
-    "left(btrim(t.words, :blanks), :chars) "
-    f"FROM ok CROSS JOIN {_text_of('ok.object_id', 'ok.rid', 'ok.key')} "
-    "WHERE btrim(t.words, :blanks) <> ''"
-)
-
-
-@dataclass(frozen=True)
-class VectorText:
-    """BRAIN-10b. One text of one record that needs a vector. :func:`waiting_texts` gives it with
-    no text, and :func:`read_vector_texts` gives the text and its md5."""
-
-    object_id: str
-    record_id: str
-    key: str
-    version: int
-    content_md5: str = ""
-    text: str = dc_field(default="", repr=False)
-
-
-#: The time of one read of the sweep, and of one delete. A delete holds its rows this long at most.
-#: The record delete of a member waits for them in its cascade, and it holds the org lock then. So
-#: this is less than :data:`ORG_LOCK_WAIT_MS`, and no other member gets :class:`StoreBusy` for it.
-VECTOR_READ_MS, VECTOR_DELETE_MS = 5_000, 800
-
-
-@asynccontextmanager
-async def vector_limit(db: Any, ms: int) -> AsyncIterator[None]:
-    """BRAIN-10b. Give each statement of the sweep in this block *ms* (:func:`_time_limit`). A
-    statement that is late raises ``QueryError(query_timeout)``."""
-    async with _time_limit(db, _deadline(ms), "The sweep took too long.") as timed:
-        await timed.arm()
-        yield
-
-
-async def vector_fields(db: Any, package_ids: Sequence[str]) -> dict[tuple[str, str, str], str]:
-    """The id of the object of each ``(package id, object name, field key)`` that may go to the
-    vendor by the STORED type and level. The caller keeps the keys that the live version names."""
-    if not package_ids:
-        return {}
-    rows = (await db.execute(text(_VECTOR_FIELDS_SQL), {"pids": list(package_ids)})).all()
-    return {(str(p), str(n), str(k)): str(o) for p, n, o, k in rows}
-
-
-async def drop_other_vectors(db: Any, keep: Iterable[tuple[str, str]], *, limit: int) -> int:
-    """Delete at most *limit* vectors of a field that *keep* does not name, as ``(object id,
-    key)``. An empty *keep* takes each vector of the org. It reads no record and no text."""
-    pairs = list(keep)
-    return int((await db.execute(text(_DROP_OTHER_VECTORS_SQL), {
-        "oids": [o for o, _ in pairs], "keys": [k for _, k in pairs], "n": limit})).rowcount or 0)
-
-
-async def drop_stale_vectors(db: Any, after: tuple[str, str, str] | None, *,
-                             page: int) -> tuple[int, tuple[str, str, str] | None]:
-    """Compare the md5 of the next *page* of rows after *after* with the text of now, and delete
-    each row of another text, or of a text that is gone. Answers the count, and the row where the
-    next call starts, or None at the end. A paused app is no exception. It makes no vendor call."""
-    start = dict(zip(("oid", "rid", "key"), after or (None,) * 3, strict=True))
-    last = (await db.execute(text(_VECTOR_PAGE_SQL), {**start, "skip": page - 1})).first()
-    upto = None if last is None else (str(last[0]), str(last[1]), str(last[2]))
-    gone = await db.execute(text(_DROP_STALE_VECTORS_SQL), {
-        **start, **dict(zip(("to_oid", "to_rid", "to_key"), upto or (None,) * 3, strict=True))})
-    return int(gone.rowcount or 0), upto
-
-
-async def count_vectors(db: Any) -> int:
-    """The rows of vectors of the bound org, with the ones of a failure."""
-    return int((await db.execute(text(_VECTOR_COUNT_SQL))).scalar_one())
-
-
-async def waiting_texts(db: Any, object_id: str, keys: Sequence[str], version: int,
-                        after: str | None, *, page: int, limit: int
-                        ) -> tuple[list[VectorText], str | None, int]:
-    """At most *limit* texts with no vector among the next *page* records after *after*, the record
-    where the next call starts, or None at the end of the object, and the count of the records that
-    the call read. A parked text is left out. ⚠️ It reads as the system, with no viewer, and it gives no text."""
-    oid = _uuid(object_id, "object_id")
-    binds: dict[str, Any] = {"oid": oid, "after": after}
-    count, last_id = (await db.execute(text(_RECORD_PAGE_SQL), {**binds, "page": page})).one()
-    upto = str(last_id) if count == page else None
-    rows = (await db.execute(text(_WAITING_TEXTS_SQL), {
-        **binds, "upto": upto, "keys": list(keys), "blanks": _BLANKS, "n": limit,
-        "max_failures": VECTOR_FAILURES, "park_days": VECTOR_PARK_DAYS})).all()
-    found = [VectorText(oid, str(r[0]), str(r[1]), version) for r in rows]
-    if len(found) < limit:
-        return found, upto, count
-    # The page holds more. The last record can have one more key, so start at it again.
-    last = found[-1].record_id
-    return found, next((f.record_id for f in reversed(found) if f.record_id != last), last), count
-
-
-async def read_vector_texts(db: Any, wanted: Sequence[VectorText], *, owner: str) -> list[VectorText]:
-    """The texts of *wanted* that may go to the vendor NOW, cut to :data:`VECTOR_TEXT_CHARS`, each
-    with the md5 of its whole text. ⚠️ Call it right before the embed, and close the session first.
-    The level is in the same statement as the text. A field that has a level, an app that is
-    paused, archived or has another live version or owner, and a text that is gone give nothing.
-    ⚠️ It reads as the system, with no viewer. No member may see its answer."""
-    rows = (await db.execute(text(_READ_TEXTS_SQL), {
-        "oids": [w.object_id for w in wanted], "rids": [w.record_id for w in wanted],
-        "keys": [w.key for w in wanted], "versions": [w.version for w in wanted],
-        "owner": owner, "blanks": _BLANKS, "chars": VECTOR_TEXT_CHARS})).all()
-    versions = {(w.object_id, w.record_id, w.key): w.version for w in wanted}
-    return [VectorText(str(o), str(r), str(k), versions[str(o), str(r), str(k)], str(md5), str(t))
-            for o, r, k, md5, t in rows]
+        if (await db.execute(text(_SHARE_NORMAL_FIELD_SQL), {"oid": oid, "key": key})).first() is None:
+            return False
+    return (await db.execute(text(_PUT_VECTOR_SQL), {
+        "oid": oid, "rid": rid, "key": key, "md5": content_md5,
+        "vec": json.dumps(vec)})).first() is not None
 
 
 async def drop_object(db: Any, object_id: str) -> bool:
@@ -2359,6 +2114,9 @@ class SyncResult:
     #: and the new level).
     revealed: tuple[tuple[str, str, str], ...] = ()
     lowered: tuple[tuple[str, str, str, str], ...] = ()
+    #: Task 6886. Each sensitive field that a role now reads in the AI chat too: the object, the role and the
+    #: key (``studio_sensitivity.chat_opened``).
+    chat_readers: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -2394,6 +2152,8 @@ class _Item:
     #: SHARE-2c-2. The new pairs of a role and a key, and the key, the old and the new level of a lower one.
     revealed: list[tuple[str, str]] = dc_field(default_factory=list)
     lowered: list[tuple[str, str, str]] = dc_field(default_factory=list)
+    #: Task 6886. The new pairs of a role and a key of the AI chat.
+    chat: list[tuple[str, str]] = dc_field(default_factory=list)
 
 
 async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
@@ -2963,9 +2723,10 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         refuse(read.object, read.field, f"{said} It is at `{read.path}`.")
     # The rights before and after, not the text of the grants: an object that turns open, or a `hide` that
     # goes, opens a field too, and a computed field with it.
-    before = readers([LevelObject(it.name, (), it.row.constraints, it.row.access)
-                      for it in items if it.row is not None], {o.name: o.stored for o in objects})
-    after = readers(objects, levels)
+    old = [LevelObject(it.name, (), it.row.constraints, it.row.access) for it in items if it.row is not None]
+    stored_levels = {o.name: o.stored for o in objects}
+    before, after = readers(old, stored_levels), readers(objects, levels)
+    chat = chat_opened(old, stored_levels, objects, levels)
     for it, obj in zip(items, objects, strict=True):
         # A new field takes its declared level from `define_object` or `add_field`.
         it.levels = [(f.key, levels[it.name][f.key]) for f in it.fields
@@ -2973,6 +2734,7 @@ async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProbl
         it.lowered = [(k, obj.stored[k], level) for k, level in it.levels
                       if rank(level) < rank(obj.stored.get(k, NORMAL))]
         it.revealed = opened(before.get(it.name, set()), after[it.name])
+        it.chat = chat[it.name]
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).
@@ -3235,7 +2997,8 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
         tuple(done.accessed), tuple(done.optioned), tuple(done.levelled),
         tuple((it.name, role, key) for it in items for role, key in it.revealed),
-        tuple((it.name, *row) for it in items for row in it.lowered))
+        tuple((it.name, *row) for it in items for row in it.lowered),
+        tuple((it.name, role, key) for it in items for role, key in it.chat))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],

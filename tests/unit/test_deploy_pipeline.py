@@ -125,16 +125,16 @@ def test_the_group_is_on_the_JOB_and_not_the_workflow(parsed: dict) -> None:
     "cancelled" reads like tidy supersession rather than like a fault.
 
     CIV-4 gives `test` a group of its own, and only that one group. The next
-    section pins it. `lint` and `publish-release` still have none.
+    section pins it. `release-commit` and `publish-release` still have none.
     """
     assert parsed.get("concurrency") is None, (
         "deploy.yml declares concurrency at WORKFLOW level. That queues — and "
-        "then cancels — `lint`, `test` and `publish-release` too. None of them "
+        "then cancels — `release-commit`, `test` and `publish-release` too. None of them "
         "touch the box, and `publish-release` is how a box that cannot be "
         "reached inbound still learns what to converge on. Put the group on the "
         "`deploy` job."
     )
-    for job in ("lint", "publish-release"):
+    for job in ("release-commit", "publish-release"):
         assert "concurrency" not in parsed["jobs"][job], (
             f"`{job}` must not be serialised behind a deploy — it never touches "
             "the box"
@@ -267,7 +267,8 @@ def _gh_eval(
       sides to a number. `!=` is the opposite of `==`.
     - `!x` is true when `x` is falsy. A schedule run has no inputs, so
       `inputs.skip_tests` is null there, and `!inputs.skip_tests` is true.
-    - `format()` puts each argument in its `{N}` place. `always()` is true.
+    - `format()` puts each argument in its `{N}` place. `always()` is true, and
+      `cancelled()` is false: the model holds a live run.
     Any other node fails the test, so a new shape cannot pass by accident.
     """
     body = expr.strip()
@@ -323,6 +324,8 @@ def _gh_node(node: ast.AST, ctx: dict[str, dict[str, object]]) -> object:
         return ctx["inputs"].get(node.attr)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "always" and not node.args:
         return True
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cancelled" and not node.args:
+        return False
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "format":
         template, *args = (_gh_node(a, ctx) for a in node.args)
         return str(template).format(*args)
@@ -784,7 +787,7 @@ def test_the_range_reads_unknown_and_the_step_still_ends_clean(
 # `project-docs/specs/ci_velocity.md` §5, CIV-4b. The `test` job has no
 # database, so each R8 suite skips there. A skip is not a pass. So a release
 # also runs the R8 files in six shards, with pr-check's two Postgres
-# services, and `publish-release` needs `r8-gate` green.
+# services, and `publish-release` needs `release-gate` green, which reads them.
 #
 # Measured 2026-11-05: with both databases, the full suite needs 128 to 132
 # min of test time on one runner, and `test` stops at 90 min. So the R8
@@ -797,7 +800,7 @@ def test_the_range_reads_unknown_and_the_step_still_ends_clean(
 
 _ROOT = WORKFLOW.parents[2]
 PR_CHECK = WORKFLOW.parent / "pr-check.yml"
-R8_SUITE, R8_GATE = "r8-suite", "r8-gate"
+R8_SUITE, R8_GATE = "r8-suite", "release-gate"
 R8_RUN = "Run the R8 suites (this shard)"
 R8_GUARD = "The R8 suites ran, and no fence skipped"
 ASSERT_STEPS = (
@@ -886,11 +889,12 @@ def test_the_r8_jobs_read_the_planned_conditions(parsed: dict) -> None:
     jobs = parsed["jobs"]
     assert jobs[R8_SUITE]["if"] == f"${{{{ {R8_RELEASE} }}}}"
     # CIV-30: each shard checks out the release commit.
-    assert jobs[R8_SUITE]["needs"] == ["lint", "release-commit"]
-    # `always()`: a failed or skipped shard must turn the gate red. A gate
-    # that skipped would read as a pass.
-    assert jobs[R8_GATE]["if"] == f"${{{{ always() && ({R8_RELEASE}) }}}}"
-    assert jobs[R8_GATE]["needs"] == [R8_SUITE, "release-commit"]
+    assert jobs[R8_SUITE]["needs"] == "release-commit"
+    # `!cancelled()`: a failed or skipped shard must turn the gate red, and a
+    # cancelled run must not ship. Task 6915: it reads the unit shards
+    # too, so one job stands between all shards and the clock.
+    assert jobs[R8_GATE]["if"] == f"${{{{ !cancelled() && ({R8_RELEASE}) }}}}"
+    assert jobs[R8_GATE]["needs"] == ["test", R8_SUITE, "release-commit"]
 
 
 def test_the_r8_jobs_join_no_group(parsed: dict) -> None:
@@ -905,12 +909,10 @@ def test_the_release_needs_the_r8_gate_with_the_one_way_past(parsed: dict) -> No
     assert R8_GATE in job["needs"]
     cond = " ".join(str(job["if"]).split())
     assert f"(needs.{R8_GATE}.result == 'success' || {SKIP_PAST.format(job=R8_GATE)})" in cond, (
-        "the release needs `r8-gate` green, or skipped on a `skip_tests` dispatch only"
+        "the release needs `release-gate` green, or skipped on a `skip_tests` dispatch only"
     )
     assert f"(needs.test.result == 'success' || {SKIP_PAST.format(job='test')})" in cond
     assert cond.count("inputs.skip_tests") == 2, "no other way past a gate"
-    # The clock of the release is read after the last gate.
-    assert R8_GATE in parsed["jobs"]["release-window"]["needs"]
 
 
 def test_the_r8_shards_have_pr_checks_two_databases(parsed: dict, pr_check: dict) -> None:
@@ -1025,10 +1027,14 @@ def test_a_hung_r8_shard_cannot_hold_the_release_for_hours(parsed: dict) -> None
 
 def test_the_r8_gate_reads_every_shard_and_runs_the_guard(parsed: dict) -> None:
     steps = parsed["jobs"][R8_GATE]["steps"]
-    assert '[ "${{ needs.r8-suite.result }}" = "success" ] || exit 1' in steps[0]["run"]
+    assert steps[0]["env"]["R8"] == "${{ needs.r8-suite.result }}"
+    assert '[ "$R8" = "success" ] || exit 1' in steps[0]["run"]
     downloads = [s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact@")]
-    assert len(downloads) == 1
-    assert downloads[0]["with"] == {"pattern": "r8-junit-shard-*", "path": "junit", "merge-multiple": True}
+    assert [d["with"] for d in downloads] == [
+        {"pattern": "r8-junit-shard-*", "path": "junit", "merge-multiple": True},
+        # A folder of its own: the unit shards skip each R8 suite.
+        {"pattern": "unit-junit-shard-*", "path": "unit-junit", "merge-multiple": True},
+    ]
     guard = _job_step(parsed, R8_GATE, R8_GUARD)["run"]
     # CIV-30: the step first reads the release commit's tests/fences.json.
     # test_green_pointer.py fences that part.
@@ -1182,6 +1188,17 @@ def test_the_r8_step_keeps_the_exit_code_and_fails_with_no_test(
 # list runs nowhere. The step reads the job's report and fails on such a file.
 
 UNIT_RUN = "Run unit tests (this shard)"
+#: Task 6915: the three checks over the shard reports. The aggregate of a push
+#: batch and the gate of a release both run this file.
+BATCH_CHECKS = WORKFLOW.parents[2] / "scripts" / "ci_batch_checks.sh"
+
+
+def _put_batch_checks(repo: Path) -> None:
+    """The aggregate runs the script of the checkout, and `repo` is one."""
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts" / BATCH_CHECKS.name).write_bytes(BATCH_CHECKS.read_bytes())
+
+
 R8_COVER = "Every R8 skip is in the release gate's R8 list"
 SHARD_CHECK = "Every shard passed"
 REPORTS_CHECK = "Each shard left its report"
@@ -1215,20 +1232,19 @@ def test_the_r8_cover_step_runs_after_the_unit_run_and_only_on_its_success(parse
     step = _named_step(parsed, R8_COVER)
     # No `if:`: the default is success(), so a red unit run is never hidden.
     assert "if" not in step and "continue-on-error" not in step
-    run = step["run"]
-    assert "set -euo pipefail" in run
+    assert step["run"] == "bash scripts/ci_batch_checks.sh r8-skips junit"
+    run = BATCH_CHECKS.read_text(encoding="utf-8")
+    assert "\nset -euo pipefail\n" in run
     assert "python3 scripts/affected_tests.py --r8 > r8_files.txt" in run
     assert "if ! grep -q . r8_files.txt; then" in run, "an empty list stops the step"
-    assert "python3 scripts/ci_unit_guard.py r8-covered --junit junit --list r8_files.txt" in run
+    assert 'python3 scripts/ci_unit_guard.py r8-covered --junit "$junit" --list r8_files.txt' in run
 
 
-def test_the_r8_cover_step_leaves_the_jobs_and_the_gate_alone(parsed: dict) -> None:
+def test_the_r8_cover_step_leaves_the_jobs_alone(parsed: dict) -> None:
     jobs = parsed["jobs"]
-    assert jobs["test"]["needs"] == ["lint", "release-commit"]
+    assert jobs["test"]["needs"] == "release-commit"
     assert jobs["test"]["if"] == "${{ !inputs.skip_tests }}"
-    for job in (R8_SUITE, R8_GATE):
-        text = str(jobs[job])
-        assert "r8-covered" not in text, f"{job} keeps its own design"
+    assert "ci_batch_checks" not in str(jobs[R8_SUITE]), "the R8 shards keep their own design"
 
 
 @needs_bash
@@ -1243,7 +1259,9 @@ def test_an_empty_r8_list_stops_the_cover_step(
         '  if [ "$1 $2" = "scripts/affected_tests.py --r8" ]; then printf \'%s\\n\' $R8_LIST; return 0; fi\n'
         '  printf \'%s\\n\' "$@" > "$GUARD_LOG"\n'
         "}\n"
+        "export -f python3\n"
     )
+    _put_batch_checks(tmp_path)
     env = {**os.environ, "R8_LIST": listed, "GUARD_LOG": log.as_posix()}
     done = subprocess.run(
         [_BASH, "--noprofile", "--norc", "-c", shims + _named_step(parsed, R8_COVER)["run"]],
@@ -1459,11 +1477,12 @@ def _all_shards() -> int:
 
 
 def test_test_is_a_caller_job_that_keeps_its_contract(parsed: dict) -> None:
-    """`mark-green`, `release-window` and `publish-release` read
+    """`mark-green`, `release-gate` and `publish-release` read
     `needs.test.result` and `needs.test.outputs.tested`. They do not change."""
     job = parsed["jobs"]["test"]
     assert job["uses"] == "./.github/workflows/unit-batch.yml"
-    assert job["with"] == {"release_sha": "${{ needs.release-commit.outputs.sha }}"}, (
+    assert job["with"] == {"release_sha": "${{ needs.release-commit.outputs.sha }}",
+                           "aggregate": "${{ github.event_name == 'push' }}"}, (
         "deploy.yml leaves `tip_branch` and `paths` at their defaults"
     )
     assert "steps" not in job and "runs-on" not in job
@@ -1472,6 +1491,8 @@ def test_test_is_a_caller_job_that_keeps_its_contract(parsed: dict) -> None:
     assert call["outputs"]["tested"]["value"] == "${{ jobs.tip.outputs.tested }}"
     assert call["inputs"]["release_sha"]["required"] is True
     assert call["inputs"]["tip_branch"]["default"] == "main"
+    # Task 6915: a caller that says nothing keeps the aggregate.
+    assert (call["inputs"]["aggregate"]["type"], call["inputs"]["aggregate"]["default"]) == ("boolean", True)
 
 
 def test_the_group_is_on_the_caller_only() -> None:
@@ -1491,8 +1512,8 @@ def test_the_shard_count_is_all_shards() -> None:
     assert shard["name"] == f"Unit batch (shard ${{{{ matrix.shard }}}}/{n})"
     run = _flat(_named_step({}, UNIT_RUN)["run"])
     assert SPLIT_FLAGS.format(n=n) in run
-    reports = next(s for s in _batch_job("aggregate")["steps"] if s.get("name") == REPORTS_CHECK)
-    assert f"for n in {' '.join(str(i) for i in range(1, n + 1))}; do" in reports["run"]
+    reports = BATCH_CHECKS.read_text(encoding="utf-8")
+    assert f"for n in {' '.join(str(i) for i in range(1, n + 1))}; do" in reports
 
 
 def test_the_shard_step_uses_the_split_of_pr_check(pr_check: dict) -> None:
@@ -1649,7 +1670,9 @@ def test_the_file_check_step_runs_the_guard(
         f"python3() {{ echo --ignore=tests/unit/test_f.py; return {fences}; }}\n"
         'uv() { if [ "$1" = run ]; then printf "%s\\n" "$@" > "$GUARD_LOG"; '
         f"return {check}; fi; }}\n"
+        "export -f python3 uv\n"
     )
+    _put_batch_checks(tmp_path)
     run = _named_step({}, FILE_CHECK)["run"]
     done = subprocess.run([_BASH, "--noprofile", "--norc", "-e", "-c", shims + run], cwd=tmp_path,
                           env={**os.environ, "PYTEST_PATHS": paths, "GUARD_LOG": log.as_posix()},
@@ -1677,7 +1700,9 @@ def test_the_aggregate_runs_always_and_needs_every_shard_green() -> None:
     """The #1077 trap: a skipped or cancelled shard must turn it red. A
     skipped aggregate would make `needs.test.result` read as no failure."""
     job = _batch_job("aggregate")
-    assert job["if"] == "always()"
+    # Task 6915: a release and a dispatch pass false. Then `release-gate` does
+    # the checks and reads each shard itself (test_release_gate.py).
+    assert job["if"] == "${{ always() && inputs.aggregate }}"
     assert job["needs"] == ["tip", "shard"]
     step = job["steps"][0]
     assert step["name"] == SHARD_CHECK
@@ -1715,6 +1740,7 @@ def test_a_missing_shard_report_fails_the_aggregate(tmp_path: Path, missing: int
     for n in range(1, _all_shards() + 1):
         if n != missing:
             (tmp_path / "junit" / f"shard-{n}.xml").write_text("<testsuites/>", encoding="utf-8")
+    _put_batch_checks(tmp_path)
     run = _named_step({}, REPORTS_CHECK)["run"]
     done = subprocess.run(
         [_BASH, "--noprofile", "--norc", "-eo", "pipefail", "-c", run],

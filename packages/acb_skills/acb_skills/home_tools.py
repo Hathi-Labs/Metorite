@@ -111,9 +111,9 @@ VIEWS = ("feed", "needs", "brief", "closeout", "find", "prefs", "setup")
 #: ``know_me`` has no page: the interview runs in the chat.
 SETUP_STEPS: dict[str, dict[str, str]] = {
     "connect_email": {"title": "Connect your email", "open": "/email?connect=1"},
-    "connect_surfaces": {"title": "Connect your work",
-                         "how": "The list is on Home, in Get started. Open the page of one of "
-                                "its rows. A row with no page is the admin's to connect."},
+    "connect_surfaces": {"title": "Connect your work", "open": "/?do=connect-work",
+                         "how": "The page shows the list. Each row has its own page too. "
+                                "A row with no page is the admin's to connect."},
     "invite_team": {
         "title": "Invite your team",
         "open": "/settings/organization?do=invite&fill.emails=<addresses>&fill.name=<name>"},
@@ -252,6 +252,8 @@ SETUP_NOTE = (
     "form and saves nothing. The member checks it and presses the button, so never say that an "
     "invite is sent or a space exists. Raise setup only when the member asks for it.")
 SETUP_DONE_NOTE = "No setup step is open. Say so in one sentence."
+SETUP_MORE_HOW = ("This step is done, and more can be left to connect. Open the page only when "
+                  "the member asks to connect more.")
 PREFS_NOTE = "The block holds the member's Home settings. The member wrote the lines."
 
 
@@ -698,8 +700,11 @@ async def _read_setup(member: str) -> dict[str, Any]:
         if step["id"] == "connect_surfaces" and step["status"] == "open":
             step.update(await _read_surfaces(member))
     open_count = sum(1 for s in steps if s["status"] == "open")
+    # OB-15b: one surface ticks the step, so its page stays in the answer.
+    more = ({"more": {**SETUP_STEPS["connect_surfaces"], "how": SETUP_MORE_HOW}}
+            if state.get("connect_surfaces") == "done" else {})
     return {"ok": True, "view": "setup", "steps": steps, "open": open_count,
-            "done": len(known) - len(steps), "total": len(known),
+            "done": len(known) - len(steps), "total": len(known), **more,
             "note": SETUP_NOTE if steps else SETUP_DONE_NOTE}
 
 

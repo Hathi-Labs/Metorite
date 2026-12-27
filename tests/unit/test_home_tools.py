@@ -628,6 +628,22 @@ async def test_the_setup_read_gives_the_rows_of_connect_your_work(gw: Gateway) -
     assert gw.handlers() == ["get_setup"]
 
 
+async def test_a_done_connect_step_keeps_its_page(gw: Gateway) -> None:
+    """OB-15b. Mutation: drop ``more`` -> red. Mutation: give it with the step open -> red."""
+    page = ht.SETUP_STEPS["connect_surfaces"]["open"]
+    for status, more in (("done", page), ("open", None), ("skipped", None)):
+        gw.setup = _steps(connect_surfaces=status)
+        with _run():
+            got = await ht.home_read("setup")
+        assert got.get("more", {}).get("open") == more
+        listed = [s["open"] for s in got["steps"] if s["id"] == "connect_surfaces"]
+        assert listed == ([] if status == "done" else [page])
+    gw.setup = [s for s in _steps() if s["id"] != "connect_surfaces"]
+    with _run():
+        got = await ht.home_read("setup")
+    assert "more" not in got and page not in str(got)
+
+
 def test_the_titles_of_connect_your_work_are_the_ones_of_the_panel() -> None:
     src = (_REPO / "workbench/control_plane/src/lib/shell/connectWorkModel.ts").read_text(
         encoding="utf-8")
@@ -652,7 +668,8 @@ def test_each_step_of_the_registry_has_its_words_in_the_order_of_the_card() -> N
 
 #: The mount that reads each job, and the fields that it takes.
 _JOB_MOUNTS = {"invite": "app/settings/organization/OrganizationAdmin.tsx",
-               "new-project": "app/projects/page.tsx"}
+               "new-project": "app/projects/page.tsx",
+               "connect-work": "lib/shell/GetStartedCard.tsx"}
 
 
 @pytest.mark.parametrize("step", [k for k, v in ht.SETUP_STEPS.items() if "open" in v])
