@@ -34,7 +34,8 @@ import { useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import Modal, { type ModalProps } from "@/components/ui/Modal";
+import Modal from "@/components/ui/Modal";
+import type { ModalProps } from "@/components/ui/Modal";
 
 export interface ConfirmDialogProps {
   open: boolean;
