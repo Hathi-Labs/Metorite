@@ -18884,6 +18884,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-78** | **A scan that reads another figure than the text of its own mail stays outside the total, and the answer names it** (task 6595, MIQ-9k). The text is the body and each file with real words. The scan is in doubt when only its amount or only its number differs. An amount differs by one digit, or by any size when the two numbers are equal. A number differs by one character. When both values differ, they are two orders. When another source of the mail repeats the fact of the text, a scan with no number or another number is another order. A scan with the same number and another amount is always in doubt, but not for a payment or a credit. The mark is a confidence of 0.1, with no column. Such a row joins nothing, takes nothing and holds no key of a clear order. `mail_intelligence.md` §5.1 holds the table, the acceptance and the wrong counts. It amends §13.5 item 7. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
 | **D-EM-79** | **Two forms of one number are one order** (task 6790, MIQ-9o). "PO 77", "PO-77", "P.O. 77" and "77" are one number for a PO. The code compares the digits and the letters, and it removes a label of the type at the start, and the separators. In one mail or one real thread it removes the zeros at the start too, so "0077" is "77" there. In two threads the zeros count, because a colleague can forward INV-001 of one vendor and INV-1 of another. A border between two runs stays, so PO/2026/7 is not PO/20267. A suffix, a revision, a date and a label of another type make another number. A number with no digit has no form. Two forms join only with an equal type, amount, currency and mailbox, and with the sender rule of D-EM-77. For a `payment_confirmation` or a `credit_note` they join inside one mail only. The code stores no form. The write looks for the stored row, and a new row keeps the key of before. So a row with a number alone never adds to the fold of All inboxes, compared with the exact keys. In one source, the form with a due date stays, and then the one with more fields. The doubles that are stored today stay, because a merge of rows is a production data write. The second part changes D-EM-78: a scan is also in doubt when another file agrees with the text and gives the number of the scan with another amount. `mail_intelligence.md` §6.2 holds the table, the acceptance and the wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
 | **D-EM-80** | **The sender of a forward is not the vendor** (tasks 6793 and 6571, MIQ-9p). For a mail of a colleague at an own domain, the vendor is the ONE outside party in the headers of the forwarded text. With none, with two, or with a header that has no address, the vendor is not known. A SPLIT needs two proofs: two known vendors that differ, and two names that do not agree. A JOIN across two senders needs two known and equal vendors, with an equal type, number, amount, currency and direction, and no two different names. It is never for a `payment_confirmation` or a `credit_note`. Each other case is as before. When the code is not sure, it shows the double. A new key comes only on a proven collision, and it ends with a hash of the vendor. The vendor of a header only compares two rows. No log, no answer, no `counterpart_email` and no CRM link holds it. A forward by a person outside the own domains stays a limit. `mail_intelligence.md` §6.2 holds the tables, the acceptance and the wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-25). The owner can reverse it.* |
+| **D-EM-81** | **A file that the reader could not finish makes the mail wait, and it never costs the other sources** (task 6910, MIQ-9r). A stop at the time limit, a reader that ended and a fault of our own code say nothing sure about the file. So the mail waits with no try, and the job reads the file again after 1 hour. After 24 hours the job leaves the file out, stores the facts of the body and of the other files, and closes the mail in one commit. `gave_up` counts it. A refusal that is of the file, such as a password, stays a skip. `mail_intelligence.md` §5.1a holds the rule, the acceptance and the limits. It amends §13.5 items 4 and 8. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -18999,6 +19000,9 @@ eval set before the build.
    reads each supported file, at most 3 files for each mail.
    - The file text comes from `extract_text` through `parse_bounded`, cut at 20,000 characters,
      as the text route does. A "busy" answer leaves the message for the next cycle.
+   - **Amended (D-EM-81, 2026-12-27, task 6910).** A read that stopped at the time limit also
+     leaves the message. The job reads the file again after 1 hour, and after 24 hours it reads
+     the message with no text of that file (`mail_intelligence.md` §5.1a).
    - The bytes come from a new helper, `fetch_attachment_for_account(db, attachment_id,
      account_id)`. It shares the cache and the caps with `_fetch_owned_attachment` through one
      inner function. It answers None for a file of another mailbox.
@@ -19042,6 +19046,8 @@ eval set before the build.
    other error adds 1 to `insights_tries`. After 3 tries, the job marks the message read with no
    facts, and the log says so. *Amended by MIQ-9l (task 6717):* when one write fails on the last
    try, the facts of the other sources stay (`mail_intelligence.md` §5.1). At 100 % of `EMAIL_LLM_DAILY_CALLS`, the job makes no call.
+   - **Amended (D-EM-81, 2026-12-27, task 6910).** A file that the reader could not finish uses
+     no try. When its wait ends, the facts of the other sources stay and the tries go to 3.
 9. **The write.** One session does these steps:
    - It checks that the message is in the mailbox, that the file is in the message, and that the
      opt-in still holds.
@@ -25277,7 +25283,13 @@ is not the sender is never `thread`.
 5. **Usual colleagues.** The card adds an `org` colleague from Sent. The
    member copied that colleague on two Sent mails to the same domain, or on
    one of the thread. The card notes it, for example "Added kiran@…, veena@…. You copy
-   them on mail to jainuniversity.ac.in."
+   them on mail to jainuniversity.ac.in." At a free mail host, the same address
+   counts and not the domain (task 6903). An outside party is a company, or a
+   person at a free mail host. The note names it when the reply has only one. With two,
+   it says "You copy them on this thread, or on mail to people of this reply."
+   **Known limit:** another spelling of one Gmail address counts as another person.
+   Examples are `ann.smith@` for `annsmith@`, and a plus tag. The colleague comes
+   back after two mails to the new form.
 6. **Words on each row.** A person of the mail shows "on Dr Sagar's original
    email". A colleague from Sent shows "you usually copy them". The server
    cannot know that the member named a person (review P1-b). In a held run,
@@ -26734,6 +26746,8 @@ none, and the HTML had the signature block inside the sentence.
 - **The first compare stays.** The fold reads a form of one line only. The first compare covers a
   form of two or more lines, with the `spaced` strips. Fences of the learning rule:
   `test_email_learning.py` and `test_email_draft_stale_body.py`.
+- **Only a memory whose resolved scope is GLOBAL goes to Mem0 (task 6903).** Mem0 holds no scope, so
+  the drafter can find its text for any sender. Fence: `test_email_learning.py`.
 - **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
   starts with a small letter comes directly under it. The two copies then read as different, so the
   draft counts as the one of the member and stays.
