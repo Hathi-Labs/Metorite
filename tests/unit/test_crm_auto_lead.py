@@ -789,6 +789,26 @@ async def test_dw5_a_colleague_on_a_configured_org_domain_creates_nothing(
     assert _leads(db) == []
 
 
+async def test_dw5_a_personal_mailbox_makes_no_lead_of_a_stranger_at_its_host(
+    db: FakeCrmDB, on: None,
+) -> None:
+    """Task 6903. Dana at Gmail is not a colleague, and still she is no lead.
+    A lead shows her name and the subject of a private mail to the whole
+    organization, and nobody confirms it first. So the free host stays in BOTH
+    gates. Do not take ``CONSUMER_DOMAINS`` out of them as a tidy change."""
+    _seed_account(db, address="me@gmail.com")
+    _seed_status(db)
+    _seed_cursor(db)
+    _message(db, address="dana@gmail.com", name="Dana")
+
+    stats = await auto_lead.create_leads_from_new_mail(ACCOUNT_ID)
+
+    assert stats["candidates"] == 1
+    assert stats["skipped_internal"] == 1
+    assert stats["created"] == 0
+    assert _leads(db) == []
+
+
 async def test_dw5_the_mailbox_owner_creates_nothing(
     db: FakeCrmDB, on: None,
 ) -> None:
