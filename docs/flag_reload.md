@@ -262,8 +262,9 @@ connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
-A reload applies a change at the next consent. The owner approves the flip
-after the preview (D218).
+A reload applies a change at the next consent. ⚠️ The flip needs the console
+half of FLOW-4 first, because the pick sheet must name the old organization.
+The owner approves the flip after the preview (D218).
 
 `APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
 on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,

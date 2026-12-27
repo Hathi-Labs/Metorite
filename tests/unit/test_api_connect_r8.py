@@ -352,6 +352,7 @@ async def test_flow4_disconnect_then_reconnect_keeps_the_organization_and_the_gr
     assert (row.id, row.status) == (first.id, "connected")
     assert row.provider_meta["organization_id"] == "60002"
     assert row.provider_meta["grant"] == "member"
+    assert _revoked(flow4) == [], "the disconnect revoked the old token before"
     # The sealed blob holds the same grant, so a refresh does not undo it.
     async with tenant_engine_scope(_app_dsn(flow4)), tenant_session(flow4.org_a) as db:
         blob = await store.load_credential(db, flow4.org_a, "api:zoho_books", "integrations")

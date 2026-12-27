@@ -80,6 +80,7 @@ def _asks(w: World, location: str) -> str:
 ASKS: dict[str, tuple[str, dict[str, Any]]] = {
     "disconnected": ("disconnected", {"status": "disconnected"}),
     "token_refused": ("reconnect", {"status": "needs_reconnect"}),
+    "connection_error": ("reconnect", {"status": "error"}),
     "operations_changed": ("reconnect", {"ops_hash": "0", "write_ops_hash": "0"}),
     "missing_scope": ("more_access", {"scopes": connect.ZOHO_BOOKS_SCOPES[:2]}),
 }
@@ -133,7 +134,8 @@ async def test_a_row_that_asks_takes_its_organization_with_no_sheet(
     (saved,) = flow.registry.saves
     assert saved["credential"].provider_meta["organization_id"] == "60002"
     assert saved["credential"].refresh_token == S_REFRESH
-    assert flow.revoked() == [S_OLD_REFRESH]
+    # A disconnect revoked the old token before, and it deleted the blob.
+    assert flow.revoked() == ([] if why == "disconnected" else [S_OLD_REFRESH])
     assert _pick_keys(flow) == []
     assert events == [{"organizations": 2}], "one audit event, and it holds a count only"
 
@@ -262,6 +264,34 @@ async def test_the_grant_stays_and_no_other_old_value_does(flow: World, by_pick:
         "grant": "member"}
 
 
+async def test_an_automatic_connect_ends_the_older_pick_of_the_same_admin(flow: World) -> None:
+    _row(flow, "60001", status="disconnected")
+    first, second = await _start(), await _start()
+    flow.books.organizations = [{"organization_id": "70007", "name": "Another account"}]
+    await _callback(first)
+    assert len(_pick_keys(flow)) == 1 and flow.revoked() == []
+    _two_orgs(flow)
+    assert (await _callback(second)).headers["location"] == routes.RETURN_OK
+    assert _pick_keys(flow) == [] and flow.revoked() == [S_REFRESH]
+    assert (await _call(_user(), "GET", STATUS)).json()["attention"] == "none"
+
+
+async def test_a_reload_that_turns_the_flag_off_does_not_drop_the_check(
+    flow: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _row(flow, "60001", status="disconnected")
+    https = Books.https
+
+    async def _late(self: Books, method: str, url: str, headers: dict[str, str]) -> Any:
+        if "/invoices" in url:
+            _row(flow, "70007")
+            get_settings().api_reconnect_orgs = ""
+        return await https(self, method, url, headers)
+
+    monkeypatch.setattr(routes, "_https", _late.__get__(flow.books))
+    _asks(flow, await _consent())
+
+
 # ── Faults and the flag ─────────────────────────────────────────────────────
 
 
@@ -274,6 +304,19 @@ async def test_a_redis_fault_before_the_sheet_revokes_the_new_token(
         raise ConnectionError("redis")
 
     monkeypatch.setattr(routes, "_keep_pending", _down)
+    assert await _consent() == f"{routes.RETURN_FAILED}pending_unavailable"
+    assert flow.revoked() == [S_REFRESH] and flow.registry.saves == []
+
+
+async def test_a_seal_fault_before_the_sheet_revokes_the_new_token(
+    flow: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _row(flow, "70007")
+
+    def _bad(*_a: Any) -> str:
+        raise RuntimeError("master key")
+
+    monkeypatch.setattr(store, "seal_value", _bad)
     assert await _consent() == f"{routes.RETURN_FAILED}pending_unavailable"
     assert flow.revoked() == [S_REFRESH] and flow.registry.saves == []
 

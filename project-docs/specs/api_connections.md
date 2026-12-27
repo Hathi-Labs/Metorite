@@ -1383,7 +1383,8 @@ hold, each route answers 404 before the feature gate and the permission.
 6. Run the test read: `list_invoices` with `per_page=1` and the picked
    `organization_id`. A failure writes no row, keeps an older row as it is,
    and revokes the new token. `store.save_credential` always writes
-   `connected`, so the test read runs before the save.
+   `connected`, so the test read runs before the save. FLOW-4 keeps the new
+   token in one case (below).
 7. Save under the advisory lock `api.connect:<org>:api:zoho_books`. Revoke the
    old refresh token after the commit.
 
@@ -1417,7 +1418,7 @@ consent on an org that has a row, connected or disconnected.
 | Rule | Flag off | Flag on |
 |---|---|---|
 | The row | The save updates the one row (AC8, `store.save_credential`) | The same |
-| The grant and the settings | The save replaces `provider_meta`, and `connect.provider_meta` writes `grant = admin` (`connect.py` line 619). No route writes another grant today | Keep the stored grant for the same organization. The grant is the one setting of the row. Another organization gets `admin`. Take each other key from the new consent, the pick or the template |
+| The grant and the settings | The save replaces `provider_meta`, and `connect.provider_meta` writes `grant = admin` (`connect.py`, `META_GRANT`). No route writes another grant today | Keep the stored grant for the same organization. The grant is the one setting of the row. Another organization gets `admin`. Take each other key from the new consent, the pick or the template |
 | The Zoho organization | Several organizations always open the pick sheet. One organization connects with no check against the old one | See the table below |
 | The test read and the old token | Run before the save, and the old refresh token is revoked after it | The same |
 
@@ -1447,13 +1448,20 @@ With the flag on, the callback decides with `connect.reconnect_pick`:
 - **Salesforce and the OAuth MCP servers.** They have no pick, so only the
   grant rule can apply. No route writes another grant, so nothing changes.
 
+- **An older pick of the same admin.** An automatic connect ends it and
+  revokes its token, as a new start does.
+- **⚠️ The order of the flip.** Do not flip the flag before the console half
+  is live. Without it, the sheet cannot say that the old organization is not
+  in this account.
+
 **An open question for the owner.** D256 point 5 says that a reconnect picks
 the same organization. The row that works and a consent with several is the
-one case where the build still asks. The owner decides it on task 5243.
+one case where the build still asks. The owner decides it on task 5243, before
+the flip.
 
 A disconnect keeps `provider_meta` of the row (`store.disconnect`), so the
 stored organization is there for the next consent. Each connect also writes a
-new `consent_id` (`connections/store.py` line 41), so an account approval of
+new `consent_id` (`connections/store.py`, module note), so an account approval of
 Studio asks again (open question FLOW-Q4).
 
 **The console disconnect.** The row id of an API connection is

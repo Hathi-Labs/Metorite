@@ -114,7 +114,9 @@ the callback takes the organization of the row with no pick when the row asks
 for a sign-in and the consent holds that organization. ``connect.reconnect_pick``
 is the rule. A pick that no person made never replaces an organization that
 another admin saved: ``_finish`` compares again under the lock. The save keeps
-the grant for the same organization. Fences:
+the grant for the same organization. When the test read of an automatic pick
+fails and the consent holds several, the new token stays and the sheet opens.
+This changes steps 5 and 6 above. Fences:
 ``tests/unit/test_api_connect_reconnect.py``,
 ``tests/unit/test_api_connect_r8.py`` (R8).
 
@@ -588,15 +590,15 @@ async def _old_credential_locked(
 
 
 async def _reconnect_pick(org: str, credential: SourceCredential,
-                          choices: list[tuple[str, str]]) -> str | None:
+                          choices: list[tuple[str, str]], *, reconnect: bool) -> str | None:
     """FLOW-4: the organization to take with no sheet, or ``None``: ask.
 
-    ``connect.reconnect_pick`` holds the rule. While ``API_RECONNECT_ORGS``
-    does not hold the org, it reads no row, and only one choice connects. A
+    ``connect.reconnect_pick`` holds the rule. With *reconnect* False (the
+    flag is off), it reads no row, and only one choice connects. A
     fault of the read revokes the new token, because nothing keeps it.
     """
     ids = [i for i, _ in choices]
-    if not api_reconnect_allowed(org):
+    if not reconnect:
         return connect.reconnect_pick(None, connect.ATTENTION_NONE, ids)
     try:
         async with tenant_session(org) as db:
@@ -611,9 +613,9 @@ async def _reconnect_pick(org: str, credential: SourceCredential,
 async def _open_pick(org: str, member: str, nonce: str, credential: SourceCredential,
                      choices: list[tuple[str, str]]) -> RedirectResponse:
     """Keep the sealed consent and send the admin to the pick sheet."""
-    record = connect.pending_record(
-        member, store.seal_value(connect.credential_text(credential)), choices)
     try:
+        record = connect.pending_record(
+            member, store.seal_value(connect.credential_text(credential)), choices)
         await _keep_pending(org, member, nonce, record)
     except Exception as exc:  # the class only
         _log.warning("api.connect_pending_unavailable", error=type(exc).__name__)
@@ -624,21 +626,21 @@ async def _open_pick(org: str, member: str, nonce: str, credential: SourceCreden
 
 
 async def _finish(org: str, member: str, credential: SourceCredential,
-                  books_org: str, *, automatic: bool = False,
+                  books_org: str, *, reconnect: bool, automatic: bool = False,
                   keep_token: bool = False) -> store.Connection:
     """The test read, then the save, then the revoke of the old token.
 
     Raises :class:`_TestReadFailed` after it revokes the new token. A failure
     writes no row and leaves an older row as it is.
 
-    FLOW-4, under ``API_RECONNECT_ORGS`` only. The save keeps the grant of
-    the row (``connect.keep_grant``). *automatic* says that no person picked
+    FLOW-4, with *reconnect* only: the caller's ONE read of
+    ``API_RECONNECT_ORGS``, so a reload in the middle changes nothing. The
+    save keeps the grant of the row (``connect.keep_grant``). *automatic* says that no person picked
     *books_org*: when the row names another organization under the lock, it
     raises :class:`_OrganizationChanged`, saves nothing and revokes nothing.
     *keep_token* leaves the new token alive after a failed test read, for the
     pick sheet that follows.
     """
-    reconnect = api_reconnect_allowed(org)
     host = connect.template_host(TEMPLATE, auth.meta(credential, auth.META_API_DOMAIN))
     credential = replace(credential, provider_meta=connect.provider_meta(
         TEMPLATE, credential.provider_meta, organization_id=books_org))
@@ -684,13 +686,15 @@ async def _connect_or_pick(user: UserContext, org: str, member: str, nonce: str,
                            choices: list[tuple[str, str]]) -> RedirectResponse:
     """Steps 5 to 7 of the callback, for a consent with one or more *choices*."""
     # FLOW-4: a reconnect takes the organization of the row with no sheet.
-    books_org = await _reconnect_pick(org, credential, choices)
+    reconnect = api_reconnect_allowed(org)
+    books_org = await _reconnect_pick(org, credential, choices, reconnect=reconnect)
     if books_org is None:
         return await _open_pick(org, member, nonce, credential, choices)
     # 6 and 7. The test read, the save and the old token.
     several = len(choices) > 1
     try:
-        await _finish(org, member, credential, books_org, automatic=True, keep_token=several)
+        await _finish(org, member, credential, books_org, reconnect=reconnect,
+                      automatic=True, keep_token=several)
     except _OrganizationChanged:
         _log.info("api.connect_organization_changed")
         return await _open_pick(org, member, nonce, credential, choices)
@@ -698,6 +702,10 @@ async def _connect_or_pick(user: UserContext, org: str, member: str, nonce: str,
         if several:  # the person may lack that organization now, so they pick
             return await _open_pick(org, member, nonce, credential, choices)
         return _failed("test_read_failed")
+    if reconnect:
+        # Another consent of this admin may still wait for a pick. End it, so
+        # its token does not stay alive and the status does not say so.
+        await _start_again(org, member)
     _audit(user, org, organizations=len(choices))
     _log.info("api.connect_connected", template=TEMPLATE.id)
     return RedirectResponse(RETURN_OK, status_code=302)
@@ -839,7 +847,8 @@ async def pick_zoho_books(
         await _revoke(pending.credential, "pick_refused")
         raise HTTPException(status_code=400, detail="unknown_organization")
     try:
-        row = await _finish(org, member, pending.credential, body.zoho_organization_id)
+        row = await _finish(org, member, pending.credential, body.zoho_organization_id,
+                            reconnect=api_reconnect_allowed(org))
     except UntrustedHost as exc:
         await _revoke(pending.credential, "untrusted_host")
         raise HTTPException(status_code=400, detail="untrusted_host") from exc
