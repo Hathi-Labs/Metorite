@@ -114,11 +114,11 @@ describe("the pick sheet", () => {
   const copy = pickCopy({ choices, previous_organization_id: null, attention: "none" });
 
   it("marks the organization that the connection holds, and no other one (FLOW-4)", () => {
-    const sheet = (attention: Attention, previous: string | null) =>
+    const sheet = (attention: Attention, previous: string | null, over = false) =>
       html(
         createElement(BooksPickBody, {
           choices, copy: pickCopy({ choices, previous_organization_id: previous, attention }),
-          pickingId: null, error: null, over: false, onPick: noop, onStartAgain: noop,
+          pickingId: null, error: null, over, onPick: noop, onStartAgain: noop,
         }),
       );
     const rowOf = (out: string, id: string) => out.split("data-books-choice=").find((p) => p.startsWith(`"${id}"`))!;
@@ -132,6 +132,8 @@ describe("the pick sheet", () => {
     expect(gone).toContain("data-books-previous");
     expect(gone).toContain("ID 70009");
     expect(gone).not.toContain("Used before");
+    // A refused pick ends the pick, so the note with the old step goes.
+    expect(sheet("reconnect", "70009", true)).not.toContain("data-books-previous");
     // The flag is off: the sheet of today.
     expect(sheet("none", null)).not.toMatch(/In use now|Used before|data-books-previous/);
   });

@@ -501,7 +501,8 @@ export function BooksPickBody({
   return (
     <div className="flex flex-col gap-3 p-4">
       <p className="text-xs text-muted-foreground">{copy.line}</p>
-      {copy.note ? (
+      {/* A refused pick has its own line and step, so the note goes. */}
+      {copy.note && !over ? (
         <p className="break-words rounded-lg bg-secondary px-3 py-2 text-xs text-foreground" data-books-previous="">
           {copy.note}
         </p>

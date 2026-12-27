@@ -1445,10 +1445,12 @@ With the flag on, the callback decides with `connect.reconnect_pick`:
 - **The mark.** With `?pick=`, the status names the stored organization in
   `previous_organization_id`. The row holds the id only, and no name. The
   sheet (`pickCopy` in `lib/apiConnect.ts`) marks that organization "In use
-  now" on a row that works, else "Used before". When this Zoho account does
-  not have it, the sheet names its id and says how to keep it. When the row
-  needs attention and the sheet still lists it, the test read failed, and the
-  sheet says that.
+  now" on a row that runs (`none` or `more_access`), else "Used before". When
+  this Zoho account does not have it, the sheet names its id and says how to
+  keep it. When the row needs attention and the sheet still lists it, the test
+  read failed. A short fault at Zoho can cause that, so the sheet offers the
+  same one again first. The gateway sends no reason, so the sheet reads it from
+  the row. A colleague who disconnects in that second makes the reason wrong.
 - **Salesforce and the OAuth MCP servers.** They have no pick, so only the
   grant rule can apply. No route writes another grant, so nothing changes.
 

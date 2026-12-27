@@ -208,7 +208,9 @@ export interface PickCopy {
  * before. The gateway connects that one with no sheet when the row needs
  * attention. So an open sheet that still lists it means one of two things:
  * the row works and the admin may change the organization, or the test read of
- * that organization failed.
+ * that organization failed. A short fault at Zoho fails that read too, so the
+ * sheet offers the same one again first. A row that asks for more access still
+ * runs, so it counts as in use.
  */
 export function pickCopy(
   status: Pick<BooksStatus, "choices" | "previous_organization_id" | "attention">,
@@ -219,15 +221,17 @@ export function pickCopy(
       ? "Your Zoho account has 1 Zoho Books organization. The chat reads it after you pick it."
       : `Your Zoho account has ${n} Zoho Books organizations. Pick the one that the chat reads.`;
   const previous = status.previous_organization_id;
-  const works = status.attention === "none";
-  const markLabel = works ? "In use now" : "Used before";
+  const inUse = status.attention === "none" || status.attention === "more_access";
+  const markLabel = inUse ? "In use now" : "Used before";
   if (previous === null) return { line, note: null, marked: null, markLabel };
   if (!status.choices.some((c) => c.id === previous)) {
     return {
       line,
       note:
-        `This connection ${works ? "uses" : "used"} the organization with ID ${previous}, and this Zoho account does not have it. ` +
-        "To keep that one, close this and sign in with the Zoho account that has it.",
+        `This connection ${inUse ? "uses" : "used"} the organization with ID ${previous}, and this Zoho account does not have it. ` +
+        (inUse
+          ? "To keep that one, close this. Nothing changes."
+          : "To keep that one, close this and sign in with the Zoho account that has it."),
       marked: null,
       markLabel,
     };
@@ -235,10 +239,11 @@ export function pickCopy(
   return {
     line,
     note:
-      works || status.attention === null
+      status.attention === "none" || status.attention === null
         ? null
-        : `${productName()} cannot read invoices in the organization that this connection used. ` +
-          "Pick another one, or close this and sign in with an account that can read them.",
+        : `${productName()} could not read invoices in the organization marked "${markLabel}". ` +
+          "Try it again, or close this and sign in with an account that can read them. " +
+          "If you pick another one, the chat reads that one.",
     marked: previous,
     markLabel,
   };
