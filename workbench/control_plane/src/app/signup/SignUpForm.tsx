@@ -12,6 +12,7 @@ import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
+import { DomainJoinLine } from "./DomainJoinLine";
 import { arohLook, productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
@@ -190,18 +191,26 @@ function Stepper({ email }: { email: string | null }) {
  */
 export default function SignUpForm({
   providers,
+  joinDomain = null,
 }: {
   providers: ConfiguredProvider[];
+  /** SGN-5: the domain that the form offers its founder, or null for no line. */
+  joinDomain?: string | null;
 }) {
-  return arohLook() ? <ArohSignUpForm providers={providers} /> : <ClassicSignUpForm providers={providers} />;
+  const props = { providers, joinDomain };
+  return arohLook() ? <ArohSignUpForm {...props} /> : <ClassicSignUpForm {...props} />;
 }
 
 function ClassicSignUpForm({
   providers,
+  joinDomain,
 }: {
   providers: ConfiguredProvider[];
+  joinDomain: string | null;
 }) {
   const { data: session } = useSession();
+  // SGN-5: ON for a new company. A form with no line sends no choice.
+  const [domainJoin, setDomainJoin] = useState(true);
   // The refresh frame (AROH-8), or the Aroh look of it (AROH-10f, task 6050).
   const frame = onboardingFrameOn();
   const [displayName, setDisplayName] = useState("");
@@ -272,6 +281,7 @@ function ClassicSignUpForm({
           // A NUMBER on the wire, not the input's string: the gateway accepts
           // both, and sending the typed value keeps the contract obvious.
           team_size: Number(teamSize.trim()),
+          ...(joinDomain ? { domain_join: domainJoin } : {}),
         }),
       });
 
@@ -591,6 +601,10 @@ function ClassicSignUpForm({
             </div>
           </div>
 
+          {joinDomain && (
+            <DomainJoinLine domain={joinDomain} company={displayName} checked={domainJoin} onChange={setDomainJoin} />
+          )}
+
           {/* THEME-1 (task 4966): the colour mode, with the design refresh
               only. The first screen after this page uses the answer. With
               the default brand this page stays light. An Aroh build shows
@@ -732,10 +746,14 @@ export function ArohSignedOutStep({
 
 function ArohSignUpForm({
   providers,
+  joinDomain,
 }: {
   providers: ConfiguredProvider[];
+  joinDomain: string | null;
 }) {
   const { data: session } = useSession();
+  // SGN-5: ON for a new company. A form with no line sends no choice.
+  const [domainJoin, setDomainJoin] = useState(true);
   // The refresh frame (AROH-8), or the Aroh look of it (AROH-10f, task 6050).
   const frame = onboardingFrameOn();
   // Task 6341: the one-field form of Aroh. Unset, the form asks the
@@ -834,8 +852,9 @@ function ArohSignUpForm({
       const res = await fetch("/api/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          oneField
+        body: JSON.stringify({
+          ...(joinDomain ? { domain_join: domainJoin } : {}),
+          ...(oneField
             ? { slug: trimmedSlug, display_name: displayName.trim() }
             : {
                 slug: trimmedSlug,
@@ -846,8 +865,8 @@ function ArohSignUpForm({
                 // accepts both, and sending the typed value keeps the
                 // contract obvious.
                 team_size: Number(teamSize.trim()),
-              },
-        ),
+              }),
+        }),
       });
 
       // No session behind the form (e.g. reached directly) — the hop answers
@@ -1212,6 +1231,10 @@ function ArohSignUpForm({
                 </div>
               </div>
             </>
+          )}
+
+          {joinDomain && (
+            <DomainJoinLine domain={joinDomain} company={displayName} checked={domainJoin} onChange={setDomainJoin} />
           )}
 
           <div className="flex flex-col gap-3">
