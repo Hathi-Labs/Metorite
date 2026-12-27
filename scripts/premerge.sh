@@ -593,8 +593,11 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # A red test gets a second try (`--reruns 1`, as the shards of pr-check). The box runs two
   # merge checks at once, so a test with a time limit can go red by load, and the re-runs on the
   # two sides have little load and pass (task 6766). The try is in the SAME process, after the
-  # same tests. So a test that is red only behind a test of the other side stays red. Never move
-  # the try into a pytest of its own: it would clear that merge fault each time.
+  # same tests. So a test that is red only behind a test of the other side stays red, unless its
+  # own teardown repairs the state (pr-check has that limit too). Never move the try into a
+  # pytest of its own: it would clear that merge fault each time.
+  # The plugin turns the red of a dead xdist worker into a retry. With --max-worker-restart=0 no
+  # worker is left to run it, and pytest exits 0. So a dead worker is never a verdict.
   # Fence: test_premerge_groups.py.
   cat > "$logs/groups.sh" <<GROUPS
 logs='$logs'; argslogs='$argslogs'; size=$GROUP_SIZE
@@ -627,6 +630,7 @@ phase() {
         said "$from" '^(FAILED|ERROR) ' || none "exit $r with no test named in ${g##*/}" ;;
       *) none "exit $r in ${g##*/}" ;;
     esac
+    ! said "$from" 'node down|Not properly terminated' || none "a test worker died in ${g##*/}"
   done
 }
 n=$(cat "$logs/first.txt" 2>/dev/null || echo 0); total=$(grep -c . "$logs/sel.txt" || true)
@@ -786,7 +790,7 @@ else
   once="$({ grep -a '^RERUN ' "$logs/affected.log" || true; } | tr -d '\r' | awk '{print $2}' | sed 's/\[.*//' | sort -u)"
   once="$(comm -23 <(printf '%s\n' "$once") <(printf '%s\n' "$merged_fail"))"
   if [ -n "$once" ]; then
-    say "red once. These tests failed on the merge result and passed a second try at once, so they do not block:"
+    say "red once. These tests were red on the merge result and not red on a second try at once, so they do not block:"
     printf '  %s\n' $once
   fi
   if [ "$rc" != 0 ]; then
@@ -809,6 +813,13 @@ else
     tail -20 "$logs/affected.log" >&2
     stage "tests"
     fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory: run premerge again. An exit 5 that comes back means that no file of the group holds a test for this run."
+  fi
+  # pytest names a red test only at its end. A run that the cap cut can hold a red with no name,
+  # and the second try makes that run longer (R in the progress line, or F or E).
+  if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ] \
+    && grep -qaE '^[.sxX]*[FER][.sxXFER]*( *\[ *[0-9]+%\])?$' "$logs/affected.log"; then
+    stage "tests"
+    fail "a test was red on the merge result, and the run hit ${TEST_TIMEOUT}s before pytest named it. Raise PREMERGE_TEST_TIMEOUT and run premerge again."
   fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."

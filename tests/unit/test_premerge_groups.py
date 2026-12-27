@@ -192,12 +192,12 @@ def test_a_wrong_group_size_stops(repo, size):  # noqa: F811
 _REAL = f"{sys.executable} -m pytest -q -p no:cacheprovider -rfE"
 
 
-def _real(repo: Path, files: dict[str, str]):  # noqa: F811
+def _real(repo: Path, files: dict[str, str], flags: str = "", **env: str):  # noqa: F811
     """The real pytest on *files*. Each one is only on the merge result, as the picker names it."""
     for name, body in files.items():
         _commit(repo, name, body)
     _pick(repo, list(files), len(files))
-    return _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PYTEST_CMD=_REAL)
+    return _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PYTEST_CMD=_REAL + flags, **env)
 
 
 def test_a_test_that_is_red_once_does_not_block_and_is_named(repo):  # noqa: F811
@@ -227,3 +227,24 @@ def test_a_red_that_needs_a_test_of_the_other_side_still_blocks(repo):  # noqa: 
         "tests/test_b_reads.py": "import os\n\n\ndef test_reads():\n    assert 'LEFT_6766' not in os.environ\n"})
     assert res.returncode == 1, res.stdout
     assert "  tests/test_b_reads.py::test_reads" in res.stderr and "red once" not in res.stdout
+
+
+@pytest.mark.parametrize("workers", ["-n 1", "-n 2"])
+def test_a_dead_worker_is_no_verdict_with_a_second_try(repo, workers):  # noqa: F811
+    """The plugin turns the red of a dead worker into a retry that no worker runs: exit 0."""
+    good = "".join(f"def test_{i}():\n    pass\n\n\n" for i in range(12))
+    res = _real(repo, {"tests/test_dies.py": "import os\n\n\ndef test_die():\n    os._exit(9)\n",
+                       "tests/test_good.py": good}, f" {workers} --max-worker-restart=0")
+    assert res.returncode == 1, res.stdout
+    assert "a test worker died in args1." in res.stderr
+
+
+@pytest.mark.parametrize(("body", "code"), [
+    ("import time\n\n\ndef test_s():\n    time.sleep(3)\n    assert False\n", 1),
+    ("import time\n\n\ndef test_s():\n    time.sleep(30)\n", 0),  # No red was seen: UNPROVEN, as before.
+])
+def test_a_red_that_the_cap_cut_before_its_name_blocks(repo, body, code):  # noqa: F811
+    more = "import time\n\n\ndef test_more():\n    time.sleep(30)\n"
+    res = _real(repo, {"tests/test_a.py": body, "tests/test_b.py": more}, PREMERGE_TEST_TIMEOUT="10")
+    assert res.returncode == code, res.stdout + res.stderr
+    assert ("before pytest named it" in res.stderr) == bool(code)
