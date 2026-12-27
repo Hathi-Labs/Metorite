@@ -28,6 +28,12 @@ describe("publishDraft", () => {
     const r = await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync }));
     expect(r).toMatchObject({ opened: ["The role «hr» reads the field «iban» in «pay» now.", "Every member who reaches the app reads the field «phone» in «pay» now.", "The field «iban» in «pay» went from restricted to personal."] });
     expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: {} }))).not.toHaveProperty("opened");
+    // Task 6900. A plain publish names what other apps can read and copy now. Mutation: no `others` after a publish -> red.
+    const gives = { exported: [["pay", "name"], ["pay", "site"], ["odd"]], copied: [["pay", "name"]] };
+    expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: gives }))).toMatchObject({ opened: [
+      "Other apps can read «name», «site» in «pay», with the access of the person who uses them.",
+      "Other apps can keep a copy of «name» in «pay». The owner of such an app can read the copy, and that app can give it to other apps.",
+    ] });
     // Task 6886. Mutation: read no `chat_readers` in `openedLines` -> red.
     const chat = { chat_readers: [["pay", "hr", "iban"], ["pay", "+", "total"], ["bad"]] };
     expect(await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync: chat }))).toMatchObject({ opened: [

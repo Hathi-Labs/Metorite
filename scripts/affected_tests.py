@@ -802,8 +802,37 @@ def r8_files(root: Path = ROOT) -> list[str]:
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
-    picked = {t for t, body in tests.items() if found.search(body)}
+    # `in` is far faster than the pattern on a whole file, so it goes first (task 6924).
+    words = (GATE_DB_MARK, *R8_VARS, *R8_REDIS_VARS, *helpers)
+    picked = {t for t, body in tests.items() if any(w in body for w in words) and found.search(body)}
     return sorted(picked | _imported_gate_users(tests, shared, picked, found))
+
+
+# An import statement starts a line, or it follows a `;` or a `:`.
+_IMPORT_STARTS = re.compile(r"(?:^|[;:])\s*(?=(?:from|import)\b)", re.M)
+
+
+def _imported_words(body: str) -> set[str]:
+    """Each word that can name a test file in an import of *body*, and maybe some more.
+
+    It reads from each start to the end of the statement: the line, its continued lines, and
+    the lines up to a `)` when a bracket is open. A start inside a text gives needless words,
+    and it hides no import, because the next start is read for itself."""
+    body = body.lstrip(chr(0xFEFF))  # A byte order mark is no space, so it would hide the first line.
+    out: set[str] = set()
+    for m in _IMPORT_STARTS.finditer(body):
+        opened, at = False, m.end()
+        while at < len(body):
+            end = body.find("\n", at)
+            line = body[at : end if end >= 0 else len(body)]
+            at += len(line) + 1
+            out.update(w for w in re.findall(r"\w+", line) if w.startswith(("test_", "_")))
+            code = line.split("#", 1)[0]
+            if "(" in code or ")" in code:
+                opened = code.rfind("(") > code.rfind(")")
+            if not opened and not code.rstrip().endswith("\\"):
+                break
+    return out
 
 
 _SKIPS = re.compile(r"\bskip(?:if)?\(|\bmark\.skip")
@@ -899,14 +928,15 @@ class _Gates:
         self.found = found
         self.files: dict[str, _Names] = {}
         self.read: dict[_Name, tuple[bool, bool, set[_Name]]] = {}
+        self.gate: dict[_Name, bool] = {}
         # A file that names no R8 mark, and names no file that can hold a gate, holds none.
         # Nobody parses it, because a parse of each test file is slow.
+        self.may_hold = {p for p, body in texts.items() if p in picked or (p not in tests and found.search(body))}
         near_of = {
             p: {_test_path(m) for m in re.findall(r"\btest_\w+|(?<=[. ])_\w+", body)} & texts.keys() - {p}
             for p, body in texts.items()
-            if "tests.unit" in body or "from ." in body
+            if p not in self.may_hold and ("tests.unit" in body or "from ." in body)
         }
-        self.may_hold = {p for p, body in texts.items() if p in picked or (p not in tests and found.search(body))}
         while more := {p for p, near in near_of.items() if p not in self.may_hold and near & self.may_hold}:
             self.may_hold |= more
 
@@ -943,14 +973,17 @@ class _Gates:
 
     def is_gate(self, key: _Name) -> bool:
         """True when *key* reaches a name that skips, and that name reaches an R8 mark."""
-        return any(self._read(k)[1] and any(self._read(m)[0] for m in self.below(k)) for k in self.below(key))
+        if key not in self.gate:
+            self.gate[key] = any(
+                self._read(k)[1] and any(self._read(m)[0] for m in self.below(k)) for k in self.below(key))
+        return self.gate[key]
 
     def used_by(self, path: str) -> bool:
         """True when the file takes a gate from another file.
 
         A mark, a test and an ``autouse`` fixture act when the file imports
         them. Any other name acts only when the file uses it."""
-        if path not in self.may_hold:
+        if path not in self.may_hold or not self._may_import_a_gate(self.texts[path]):
             return False
         mod = self.names_of(path)
         for alias, there in mod.modules.items():
@@ -961,6 +994,19 @@ class _Gates:
         if any(self._acts_alone(name, key) for name, key in gates.items()):
             return True
         return bool(gates) and bool(gates.keys() & mod.uses(mod.tree)[0])
+
+    def _may_import_a_gate(self, body: str) -> bool:
+        """False only when no import of *body* can bring a gate (task 6924).
+
+        A parse of each of 600 files took 9 s. The file must import from a file that can hold
+        a gate, and it must spell the name of that gate anywhere in its text."""
+        near = {_test_path(w) for w in _imported_words(body)} & self.may_hold
+        words = set(re.findall(r"\w+", body)) if near else set()
+        for p in near:
+            mod = self.names_of(p)
+            if any(self.is_gate((p, n)) for n in words & (mod.defs.keys() | mod.names.keys())):
+                return True
+        return False
 
     def _acts_alone(self, name: str, key: _Name) -> bool:
         if name == "pytestmark" or name.startswith(("test_", "Test")):

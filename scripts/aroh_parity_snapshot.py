@@ -186,6 +186,7 @@ METORITE_WEB: dict[str, tuple[str, str]] = {
     "NEXT_PUBLIC_CALENDAR_EVENTS": ("on", "task 6223: one of the 13 switches metorite.com has on"),
     "NEXT_PUBLIC_CHAT_FIRST": ("on", "JS: chatFirstOn is t()&&true"),
     "NEXT_PUBLIC_CHAT_TEXT_FENCE_PROSE": ("off", "JS: the name stays in process.env"),
+    "NEXT_PUBLIC_CONSENT_PANEL": ("off", "task 1357: new and dark, no build sets it"),
     "NEXT_PUBLIC_DESIGN_REFRESH": ("off", "JS: the name stays in process.env"),
     "NEXT_PUBLIC_EMAIL_DEMO": ("unknown", "signed-in chunk; a demo switch"),
     "NEXT_PUBLIC_GET_STARTED_CARD": ("unknown", "signed-in chunk; onboarding.md says built dark"),

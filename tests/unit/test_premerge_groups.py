@@ -187,3 +187,94 @@ def test_a_wrong_group_size_stops(repo, size):  # noqa: F811
     _pick(repo, ["tests/a.py"], 1)
     res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_GROUP_SIZE=size)
     assert res.returncode == 1 and "PREMERGE_GROUP_SIZE must be a number" in res.stderr
+
+
+_REAL = f"{sys.executable} -m pytest -q -p no:cacheprovider -rfE"
+
+
+def _real(repo: Path, files: dict[str, str], flags: str = "", **env: str):  # noqa: F811
+    """The real pytest on *files*. Each one is only on the merge result, as the picker names it."""
+    for name, body in files.items():
+        _commit(repo, name, body)
+    _pick(repo, list(files), len(files))
+    return _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PYTEST_CMD=_REAL + flags, **env)
+
+
+def test_a_test_that_is_red_once_does_not_block_and_is_named(repo):  # noqa: F811
+    """Task 6766: a time limit under load. The two sides alone passed, so the merge took the blame."""
+    res = _real(repo, {"tests/test_slow.py": (
+        "import pytest\nseen = []\n\n\n@pytest.mark.parametrize('n', ['x y'])\n"
+        "def test_a(n):\n    seen.append(1)\n    assert len(seen) == 2\n")})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "red once." in res.stdout and "  tests/test_slow.py::test_a\n" in res.stdout
+
+
+def test_a_test_that_is_red_each_time_still_blocks(repo):  # noqa: F811
+    """It is green on each side alone (one parent), and red on the merge commit (two parents)."""
+    res = _real(repo, {"tests/test_real.py": (
+        "import subprocess\n\n\ndef test_r():\n"
+        "    out = subprocess.run(['git', 'rev-list', '--parents', '-1', 'HEAD'], capture_output=True, text=True)\n"
+        "    assert len(out.stdout.split()) < 3\n")})
+    assert res.returncode == 1, res.stdout
+    assert "  tests/test_real.py::test_r" in res.stderr and "red once" not in res.stdout
+
+
+def test_a_red_that_needs_a_test_of_the_other_side_still_blocks(repo):  # noqa: F811
+    """Review of PR 5196, P1. One file leaves state behind, and a file of the other side reads it.
+    Alone, the second file is green, so a second try in a pytest of its own clears a real fault."""
+    res = _real(repo, {
+        "tests/test_a_leaves.py": "import os\n\n\ndef test_leaves():\n    os.environ['LEFT_6766'] = '1'\n",
+        "tests/test_b_reads.py": "import os\n\n\ndef test_reads():\n    assert 'LEFT_6766' not in os.environ\n"})
+    assert res.returncode == 1, res.stdout
+    assert "  tests/test_b_reads.py::test_reads" in res.stderr and "red once" not in res.stdout
+
+
+@pytest.mark.parametrize("workers", ["-n 1", "-n 2"])
+def test_a_dead_worker_is_no_verdict_with_a_second_try(repo, workers):  # noqa: F811
+    """The plugin turns the red of a dead worker into a retry that no worker runs: exit 0."""
+    good = "".join(f"def test_{i}():\n    pass\n\n\n" for i in range(12))
+    res = _real(repo, {"tests/test_dies.py": "import os\n\n\ndef test_die():\n    os._exit(9)\n",
+                       "tests/test_good.py": good}, f" {workers} --max-worker-restart=0")
+    assert res.returncode == 1, res.stdout
+    assert "a test worker died in args1." in res.stderr
+
+
+@pytest.mark.parametrize(("body", "code"), [
+    ("import time\n\n\ndef test_s():\n    time.sleep(3)\n    assert False\n", 1),
+    ("import time\n\n\ndef test_s():\n    time.sleep(30)\n", 0),  # No red was seen: UNPROVEN, as before.
+])
+def test_a_red_that_the_cap_cut_before_its_name_blocks(repo, body, code):  # noqa: F811
+    more = "import time\n\n\ndef test_more():\n    time.sleep(30)\n"
+    res = _real(repo, {"tests/test_a.py": body, "tests/test_b.py": more}, PREMERGE_TEST_TIMEOUT="10")
+    assert res.returncode == code, res.stdout + res.stderr
+    assert ("before pytest named it" in res.stderr) == bool(code)
+
+
+# Red after 2 s. The second try outlasts the cap, so a loaded box has 13 s for two pytest starts.
+_SLOW_RED = ("import pathlib\nimport time\n\n\ndef test_s():\n    p = pathlib.Path(__file__ + '.seen')\n"
+             "    seen = p.exists()\n    p.touch()\n    time.sleep(60 if seen else 2)\n    assert False\n")
+
+
+@pytest.mark.parametrize(("first", "second", "code"), [
+    # A named red of the first group must not hide the red that the cap cut (review of PR 5196).
+    ("def test_t():\n    assert False\n", _SLOW_RED, 1),
+    # The red of the first group passed its second try, so only the cut group counts.
+    ("import pathlib\n\n\ndef test_t():\n    p = pathlib.Path(__file__ + '.seen')\n    seen = p.exists()\n"
+     "    p.touch()\n    assert seen\n", "import time\n\n\ndef test_s():\n    time.sleep(60)\n", 0),
+])
+def test_only_the_group_that_the_cap_cut_decides(repo, first, second, code):  # noqa: F811
+    res = _real(repo, {"tests/test_a.py": first, "tests/test_b.py": second},
+                PREMERGE_GROUP_SIZE="1", PREMERGE_TEST_TIMEOUT="15")
+    assert res.returncode == code, res.stdout + res.stderr
+    assert ("before pytest named it" in res.stderr) == bool(code)
+    assert ("UNPROVEN. The affected tests passed no verdict" in res.stdout) == (not code)
+
+
+def test_the_words_of_a_dead_worker_in_a_test_are_no_dead_worker(repo):  # noqa: F811
+    """A name or an output can hold them. Here the test is red once, so its id is printed."""
+    body = ("import pathlib\n\nimport pytest\n\n\n@pytest.mark.parametrize('x', ['[gw0] node down: Not properly'])\n"
+            "def test_t(x):\n    print('node down')\n    p = pathlib.Path(__file__ + '.seen')\n    seen = p.exists()\n"
+            "    p.touch()\n    assert seen\n")
+    res = _real(repo, {"tests/test_a.py": body})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "red once." in res.stdout

@@ -15,6 +15,11 @@
  * M13. Drop the `cardHides` part of `targetProblem`: the same case, and "blocks the save at a field that a card hides".
  * M5. Keep `source` in the patch with no taken value: "saves the whole value and its source".
  * M14. Drop the test of `activeElement` in `focusLostList`, or its call in `RecordValues.tsx`: "gives a lost focus to the control".
+ * BRAIN-5g-2, a link to a CRM record:
+ * M30. Drop the test of the kinds from `fits`: "offers a link exactly when".
+ * M31. Read `to` in place of the kind of `values.links`: the same case.
+ * M32. Drop `isLinesField` or `Object.hasOwn` from `linkKind`: the same case.
+ * M33. Offer a link with no `values.links`: "offers no link when the gateway sends no kinds".
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -42,6 +47,9 @@ import {
   otherStarts,
   readSourceApps,
   recordReference,
+  linkKind,
+  linkNote,
+  sameWords,
   sourceOf,
   sourceView,
   storedTaken,
@@ -178,7 +186,8 @@ describe("a stored value that the gateway refuses", () => {
     expect(says(null)).toBe(BAD_FORM);
     expect(says("due")).toContain("does not hold the same kind of value");
     expect(says("tags")).toContain("does not hold the same kind of value");
-    expect(says("link", to("relation"))).toContain("does not hold the same kind of value");
+    expect(says("link", to("relation"))).toContain("A step cannot copy the link of Link to this field.");
+    expect(says("link")).toContain("does not hold the same kind of value");
     expect(says("salary")).toContain("sensitive field");
     expect(says("door_token")).toContain("holds a secret");
     for (const key of ["total", "copy", "sum"]) expect(says(key), key).toContain("computes");
@@ -199,9 +208,9 @@ describe("a stored value that the gateway refuses", () => {
   });
 
   it("names the app and the field, and never an id", () => {
-    const words = takenWords({ key: "need", source: REQUEST }, view);
+    const words = takenWords({ key: "need", source: REQUEST }, view, to("text"), rules);
     expect(words).toEqual({ title: "Need", from: "From the Request in Purchases that starts the workflow" });
-    expect(JSON.stringify(takenWords({ key: "need", source: REQUEST }, sourceView(REQUEST, null, rw)))).not.toContain(A);
+    expect(JSON.stringify(takenWords({ key: "need", source: REQUEST }, sourceView(REQUEST, null, rw), to("text"), rules))).not.toContain(A);
     expect(emptyNote(to("text", { required: true }), { key: "need", source: REQUEST }, view)).toContain("stops the run");
     expect(emptyNote(to("text"), { key: "need", source: REQUEST }, view)).toBeNull();
   });
@@ -270,6 +279,91 @@ describe("the field that gets the value", () => {
       expect(withoutList(text)).not.toContain("Pick");
     }
     expect(withoutList(NO_TRIGGER)).toBe(NO_TRIGGER);
+  });
+});
+
+describe("a link to a CRM record (BRAIN-5g-2)", () => {
+  interface Side { type?: string; to?: string; key?: string; rule?: string; many?: boolean }
+  interface LinkCase { why: string; from: Side; into: Side; takes: boolean }
+  const side = ({ type = "relation", key = "into", rule, ...more }: Side) => ({
+    key, row: field(key, type, more), rules: rule ? [{ kind: rule, target: key }] : [],
+  });
+  const ask = (c: LinkCase, verb: Target["verb"], write = rw) => {
+    const [from, into] = [side({ key: "same", ...c.from }), side(c.into)];
+    const v = sourceView(REQUEST, app({ objects: [{ id: "o1", name: "request", label: "Request", fields: [from.row], rules: from.rules }] }), write);
+    const target = targetOf([into.row], into.rules, verb);
+    const spec = fieldSpecs(target.object)[0];
+    return {
+      offered: offeredFields(v, spec, target, write).map((o) => o.key), key: from.key,
+      problem: takenProblem(spec, { key: from.key, source: REQUEST }, one, REQUEST, v, target, write, write.values!),
+    };
+  };
+  const link = (more: object) => fieldSpecs({ fields: [field("customer", "relation", more)] as never })[0];
+  const company = link({ to: "crm.company" });
+
+  it("offers a link exactly when the gateway copies it", () => {
+    for (const c of FILE.links as LinkCase[]) {
+      for (const verb of ["create", "update"] as const) {
+        const got = ask(c, verb);
+        expect(got.offered, `${verb}: ${c.why}`).toEqual(c.takes ? [got.key] : []);
+        expect(got.problem === null, `${verb}: ${c.why}`).toBe(c.takes);
+        expect(got.problem ?? "").not.toMatch(/crm\.|relation/);
+      }
+    }
+    expect((FILE.links as LinkCase[]).filter((c) => c.takes)).toHaveLength(9);
+  });
+
+  it("offers no link when the gateway sends no kinds", () => {
+    const old = { ...FILE.values, links: undefined };
+    for (const c of FILE.links as LinkCase[]) {
+      const got = ask(c, "create", { ...rw, values: old });
+      expect([got.offered, got.problem === null], c.why).toEqual([[], false]);
+    }
+    expect(ask(FILE.links[0], "create", { ...rw, values: old }).problem).toContain("does not hold the same kind of value");
+    // The plain values do not need the key.
+    expect(offeredFields(view, to("text"), plain, { ...rw, values: old }).map((o) => o.key)).toEqual(["need"]);
+  });
+
+  it("reads each kind and each old name from the gateway", () => {
+    const moved = { ...FILE.values, links: { types: ["relation"], kinds: { "crm.firm": "crm.company" } } };
+    expect(linkKind(link({ to: "crm.firm" }), moved)).toBe("crm.company");
+    expect(linkKind(company, moved)).toBeNull();
+  });
+
+  it("says why a stored link does not fit", () => {
+    const why = (from: object, into: object) => ask({ why: "", from, into, takes: false } as LinkCase, "create").problem;
+    const COMPANY = { to: "crm.company" };
+    expect(why({ to: "crm.contact" }, COMPANY)).toBe(
+      "Same links to a contact, and this field links to a company. A step cannot change one into the other. Pick another field, or use a fixed value.");
+    expect(why({ ...COMPANY, many: true }, COMPANY)).toContain("Same can hold more than one company, and this field holds only one.");
+    expect(why(COMPANY, { ...COMPANY, many: true })).toContain("Same holds only one company, and this field can hold more than one.");
+    expect(why({ to: "claim" }, COMPANY)).toContain(
+      "It copies only a link to a company, a contact, a deal or a lead in the CRM.");
+    expect(why({ ...COMPANY, sensitivity: "personal" }, COMPANY)).toContain("Same is a sensitive field.");
+  });
+
+  it("says what is copied and that the card shows the name", () => {
+    const v = sourceView(REQUEST, app({ objects: [{ id: "o1", name: "request", label: "Request", rules: [], fields: [
+      field("customer", "relation", { to: "crm.account" }), field("firms", "relation", { to: "crm.company", many: true })] }] }), rw);
+    const title = (key: string, into: FieldSpec) => takenWords({ key, source: REQUEST }, v, into, rules).title;
+    expect(title("customer", company)).toBe("Customer (the same company)");
+    expect(title("firms", link({ to: "crm.company", many: true }))).toBe("Firms (the same companies)");
+    // A link that does not fit is not "the same".
+    expect(title("customer", link({ to: "crm.contact" }))).toBe("Customer");
+    expect(linkNote(company, rules)).toBe(
+      "The approval card shows the name of the company before you say yes. If you cannot open that company in the CRM, the step stops.");
+    expect(linkNote(link({ to: "crm.deal", many: true }), rules)).toContain("the names of the deals before you say yes");
+    expect([linkNote(to("text"), rules), sameWords(to("text"), rules), sameWords(null, rules)]).toEqual([null, null, null]);
+  });
+
+  it("saves the whole value, and shows another member words with no id", () => {
+    const edit = withTaken(dataEdit([], {}), { customer: { key: "customer", source: REQUEST } }, {}, REQUEST, true);
+    expect(edit.ok && edit.patch).toMatchObject({ data: { customer: "{{trigger.record.customer}}" }, source: REQUEST });
+    const text = JSON.stringify(storedSummary({ package_id: A, action: "add", source: REQUEST,
+      data: { customer: "{{trigger.record.customer}}", payer: { id: B } } }, "Pay", true));
+    expect(text).toContain('Taken from the field \\"customer\\" of the record that starts the workflow');
+    expect(text).toContain("Linked item");
+    for (const id of [A, B]) expect(text).not.toContain(id);
   });
 });
 
