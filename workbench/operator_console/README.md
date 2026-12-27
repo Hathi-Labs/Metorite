@@ -46,11 +46,13 @@ the gate is platform-staff identity.
 | `GATEWAY_INTERNAL_URL` | The gateway operator door: the gateway's loopback base URL (e.g. `http://127.0.0.1:8080`) |
 | `GATEWAY_INTERNAL_TOKEN` | The gateway operator door: the gateway's ordinary machine bearer (clears its app-level gate) |
 | `GATEWAY_OPERATOR_TOKEN` | The gateway operator door: its own credential (`X-Operator-Token`) |
+| `OPERATOR_PROVISION_BOTH_PLANES` | A flag, default OFF. On (`1`, `true`, `yes` or `on`): "New customer" also makes the company in the app, and the People tab shows who joined and who waits (SGN-8). It needs the three `GATEWAY_*` values and `OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL`. The gateway must name `organization_provision` in `GATEWAY_OPERATOR_ACTS` |
 
 The three `GATEWAY_*` variables arm the acts of the gateway operator door
 (`src/lib/tenantDoor.ts`): the tenant purge from the DangerPanel, member
 removal, rename, the form takedown, and, on the Aroh brand, the membership
-that "Assign seat" makes (task 6348). All server-side only (fenced by
+that "Assign seat" makes (task 6348). They also arm the company that "New
+customer" makes, when its flag is on. All server-side only (fenced by
 `console.test.ts`). Unset, each act fails CLOSED with a 503.
 
 ## Verify
