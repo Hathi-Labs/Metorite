@@ -58,7 +58,7 @@ EVENTS = frozenset({
     # goes; the AROH-STREET-MAP line of the release names it.
     "maps.street_map.file", "maps.street_map.missing",
     # Task 6733: where a completed sign-in landed. Only the three fixed words of
-    # SIGNIN_FIELDS leave. The person and the company are not in the line.
+    # SIGNIN_FIELDS leave. The line also binds the address (`user`), and it goes.
     "signin.landed",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the

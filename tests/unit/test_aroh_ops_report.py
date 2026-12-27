@@ -35,9 +35,12 @@ GOOD = [
     "STOPPED this is an app box, and its resolve takes no seat",
     f"ORG id={ORG} state=active trial_ends_on=2027-01-10",
     f"ORG id={ORG} state=past_due trial_ends_on=none",
-    f"MEMBERS id={ORG} status=active rows=12 seen_30d=9",
+    f"MEMBERS id={ORG} status=active rows=12",
     f"SEATS id={ORG} tier=core unseated=3 free=1",
     f"COUNT id={ORG} type=CONSOLE-INACTIVE n=2",
+    "UNWIRED",
+    "NOT-CHECKED microsoft-proof open-sessions",
+    "STOPPED no Console deployment aroh-box2",
     "FINDINGS 2",
     "CLEAN",
 ]
@@ -46,7 +49,7 @@ BAD = [
     f"COUNT id={ORG} type=WAITS n=2 {MAIL}",
     f"COUNT id={ORG} type=WAITS n=2 acme",
     "COUNT id=acme type=WAITS n=2",
-    f"MEMBERS id={ORG} status={MAIL} rows=1 seen_30d=0",
+    f"MEMBERS id={ORG} status={MAIL} rows=1",
     f"ORG id={ORG} state=Acme Labs trial_ends_on=none",
     "Traceback (most recent call last):",
     "",
@@ -75,6 +78,7 @@ def test_the_filter_keeps_only_the_fixed_forms() -> None:
 
 @needs_bash
 @pytest.mark.parametrize("fails", [False, True])
+# A good run with a dropped line is not a result: the line can be a finding.
 def test_a_run_drops_each_other_line_and_the_error_text(tmp_path: Path, fails: bool) -> None:
     """A fake release and a fake sudo. The real script runs with only the names
     that it needs, and a failure gives the class of the error and no text."""
@@ -115,9 +119,9 @@ def test_a_run_drops_each_other_line_and_the_error_text(tmp_path: Path, fails: b
             "AROH-REPORT-FAILED report=signin_landing error=sqlalchemy.exc.OperationalError",
             "AROH-REPORT-SUMMARY report=signin_landing lines=1 dropped=1 rc=1"]
     else:
-        assert r.returncode == 0
+        assert r.returncode == 4
         assert r.stdout.splitlines()[1:] == [
-            "CLEAN", "AROH-REPORT-SUMMARY report=signin_landing lines=2 dropped=1 rc=0"]
+            "CLEAN", "AROH-REPORT-SUMMARY report=signin_landing lines=2 dropped=1 rc=4"]
 
 
 @needs_bash
@@ -125,6 +129,18 @@ def test_a_run_drops_each_other_line_and_the_error_text(tmp_path: Path, fails: b
 def test_another_name_runs_nothing(name: str) -> None:
     r = subprocess.run(["bash", str(SCRIPT), name], capture_output=True, text=True, timeout=30)
     assert (r.returncode, r.stdout) == (2, "!! no such report\n")
+
+
+@needs_bash
+def test_the_client_sends_only_the_fixed_name() -> None:
+    """The ``report)`` branch of ``ops`` in infra.sh, cut out and run."""
+    text = (GCP / "infra.sh").read_text(encoding="utf-8")
+    branch = text.split("    report)\n", 1)[1].split(";;", 1)[0]
+    for name, ok in (("signin_landing", True), ("other", False), ("", False), ("signin_landing;id", False)):
+        r = subprocess.run(
+            ["bash", "-c", 'fail() { echo "no"; exit 1; }; f() { ' + branch + '; echo "$fields"; }; f report "$1"',
+             "sh", name], capture_output=True, text=True, timeout=30)
+        assert r.stdout.strip() == (',"report":"signin_landing"' if ok else "no"), name
 
 
 def test_the_box_installs_and_bounds_the_report() -> None:

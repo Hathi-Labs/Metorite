@@ -819,10 +819,6 @@ def test_the_counts_name_no_person_and_agree_with_the_report(world, box) -> None
     seated, w1, w2 = (world.person("active") for _ in range(3))
     invited, gone = world.person("invited"), world.person("removed")
     b_member = world.person("active", org=world.org_b)
-    with world.ns.admin_engine.begin() as c:
-        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.org_a})
-        c.execute(text("UPDATE app_user SET last_login_at = now() WHERE lower(email) = :e"),
-                  {"e": gone})
     slug = box.org(world.org_a, seats=2, seated=(seated,), members={
         seated: "active", w1: "active", w2: "active", invited: "invited", gone: "removed"})
     box.org(world.org_b, seats=5, members={b_member: "active"}, status="deleted")
@@ -844,7 +840,7 @@ def test_the_counts_name_no_person_and_agree_with_the_report(world, box) -> None
     assert f"SEATS id={world.org_a} tier=core unseated=3 free=1" in short
     assert f"ORG id={world.org_b} state=deleted trial_ends_on=none" in short
     left = [x for x in short if x.startswith(f"MEMBERS id={world.org_a} status=removed ")]
-    assert len(left) == 1 and int(left[0].rsplit("seen_30d=", 1)[1]) >= 1
+    assert len(left) == 1 and int(left[0].rsplit("rows=", 1)[1]) >= 1
     assert short[-1] == full[-1]
 
     # The filter of the ops channel keeps each line but the first. The label of
@@ -853,6 +849,23 @@ def test_the_counts_name_no_person_and_agree_with_the_report(world, box) -> None
         ["bash", str(ROOT / "deploy/gcp/ops_report.sh"), "signin_landing", "--filter"],
         input=text_out + "\n", capture_output=True, text=True, timeout=30).stdout.splitlines()
     assert kept == short[1:]
+
+
+@_DB_GATE
+@_CC_GATE
+@pytest.mark.parametrize("name", ["CUSTOMER_CONSOLE_URL", "CUSTOMER_CONSOLE_DEPLOYMENT_KEY"])
+def test_an_unwired_box_is_never_clean(world, box, monkeypatch, name) -> None:
+    """The landing refuses everybody there (F5), and the report reads the
+    Console database directly, so it would not see that by itself."""
+    member = world.person("active")
+    box.org(world.org_a, seats=5, seated=(member,), members={member: "active"})
+    assert not [x for x in box.run() if x.startswith("UNWIRED")]
+    monkeypatch.setenv(name, "")
+    get_settings.cache_clear()
+    assert [x for x in box.run() if x.startswith("UNWIRED")]
+    short = box.run(counts=True)
+    assert "UNWIRED" in short and "CLEAN" not in short
+    assert short[-2] == "NOT-CHECKED microsoft-proof open-sessions"
 
 
 @_DB_GATE

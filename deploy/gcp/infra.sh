@@ -1040,7 +1040,7 @@ ops() {
       [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings, agent_run_summary, member_changes, router_steps or router_usage_summary"
       fields=",\"template\":\"$2\"" ;;
     report)
-      [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "report NAME: signin_landing"
+      [ "${2:-}" = signin_landing ] || fail "report NAME: signin_landing"
       fields=",\"report\":\"$2\"" ;;
     restart)
       [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"

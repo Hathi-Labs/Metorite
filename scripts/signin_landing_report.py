@@ -12,6 +12,8 @@ own functions (``store.deployment_visible_orgs``, ``store.seat_rows``,
 
 One line for each finding:
 
+``UNWIRED``           the gateway has no Console address or no deployment key,
+                      so the landing refuses every person of the box
 ``ORG-REFUSED``       the Console refuses the sign-in of the whole company
 ``ORG-NOT-LISTED``    this box has no Console org for the company
 ``WAITS``             the member has no seat, and the free seats do not cover
@@ -37,10 +39,14 @@ of the Aroh box runs this form (``deploy/gcp/ops_report.sh``), because project
 viewers read its output. The lines are:
 
 ``ORG id=<org> state= trial_ends_on=``   the Console state of the company
-``MEMBERS id=<org> status= rows= seen_30d=``   the rows of each status. A person
-                      seen in the last 30 days can still hold an open session
+``MEMBERS id=<org> status= rows=``   the rows of each status
 ``SEATS id=<org> tier= unseated= free=``   the seats that a sign-in would take
-``COUNT id=<org> type=<finding> n=``  how many lines the full report gives
+``COUNT id=<org> type=<finding> n=``  how many lines the full report gives. An
+                      ORG-* finding is one line for the whole company
+``UNWIRED``           the finding of the same name
+``NOT-CHECKED``       what CLEAN does not say: if the Microsoft tokens carry
+                      ``xms_edov``, and who holds an open session (no table
+                      records one)
 
 An app box (``deployment.app`` is set) stops the report. Its resolve takes no
 seat and gives no 409, so these findings would be false.
@@ -66,6 +72,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TextIO
 
+from acb_auth.console_resolve import is_wired
 from acb_auth.org_aliases import console_org_aliases
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
@@ -82,11 +89,9 @@ SELECT lower(email) AS email, status
  ORDER BY lower(email)
 """
 
-#: ``--counts`` only. ``last_login_at`` moves on a visit, and a session of the
-#: web app lives 30 days (the default of Auth.js).
+#: ``--counts`` only.
 _STATUS_SQL = """
-SELECT status, count(*),
-       count(*) FILTER (WHERE last_login_at > now() - interval '30 days')
+SELECT status, count(*)
   FROM app_user
  WHERE organization_id = CAST(:org AS uuid)
  GROUP BY status
@@ -150,12 +155,13 @@ def report_counts(console: Engine, tenant: Engine, *, deployment_label: str, out
     for org in orgs:
         with _read_only(tenant) as conn:
             conn.execute(text("SELECT set_config('app.tenant_id', :org, true)"), {"org": org})
-            for status, rows, seen in conn.execute(text(_STATUS_SQL), {"org": org}):
-                print(f"MEMBERS id={org} status={status} rows={rows} seen_30d={seen}", file=out)
+            for status, rows in conn.execute(text(_STATUS_SQL), {"org": org}):
+                print(f"MEMBERS id={org} status={status} rows={rows}", file=out)
     for org, tier, people, free in tally.seats:
         print(f"SEATS id={org} tier={tier} unseated={people} free={free}", file=out)
     for (org, kind), n in sorted(tally.findings.items()):
-        print(f"COUNT id={org} type={kind} n={n}", file=out)
+        print(f"COUNT id={org} type={kind} n={n}" if org else kind, file=out)
+    print("NOT-CHECKED microsoft-proof open-sessions", file=out)
     print(f"FINDINGS {found}" if found else "CLEAN", file=out)
     return found
 
@@ -191,6 +197,9 @@ def report(console: Engine, tenant: Engine, *, deployment_label: str, out: TextI
         if app is not None:
             print("STOPPED this is an app box, and its resolve takes no seat", file=out)
             return -1
+        if not is_wired():
+            say("", "UNWIRED the gateway of this box has no Console address or no "
+                    "deployment key, so the landing refuses every person")
 
         for org, slug, members in _tenant_plane(tenant):
             # An alias wins over the slug. A slug that an alias gives to
