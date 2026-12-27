@@ -690,6 +690,51 @@ def provider_meta(template: Template, credential_meta: Mapping[str, str], *,
     return {k: meta[k] for k in PUBLIC_META_KEYS if k in meta}
 
 
+# ── A reconnect (FLOW-4, §2.11) ─────────────────────────────────────────────
+
+
+def stored_organization(provider_meta: Mapping[str, Any] | None) -> str | None:
+    """The Zoho organization id of a row, or ``None`` when it holds no valid one."""
+    value = str((provider_meta or {}).get(META_ORGANIZATION_ID) or "")
+    return value if ZOHO_ORG_ID.fullmatch(value) else None
+
+
+def reconnect_pick(stored: str | None, state: str, choices: Sequence[str]) -> str | None:
+    """The organization that a consent takes with no pick, or ``None``: ask.
+
+    *stored* is the organization of the row, *state* its :func:`attention`,
+    and *choices* the ids of the consent. FLOW-4, §2.11. Pure.
+
+    * No stored one: one choice connects, and several ask.
+    * The consent does not hold the stored one: ask, also with one choice,
+      because the books of the company would change without a word.
+    * The row asks for a sign-in: take the stored one.
+    * The row works: one choice connects, and several ask, because an admin
+      has no other way to change the organization.
+    """
+    only = choices[0] if len(choices) == 1 else None
+    if stored is None:
+        return only
+    if stored not in choices:
+        return None
+    return stored if state != ATTENTION_NONE else only
+
+
+def keep_grant(meta: Mapping[str, str], old: Mapping[str, Any] | None) -> dict[str, str]:
+    """*meta* of a new consent, with the grant of the *old* row (FLOW-4).
+
+    The grant is the one setting of the row. It stays for the same
+    organization only: a wide grant must never open the books of another
+    one. Each other key is a fact of the consent, the pick or the template.
+    """
+    out = dict(meta)
+    grant = (old or {}).get(META_GRANT)
+    same = stored_organization(old) == stored_organization(meta) is not None
+    if same and isinstance(grant, str) and grant:
+        out[META_GRANT] = grant
+    return out
+
+
 # ── The state of a connection (FLOW-1, integrations_console.md §3.11) ──────
 
 #: The values of ``attention`` (§3.11.2). The list never sends ``finishing``.
