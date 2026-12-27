@@ -51,6 +51,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
 
+import { AppHeading } from "@/components/AppTopBar";
 import { useAccess } from "@/components/AccessProvider";
 import AgentChat from "@/components/AgentChat";
 import ArtifactSidebar, { type FileEntry } from "@/components/ArtifactSidebar";
@@ -165,6 +166,7 @@ import {
   consumeHello,
   draftFor,
   consumeReminder,
+  assistantCovers,
   effectiveMode,
   focusAssistant,
   markBriefAsked,
@@ -793,9 +795,10 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
 function ChatTitle({ session, build }: { session: ChatSession | null; build?: string | null }) {
   const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
-    <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
-      {title}
-    </h2>
+    // The full view covers the page, so its title is the heading of the page (QA-1).
+    <AppHeading className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground">
+      <span title={title}>{title}</span>
+    </AppHeading>
   );
 }
 
@@ -1441,6 +1444,9 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       data-panel-phase={phase}
       data-shown={shown ? "" : undefined}
       data-moving={moving ? "" : undefined}
+      // The page under the full view is inert, `<main>` too. So the view is the main area (QA-1).
+      // On a phone the page's `<main>` stays reachable, and a page has one main area.
+      role={!phone && assistantCovers(st) ? "main" : undefined}
       aria-label={`${ASSISTANT_NAME} assistant`}
       inert={phase === "closed"}
       className={`assistant-panel ${shape}`}

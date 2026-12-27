@@ -53,8 +53,16 @@ export interface BooksStatus extends Required<AttentionKeys> {
   organization_id: string | null;
   connected_by: string | null;
   choices: BooksChoice[];
+  /**
+   * FLOW-4: with a pending pick, the id of the organization that the
+   * connection holds. The gateway keeps no name of it. Null while
+   * `API_RECONNECT_ORGS` does not hold the org.
+   */
+  previous_organization_id: string | null;
   card: ResultCard | null;
 }
+
+const BOOKS_ID = /^[0-9]{1,20}$/;
 
 function text(v: unknown): string | null {
   return typeof v === "string" && v ? v : null;
@@ -92,15 +100,17 @@ export function parseBooksStatus(body: unknown): BooksStatus {
     ? b.choices.flatMap((c) => {
         const o = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
         const id = text(o.id);
-        return id && /^[0-9]{1,20}$/.test(id) ? [{ id, name: text(o.name) ?? id }] : [];
+        return id && BOOKS_ID.test(id) ? [{ id, name: text(o.name) ?? id }] : [];
       })
     : [];
+  const previous = text(b.previous_organization_id);
   return {
     connected: b.connected === true,
     status: text(b.status),
     organization_id: text(b.organization_id),
     connected_by: text(b.connected_by),
     choices,
+    previous_organization_id: previous && BOOKS_ID.test(previous) ? previous : null,
     card: b.connected === true ? parseCard(b.card) : null,
     ...parseAttention(b),
   };
@@ -179,6 +189,64 @@ const PICK_TEXT: Record<string, string> = {
 /** The line under the pick sheet after a refused pick. */
 export function pickErrorText(code: string | null | undefined): string {
   return ownText(PICK_TEXT, code) ?? `${productName()} cannot save this choice. Try again.`;
+}
+
+/** The words of the pick sheet, and the choice that it marks. */
+export interface PickCopy {
+  /** The line above the list. */
+  line: string;
+  /** Why the sheet asks on a reconnect, or null. */
+  note: string | null;
+  /** The id of the choice that the connection holds, or null. */
+  marked: string | null;
+  /** The words of the mark. A working connection uses it now. */
+  markLabel: string;
+}
+
+/**
+ * FLOW-4: what the sheet says about the organization that the connection used
+ * before. The gateway connects that one with no sheet when the row needs
+ * attention. So an open sheet that still lists it means one of two things:
+ * the row works and the admin may change the organization, or the test read of
+ * that organization failed. A short fault at Zoho fails that read too, so the
+ * sheet offers the same one again first. A row that asks for more access still
+ * runs, so it counts as in use.
+ */
+export function pickCopy(
+  status: Pick<BooksStatus, "choices" | "previous_organization_id" | "attention">,
+): PickCopy {
+  const n = status.choices.length;
+  const line =
+    n === 1
+      ? "Your Zoho account has 1 Zoho Books organization. The chat reads it after you pick it."
+      : `Your Zoho account has ${n} Zoho Books organizations. Pick the one that the chat reads.`;
+  const previous = status.previous_organization_id;
+  const inUse = status.attention === "none" || status.attention === "more_access";
+  const markLabel = inUse ? "In use now" : "Used before";
+  if (previous === null) return { line, note: null, marked: null, markLabel };
+  if (!status.choices.some((c) => c.id === previous)) {
+    return {
+      line,
+      note:
+        `This connection ${inUse ? "uses" : "used"} the organization with ID ${previous}, and this Zoho account does not have it. ` +
+        (inUse
+          ? "To keep that one, close this. Nothing changes."
+          : "To keep that one, close this and sign in with the Zoho account that has it."),
+      marked: null,
+      markLabel,
+    };
+  }
+  return {
+    line,
+    note:
+      status.attention === "none" || status.attention === null
+        ? null
+        : `${productName()} could not read invoices in the organization marked "${markLabel}". ` +
+          "Try it again, or close this and sign in with an account that can read them. " +
+          "If you pick another one, the chat reads that one.",
+    marked: previous,
+    markLabel,
+  };
 }
 
 /** True when a refused pick ends the pick: the sheet then offers a new connect. */
@@ -335,7 +403,7 @@ export function apiDisconnectCopy(
 
 export type ReturnDecision =
   | { kind: "nothing" }
-  | { kind: "pick"; choices: BooksChoice[] }
+  | { kind: "pick"; choices: BooksChoice[]; copy: PickCopy }
   | { kind: "card"; card: ResultCard }
   | { kind: "toast"; text: string };
 
@@ -346,12 +414,19 @@ export type ReturnDecision =
  */
 export function returnDecision(
   ret: ApiReturn,
-  status: Pick<BooksStatus, "connected" | "choices" | "card"> | null,
+  status:
+    | (Pick<BooksStatus, "connected" | "choices" | "card" | "attention"> &
+        Partial<Pick<BooksStatus, "previous_organization_id">>)
+    | null,
 ): ReturnDecision {
   if (ret === null || status === null) return { kind: "nothing" };
   if (ret.kind === "pick") {
     return status.choices.length > 0
-      ? { kind: "pick", choices: status.choices }
+      ? {
+          kind: "pick",
+          choices: status.choices,
+          copy: pickCopy({ ...status, previous_organization_id: status.previous_organization_id ?? null }),
+        }
       : { kind: "toast", text: pickErrorText("invalid_pick") };
   }
   if (ret.kind === "connected" && status.connected === true && status.card) {

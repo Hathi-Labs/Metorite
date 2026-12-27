@@ -15,6 +15,8 @@
 #      The jobs of one user get the slots in the order that they came (task 6827). A slot
 #      that stays free for 10 looks goes to any job, so a stuck first job stops nobody.
 #      A job that waits for its turn says so after 10 s.
+#      At the start of the wait, clean_pytest_tmp.sh removes old pytest folders of this
+#      user in the background (task 4672).
 #   2. Holding the slot, it waits while the free memory is under HEAVY_MEM_FLOOR_MB
 #      (default 4096). So a job never starts into swap on the hard drive.
 #      Free memory is the lower of MemAvailable and the room under the cgroup
@@ -233,6 +235,14 @@ start=$(date +%s)
 waiter="$DIR/wait.$(id -un).$$"
 : > "$waiter" 2>/dev/null
 trap 'rm -f "$waiter"' EXIT
+# Old pytest folders filled the disk of aroh-dev-1 on 2026-12-25 (task 4672). The clean-up
+# ends by itself. It runs beside this job, so it delays nothing. It closes the descriptors of the caller.
+# HEAVY_CLEAN=0 is for the fence.
+cleaner="$(dirname "${BASH_SOURCE[0]}")/clean_pytest_tmp.sh"
+# `if` and not `||`: a list in the background is one more shell, and it would hold the output.
+if [ "${HEAVY_CLEAN:-1}" != 0 ] && [ -f "$cleaner" ]; then
+  bash "$cleaner" 30 </dev/null >/dev/null 2>&1 &
+fi
 SLOT=""
 SLOT_FD=""
 unused=0

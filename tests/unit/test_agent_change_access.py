@@ -722,6 +722,61 @@ class TestTheFlag:
 
 
 @_DB_GATE
+class TestThePlaceOfTheAnswer:
+    """FORGE-8d-1: a change answers with the ``place`` of the list."""
+
+    async def test_the_change_answers_the_place_of_the_list(self, live, monkeypatch):
+        """The seat of a live Foreman is of the same machine as an own box
+        token, and it hides that row. An editor with the same name loses to the
+        newer row. So the place of one row depends on ``FORGE_ORGS``.
+
+        Mutation: drop ``forge=`` in ``change_my_connection``."""
+        name = "Client on vj-pc"
+        cid, _ = live.a.connection(MEMBER, scopes=(READ, WRITE))
+        live.a.one("UPDATE agent_connection SET last_used_at = now() - interval '1 day'"
+                   " WHERE id = CAST(:c AS uuid) RETURNING id", c=cid)
+        # A run on "vj-pc" gives the editor its name.
+        live.a.one(
+            "INSERT INTO pm_agent_runs (task_id, member_email, client_via, connection_id,"
+            " agent_host, agent_host_kind, status, started_by, created_at,"
+            " last_agent_activity_at, organization_id) VALUES"
+            " (CAST(:t AS uuid), :m, 'mcp:client.example:claude-code', CAST(:c AS uuid),"
+            " 'vj-pc', 'computer', 'completed', :m, now() - interval '1 day',"
+            " now() - interval '1 day', CAST(:o AS uuid))"
+            " RETURNING id", t=live.t["team"], m=MEMBER, c=cid, o=live.org_a)
+        seat = live.a.one(
+            "INSERT INTO agent_connection (organization_id, member_email, client_id,"
+            " client_name, client_origin, scopes, pinned_projects, include_personal,"
+            " expires_at, credential, last_used_at) VALUES (CAST(:o AS uuid), :m, :client,"
+            " :n, 'urn:metorite:box', ARRAY['box:runner'], CAST('{}' AS uuid[]), false,"
+            " now() + interval '1 day', 'box', now()) RETURNING id",
+            o=live.org_a, m=MEMBER, client=agent_oauth.BOX_CLIENT_ID, n=name)
+        live.a.one(
+            "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+            " foreman_seen_at) VALUES (CAST(:o AS uuid), CAST(:c AS uuid), :m, now())"
+            " RETURNING connection_id", o=live.org_a, c=str(seat), m=MEMBER)
+
+        async def places() -> tuple[dict[str, Any], dict[str, Any]]:
+            r = await _patch(live, MEMBER, cid, _save_body(await _listed(live, cid)))
+            assert r.status_code == 200, r.text
+            return r.json()["place"], (await _listed(live, cid))["place"]
+
+        try:
+            monkeypatch.setattr(get_settings(), "forge_orgs", "")
+            answer, listed = await places()
+            assert answer == listed
+            assert (answer["name"], answer["offer"]) == (name, True), "off, as before"
+            monkeypatch.setattr(get_settings(), "forge_orgs", live.org_a)
+            answer, listed = await places()
+            assert answer == listed
+            assert (answer["name"], answer["offer"]) == (name, False), "the seat is the newer row"
+        finally:
+            for row_id in (str(seat), cid):
+                live.a.one("DELETE FROM agent_connection WHERE id = CAST(:c AS uuid)"
+                           " RETURNING id", c=row_id)
+
+
+@_DB_GATE
 class TestTheNotFounds:
     """C2: each connection that the member may not change is 404."""
 

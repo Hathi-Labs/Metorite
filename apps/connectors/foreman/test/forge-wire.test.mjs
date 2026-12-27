@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLI_KEY, JOB_REFUSALS, JOB_RESULTS, JOB_STATES, START_KEYS, STOP_KEYS, WIRE } from '../src/forge.mjs';
+import { UPDATE_CLI_KEYS, UPDATE_ORDER_KEYS, UPDATE_WORDS } from '../src/cliorder.mjs';
 import { ROUTES } from '../src/connection.mjs';
 import { NOT_YOUR_RUN_TEXT, RUNNER_TEXT } from '../src/metorite.mjs';
 import { adminCheck, compareStart, endAfterExit, endTree, isAdmin, makeStopper, politeEnd, procStart } from '../src/tree.mjs';
@@ -37,6 +38,15 @@ function tuple(text, name) {
   assert.ok(m, `${name} is in the Python source`);
   return [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
 }
+/** A Python dict of string to a tuple of strings. Each entry must read, so a new shape fails. */
+function tuples(text, name) {
+  assert.ok(typeof text === 'string', `the Python source of ${name} is readable`);
+  const m = new RegExp(`${head(name)}\\{\\n([^}]*)\\n\\}`, 'm').exec(text);
+  assert.ok(m, `${name} is in the Python source`);
+  const entry = /"([^"]*)": \(([^)]*)\),?/g;
+  assert.equal(m[1].replace(entry, '').trim(), '', `each entry of ${name} reads`);
+  return Object.fromEntries([...m[1].matchAll(entry)].map((x) => [x[1], [...x[2].matchAll(/"([^"]*)"/g)].map((y) => y[1])]));
+}
 /** The value of a plain or an annotated Python assignment: a string, a raw string or a whole number. */
 function value(text, name) {
   assert.ok(typeof text === 'string', `the Python source of ${name} is readable`);
@@ -60,6 +70,16 @@ test('the wire of the Foreman is the wire of FORGE-4a', { skip: SKIP }, () => {
     assert.equal(value(oauth, `FOREMAN_${py}`), WIRE[js], py);
   }
   assert.equal(`/${value(read(CHECKS), 'CLI_KEY_PATTERN')}/`, String(CLI_KEY));
+});
+
+test('the wire of an update order is the wire of CLI-3b (§20.6)', () => {
+  assert.deepEqual(tuple(oauth, 'UPDATE_CLI_KEYS'), [...UPDATE_CLI_KEYS]);
+  assert.deepEqual(tuple(oauth, 'UPDATE_ORDER_KEYS'), [...UPDATE_ORDER_KEYS]);
+  const words = tuples(read(path.join(repo, 'apps', 'services', 'gateway', 'gateway', 'routes', 'box_health.py')), 'CLI_UPDATE_WORDS');
+  assert.deepEqual(words, Object.fromEntries(Object.entries(UPDATE_WORDS).map(([k, v]) => [k, [...v]])));
+  assert.deepEqual(tuples('W: dict[str, tuple[str, ...]] = {\n    "a": (),\n    "b": ("x",\n          "y"),\n}\n', 'W'), { a: [], b: ['x', 'y'] });
+  assert.throws(() => tuples('W = {\n    "a": ("x"), "b": OTHER,\n}\n', 'W'), /reads/);
+  assert.throws(() => tuples('', 'W'), /is in the Python source/);
 });
 
 test('the answer to a runner token is the one of agent_edge (FORGE-7a)', () => {

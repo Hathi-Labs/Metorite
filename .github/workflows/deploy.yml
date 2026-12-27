@@ -145,7 +145,9 @@ on:
   # Set the repository variable RELEASE_HOLD=1 to skip slots (spec §4.3).
   # ⚠️ CIV-13: the home box's dispatch with `nightly=true` is the main
   # trigger now. These crons are the backup, and each ships only when the
-  # box did not ship in that slot.
+  # box did not ship in that slot. Since task 6921, a cron run also ends in
+  # its first job when the box started the slot. Before, each one ran the full
+  # release again, mostly 2 to 8 h late: 21 jobs and 160 runner-min, 3 times a day.
   # Fence: tests/unit/test_daily_release.py.
   schedule:
     - cron: "30 5 * * *"
@@ -239,12 +241,17 @@ jobs:
     # 30 min of wait + 2 min of grace + the pick (CIV-30c).
     timeout-minutes: 45
     # `statuses: read`: the pick reads the status `green/main` (CIV-30c).
+    # `actions: read`: the step "Leave the slot to the run of the box".
     permissions:
       contents: read
       statuses: read
+      actions: read
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
       picked_at: ${{ steps.pick.outputs.picked_at }}
+      # `true` on a backup run that has nothing to do. Each job that builds,
+      # tests or ships reads it.
+      stand_down: ${{ steps.backup.outputs.stand_down }}
     steps:
       # ── A slot run picks no earlier than its slot (CIV-30c) ───────────
       # The box dispatches at the slot. A cron that GitHub starts in the
@@ -283,15 +290,61 @@ jobs:
           echo "::notice title=Wait for the slot::This run waits $(( until - now )) s, until ${GRACE_SECONDS} s after the slot. Then it picks its commit, so it does not pick before the slot run of the box."
           sleep $(( until - now ))
 
+      # ── A backup run ends here when the box started the slot (6921) ───
+      # A second release of one slot takes 21 jobs in the line of the first
+      # one. On 2026-12-27 the 05:30 cron came at 11:56, and the 13:30 run
+      # then stood in front of its last jobs. This run is not needed when a
+      # nightly dispatch of the current slot is live or ended well. After a
+      # failed or cancelled one it goes on, as before.
+      # ⚠️ FAIL OPEN. With no answer of the API this run goes on. Then
+      # `release-gate` still ships a slot once. It comes after the wait, so a
+      # cron that starts just before a slot sees the run of the box.
+      # Fence: tests/unit/test_release_backup_run.py.
+      - name: Leave the slot to the run of the box
+        id: backup
+        if: ${{ github.event_name == 'schedule' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLOTS: "330 810 1290"
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]; then
+            echo "Attempt ${GITHUB_RUN_ATTEMPT} is a person's rerun, so it goes on."
+            exit 0
+          fi
+          now="$(date -u +%s)"
+          day=$(( now - now % 86400 ))
+          slot=0
+          for m in $SLOTS; do
+            for d in -1 0; do
+              s=$(( day + d * 86400 + m * 60 ))
+              if [ "$s" -le "$now" ] && [ "$s" -gt "$slot" ]; then slot="$s"; fi
+            done
+          done
+          since="$(date -u -d "@$slot" +%Y-%m-%dT%H:%M:%SZ)"
+          # A run whose name says "nightly" is the box's. A plain dispatch is a
+          # person's hotfix, and it never counts.
+          other="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?event=workflow_dispatch&branch=main&created=>=${since}&per_page=100" \
+            --jq '[.workflow_runs[] | select((.display_title | contains("nightly")) and (.status != "completed" or .conclusion == "success")) | .id][0] // empty')"
+          if [ -n "$other" ]; then
+            echo "stand_down=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=The box started this slot::Run ${other} is the release of the slot of ${since}. This run is GitHub's backup, so it ends here."
+          else
+            echo "No run of the box for the slot of ${since} is live or ended well, so this backup goes on."
+          fi
+
       # A slot run only. Full history, for the list of the commits that the
       # release leaves out. This job builds nothing from the checkout.
       - uses: actions/checkout@v5
-        if: ${{ github.event_name == 'schedule' || inputs.nightly }}
+        if: ${{ (github.event_name == 'schedule' || inputs.nightly) && steps.backup.outputs.stand_down != 'true' }}
         with:
           fetch-depth: 0
 
       - name: Pick the release commit
         id: pick
+        if: ${{ steps.backup.outputs.stand_down != 'true' }}
         env:
           SLOT: ${{ (github.event_name == 'schedule' || inputs.nightly) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
@@ -472,6 +525,7 @@ jobs:
     name: "Workbench type check"
     runs-on: ubuntu-26.04
     needs: release-commit
+    if: ${{ needs.release-commit.outputs.stand_down != 'true' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -581,7 +635,7 @@ jobs:
   test:
     name: "Unit tests (a signal on a push, a gate on a release)"
     needs: release-commit
-    if: ${{ !inputs.skip_tests }}
+    if: ${{ !inputs.skip_tests && needs.release-commit.outputs.stand_down != 'true' }}
     concurrency:
       group: ${{ github.event_name == 'push' && github.run_attempt == 1 && 'main-full-suite' || format('release-{0}', github.run_id) }}
       cancel-in-progress: false
@@ -631,7 +685,7 @@ jobs:
     name: "R8 suites (release gate, shard ${{ matrix.shard }}/6)"
     runs-on: ubuntu-24.04
     needs: release-commit
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests) }}
+    if: ${{ needs.release-commit.outputs.stand_down != 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)) }}
     # Task 6183. A shard takes 32 to 55 minutes, and on 2026-12-11 shard 3 hit
     # 60 at 96%, so the 21:30 release shipped nothing. 90 gives the slow shard
     # room, and a normal release does not get slower.
@@ -1110,7 +1164,7 @@ jobs:
     name: "Release gate (every check, then the window)"
     runs-on: ubuntu-26.04
     needs: [test, r8-suite, release-commit]
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)) }}
+    if: ${{ !cancelled() && needs.release-commit.outputs.stand_down != 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)) }}
     timeout-minutes: 30
     # Read only. `actions` is for the jobs API, in the first check and in the
     # step `once`. A job-level block replaces the workflow's.

@@ -42,6 +42,8 @@ from typing import Any
 
 from acb_common import get_logger, get_settings
 
+from ._read_faults import note_read_fault
+
 _log = get_logger("acb_memory.tenant_guard")
 
 #: How long a pass stays good, in seconds.
@@ -120,6 +122,7 @@ async def memory_tenancy_ok() -> bool:
         orgs = await _probe_organizations()
     except Exception as exc:
         # Fail closed for this call. Do not keep it, so the next call asks again.
+        note_read_fault("tenant_guard", exc)
         _log.warning("memory.tenant_guard_probe_failed", error=type(exc).__name__)
         return False
     if len(orgs) > 1:

@@ -20,6 +20,7 @@ import { AgentAskLine } from "../components/AgentAskLine";
 import { AgentFinished } from "../components/AgentFinished";
 import { AgentResultTiles } from "../components/AgentResultTiles";
 import { AgentStarting } from "../components/AgentStarting";
+import { placesState } from "../components/useAgentPlaces";
 import {
   STARTING_LIMIT_MS,
   askLineBody,
@@ -319,6 +320,31 @@ describe("the Starting state", () => {
     expect(machineNameOf({ connection_id: "c9" }, p)).toBe("My PC");
     expect(machineNameOf({ agent_host: "box-2" }, p)).toBe("box-2");
     expect(machineNameOf({}, p)).toBeNull();
+  });
+
+  // FORGE-8d-1. A claim moves the run to the agent token, and the server hides that row.
+  it("names the machine of a run on its hidden agent token, with one hop", () => {
+    const at = (id: string, name: string, offer: boolean, same_as?: string): AgentConnection => ({
+      ...row({ id }),
+      place: { name, detail: null, starts: "now", starts_text: "", offer, order: 0, ...(same_as ? { same_as } : {}) },
+    });
+    const rows = [
+      at("seat", "My PC", true),
+      at("agent", "old name", false, "seat"),
+      at("far", "far", false, "agent"),
+      at("lost", "lost", false, "gone"),
+    ];
+    const state = placesState({ connections: rows }, false, () => undefined);
+    // Mutation: read the alias from the offered rows only, or send `places` with no `withAliases`.
+    expect(machineNameOf({ connection_id: "agent" }, state.places)).toBe("My PC");
+    expect(machineNameOf({ connection_id: "seat" }, state.places)).toBe("My PC");
+    // Mutation: follow the chain. A second hop, and a row that is not there, fall back as before.
+    expect(machineNameOf({ connection_id: "far", agent_host: "box-2" }, state.places)).toBe("box-2");
+    expect(machineNameOf({ connection_id: "lost" }, state.places)).toBeNull();
+    // The picker is as before: one row, and no new key.
+    expect(state.picker).toEqual(placesOf(rows));
+    expect(state.picker?.map((p) => Object.keys(p))).toEqual(placesOf([rows[0]]).map((p) => Object.keys(p)));
+    expect(state.places?.map((p) => p.id)).toEqual(["seat"]);
   });
 });
 

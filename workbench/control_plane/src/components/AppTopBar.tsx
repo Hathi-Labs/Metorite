@@ -113,8 +113,9 @@ export function appBarIcon(pathname: string | null): string | null {
 /**
  * The heading element of an app: the one place that writes it
  * (`pageHeading.test.ts`). The bar below draws the name with it. A page with
- * no bar may draw its own first heading with it, and pass its own class. No
- * page does so now. A page takes one of these, never two, and never one
+ * no bar may draw its own first heading with it, and pass its own class. The
+ * full view of the chat does so: it covers the page and its bar, and both are
+ * inert under it (QA-1). A page takes one of these, never two, and never one
  * beside a bar.
  */
 export function AppHeading({ className, children }: { className: string; children: ReactNode }) {

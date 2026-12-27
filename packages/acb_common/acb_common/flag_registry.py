@@ -419,6 +419,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
     api_discovery_orgs: str = ""
 
+    # `api_reconnect_orgs` (WS-54 FLOW-4, task 5243, 2026-12-27) lists the
+    # organization ids whose reconnect of Zoho Books takes the organization
+    # of the row with no pick sheet and keeps the grant of the row
+    # (`api_connections.md` §2.11), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: each consent works as before. The
+    # routes also need `api_connections_orgs`. The one reader is
+    # `acb_common.api_connections_flag.api_reconnect_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The owner
+    # approves the flip after the preview (D218). Fences:
+    # tests/unit/test_api_connect_reconnect.py, tests/unit/test_flag_reload.py.
+    api_reconnect_orgs: str = ""
+
     # ── App Home (navigation_shell.md §4.6, D253, AH-1 task 5128) ───────────
     #
     # `app_home_orgs` lists the organization ids whose sidebar opens an app
@@ -840,6 +852,23 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fences: tests/unit/test_late_approve_grant.py and
     # tests/unit/test_late_approve_grant_r8.py.
     chat_late_approve_orgs: str = ""
+
+    # ── A late Approve of a forward or draft card (task 5668, email §18.9.2) ─
+    #
+    # CHAT_LATE_FORWARD_DRAFT_SEND_ORGS: a comma list of organization ids, or
+    # `*`. Empty: off, the default, and the cards "Forward this email?" and
+    # "Send this draft?" are as before. On, the tool records what the card
+    # sends before the card (`POST /email/send-card/*`), and a late APPROVE of
+    # the parked card sends that record once (`late_card.act_parked_card`).
+    # On, each send of the email app writes the member's sent-mail mark, as
+    # with CHAT_LATE_PLAIN_SEND_ORGS. It needs `CHAT_DURABLE_ASKS`, and it does
+    # not need CHAT_LATE_PLAIN_SEND_ORGS. The one reader is
+    # `acb_skills.reply_card.late_forward_draft_send_on`, and it fails closed.
+    # A SIGHUP applies a change with no restart. A value on a box is the gate
+    # `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_forward_draft_send.py,
+    # tests/unit/test_late_forward_draft_send_r8.py.
+    chat_late_forward_draft_send_orgs: str = ""
 
     # ── A late Approve of the plain send card (task 6226, email §18.9.2) ─────
     #
@@ -1934,6 +1963,24 @@ class FlagRegistry(BaseSettings):
     # reload applies a change (`gateway/flag_reload.py`). Fence:
     # tests/unit/test_decisions.py.
     decisions_orgs: str = ""
+
+    # ── Join a company by its mail domain (WS-SGN SGN-3, signin_and_joining.md
+    #    §4.2 and §7) ─────────────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an owner sees "Who can join" on Settings, and the join
+    # of SGN-4 can list the company. Off, `/admin/organization/domain-join`
+    # answers 404, and a claim that is on opens the company to nobody. `*` also
+    # works while signup is on: a new company is the first user of the join.
+    # ⚠️ Two conditions before a flip on a box. `SIGNIN_LANDING_ENABLED` is on
+    # first, because the claim trusts the address of the session, and only the
+    # landing proves it. SGN-4 is live first, or the control promises a join
+    # that does not work. The one reader is `acb_common.domain_join_flag`. A
+    # SIGHUP reload applies a change. It decides who becomes a member, so only
+    # the owner flips it, and Ishaan for Aroh.
+    # Fences: tests/unit/test_organization_domain_route.py and
+    # tests/unit/test_flag_reload.py.
+    domain_join_orgs: str = ""
 
     # RX-5: DUE_PUSH_ORGS lists the org ids whose members get the morning
     # summary push of due tasks. `*` opens every org. Empty opens none. It
@@ -4249,6 +4296,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_places_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
+    api_reconnect_orgs
     app_home_orgs
     app_owner_root_orgs
     app_requests_orgs
@@ -4278,6 +4326,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes
+    domain_join_orgs
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs

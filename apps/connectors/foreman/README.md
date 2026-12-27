@@ -69,6 +69,7 @@ Each command accepts `--json`.
 | `foreman service install`, `uninstall` or `status` | Starts `foreman watch` when you sign in, removes that start, or shows it. Only a person can install it. |
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
+| `foreman config cliUpdates on` or `off` | Lets an admin of your organization ask for an update of Claude Code on this machine. The default is `off`. Only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -165,6 +166,21 @@ With this setting, `foreman watch` runs `foreman agents update claude` one time 
 - `foreman watch --off` does not stop the daily update. To stop it, run `foreman config dailyCliUpdate off`.
 - Foreman updates only the native install of Claude Code. On Windows, with an npm copy, or as an administrator, it starts no update and says why in one line.
 - `foreman watch --status` shows the setting, the last time and the result. `watch/watch.log` has the same facts, with no output of Claude Code.
+
+### Let Metorite ask for an update
+
+Run `foreman config cliUpdates on`. The default is `off`.
+
+With this setting and a runner token, an admin of your organization can ask for an update of Claude Code on this machine. `foreman watch` then runs `foreman agents update claude`. The server side of this is off until Metorite turns it on for your organization.
+
+- An order names only the CLI. It holds no command, no version and no path.
+- Metorite gets one word, such as `updated`, `unchanged`, `failed` or `busy`. The output of the updater stays on this machine. The new version is in the list of agents that Foreman already sends.
+- Foreman runs each order one time, also after a restart.
+- While the update runs, a new Claude Code job waits. Jobs that run go on.
+- When you press Ctrl+C, the watcher ends at once. The update finishes its checks by itself.
+- `foreman watch --off` does not stop these updates. To stop them, run `foreman config cliUpdates off`.
+- `foreman watch --once` takes no update.
+- `foreman uninstall` keeps this setting. When you connect this machine to another organization, turn it off first if you do not agree there.
 
 ### When no agent could take a task
 

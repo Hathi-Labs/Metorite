@@ -543,12 +543,33 @@ async def test_the_text_goes_first_then_each_element_and_the_thread_keeps_both(
     (seen,) = world.agent.seen
     assert seen["payload"]["system_context"] == bot_run.SCOPE_RULE_NATIVE
     assert seen["run"] is not None and seen["run"].agent == bot_run.AGENT
+    # Task 6815: the server says that the thread is the member's own.
+    assert seen["run"].own_thread is True and seen["run"].org
     (thread,) = world.store.threads.values()
     reply = thread[-1]["content"]
     assert reply.startswith(ANSWER)
     assert "[Buttons: Yes | No]" in reply and "- Fix the extruder" in reply
     (row,) = world.store.inbound_rows()
     assert row["state"] == "replied"
+
+
+async def test_a_thread_that_became_a_room_is_not_the_members_own(
+    world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task 6815. Mutation: ``bot_run`` passes ``own_thread=True`` -> red."""
+    _switch(monkeypatch, True)
+    _provider(monkeypatch, world)
+    reads: list[str] = []
+
+    async def _room(sid: str) -> bool:
+        reads.append(sid)
+        return len(reads) > 1  # the first check passes, then a person joins
+
+    monkeypatch.setattr(bot_run, "_thread_shared", _room)
+    world.agent = _UiAgent([])
+    await _post_and_run(_message())
+    (seen,) = world.agent.seen
+    assert seen["run"].own_thread is False
 
 
 async def test_an_answer_that_is_only_an_element_is_sent(

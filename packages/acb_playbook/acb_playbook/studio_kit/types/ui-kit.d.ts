@@ -832,6 +832,7 @@ export type RelationNames = Readonly<Record<string, string | null>>;
 export interface RelationTarget {
     label: string;
     fields: readonly FieldSpec[];
+    hidden?: string;
 }
 
 export type RelationTargets = Readonly<Record<string, RelationTarget>>;

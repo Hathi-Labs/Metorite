@@ -463,7 +463,7 @@ async def set_disconnected(db: Any) -> bool:
     ``disconnected``, and the row forgets the JID. So no message of the old
     device comes in after it. The history stays. True when a row changed.
 
-    The caller deletes the files of the groups after the COMMIT of this one,
+    The caller deletes the files that the number brought after the COMMIT of this one,
     in a new transaction (``files.drop_all``, §7.15.4)."""
     return (await _execute(db, _DISCONNECT_SQL, {})).first() is not None
 
@@ -628,8 +628,8 @@ async def people_heard(db: Any, channel_id: str, asked_at: Any, *, whole: bool) 
 
 async def unlink_group(db: Any, jid: str) -> bool:
     """End the open link of the group *jid*. The channel and its history stay,
-    and each photo and file of the group goes (§7.15.4). True when a link
-    ended."""
+    and each photo and file that the number brought goes (§7.15.4). True when a
+    link ended."""
     group = store.group_jid(jid)
     link = await open_link(db, group)
     if link is not None:

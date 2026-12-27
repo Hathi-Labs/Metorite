@@ -56,7 +56,7 @@ def role_rights(app: viewer.InstalledApp, roles: Iterable[str], rows: Sequence[S
                 core: bool, *, owner: str, org: str | None) -> dict[str, dict[str, Any]]:
     """What each of *roles* opens in *app*, by ``viewer.can_do``. Pure.
 
-    ``{role: {object: {verbs, closed, unread, no_new, where}}}``. ``where`` is the
+    ``{role: {object: {verbs, closed, unread, no_new, changed, where}}}``. ``where`` is the
     person field of the row rule of the role, or None for a role with none. The
     answer of ``can_do`` does not depend on the address of the viewer."""
     grants = app.access_of()
