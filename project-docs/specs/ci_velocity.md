@@ -657,18 +657,21 @@ the 05:30 release.
 
 **A backup run ends in its first job (BUILT 2026-12-27, branch
 `mt-6e9cd931-backup-run`).** GitHub's crons are the backup of the home box. GitHub
-starts them 2 to 7 hours late, and each one ran the full release again: 21 jobs
-and about 160 runner-minutes, 3 times a day. On 2026-12-27 the 05:30 cron came at
+starts them mostly 2 to 8 hours late, and each one ran the full release again: 21
+jobs and about 160 runner-minutes, 3 times a day. On 2026-12-27 the 05:30 cron came at
 11:56, and it stood in one line with the 13:30 release.
 - The step `backup` of `release-commit` asks the Actions API for a nightly dispatch
-  of the current slot. When one is live or ended well, the cron run starts no other
-  job.
+  of the current slot. When one is live or ended well, the cron run starts no job
+  that tests or ships.
 - It goes on when the box did not start the slot, and when that run failed or was
   cancelled.
 - It also goes on when GitHub gives no answer. The step `once` still ships a slot
   one time.
-- A limit: when the run of the box fails after the cron run ended, no backup
-  comes. The next slot ships.
+- A limit: in three cases no backup comes, and the next slot ships. The run of the
+  box fails after the cron run ended. The run of the box never ends. Or the owner
+  clears `RELEASE_HOLD` in the window, after the run of the box ended.
+- A cron run that ended early is green, and it tested nothing. Only a push run or a
+  full release shows that `main` is green.
 
 **Not built, on purpose:**
 - `release-commit` still runs on a push. GitHub skips a job when any job before
@@ -687,7 +690,7 @@ owner sets it. With no name, the issue opens and tells nobody.
 
 **Fence:** `tests/unit/test_release_line.py`, `tests/unit/test_release_alarm.py`,
 `tests/unit/test_release_backup_run.py`.
-**Verify:** `uv run pytest tests/unit/test_release_gate.py tests/unit/test_daily_release.py tests/unit/test_deploy_pipeline.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_batch_verdict.py -q`.
+**Verify:** `uv run pytest tests/unit/test_release_gate.py tests/unit/test_daily_release.py tests/unit/test_deploy_pipeline.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_batch_verdict.py tests/unit/test_release_line.py tests/unit/test_release_alarm.py tests/unit/test_release_backup_run.py -q`.
 
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 

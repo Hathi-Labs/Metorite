@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/ci_velocity.md``, "One line for each workflow file".
 
 The home box dispatches each slot. GitHub's crons are the backup, and GitHub
-starts them 2 to 7 hours late. Until 2026-12-27 each one ran the full release
+starts them mostly 2 to 8 hours late. Until 2026-12-27 each one ran the full release
 again, in the same line of ``deploy.yml`` as the next release. Now the first job
 of a cron run asks for a run of the box, and it ends there when one exists.
 """
@@ -102,7 +102,7 @@ def test_a_backup_run_ends_only_when_the_box_has_the_slot(tmp_path: Path, at: st
 @needs_bash
 def test_no_answer_of_github_lets_the_backup_go_on(tmp_path: Path) -> None:
     said, log, asked = _run(tmp_path, "2026-12-27 08:00", None)
-    assert said == "" and "event=workflow_dispatch" in asked, log
+    assert said == "" and "event=workflow_dispatch&branch=main&created=>=2026-12-27T05:30:00Z" in asked, log
     step = _step()
     assert step["continue-on-error"] is True and step["timeout-minutes"] <= 5
 

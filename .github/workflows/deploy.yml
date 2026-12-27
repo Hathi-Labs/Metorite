@@ -147,7 +147,7 @@ on:
   # trigger now. These crons are the backup, and each ships only when the
   # box did not ship in that slot. Since task 6921, a cron run also ends in
   # its first job when the box started the slot. Before, each one ran the full
-  # release again, 2 to 7 h late: 21 jobs and 160 runner-min, 3 times a day.
+  # release again, mostly 2 to 8 h late: 21 jobs and 160 runner-min, 3 times a day.
   # Fence: tests/unit/test_daily_release.py.
   schedule:
     - cron: "30 5 * * *"
@@ -326,7 +326,7 @@ jobs:
           since="$(date -u -d "@$slot" +%Y-%m-%dT%H:%M:%SZ)"
           # A run whose name says "nightly" is the box's. A plain dispatch is a
           # person's hotfix, and it never counts.
-          other="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?event=workflow_dispatch&created=>=${since}&per_page=100" \
+          other="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy.yml/runs?event=workflow_dispatch&branch=main&created=>=${since}&per_page=100" \
             --jq '[.workflow_runs[] | select((.display_title | contains("nightly")) and (.status != "completed" or .conclusion == "success")) | .id][0] // empty')"
           if [ -n "$other" ]; then
             echo "stand_down=true" >> "$GITHUB_OUTPUT"
