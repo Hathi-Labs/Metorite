@@ -635,6 +635,7 @@ A fault of our database counts no try of a file. A run that met a fault says so 
 - A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
 - A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
 - A history that ended at its date is not a cut, and the pass reads it.
+- An extend that stood still for a long time can end above its date (EM-T6g, D-EM-83 in `email_app_master_plan.md`). When it read nothing after the pause, its `import_since` is its `import_reached_at`, so it counts as a cut too.
 - A mailbox that was cut before the run is left out, unless the operator passes `--after-stop`.
 
 **The estimate.** `--estimate` gives the files, the bytes, the files with no stored size and the shortest hours. It fetches nothing, and it needs no flag. The 14 hours of §5.7 count the PDF files only. The other files that the reader takes can move the pass to about 21 hours.
