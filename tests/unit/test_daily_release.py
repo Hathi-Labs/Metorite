@@ -59,6 +59,13 @@ def deploy() -> dict:
     return _load(_DEPLOY)
 
 
+def _gate_step(deploy: dict, step_id: str) -> dict:
+    """The step `clock` or `once` of the gate of a release (task 6915)."""
+    found = [s for s in deploy["jobs"]["release-gate"]["steps"] if s.get("id") == step_id]
+    assert len(found) == 1, f"`release-gate` needs exactly one step with the id {step_id}"
+    return found[0]
+
+
 def _on(doc: dict) -> dict:
     # PyYAML reads the bare key `on` as the boolean True.
     return doc.get("on", doc.get(True))
@@ -125,21 +132,21 @@ def _after(jobs: dict, root: str) -> set[str]:
 
 
 def test_no_job_after_a_skipped_job_reads_a_bare_success(deploy: dict) -> None:
-    """``success()`` is FALSE when any ancestor job SKIPPED. ``release-window``
-    skips on every plain dispatch, and ``test`` skips on a ``skip_tests`` dispatch.
-    So each job after them starts its ``if`` with ``always()`` and tests the
-    result that it needs. A bare ``success()`` skipped the smoke test on the
+    """``success()`` is FALSE when any ancestor job SKIPPED. ``release-gate``
+    and ``test`` skip on a ``skip_tests`` dispatch. So each job after them
+    starts its ``if`` with ``always()``, or with ``!cancelled()`` where a cancel
+    must stop the release. Each one tests the result that it needs. A bare ``success()`` skipped the smoke test on the
     dispatch of 2026-10-29 (run 40888027282)."""
     jobs = deploy["jobs"]
-    after = _after(jobs, "release-window") | _after(jobs, "test")
+    after = _after(jobs, "release-gate") | _after(jobs, "test")
     assert {"publish-release", "deploy", "pull-delivery", "chat-smoke", "smoke"} <= after
-    bare = sorted(n for n in after if not _if(jobs[n]).startswith("${{ always()"))
+    bare = sorted(n for n in after if not _if(jobs[n]).startswith(("${{ always()", "${{ !cancelled()")))
     assert not bare, f"these jobs skip when an earlier job skips: {bare}"
     # `always()` alone also runs after a FAILED job. So each job reads the
-    # result that it needs. `release-window` only reads the clock, and
-    # `publish-release` reads `needs.test.result` for it.
+    # result that it needs. `release-gate` must turn red, not skip, so it
+    # reads the results in its first step (test_release_gate.py).
     blind = sorted(
-        n for n in after - {"release-window"}
+        n for n in after - {"release-gate"}
         if not re.search(r"needs\.[a-z-]+\.result ==", _if(jobs[n]))
     )
     assert not blind, f"these jobs run after a failed job: {blind}"
@@ -160,7 +167,7 @@ def _crons(deploy: dict) -> list[str]:
 
 
 def _windows(deploy: dict) -> list[tuple[int, int]]:
-    env = deploy["jobs"]["release-window"]["steps"][0]["env"]
+    env = _gate_step(deploy, "clock")["env"]
     out = []
     for w in env["WINDOWS"].split():
         lo, hi = w.split("-")
@@ -251,31 +258,31 @@ def test_the_deploy_sends_its_own_sha(deploy: dict) -> None:
 
 
 def test_a_late_nightly_run_waits_for_the_next_slot(deploy: dict) -> None:
-    job = deploy["jobs"]["release-window"]
-    assert _if(job) == (
-        "${{ always() && (github.event_name == 'schedule' || inputs.nightly) "
+    job = deploy["jobs"]["release-gate"]
+    assert _if(_gate_step(deploy, "clock")) == (
+        "${{ (github.event_name == 'schedule' || inputs.nightly) "
         "&& vars.RELEASE_HOLD != '1' }}"
     ), "nightly runs only, and not on a held day, which release-hold reports"
-    # After the tests, so the clock it reads is the clock of the restart.
-    assert {"lint", "test"} <= set(_needs(job))
+    # After every test shard, and after every other check of this job.
+    assert {"test", "r8-suite"} <= set(_needs(job))
     # `once` writes `open` when the clock is open. A crash of `once` before
     # it writes falls back to the clock: the release ships (fail open, CIV-13).
     assert job["outputs"]["open"] == "${{ steps.once.outputs.open || steps.clock.outputs.open }}"
     # A renamed step id would leave `open` empty, and hold every slot.
-    assert [s.get("id") for s in job["steps"]] == ["clock", "once"]
+    assert [s["id"] for s in job["steps"] if "id" in s] == ["clock", "once"]
     publish = deploy["jobs"]["publish-release"]
-    assert "release-window" in _needs(publish)
+    assert "release-gate" in _needs(publish)
     # Empty reads as closed, so a failed clock step holds the release.
     assert (
         "(!(github.event_name == 'schedule' || inputs.nightly) "
-        "|| needs.release-window.outputs.open == 'true')"
+        "|| needs.release-gate.outputs.open == 'true')"
     ) in _if(publish), "a plain dispatch never waits, and a nightly run waits outside the window"
 
 
-def test_only_the_window_job_reads_the_actions_api_for_the_dedupe(deploy: dict) -> None:
-    job = deploy["jobs"]["release-window"]
-    assert job["permissions"] == {"actions": "read"}, "read only, and nothing else"
-    once = job["steps"][1]
+def test_the_gate_reads_the_actions_api_for_the_dedupe(deploy: dict) -> None:
+    job = deploy["jobs"]["release-gate"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}, "read only, and nothing else"
+    once = _gate_step(deploy, "once")
     assert once["if"] == "${{ steps.clock.outputs.open == 'true' }}"
     assert once["env"]["GH_TOKEN"] == "${{ github.token }}"
     # The jobs API names a job by its `name:`. A renamed job would never match.
@@ -351,7 +358,7 @@ _BASH = _bash()
 ])
 def test_the_window_reads_the_clock(deploy: dict, tmp_path: pathlib.Path,
                                     clock: str, attempt: str, is_open: bool) -> None:
-    step = deploy["jobs"]["release-window"]["steps"][0]
+    step = _gate_step(deploy, "clock")
     # CIV-30c: one read gives the minute of the day and the Unix time.
     assert '''read -r hm epoch <<< "$(date -u '+%H%M %s')"''' in step["run"], "it reads the real clock"
     out, summary = tmp_path / "out", tmp_path / "summary"
@@ -467,8 +474,8 @@ def _eval(expr: str, ctx: dict) -> object:
 
 def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = None,
          hold: str = "", test: str = "success", window_open: str = "",
-         r8: str | None = None, types: str = "success") -> dict:
-    # CIV-4b: `r8-gate` runs on the same release events as `test`, and a
+         gate: str | None = None, types: str = "success") -> dict:
+    # `release-gate` runs on the same release events as `test`, and a
     # `skip_tests` dispatch skips both. So its result follows `test` here.
     return {
         "github.event_name": event,
@@ -480,8 +487,8 @@ def _ctx(event: str, *, nightly: bool | None = None, skip_tests: bool | None = N
         # Task 6303: the type check gates every release, skip_tests too.
         "needs.workbench-types.result": types,
         "needs.test.result": test,
-        "needs.r8-gate.result": test if r8 is None else r8,
-        "needs.release-window.outputs.open": window_open,
+        "needs.release-gate.result": test if gate is None else gate,
+        "needs.release-gate.outputs.open": window_open,
     }
 
 
@@ -489,11 +496,15 @@ def _runs(deploy: dict, job: str, ctx: dict) -> bool:
     return bool(_eval(str(deploy["jobs"][job]["if"]), ctx))
 
 
+def _reads_the_clock(deploy: dict, ctx: dict) -> bool:
+    return _runs(deploy, "release-gate", ctx) and bool(_eval(_gate_step(deploy, "clock")["if"], ctx))
+
+
 def test_a_plain_dispatch_is_not_held(deploy: dict) -> None:
     """A plain dispatch behaves as before CIV-13: no hold, no window."""
     ctx = _ctx("workflow_dispatch", nightly=False, skip_tests=False, hold="1")
     assert not _runs(deploy, "release-hold", ctx)
-    assert not _runs(deploy, "release-window", ctx)
+    assert not _reads_the_clock(deploy, ctx)
     assert _runs(deploy, "publish-release", ctx), "RELEASE_HOLD does not stop a person"
     # With skip_tests the test job skips, and a plain dispatch still publishes.
     ctx = _ctx("workflow_dispatch", nightly=False, skip_tests=True, test="skipped")
@@ -503,21 +514,21 @@ def test_a_plain_dispatch_is_not_held(deploy: dict) -> None:
 def test_a_nightly_dispatch_is_held_by_release_hold(deploy: dict) -> None:
     ctx = _ctx("workflow_dispatch", nightly=True, hold="1", window_open="true")
     assert _runs(deploy, "release-hold", ctx)
-    assert not _runs(deploy, "release-window", ctx)
+    assert not _reads_the_clock(deploy, ctx)
     assert not _runs(deploy, "publish-release", ctx)
 
 
 def test_a_nightly_dispatch_obeys_the_window(deploy: dict) -> None:
     ctx = _ctx("workflow_dispatch", nightly=True)
-    assert _runs(deploy, "release-window", ctx)
+    assert _reads_the_clock(deploy, ctx)
     for shut in ("", "false"):
-        assert not _runs(deploy, "publish-release", {**ctx, "needs.release-window.outputs.open": shut})
-    assert _runs(deploy, "publish-release", {**ctx, "needs.release-window.outputs.open": "true"})
-    # CIV-4b: a red R8 gate holds a nightly release, even in an open window.
-    for r8 in ("failure", "cancelled", "skipped"):
-        held = {**_ctx("workflow_dispatch", nightly=True, r8=r8),
-                "needs.release-window.outputs.open": "true"}
-        assert not _runs(deploy, "publish-release", held), r8
+        assert not _runs(deploy, "publish-release", {**ctx, "needs.release-gate.outputs.open": shut})
+    assert _runs(deploy, "publish-release", {**ctx, "needs.release-gate.outputs.open": "true"})
+    # A red gate holds a nightly release, even with an open window.
+    for gate in ("failure", "cancelled", "skipped"):
+        held = {**_ctx("workflow_dispatch", nightly=True, gate=gate),
+                "needs.release-gate.outputs.open": "true"}
+        assert not _runs(deploy, "publish-release", held), gate
 
 
 def test_a_nightly_dispatch_cannot_skip_the_tests(deploy: dict) -> None:
@@ -528,9 +539,9 @@ def test_a_nightly_dispatch_cannot_skip_the_tests(deploy: dict) -> None:
 
 def test_the_schedule_still_releases_as_before(deploy: dict) -> None:
     ctx = _ctx("schedule", window_open="true")
-    assert _runs(deploy, "release-window", ctx)
+    assert _reads_the_clock(deploy, ctx)
     assert _runs(deploy, "publish-release", ctx)
-    assert not _runs(deploy, "publish-release", {**ctx, "needs.release-window.outputs.open": "false"})
+    assert not _runs(deploy, "publish-release", {**ctx, "needs.release-gate.outputs.open": "false"})
     held = _ctx("schedule", hold="1", window_open="true")
     assert _runs(deploy, "release-hold", held)
     assert not _runs(deploy, "publish-release", held)
@@ -561,7 +572,7 @@ def test_a_type_check_that_did_not_pass_stops_staging(deploy: dict, types: str) 
 
 def test_a_push_never_releases_or_reads_the_window(deploy: dict) -> None:
     ctx = _ctx("push", window_open="true")
-    for job in ("release-hold", "release-window", "publish-release"):
+    for job in ("release-hold", "release-gate", "publish-release"):
         assert not _runs(deploy, job, ctx), job
 
 
@@ -606,7 +617,7 @@ def _write_json(path: pathlib.Path, doc: object) -> None:
 def _run_once(deploy: dict, tmp_path: pathlib.Path, *, now: str = "2026-11-05T22:40:00Z",
               attempt: str = "1", schedule: list | None = None, dispatch: list | None = None,
               jobs: dict | None = None, fail: bool = False) -> tuple[str, str, str, list[str]]:
-    step = deploy["jobs"]["release-window"]["steps"][1]
+    step = _gate_step(deploy, "once")
     fake = tmp_path / "fake"
     (fake / "bin").mkdir(parents=True)
     gh = fake / "bin" / "gh"

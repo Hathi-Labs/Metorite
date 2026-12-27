@@ -26,7 +26,7 @@ it ran. Neither is a green batch, and a release reads it as not green too. A
 cancelled SUITE_JOB_BEFORE stays None: that name is also the caller's own
 entry, which a fold can leave.
 
-    python3 -I scripts/batch_verdict.py [--failed | --gates] <jobs.json | ->
+    python3 -I scripts/batch_verdict.py [--failed | --gates | --shards] <jobs.json | ->
 
 The input is the jobs JSON of one run: `gh api .../runs/<id>/jobs` or
 `gh run view <id> --json jobs`. Both have the key `jobs`. The script prints
@@ -40,6 +40,14 @@ it, and bisect_poll.sh and the metrics stay about the unit tests. Every slot
 release needs it green, so a red gate on main ships nothing.
 stop_the_line.sh stops the merge line on it. A cancelled gate is red too,
 because GitHub gives a job that hits its timeout the conclusion `cancelled`.
+
+A RELEASE (task 6915). The aggregate does not run there, and the job
+`release-gate` of deploy.yml does its checks. That job must see each shard by
+itself, because a skipped inner job does not change the result of the caller.
+`--shards` exits 0 only when the tip job and each of the 8 shards has the
+conclusion `success`. Else it prints each other one and exits 1. It does not
+read `jobs.<id>.result` of unit-batch.yml: GitHub gives an empty text for it
+(actions/runner issues 2495 and 3087).
 """
 
 from __future__ import annotations
@@ -53,6 +61,11 @@ SUITE_JOB_BEFORE = "Unit tests (a signal on a push, a gate on a release)"
 SUITE_JOB = SUITE_JOB_BEFORE + " / Unit batch (every shard)"
 SUITE_JOBS = (SUITE_JOB, SUITE_JOB_BEFORE)
 RED = ("failure", "timed_out")
+#: The jobs that a release must see green, as the jobs API names them. The
+#: count is ci_unit_guard.ALL_SHARDS. Fence: tests/unit/test_batch_verdict.py.
+SHARDS = 8
+RELEASE_JOBS = (SUITE_JOB_BEFORE + " / Unit batch (tested commit)",
+                *(f"{SUITE_JOB_BEFORE} / Unit batch (shard {n}/{SHARDS})" for n in range(1, SHARDS + 1)))
 #: The jobs of deploy.yml that gate every release, beside the suite. The
 #: jobs API names them by their `name`. Fence: tests/unit/test_batch_verdict.py.
 GATE_JOBS = ("Workbench type check",)
@@ -82,13 +95,24 @@ def red_gates(jobs) -> list[str]:
             and j.get("conclusion") in (*RED, "cancelled")]
 
 
+def unproven_shards(jobs) -> list[str]:
+    """One line for each job of RELEASE_JOBS that did not pass, or is not there."""
+    out = []
+    for name in RELEASE_JOBS:
+        seen = [j.get("conclusion") or j.get("status") or "no conclusion" for j in (jobs or [])
+                if isinstance(j, dict) and j.get("name") == name]
+        if not seen or any(c != "success" for c in seen):
+            out.append(f"{name}: {', '.join(map(str, seen)) or 'not in the run'}")
+    return out
+
+
 def main(argv: list[str]) -> int:
-    mode = argv[1] if len(argv) == 3 and argv[1] in ("--failed", "--gates") else ""
+    mode = argv[1] if len(argv) == 3 and argv[1] in ("--failed", "--gates", "--shards") else ""
     failed = mode == "--failed"
     if mode:
         argv = [argv[0], argv[2]]
     if len(argv) != 2:
-        print("usage: batch_verdict.py [--failed | --gates] <jobs.json | ->", file=sys.stderr)
+        print("usage: batch_verdict.py [--failed | --gates | --shards] <jobs.json | ->", file=sys.stderr)
         return 2
     try:
         if argv[1] == "-":
@@ -103,6 +127,10 @@ def main(argv: list[str]) -> int:
     if not isinstance(jobs, list):
         print("batch_verdict: the input has no list of jobs", file=sys.stderr)
         return 1
+    if mode == "--shards":
+        bad = unproven_shards(jobs)
+        print("\n".join(bad) or f"The tip job and the {SHARDS} shards passed.")
+        return 1 if bad else 0
     if mode == "--gates":
         print(", ".join(red_gates(jobs)))
         return 0
