@@ -12,7 +12,6 @@ import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
-import { DomainJoinLine } from "./DomainJoinLine";
 import { arohLook, productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
@@ -21,6 +20,7 @@ import { DESIGN_REFRESH, onboardingFrameOn } from "@/lib/designRefresh";
 import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
 import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
+import { DomainJoinLine } from "./DomainJoinLine";
 
 /**
  * India's GST-registered states and union territories, keyed by the two-letter

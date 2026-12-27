@@ -16,13 +16,13 @@ SGN-3 is built dark behind `DOMAIN_JOIN_ORGS`, with migration 865, and no box
 has the flag on. §4.2 holds what it built. Nobody can join by a domain before
 SGN-4. §7 holds what must be true before the flip.
 
-SGN-5 is built dark behind `SIGNUP_DOMAIN_CLAIM_ENABLED`, and no box has the
-flag on. §7 holds the order of the flips. The operator create makes no claim,
-and the SGN-5 row of §8 says why.
-
 Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
+
+SGN-5 is built dark behind `SIGNUP_DOMAIN_CLAIM_ENABLED`, and no box has the
+flag on. §7 holds the order of the flips. The operator create makes no claim,
+and the SGN-5 row of §8 says why.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
