@@ -12,7 +12,7 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
-**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). Mira does not read the file yet. It has no migration and no flag.
+**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). Mira does not read the file yet. It has no migration and no flag. D275 point 4 (2026-12-27) lifts D115 for the read of it: tasks 6803 and 6804.
 
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 

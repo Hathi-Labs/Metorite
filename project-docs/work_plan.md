@@ -4621,6 +4621,8 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 
 **Lifted for the token repair, 2026-12-23.** On task 664 the owner answered "Yes, build it switched off" (answer `5e26970f-d8c4-4512-ac26-9b7f9d91c621`). The answer covers company numbers and the numbers of members. Point 1 no longer stops WA-C4a and WA-C4b (`whatsapp_message_manager.md` §12.4.2). Point 3 still binds the flip of `WHATSAPP_REAUTH_ORGS`.
 
+**Lifted for the files and voice notes that a member sends to Mira, 2026-12-27.** D275 point 4 (task 6803, answer `bef8e181-9e46-4baa-a8d9-3dc7b32c5263`). Point 1 no longer stops tasks 6803 and 6804. Point 3 still binds their flips.
+
 **Fence:** advisory. No test enforces a priority.
 
 
@@ -7430,14 +7432,14 @@ Fence: `tests/unit/test_projects_plain_capture_r8.py` (new, PF-3). Advisory unti
 
 ### D275 — The photos and files of WhatsApp: where they live, when they go, and Mira reads what a member sends to her. It lifts D115 for that part (DECIDED, owner, 2026-12-27)
 
-D275 (2026-12-27, owner, on the task board). Owning specs: **`specs/team_chats.md`** §7.15 for points 1 to 3, and **`specs/whatsapp_assistant_channel.md`** for point 4. The owner chose one option of each question.
+D275 (2026-12-27, owner, on the task board). Owning specs: **`specs/team_chats.md`** §7.15 for points 1 to 3, and **`specs/whatsapp_assistant_channel.md`** for point 4. The owner chose one option of each question. The table holds its label and its description.
 
 | Point | The choice | Task | Answer |
 |---|---|---|---|
-| 1 | "Allow it in Postgres until the bucket exists" | 6748 | `cea6e423-6617-4450-8a56-73234be42806` |
-| 2 | "They stay with their messages" | 6839 | `c7f096d3-9e02-4896-b454-7991eccf12ac` |
-| 3 | "The copy stays, and Mira says so" | 6785 | `844020a3-2381-4f23-889e-2aee0a4f33d4` |
-| 4 | "Yes, lift D115 for this" | 6803 | `bef8e181-9e46-4baa-a8d9-3dc7b32c5263` |
+| 1 | "Allow it in Postgres until the bucket exists": "500 MB for each company, named companies only. HathiLabs can open first." | 6748 | `cea6e423-6617-4450-8a56-73234be42806` |
+| 2 | "They stay with their messages": "Only the files of the live number go on an unlink or a disconnect." | 6839 | `c7f096d3-9e02-4896-b454-7991eccf12ac` |
+| 3 | "The copy stays, and Mira says so": "A saved copy is the member's own file. The Forget screen says that saved copies stay." | 6785 | `844020a3-2381-4f23-889e-2aee0a4f33d4` |
+| 4 | "Yes, lift D115 for this": "I build the photos and documents (task 6803), then the voice notes (task 6804). Both stay off until you turn them on." | 6803 | `bef8e181-9e46-4baa-a8d9-3dc7b32c5263` |
 
 1. **The bytes may live in Postgres until production has a files bucket.** This is one exception to D108 and to MT-1g of `specs/saas_multitenancy.md`. It covers `team_channel_files.content` only. The limits are 16 MB for each file and 500 MB for each company. The flag names each company, and it is never `*` with no bucket. When the bucket exists, new files go there and MT-1g moves the old ones.
 2. **The files of an export stay when the number leaves.** An unlink of the group and a Disconnect of the number delete only the files that the live number brought. A forget, the end of `keep_days` and the removal of the group delete both kinds.

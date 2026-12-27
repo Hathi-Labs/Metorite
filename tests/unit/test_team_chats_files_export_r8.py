@@ -576,19 +576,21 @@ async def test_each_cause_takes_the_file_and_its_object(ex, cause) -> None:
 @_DB_GATE
 @pytest.mark.parametrize("end", [intake._unlink, intake._disconnect], ids=["unlink", "disconnect"])
 async def test_the_end_of_the_number_takes_its_own_files_only(ex, end) -> None:
-    """D275 point 2. The group holds a file of the live number and two files of
-    an export. The end of the number takes the first one, with its object."""
+    """D275 point 2. The group holds two rows of the live number, one of them with
+    no bytes, and two files of an export. The end of the number takes its own two."""
     chat = await intake._link(ex)
     await _readers(ex, chat, "admin", "asha")
     await intake._say(ex, "M1")
     assert (await intake._send(ex, "M1")).body == {}
     (live,) = ex.bucket.objects
+    await intake._say(ex, "M2")
+    assert (await intake._send(ex, "M2", too_large=True)).body == {}
     # An hour before the message of the live number, so both photos come.
     wanted = await _bring(ex, chat, _two(_noon() - timedelta(hours=1)))
     assert set(wanted) == {PHOTO, OFFER}
     for name, mid in wanted.items():
         assert (await _send(ex, chat, mid, name)).status_code == 201
-    assert _kept(ex) == 3
+    assert _kept(ex) == 4
 
     await end(ex)
     listed = (await _files(ex, chat)).json()["files"]

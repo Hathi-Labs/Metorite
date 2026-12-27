@@ -408,7 +408,7 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **FILES-2** | 3 | A named reader lists the files of a group and opens one, and a message says that it has a file (§7.15.6) | HIGH | FILES-1a | 6748 |
 | **FILES-3a** | 3 | Mira finds the files of a group (§7.15.7) | HIGH | FILES-2 | 6748 |
 | **FILES-3b** | 3 | Mira opens a file and reads it (§7.15.7) | HIGH | FILES-3a | 6784 |
-| **FILES-3c** | 3 | Mira saves files to the chat (§7.15.7) | HIGH, owner answer first | FILES-3b | 6785 |
+| **FILES-3c** | 3 | Mira saves files to the chat (§7.15.7) | HIGH, answered (D275 point 3) | FILES-3b | 6785 |
 | **FILES-4a** | 3 | The page shows the picture and the file in the message (§7.15.8) | STANDARD, UI, owner preview | FILES-2 | 6748 |
 | **FILES-4b** | 3 | The tab "Files" shows all files of the group (§7.15.8) | STANDARD, UI, owner preview | FILES-4a | 6748 |
 | **FILES-6a** | 3 | The gateway takes the files of an export with media (§7.15.9) | HIGH | FILES-1a | 6839 |
@@ -1094,7 +1094,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 1. A reader lists the files and opens a photo and a PDF, with the bucket and without it.
 2. A member who is no reader, an admin who is no reader, a former reader and a member of another org each get the 404, in the list and in the content. The answer is equal to the one of an unknown group.
 3. The id of a file of another group gives the 404, also when the caller reads both groups.
-4. After each cause of §7.15.4, the list and the content do not give the file.
+4. After each cause of §7.15.4, the list and the content do not give the file. A file of an export stays after an unlink and a Disconnect.
 5. An HTML file and an SVG file come as a download of `application/octet-stream`. Each answer has the headers of item 4, and a PDF is `inline` with no Content-Security-Policy.
 6. An export row and the live row of one photo both show, made by the real parser and the real door. Only the live row holds the file. Two photos of one person in one minute each hold their own file. A live photo with the caption `<Media omitted>` shows beside an export row of the same minute. The search finds a file by its name, and its row holds `file`.
 7. The content route holds no session while it reads the bucket. A slow reader holds its place until the last part. A place goes back also when the reader stops, and after the time limit.
@@ -1145,7 +1145,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 6. (3b) A question about a photo makes one metered call. With no question, no model call runs. An org off `IMAGE_ANALYSIS_ORGS` gets the refusal.
 7. (3b) A file that holds an order and a false end of a frame stays inside the frame.
 8. (3b) A room, a workflow, a headless, a delegated, a channel and a WhatsApp run send no request.
-9. (3b) After each cause of §7.15.4, a new open gives no byte of the file. The refusal names what is gone:
+9. (3b) After each cause of §7.15.4, a new open gives no byte of the file. A file of an export still opens after an unlink and a Disconnect. The refusal names what is gone:
    - `no_file` after a delete, an unlink and a disconnect, because the message stays.
    - `no_message` after a forget and after the end of `keep_days`.
    - `no_group` or `unknown_group` after an archive.
@@ -1262,7 +1262,7 @@ FILES-6 is in §7.15.9.
     - The steps, the notice of the group and the end line of the tab change with the flag.
     - The question before a Disconnect says today that the messages stay. On the flag, it also says that the photos and files of the number go, and that the ones of an export stay.
     - The proxy passes the new POST as an upload, with a cap and words of its own. `chat_parity.py` gets its row.
-12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. An unlink and a Disconnect take the files of the live number only, so a file of an export stays (D275 point 2). A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
+12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. An unlink and a Disconnect take the files of the live number only, so a file of an export stays (D275 point 2). A photo that both of them hold has one copy, the one of the live number. An unlink takes that copy, and the same zip then brings the file again. A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
 13. **No log line** holds a name of a file, a sender or a key. The audit line alone names the admin, the group and the message.
 
 **Answered.** The owner decided on 2026-12-27 that the files of an export stay when an admin unlinks the group or disconnects the number (D275 point 2). Fence: `test_the_end_of_the_number_takes_its_own_files_only`.
