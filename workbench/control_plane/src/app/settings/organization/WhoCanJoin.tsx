@@ -179,8 +179,9 @@ export default function WhoCanJoin() {
   }, [isOwner, load]);
 
   /**
-   * Run one act. True when it is done. `isDone` reads the state after a lost
-   * answer, because the server can hold the change.
+   * Run one act. True when it is done. `isDone` reads the state of the server.
+   * After a lost answer or a 5xx, a new read decides, because the server can
+   * hold the change: the proxy turns a dropped gateway into a 502.
    */
   const act = async (
     request: () => Promise<Response>,
@@ -191,15 +192,18 @@ export default function WhoCanJoin() {
     setDone("");
     try {
       const r = await request();
+      if (r.status >= 500) throw new Error("the answer is unknown");
       const body = await r.json().catch(() => null);
       const next = readOutcome(r.status, body);
       if (next.kind === "ready") {
         setRead(next);
-        return true;
+        const saved = isDone(next.state);
+        if (!saved) setError("Somebody else changed this setting too. Check it, then try again.");
+        return saved;
       }
       const detail = (body as { detail?: unknown } | null)?.detail;
       setError(
-        typeof detail === "string" && r.status < 500 && r.status !== 404
+        typeof detail === "string" && r.status !== 404
           ? detail
           : "Could not save who can join. Nothing changed. Try again.",
       );
@@ -208,11 +212,26 @@ export default function WhoCanJoin() {
       // The answer was lost, so the change may be saved. Read what is true now.
       const now = await load();
       const done = now.kind === "ready" && isDone(now.state);
-      if (!done) setError("The connection dropped. Check the setting, then try again.");
+      if (!done) {
+        setError(
+          now.kind === "ready"
+            ? "Could not save who can join. Nothing changed. Try again."
+            : "The connection dropped. Check the setting, then try again.",
+        );
+      }
       return done;
     } finally {
       setBusy(false);
     }
+  };
+
+  /** Read first, so the question names each domain that the removal takes. */
+  const askRemove = async () => {
+    focusAfter.current = null;
+    setError("");
+    setDone("");
+    const now = await load();
+    if (now.kind === "ready" && now.state.claimed.length > 0) setRemoving(now.state.claimed);
   };
 
   const change = (join: boolean) =>
@@ -270,10 +289,7 @@ export default function WhoCanJoin() {
         done={done}
         headingRef={heading}
         onChange={(join) => void change(join)}
-        onRemove={() => {
-          focusAfter.current = null;
-          setRemoving(read.state.claimed);
-        }}
+        onRemove={() => void askRemove()}
       />
       <ConfirmDialog
         open={removing !== null}

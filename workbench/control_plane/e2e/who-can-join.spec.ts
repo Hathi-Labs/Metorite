@@ -133,17 +133,41 @@ test("a removal that fails keeps the domain and says so", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Remove domain" })).toBeFocused();
 });
 
-test("a removal whose answer is lost shows what the server holds", async ({ page }) => {
-  let state = HELD;
-  await open(page, async (route) => {
-    if (route.request().method() === "DELETE") {
-      state = STATE;
-      return route.abort();
-    }
-    await route.fulfill({ json: state });
+// The browser loses the answer, or the proxy turns a dropped gateway into a 502.
+for (const lost of ["abort", "502"]) {
+  test(`a removal whose answer is lost shows what the server holds (${lost})`, async ({ page }) => {
+    let state = HELD;
+    await open(page, async (route) => {
+      if (route.request().method() === "DELETE") {
+        state = STATE;
+        return lost === "abort"
+          ? route.abort()
+          : route.fulfill({ status: 502, json: { detail: "Gateway unreachable." } });
+      }
+      await route.fulfill({ json: state });
+    });
+    await page.getByRole("button", { name: "Remove domain" }).click();
+    await page.getByRole("dialog").locator("[data-confirm]").click();
+    await expect(page.getByRole("status").filter({ hasText: "Removed @acmelabs.com." })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: /dropped|Nothing changed/ })).toHaveCount(0);
   });
+}
+
+test("the question names each domain that the company holds now, also from a stale page", async ({ page }) => {
+  let state = HELD;
+  await open(page, (route) => route.fulfill({ json: state }));
+  const remove = page.getByRole("button", { name: "Remove domain" });
+  await expect(remove).toBeVisible();
+  // Another owner claims a second domain while this page is open.
+  state = { ...HELD, claimed: ["acmelabs.com", "acme.in"] };
+  await remove.click();
+  await expect(page.getByRole("dialog", { name: "Remove @acmelabs.com and @acme.in?" })).toBeVisible();
+});
+
+test("a removal that leaves a claim never says that the domain is gone", async ({ page }) => {
+  await open(page, (route) => route.fulfill({ json: HELD }));
   await page.getByRole("button", { name: "Remove domain" }).click();
   await page.getByRole("dialog").locator("[data-confirm]").click();
-  await expect(page.getByRole("status").filter({ hasText: "Removed @acmelabs.com." })).toBeVisible();
-  await expect(page.getByRole("alert").filter({ hasText: "dropped" })).toHaveCount(0);
+  await expect(page.getByRole("alert").filter({ hasText: "Somebody else changed this setting too" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Removed" })).toHaveCount(0);
 });
