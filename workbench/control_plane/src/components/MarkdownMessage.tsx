@@ -175,11 +175,13 @@ interface MarkdownMessageProps {
 /**
  * The step lines of a turn that still works (task 5843, §24.13): one muted
  * line each, in the flow under the trail. A status region, so a screen
- * reader says each new line (M9).
+ * reader says each new line (M9). The role sits on a wrapper: on the `ul` itself
+ * it takes away the list, and the items lose their count (QA-1).
  */
 function StepLines({ lines }: { lines: string[] }) {
   return (
-    <ul data-step-lines="" role="status" aria-live="polite" className="mb-3 space-y-1">
+    <div role="status">
+    <ul data-step-lines="" className="mb-3 space-y-1">
       {lines.map((line, i) => (
         <li
           key={i}
@@ -190,6 +192,7 @@ function StepLines({ lines }: { lines: string[] }) {
         </li>
       ))}
     </ul>
+    </div>
   );
 }
 

@@ -189,7 +189,7 @@ function SessionRow({
             and on keyboard focus (`rail-row-meta`), so nothing is covered. */}
         <span className="rail-row-meta flex shrink-0 items-center gap-2">
           <SessionRunDot running={running} unread={unread} needsInput={needsInput} />
-          <span className="text-[11px] text-muted-foreground glass:text-caption">
+          <span className={`text-[11px] glass:text-caption ${on ? "text-foreground/80" : "text-muted-foreground"}`}>
             {relativeAge(session.updatedAt, now)}
           </span>
         </span>
@@ -421,7 +421,7 @@ export function SessionPicker({
                 data-chat-topic={g.topicId}
                 className="mb-1"
               >
-                <h3 className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground glass:px-3 glass:text-caption">{g.label}</h3>
+                <h2 className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground glass:px-3 glass:text-caption">{g.label}</h2>
                 <ul className="flex flex-col gap-0.5">{g.items.map((s) => row(s, false, rowKey(g, s.id)))}</ul>
               </section>
             ))
