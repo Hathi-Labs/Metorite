@@ -41,6 +41,14 @@ describe("a Button with download is a plain link (ONE-6)", () => {
     expect(out).not.toContain("data-next-link");
   });
 
+  it("draws a plain link for a file of the API that opens in a new tab", () => {
+    // A Next link reads its address ahead of a click, and that would fetch the file (FILES-4a).
+    const out = html({ href: "/api/team-chats/c/files/f/content", target: "_blank" });
+    expect(out).toMatch(/^<a\b/);
+    expect(out).toContain('target="_blank"');
+    expect(out).not.toContain("data-next-link");
+  });
+
   it("keeps a Next link for a link with no download", () => {
     expect(html({ href: "/calendar" })).toContain("data-next-link");
   });

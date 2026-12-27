@@ -62,6 +62,10 @@ field a new ``sensitivity``, or a grant a new ``reveal``:
 :func:`field_sensitivity_on`. The object store reads it. A stored level binds
 with the flag on or off. Default OFF, and no org gets it before SHARE-2c-1 and
 SHARE-2c-2a, 2b and 2c (``docs/flag_reload.md``).
+
+``STUDIO_SEARCH_MEANING_ORGS`` (BRAIN-10a, task 6771) lets a publish opt an object in to the
+search by meaning: :func:`search_meaning_on`. The object store reads it. Default OFF, and
+off means that a publish with ``objects[].search`` is refused.
 """
 
 from __future__ import annotations
@@ -237,6 +241,20 @@ def app_exports_on(organization_id: object) -> bool:
     org = str(organization_id or "").strip().lower()
     listed = _parse_orgs(str(getattr(get_settings(), "studio_app_exports_orgs", "") or ""))
     return bool(org) and ("*" in listed or org in listed)
+
+
+def search_meaning_on(organization_id: object) -> bool:
+    """True when ``STUDIO_SEARCH_MEANING_ORGS`` holds the org, or holds ``*`` (BRAIN-10a, task
+    6771), and so do the three flags that it needs: ``STUDIO_ORGS``, ``STUDIO_SEARCH_ORGS`` and
+    ``STUDIO_FIELD_SENSITIVITY_ORGS``. With no sensitivity, an author cannot keep a field from
+    the vendor. Default OFF. The one reader of the setting. The org is the bound tenant or the
+    org of the session, never request input (R5)."""
+    org = str(organization_id or "").strip().lower()
+    settings = get_settings()
+    return bool(org) and all(
+        {"*", org} & _parse_orgs(str(getattr(settings, name, "") or ""))
+        for name in ("studio_search_meaning_orgs", "studio_orgs", "studio_search_orgs",
+                     "studio_field_sensitivity_orgs"))
 
 
 def sensitive_words_on(organization_id: str | None) -> bool:

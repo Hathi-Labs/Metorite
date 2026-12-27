@@ -1004,6 +1004,12 @@ class BaseEmailProvider(ABC):
     #: floor of a mailbox with no chosen window.
     window_max_days: int = CEILING_DAYS
 
+    #: The floor that the last :meth:`import_batches` really read to, when it
+    #: is not the ``since`` that the call gave (WS-17 EM-T6g). Only a provider
+    #: that clamps its floor again sets it, such as IMAP. The end of an import
+    #: writes the later of the two (``scheduler._run_import``).
+    import_floor: datetime | None = None
+
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
     #: with ``getattr``.

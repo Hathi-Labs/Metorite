@@ -67,13 +67,13 @@ TESTED_REF = "${{ needs.tip.outputs.tested }}"
 BATCH = WORKFLOW.parent / "unit-batch.yml"
 #: Every job that builds, tests, gates or deploys the release, and checks out.
 RELEASE_JOBS = {
-    "lint", "test", "r8-suite", "release-gate", "publish-release",
+    "test", "r8-suite", "release-gate", "publish-release",
     "deploy", "pull-delivery", "chat-smoke", "release-record",
     # Task 6303: the workbench type check of the release commit.
     "workbench-types",
 }
 #: The jobs of a push only. Neither builds nor ships a release.
-PUSH_ONLY = {"publish-staging", "mark-green"}
+PUSH_ONLY = {"mark-green"}
 #: Release jobs that check out nothing. `smoke` names the commit in its log.
 NO_CHECKOUT = {"release-hold", "smoke"}
 RESOLVER = "release-commit"
@@ -208,12 +208,12 @@ def _pushes(calls: list[str]) -> list[str]:
 def test_the_mark_job_exists_with_the_least_permission(parsed: dict) -> None:
     jobs = parsed["jobs"]
     job = jobs[MARK]
-    assert "test" in _needs(job) and "lint" in _needs(job)
+    assert _needs(job) == ["test"]
     # CIV-30c: `statuses: write` for the status `green/main`, and nothing else.
     assert job.get("permissions") == {"contents": "write", "statuses": "write"}
     assert "concurrency" not in job, "a superseded mark must not cancel a newer one"
     writers = sorted(n for n, j in jobs.items() if (j.get("permissions") or {}).get("contents") == "write")
-    assert writers == ["mark-green", "publish-release", "publish-staging"], writers
+    assert writers == ["mark-green", "publish-release"], writers
     assert parsed.get("permissions") == {"contents": "read"}
 
 
@@ -241,22 +241,19 @@ def test_the_mark_pushes_green_main_only_and_never_by_force(parsed: dict) -> Non
     assert "refs/heads/main\"" not in run.replace("+refs/heads/main:", ""), "never push main"
 
 
-@pytest.mark.parametrize(("event", "ref", "lint", "test", "moves"), [
-    ("push", "refs/heads/main", "success", "success", True),
+@pytest.mark.parametrize(("event", "ref", "test", "moves"), [
+    ("push", "refs/heads/main", "success", True),
     # A folded batch, a hung one (90 min), a red one and a skipped one.
-    ("push", "refs/heads/main", "success", "cancelled", False),
-    ("push", "refs/heads/main", "success", "failure", False),
-    ("push", "refs/heads/main", "success", "skipped", False),
-    ("push", "refs/heads/main", "failure", "success", False),
-    ("push", "refs/heads/other", "success", "success", False),
+    ("push", "refs/heads/main", "cancelled", False),
+    ("push", "refs/heads/main", "failure", False),
+    ("push", "refs/heads/main", "skipped", False),
+    ("push", "refs/heads/other", "success", False),
     # A release tests green/main again. It never marks.
-    ("schedule", "refs/heads/main", "success", "success", False),
-    ("workflow_dispatch", "refs/heads/main", "success", "success", False),
+    ("schedule", "refs/heads/main", "success", False),
+    ("workflow_dispatch", "refs/heads/main", "success", False),
 ])
-def test_only_a_green_push_batch_marks(parsed: dict, event: str, ref: str, lint: str, test: str,
-                                       moves: bool) -> None:
-    ctx = {"github.event_name": event, "github.ref": ref,
-           "needs.lint.result": lint, "needs.test.result": test}
+def test_only_a_green_push_batch_marks(parsed: dict, event: str, ref: str, test: str, moves: bool) -> None:
+    ctx = {"github.event_name": event, "github.ref": ref, "needs.test.result": test}
     assert bool(_eval(" ".join(str(parsed["jobs"][MARK]["if"]).split()), ctx)) is moves
 
 
@@ -352,7 +349,7 @@ def test_a_mark_that_loses_a_race_reads_the_pointer_again(parsed: dict, tmp_path
 
 def test_the_resolver_runs_on_every_event_and_nothing_cancels_it(parsed: dict) -> None:
     job = parsed["jobs"][RESOLVER]
-    assert "if" not in job, "lint and test need it on every event"
+    assert "if" not in job, "test and workbench-types need it on every event"
     assert "needs" not in job and "concurrency" not in job
     # CIV-30c: it reads the status `green/main`. Read only.
     assert job.get("permissions") == {"contents": "read", "statuses": "read"}
