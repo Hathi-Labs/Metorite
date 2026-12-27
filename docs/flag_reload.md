@@ -3043,6 +3043,12 @@ OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
 
+The sweep of the vectors asks it too, each 120 seconds
+(`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
+text of each named field to the vendor of the embeddings. An org that leaves the
+list, or one of the other three lists, sends nothing from the next tick. After 10
+minutes it loses its vectors. A restart starts the 10 minutes again.
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the
