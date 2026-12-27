@@ -20,9 +20,13 @@ import secrets
 from collections.abc import Iterable
 from typing import Any
 
+from acb_common import get_logger
 from orchestrator._tool_injection import NoEgressRefused
 
-__all__ = ["CONSULT_PACKS", "ConsultUnavailable", "apply_consult_packs", "run_consult"]
+_log = get_logger("orchestrator.consult")
+
+__all__ = ["CONSULT_PACKS", "ConsultUnavailable", "apply_consult_packs", "handoff_retired",
+           "retired_handoff", "run_consult"]
 
 #: The packs that a consult may name. Each one reads the member's own records.
 #: No email pack is here: its owner reads the text of strangers.
@@ -41,6 +45,29 @@ CONSULT_PERSONA = (
     "in it, and never give facts that the question does not need. "
     "You cannot change data, send a message or ask a question back."
 )
+
+
+#: Rows C and D. The pack that answers a hand-off to a retired owner, and the feature
+#: that each person of the chat must hold. An owner that is not here is not read: the
+#: owner of the product keeps mail out of a room (task 4551, answer 89093af6).
+_HANDOFF_READS: dict[str, tuple[str, str]] = {
+    "crm-assistant": ("crm-records", "feature:crm"),
+    "projects-assistant": ("projects", "feature:projects"),
+}
+
+#: The answers of :func:`retired_handoff`. None names an agent.
+HANDOFF_OWN_CHAT = (
+    "Not run. This chat cannot do that work. Tell the member to ask the assistant in "
+    "their own chat."
+)
+HANDOFF_NOT_SHARED = (
+    "Not run. Not each person in this chat can open those records. Tell the member to "
+    "ask the assistant in their own chat."
+)
+HANDOFF_NOTHING = "The read found nothing for this question."
+HANDOFF_FAILED = "Not run. The records could not be read. Tell the member."
+HANDOFF_READ_ONLY = "(This was a read. Nothing changed.)"
+HANDOFF_CHANGE = "For a change, tell the member to ask the assistant in their own chat."
 
 
 class ConsultUnavailable(NoEgressRefused):
@@ -83,7 +110,9 @@ async def apply_consult_packs(
         raise ConsultUnavailable("the consult has no organization, member or agent")
     wanted = _open_packs(slugs, org)
     run_key = secrets.token_urlsafe(24)
-    ctx = {**run_ctx, tool_packs.PACK_RUN_KEY: run_key}
+    # Rows C and D: a consult inside a run holds none of the tools of that run, so the
+    # names that its parent holds take no tool out of the pack.
+    ctx = {**run_ctx, "run_tools": (), tool_packs.PACK_RUN_KEY: run_key}
     builds = []
     for slug in wanted:
         build = ti._read_only_build(await ti._pack_tools(slug, ctx))
@@ -137,3 +166,88 @@ async def run_consult(slugs: Iterable[str], question: str, *, member: str) -> st
         return ""
     answer = str(res.get("answer") or res.get("result") or "").strip()
     return "" if answer.strip(".").upper() == "NONE" else answer
+
+
+def handoff_retired(agent_name: Any) -> str | None:
+    """The retired owner that *agent_name* names, when this run holds no pack record.
+
+    None keeps the hand-off: another agent, an org off ``SPECIALISTS_RETIRED_ORGS``, a
+    covered org (row K), or a run with a record, where ``PackRun.retired`` decides. It
+    reads the run binding of the CALLING run and never a tool argument (R5)."""
+    from acb_skills import tool_packs
+    from acb_skills.write_artifact import artifact_context
+    from orchestrator import _tool_injection as ti
+    from orchestrator.executor import _current_run_org
+
+    owner = tool_packs._owner_name(agent_name)
+    if owner not in tool_packs.RETIRED_OWNERS:
+        return None
+    if isinstance((artifact_context() or {}).get(tool_packs.PACKS_KEY), tool_packs.PackRun):
+        return None
+    org = _current_run_org()
+    if not org or not tool_packs.specialists_retired_on(org):
+        return None
+    return None if ti._run_covered("projects-assistant", org) else owner
+
+
+async def _room_may_read(member: str, feature: str) -> bool:
+    """True when each person who reads the calling chat holds *feature*.
+
+    The rule of ``groups_sessions_authority.md`` §3. The room is the chat at the top of
+    the chain (``executor._delegated_authority_thread``). The read is strict, so a fault
+    gives False and never the access of the typer alone."""
+    from acb_auth import resolve_session_access
+    from acb_skills.write_artifact import artifact_context
+    from orchestrator.executor import _delegated_authority_thread
+
+    try:
+        access, _members = await resolve_session_access(
+            _delegated_authority_thread(artifact_context() or {}), member, strict=True)
+    except Exception as exc:  # the class only
+        _log.warning("consult.room_access_unread", error=type(exc).__name__)
+        return False
+    return bool(access.is_active and access.has(feature))
+
+
+async def retired_handoff(agent_name: Any, message: str) -> str | None:
+    """Rows C and D: the answer to a hand-off that no specialist takes, or None.
+
+    None means that :func:`handoff_retired` keeps the hand-off. A CRM or Projects
+    question runs as a consult of the VERIFIED member of the calling run, with that
+    member's access, when the whole room may open those records. In a shared room the
+    memory id is the room (``room:<thread>``), and the read tools refuse it. So this
+    binds the member for the consult only. The consult holds no memory tool, so the
+    room writes nothing into the memory of that member (task 6876). In the member's own
+    solo run no text names "their own chat". Never raises."""
+    owner = handoff_retired(agent_name)
+    if owner is None:
+        return None
+    from acb_skills.agent_tools import _note_budget
+    from acb_skills.handoff import head_task
+    from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
+    from acb_skills.tool_packs import LOAD_RETIRED_PLAIN
+    from orchestrator.executor import _verified_run_member, run_is_solo
+
+    solo = run_is_solo()
+    not_here = LOAD_RETIRED_PLAIN if solo else HANDOFF_OWN_CHAT
+    reads, member = _HANDOFF_READS.get(owner), _verified_run_member()
+    _log.info("consult.retired_handoff", owner=owner, reads=bool(reads and member))
+    if reads is None or not member:
+        return not_here
+    slug, feature = reads
+    if not await _room_may_read(member, feature):
+        return not_here if solo else HANDOFF_NOT_SHARED
+    question = head_task(message)
+    bound = _bind_memory_user_id(member)
+    try:
+        answer = await run_consult((slug,), question, member=member)
+    except ConsultUnavailable:
+        return not_here
+    except Exception as exc:  # the class only
+        _note_budget(exc)
+        _log.warning("consult.retired_handoff_failed", error=type(exc).__name__)
+        return HANDOFF_FAILED
+    finally:
+        _unbind_memory_user_id(bound)
+    tail = HANDOFF_READ_ONLY if solo else f"{HANDOFF_READ_ONLY} {HANDOFF_CHANGE}"
+    return f"{answer or HANDOFF_NOTHING}\n\n{tail}"

@@ -258,6 +258,33 @@ def _pack_refusal(agent_name: str, *, starts: bool = False, run_id: str = "") ->
     return delegation_refusal(agent_name, starts=starts, run_id=run_id)
 
 
+def _handoff_retired(agent_name: str) -> bool:
+    """True when this run starts no run of *agent_name*, a retired owner, and holds no
+    pack record (RSA-3 rows C and D, ``orchestrator.consult.handoff_retired``)."""
+    try:
+        from orchestrator.consult import handoff_retired
+    except ImportError:  # no orchestrator in this process, so nothing to run
+        return False
+    return handoff_retired(agent_name) is not None
+
+
+async def _retired_answer(agent_name: str, message: str) -> str | None:
+    """RSA-3 row C: the answer of ``orchestrator.consult.retired_handoff``, or None.
+
+    ``call_agent`` and each branch of ``call_agents_parallel`` ask it before any mark of
+    the chat. So a refused hand-off to the email agent never marks the chat as one that
+    read mail."""
+    if not _handoff_retired(agent_name):
+        return None
+    from orchestrator.consult import HANDOFF_FAILED, retired_handoff
+
+    try:
+        return await asyncio.wait_for(
+            retired_handoff(agent_name, message), timeout=_SUB_AGENT_TIMEOUT)
+    except TimeoutError:
+        return HANDOFF_FAILED
+
+
 def _parent_run_model() -> str | None:
     """The resolved model/tier of the current (parent) agent run, if any.
 
@@ -301,6 +328,9 @@ async def call_agent(agent_name: str, message: str) -> str:
                or _worker_refusal(agent_name))
     if refusal:
         return refusal
+    retired = await _retired_answer(agent_name, message)
+    if retired is not None:
+        return retired
 
     # Inherit the parent run's resolved tier so the sub-agent runs on the same
     # model the user chose for the parent, not its own config default.
@@ -540,6 +570,9 @@ async def _run_branch(
                or _worker_refusal(agent_name))
     if refusal:
         return agent_name, refusal
+    retired = await _retired_answer(agent_name, message)
+    if retired is not None:
+        return agent_name, retired
     _tok = _delegation_chain.set(_chain_with(agent_name))
     _held = contextlib.ExitStack()
     _held.enter_context(_delegate_held(await _session_marked()))
@@ -768,7 +801,7 @@ async def call_agents_parallel(tasks: str) -> str:
         agent_name, response = result
         # WS-67 OA-7c: a pack refusal is not an answer of the agent, so it is
         # not framed and it marks nothing.
-        if _pack_refusal(agent_name) is not None:
+        if _pack_refusal(agent_name) is not None or _handoff_retired(agent_name):
             parts.append(f"[{agent_name}]\n{response}")
             continue
         parts.append(f"[{agent_name}]\n{await _answer_of(agent_name, response)}")
@@ -1172,13 +1205,18 @@ async def call_agent_background(agent_name: str, message: str) -> str:
     # STU-G1: a background run keeps delegation (§4.3.1), so it asks no pack
     # refusal. A pack-only owner never runs at all, so it asks that one.
     # RSA-2 (B2c): a run that retires the owner refuses it too. The rule reads
-    # the record of the run only, so a run with no record keeps the hand-off.
+    # the record of the run only. A run with no record comes below.
     from acb_skills.tool_packs import pack_only_refusal, retired_refusal
 
     refusal = (_delegation_refusal(agent_name) or pack_only_refusal(agent_name)
                or retired_refusal(agent_name))
     if refusal:
         return refusal
+    # RSA-3 row D: a run with no record starts no retired specialist either. Nobody reads
+    # the answer of a background read, so this starts none and names the tool that waits.
+    if _handoff_retired(agent_name):
+        return ("Not run. This work does not run in the background. For a question about "
+                "records, use call_agent.")
 
     # Capture the parent tier now (the detached task runs after we return).
     _parent_model = _parent_run_model()
