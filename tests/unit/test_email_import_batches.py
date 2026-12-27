@@ -413,6 +413,40 @@ async def test_each_stream_takes_the_window_and_a_resume_point() -> None:
     assert len(got) == 21 - 9
 
 
+async def test_a_folder_list_that_fails_fails_the_import() -> None:
+    """EM-T6h (task 6919). Else the import ends as done with no mail of the
+    member's own folders."""
+    graph = _FakeGraph(_interleaved(T0, 2, _THREE))
+    p = _outlook(graph, ("F-user",))
+    p._folder_list_failures = [503]
+    with pytest.raises(RuntimeError, match="folder list"):
+        await _collect(p.import_batches(since=FLOOR))
+    p.list_folders.side_effect = ConnectionError("dropped")
+    with pytest.raises(ConnectionError):
+        await _collect(p.import_batches(since=FLOOR))
+    assert graph.pages == [] and p.import_folders == frozenset()
+
+
+async def test_the_import_names_the_folders_that_gave_mail() -> None:
+    """EM-T6h. A shared name, an empty folder and a folder that is gone stay
+    out, and so does each own folder when a part of the list is missing."""
+    graph = _FakeGraph(_interleaved(T0, 2, ("inbox", "sentitems", "F-a", "F-b", "F-c")))
+    p = _outlook(graph)
+
+    def _folder(fid: str, name: str, kind: str = "user") -> EmailFolder:
+        return EmailFolder(provider_folder_id=fid, name=name, type=kind)
+
+    p.list_folders.return_value = [
+        _folder("F-a", "Own"), _folder("F-b", "Twin"), _folder("F-c", "twin"),
+        _folder("gone", "Gone"), _folder("s1", "Sent Items", "system"),
+        _folder("s2", "Sent Items", "system")]
+    await _collect(p.import_batches(since=FLOOR))
+    assert p.import_folders == {"inbox", "own"}
+    p._folder_list_failures, p._folder_list_partial = [403], True
+    await _collect(p.import_batches(since=FLOOR))
+    assert p.import_folders == {"inbox"}
+
+
 async def test_a_move_out_of_a_folder_during_the_import_loses_no_message() -> None:
     """The case of the reviewer probe. A ``$skip`` link shifts when the member
     moves a message out of the inbox, and the message at the page edge was

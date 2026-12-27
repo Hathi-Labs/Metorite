@@ -125,9 +125,11 @@ OWNER_FILES: dict[str, str] = {
 #: ``("reply_to_email_id",)``. Review of 8967bc7b gave the record and the spend
 #: a time limit (``_PLAIN_CARD_TIMEOUT_S``). A timeout gives None or nothing,
 #: as a fault does, so the entry stays as it was.
-#: Task 6919 (2026-12-27) turned Hard resync off in ``sync_account``. It answers
-#: fixed words there, and a full resync still answers a count. So it stays
-#: ``False``.
+#: Task 6919 (2026-12-27) turned Hard resync off in ``sync_account``, and
+#: EM-T6h brought it back after a card. It answers fixed words, or the reason of
+#: the gateway, which is one of the fixed texts of ``hard_resync``. The card
+#: takes the lines of ``hard_resync.confirm_lines``, which hold a date and no
+#: word of a mail. So it stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -157,7 +159,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "6920a665caefa8a64851cb5f913579097f83c0519ffe26169fdf4a4706dd5b46",
         (EA, "sync_account"):
-            "44faa5ca8c240f9ef4544d11a700e2747d08cab0ad4966f089c7ff18e4527699",
+            "3b94ac94d29d935cf7fb926c89ffd58b911f0fd6dab757a4ad6064d915bca5c9",
         (EA, "update_account"):
             "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
         (EA, "update_assistant_settings"):
@@ -191,7 +193,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "0b20e7c8def2c22b3268f71f6eb6212024c9869155cd183c6c5da782ce1b274d",
         (EA, "sync_account"):
-            "b6337c4bdcf5c9348acd6ab2a2859dabb919155bc42d64877b967609217983f4",
+            "1d50a8079c4169c1c545bd9b404c9d8d76ee0f958411cf96083c5f92d7c0c9d6",
         (EA, "update_account"):
             "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
         (EA, "update_assistant_settings"):

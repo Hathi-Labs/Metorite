@@ -84,6 +84,7 @@ class DatedImap:
         self.flags: dict[str, str] = {}
         self.deleted: set[tuple[str, int]] = set()
         self.refused: set[str] = set()
+        self.refusal = b"no permission"
         self.selected = "INBOX"
         self.selects: list[str] = []
         self.fetched_full: list[list[int]] = []
@@ -107,7 +108,7 @@ class DatedImap:
     def select(self, name: str, readonly: bool = False):
         self.selects.append(name.strip('"'))
         if name.strip('"') in self.refused:
-            return ("NO", [b"no permission"])
+            return ("NO", [self.refusal])
         self.selected = name.strip('"')
         return ("OK", [str(len(self.boxes[self.selected])).encode()])
 
@@ -331,6 +332,20 @@ async def test_a_folder_that_will_not_open_leaves_the_inbox_import() -> None:
     server.refused = {"Sent"}
     got = _flat(await _collect(_provider(server).import_batches(None)))
     assert [m.folder for m in got] == ["INBOX"]
+
+
+@pytest.mark.parametrize("answer", [b"[INUSE] busy", b"[UNAVAILABLE] later"])
+async def test_a_folder_that_refuses_for_now_fails_the_import(answer) -> None:
+    """EM-T6h (task 6919). Else the import ends as done with no Sent mail."""
+    server = DatedImap([_ago(1)], Sent=[_ago(2)])
+    server.refused, server.refusal = {"Sent"}, answer
+    box = _provider(server)
+    with pytest.raises(RuntimeError, match="Cannot select the sent folder"):
+        await _collect(box.import_batches(None))
+    assert box.import_folders == frozenset()
+    server.refused = set()
+    assert len(_flat(await _collect(box.import_batches(None)))) == 2
+    assert box.import_folders == {"inbox", "sent"}
 
 
 async def test_a_uidvalidity_change_of_sent_alone_loses_no_mail() -> None:

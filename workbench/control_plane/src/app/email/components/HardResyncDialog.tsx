@@ -21,6 +21,18 @@ interface Asked {
   failure: string | null;
 }
 
+/** The words of the dialog, and whether the member can say yes. It says yes
+ *  only on the lines of the gateway, never on words of its own. */
+export function hardResyncWords(
+  plan: HardResyncPlan | null,
+  failure: string | null,
+): { body: string; canConfirm: boolean } {
+  if (plan?.allowed && plan.lines.length > 0) return { body: plan.lines.join("\n\n"), canConfirm: true };
+  if (plan) return { body: "This mailbox cannot have a Hard resync now.", canConfirm: false };
+  if (failure) return { body: "Could not read what a Hard resync does to this mailbox.", canConfirm: false };
+  return { body: "Reading what a Hard resync does to this mailbox…", canConfirm: false };
+}
+
 export function HardResyncDialog({
   accountId,
   onStarted,
@@ -54,13 +66,7 @@ export function HardResyncDialog({
   const mine = asked && (accountId === null || asked.accountId === accountId) ? asked : null;
   const plan = mine?.plan ?? null;
   const failure = mine?.failure ?? null;
-  const body = plan
-    ? plan.allowed
-      ? plan.lines.join("\n\n")
-      : "This mailbox cannot have a Hard resync now."
-    : failure
-      ? "Could not read what a Hard resync does to this mailbox."
-      : "Reading what a Hard resync does to this mailbox…";
+  const { body, canConfirm } = hardResyncWords(plan, failure);
 
   const confirm = async () => {
     if (!accountId || busy) return;
@@ -83,7 +89,7 @@ export function HardResyncDialog({
       confirmLabel="Delete and read again"
       icon="Eraser"
       busy={busy}
-      confirmDisabled={!plan?.allowed}
+      confirmDisabled={!canConfirm}
       defaultFocus="cancel"
       onConfirm={() => void confirm()}
       onCancel={() => {

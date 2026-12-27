@@ -2288,7 +2288,8 @@ class OutlookProvider(BaseEmailProvider):
         if strict and any(code not in _ABSENT_STATUSES
                           for code in self._folder_list_failures):
             raise RuntimeError("a part of the Outlook folder list did not answer")
-        self._folders_not_read = set()
+        system = [canonical_folder(f.name) for f in folders if f.type == "system"]
+        self._folders_not_read = {n for n in system if system.count(n) > 1}
         out: list[tuple[str, str]] = []
         for f in folders:
             if f.type == "system":
@@ -2618,13 +2619,17 @@ class OutlookProvider(BaseEmailProvider):
     def _folders_with_mail(
         self, tried: list[str], streams: list[_FolderStream],
     ) -> frozenset[str]:
-        """``import_folders`` of this import (WS-17 EM-T6h). A name that two
-        folders share is not in it, because one of them can be the folder that
-        did not open or that the import never reads."""
+        """``import_folders`` of this import (WS-17 EM-T6h), in lower case. A
+        name that two folders share is not in it, because one of them can be
+        the folder that did not open or that the import never reads. With a
+        part of the folder list missing, no folder of the member is in it."""
+        names = [name.lower() for name in tried]
+        skipped = {name.lower() for name in self._folders_not_read}
         return frozenset(
             name for s in streams if s.buffer
-            for name in [s.canonical or s.folder]
-            if tried.count(name) == 1 and name not in self._folders_not_read)
+            and not (s.canonical and self._folder_list_partial)
+            for name in [(s.canonical or s.folder).lower()]
+            if names.count(name) == 1 and name not in skipped)
 
     async def _read_page(
         self, stream: _FolderStream, size: int, *,

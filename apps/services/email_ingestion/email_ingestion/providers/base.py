@@ -1021,7 +1021,7 @@ class BaseEmailProvider(ABC):
     #: the folder. Only Gmail does (WS-17 EM-T6h).
     import_reads_all: bool = False
 
-    #: The stored folder names that the last :meth:`import_batches` found mail
+    #: The stored folder names, in lower case, that the last :meth:`import_batches` found mail
     #: in, once it gave its first batch (WS-17 EM-T6h). A Hard resync deletes
     #: the mail of these folders only. So a folder that did not open, that was
     #: empty, or whose name two folders share stays out. A provider with
