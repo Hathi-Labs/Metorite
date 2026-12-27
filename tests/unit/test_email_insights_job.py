@@ -4398,12 +4398,13 @@ class TestAFileThatTheReaderCouldNotFinish:
 
     def test_the_stops_of_the_process_are_bounded(self, monkeypatch):
         monkeypatch.setattr(job, "_reader_stops", {})
-        for n in range(1_000):
+        for n in range(999):
             job._note_stop(str(n))
         job._note_stop("0")  # A new stop of an old file.
+        job._note_stop("full")
         job._note_stop("new")
         assert len(job._reader_stops) == 1_000
-        assert "1" not in job._reader_stops and {"0", "2", "new"} <= set(job._reader_stops)
+        assert "1" not in job._reader_stops and {"0", "2", "full", "new"} <= set(job._reader_stops)
 
     @pytest.mark.parametrize("at", ["body", "close", "screen", "model"])
     async def test_an_error_at_the_end_of_the_wait_closes_nothing(self, r, monkeypatch, at):
