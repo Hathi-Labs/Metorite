@@ -13748,7 +13748,7 @@ _TOOLS = [
 #: (``_card_refusal``, or ``request_confirmation`` in the send tools) before
 #: its first write. A branch that writes nothing asks none: a dry run of the
 #: rules, a preview of ``auto_categorize_inbox``, a draft that only shows in
-#: the chat, a digest preview, a sync without a purge, a pause of a rule, a
+#: the chat, a digest preview, a sync that loads no older mail, a pause of a rule, a
 #: settings change that turns no write on. With no card channel each one
 #: answers ``_NO_CARD_CHANNEL`` and writes nothing.
 #: Fence: ``tests/unit/test_email_agent_write_cards.py``.
