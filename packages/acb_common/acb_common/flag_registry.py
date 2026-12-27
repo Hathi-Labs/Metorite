@@ -1947,6 +1947,24 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_decisions.py.
     decisions_orgs: str = ""
 
+    # ── Join a company by its mail domain (WS-SGN SGN-3, signin_and_joining.md
+    #    §4.2 and §7) ─────────────────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an owner sees "Who can join" on Settings, and the join
+    # of SGN-4 can list the company. Off, `/admin/organization/domain-join`
+    # answers 404, and a claim that is on opens the company to nobody. `*` also
+    # works while signup is on: a new company is the first user of the join.
+    # ⚠️ Two conditions before a flip on a box. `SIGNIN_LANDING_ENABLED` is on
+    # first, because the claim trusts the address of the session, and only the
+    # landing proves it. SGN-4 is live first, or the control promises a join
+    # that does not work. The one reader is `acb_common.domain_join_flag`. A
+    # SIGHUP reload applies a change. It decides who becomes a member, so only
+    # the owner flips it, and Ishaan for Aroh.
+    # Fences: tests/unit/test_organization_domain_route.py and
+    # tests/unit/test_flag_reload.py.
+    domain_join_orgs: str = ""
+
     # RX-5: DUE_PUSH_ORGS lists the org ids whose members get the morning
     # summary push of due tasks. `*` opens every org. Empty opens none. It
     # reaches a real person, so a flip in production is the owner's. Reader:
@@ -4308,6 +4326,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     crm_module_reread_orgs
     crm_note_search_orgs
     decide_feature_modes
+    domain_join_orgs
     due_push_orgs
     fleet_playbook_orgs
     foreman_map_orgs

@@ -1418,6 +1418,18 @@ nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
 needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
 `CRM_DECIDE_ORGS`.
 
+`DOMAIN_JOIN_ORGS` opens the join of a company by its mail domain
+(`signin_and_joining.md` §4.2 and §7, SGN-3). For a listed org, an owner sees
+"Who can join" on Settings, and the join of SGN-4 can list the company. `*`
+lists every org, and the default is empty. Empty means that
+`/admin/organization/domain-join` answers 404. A claim that is on then opens
+the company to nobody. The one reader is `acb_common.domain_join_flag`.
+
+A reload applies a change to `DOMAIN_JOIN_ORGS`. Turn `SIGNIN_LANDING_ENABLED`
+on first, because the claim trusts the address of the session. SGN-4 must be
+live first too. The flip stays OWNER-GATE (`enforcement-flip`), and it needs
+the answer of the owner (`OWNER_ONLY_FLAGS`).
+
 `EMAIL_APPROVAL_ASK_ORGS` turns on the approval mark of a Needs Reply thread
 (`email_app_master_plan.md` §26, task 6425). For each listed org, the `decide`
 request of the thread status also asks whether the mail asks the owner to
@@ -2287,6 +2299,10 @@ server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
+Task 6815 (item 38): in the member's own WhatsApp turn, the reads of mail and of a
+connected system work together. Each change stays blocked there. It needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`.
+
 PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
@@ -2490,8 +2506,10 @@ asks it at the start of each run, so a reload applies to the next run. The route
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
-tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
-pack is off, or where the member has an MCP server or an API connection. Any
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
+pack is off, its module does not load, a covered org, or the member has an MCP server or an API
+connection. A check of the last case that fails counts as yes. With `PERM_READ_GRANT_ORGS`
+and `WHATSAPP_ASSISTANT_NATIVE_UI` on too, the last case does not keep it (task 6815). Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before

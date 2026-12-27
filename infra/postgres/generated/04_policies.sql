@@ -883,6 +883,17 @@ CREATE POLICY org_settings_tenant_isolation ON org_settings
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE organization_domain ENABLE ROW LEVEL SECURITY;
+ALTER TABLE organization_domain FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS organization_domain_tenant_isolation ON organization_domain;
+CREATE POLICY organization_domain_tenant_isolation ON organization_domain
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+-- organization_domain: any session reads it, and only the bound tenant writes it.
+DROP POLICY IF EXISTS organization_domain_open_read ON organization_domain;
+CREATE POLICY organization_domain_open_read ON organization_domain FOR SELECT USING (true);
+
 ALTER TABLE pending_actions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pending_actions FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS pending_actions_tenant_isolation ON pending_actions;
