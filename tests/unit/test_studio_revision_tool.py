@@ -24,7 +24,7 @@ and path against the REAL router. The twin on a real database is
 * M8. ``_rev_fail``: another sentence when the id is an app of another member.
   ``test_each_404_reads_the_same_and_shows_no_card`` goes red.
 * M9. ``tool_packs.FOLLOWS``: add ``studio-history``.
-  ``test_the_tool_is_the_one_tool_of_a_dark_pack`` goes red.
+  ``test_the_tool_is_in_a_dark_pack`` goes red.
 * M10. ``_rev_revert``: drop the ``writable`` check.
   ``test_a_member_with_no_code_right_gets_the_refusal_and_no_card`` goes red.
 * M11. ``_rev_revert``: drop the ``done.status >= 500`` branch.
@@ -239,10 +239,10 @@ def _said(out: dict[str, Any]) -> str:
 # -- 1. Shape ------------------------------------------------------------------
 
 
-def test_the_tool_is_the_one_tool_of_a_dark_pack() -> None:
+def test_the_tool_is_in_a_dark_pack() -> None:
     owners = [s for s, fam in sf.SKILL_FAMILIES.items() if "studio_revisions" in fam["tools"]]
     assert owners == ["studio-history"]
-    assert [fn.__name__ for fn in st.STUDIO_HISTORY_TOOLS] == ["studio_revisions"]
+    assert [fn.__name__ for fn in st.STUDIO_HISTORY_TOOLS] == ["studio_revisions", "studio_backups"]
     assert "studio-history" not in tp.FOLLOWS and "studio-history" not in tp.CODE_FIRST_FOLLOWS
     assert "studio-history" not in tp.with_followers({"studio", "studio-more"})
     assert tp.PACKS["studio-history"].surface_slugs == ()
@@ -272,8 +272,9 @@ def test_the_two_rows_are_covered_and_the_debt_went_down() -> None:
         assert cp.COVERED[row] == "studio_revisions" and row not in cp.DEBT
     # BRAIN-4a paid both (13 to 11). STU-ART-4 (task 6547) then added the delete of a graphic (11 to 12, task 6705).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
-    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (12 to 14, task 6698).
-    assert cp.DEBT_CEILING["studio"] <= 14
+    # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
+    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (10 to 12, task 6698).
+    assert cp.DEBT_CEILING["studio"] <= 15
 
 
 @pytest.mark.parametrize("words", [

@@ -55,7 +55,8 @@ from tests.unit.test_pack_requests import REQUESTS
 ORG = "0a0a0a0a-0000-4000-8000-00000000f4a1"
 OTHER = "0a0a0a0a-0000-4000-8000-00000000f4b1"
 PA = "projects-assistant"
-TOOLS = ("agent_places", "agent_sessions", "start_agent", "stop_agent")
+TOOLS = ("agent_places", "agent_sessions", "start_agent", "stop_agent", "stopped_agents",
+         "restart_agents")
 #: The ``TOOL_PACKS`` lines of a box: each one, the parent, the pack by name.
 LISTS = ("*", "projects", "projects,projects-agents", "projects-agents")
 #: Each turn that a member may write: the cues of the new pack, and a request for

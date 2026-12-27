@@ -401,7 +401,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       }
       // The member can have another record open by now, so the title names this one.
       setNotice({ tone: "error", title: [nameOf(before), current ? "changed. Check it, then try again." : "is not in the app any more"].join(" "),
-        text: [current ? ["Another member changed this", what, "after you opened it."].join(" ") : ["The store does not hold this", what, "now."].join(" "),
+        text: [current ? ["This", what, "changed after you opened it."].join(" ") : ["The store does not hold this", what, "now."].join(" "),
           "Nothing is saved.", lost].filter(Boolean).join(" ") });
       void load();
       return false;

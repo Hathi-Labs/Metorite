@@ -101,6 +101,7 @@ function button(view: ReactNode, mark: string) {
 const salesforceRow = {
   id: "c-sf",
   provider: "api:salesforce",
+  label: "Salesforce",
   owning_app: "integrations",
   kind: "api",
   status: "connected",

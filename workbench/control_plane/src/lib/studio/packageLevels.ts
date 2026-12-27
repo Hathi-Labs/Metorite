@@ -1,6 +1,6 @@
 /**
  * The levels of the fields of a manifest, and who reads a sensitive field (SHARE-2c-2). The twin of `package_levels`,
- * `readers`, `opened`, `more_roles` and `closed_objects` of `studio_sensitivity.py`. Pure, and it never throws on a value of another shape.
+ * `readers`, `opened`, `more_roles`, `chat_opened` and `closed_objects` of `studio_sensitivity.py`. Pure, and it never throws on a value of another shape.
  *
  * The level of a formula, a roll-up or a lookup is the highest of the fields that it reads. A level that a manifest
  * leaves out stays, so `stored` holds the levels of the server. Fences: `manifestDiff.test.ts` and `draftProblems.test.ts`.
@@ -12,6 +12,8 @@ export type Levels = Record<string, Record<string, string>>;
 const RANK = ["normal", "personal", "restricted"];
 /** The role of a right that each member who reaches the app holds. The twin of `EVERY`. */
 export const EVERY = "*";
+/** The role of a right to the AI chat that only two roles or more give together. The twin of `MORE`. */
+export const MORE = "+";
 
 const isObject = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
 const list = (v: unknown): Raw[] => (Array.isArray(v) ? v.filter(isObject) : []);
@@ -91,8 +93,10 @@ function inputsOf(key: string, rules: Raw[]): Set<string> {
  * The one rule of who sees a field in the app, on a record that each grant of the member reads. Some role must show the
  * field, some role each field that a formula reads, and ONE role the whole source of a roll-up or a lookup. The door
  * decides it the same way. The twin of `_needs`. With `only`, it answers for those keys and no other.
+ * With `chat`, it answers for the AI chat: no restricted value goes there, and an open record type gives it no
+ * sensitive value.
  */
-function needsOf(rows: Raw[], levels: Levels, only?: Map<string, string[]>): Needs {
+function needsOf(rows: Raw[], levels: Levels, only?: Map<string, string[]>, chat = false): Needs {
   const level = (name: string, key: string) => rankOf(at(at(levels, name), key));
   const objects = new Map(rows.map((o) => {
     const name = str(o.name);
@@ -103,7 +107,7 @@ function needsOf(rows: Raw[], levels: Levels, only?: Map<string, string[]>): Nee
       return { role: str(g.role), all: g.read === "all", hides };
     });
     // An open record type shows no restricted field to a member.
-    const shut = (k: string) => grants === null && level(name, k) > 1;
+    const shut = (k: string) => (chat ? level(name, k) > (grants === null ? 0 : 1) : grants === null && level(name, k) > 1);
     return [name, { rules, grants, shut }] as const;
   }));
   const whole = (source: string, keys: string[]): Set<string> => {
@@ -133,12 +137,12 @@ const shows = (needs: Set<string>[], roles: readonly string[]): boolean => needs
  * and no role repeats a key of EVERY. A computed field shows only to a role that sees each value that fills it, as the
  * door decides it. An app with no level has no answer to give, so it costs one pass. The twin of `readers`.
  */
-export function readersOf(objects: unknown, levels: Levels): Map<string, Rights> {
+export function readersOf(objects: unknown, levels: Levels, chat = false): Map<string, Rights> {
   const rows = list(objects);
   const out = new Map<string, Rights>(rows.map((o) => [str(o.name), []]));
   const sensitive = sensitiveKeys(rows, levels);
   if (!sensitive) return out;
-  const needs = needsOf(rows, levels, sensitive);
+  const needs = needsOf(rows, levels, sensitive, chat);
   for (const role of [EVERY, ...rolesOf(rows)]) for (const [name, own] of needs) for (const [key, need] of own) {
     if (shows(need, role === EVERY ? [] : [role]) && (role === EVERY || !shows(need, []))) out.get(name)!.push({ role, key });
   }
@@ -151,20 +155,49 @@ export function readersOf(objects: unknown, levels: Levels): Map<string, Rights>
  * member can hold is each role out of one need of `before` that nobody of them fills, less each role that reads the
  * field alone now, because that one has its own line. So it is exact. The twin of `more_roles`.
  */
-export function moreRolesOf(before: unknown, was: Levels, after: unknown, now: Levels): Set<string> {
+export function moreRolesOf(before: unknown, was: Levels, after: unknown, now: Levels, chat = false): Set<string> {
   const out = new Set<string>();
   const rows = list(after);
   const roles = rolesOf(rows);
   const sensitive = sensitiveKeys(rows, now);
   if (!sensitive || roles.length < 2) return out;
-  const old = needsOf(list(before), was);
-  for (const [name, own] of needsOf(rows, now, sensitive)) for (const [key, need] of own) {
+  const old = needsOf(list(before), was, undefined, chat);
+  // For the AI chat, only a member who read the field in the app before: no line of the app names that one.
+  // A role that only `before` names counts there: it gave the app right, and it gives nothing now.
+  const inApp = chat ? needsOf(list(before), was) : null;
+  const gone = rolesOf(list(before)).filter((r) => !roles.includes(r));
+  for (const [name, own] of needsOf(rows, now, sensitive, chat)) for (const [key, need] of own) {
     if (shows(need, [])) continue;
     const rest = roles.filter((r) => !shows(need, [r]));
-    const had = old.get(name)?.get(key) ?? [new Set<string>()];
-    if (had.some((q) => !q.has(EVERY) && shows(need, rest.filter((r) => !q.has(r))))) out.add(JSON.stringify([name, key]));
+    const nobody = [new Set<string>()];
+    if ((old.get(name)?.get(key) ?? nobody).some((q) => {
+      const most = rest.filter((r) => !q.has(r));
+      return !q.has(EVERY) && shows(need, most) && (inApp === null || shows(inApp.get(name)?.get(key) ?? nobody, [...most, ...gone.filter((r) => !q.has(r))]));
+    })) out.add(JSON.stringify([name, key]));
   }
   return out;
+}
+
+/** The rights of `after` that no right of `before` gave. The twin of `opened`. */
+export function openedOf(before: Rights, after: Rights): Rights {
+  const had = new Set(before.map((p) => `${p.role} ${p.key}`));
+  return after.filter((p) => !had.has(`${p.role} ${p.key}`) && !had.has(`${EVERY} ${p.key}`));
+}
+
+/**
+ * Task 6886. The sensitive fields that the AI chat of a member reads in `after` and not in `before`, by record type, when
+ * no line of `openedOf` says that the role reads the field now. The first `access` of an open record type does that to a
+ * personal field. `MORE` stands for a member with more than one role. The twin of `chat_opened`.
+ */
+export function chatOpenedOf(before: unknown, was: Levels, after: unknown, now: Levels): Map<string, Rights> {
+  const [appWas, appNow, chatWas, chatNow] = [readersOf(before, was), readersOf(after, now), readersOf(before, was, true), readersOf(after, now, true)];
+  const both = [...moreRolesOf(before, was, after, now, true)].map((r) => JSON.parse(r) as [string, string]);
+  return new Map([...chatNow].map(([name, rights]) => {
+    const said = openedOf(appWas.get(name) ?? [], appNow.get(name) ?? []);
+    const fresh = openedOf(chatWas.get(name) ?? [], rights)
+      .filter((p) => !said.some((q) => q.key === p.key && (q.role === p.role || q.role === EVERY)));
+    return [name, [...fresh, ...both.filter(([o]) => o === name).map(([, key]) => ({ role: MORE, key }))]];
+  }));
 }
 
 /**

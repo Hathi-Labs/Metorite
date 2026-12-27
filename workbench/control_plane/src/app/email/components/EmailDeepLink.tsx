@@ -19,6 +19,18 @@
  * "Open in inbox" opens the mail first and then pushes the link
  * (`EmailToolCards.tsx`), so the query trigger skips an id it handled.
  *
+ * It also reads `/email?account=<id>`, the Reconnect link of My Day (OB-16a).
+ * The store reads that name on its first load only, so a member with a mailbox
+ * in view came to the wrong one. The store writes the name of the mailbox in
+ * view into the address, so the reader asks the address of now, never an old
+ * render of it.
+ *
+ * A click on such a link also sends `cc-email-inbox`, so the page leaves an open
+ * scene and shows the inbox, where the Reconnect button is. Only the click can do
+ * that: the store writes the same query on each switch by hand, and the query does
+ * not change when the mailbox is already in view. The bell announces its clicks
+ * (`ShellBell.tsx`), as the chat does.
+ *
  * `page.tsx` mounts it inside `<Suspense>`, the boundary `useSearchParams`
  * needs, so the rest of the page still renders on the server.
  * Fences: `lib/emailLink.test.ts` and `e2e/email-deep-link.spec.ts`.
@@ -29,7 +41,7 @@ import { useSearchParams } from "next/navigation";
 
 import { IN_APP_LINK_EVENT, announcedHref } from "@/lib/inAppLink";
 
-import { emailIdFromSearch } from "../lib/emailLink";
+import { accountToOpen, emailIdFromSearch, mailboxNamed } from "../lib/emailLink";
 import { useEmailStore } from "../lib/emailStore";
 
 export function EmailDeepLink({ ready }: { ready: boolean }) {
@@ -55,6 +67,15 @@ export function EmailDeepLink({ ready }: { ready: boolean }) {
     open(id);
   }, [ready, id, open]);
 
+  const account = params.get("account");
+  useEffect(() => {
+    if (!ready || !account) return;
+    const now = new URLSearchParams(window.location.search);
+    if (now.get("account") !== account) return;
+    const box = accountToOpen(now, useEmailStore.getState());
+    if (box) useEmailStore.getState().selectAccount(box);
+  }, [ready, account]);
+
   // Each click on a chat link, the same link again included.
   useEffect(() => {
     const onLink = (e: Event) => {
@@ -68,7 +89,12 @@ export function EmailDeepLink({ ready }: { ready: boolean }) {
       }
       if (url.pathname !== "/email") return;
       const mail = emailIdFromSearch(url.searchParams);
-      if (mail) open(mail);
+      if (mail) return open(mail);
+      const store = useEmailStore.getState();
+      if (!mailboxNamed(url.searchParams, store.accounts)) return;
+      const box = accountToOpen(url.searchParams, store);
+      if (box) store.selectAccount(box);
+      window.dispatchEvent(new CustomEvent("cc-email-inbox"));
     };
     window.addEventListener(IN_APP_LINK_EVENT, onLink);
     return () => window.removeEventListener(IN_APP_LINK_EVENT, onLink);

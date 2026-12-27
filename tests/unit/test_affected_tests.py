@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -435,13 +436,101 @@ def test_gate_an_env_guard_name_that_exists_is_full(tmp_path: Path) -> None:
     assert _gate_flag(root, [_GUARD], case)["full"] is True
 
 
+def _edited(path: str, base: str, old: str, new: str) -> tuple[str, dict]:
+    """A diff and the two texts of `path`, with one block of lines replaced."""
+    import difflib
+
+    assert base.count(old) == 1
+    head = base.replace(old, new)
+    body = "".join(difflib.unified_diff(base.splitlines(True), head.splitlines(True), "a", "b", n=0))
+    return f"diff --git a/{path} b/{path}\n{body}", {path: (base, head)}
+
+
 def test_gate_a_modified_line_in_settings_is_full(tmp_path: Path) -> None:
     root = _flag_repo(tmp_path)
-    case = _flag_case('    new_thing_orgs: str = ""')
-    diff = case[0].replace("@@ -3,0 +4,1 @@\n", "@@ -3 +4 @@\n-    model_config = 1\n")
-    out = _gate_flag(root, [_SETTINGS], (diff, case[1]))
+    case = _edited(_SETTINGS, _SETTINGS_BASE, "    model_config = 1\n", '    new_thing_orgs: str = ""\n')
+    out = _gate_flag(root, [_SETTINGS], case)
     assert out["full"] is True
     assert any("settings.py" in r for r in out["reasons"])
+
+
+_LISTED = """class FlagRegistry:
+    # The old one.
+    old_orgs: str = ''
+    # Beside the new thing.
+    new_thing_orgs: str = ''
+
+
+OWNER_ONLY_FLAGS: frozenset[str] = frozenset(\"\"\"
+    old_orgs
+\"\"\".split())
+"""
+
+
+def test_gate_a_comment_of_a_flag_selects_the_tests_that_name_it_and_no_reader(tmp_path: Path) -> None:
+    """Task 3073. 15 of 300 commits of main changed only a comment here, and each went FULL."""
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    _write(root, "packages/pkg/pkg/reader.py", 'v = getattr(settings, "new_thing_orgs", "")\n')
+    _write(root, "tests/unit/test_reader_user.py", "import pkg.reader\n")
+    _write(root, "tests/unit/test_reads_registry.py", 'P = "acb_common/flag_registry.py"\n')
+    _write(root, "tests/unit/test_old_one.py", 'X = "OLD_ORGS"\n')
+    case = _edited(_REGISTRY, _LISTED, "    # Beside the new thing.\n", "    # It is on now.\n    # Two lines.\n")
+    out = _gate_flag(root, [_REGISTRY], case)
+    assert out["full"] is False, out["reasons"]
+    got = {f.rsplit("/", 1)[-1] for f in out["files"]}
+    assert {"test_flag_reader.py", "test_reads_registry.py", "test_settings_x.py", "test_other.py"} <= got
+    assert not {"test_reader_user.py", "test_old_one.py", "test_unrelated.py"} & got
+
+
+def test_gate_a_flag_that_joins_or_leaves_a_list_selects_its_tests_and_its_readers(tmp_path: Path) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    _write(root, "packages/pkg/pkg/reader.py", 'v = getattr(settings, "new_thing_orgs", "")\n')
+    _write(root, "tests/unit/test_reader_user.py", "import pkg.reader\n")
+    both = _LISTED.replace("    old_orgs\n", "    new_thing_orgs\n    old_orgs\n")
+    for base, old, new in (
+        (_LISTED, "    old_orgs\n", "    new_thing_orgs\n    old_orgs\n"),
+        (both, "    new_thing_orgs\n    old_orgs\n", "    old_orgs\n"),
+    ):
+        out = _gate_flag(root, [_REGISTRY], _edited(_REGISTRY, base, old, new))
+        assert out["full"] is False, out["reasons"]
+        assert {"tests/unit/test_flag_reader.py", "tests/unit/test_reader_user.py"} <= set(out["files"])
+
+
+@pytest.mark.parametrize("old, new", [
+    ("    old_orgs: str = ''\n", "    old_orgs: str = '*'\n"),  # a default
+    ("    old_orgs: str = ''\n", ""),  # a flag that goes
+    ('    new_thing_orgs: str = \'\'\n', "    new_thing_orgs: str = ''\n    def f(self): return 1\n"),
+    ("OWNER_ONLY_FLAGS: frozenset[str]", "OWNER_FLAGS: frozenset[str]"),  # a list with a new name
+    ('""".split())', '""".upper().split())'),
+    ("class FlagRegistry:", "class FlagRegistry(Base):"),
+    ("    # The old one.\n", "    # The old one.\n    model_config: str = 'x'\n"),
+    ("    # The old one.\n", "    # The old one.\n    broken(\n"),  # does not parse
+])
+def test_gate_any_other_edit_of_the_flag_registry_is_full(tmp_path: Path, old: str, new: str) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    assert _gate_flag(root, [_REGISTRY], _edited(_REGISTRY, _LISTED, old, new))["full"] is True
+
+
+def test_gate_another_mode_of_a_flag_file_is_full(tmp_path: Path) -> None:
+    root = _flag_repo(tmp_path)
+    _write(root, _REGISTRY, _LISTED)
+    diff = f"diff --git a/{_REGISTRY} b/{_REGISTRY}\nold mode 100644\nnew mode 100755\n"
+    assert _gate_flag(root, [_REGISTRY], (diff, {_REGISTRY: (_LISTED, _LISTED)}))["full"] is True
+
+
+def test_gate_a_flag_beside_another_acb_common_file_has_the_rules_of_that_file(tmp_path: Path) -> None:
+    """The other file was FULL by its prefix once. CIV-33c-3 gave it rules of its own."""
+    root = _flag_repo(tmp_path)
+    other = "packages/acb_common/acb_common/leaflet.py"
+    _write(root, "packages/acb_common/acb_common/__init__.py", "")
+    _write(root, other, "X = 1\n")
+    _write(root, "tests/unit/test_leaflet.py", "from acb_common.leaflet import X\n")
+    out = _gate_flag(root, [_SETTINGS, other], _flag_case('    new_thing_orgs: str = ""'))
+    assert out["full"] is False, out["reasons"]
+    assert {"tests/unit/test_leaflet.py", "tests/unit/test_flag_reader.py"} <= set(out["files"])
 
 
 def test_gate_a_line_that_is_not_a_field_is_full(tmp_path: Path) -> None:
@@ -1135,6 +1224,143 @@ def test_r8_files_finds_the_gate_the_variables_and_the_helper_users(tmp_path: Pa
         "tests/unit/test_via_helper.py",
         "tests/unit/test_via_module.py",
     ]
+
+
+_GATED_FILE = (
+    "import os\nimport pytest\n"
+    '_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL")\n'
+    'pytestmark = pytest.mark.skipif(not _URL, reason="no database")\n'
+    "_needs = [pytestmark]\n"
+    'on_windows = pytest.mark.skipif(os.name == "nt", reason="POSIX only")\n'
+    "GOOD = 'x'\n\n\n"
+    "def helper():\n    return GOOD\n\n\n"
+    "@pytest.fixture\ndef world():\n    if not _URL:\n        pytest.skip('no database')\n\n\n"
+    "@pytest.fixture\ndef live(world):\n    return world\n\n\n"
+    "@pytest.fixture(autouse=True)\ndef always(world):\n    return world\n\n\n"
+    # A line separator inside a text does not move the lines that follow.
+    "ODD = '\u2028\u2028\u2028\u2028\u2028\u2028'\n"
+    "@pytestmark\nclass TestReal:\n    pass\n\n\n"
+    "def ring_a():\n    ring_b()\n    pytest.skip('x')\n\n\n"
+    "def ring_b():\n    ring_a()\n    return _URL\n\n\n"
+    "class TestPlain:\n    def test_a(self):\n        assert _URL or True\n"
+)
+
+
+@pytest.mark.parametrize("body", [
+    # The fault of 2026-12-26: test_customer_console_ai_allowed.py.
+    "from tests.unit.test_gated import (  # noqa: F401\n    GOOD,\n    pytestmark,\n)\n",
+    "from tests.unit.test_gated import pytestmark as mark\n\n\n@mark\ndef test_a():\n    pass\n",
+    "from .test_gated import _needs\n\npytestmark = _needs\n",
+    "from tests.unit import test_gated as g\n\npytestmark = g.pytestmark\n",
+    "from . import test_gated\n\npytestmark = test_gated.pytestmark\n",
+    "import tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "from tests.unit.test_gated import world\n\n\ndef test_a(world):\n    pass\n",
+    "from tests.unit.test_gated import live\n\n\ndef test_a(live):\n    pass\n",
+    "from tests.unit.test_gated import live\n\npytestmark = pytest.mark.usefixtures('live')\n",
+    "from tests.unit.test_gated import always\n",
+    "from tests.unit.test_gated import TestReal\n",
+    # Task 6924: these are read without a parse first. A comment can hold a bracket.
+    "from tests.unit.test_gated import (  # noqa (the mark)\n    GOOD,  # a (text)\n    pytestmark,\n)\n",
+    "from tests.unit.test_gated import GOOD, \\\n    pytestmark\n",
+    "from tests.unit import (  # (all)\n    test_gated as g,\n)\n\npytestmark = g.pytestmark\n",
+    "try:\n    from tests.unit.test_gated import pytestmark\nexcept ImportError:\n    pass\n",
+    "from tests.unit.test_gated \\\n    import pytestmark\n",
+    "from \\\n    tests.unit.test_gated import pytestmark\n",
+    "from tests.unit.test_gated import \\\n    (GOOD,\n     pytestmark)\n",
+    "import os, tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "import os, \\\n    tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "import  tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "from . test_gated import pytestmark\n",
+    "from tests.unit . test_gated import pytestmark\n",
+    "from tests.unit.test_plain import X; from tests.unit.test_gated import pytestmark\n",
+    "from tests.unit.test_plain import (X); from tests.unit import (\n    test_gated as g)\npytestmark = g.pytestmark\n",
+    "# from tests.unit.test_plain import (\nfrom tests.unit.test_gated import pytestmark\n",
+    '"""Text.\n\nfrom tests.unit.test_plain import (\n"""\nfrom tests.unit.test_gated import pytestmark\n',
+    "if True: from tests.unit.test_gated import pytestmark\n",
+    "\ufefffrom tests.unit.test_gated import pytestmark\n",
+    # Two steps: the file between names no R8 mark.
+    "from tests.unit.test_between import passed_on\n\npytestmark = [passed_on]\n",
+    "from tests.unit.test_between import TestChild\n",
+    "from tests.unit.test_between import by_alias\n\nX = by_alias\n",
+    "from tests.unit.test_between import by_helper as pytestmark\n",
+    "from tests.unit.test_between import in_a_try\n\nX = in_a_try\n",
+    "from tests.unit._middle import passed_on as pytestmark\n",
+    # Two gates that call each other: the order of the search changes nothing.
+    "from tests.unit.test_gated import ring_a\n\nX = ring_a\n",
+    "from tests.unit.test_gated import ring_b\n\nX = ring_b\n",
+])
+def test_r8_files_follow_a_gate_that_another_test_file_holds(tmp_path: Path, body: str) -> None:
+    """Task 6892. The file skips with no database, so the release gate must run it."""
+    root = _r8_repo(tmp_path)
+    _write(root, "tests/unit/test_gated.py", _GATED_FILE)
+    _write(root, "tests/unit/test_between.py", (
+        "from tests.unit.test_gated import TestReal\n"
+        "from tests.unit.test_gated import pytestmark as passed_on\n\n\n"
+        "class TestChild(TestReal):\n    pass\n\n\n"
+        "from tests.unit import test_gated as w\nby_alias = w.pytestmark\n"
+        "from tests.unit._tenant_ladder import URL\n"
+        "by_helper = pytest.mark.skipif(not URL, reason='no database')\n"
+        "try:\n    in_a_try = w.pytestmark\nexcept ImportError:\n    in_a_try = None\n"
+    ))
+    _write(root, "tests/unit/_middle.py", "from tests.unit.test_gated import pytestmark as passed_on\n")
+    _write(root, "tests/unit/test_user.py", body)
+    assert "tests/unit/test_user.py" in sel.r8_files(root)
+
+
+@pytest.mark.parametrize("body", [
+    # A helper, a text and a plain class of an R8 file need no database.
+    "from tests.unit.test_gated import GOOD, helper\n",
+    "from tests.unit.test_gated import TestPlain\n",
+    # A gated fixture skips only the test that asks for it.
+    "from tests.unit.test_gated import live, world  # noqa: F401\n",
+    # This mark skips for another reason.
+    "from tests.unit.test_gated import on_windows\n",
+    "from tests.unit import test_gated as g\n\nX = g.helper()\n",
+    "from tests.unit.test_gone import pytestmark\n",
+    # Two files that import each other end the search.
+    "from tests.unit.test_loop import pytestmark\n",
+    "from tests.unit.test_broken import pytestmark\n",
+    "x = 'from tests.unit.test_gated import pytestmark'\n",
+])
+def test_r8_files_take_no_file_that_imports_no_gate(tmp_path: Path, body: str) -> None:
+    """Each file of the list costs time in the release, so a plain import adds none."""
+    root = _r8_repo(tmp_path)
+    _write(root, "tests/unit/test_gated.py", _GATED_FILE)
+    _write(root, "tests/unit/test_loop.py", "from tests.unit.test_user import pytestmark\n")
+    _write(root, "tests/unit/test_broken.py", "from tests.unit.test_gated import (\n")
+    _write(root, "tests/unit/test_user.py", body)
+    assert "tests/unit/test_user.py" not in sel.r8_files(root)
+
+
+def test_a_cut_import_does_not_hang_the_list() -> None:
+    """A bracket that never closes, with long comments after it (review of PR 5200)."""
+    body = "from tests.unit.test_x import (\n" + "    a,  # a long comment of some forty characters\n" * 5000
+    t = time.monotonic()
+    assert sel._imported_words(body) == {"test_x"}
+    assert time.monotonic() - t < 20
+
+
+def test_r8_files_parse_few_files(monkeypatch) -> None:
+    """Task 6924. A parse of each file that names a test helper took the list from 7 s to 19 s, and
+    a test that waits 30 s for the list went red on a slow runner. A count, because a clock is flaky."""
+    seen: list[sel._Gates] = []
+    real = sel._Gates.__init__
+    monkeypatch.setattr(sel._Gates, "__init__", lambda self, *a: (real(self, *a), seen.append(self))[0])
+    sel.r8_files()
+    [gates] = seen
+    assert len(gates.files) < len(gates.may_hold) / 4, "used_by parses files that import no gate"
+
+
+def test_r8_files_find_the_file_that_made_main_red() -> None:
+    """The real tree of 2026-12-26. PR 5150 named the variable in a docstring, so
+    this test takes the docstring away and the import must be enough."""
+    name = "tests/unit/test_customer_console_ai_allowed.py"
+    tests = sel._texts(sorted((sel.ROOT / sel.TESTS).glob("test_*.py")), sel.ROOT)
+    tests[name] = tests[name].replace("CUSTOMER_CONSOLE_DATABASE_URL", "")
+    found = re.compile("_DB_GATE|CUSTOMER_CONSOLE_DATABASE_URL|TENANT_LADDER_DATABASE_URL")
+    picked = {t for t, body in tests.items() if found.search(body)}
+    assert name not in picked
+    assert name in sel._imported_gate_users(tests, {}, picked, found)
 
 
 def test_r8_gate_files_leave_out_the_process_fences(tmp_path: Path) -> None:

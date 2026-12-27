@@ -25,7 +25,7 @@ pytest.importorskip("sqlalchemy")
 import httpx
 from acb_common.db import bind_tenant, release_tenant
 from acb_skills import attachment_ocr, attachment_tools
-from acb_skills.attachment_text import Extracted, ReaderBusy, ReaderStopped
+from acb_skills.attachment_text import Extracted, ReaderBusy, ReaderGaveUp, ReaderStopped
 from email_ingestion import storage
 from email_ingestion.persist import ATTACHMENT_UPSERT_BY_ID, attachment_params
 from email_ingestion.providers.base import ProviderFileRefused
@@ -375,6 +375,17 @@ async def test_r8_a_file_that_fails_gets_three_tries(box, monkeypatch) -> None:
     assert seen == [("failed", "reader_refused", 1), ("failed", "reader_stopped", 2),
                     ("failed", "reader_stopped", 3)]
     assert await _queue(w) == 0
+
+
+async def test_r8_a_slow_file_is_a_refusal_with_one_try(box, monkeypatch) -> None:
+    """The kind of MIQ-9r changes nothing here: the class and the try of before."""
+    w = box
+    att = _file(w, "a.pdf", "a1")
+    h.mailbox(monkeypatch, a1=b"%PDF")
+    _parse_gives(monkeypatch, ReaderGaveUp("Reading this file took too long, so I stopped."))
+    assert await _both(w) == "done"
+    row = h.text_row(w.p, att)
+    assert (row.status, row.error_class, row.tries) == ("failed", "reader_refused", 1)
 
 
 async def test_r8_a_file_that_failed_once_is_stored_on_the_next_try(box, monkeypatch) -> None:

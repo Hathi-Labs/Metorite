@@ -155,6 +155,7 @@ const DIRECT_ALLOWED: Record<string, { uses: number; kind: "skin" | "plumbing"; 
   "lib/studio/outsideKit/download.ts": { uses: 1, kind: "skin", why: "the brand key in the zip file name" },
   "app/integrations/lib/box.ts": { uses: 4, kind: "skin", why: "the default argument: the brand of this build (task 6275 converged the fork)" },
   "lib/connectBoxScripts.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build (task 6275)" },
+  "lib/foremanInstallFiles.ts": { uses: 2, kind: "skin", why: "the default argument: the brand of this build. A brand with another MCP address gets 404 (task 6829)" },
   "app/integrations/lib/connectorPairing.ts": { uses: 1, kind: "skin", why: "the default argument: the brand of this build" },
   "lib/compileArtifact.ts": { uses: 1, kind: "plumbing", why: "sets the variable to an empty string in an artifact bundle" },
   "lib/studio/frameBuild.ts": { uses: 1, kind: "plumbing", why: "sets the variable to an empty string in an artifact bundle" },

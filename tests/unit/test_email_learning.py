@@ -139,3 +139,67 @@ async def test_store_ai_draft_skips_empty() -> None:
     await m._store_ai_draft(db, "acc-1", "", "body")   # no thread id
     await m._store_ai_draft(db, "acc-1", "t1", "   ")  # blank body
     db.execute.assert_not_awaited()
+
+
+_BOX = "0a0a0a0a-0000-4000-8000-00000000000a"
+
+
+async def _mem0_writes(*memories: tuple[str, str], sender: str = "ann@acme.com",
+                       topic: str = "pricing") -> list[tuple[str, str]]:
+    """``(key, text)`` of each write to Mem0, after one sent reply taught the
+    ``(scope, content)`` pairs."""
+    res = MagicMock()
+    res.fetchone.return_value = SimpleNamespace(
+        draft_text="Dear Ann, thank you.", from_address={"email": sender},
+        body_text="Hi", snippet="", user_id="u@example.com")
+    db = AsyncMock()
+    db.execute.return_value = res
+    write = AsyncMock()
+    drafting = m.automation.drafting
+    with patch.object(drafting, "_tenant_session", bind_db(db)), \
+            patch.object(drafting, "_account_forms",
+                         AsyncMock(return_value=drafting._NO_FORMS)), \
+            patch.object(drafting, "_maybe_refresh_learned_style", AsyncMock()) as style, \
+            patch.object(drafting, "_llm_extract_reply_memories", AsyncMock(return_value=[
+                {"content": c, "kind": "FACT", "scope": s, "topic": topic}
+                for s, c in memories])), \
+            patch("acb_memory.add_memories_background", write):
+        await m._learn_from_sent(_BOX, "t1", "Hi Ann, the old price holds.")
+    # Each memory is in the table, and the run came to its end.
+    assert sum("INSERT INTO email_learned_patterns" in str(c.args[0])
+               for c in db.execute.await_args_list) == len(memories)
+    style.assert_awaited_once()
+    return [(c.args[0], c.args[1][0]["content"]) for c in write.await_args_list]
+
+
+@pytest.mark.parametrize("scope", ["SENDER", "DOMAIN", "TOPIC"])
+async def test_a_scoped_memory_never_goes_to_mem0(scope: str) -> None:
+    """Task 6903. Mem0 holds no scope, and the drafter finds its text by meaning
+    for any sender. So "offer the old price" for Ann would reach Dana."""
+    assert await _mem0_writes((scope, "Offer the old price.")) == []
+
+
+async def test_only_the_first_global_memory_goes_to_mem0() -> None:
+    """Mutation: write the first memory of any scope → Ann's price → red."""
+    assert await _mem0_writes(
+        ("SENDER", "Offer the old price."), ("GLOBAL", "Sign off with Vijay."),
+        ("GLOBAL", "Keep it short."),
+    ) == [(m.automation.drafting.email_memory_scope("u@example.com", _BOX),
+           "Email reply preference: Sign off with Vijay.")]
+
+
+@pytest.mark.parametrize(("scope", "sender", "topic", "resolved"), [
+    # At a free mail host a DOMAIN memory stays with its one person.
+    ("DOMAIN", "ann@gmail.com", "", "SENDER"),
+    # With no target the RESOLVED scope is GLOBAL, whatever the model said.
+    ("DOMAIN", "", "", "GLOBAL"),
+    ("SENDER", "", "", "GLOBAL"),
+    ("TOPIC", "ann@acme.com", "", "GLOBAL"),
+])
+async def test_the_resolved_scope_decides_the_mem0_write(
+        scope: str, sender: str, topic: str, resolved: str) -> None:
+    assert m.automation.drafting._resolve_memory_scope(
+        scope, topic, sender, sender.rpartition("@")[2])[0] == resolved
+    writes = await _mem0_writes((scope, "Keep it short."), sender=sender, topic=topic)
+    assert [text for _key, text in writes] == (
+        ["Email reply preference: Keep it short."] if resolved == "GLOBAL" else [])

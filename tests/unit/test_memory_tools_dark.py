@@ -136,6 +136,8 @@ def test_a_scoped_writer_with_mem0_on_saves(
     monkeypatch: pytest.MonkeyPatch, scoped: list[str], tool: str, said: str,
 ) -> None:
     _mem0(monkeypatch, True)
+    # Task 6172: the whole organization may read the chat of this run.
+    monkeypatch.setattr(memory_tools, "_open_chat", lambda: True)
     from acb_common.db import bind_tenant, release_tenant
 
     async def _run() -> str:
@@ -157,6 +159,8 @@ def test_save_org_memory_with_no_tenant_saves_nothing(
 ) -> None:
     """KG-9: no bound tenant, no org key, and the tool does not say saved."""
     _mem0(monkeypatch, True)
+    # Task 6172: the whole organization may read the chat of this run.
+    monkeypatch.setattr(memory_tools, "_open_chat", lambda: True)
     from acb_common.db import clear_tenant, release_tenant
 
     async def _run() -> str:
@@ -167,5 +171,5 @@ def test_save_org_memory_with_no_tenant_saves_nothing(
             release_tenant(token)
 
     answer = asyncio.run(_run())
-    assert "saved." not in answer.lower()
+    assert "needs a bound organization" in answer
     assert scoped == []

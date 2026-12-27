@@ -95,6 +95,9 @@ export function setSetting(key, value) {
   writeJson(file, { ...(readJson(file, {}) || {}), [key]: n });
 }
 
+/** What `foreman service install` keeps: `screen`, the answer of hasScreen() in the terminal of the person. CLD-2 reads it, because a service has no terminal to ask. */
+export const serviceFile = () => path.join(homeDir(), 'service.json');
+
 /** The lock of `foreman agents update`: the process id of the command, and its start time. */
 export const updateLockFile = () => path.join(homeDir(), 'agents-update.lock');
 /** True while an update command lives, whoever started it. A new job of Claude Code then waits. */

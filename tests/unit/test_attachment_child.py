@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import importlib.util
 import io
 import json
@@ -173,6 +174,11 @@ def _live_children() -> list[int]:
 def _fake(monkeypatch, code: str) -> None:
     """A child of this Python code, in place of the worker."""
     monkeypatch.setattr(ac, "_argv", lambda _spec: [sys.executable, "-I", "-c", code])
+
+
+async def _nothing() -> Any:
+    """A session that no statement uses."""
+    yield None
 
 
 async def _door(data: bytes, suffix: str) -> Any:
@@ -392,10 +398,10 @@ class TestTheFaults:
 
     @pytest.mark.parametrize(("parsed", "counted"), [
         (tools._BUSY, False), (at.ReaderBusy("busy"), False), (at.ReaderStopped("ended"), True),
-    ], ids=["full", "busy", "ended"])
+        (at.ReaderGaveUp(at._TOO_SLOW), True),
+    ], ids=["full", "busy", "ended", "slow"])
     async def test_a_mail_file_waits_for_a_reader(self, monkeypatch, parsed, counted) -> None:
         """Mail insights loses no file for a fault that is not of the file."""
-        import contextlib
         from types import SimpleNamespace
 
         from gateway.routes.email.automation import insights_job as job
@@ -418,6 +424,75 @@ class TestTheFaults:
         with pytest.raises(job._Busy) as busy:
             await job._read_file("account", SimpleNamespace(id="1", filename="a.txt"))
         assert busy.value.counted is counted
+
+        # Only a stop of the reader has the rule of MIQ-9r.
+        assert isinstance(busy.value, job._ReaderStop) is counted
+
+    # ── a stop at the limit (WS-MIQ MIQ-9r) ───────────────────────────────────
+
+    @pytest.mark.parametrize("path", ["child", "kill", "await", "parent"])
+    async def test_a_stop_at_the_limit_has_its_own_kind(self, monkeypatch, path) -> None:
+        """The file or the server can be the cause, so the facts job tries again.
+        Each other caller reads the words of before, and no "busy"."""
+        said = at._TOO_SLOW
+        go_on = threading.Event()
+        if path == "child":  # The deadline of the parse, in the child.
+            _fake(monkeypatch, f"print({json.dumps(json.dumps({'refused': said}))})")
+        elif path == "kill":
+            _fake(monkeypatch, "import time; time.sleep(600)")
+            monkeypatch.setattr(at, "DEADLINE_SECONDS", 0.2)
+            monkeypatch.setattr(ac, "KILL_MARGIN_S", 0.1)
+            monkeypatch.setattr(tools, "_WAIT_MARGIN", 60.0)
+        elif path == "await":
+            said = ("Reading this file took too long, so I stopped. Try again in a minute, "
+                    "or attach a shorter file.")
+            monkeypatch.setattr(at, "DEADLINE_SECONDS", 0.1)
+            monkeypatch.setattr(tools, "_WAIT_MARGIN", 0.1)
+            monkeypatch.setattr(tools, "extract_text", lambda *_a: go_on.wait(30))
+        else:
+            said = "The file could not be read. Attach a PDF or a text copy of it."
+
+            def _no_thread(*_a: Any) -> Any:
+                raise RuntimeError("can't start new thread")
+            monkeypatch.setattr(tools, "extract_text", _no_thread)
+        try:
+            got = await _door(b"x", ".txt")
+        finally:
+            go_on.set()
+        assert type(got) is at.ReaderGaveUp and got == said
+        assert not isinstance(got, at.ReaderBusy)
+        # The viewer asks the member to try again for a stop, and not for our fault.
+        assert table_preview._refusal(got).status_code == (422 if path == "parent" else 503)
+
+    @pytest.mark.parametrize("code", [
+        f"print({json.dumps(json.dumps({'refused': at._PDF_PASSWORD}))})",
+        f"print({json.dumps(json.dumps({'refused': at._TOO_MANY_FONTS, 'fonts': True}))})",
+        "print('{\"fault\": \"failed\"}')",
+        "print('not json')",
+        "import sys\nwhile True: sys.stdout.write('x' * 65536)",
+        f"import os; os._exit({ac.EXIT_MEMORY})",
+    ], ids=["password", "fonts", "crash", "bad-answer", "flood", "memory"])
+    async def test_a_refusal_of_the_file_is_no_wait(self, monkeypatch, code) -> None:
+        """The same file gives it again, so the facts job skips the file."""
+        from types import SimpleNamespace
+
+        from gateway.routes.email.automation import insights_job as job
+        from gateway.routes.email.transport import attachments, imap_files
+
+        _fake(monkeypatch, code)
+        got = await _door(b"x", ".pdf")
+        assert isinstance(got, str) and not isinstance(got, (at.ReaderGaveUp, at.ReaderBusy))
+
+        async def _file(*_a: Any, **_k: Any) -> Any:
+            return SimpleNamespace(content=b"x")
+        monkeypatch.setattr(job, "_tenant_session", contextlib.asynccontextmanager(_nothing))
+        monkeypatch.setattr(attachments, "fetch_attachment_for_account", _file)
+        monkeypatch.setattr(imap_files, "read_pending", _file)
+        monkeypatch.setattr(job, "_reader_stops", {})
+        stats = job.BatchStats()
+        att = SimpleNamespace(id="1", filename="a.pdf")
+        assert await job._read_file("account", att, stats) is None
+        assert stats.fields()["drop_files_refused"] == 1 and job._reader_stops == {}
 
     @needs_landlock
     @pytest.mark.parametrize(("cells", "chars"), [(6, 30_000), (100, 1_900)])

@@ -67,15 +67,15 @@ TESTED_REF = "${{ needs.tip.outputs.tested }}"
 BATCH = WORKFLOW.parent / "unit-batch.yml"
 #: Every job that builds, tests, gates or deploys the release, and checks out.
 RELEASE_JOBS = {
-    "lint", "test", "r8-suite", "r8-gate", "publish-release",
+    "test", "r8-suite", "release-gate", "publish-release",
     "deploy", "pull-delivery", "chat-smoke", "release-record",
     # Task 6303: the workbench type check of the release commit.
     "workbench-types",
 }
 #: The jobs of a push only. Neither builds nor ships a release.
-PUSH_ONLY = {"publish-staging", "mark-green"}
+PUSH_ONLY = {"mark-green"}
 #: Release jobs that check out nothing. `smoke` names the commit in its log.
-NO_CHECKOUT = {"release-hold", "release-window", "smoke"}
+NO_CHECKOUT = {"release-hold", "smoke"}
 RESOLVER = "release-commit"
 MARK = "mark-green"
 MARK_STEP = "Move green/main forward to the tested commit"
@@ -208,12 +208,12 @@ def _pushes(calls: list[str]) -> list[str]:
 def test_the_mark_job_exists_with_the_least_permission(parsed: dict) -> None:
     jobs = parsed["jobs"]
     job = jobs[MARK]
-    assert "test" in _needs(job) and "lint" in _needs(job)
+    assert _needs(job) == ["test"]
     # CIV-30c: `statuses: write` for the status `green/main`, and nothing else.
     assert job.get("permissions") == {"contents": "write", "statuses": "write"}
     assert "concurrency" not in job, "a superseded mark must not cancel a newer one"
     writers = sorted(n for n, j in jobs.items() if (j.get("permissions") or {}).get("contents") == "write")
-    assert writers == ["mark-green", "publish-release", "publish-staging"], writers
+    assert writers == ["mark-green", "publish-release"], writers
     assert parsed.get("permissions") == {"contents": "read"}
 
 
@@ -241,22 +241,19 @@ def test_the_mark_pushes_green_main_only_and_never_by_force(parsed: dict) -> Non
     assert "refs/heads/main\"" not in run.replace("+refs/heads/main:", ""), "never push main"
 
 
-@pytest.mark.parametrize(("event", "ref", "lint", "test", "moves"), [
-    ("push", "refs/heads/main", "success", "success", True),
+@pytest.mark.parametrize(("event", "ref", "test", "moves"), [
+    ("push", "refs/heads/main", "success", True),
     # A folded batch, a hung one (90 min), a red one and a skipped one.
-    ("push", "refs/heads/main", "success", "cancelled", False),
-    ("push", "refs/heads/main", "success", "failure", False),
-    ("push", "refs/heads/main", "success", "skipped", False),
-    ("push", "refs/heads/main", "failure", "success", False),
-    ("push", "refs/heads/other", "success", "success", False),
+    ("push", "refs/heads/main", "cancelled", False),
+    ("push", "refs/heads/main", "failure", False),
+    ("push", "refs/heads/main", "skipped", False),
+    ("push", "refs/heads/other", "success", False),
     # A release tests green/main again. It never marks.
-    ("schedule", "refs/heads/main", "success", "success", False),
-    ("workflow_dispatch", "refs/heads/main", "success", "success", False),
+    ("schedule", "refs/heads/main", "success", False),
+    ("workflow_dispatch", "refs/heads/main", "success", False),
 ])
-def test_only_a_green_push_batch_marks(parsed: dict, event: str, ref: str, lint: str, test: str,
-                                       moves: bool) -> None:
-    ctx = {"github.event_name": event, "github.ref": ref,
-           "needs.lint.result": lint, "needs.test.result": test}
+def test_only_a_green_push_batch_marks(parsed: dict, event: str, ref: str, test: str, moves: bool) -> None:
+    ctx = {"github.event_name": event, "github.ref": ref, "needs.test.result": test}
     assert bool(_eval(" ".join(str(parsed["jobs"][MARK]["if"]).split()), ctx)) is moves
 
 
@@ -352,7 +349,7 @@ def test_a_mark_that_loses_a_race_reads_the_pointer_again(parsed: dict, tmp_path
 
 def test_the_resolver_runs_on_every_event_and_nothing_cancels_it(parsed: dict) -> None:
     job = parsed["jobs"][RESOLVER]
-    assert "if" not in job, "lint and test need it on every event"
+    assert "if" not in job, "test and workbench-types need it on every event"
     assert "needs" not in job and "concurrency" not in job
     # CIV-30c: it reads the status `green/main`. Read only.
     assert job.get("permissions") == {"contents": "read", "statuses": "read"}
@@ -435,7 +432,12 @@ def test_the_header_names_each_job_that_the_skew_reaches(parsed: dict) -> None:
                if name in RELEASE_JOBS - {"test"}}
     reached["test"] = set().union(*(_tree_scripts(j) for j in _batch_jobs().values()))
     reached = {name: found for name, found in reached.items() if found}
-    assert {"test", "r8-gate", "deploy", "release-record"} <= set(reached)
+    # Task 6915: the gate runs scripts/ci_batch_checks.sh, and that file runs
+    # three scripts of the release tree.
+    called = (WORKFLOW.parents[2] / "scripts" / "ci_batch_checks.sh").read_text(encoding="utf-8")
+    reached["release-gate"] |= _tree_scripts({"steps": [{"run": called}]})
+    assert "scripts/affected_tests.py" in reached["release-gate"]
+    assert {"test", "release-gate", "deploy", "release-record"} <= set(reached)
     for name, found in reached.items():
         row = re.search(rf"^#   {re.escape(name)} +(.*(?:\n#    {{5,}}.*)*)", block, re.M)
         assert row, f"the CIV-30b header does not name the job {name}"
@@ -483,6 +485,19 @@ def test_no_release_step_reads_the_run_commit(parsed: dict, event: str) -> None:
             assert "if" in step and not _gh_eval(step["if"], github, {"nightly": True}), (
                 f"{name} / {step.get('name') or step.get('uses')} reads the run commit on a release"
             )
+
+
+def test_one_release_step_reads_the_commit_of_the_workflow(parsed: dict) -> None:
+    """Task 6915. The gate takes two scripts from the commit of the workflow
+    file, because an older release tree does not hold them. They are glue, as
+    the steps are. Nothing else on the release may read that commit."""
+    readers = [(name, s.get("name")) for name, job in parsed["jobs"].items() for s in job.get("steps", [])
+               if "workflow_sha" in _release_step_text(s)]
+    assert readers == [("release-gate", "Take the check scripts of this workflow's commit")]
+    step = _step(parsed, *readers[0])
+    shown = re.findall(r'git show "\$\{GATE_SHA\}:([^"]+)" > "\$RUNNER_TEMP/', step["run"])
+    assert shown == ["scripts/ci_batch_checks.sh", "scripts/batch_verdict.py"]
+    assert step["run"].count("${GATE_SHA}:scripts/") == len(shown), "each read goes to a file outside the release tree"
 
 
 def test_the_deploy_path_names_the_release_commit(parsed: dict) -> None:
@@ -643,7 +658,7 @@ def test_a_read_with_no_exact_green_main_line_holds_the_release(
 # tests/fences.json (`r8` key). Before CIV-33c-2 the lists sat in deploy.yml,
 # so a release commit with no `r8` key is read the old way.
 
-GUARD_JOB = "r8-gate"
+GUARD_JOB = "release-gate"
 GUARD_STEP = "The R8 suites ran, and no fence skipped"
 _FENCES = WORKFLOW.parents[2] / "tests" / "fences.json"
 _BS = chr(92)

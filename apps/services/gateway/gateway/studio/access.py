@@ -123,6 +123,23 @@ async def member_owns_package(
         return None
 
 
+async def _find_package(db: Any, who: str, pid: str, organization_id: str | None) -> Any:
+    """The package *pid* that *who* owns, or the install that *who* sees, or None. A fault
+    raises."""
+    from gateway.package_host import viewer
+    from gateway.package_host.flags import package_host_allowed
+    from gateway.studio import packages_store
+
+    # A savepoint: a failed read must not poison the caller's transaction.
+    async with db.begin_nested():
+        owned = await packages_store.get_package(db, who, pid)
+        if owned is not None:
+            return owned
+        if not package_host_allowed(organization_id):
+            return None
+        return await viewer.installed_app(db, viewer=who, app_id=pid)
+
+
 async def member_package(
     db: Any, *, member: str, package_id: object, organization_id: str | None,
     studio_held: bool | None = None,
@@ -139,10 +156,6 @@ async def member_package(
     *studio_held* is the answer of :func:`members_holding_studio` for *member*.
     A caller that holds *db* passes it, so this call opens no second session.
     ``None`` asks here, and that is for a caller that holds no session."""
-    from gateway.package_host import viewer
-    from gateway.package_host.flags import package_host_allowed
-    from gateway.studio import packages_store
-
     who = str(member or "").strip().lower()
     try:
         pid = str(uuid.UUID(str(package_id)))
@@ -155,14 +168,7 @@ async def member_package(
             studio_held = await _holds_studio(who, str(organization_id or ""))
         if not studio_held:
             return None
-        # A savepoint: a failed read must not poison the caller's transaction.
-        async with db.begin_nested():
-            owned = await packages_store.get_package(db, who, pid)
-            if owned is not None:
-                return owned
-            if not package_host_allowed(organization_id):
-                return None
-            return await viewer.installed_app(db, viewer=who, app_id=pid)
+        return await _find_package(db, who, pid, organization_id)
     except Exception as exc:  # fail closed
         _log.warning("studio.access.read_check_failed", error=type(exc).__name__)
         return None
@@ -177,3 +183,27 @@ async def member_reads_package(
     return await member_package(
         db, member=member, package_id=package_id, organization_id=organization_id,
         studio_held=studio_held) is not None
+
+
+async def member_reads_state(
+    db: Any, *, member: str, package_id: object, organization_id: str | None,
+    studio_held: bool | None,
+) -> bool | None:
+    """The answer of :func:`member_reads_package`, with a fault kept apart (BRAIN-5f-3a).
+    True or False is an answer, and None is a fault. *studio_held* comes from
+    :func:`members_studio_state`. With a fault there, a package that the member does not
+    find is still a no. Never raises, and opens no session."""
+    who = str(member or "").strip().lower()
+    try:
+        pid = str(uuid.UUID(str(package_id)))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    if "@" not in who or studio_held is False:
+        return False
+    try:
+        if await _find_package(db, who, pid, organization_id) is None:
+            return False  # also a no when nobody knows about Studio
+        return True if studio_held else None
+    except Exception as exc:  # a fault, never a no
+        _log.warning("studio.access.read_check_failed", error=type(exc).__name__)
+        return None

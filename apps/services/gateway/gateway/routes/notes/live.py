@@ -409,6 +409,11 @@ async def live_token(
             wanted, reason = await live_wanted(meeting_id, db)
         if not wanted:
             raise HTTPException(status_code=409, detail=reason)
+    # Task 6836: after the owner check, and with no open session.
+    from acb_common.db import current_tenant
+    from gateway.routes.notes.stt_gate import refuse_closed_captions
+
+    await refuse_closed_captions(current_tenant(), user.email)
     return await _issue_live_token()
 
 

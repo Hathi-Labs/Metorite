@@ -93,6 +93,7 @@ invite_graph_backfill_at
 invited_at
 joined_at
 labeled_at
+labels_act_at
 labels_pushed_at
 labels_tried_at
 landing_at

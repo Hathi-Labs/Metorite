@@ -307,9 +307,9 @@ def test_the_team_chats_are_emptied(clone) -> None:
     tables = ("team_channel_messages", "team_channel_imports", "team_channel_readers",
               "team_channel_insights", "team_channel_insight_marks",
               "team_channel_forgotten_senders", "team_channel_gaps", "team_chat_wa_links",
-              "team_chat_wa_devices", "team_channel_tags", "team_channel_answers",
-              "team_channel_participants",
-              "team_chat_member_matches")
+              "team_chat_wa_devices", "team_channel_files", "team_channel_file_drops",
+              "team_channel_tags", "team_channel_answers",
+              "team_channel_participants", "team_chat_member_matches")
     with clone.begin() as c:
         cid = c.execute(text(
             "INSERT INTO team_channels (organization_id, kind, provider_id, title, created_by) "
@@ -369,6 +369,16 @@ def test_the_team_chats_are_emptied(clone) -> None:
         c.execute(text(
             "INSERT INTO team_channel_gaps (organization_id, channel_id, reason, from_at, "
             "to_at) VALUES (:o, :c, 'offline', now(), now())"), seed)
+        # FILES-1a (task 6748): a photo in the object store, and the key of one that went.
+        c.execute(text(
+            "INSERT INTO team_channel_files (organization_id, channel_id, message_id, state, "
+            "kind, mime, size_bytes, sha256, object_key) SELECT organization_id, channel_id, id, "
+            "'stored', 'image', 'image/png', 9, repeat('c', 64), "
+            "organization_id || '/team-chats/' || repeat('d', 32) "
+            "FROM team_channel_messages WHERE channel_id = :c"), seed)
+        c.execute(text(
+            "INSERT INTO team_channel_file_drops (organization_id, object_key) "
+            "VALUES (:o, 'k')"), seed)
         for table in tables:
             assert c.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 1, table
     res = _run(clone, "h3rls-a")
