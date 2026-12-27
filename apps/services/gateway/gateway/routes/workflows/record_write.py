@@ -456,6 +456,19 @@ async def _titles(card: _Card, field: Any, ids: list[str]) -> str:
     return ", ".join(out)
 
 
+def _copied_links(found: record_values.Found, field: Any) -> str:
+    """BRAIN-5g. Each link that the field copies from the record: the name and the hint
+    of the CRM record, as the owner reads them. ``prepare`` opened it, and no id shows."""
+    out: list[str] = []
+    for ref in found.links[field.key]:
+        linked = found.opened[ref]
+        if linked.title is None:
+            raise park.ParkRefused(record_values.LINK_NO_NAME, field.key)
+        hint = f" ({_quoted(linked.hint)})" if linked.hint else ""
+        out.append(_quoted(linked.title) + hint)
+    return ", ".join(out)
+
+
 def _file_words(card: _Card, key: str, where: tuple[str | None, int | None]) -> str:
     """What the write does with each file of the field *key*, by its name."""
     said = [_FILE_WORDS[e["change"]].format(_quoted(e["name"]) if e.get("name") else "a file")
@@ -485,6 +498,9 @@ async def _said(
         return _file_words(card, field.key, where)
     many = field.many or field.type == "multiSelect"
     items = kept if many else [kept]
+    if (card.values is not None and where == (None, None)
+            and field.key in card.values.links):
+        return _copied_links(card.values, field)
     if field.type == "relation":
         return await _titles(card, field, [str(v["id"]) for v in items])
     one = replace(field, many=False)
@@ -566,6 +582,8 @@ async def card_detail(
                                    _quoted(plan.title) if plan.title else NO_TITLE))
     data = plan.data if isinstance(plan.data, dict) else {}
     if values is not None:
+        if (closed := values.refused_link()) is not None:
+            raise park.ParkRefused(*closed)
         lines.append(
             f"Some values come from the record that changed, in {_quoted(values.listing)} of the "
             f"app {_quoted(values.app)}. Each person who can read {what} in the app "
@@ -660,6 +678,8 @@ async def hold(
             return _ended("no_feature")
         if await _paused(org, workflow_id):
             return _ended(WORKFLOW_PAUSED)
+        # BRAIN-5g: the CRM reader opens its own sessions, so it runs before this one.
+        values = await record_values.prepared(config, org=org, run_id=run_id, member=owner)
         token = bind_tenant(org)
         try:
             async with session(organization_id) as db:
@@ -673,7 +693,7 @@ async def hold(
                 await park.park_with_decision(
                     db, organization_id=org, owner=owner, workflow_id=workflow_id,
                     workflow_name=workflow_name, run_id=run_id, node_id=node_id,
-                    node_label=node_label, snapshot=snapshot, record_write=True)
+                    node_label=node_label, snapshot=snapshot, record_write=True, values=values)
         finally:
             release_tenant(token)
     except asyncio.CancelledError:
@@ -755,6 +775,10 @@ async def before_write(
         return NOT_APPROVED, {}
 
     async def still(db: Any) -> str | None:
+        # BRAIN-5g: after the digest, so these links are the links of the card.
+        if (values is not None and values.found is not None
+                and (closed := values.found.refused_link()) is not None):
+            return closed[0]
         return await refusal_at_write(
             db, org=org, run_id=run_id, workflow_id=workflow_id, node_id=node_id,
             serialized=serialized, owner=owner, pause_id=pause_id)
@@ -762,7 +786,14 @@ async def before_write(
     config = _step(serialized, node_id)[0]
     if record_refs.problem(config) is not None:
         return NOT_FIXED, {}
-    values = record_values.of(config, org=org, run_id=run_id, member=owner)
+    try:
+        values = await record_values.prepared(config, org=org, run_id=run_id, member=owner)
+    except park.ParkRefused as exc:
+        return exc.reason, {}
+    except Exception as exc:
+        # A fault and no refusal. Its text can hold an id, and the run stores it.
+        _log.warning("workflows.record_write_unprepared", run_id=run_id, error=type(exc).__name__)
+        raise NodeExecutionError(words(WRITE_FAILED)) from None
     return None, {"expected_version": version, "still_allowed": still,
                   **({"resolve": values} if values is not None else {})}
 

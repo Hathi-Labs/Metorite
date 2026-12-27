@@ -1271,6 +1271,7 @@ def tw(timer_world, monkeypatch):
     """Studio and the bell on for A, B and C, PACKAGE_HOST_ORGS on for A, and
     no record left from the last test."""
     from gateway.package_host import flags as host_flags
+    from gateway.studio import objects_store
 
     w = timer_world
     settings = get_settings()
@@ -1279,6 +1280,9 @@ def tw(timer_world, monkeypatch):
     monkeypatch.setattr(host_flags, "package_host_orgs", lambda: frozenset({w.org["A"]}))
     monkeypatch.setattr(shell, "PROVIDER_TIMEOUT_S", 30.0)
     monkeypatch.setattr(shell, "TOTAL_BUDGET_S", 90.0)
+    # The read has its own limit of 1 s. On a busy box one read took longer, and gave no row (task 6923).
+    # `test_a_slow_read...` sets its own.
+    monkeypatch.setattr(objects_store, "TIMER_BELL_TIMEOUT_MS", 30_000)
     with w.admin_engine.begin() as c:
         c.execute(text("DELETE FROM studio_records"))
     return w
@@ -1334,7 +1338,9 @@ def _tb_needs(w, tag: str, email: str) -> dict:
     return _tb_on_app_role(w, body)
 
 
-def _tb_rows(answer: dict) -> list[dict]:
+def _tb_rows(answer: dict, source: str = "ok") -> list[dict]:
+    """The rows of the timers. A read that failed gives no row too, so it says so first."""
+    assert answer["sources"]["studio_timers"] == source, answer["sources"]
     return [i for i in answer["items"] if i["kind"] == "timer_soon"]
 
 
@@ -1595,7 +1601,7 @@ class TestTheTimerBell:
         finally:
             event.remove(Engine, "before_cursor_execute", record)
         assert answer["sources"]["studio_timers"] == "absent"
-        assert "studio_timers" not in answer["totals"] and _tb_rows(answer) == []
+        assert "studio_timers" not in answer["totals"] and _tb_rows(answer, "absent") == []
         assert answer["total"] == 0
         assert [s for s in seen if "studio_objects" in s or "studio_record_hot" in s] == []
         # Non-vacuity: with the flag on, the read sends its statements.
@@ -1623,7 +1629,7 @@ class TestTheTimerBell:
         began = time.monotonic()
         answer = _tb_needs(tw, "A", TB_ANA)
         assert answer["sources"]["studio_timers"] == "failed"
-        assert _tb_rows(answer) == []
+        assert _tb_rows(answer, "failed") == []
         # The LOCAL statement_timeout ended it in Postgres, before the
         # provider's own limit.
         assert time.monotonic() - began < 2.4

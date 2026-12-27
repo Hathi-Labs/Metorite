@@ -670,7 +670,7 @@ export function ConnectedCalendarsSection({
 }
 
 /**
- * Read the return of the consent once: `?calendar_connected=` or `?calendar_error=`, and
+ * Read the return of the consent, once for each link: `?calendar_connected=` or `?calendar_error=`, and
  * `?settings=1` from the Integrations console. Hand the notice to the page, open the settings
  * sheet, refresh the list, and clean the address. Anybody can craft the link, so the notice is
  * only words. It starts no act.
@@ -687,10 +687,14 @@ export function CalendarConnectReturn({
   const router = useRouter();
   const done = useRef(false);
   useEffect(() => {
+    const settings = wantsSettings(params);
+    // The address is clean, so the next link works again on the same open page.
+    if (!settings && !returnNotice(params)) {
+      done.current = false;
+      return;
+    }
     if (done.current) return;
     const notice = returnNotice(params, params.get("calendar_error") !== null ? recallStarted() : null);
-    const settings = wantsSettings(params);
-    if (!notice && !settings) return;
     done.current = true;
     if (notice) onNotice(notice);
     onOpenSettings();

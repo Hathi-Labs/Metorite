@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/email_app_master_plan.md`` §10.4.7 (WS-17 EM-T6a).
 Owner decisions D-EM-10 and D-EM-11 (§10.2).
 
-This module is the ONE owner of three rules. Do not copy them:
+This module is the ONE owner of four rules. Do not copy them:
 
 * **The ceiling (D-EM-10).** No path writes a message older than 6 months: the
   sync core, Clean older mail, Process past emails and the "Load older"
@@ -18,6 +18,9 @@ This module is the ONE owner of three rules. Do not copy them:
   later of ``import_since`` and ``now - max_days``. A row with
   ``import_since`` NULL connected before EM-T6, and ``now - max_days`` alone
   binds it.
+* **The start (WS-MIQ MIQ-9s, D-EM-82).** :func:`held_from` says how far back
+  the imported mail goes with no gap. It is not ``import_since``: that is the
+  date that was asked for, and an import that runs did not reach it yet.
 
 ``max_days`` is ``CEILING_DAYS`` (180) by default. Only
 ``window_policy.window_max_days`` picks another value, up to
@@ -44,7 +47,7 @@ message older than the floor before it writes (:func:`below_floor`). Fence:
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 __all__ = [
     "CEILING_DAYS",
@@ -53,9 +56,11 @@ __all__ = [
     "MAX_IMPORT_MONTHS",
     "MAX_WINDOW_DAYS",
     "WINDOW_PRESET_MONTHS",
+    "HeldFrom",
     "below_floor",
     "ceiling",
     "first_connect_columns",
+    "held_from",
     "history_cut_sql",
     "history_sql",
     "is_import_months",
@@ -176,6 +181,55 @@ def sync_floor(
     # ``_aware`` converts to UTC, so the floor is in UTC whatever the zone of
     # ``since`` was.
     return max(_aware(chosen), top)
+
+
+class HeldFrom(NamedTuple):
+    """The start of the imported mail of one mailbox (:func:`held_from`)."""
+
+    #: The instant, or None when no start is known.
+    start: datetime | None
+    #: ``done``, ``running`` or ``limit``.
+    state: str
+    #: True when ``start`` is the date of the oldest mail, not of an import.
+    by_mail: bool = False
+
+
+def held_from(
+    *,
+    initial_sync_done: bool | None,
+    import_phase: str | None,
+    import_since: datetime | None,
+    import_reached_at: datetime | None,
+    oldest_mail: datetime | None,
+) -> HeldFrom:
+    """The point down to which the import of a mailbox read with no gap
+    (``mail_intelligence.md`` §6.2, D-EM-82).
+
+    ⚠️ ``import_since`` is what was ASKED FOR. An extend writes the new, earlier
+    date there before it reads one mail. So it is the start only after the end
+    of the import. Before that, the start is ``import_reached_at``, and None
+    before the first batch. Never fall back to ``import_since`` there.
+
+    ⚠️ Only ``done`` is an end. A phase that this code does not know counts as
+    not finished, because a start that is too early hides missing mail. A NULL
+    phase with ``initial_sync_done`` is a mailbox from before the phases.
+
+    ``oldest_mail`` counts only for an ended import with no ``import_since``: a
+    mailbox from before that column. Its import had another floor, and nothing
+    stored it.
+    """
+    if initial_sync_done and (import_phase or "done") == "done":
+        if import_since is not None:
+            return HeldFrom(_aware(import_since), "done")
+        oldest = None if oldest_mail is None else _aware(oldest_mail)
+        return HeldFrom(oldest, "done", by_mail=oldest is not None)
+    state = "limit" if import_phase == "limit" else "running"
+    if import_reached_at is None:
+        return HeldFrom(None, state)
+    # A removal of older mail moves ``import_since`` past the point it reached.
+    reached = _aware(import_reached_at)
+    return HeldFrom(reached if import_since is None
+                    else max(reached, _aware(import_since)), state)
 
 
 def below_floor(received_at: datetime | None, floor: datetime) -> bool:

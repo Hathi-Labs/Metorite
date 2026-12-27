@@ -217,6 +217,8 @@ async def finish(db: Any, member: str, backup: data_backups.Backup, job_id: str,
               # S3f: who reads a sensitive field now, as the audit row of a publish has it.
               **({"revealed": [".".join(r) for r in opened][:MAX_AUDIT_NAMES]}
                  if (opened := answer["sync"]["revealed"]) else {}),
+              **({"chat_readers": [".".join(r) for r in chat][:MAX_AUDIT_NAMES]}
+                 if (chat := answer["sync"].get("chat_readers")) else {}),
               **({"more_roles": [".".join(r) for r in more][:MAX_AUDIT_NAMES]}
                  if (more := answer["more_roles"]) else {}),
               **({"via": via} if via else {})}
