@@ -875,6 +875,15 @@ The one reader of `CONNECT_GUIDE_ORGS` is
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
 
+`CONNECT_SURFACES_ORGS` turns on the step "Connect your work" in the Get
+started card of each listed org, and its panel (`onboarding.md` §12.4, OB-15a,
+task 1356). The panel shows the state of each surface from the connection
+registry, and it opens the connect page of the app. It connects nothing
+itself. `*` lists every org, and the default is empty. Off, `GET /shell/connect`
+answers 404 and the step is not in the list. Its one reader is
+`gateway.connect_surfaces.surfaces_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
@@ -2239,6 +2248,15 @@ the listing only to an org on `OPS_APPS_ORGS` and on `STUDIO_LOGIC_ORGS`
 Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
+
+`OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
+or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
+The row goes to the member who owns the account, and it opens the screen with
+the Reconnect button. `*` lists every org, and the default is empty. Off, the
+sources `own_mailboxes` and `own_calendars` read `absent` and send no SQL. The
+calendar rows also need `CALENDAR_SYNC_READ`. Its one reader is
+`gateway.own_reconnect.own_reconnect_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
 
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs

@@ -240,7 +240,8 @@ def test_r8_a_publish_names_each_field_that_other_apps_read_now(apps) -> None:
 
 def test_r8_a_publish_names_each_field_that_other_apps_can_copy_now(apps) -> None:
     """BRAIN-9c. A new mark, and a wider marked entry. The same entry says nothing again.
-    Mutation: ``newly_given`` ignores *copy*."""
+    An entry that leaves out a field of an older version copies nothing, so the answer names nothing,
+    and the way back names both. Mutation: ``newly_open`` reads the mark and not the history."""
     w = apps
 
     async def go() -> list[Any]:
@@ -252,14 +253,16 @@ def test_r8_a_publish_names_each_field_that_other_apps_can_copy_now(apps) -> Non
         assert status == 200, made
         pid = str(made["package"]["id"])
         said = []
-        for args in ((False, "title"), (True, "title"), (True, "title"), (True, "title", "qty"), (False, "title", "qty")):
+        for args in ((False, "title"), (True, "title"), (True, "title"), (True, "title", "qty"), (False, "title", "qty"),
+                     (True, "title"), (True, "title", "qty")):
             status, got = await _publish(w, OWEN, pid, doc(*args))
             assert status == 200, got
             said.append((got["sync"].get("exported"), got["sync"].get("copied")))
         return said
 
     title, qty = ["item", "title"], ["item", "qty"]
-    assert _run(w, go) == [([title], None), (None, [title]), (None, None), ([qty], [qty]), (None, None)]
+    assert _run(w, go) == [([title], None), (None, [title]), (None, None), ([qty], [qty]), (None, None),
+                           (None, None), ([qty], [qty, title])]
 
 
 # ── Points 1 to 5: what a read gives ────────────────────────────────────────
@@ -1119,6 +1122,40 @@ def test_r8_a_prepared_version_of_a_counts_from_the_press_on(copies) -> None:
         return [waits, await _save(w)]
 
     assert _run(w, go) == [SAVED, READ_ONLY]
+
+
+def test_r8_a_rollback_of_a_follows_the_rule_of_its_version(copies) -> None:
+    """BRAIN-9f. A goes back to an old version, as a restore does. The mark of the old version counts
+    again, also for a member whose install follows. A field that a version between exported still
+    stops the save. Mutation: ``rollback`` leaves the new version out of ``live_version`` -> red."""
+    from gateway.studio import packages_store as store
+
+    w = copies
+
+    async def back(to: int) -> None:
+        token = bind_tenant(w.a)
+        try:
+            async with tenant_session(w.a) as db:
+                assert await store.rollback(db, OWEN, w.stock, to, catalog={}, author=store.NO_HISTORY)
+        finally:
+            release_tenant(token)
+        await _install(w, OWEN, w.stock, OPS)
+
+    async def go() -> list[Any]:
+        said = [await _save(w)]  # Version 1 exports with no mark.
+        await _mark(w)
+        said.append(await _save(w))
+        await back(1)
+        said.append(await _save(w))
+        await back(2)
+        said.append(await _save(w))
+        await _mark(w, _give(*GIVEN, "cost"))
+        said.append(await _save(w))
+        await back(2)
+        said.append(await _save(w))
+        return said
+
+    assert _run(w, go) == [READ_ONLY, SAVED, READ_ONLY, SAVED, SAVED, READ_ONLY]
 
 
 @pytest.mark.parametrize("core", ["crm.list_deals", "projects.list_tasks"])

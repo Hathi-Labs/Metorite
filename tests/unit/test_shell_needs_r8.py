@@ -116,6 +116,7 @@ SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals"
            "integrations": "absent", "studio_timers": "absent",
            "studio_connections": "absent", "mcp_health": "absent",
            "whatsapp_numbers": "absent",
+           "own_mailboxes": "absent", "own_calendars": "absent",
            "crm_forms": "absent"}
 
 

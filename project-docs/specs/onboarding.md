@@ -202,6 +202,10 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-6** | `connect_calendar` joins the registry | Waits on CE-10 | AGENT-SAFE · LOW |
 | **OB-7** | An admin sees which members have open steps. It joins SH-8 (task 953) | Waits on SH-8 | AGENT-SAFE · MEDIUM |
 | **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |
+| **OB-16a** | Reconnect on My Day and in the bell, for each own mailbox and calendar (§12.5) | An account that needs a new sign-in gives its owner one row on the next read. A reconnect removes it, within one minute on My Day. A colleague, another org and a 429 give none | AGENT-SAFE · MEDIUM. BUILT 2026-12-26 (task 1357), dark behind `OWN_RECONNECT_ORGS`. Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` |
+| **OB-16b** | Each failed connect of a calendar or of Drive is logged by cause: declined, admin-blocked, abandoned, expired | A test for each cause shows its log line | AGENT-SAFE · MEDIUM |
+| **OB-16c** | The plain panel before each provider screen | The owner reads the words in the preview | AGENT-SAFE · MEDIUM |
+| **OB-16d** | Metorite tells the member when their Microsoft admin approved | Needs a design first | AGENT-SAFE · MEDIUM |
 | **OB-11 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
 
 **Metorite tasks.** OB-0 is 1337, OB-0b is 1339, OB-0c is 1340 and OB-0d is
@@ -261,6 +265,13 @@ OB-1c adds:
 cd workbench/control_plane
 npx vitest run src/components/inviteAddresses.test.ts src/components/inviteForm.fence.test.ts
 npx playwright test e2e/get-started-card.spec.ts --project=chromium
+```
+
+OB-16a adds:
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_own_reconnect.py tests/unit/test_own_reconnect_r8.py -q -rs
 ```
 
 Each later slice adds its own command here, in the same PR.
@@ -323,7 +334,7 @@ chat show three clickable asks for that answer. An empty box never greets a new
 member. The hello of §13 (D177) is the one greeting, and it carries its own
 three asks.
 
-**The rules of the asks** (`src/lib/shell/firstAsks.ts`).
+**The rules of the asks** (`src/lib/shell/firstAsksModel.ts`).
 
 1. A fixed table holds three asks for each preset. No model writes an ask.
 2. "Skip for now" gives the asks of the role's preset. The default layout of the
@@ -374,6 +385,28 @@ answer. Each row says what it unlocks, who connects it and its live state. The
 state comes from the one connection registry (D96). A row opens the app's own
 connect flow.
 
+**Built, dark (OB-15a, task 1356).** `CONNECT_SURFACES_ORGS` turns on the step
+`connect_surfaces` and `GET /shell/connect`. `gateway.connect_surfaces` answers
+who connects each row, its state and its page. The states come from
+`integrations_connections.build_rows`, and the pages from `setup_href_for`. A
+member reads their own connections and those of the org only.
+
+A row shows when the connect flow of its app is on for the org. An org in the
+CRM of Metorite has no CRM row. A member whom the access rule of the CRM
+refuses has no CRM row (`require_crm_access`). The import has no state, and only a member who
+may import sees it. No row connects the WhatsApp of a person (D241.14).
+
+The rank of each preset is in `connectWorkModel.ts`. The step ticks when the
+member connected one surface beside mail. Fences: `test_connect_surfaces.py`,
+`test_connect_surfaces_r8.py`, `connectWorkModel.test.ts` and
+`e2e/connect-work.spec.ts`.
+
+The setup read of the chat (`home_read`) names the same rows with their pages.
+
+**Left for OB-15b (task 6902).** "Ask my team to connect", with one nudge for
+each member inside the D110 limit. The panel opens from the chat, and from a
+step that is done.
+
 **Two gates.** An admin enables an org-level connection. Each member connects
 their own mail and calendar. A member never sees an org-level act that they
 cannot do.
@@ -402,6 +435,31 @@ weekly, and OB-16 shows one-click Reconnect. A Microsoft tenant that needs admin
 consent gets a ready consent link that the member sends. OB-26 removes the
 "Unverified" label. Each failure is logged by cause, because no public data on
 consent drop-off exists.
+
+**Reconnect on My Day (OB-16a).** Each own account that needs a new sign-in
+gives one row in the bell and one card on My Day. Two needs sources hold them:
+
+- `own_mailboxes`, with `feature:email`: the private mailboxes of the member.
+  `is_auth_failure` decides, the rule under the banner of the Email page. So a
+  429 or a 503 gives no row. The row opens `/email?account=<id>`, and the page
+  moves to that mailbox (`EmailDeepLink`).
+- `own_calendars`, with `feature:tasks`: the calendar accounts of the member
+  with the status `needs_reconnect`. The row opens `/calendar?settings=1`. It
+  also needs `CALENDAR_SYNC_READ`, because the Reconnect button does.
+
+Each click works, also on a page that is open. The bell announces the click
+(`cc-in-app-link`), and the Email page leaves an open scene for its inbox. The
+Calendar page opens the sheet again after the member closed it. Fences:
+`e2e/email-deep-link.spec.ts`, `e2e/shell-bell.spec.ts` and
+`e2e/calendar-settings-link.spec.ts`.
+
+The rows never open the page of the provider, and they never hold the stored
+error. A shared mailbox gives no row, because a reader cannot sign in for it.
+The rows stay in the app: no push and no WhatsApp. The chat brief may name the
+card, with the address of the account. The bell drops the row on the next read
+after the sign-in. A card on My Day can stay for one minute, because the feed
+keeps its answer that long. `OWN_RECONNECT_ORGS`
+gates both sources, and the owner approves the flip after the preview (D218).
 
 ### 12.6 The urge (OB-19)
 
