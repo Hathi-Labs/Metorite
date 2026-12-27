@@ -651,9 +651,10 @@ async def test_a_removal_at_a_second_that_a_share_left_open(
 
 async def test_a_removal_and_a_stop_before_the_first_batch_keep_a_start(
         promoted, app_engine, monkeypatch):  # noqa: F811
-    """HIST-4: a mailbox with no start holds 180 days. A removal before that
-    keeps the run, and a Stop then names the 180 days and never NULL. A
-    removal inside the 180 days ends the run."""
+    """HIST-4 and task 6934: nobody knows what a mailbox with no start holds, so
+    its point is the day of the extend. A removal keeps the run, and a Stop
+    then names that day and never NULL. With no Stop, the run reads from that
+    day down to the removal."""
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
     near = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
@@ -665,17 +666,22 @@ async def test_a_removal_and_a_stop_before_the_first_batch_keep_a_start(
                 await storage.advance_import_since(db, box.aid, _ago(days))
         row = _row(m)
         assert row.import_phase == "history" and _near(row.import_since, _ago(300))
-        assert _near(row.import_reached_at, _ago(180))
+        assert row.import_reached_at == row.window_chosen_at
         await _stop(m)
         row = _row(m)
-        assert row.import_phase == "done" and _near(row.import_since, _ago(180))
-        await _sync(m, monkeypatch, _Mailbox(
-            {"in": _ago(170), "gap": _ago(250), "gone": _ago(330)}), deep=True)
-        assert set(_stored(m)) == {"in"}
+        assert row.import_phase == "done"
+        assert row.import_since == row.window_chosen_at
+        await _sync(m, monkeypatch, _Mailbox({"old": _ago(170)}), deep=True)
+        assert _stored(m) == {}, "the member stopped it"
 
         row = _row(near)
+        assert row.import_phase == "history" and _near(row.import_since, _ago(100))
+        assert row.import_reached_at == row.window_chosen_at
+        await _sync(m=near, monkeypatch=monkeypatch, provider=_Mailbox(
+            {"in": _ago(50), "gone": _ago(110)}))
+        row = _row(near)
         assert row.import_phase == "done" and _near(row.import_since, _ago(100))
-        assert row.import_reached_at is None
+        assert set(_stored(near)) == {"in"}, "the held days are read again"
     finally:
         _drop(m, near)
 
