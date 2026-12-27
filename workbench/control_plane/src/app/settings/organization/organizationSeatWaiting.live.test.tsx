@@ -6,7 +6,7 @@
  * answers. Mutations (each was run, and each turned this file red):
  * M1. `waiting={NOBODY_WAITS}` on `SeatsTab`: "the Seat assignments tab".
  * M2. `waitsForSeat={false}` on `MemberRow`: "the row of the member".
- * M3. The answer is not stored: each case but the two of a read that fails.
+ * M3. The answer is not stored: each case that shows a person who waits.
  * M4. The waiting read goes back into the `Promise.all` of the roster: "does not
  *     hold the members back".
  */
