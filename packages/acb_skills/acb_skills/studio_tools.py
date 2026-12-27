@@ -8935,6 +8935,7 @@ _PROVIDER_NAMES: dict[str, str] = {
     "whatsapp": "WhatsApp",
     "salesforce": "Salesforce",
     "zoho": "Zoho",
+    "zoho_books": "Zoho Books",
     "hubspot": "HubSpot",
     "github": "GitHub",
     "slack": "Slack",
@@ -9150,8 +9151,10 @@ def _pand(items: list[str]) -> str:
 
 
 def _pconn(name: str) -> str:
-    """``providerLabel`` of the screen: ``gmail`` gives ``Gmail``."""
-    known = _PROVIDER_NAMES.get(name.strip().lower())
+    """``providerLabel`` of the screen: ``gmail`` gives ``Gmail``. ``api:`` marks an API
+    connection, and it is no word for a member."""
+    name = name.strip().removeprefix("api:")
+    known = _PROVIDER_NAMES.get(name.lower())
     return known if known else _pcap(_pname(name))
 
 

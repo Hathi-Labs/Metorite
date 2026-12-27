@@ -39,11 +39,11 @@ const MORE: Keys = {
 };
 
 /** A gateway that holds one Zoho Books row. The list and the status say the same state. */
-async function setup(page: Page, first: Keys, me: object = ADMIN) {
+async function setup(page: Page, first: Keys, me: object = ADMIN, catalog = true) {
   let now = first;
   await stubApi(page, { "auth/me": me, health: { gateway: "up" } }, { arrayPaths: /^(notes|chat|agent\/|apps|agents)\b/ });
   await page.addInitScript(() => localStorage.setItem("cc-shell-nav", "1"));
-  await page.route("**/api/auth/me/shell", (r) => r.fulfill({ json: { ...SHELL, integrations_catalog: true } }));
+  await page.route("**/api/auth/me/shell", (r) => r.fulfill({ json: { ...SHELL, integrations_catalog: catalog } }));
   await page.route("**/api/integrations/connections**", (r) => {
     if (r.request().url().endsWith("/disconnect")) {
       now = GONE;
@@ -99,6 +99,19 @@ test("the card, its dialog, the row and the side panel offer the same act", asyn
   await list.getByRole("button", { name: /^Zoho Books/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Give more access" }).click();
   await expect(page.getByRole("heading", { name: "Zoho consent" })).toBeVisible();
+});
+
+test("Manage in the dialog opens the connection, and starts no sign-in", async ({ page }) => {
+  await setup(page, LIVE, ADMIN, false);
+  let started = 0;
+  page.on("request", (r) => { if (r.url().endsWith("/zoho_books/start")) started += 1; });
+  await page.goto("/integrations?view=keys");
+  await page.getByRole("button", { name: "Connect an API" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Connected", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Manage", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Connections" }).getByRole("button", { name: /^Zoho Books/ })).toBeVisible();
+  expect(started).toBe(0);
 });
 
 test("a member who cannot manage reads the state and asks an admin", async ({ page }) => {

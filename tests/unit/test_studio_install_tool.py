@@ -206,6 +206,9 @@ def test_each_key_of_the_consent_has_a_label_of_the_install_screen() -> None:
     assert _ts_table("PLAIN_LABELS", words=True) == st._PLAIN_LABELS
     assert _ts_table("OP_VERBS", words=True) == st._PLAIN_VERBS
     assert _ts_table("KNOWN", words=True) == st._PROVIDER_NAMES
+    # FLOW-3: the same cases as providerLabel.test.ts. ``api:`` is no word for a member.
+    assert [st._pconn(p) for p in ("api:zoho_books", "api:salesforce", "acme-crm")] == [
+        "Zoho Books", "Salesforce", "Acme crm"]
     # The detail in words (owner decision 2026-12-23): the key words, the rule words of the
     # consent and the fill words are one table each, in both twins.
     assert _ts_table("KEY_WORDS", words=True) == st._WORD_KEYS

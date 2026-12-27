@@ -38,7 +38,7 @@ const CASES: Case[] = [
   { name: "reconnect, token_refused", keys: { attention: "reconnect", reasons: ["token_refused"] }, status: "needs_reconnect",
     chip: "Needs reconnect", line: "Zoho Books needs a new sign-in.", button: "Connect again" },
   { name: "reconnect, operations_changed", keys: { attention: "reconnect", reasons: ["operations_changed", "missing_scope"] }, status: "needs_reconnect",
-    chip: "Needs reconnect", line: "The actions of Zoho Books changed, so an admin must approve them again.", button: "Connect again" },
+    chip: "Needs reconnect", line: "The actions of Zoho Books changed and need a new approval.", button: "Connect again" },
   { name: "reconnect, template_unavailable", keys: { attention: "reconnect", reasons: ["template_unavailable"] }, status: "error",
     chip: "Needs reconnect", line: "cannot load the setup of Zoho Books.", button: "Connect again" },
   { name: "reconnect, connection_error", keys: { attention: "reconnect", reasons: ["connection_error"] }, status: "error",

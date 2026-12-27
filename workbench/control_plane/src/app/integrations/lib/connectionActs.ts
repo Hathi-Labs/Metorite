@@ -104,7 +104,7 @@ const REASON_LINE: readonly [Attention, string, (label: string) => string][] = [
   ["finishing", "pick_organization", (l) => `The sign-in worked, but no ${l} organization is picked yet. Sign in again to pick one.`],
   ["reconnect", "token_refused", (l) => `${l} needs a new sign-in.`],
   ["reconnect", "template_unavailable", (l) => `${productName()} cannot load the setup of ${l}.`],
-  ["reconnect", "operations_changed", (l) => `The actions of ${l} changed, so an admin must approve them again.`],
+  ["reconnect", "operations_changed", (l) => `The actions of ${l} changed and need a new approval.`],
   ["reconnect", "connection_error", (l) => `${l} does not work now.`],
 ];
 
