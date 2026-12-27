@@ -215,12 +215,13 @@ def test_r8_a_lookup_target_in_another_object_loses_its_vectors(w) -> None:
     assert _keys(w, "job") == [] and _keys(w) == ["body", "loud"]
 
 
-def _forget(w: Any, key: str) -> None:
+def _forget(w: Any, key: str, org: Any = None) -> None:
     """Take the vector of a field out, so the next write inserts a row. With a row in place, the
-    delete of a raise waits for the row of the write, and the lock of the field proves nothing."""
+    delete of a raise waits for the row of the write, and the lock of the field proves nothing.
+    An update of a row also checks no foreign key, so no purge of the org can meet it."""
     with w.p.admin_engine.begin() as c:
         c.execute(text("DELETE FROM studio_record_vectors WHERE object_id = CAST(:o AS uuid) "
-                       "AND field_key = :k"), {"o": w.oid[w.a], "k": key})
+                       "AND field_key = :k"), {"o": w.oid[org or w.a], "k": key})
 
 
 def test_r8_a_roll_up_target_that_takes_a_level_loses_its_vectors(w) -> None:
@@ -356,7 +357,7 @@ def test_r8_a_purge_that_meets_a_write_ends_with_no_row(w) -> None:
 
 @pytest.fixture()
 def gone(w) -> SimpleNamespace:
-    """A throwaway org with the app of ``w``. The test deletes it."""
+    """A throwaway org with the app of ``w``, and no vector of ``title``. The test deletes it."""
     slug, org = f"brain10a-gone-{uuid.uuid4().hex[:8]}", str(uuid.uuid4())
     with w.p.admin_engine.begin() as c:
         c.execute(text("INSERT INTO organization (id, slug, display_name) VALUES "
@@ -364,7 +365,8 @@ def gone(w) -> SimpleNamespace:
         w.pkg[org] = str(c.execute(text(_PACKAGE_INSERT), {
             "s": slug, "oe": OWNER, "org": org, "manifest": _PACKAGE_MANIFEST}).scalar_one())
     _run(w.p, lambda: _seed(w, org))
-    assert _keys(w, org) == ALL
+    _forget(w, "title", org)
+    assert _keys(w, org) == ["body", "loud"]
     return SimpleNamespace(org=org, slug=slug)
 
 
