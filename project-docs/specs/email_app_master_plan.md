@@ -12,6 +12,8 @@
 
 > **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
 
+> **Dated 2026-12-27, a Hard resync loses no mail (EM-T6h, task 6919).** BUILT, NOT MERGED, on branch `miq-6919-hard-resync`. No flag and no migration. It deletes only after the provider gave its first mail, and the read goes on after a fault (§10.4.7, D-EM-84). The menu row and the chat card are back.
+
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
@@ -4807,7 +4809,7 @@ The R8 tests must show PASSED, not SKIPPED.
 - Before merge, the orchestrator reads the meter of each production mailbox (R-8). The read is the SELECT form only.
 - EM-T6e draws the notice and the dialog.
 - **(Review round 1, item 3) Nothing closes the gap of a `limit` phase.** A loop cycle runs no import, because `initial_sync_done` is true. A Resync (`deep=True`) imports from now down to `import_since`, so it can fill the gap up to the limit. It writes no progress column, so the phase stays `limit` and `import_reached_at` does not move. Only a removal with `before` at or after `import_reached_at` ends the phase. EM-T6e must decide a resume path, for example a deep import that ends the phase when it reaches the floor under the limit. **Closed for EM-T6e (2026-10-04):** EM-T6e draws the gap as one line with no action (D2). EM-T6f owns the resume path (Order, item 7). **EM-T6f (2026-11-04):** a loop cycle now resumes the import under the limit, from `import_reached_at`.
-- **Hard resync is OFF until its repair (owner, 2026-12-27, task 6919).** It deletes the stored mail and the drafts before the sign-in at the provider, and its read keeps no resume point. So a lost sign-in leaves an empty mailbox. The menu row is gone, `POST /email/accounts/{id}/resync?purge=true` answers 409 before the sync cycle (`HARD_RESYNC_READY`), and `sync_account(purge=true)` shows no card and sends nothing. The plain Resync did not change. Slice EM-T6h repairs it and brings the row back. Fences: `test_a_hard_resync_is_refused_before_the_cycle` and `test_a_hard_resync_is_off_with_no_card`.
+- **Hard resync was OFF from PR 5218 until EM-T6h (owner, 2026-12-27, task 6919).** It deleted the stored mail and the drafts before the sign-in at the provider, and its read kept no resume point. So a lost sign-in left an empty mailbox. EM-T6h repairs it (below).
 - **(Review round 1, item 6) A draft in a non-English Outlook mailbox is not kept.** `email_messages` has no draft flag, and the Outlook provider does not read `isDraft`. `providers/outlook.py:419-422` does not request `wellKnownName`, because a consumer account answers 400 to it. So a Drafts folder with a local name (`Entwürfe`, `Brouillons`) is a user folder, and its rows get `folder = 'entwürfe'`. G1 does not keep them, and `body_backfill.py:120` has the same rule.
 - **(Item 6, the provider follow-up)** Classify the Drafts folder by the alias `/me/mailFolders/drafts`, or store `isDraft` for each message. Then `KEPT_FOLDERS_SQL` reads it. The branch `email-delta-shadow` changes `outlook.py` now, so this round did not.
 - **(Review round 1, item 9) A large removal can take longer than 30 seconds.** The chunk loop runs inside the request, and the Control Plane proxy gives a POST 30 seconds. EM-T6e must plan for a long removal. For example, the dialog reads the meter again after a timeout of the proxy. **Closed by EM-T6e (2026-10-04):** the BFF gives the removal 120 seconds, and the dialog follows a removal that outlives the proxy through the preview (D1).
@@ -5238,7 +5240,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - **A long pause before the first batch.** The import then reads each mail from now down to the chosen start. That is more than the chosen months, because the mail of the pause is new. The storage limit still stops it. The first share of an Outlook import has no cap, so that share holds the mailbox lock for the whole time.
     - **A pause of more than 180 days (task 6937).** The import reads down from the point that it reached, so it never reads the mail of the pause. The recurring sweep reads it (EM-T6i, below).
     - **An old `created_at` with no choice.** A first import never ended and has no `import_since`. A removal then writes a start of more than 180 days ago. The next import reads down to that start, and the member chose no such window. The bound still holds, so it never reads before 181 days before `created_at`. The storage limit stops it.
-    - ⚠️ **A plain Resync or a Hard resync reads 180 days back only, or the chosen window.** A Hard resync deletes the older mail first and does not bring it back (task 6919).
+    - ⚠️ **A plain Resync reads 180 days back only, or the chosen window.** A Hard resync reads down to the chosen start (EM-T6h, below).
   - **Non-goals.** No repair of a mailbox that ended with a wrong start before this change. No change to the page limits of a provider, to the gap at the new end, or to a Hard resync (task 6919).
   - **Acceptance of part A.** Each one is R8.
     1. A 6-month import stops at 90 days and goes on 60 days later. The mail of the first month is stored, for Gmail, Outlook and IMAP.
@@ -5300,6 +5302,55 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     12. A plain Resync after a pause of 240 days stores each mail of the pause, for Gmail, Outlook and IMAP. Gmail can still know the cursor, or not. The same holds between two shares.
     13. An INBOX that does not open keeps the last good sync and the cursor, and the next cycle reads the pause.
   - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_history_extend.py tests/unit/test_email_imap_import.py tests/unit/test_gmail_history_cursor.py`.
+
+- **EM-T6h, a Hard resync that loses no mail (backend, chat and UI, task 6919).** HIGH, R8, no flag, no migration, AGENT-SAFE. Rung 0. After EM-T6i. OWNER-GATE: a Hard resync of a live mailbox.
+  - **Status.** BUILT, NOT MERGED (2026-12-27, branch `miq-6919-hard-resync`).
+  - **The fault, before this slice.** The delete ran before the sign-in, drafts went too, and the read kept no resume point. A lost sign-in left an empty mailbox, and a restart left a part of it.
+  - **A. The refusals.** `hard_resync.refusal` is the one owner. The route asks it, and the act asks it again under the lock of the mailbox and of the row. Each one answers 409 with a reason in words, and deletes nothing.
+    1. A member with no `manage` level gets a 404. This check stays first.
+    2. Sync is off. Nothing goes on with the read then.
+    3. An import is not ended: a first import, an extend, or a stop at the storage limit. A second click falls under this rule.
+    4. The mailbox is at the storage limit.
+    5. A long pause that the read cannot reach. See C.
+    6. Another sync holds the mailbox.
+    7. The sign-in fails, or the provider gives no mail in the window.
+  - **B. The order.** `hard_resync.run` holds the lock through `hold_mailbox`.
+    1. Sign in. Keep a new token.
+    2. Take the first batch of the real import (`import_batches`). So the act proves that the import can read, before it deletes. A fault here deletes nothing.
+    3. Ask for the cursor of Gmail (`seed_cursor`), so a change during the read is not lost.
+    4. In ONE transaction: lock the row, ask the refusals again, close the rule runs that wait, delete, write the state of a first import, and measure the storage.
+    5. End. The route starts the loop of the mailbox again, and the loop reads the mail in shares, newest first. The answer says "Started". No request waits for the read.
+  - **C. The start.** It is the start of a first import: `sync_floor` with the day of the choice. A mailbox with no start gets "now less 180 days" as its start, and its guided setup closes. When its last good sync is older than that, the start is the last good sync, 730 days at most (D-EM-86). When a chosen window cannot reach the last good sync, the act refuses. A normal sync brings that mail in first.
+  - **D. What goes.** A mail goes only when each line is true. Each other mail stays.
+    - Its date is after the start and one day of margin, and before the point of E.
+    - Its folder held mail in the first read of the provider. `import_folders` of the provider names them. For Outlook, a folder that does not open, that is empty, or whose name two folders share stays out. IMAP reads the Inbox and Sent only. Gmail reads all mail in one list.
+    - It is no draft. So a scheduled mail still goes out.
+    - It has a date.
+  - **E. The marks.** `history_before` takes the later of its value, the last good sync, and "now less `max_days`". Each deleted mail is older than that point, so it comes back as history (D-EM-74). It starts no rule, webhook, notice or auto-lead. A mail of the last hour stays in place, with its marks. New mail of a pause still runs the rules, and mail older than the window does not (D-EM-86).
+  - **F. What a member loses.** Snoozes, labels that only Metorite holds, and a mail that is no longer at the provider. Insights reads the mail again with AI credits, below half of the daily calls. The confirm and the chat card name all of them. Both take their words from `hard_resync.confirm_text`.
+  - **G. The import does not end with a folder missing.** A failed folder list of Outlook now fails the import, and the next cycle goes on. Before, the import read the system folders only and wrote `done`. A Sent folder of IMAP that answers `[UNAVAILABLE]` or `[INUSE]` fails it too.
+  - **A crash.** Before the commit, nothing changed. After it, the row says `initial_sync_done = false`, and the loop goes on from the point that it reached, also after a restart or a long lost sign-in.
+  - **Named limits.**
+    - An old thread gets no follow-up reminder (HIST-2c). A mail that waited for a rule becomes history, and no rule runs on it.
+    - A folder that refuses with 403 or 404 after the delete stays out of the read. Its mail is at the provider only.
+    - The first share of an Outlook read has no cap, so new mail waits for it.
+    - The storage limit can stop the read. The phase `limit` says so, and the read goes on when room comes back.
+    - A removal of older mail after a Hard resync can stop the fill of older file texts (`history_cut_sql`).
+  - **Non-goals.** No change to the plain Resync. No repair of a mailbox that an old Hard resync emptied.
+  - **Acceptance.** Each one is R8, in `tests/unit/test_email_hard_resync_r8.py`, for each provider where the provider matters.
+    1. A lost sign-in, a fault of the first read and an empty answer delete nothing.
+    2. A fault of the state write keeps the mail.
+    3. A fault after the first batch, a restart, and a lost sign-in of 60 days: all mail comes back.
+    4. After a pause of 40 and of 240 days, all mail of the pause comes in.
+    5. Mail before the start stays, with a chosen start and with no start.
+    6. Drafts, a scheduled mail, undated mail, and the mail of a folder that is not read again stay.
+    7. Each refusal of A deletes nothing.
+    8. A mail that comes back runs no rule and no auto-lead. A new mail of the pause runs the rules.
+    9. A rule run that waits closes as `SKIPPED` when its mail goes.
+    10. The meter falls in the same transaction.
+    11. New mail lands between two shares. A second organization keeps its rows.
+    12. The confirm and the chat card name the date, the drafts and the credits. A declined card sends nothing.
+  - **Verify with:** `uv run pytest tests/unit/test_email_hard_resync_r8.py tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py -v -rs`, and `cd workbench/control_plane && npx tsc --noEmit && npx vitest run src/app/email`.
 
 ##### Recorded risks (EM-T6)
 
@@ -19016,6 +19067,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-82** | **The answer of a period names the start of the imported mail** (task 6572, MIQ-9s). The start is the point down to which the import read with no gap. While an import is not finished, that is the point it reached and never the date that was asked for. A day that the import holds in part counts as not held. The words say "can be missing", because Metorite does not know if older mail exists. A question with no dates gets no such line. `mail_intelligence.md` §6.2 holds the states, the acceptance and the limits. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 | **D-EM-83** | **An import that ends above its start moves the start** (task 6929, EM-T6g part B). `done` means "read with no gap down to `import_since`". The end of a first import or an extend writes the floor that it really read to, when that floor is later than `import_since`. So the member sees the true start, and can ask for the older mail again. `window_chosen_at` moves by the same time, so the window keeps its length. A NULL start stays NULL. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* **Extended by the owner (2026-12-27, answer `61e5f429` on task 6929, part A):** the months count from the day of the choice, and not from today. An import that is not finished reads down to the chosen start, whatever time it stood still. It amends D-EM-10. |
 | **D-EM-85** | **A removal of older mail keeps an extend open while a gap is left** (task 6928, HIST-4). The extend ends as `done` only when the date of the removal is after the point that the extend reached. Else it goes on down to that date. The member removed the mail before the date, and did not cancel the mail after it. It amends end 4 of the history run in §14.4.5b. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-84** | **A Hard resync is a new first import, down to the same start** (task 6919, EM-T6h). It deletes mail only after the provider gave its first mail, in one transaction with the state of the import. Mail that comes back is history, so it starts no automatic rule. When Metorite is not sure that a mail comes back, that mail stays. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 | **D-EM-86** | **New mail counts from the last good sync, 730 days at most** (task 6937, EM-T6i). A pause of more than 180 days loses no new mail. The mail that is older than the window of the mailbox starts no automatic rule. It applies D-EM-13, and it amends D-EM-10 for the catch-up. 730 days is the longest window (D-EM-56). *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 
 ### 13.3 The fact table
@@ -21770,8 +21822,9 @@ is false (`scheduler.py:1467`). So a Resync shows nothing.
    `import_phase = 'resyncing'`, `import_count = 0` and `import_estimate = NULL`. It writes the
    estimate, and `import_count` after each batch.
 3. At the end it writes `import_phase = 'done'`, or `'limit'` when the storage limit stopped it.
-   It never writes `initial_sync_done` or `import_reached_at`. A Resync starts from now, so it
-   needs no resume point.
+   It never writes `initial_sync_done` or `import_reached_at`. A plain Resync starts from now, so it
+   needs no resume point. A Hard resync (EM-T6h) is a first import. It writes the progress of a
+   first import, and it never uses the phase `resyncing`.
 4. A mailbox in `awaiting_range`, or with `initial_sync_done` false, gets no Resync progress. The
    first import owns those columns then.
 5. The poll of the page widens to "a row shows" (§14.4.6).
