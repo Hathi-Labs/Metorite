@@ -29,8 +29,8 @@ import asyncio
 from typing import Any
 
 # Mem0 keeps five database connections for the whole process, and it refuses a
-# sixth caller at once, which reads as "no memory" and the block is cached for
-# ten minutes. So all the Mem0 searches of every turn share two slots.
+# sixth caller at once, which reads as "no memory", and the block stays for 30 s
+# (``acb_memory.session_cache.FAULT_TTL_S``). So all the Mem0 searches of every turn share two slots.
 # One semaphore for each event loop, because a semaphore binds to one loop.
 _MEM0_SLOTS = 2
 _gates: dict[int, asyncio.Semaphore] = {}
