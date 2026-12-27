@@ -13224,8 +13224,8 @@ async def sync_account(
     load_older: bool = False, folder: str | None = None, pages: int = 1,
 ) -> str:
     """Sync the account with the provider now, incrementally. ``full=true``
-    re-syncs all. ``purge=true`` (implies full) first deletes local mail,
-    after a card.
+    re-syncs all and deletes nothing first. ``purge=true`` (Hard resync) is
+    off: it changes nothing.
 
     ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
     "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
@@ -13237,22 +13237,14 @@ async def sync_account(
             return "Nothing changed. A load of older mail is its own call. Ask for it alone."
         return await _load_older_mail(account_id, folder, pages)
     if purge:
-        refusal = await _card_refusal(
-            "Purge and re-download this mailbox?",
-            "Deletes all locally-stored mail for the account first, then "
-            "re-fetches it from the provider. Use only for stale/corrupt "
-            "local data.",
-            "Nothing was purged.",
-        )
-        if refusal:
-            return refusal
-    if full or purge:
+        # Task 6919: the route refuses it too. EM-T6h brings the card back.
+        return ("Hard resync is off while it is repaired. Nothing was deleted. "
+                "Offer full=true. It reads the mail again and deletes nothing "
+                "first.")
+    if full:
         res = await _post(
-            f"/email/accounts/{account_id}/resync?purge="
-            f"{'true' if purge else 'false'}", {},
-        )
-        n = res.get("messages_synced")
-        return f"Re-synced{' (purged)' if purge else ''}: {n} message(s)."
+            f"/email/accounts/{account_id}/resync?purge=false", {})
+        return f"Re-synced: {res.get('messages_synced')} message(s)."
     await _post("/email/sync", {"account_id": account_id})
     return "Sync started — new mail will appear shortly."
 
