@@ -267,7 +267,8 @@ def _gh_eval(
       sides to a number. `!=` is the opposite of `==`.
     - `!x` is true when `x` is falsy. A schedule run has no inputs, so
       `inputs.skip_tests` is null there, and `!inputs.skip_tests` is true.
-    - `format()` puts each argument in its `{N}` place. `always()` is true.
+    - `format()` puts each argument in its `{N}` place. `always()` is true, and
+      `cancelled()` is false: the model holds a live run.
     Any other node fails the test, so a new shape cannot pass by accident.
     """
     body = expr.strip()
@@ -323,6 +324,8 @@ def _gh_node(node: ast.AST, ctx: dict[str, dict[str, object]]) -> object:
         return ctx["inputs"].get(node.attr)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "always" and not node.args:
         return True
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "cancelled" and not node.args:
+        return False
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "format":
         template, *args = (_gh_node(a, ctx) for a in node.args)
         return str(template).format(*args)
@@ -887,10 +890,10 @@ def test_the_r8_jobs_read_the_planned_conditions(parsed: dict) -> None:
     assert jobs[R8_SUITE]["if"] == f"${{{{ {R8_RELEASE} }}}}"
     # CIV-30: each shard checks out the release commit.
     assert jobs[R8_SUITE]["needs"] == ["lint", "release-commit"]
-    # `always()`: a failed or skipped shard must turn the gate red. A gate
-    # that skipped would read as a pass. Task 6915: it reads the unit shards
+    # `!cancelled()`: a failed or skipped shard must turn the gate red, and a
+    # cancelled run must not ship. Task 6915: it reads the unit shards
     # too, so one job stands between all shards and the clock.
-    assert jobs[R8_GATE]["if"] == f"${{{{ always() && ({R8_RELEASE}) }}}}"
+    assert jobs[R8_GATE]["if"] == f"${{{{ !cancelled() && ({R8_RELEASE}) }}}}"
     assert jobs[R8_GATE]["needs"] == ["test", R8_SUITE, "release-commit"]
 
 

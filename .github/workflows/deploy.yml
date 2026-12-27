@@ -1024,7 +1024,8 @@ jobs:
   # the aggregate of unit-batch.yml and the R8 gate, then the release window.
   # In run 52011426477 the last shard was green at 00:16 UTC. The two result
   # jobs ran at 00:53. The window closed at 02:00 with no runner for its
-  # job, so production got nothing. That took 4 of 9 slots.
+  # job, so production got nothing. (4 of 9 slots were lost to the queue. In
+  # the other 3, the last shard itself ended after the window closed.)
   #
   # So ONE job does all of it, in this order, and it waits for a runner once:
   #   1. Each job before it passed: `test`, each unit shard, `r8-suite`.
@@ -1038,8 +1039,10 @@ jobs:
   #
   # It runs on the schedule and on EVERY dispatch without `skip_tests`, as
   # `r8-suite` does. On a plain dispatch it does the checks and never reads the
-  # clock. `always()`: a failed or skipped shard must turn this job RED. A gate
-  # that skips would read as no failure.
+  # clock. `!cancelled()`: a failed or skipped shard must turn this job RED,
+  # so it also runs after a red job. But a run that a person CANCELS must not
+  # ship, and `always()` runs after a cancel too. `publish-release` has the
+  # same term, for a cancel after this job.
   #
   # ⚠️ WHY STEP 1 READS THE JOBS API. The aggregate skips on a release. GitHub
   # gives the caller `success` when an inner job skipped and the others
@@ -1140,7 +1143,7 @@ jobs:
     name: "Release gate (every check, then the window)"
     runs-on: ubuntu-26.04
     needs: [test, r8-suite, release-commit]
-    if: ${{ always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)) }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)) }}
     timeout-minutes: 30
     # Read only. `actions` is for the jobs API, in the first check and in the
     # step `once`. A job-level block replaces the workflow's.
@@ -1509,7 +1512,7 @@ jobs:
     # release commit was picked. The step checks the sha again.
     needs: [lint, workbench-types, test, release-gate, release-commit]
     if: >-
-      ${{ always()
+      ${{ !cancelled()
       && github.ref == 'refs/heads/main'
       && github.event_name != 'push'
       && !((github.event_name == 'schedule' || inputs.nightly) && vars.RELEASE_HOLD == '1')

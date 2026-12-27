@@ -133,13 +133,14 @@ def _after(jobs: dict, root: str) -> set[str]:
 
 def test_no_job_after_a_skipped_job_reads_a_bare_success(deploy: dict) -> None:
     """``success()`` is FALSE when any ancestor job SKIPPED. ``release-gate``
-    and ``test`` skip on a ``skip_tests`` dispatch. So each job after them starts its ``if`` with ``always()`` and tests the
-    result that it needs. A bare ``success()`` skipped the smoke test on the
+    and ``test`` skip on a ``skip_tests`` dispatch. So each job after them
+    starts its ``if`` with ``always()``, or with ``!cancelled()`` where a cancel
+    must stop the release. Each one tests the result that it needs. A bare ``success()`` skipped the smoke test on the
     dispatch of 2026-10-29 (run 40888027282)."""
     jobs = deploy["jobs"]
     after = _after(jobs, "release-gate") | _after(jobs, "test")
     assert {"publish-release", "deploy", "pull-delivery", "chat-smoke", "smoke"} <= after
-    bare = sorted(n for n in after if not _if(jobs[n]).startswith("${{ always()"))
+    bare = sorted(n for n in after if not _if(jobs[n]).startswith(("${{ always()", "${{ !cancelled()")))
     assert not bare, f"these jobs skip when an earlier job skips: {bare}"
     # `always()` alone also runs after a FAILED job. So each job reads the
     # result that it needs. `release-gate` must turn red, not skip, so it

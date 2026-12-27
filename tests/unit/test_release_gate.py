@@ -141,6 +141,20 @@ def test_one_wait_for_a_runner_between_the_last_shard_and_the_clock(deploy: dict
     assert _waits(graph, "deploy", shards) == 3
 
 
+@pytest.mark.parametrize("ctx", RELEASES)
+def test_a_cancelled_run_starts_no_gate_and_publishes_nothing(ctx: dict) -> None:
+    """A person cancels a run to stop a bad release. ``always()`` runs after a
+    cancel too, and then the release still ships."""
+    graph = _graph({**ctx, "cancelled()": False})
+    assert {GATE, "publish-release"} <= set(graph)
+    jobs = _yaml("deploy.yml")["jobs"]
+    base = {"github.ref": "refs/heads/main", "vars.RELEASE_HOLD": "", **ctx, "needs.release-gate.outputs.open": "true",
+            **{f"needs.{n}.result": "success" for n in jobs}}
+    for name in (GATE, "publish-release"):
+        assert _runs(jobs[name]["if"], base), f"{name} must run on a live run"
+        assert not _runs(jobs[name]["if"], {**base, "cancelled()": True}), f"{name} runs after a cancel"
+
+
 def test_a_push_batch_keeps_its_aggregate() -> None:
     graph = _graph(PUSH)
     assert graph["test/aggregate"] == ["test/tip", "test/shard"]
@@ -202,7 +216,8 @@ _BIN = {
     "gh": """#!/bin/sh
 echo "$2" >> "$W/calls"
 case "$2" in
-  */actions/runs/500/jobs*) f="$W/own_jobs.json" ;;
+  # Every job, and only its newest attempt. The default page holds 30.
+  */actions/runs/500/jobs"?filter=latest&per_page=100") f="$W/own_jobs.json" ;;
   *event=schedule*) f="$W/schedule.json" ;;
   *event=workflow_dispatch*) f="$W/dispatch.json" ;;
   */jobs*) f="${2#*/runs/}"; f="$W/jobs_${f%%/*}.json" ;;
@@ -325,7 +340,12 @@ class Release:
         action, given = step["uses"].split("@")[0], step.get("with", {})
         if action == "actions/checkout":
             sha = expr[given["ref"]]
-            _git(self.root, "clone", "-q", "--no-checkout", str(self.root / "origin"), str(work))
+            assert "fetch-depth" not in given
+            # One commit deep, as on the runner. So the commit of the workflow
+            # is not there until a step of the job fetches it.
+            _git(self.root, "init", "-q", str(work))
+            _git(work, "remote", "add", "origin", (self.root / "origin").as_uri())
+            _git(work, "fetch", "-q", "--depth=1", "origin", sha)
             _git(work, "checkout", "-q", sha)
         elif action == "actions/download-artifact":
             assert given["merge-multiple"] is True

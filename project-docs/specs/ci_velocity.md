@@ -417,9 +417,9 @@ nowhere before production.
   plus the guard's 4 files that need no database (`GUARD_ALSO`). It uses
   pr-check's split by duration, `--reruns 1`, no `-x`, and a JUnit report.
 - A list of fewer than 100 files stops the shard before pytest starts.
-- `release-gate` fails when a shard failed. It was the job `r8-gate` before
-  task 6915. Then it runs `ci_unit_guard.py check` over the 6 reports. It uses the full lists of the
-  release commit's `tests/fences.json` (`r8` key), and no `--only-selected`.
+- `release-gate` was the job `r8-gate` before task 6915. It fails when a shard
+  failed. Then it runs `ci_unit_guard.py check` over the 6 reports. It uses
+  the full lists of the release commit's `tests/fences.json` (`r8` key), and no `--only-selected`.
   A release commit from before CIV-33c-2 has no such key. Then the guard
   reads the lists in that commit's own deploy.yml.
 - `publish-release` needs `release-gate` green. It accepts a skip only on a
@@ -454,7 +454,7 @@ covers the R8 rule.
 **Verify:** `uv run pytest tests/unit/test_deploy_pipeline.py tests/unit/test_daily_release.py tests/unit/test_fence_lists.py tests/unit/test_ci_unit_guard.py tests/unit/test_affected_tests.py tests/unit/test_affected_tests_real_tree.py -q`.
 
 After the merge, the live evidence is the first 21:30 UTC run: six green R8
-shards, a green `r8-gate`, and a moved `release` ref.
+shards, a green `r8-gate` (now `release-gate`), and a moved `release` ref.
 AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review.
 
 ### CIV-4d · The push batch runs in 8 shards (task 4065, HIGH: deploy path)
@@ -521,7 +521,8 @@ reads the artifact `unit-junit` by name, and that name stays.
 **Done when:**
 
 - A push batch, a release and a dispatch each run `tests/unit` in 8 shards.
-- `needs.test.result` is `success` only when all 8 shards pass.
+- `needs.test.result` is `success` only when all 8 shards pass. On a release,
+  the gate also asks the jobs API (task 6915, "One gate for a release").
 - `needs.test.outputs.tested` is the one tip commit.
 - `unit-junit` holds each shard report, and `r8-covered` reads them all.
 - A live run on a test branch or a dispatch shows these points:
@@ -555,7 +556,13 @@ slot after the merge is the live proof.
 minutes for a runner. A release had two waits between the last test shard and
 the clock of the window. In run 52011426477 the last shard was green at 00:16
 UTC, and the two result jobs ran at 00:53. The window closed at 02:00 with no
-runner for `release-window`. Production got nothing. This took 4 of 9 slots.
+runner for `release-window`. Production got nothing.
+
+**What it gives.** From 24 to 27 December, the queue took 4 of 9 slots. This
+change saves one kind of loss: the last shard is green in time, and the clock
+is read too late. That was 1 of the 4. In the other 3, the last shard itself
+ended after the window closed. The hours of the windows and the plan of the
+GitHub account (task 4815) decide those.
 
 | | The jobs after the last shard |
 |---|---|
@@ -584,6 +591,13 @@ text for `jobs.<id>.result` as an output of a called workflow
 (actions/runner issues 2495 and 3087). So the gate needs `needs.test.result`
 to be `success`, and it asks the jobs API for each shard by name
 (`batch_verdict.py --shards`). It asks 5 times, and then it fails closed.
+
+**A cancel stops the release.** `release-gate` and `publish-release` run on
+`!cancelled()`, not on `always()`. Before, a run that a person cancelled could
+still take a runner for its gate, and then move `release`.
+
+**Undo.** Revert the PR, but keep `scripts/ci_batch_checks.sh` for one release.
+A push run from before the revert still calls it in the tip tree.
 
 **An older release tree.** The steps come from the tip of `main`, and the tree
 comes from `green/main` (CIV-30b). So `ci_batch_checks.sh` and
