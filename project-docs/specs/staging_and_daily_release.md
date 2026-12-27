@@ -174,7 +174,8 @@ clock step of the job `release-gate` between **21:00 and 02:00 UTC** (02:30 to
 The step runs after the tests and after each check of the gate. The restart comes
 later, because `publish-release` and `deploy` each wait for a runner. Outside the window, production stays on its current release, and
 the next night ships the tip of `main`. The run shows a "Release waits a day"
-warning. The `vps-health.yml` delivery check reports it 5 hours after the slot.
+warning. The `vps-health.yml` delivery check reports it 7 hours after the slot. This
+section is the record of the one-slot clock. §4.1b holds the hours of today.
 
 - A dispatch never waits, as with `RELEASE_HOLD` (§4.3). A person's rerun of a
   schedule run (`run_attempt` 2 or more) never waits either.
@@ -208,12 +209,15 @@ a day to three. The slots are **05:30, 13:30 and 21:30 UTC** (11:00, 19:00 and
 - `deploy.yml` has one cron for each slot. The home box's timer has one
   `OnCalendar` line for each slot.
 - **Each slot has a window.** A window opens 30 min before its slot: 21:00 to
-  02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. The windows do not overlap. A
+  04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC. Each window closed 2 hours
+  sooner until 2026-12-27 (D194 point 2, task 6915). The windows do not overlap. A
   nightly run that reaches the release outside each window waits for the next
   slot, and the run shows a "Release waits for the next slot" warning.
 - **A slot ships once.** A nightly run does not publish when another nightly
   run published since the window of the current slot opened. That is the
-  latest of 05:00, 13:00 and 21:00 UTC that is not after now.
+  latest of 05:00, 13:00 and 21:00 UTC that is not after now. A publish belongs
+  to the window in which its `release-gate` ended. So a late publish of one slot
+  does not hold the next slot.
 - The box script dispatches only from 21:00 to 01:00, 05:00 to 09:00 and 13:00
   to 17:00 UTC.
 - The names stay: the input `nightly`, the step id `once` and the unit

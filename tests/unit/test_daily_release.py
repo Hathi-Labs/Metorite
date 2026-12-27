@@ -18,8 +18,8 @@ What this file fences, in ``.github/workflows/deploy.yml``:
 4. The deploy waits for ``release`` to move, and sends that exact commit.
 5. A schedule run that GitHub starts so late that it reaches the release
    outside the window of each slot waits for the next slot, and says so
-   (spec §4.1a). A window opens 30 min before its slot: 21:00 to 02:00,
-   05:00 to 10:00 and 13:00 to 18:00 UTC. A plain dispatch never waits.
+   (spec §4.1a). A window opens 30 min before its slot: 21:00 to 04:00,
+   05:00 to 12:00 and 13:00 to 20:00 UTC. A plain dispatch never waits.
 6. CIV-13 (D178): the home box dispatches with ``nightly=true`` at each slot.
    A nightly dispatch is a nightly run: ``RELEASE_HOLD`` holds it, the window
    holds it, and it cannot skip the tests. A slot ships once. A nightly run
@@ -150,7 +150,8 @@ def test_no_job_after_a_skipped_job_reads_a_bare_success(deploy: dict) -> None:
 _SLOTS = [(5, 30), (13, 30), (21, 30)]
 # The window of each slot, in minutes of the UTC day, as (open, close).
 # Each opens 30 min before its slot. The 21:30 window spans midnight.
-_WINDOWS = [(21 * 60, 2 * 60), (5 * 60, 10 * 60), (13 * 60, 18 * 60)]
+# Each closes 6.5 h after its slot (the owner's answer on task 6915).
+_WINDOWS = [(21 * 60, 4 * 60), (5 * 60, 12 * 60), (13 * 60, 20 * 60)]
 
 
 def _crons(deploy: dict) -> list[str]:
@@ -278,6 +279,7 @@ def test_the_gate_reads_the_actions_api_for_the_dedupe(deploy: dict) -> None:
     assert once["env"]["GH_TOKEN"] == "${{ github.token }}"
     # The jobs API names a job by its `name:`. A renamed job would never match.
     assert once["env"]["PUBLISH_JOB"] == deploy["jobs"]["publish-release"]["name"]
+    assert once["env"]["GATE_JOB"] == deploy["jobs"]["release-gate"]["name"]
 
 
 def test_the_run_name_marks_a_nightly_dispatch(deploy: dict) -> None:
@@ -293,7 +295,7 @@ def test_the_run_name_marks_a_nightly_dispatch(deploy: dict) -> None:
 
 def test_the_windows_are_the_planned_windows(deploy: dict) -> None:
     assert _windows(deploy) == _WINDOWS, (
-        "21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC (CIV-21, D194)"
+        "21:00 to 04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC (CIV-21, D194, task 6915)"
     )
 
 
@@ -336,16 +338,16 @@ _BASH = _bash()
 @pytest.mark.skipif(_BASH is None, reason="no bash on this machine")
 @pytest.mark.parametrize(("clock", "attempt", "is_open"), [
     ("2059", "1", False), ("2100", "1", True), ("2130", "1", True), ("2359", "1", True),
-    ("0000", "1", True), ("0159", "1", True), ("0200", "1", False),
+    ("0000", "1", True), ("0200", "1", True), ("0359", "1", True), ("0400", "1", False),
     # CIV-21: the 05:30 and 13:30 slots. 08 and 09 are not octal, and 10#
     # reads them as base 10.
     ("0459", "1", False), ("0500", "1", True), ("0530", "1", True),
-    ("0806", "1", True), ("0959", "1", True), ("1000", "1", False),
-    ("1200", "1", False), ("1259", "1", False), ("1300", "1", True),
-    ("1330", "1", True), ("1759", "1", True), ("1800", "1", False),
+    ("0806", "1", True), ("0959", "1", True), ("1000", "1", True),
+    ("1159", "1", True), ("1200", "1", False), ("1259", "1", False), ("1300", "1", True),
+    ("1330", "1", True), ("1800", "1", True), ("1959", "1", True),
     ("2000", "1", False),
     # A person's rerun of a held run releases, as a dispatch does.
-    ("1000", "2", True), ("1200", "3", True),
+    ("0430", "2", True), ("1200", "3", True),
 ])
 def test_the_window_reads_the_clock(deploy: dict, tmp_path: pathlib.Path,
                                     clock: str, attempt: str, is_open: bool) -> None:
@@ -364,7 +366,7 @@ def test_the_window_reads_the_clock(deploy: dict, tmp_path: pathlib.Path,
     for h, m in _SLOTS:
         for day in (-1, 0):
             slot = at.replace(hour=h, minute=m) + _dt.timedelta(days=day)
-            if _dt.timedelta(minutes=-30) <= at - slot < _dt.timedelta(hours=4, minutes=30):
+            if _dt.timedelta(minutes=-30) <= at - slot < _dt.timedelta(hours=6, minutes=30):
                 picked = int(slot.timestamp())
     script = f"date() {{ echo {clock} {epoch}; }}\n" + step["run"]
     # GITHUB_RUN_ATTEMPT is pinned: a rerun of CI itself sets it to 2.
@@ -614,6 +616,7 @@ def _run_once(deploy: dict, tmp_path: pathlib.Path, *, now: str = "2026-11-05T22
     out, summary = tmp_path / "out", tmp_path / "summary"
     script = f"date() {{ echo {now}; }}\n" + step["run"]
     env = {**os.environ, **_REPO_ENV, "PUBLISH_JOB": step["env"]["PUBLISH_JOB"],
+           "GATE_JOB": step["env"]["GATE_JOB"],
            "GITHUB_RUN_ATTEMPT": attempt, "FAKE_DIR": str(fake),
            "FAKE_FAIL": "1" if fail else "0",
            "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -867,21 +870,21 @@ def test_a_release_that_did_not_run_keeps_its_message(tmp_path: pathlib.Path, gr
 
 @needs_bash
 @pytest.mark.parametrize(("now", "merged", "slot", "alarm"), [
-    # The lost slot of 2026-12-22 13:30. Its window closes at 18:00.
-    ("2026-12-22 18:54", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    # The lost slot of 2026-12-22 13:30. Its window closes at 20:00.
+    ("2026-12-22 20:54", "2026-12-22 05:42", "2026-12-22 13:30", True),
     # The slot can still ship, so the 05:30 slot counts, and it shipped.
-    ("2026-12-22 18:29", "2026-12-22 05:42", "2026-12-22 05:30", False),
-    ("2026-12-22 18:30", "2026-12-22 05:42", "2026-12-22 13:30", True),
+    ("2026-12-22 20:29", "2026-12-22 05:42", "2026-12-22 05:30", False),
+    ("2026-12-22 20:30", "2026-12-22 05:42", "2026-12-22 13:30", True),
     # A commit 6 h old at the slot raises it. A younger one can wait for its
     # batch, because a slot ships green/main.
-    ("2026-12-22 19:00", "2026-12-22 07:30", "2026-12-22 13:30", True),
-    ("2026-12-22 19:00", "2026-12-22 07:31", "2026-12-22 13:30", False),
+    ("2026-12-22 21:00", "2026-12-22 07:30", "2026-12-22 13:30", True),
+    ("2026-12-22 21:00", "2026-12-22 07:31", "2026-12-22 13:30", False),
     # The rule holds until the next slot closes, after midnight.
-    ("2026-12-23 02:29", "2026-12-22 07:00", "2026-12-22 13:30", True),
-    ("2026-12-23 02:30", "2026-12-22 15:30", "2026-12-22 21:30", True),
-    ("2026-12-23 10:29", "2026-12-22 15:31", "2026-12-22 21:30", False),
-    ("2026-12-23 10:30", "2026-12-22 23:30", "2026-12-23 05:30", True),
-    ("2027-01-01 03:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
+    ("2026-12-23 04:29", "2026-12-22 07:00", "2026-12-22 13:30", True),
+    ("2026-12-23 04:30", "2026-12-22 15:30", "2026-12-22 21:30", True),
+    ("2026-12-23 12:29", "2026-12-22 15:31", "2026-12-22 21:30", False),
+    ("2026-12-23 12:30", "2026-12-22 23:30", "2026-12-23 05:30", True),
+    ("2027-01-01 05:00", "2026-12-31 15:00", "2026-12-31 21:30", True),
 ])
 def test_the_alarm_names_a_slot_that_did_not_ship(
     tmp_path: pathlib.Path, now: str, merged: str, slot: str, alarm: bool,
@@ -911,10 +914,10 @@ def test_the_alarm_reads_the_slots_of_the_deploy_workflow(deploy: dict) -> None:
 def test_the_alarm_reads_the_oldest_waiting_commit(tmp_path: pathlib.Path) -> None:
     """main takes a merge every few minutes. A step that reads the newest one
     stays silent for ever."""
-    rc, out, _ = _run_delivery_check(tmp_path, green="main", now="2026-12-22 19:00",
-                                     merged="2026-12-22 05:42", newest="2026-12-22 18:30")
+    rc, out, _ = _run_delivery_check(tmp_path, green="main", now="2026-12-22 21:00",
+                                     merged="2026-12-22 05:42", newest="2026-12-22 20:30")
     assert rc == 1, out
-    assert "the oldest has waited 13h. The 2026-12-22 13:30 UTC release slot did not ship it." in out
+    assert "the oldest has waited 15h. The 2026-12-22 13:30 UTC release slot did not ship it." in out
 
 
 @needs_bash
@@ -958,3 +961,26 @@ def test_once_holds_for_a_run_created_in_the_gap_that_published_in_the_window(
     open_, _, _, _ = _run_once(deploy, tmp_path, schedule=[_SCHEDULE_RUN], dispatch=[],
                                jobs={"401": _publish("success", "2026-11-05T21:20:00Z")})
     assert open_ == "open=false"
+
+
+@needs_bash
+@pytest.mark.parametrize(("gate", "attempts", "is_open"), [
+    # The 13:30 slot read its clock at 19:58, inside its window. Its publish
+    # waited for a runner until 21:05. It is not the release of the 21:30 slot.
+    ("2026-11-05T19:58:00Z", (1, 1), True),
+    # A gate that read its clock in this window is a release of this slot.
+    ("2026-11-05T21:01:00Z", (1, 1), False),
+    # The old gate of another attempt says nothing on this publish.
+    ("2026-11-05T19:58:00Z", (1, 2), False),
+])
+def test_a_late_publish_of_one_slot_does_not_hold_the_next(
+        deploy: dict, tmp_path: pathlib.Path, gate: str, attempts: tuple[int, int], is_open: bool) -> None:
+    """Task 6915: the gap between two windows is 1 h, and a job can wait that
+    long for a runner. Without this rule the next slot ships nothing."""
+    jobs = [{"name": deploy["jobs"]["release-gate"]["name"], "conclusion": "success",
+             "completed_at": gate, "run_attempt": attempts[0]},
+            {"name": deploy["jobs"]["publish-release"]["name"], "conclusion": "success",
+             "completed_at": "2026-11-05T21:05:00Z", "run_attempt": attempts[1]}]
+    open_, stdout, _, _ = _run_once(deploy, tmp_path, dispatch=[_NIGHTLY_RUN], jobs={"402": jobs})
+    assert open_ == f"open={'true' if is_open else 'false'}"
+    assert "::warning" not in stdout

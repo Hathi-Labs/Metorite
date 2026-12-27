@@ -1055,8 +1055,9 @@ jobs:
   #
   # So a nightly run moves `release` only when it reaches this job inside
   # the window of a slot (CIV-21, D194). Each window opens 30 min before
-  # its slot: 21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. The
-  # windows do not overlap. The clock step is the last check of this job.
+  # its slot: 21:00 to 04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC. Each
+  # one closed 2 h sooner until 2026-12-27 (task 6915, the owner's answer).
+  # The windows do not overlap. The clock step is the last check of this job.
   # `publish-release` and `deploy` come after it, and each one waits for a
   # runner, so the restart can land later than the clock says. Outside a
   # window, production stays on its current
@@ -1079,7 +1080,11 @@ jobs:
   # a nightly run when another nightly run's `publish-release` passed since
   # the window of the current slot opened. That is the latest of 05:00,
   # 13:00 and 21:00 UTC that is not after now, on the day before after
-  # midnight. A plain dispatch never counts: its run name is "deploy", not
+  # midnight. The gap between two windows is 1 h, and a publish can wait
+  # that long for a runner. So a publish belongs to the window in which the
+  # gate of its run ended. If not, a late publish of one slot would hold the
+  # next slot (task 6915).
+  # A plain dispatch never counts: its run name is "deploy", not
   # "nightly". A rerun skips the check, as it skips the clock.
   # ⚠️ FAIL OPEN, on purpose. When the API gives no answer, the run ships
   # and warns. A second ship of one slot is one more apply. A lost slot
@@ -1258,9 +1263,9 @@ jobs:
         env:
           # Minutes of the UTC day, as OPEN-CLOSE, one window for each slot
           # (CIV-21, D194). A window opens 30 min before its slot. The first
-          # one spans midnight: 21:00 to 02:00 on the next day. Then 05:00
-          # to 10:00, and 13:00 to 18:00.
-          WINDOWS: "1260-120 300-600 780-1080"
+          # one spans midnight: 21:00 to 04:00 on the next day. Then 05:00
+          # to 12:00, and 13:00 to 20:00.
+          WINDOWS: "1260-240 300-720 780-1200"
           # The Unix time of the pick (CIV-30c).
           PICKED_AT: ${{ needs.release-commit.outputs.picked_at }}
         run: |
@@ -1317,7 +1322,7 @@ jobs:
           else
             echo "open=false" >> "$GITHUB_OUTPUT"
             echo "::warning title=Release waits for the next slot::GitHub started this run late. At ${hm} UTC no release window is open, so production stays on its current release. The next slot ships green/main. To release now, re-run this workflow."
-            echo "Release WAITS: the run reached the window at ${hm} UTC, outside 21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. Production did not move. The next slot ships." >> "$GITHUB_STEP_SUMMARY"
+            echo "Release WAITS: the run reached the window at ${hm} UTC, outside 21:00 to 04:00, 05:00 to 12:00 and 13:00 to 20:00 UTC. Production did not move. The next slot ships." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Ship once per slot
@@ -1330,6 +1335,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # The job's own `name:`. The jobs API names a job by it.
           PUBLISH_JOB: "Publish release ref"
+          GATE_JOB: "Release gate (every check, then the window)"
         run: |
           set +e
           set -uo pipefail
@@ -1361,7 +1367,8 @@ jobs:
               start = max(t for t in opens if t <= now)
               print(start.strftime("%Y-%m-%dT%H:%M:%SZ"))
           elif mode == "listfrom":
-              # 3 h before the window opens: the gap between two windows.
+              # 3 h before the window opens. The gap between two windows is
+              # 1 h, and the rest is spare.
               t = datetime.datetime.strptime(sys.argv[2], "%Y-%m-%dT%H:%M:%SZ")
               print((t - datetime.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))
           elif mode == "runs":
@@ -1387,16 +1394,25 @@ jobs:
               # is when the publish job ended, not when its run began.
               # A job with no end time counts, as before.
               since = sys.argv[4] if len(sys.argv) > 4 else ""
-              ok = any(isinstance(j, dict) and j.get("name") == sys.argv[3]
-                       and j.get("conclusion") == "success"
-                       and (not since or not j.get("completed_at") or str(j["completed_at"]) >= since)
+              gate = sys.argv[5] if len(sys.argv) > 5 else ""
+              jobs = [j for j in jobs if isinstance(j, dict)]
+
+              def before(j):
+                  return bool(since and j.get("completed_at") and str(j["completed_at"]) < since)
+
+              # Task 6915: the gate of the same attempt read the clock. When
+              # it ended before this window, the publish is a late one of the
+              # slot before. With no such gate, the publish counts, as before.
+              late = {j.get("run_attempt") for j in jobs if j.get("name") == gate and before(j)}
+              ok = any(j.get("name") == sys.argv[3] and j.get("conclusion") == "success"
+                       and not before(j) and j.get("run_attempt") not in late
                        for j in jobs)
               sys.exit(0 if ok else 3)
           PY
           now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           since="$(python3 "$tmp/once.py" since "$now")"
-          # List runs created up to 3 h before the window opened: the gap
-          # between two windows. `shipped` then keeps only a publish that
+          # List runs created up to 3 h before the window opened, so that a
+          # run of the gap between two windows shows. `shipped` then keeps only a publish that
           # ended at or after `since`.
           listfrom="$(python3 "$tmp/once.py" listfrom "$since")"
           api="repos/${GITHUB_REPOSITORY}/actions"
@@ -1419,7 +1435,7 @@ jobs:
             # stdin from /dev/null, so no call can eat the list of runs.
             # filter=all: a publish job that passed on any attempt counts.
             if gh api "${api}/runs/${id}/jobs?filter=all&per_page=100" > "$tmp/jobs.json" < /dev/null; then
-              python3 "$tmp/once.py" shipped "$tmp/jobs.json" "$PUBLISH_JOB" "$since" < /dev/null
+              python3 "$tmp/once.py" shipped "$tmp/jobs.json" "$PUBLISH_JOB" "$since" "$GATE_JOB" < /dev/null
               rc=$?
             fi
             case "$rc" in
