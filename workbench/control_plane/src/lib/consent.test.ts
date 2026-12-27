@@ -58,13 +58,13 @@ describe("the words", () => {
 });
 
 describe("the facts behind the words", () => {
-  it("the AI reads the title, the time and the place of an event, and nothing more", () => {
+  it("the calendar tool gives the AI the title, the time and the place, and nothing more", () => {
     const line = repo("apps/skills/skill-my-tasks/skill_my_tasks/core.py").split("def _event_line")[1].split("\nasync def")[0];
     expect(new Set([...line.matchAll(/entry\.get\("(\w+)"/g)].map((m) => m[1]))).toEqual(
       new Set(["source", "status", "busy", "title", "location"]),
     );
     for (const s of ["google_calendar", "outlook_calendar"] as const) {
-      expect(text(s, "reads")).toContain("The AI reads the title, the time and the place when it helps you with your calendar or your customers.");
+      expect(text(s, "reads")).toContain("The AI can read the title, the time, the place and the call link when it helps you with your calendar or your customers.");
     }
   });
 
@@ -76,6 +76,10 @@ describe("the facts behind the words", () => {
   it("the meeting line of a deal gives the AI the title, the time and the place, and nothing more", () => {
     const line = repo("apps/agents/agent-crm/agents.py").split('entry.get("meeting") or {}')[1].split("continue")[0];
     expect(new Set([...line.matchAll(/meeting(?:\.get\('|\.get\("|\[')(\w+)/g)].map((m) => m[1]))).toEqual(new Set(["title", "location"]));
+    // Code that the AI writes can read the whole answer of the timeline, so the words name the call link too.
+    const row = repo("apps/services/gateway/gateway/routes/tasks/entries.py").split("async def read_record_entries")[1].split("\nasync def")[0];
+    expect(row).toContain('"conference_url"');
+    expect(row).not.toMatch(/"(description|notes|attendees|guests)":/);
   });
 
   it("no code reads the text of a Drive file yet", () => {
@@ -133,7 +137,7 @@ describe("the question", () => {
 
 describe("each connect asks first", () => {
   it("in the calendar hook and in the Drive view, and a Reconnect does not", () => {
-    expect(src("app/calendar/lib/useCalendarConnect.ts")).toContain("if ((!again || asksMore(p, rowId)) && !(await askConsent(CONSENT_SURFACE[p])))");
+    expect(src("app/calendar/lib/useCalendarConnect.ts")).toContain("if (!(again && agreedBefore(p, rowId)) && !(await askConsent(CONSENT_SURFACE[p])))");
     expect(src("app/knowledge/components/SourcesView.tsx")).toContain('if (!again && !(await askConsent("google_drive")))');
     expect(src("app/knowledge/components/SourcesView.tsx")).toContain("onReconnect={() => void connect(true)}");
     expect(src("components/AppShell.tsx").match(/<ConsentPanelHost \/>/g)).toHaveLength(1);

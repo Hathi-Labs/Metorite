@@ -103,12 +103,28 @@ test("a Reconnect that asks for more shows the panel, and a low screen keeps its
 
 test("a Reconnect of one account asks nothing for the sake of another account", async ({ page }) => {
   test.setTimeout(300_000);
-  const other = { ...ROW, id: "7c9e6679-7425-40de-944b-e07fc1f90ae8", account_email: "asha@other.example", status: "active", asks_more: true };
+  const other = { ...ROW, id: "7c9e6679-7425-40de-944b-e07fc1f90ae8", account_email: "asha@other.example", status: "connected", asks_more: true };
   const started = await install(page, { rows: [ROW, other] });
   await page.goto("/calendar?settings=1");
-  await page.getByRole("dialog").getByRole("button", { name: /reconnect/i }).first().click({ timeout: 90_000 });
+  await expect(page.getByRole("dialog").getByText("asha@other.example").first()).toBeVisible({ timeout: 90_000 });
+  await page.getByRole("dialog").getByRole("button", { name: /reconnect/i }).first().click();
   await expect(page.getByRole("heading", { name: "accounts.google.com" })).toBeVisible();
   expect(started).toEqual(["google"]);
+});
+
+test("New event names the account that needs a sign-in, and that Reconnect asks nothing", async ({ page }) => {
+  test.setTimeout(300_000);
+  const started = await install(page, { rows: [{ ...ROW, provider: "outlook" }] });
+  await page.addInitScript(() => localStorage.setItem("cc-calendar-events", "1"));
+  await page.route("**/api/projects/my/calendar**", (r) => r.fulfill({ status: 200, json: { rows: [], entries: [] } }));
+  await page.goto("/calendar");
+  await page.getByRole("button", { name: "New", exact: true }).click({ timeout: 90_000 });
+  await page.getByRole("menuitem", { name: /Event or meeting/ }).click();
+  const form = page.getByRole("dialog", { name: "New event" });
+  await expect(form.getByRole("button", { name: "Connect Google again" })).toHaveCount(0);
+  await form.getByRole("button", { name: "Connect Outlook again" }).click();
+  await expect(page.getByRole("heading", { name: "login.microsoftonline.com" })).toBeVisible();
+  expect(started).toEqual(["outlook"]);
 });
 
 test("Back ends the question, and nothing starts", async ({ page }) => {

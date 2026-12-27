@@ -11,7 +11,7 @@
  * `calendar_sync/outlook.py` and `kb_sources/google_drive/auth.py`.
  *
  * The AI reads an event through `my_tasks_list_events`: the title, the time and the place, never
- * the notes. The timeline of a deal gives it the same three. It reads the names of Drive files
+ * the notes. The timeline of a deal gives it the call link too. It reads the names of Drive files
  * through `list_sources`. No code reads the text of a Drive file yet. KC-5b does that, and changes the words.
  *
  * The mailbox has its own step, because Google asks for one there (task 648).
@@ -65,7 +65,7 @@ export function consentWords(surface: ConsentSurface): ConsentWords {
       {
         id: "reads",
         label: `What ${us} reads`,
-        text: `The events of your calendars: the title, the time, the place, the notes, the guests and the call link. Other members cannot open them in ${us}. The AI reads the title, the time and the place when it helps you with your calendar or your customers. In a chat that you share, the others see its answer.`,
+        text: `The events of your calendars: the title, the time, the place, the notes, the guests and the call link. Other members cannot open them in ${us}. The AI can read the title, the time, the place and the call link when it helps you with your calendar or your customers. In a chat that you share, the others see its answer.`,
       },
       {
         id: "writes",
