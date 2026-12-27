@@ -43,6 +43,7 @@ from acb_common import get_logger, get_settings
 
 from ._embed_limit import embed_timeout, search_scope
 from ._gateway_env import gateway_only_env
+from ._read_faults import note_read_fault
 from .tenant_guard import memory_tenancy_ok
 
 _log = get_logger("acb_memory.graphiti")
@@ -94,6 +95,12 @@ def router_embedder() -> Any:
             return [v[:EMBEDDING_DIM] for v in vectors]
 
     return RouterEmbedder()
+
+
+#: Seconds that one graph search may take. A person waits for it. While Neo4j
+#: is down, its driver tries again for about 30 s before it raises, and each
+#: chat turn that builds its memory block would wait that long.
+SEARCH_TIMEOUT_S = 5.0
 
 
 class GraphitiClient:
@@ -217,6 +224,7 @@ class GraphitiClient:
             )
             return None
         except Exception as exc:
+            note_read_fault("graphiti.start", exc)
             _log.warning("graphiti.init_failed", error=str(exc)[:300])
             return None
 
@@ -248,12 +256,12 @@ class GraphitiClient:
             return []
         try:
             with search_scope():  # a person waits, so each embedding gets 2 s
-                results = await g.search(
+                results = await asyncio.wait_for(g.search(
                     query=query,
                     center_node_uuid=center_node_uuid,
                     group_ids=[group],
                     num_results=num_results,
-                )
+                ), SEARCH_TIMEOUT_S)
             facts = []
             for r in results:
                 # graphiti-core returns EdgeResult / NodeResult objects
@@ -268,7 +276,9 @@ class GraphitiClient:
                 )
             return facts
         except Exception as exc:
-            _log.debug("graphiti.search_error", error=str(exc)[:100])
+            note_read_fault("graphiti.search", exc)
+            _log.warning("graphiti.search_error", error=type(exc).__name__)
+            _log.debug("graphiti.search_error_text", error=str(exc)[:100])
             return []
 
     async def add_episode(

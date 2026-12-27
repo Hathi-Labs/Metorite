@@ -12,6 +12,7 @@ import {
   SALESFORCE_STEPS,
   parseBooksStatus,
   parseSalesforceStatus,
+  pickCopy,
   pickErrorText,
   pickIsOver,
   startErrorText,
@@ -110,10 +111,36 @@ describe("the pick sheet", () => {
     { id: "60001", name: "Acme India" },
     { id: "60002", name: "Acme Global" },
   ];
+  const copy = pickCopy({ choices, previous_organization_id: null, attention: "none" });
+
+  it("marks the organization that the connection holds, and no other one (FLOW-4)", () => {
+    const sheet = (attention: Attention, previous: string | null, over = false) =>
+      html(
+        createElement(BooksPickBody, {
+          choices, copy: pickCopy({ choices, previous_organization_id: previous, attention }),
+          pickingId: null, error: null, over, onPick: noop, onStartAgain: noop,
+        }),
+      );
+    const rowOf = (out: string, id: string) => out.split("data-books-choice=").find((p) => p.startsWith(`"${id}"`))!;
+    const live = sheet("none", "60002");
+    expect(rowOf(live, "60002")).toContain("In use now");
+    expect(rowOf(live, "60001")).not.toContain("In use now");
+    expect(live).not.toContain("data-books-previous");
+    expect(sheet("reconnect", "60002")).toContain("Used before");
+    // The old one is not in this account: no mark, and a note with its id.
+    const gone = sheet("reconnect", "70009");
+    expect(gone).toContain("data-books-previous");
+    expect(gone).toContain("ID 70009");
+    expect(gone).not.toContain("Used before");
+    // A refused pick ends the pick, so the note with the old step goes.
+    expect(sheet("reconnect", "70009", true)).not.toContain("data-books-previous");
+    // The flag is off: the sheet of today.
+    expect(sheet("none", null)).not.toMatch(/In use now|Used before|data-books-previous/);
+  });
 
   it("lists each organization with one button, and saves nothing by itself", () => {
     const out = html(
-      createElement(BooksPickBody, { choices, pickingId: null, error: null, over: false, onPick: noop, onStartAgain: noop }),
+      createElement(BooksPickBody, { choices, copy, pickingId: null, error: null, over: false, onPick: noop, onStartAgain: noop }),
     );
     expect(out).toContain("2 Zoho Books organizations");
     expect(out).toContain("Acme India");
@@ -126,6 +153,7 @@ describe("the pick sheet", () => {
     const out = html(
       createElement(BooksPickBody, {
         choices,
+        copy,
         pickingId: null,
         error: pickErrorText("test_read_failed"),
         over: pickIsOver("test_read_failed"),
@@ -148,6 +176,7 @@ describe("the pick sheet", () => {
     const out = html(
       createElement(BooksPickBody, {
         choices,
+        copy,
         pickingId: null,
         error: pickErrorText("invalid_pick"),
         over: true,
@@ -165,6 +194,7 @@ describe("the pick sheet", () => {
     const out = html(
       createElement(BooksPickBody, {
         choices,
+        copy,
         pickingId: null,
         error: "This choice expired or belongs to another session. Connect Zoho Books again.",
         over: true,

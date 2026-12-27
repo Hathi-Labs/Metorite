@@ -14,7 +14,8 @@ TTL, so the two expire together.
 
 Trade-off: memory doesn't refresh mid-session. Acceptable because agents can
 call ``recall_timeline`` explicitly for fresh facts, and new facts are picked up
-on the next session anyway. Set ``SESSION_MEMORY_CACHE=0`` to disable and always
+on the next session anyway. A block with a read that FAILED is another case: it
+stays for :data:`FAULT_TTL_S` only (task 6865). Set ``SESSION_MEMORY_CACHE=0`` to disable and always
 fetch fresh (the pre-Phase-4 behaviour).
 
 This module deliberately takes an injected Redis client + builder coroutine so
@@ -38,10 +39,18 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.tenant_redis import key, match, organization_scope
 
+from acb_memory._read_faults import collect_read_faults
+
 _log = get_logger("acb_memory.session_cache")
 
 #: The namespace of a session's assembled memory block in the tenant wrapper.
 NAMESPACE = "session-mem"
+
+#: Seconds that a block stays when a read of it failed. Such a block can say
+#: "no memory" and be wrong, so it must not stay for the full TTL. It is not 0:
+#: while the Router or a store is down, each turn would then wait for each read
+#: to give up again, and the member waits with it.
+FAULT_TTL_S = 30
 
 
 def _key(thread_id: str, clearance: str) -> Any:
@@ -115,17 +124,22 @@ async def get_session_memory(
         return block
 
     # ── Cache miss → build fresh + store ──────────────────────────────
-    block = await build()
+    with collect_read_faults() as faults:
+        block = await build()
+    ttl = _ttl()
+    if faults:
+        ttl = min(ttl, FAULT_TTL_S)
+        _log.warning("session_mem.not_read", thread=thread_id[:12], faults=faults, ttl=ttl)
     try:
         # Store even an empty string: a session with no memory should not
         # re-run the (expensive) semantic search on every turn.
         with organization_scope(organization_id):
-            await redis.setex(_key(thread_id, clearance), _ttl(), block)
+            await redis.setex(_key(thread_id, clearance), ttl, block)
         _log.debug(
             "session_mem.stored",
             thread=thread_id[:12],
             chars=len(block),
-            ttl=_ttl(),
+            ttl=ttl,
         )
     except Exception as exc:
         _log.debug("session_mem.store_failed", error=str(exc))

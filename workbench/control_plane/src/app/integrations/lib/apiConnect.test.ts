@@ -17,6 +17,7 @@ import {
   listedApis,
   parseSalesforceStatus,
   resultCardView,
+  pickCopy,
   returnDecision,
   salesforceErrorText,
   salesforceFormError,
@@ -204,11 +205,44 @@ describe("the decision of a return (P3)", () => {
     expect(returnDecision({ kind: "pick", pick: "x".repeat(20) }, pending)).toEqual({
       kind: "pick",
       choices: [{ id: "60001", name: "A" }],
+      copy: pickCopy(pending),
     });
     expect(returnDecision({ kind: "pick", pick: "x".repeat(20) }, parseBooksStatus({}))).toEqual({
       kind: "toast",
       text: pickErrorText("invalid_pick"),
     });
+  });
+
+  it("says what became of the organization that the connection holds (FLOW-4)", () => {
+    const two = [{ id: "60001", name: "A" }, { id: "60002", name: "B" }];
+    const copy = (attention: string, previous: unknown, choices = two) =>
+      pickCopy(parseBooksStatus({ choices, attention, reasons: [], previous_organization_id: previous }));
+    // It works: the sheet only marks the one in use.
+    expect(copy("none", "60002")).toMatchObject({ note: null, marked: "60002", markLabel: "In use now" });
+    // It needs attention and is in the account: the automatic test read failed.
+    const failed = copy("reconnect", "60002");
+    expect(failed).toMatchObject({ marked: "60002", markLabel: "Used before" });
+    expect(failed.note).toContain('could not read invoices in the organization marked "Used before". Try it again');
+    // More access is a request, and the connection still runs.
+    expect(copy("more_access", "60002")).toMatchObject({ marked: "60002", markLabel: "In use now" });
+    expect(copy("more_access", "60002").note).toContain('marked "In use now". Try it again');
+    // No known state: a mark, and no claim about a read.
+    expect(copy("odd", "60002")).toMatchObject({ note: null, marked: "60002" });
+    // It is not in this account. The gateway keeps no name, so the id shows.
+    expect(copy("disconnected", "70009").note).toContain("used the organization with ID 70009");
+    expect(copy("disconnected", "70009").note).toContain("sign in with the Zoho account that has it");
+    // It still runs, so closing is enough to keep it.
+    for (const running of ["none", "more_access"]) {
+      expect(copy(running, "70009").note).toContain("uses the organization with ID 70009");
+      expect(copy(running, "70009").note).toMatch(/To keep that one, close this\. Nothing changes\.$/);
+    }
+    expect(copy("disconnected", "70009").marked).toBeNull();
+    // One organization reads as one.
+    expect(copy("disconnected", "70009", two.slice(0, 1)).line).toContain("1 Zoho Books organization.");
+    // No stored one, the flag off, or a value that is no id.
+    for (const none of [undefined, null, 5, "<b>", ""]) {
+      expect(copy("reconnect", none)).toMatchObject({ note: null, marked: null });
+    }
   });
 
   it("gives the words of an error code", () => {

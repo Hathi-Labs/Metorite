@@ -1005,7 +1005,7 @@ async def test_the_limit_of_one_statement_never_goes_below_the_floor(monkeypatch
     """With almost no time left, the store gives a statement the floor. A limit
     as short as the prepare of a statement closes the asyncpg connection. With
     more time left, the statement gets that time. With none left, the store
-    refuses and sends nothing. Mutation: drop the floor in ``statement_ms``."""
+    refuses and sends nothing. Mutation: drop the floor in ``acb_common.db.statement_ms``."""
     monkeypatch.setattr(store, "_clock", lambda: 100.0)
     db = _Limits()
     for deadline in (100.0005, 102.0):

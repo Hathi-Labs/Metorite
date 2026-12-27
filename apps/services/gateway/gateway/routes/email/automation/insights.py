@@ -141,6 +141,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import statement_ms
 from acb_common.email_thread_counterparts_flag import email_thread_counterparts_on
 from acb_common.today import resolve_zone
 from email_ingestion.import_window import HeldFrom, held_from
@@ -394,10 +395,10 @@ async def _in_budget[T](
     ends = time.monotonic() + UNREAD_BUDGET_MS / 1000
 
     async def limit() -> None:
-        left = int((ends - time.monotonic()) * 1000)
-        if left < 1:  # A limit of 0 is no limit.
+        left = ends - time.monotonic()
+        if left <= 0:
             raise _OutOfTime
-        await db.execute(text(_LIMIT_SQL), {"ms": str(left)})
+        await db.execute(text(_LIMIT_SQL), {"ms": statement_ms(left)})
 
     # The cost that the planner gives the skip filter starts JIT where it is on.
     # JIT then takes 500 ms of a count of 50 ms (56,000 mails). Production has
