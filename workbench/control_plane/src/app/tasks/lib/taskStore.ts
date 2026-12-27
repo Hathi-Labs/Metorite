@@ -393,11 +393,11 @@ function purgeSoftDeleted(snap: UndoSnapshot, scope: RemovalScope): void {
 
 /** One soft delete of one id: did it reach the server, and did its Undo run? */
 /**
- * PF-3 — what `fileCapture` did. "filing": the filing toast speaks. "kept": the
- * task is saved where the line said, or in To sort. "failed": nothing is saved,
- * and the failure toast speaks.
+ * PF-3 — what `fileCapture` did. "filing": the filing toast speaks. "filed": the
+ * task is in the Area. "kept": the task is in To sort. "failed": nothing is
+ * saved, and the failure toast speaks.
  */
-export type FileResult = "filing" | "kept" | "failed";
+export type FileResult = "filing" | "filed" | "kept" | "failed";
 
 interface Trashed {
   landed: Promise<boolean>;
@@ -1331,7 +1331,7 @@ interface TaskState {
     dest: CaptureDestination,
     attachments?: import("./types").TaskAttachment[],
     dates?: import("./api").CaptureDates,
-  ) => Promise<{ needsFields?: { taskId: string; destinationId: string } }>;
+  ) => Promise<{ needsFields?: { taskId: string; destinationId: string }; /** Where the task is now, for an Area. */ landed?: "nowhere" | "inbox" | "there" }>;
   /**
    * S6g — ONE capture line, for every capture box (the Inbox's and the mobile
    * sheet's). A destination from the chip wins. Otherwise a `#Name` token
@@ -2034,8 +2034,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       return "kept";
     }
     if (!body || get().backend !== "live") {
-      await get().captureTo(title, project, attachments, said);
-      return "kept";
+      const { landed } = await get().captureTo(title, project, attachments, said);
+      return landed === "nowhere" ? "failed" : landed === "there" ? "filed" : "kept";
     }
     let server: MyTask;
     try {
@@ -2131,7 +2131,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       get().reportSyncFailure(
         err instanceof Error && err.message ? `Couldn't capture it: ${err.message}` : "Couldn't capture it.",
       );
-      return {};
+      return { landed: "nowhere" };
     }
     set((s) => ({ items: [server, ...s.items], lastCaptureIds: [server.id] }));
     void get().refreshPersonalRoot();
@@ -2150,8 +2150,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         void get().loadAreas();
       } catch (err) {
         failed(err);
+        return { landed: "inbox" };
       }
-      return {};
+      return { landed: "there" };
     }
     // A company project. Ask the server what the move needs before sending.
     try {

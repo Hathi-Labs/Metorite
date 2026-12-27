@@ -131,29 +131,35 @@ describe("asking for the guess (item 4)", () => {
 });
 
 describe("the person", () => {
+  const who = (text: string, people: { email: string; name: string }[]) => personNamed(personWords(text), people);
   const at = { project: { ...SITE, kind: "project" as const } };
 
   it("reads a name after @, ask, tell or remind, and no other word", () => {
-    expect(personWords("send the plan @Ravi today")).toBe("Ravi today");
-    expect(personWords("Ask Ravi Kumar for the plan")).toBe("Ravi Kumar");
-    expect(personWords("tell Asha")).toBe("Asha");
+    expect(personWords("send the plan @Ravi today")).toEqual({ first: "Ravi", second: "today", strict: false });
+    expect(personWords("Ask Ravi Kumar for the plan")).toEqual({ first: "Ravi", second: "Kumar", strict: true });
+    expect(personWords("tell Asha")).toEqual({ first: "Asha", second: "", strict: true });
     for (const t of ["remind me to call", "ask the team", "mail a@b.com", "Ravi has the plan", "task Ravi", "Do not tell Ravi about the party", "don't remind Asha"]) {
       expect(personWords(t), t).toBeNull();
     }
   });
 
   it("names one person or nobody", () => {
-    expect(personNamed("Ravi today", [RAVI, ASHA])).toEqual(RAVI);
-    expect(personNamed("ravi kumar", [RAVI, { email: "r2@x.test", name: "Ravi Shah" }])).toEqual(RAVI);
-    expect(personNamed("Ravi", [RAVI, { email: "r2@x.test", name: "Ravi Shah" }])).toBeNull();
-    expect(personNamed("Rav", [RAVI])).toBeNull();
-    expect(personNamed("José", [{ email: "j@x.test", name: "Jose Luis" }])?.email).toBe("j@x.test");
+    const two = [RAVI, { email: "r2@x.test", name: "Ravi Shah" }];
+    expect(who("send it @Ravi today", [RAVI, ASHA])).toEqual(RAVI);
+    expect(who("ask ravi kumar", two)).toEqual(RAVI);
+    expect(who("ask Ravi", two)).toBeNull();
+    expect(who("ask Rav", [RAVI])).toBeNull();
+    expect(who("ask José", [{ email: "j@x.test", name: "Jose Luis" }])?.email).toBe("j@x.test");
   });
 
   it("a second name that is not the member's names nobody", () => {
     const patel = [{ email: "p@x.test", name: "Ravi Patel" }];
-    for (const said of ["Ravi Shankar", "Ravi Kumar", "Ravi S"]) expect(personNamed(said, patel), said).toBeNull();
-    for (const said of ["Ravi", "Ravi about", "Ravi Friday", "Ravi P", "ravi patel"]) expect(personNamed(said, patel)?.email, said).toBe("p@x.test");
+    for (const t of ["ask Ravi Shankar about it", "ask ravi shankar about it", "ask RAVI SHANKAR", "@Ravi Kumar check it", "ask Ravi S"]) {
+      expect(who(t, patel), t).toBeNull();
+    }
+    for (const t of ["ask Ravi", "ask Ravi about it", "ASK RAVI ABOUT IT", "tell ravi Friday", "ask Ravi P", "@ravi patel", "@ravi check the pump"]) {
+      expect(who(t, patel)?.email, t).toBe("p@x.test");
+    }
   });
 
   it("has an effect only in a company project, and I am never another person", () => {
@@ -216,6 +222,7 @@ describe("a pick belongs to its text", () => {
     expect(isFragmentOf("", "Website redesign")).toBe(true);
     expect(isFragmentOf("42 on the pump", "Pump upkeep")).toBe(false);
     expect(isFragmentOf("Pumps and order parts", "Pumps")).toBe(false);
+    expect(isFragmentOf("web red", "Website redesign")).toBe(true);
   });
 });
 

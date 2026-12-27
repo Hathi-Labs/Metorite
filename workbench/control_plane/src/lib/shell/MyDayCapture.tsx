@@ -168,19 +168,22 @@ export default function MyDayCapture({ className = "" }: { className?: string })
       refreshCount();
       const words = captureToast({ reminder: reminderId ? named! : undefined, reminderFailed, reminderSkipped });
       say(words.description);
-      const how = filed ? await filed : "kept";
-      if (how === "filing") return;
-      if (how === "failed") {
-        // The store says that the capture failed. A reminder can still be set.
-        if (words.description) toast.show({ key: TOAST_KEY, title: words.description });
-        return;
-      }
-      toast.show({
-        key: TOAST_KEY,
-        ...words,
-        ...(area ? { title: `Added to ${area}` } : {}),
-        action: { label: "Undo", onClick: () => void undoCapture(reminderId) },
-        timeout: 8000,
+      // The box is free again now. The words come when the capture has answered.
+      void Promise.resolve(filed ?? ("kept" as const)).then((how) => {
+        if (how === "filing") return;
+        if (how === "failed") {
+          // The store says that the capture failed, so there is nothing to undo
+          // here. A reminder can still be set.
+          if (words.description) toast.show({ key: TOAST_KEY, title: words.description });
+          return;
+        }
+        toast.show({
+          key: TOAST_KEY,
+          ...words,
+          ...(how === "filed" && area ? { title: `Added to ${area}` } : {}),
+          action: { label: "Undo", onClick: () => void undoCapture(reminderId) },
+          timeout: 8000,
+        });
       });
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : `${productName()} could not file it. Try again.`);

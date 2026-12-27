@@ -164,35 +164,50 @@ const ASK_NAME = new RegExp(`(?:^|\\s)(?<!\\b(?:not|never|don['’]?t)\\s+)(?:as
 const NOBODY = new Set(["me", "myself", "us", "him", "her", "them", "it", "the", "a", "an", "my", "our", "your",
   "everyone", "everybody", "someone", "about", "for", "to", "if", "that"]);
 
+/** The words that may name a person, from {@link personWords}. */
+export interface SaidPerson {
+  first: string;
+  second: string;
+  /** After "ask", "tell" or "remind", the second word is a name, unless it is a plain word. */
+  strict: boolean;
+}
+
 /** The one or two words that may name a person: after `@`, or after "ask", "tell" or "remind". */
-export function personWords(text: string): string | null {
-  const said = (AT_NAME.exec(text) ?? ASK_NAME.exec(text))?.[1];
-  if (!said || NOBODY.has(said.split(/\s+/)[0].toLowerCase())) return null;
-  return said;
+export function personWords(text: string): SaidPerson | null {
+  const at = AT_NAME.exec(text)?.[1];
+  const said = at ?? ASK_NAME.exec(text)?.[1];
+  if (!said) return null;
+  const [first, second = ""] = said.split(/\s+/);
+  return NOBODY.has(first.toLowerCase()) ? null : { first, second, strict: !at };
 }
 
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().trim();
 
-/** A second word such as "Shankar". "about" and "Friday" are no part of a name. */
-const isSurname = (word: string): boolean =>
-  /^\p{Lu}\p{M}*(?:\p{Ll}|$)/u.test(word) && !new RegExp(DAY_WORD.source, "iu").test(word);
+/** The plain words that follow the name in "ask Ravi about …". */
+const PLAIN = new Set(("about to for if on at the and or when why what who where how that whether a an by in with " +
+  "from of not again his her their our my your is are was this these those please").split(" "));
+
+/** The second word belongs to the name. A lower-case word after `@name` does not: "@ravi check the pump". */
+function isSurname({ second, strict }: SaidPerson): boolean {
+  if (!second || PLAIN.has(second.toLowerCase()) || new RegExp(DAY_WORD.source, "iu").test(second)) return false;
+  return strict || /^\p{Lu}/u.test(second);
+}
 
 /**
  * The ONE person that *said* names, or null. A full name wins. Else the first
- * word must be the first name of exactly one person, and a second word that
- * looks like a name must fit that person too. So "ask Ravi Shankar" does not
+ * word must be the first name of exactly one person, and a second word that is
+ * part of the name must fit that person too. So "ask Ravi Shankar" does not
  * name Ravi Patel. Two matches name nobody, so the person stays "You" (item 3).
  */
-export function personNamed(said: string | null, people: readonly LinePerson[]): LinePerson | null {
+export function personNamed(said: SaidPerson | null, people: readonly LinePerson[]): LinePerson | null {
   if (!said) return null;
-  const full = fold(said).replace(/\s+/g, " ");
-  const whole = people.filter((p) => fold(p.name).replace(/\s+/g, " ") === full);
+  const [first, second] = [fold(said.first), fold(said.second)];
+  const whole = people.filter((p) => fold(p.name).replace(/\s+/g, " ") === `${first} ${second}`.trim());
   if (whole.length) return whole.length === 1 ? whole[0] : null;
-  const first = full.split(" ")[0];
-  const second = said.split(/\s+/)[1] ?? "";
+  const surname = isSurname(said);
   const hits = people.filter((p) => {
     const [name, ...rest] = fold(p.name).split(/\s+/);
-    return name === first && (!isSurname(second) || rest.some((r) => r.startsWith(fold(second))));
+    return name === first && (!surname || rest.some((r) => r.startsWith(second)));
   });
   return hits.length === 1 ? hits[0] : null;
 }
@@ -226,12 +241,11 @@ export function pickFor(pick: LinePick, text: string): LinePick {
 }
 
 /**
- * True when the "#…" fragment is the filter that found *name*, so the pick may
- * take it out of the text. In "Fix issue #42 on the pump" the words after the
- * "#" belong to the title.
+ * True when each word of the "#…" fragment is in *name*. In "Fix issue #42 on
+ * the pump" the words after the "#" belong to the title.
  */
 export const isFragmentOf = (fragment: string, name: string): boolean =>
-  fold(name).includes(fold(fragment));
+  fold(fragment).split(/\s+/).every((word) => fold(name).includes(word));
 
 /** What the member did with the guess, for the log (§9f.5 item 7). */
 export type Filed = "kept" | "changed" | "none";

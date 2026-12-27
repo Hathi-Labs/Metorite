@@ -61,7 +61,8 @@ export interface CaptureLineControl {
   line: CaptureLineState;
   open: LinePart | null;
   setOpen: (part: LinePart | null) => void;
-  setPick: (patch: LinePick) => void;
+  /** `fromList` is true for a pick in the project list, and false for an offer or another part. */
+  setPick: (patch: LinePick, fromList?: boolean) => void;
   /** The `#` fragment that opened the project picker and filters it, or null. */
   hashQuery: string | null;
   /** Tab opens the project picker. Answers true when it took the key. */
@@ -128,7 +129,7 @@ export function useCaptureLine({ text, setText }: {
   const said = on && pick.person === undefined ? personWords(title) : null;
   const where = pick.project?.id ?? hash?.id ?? (guess?.text === asked && guess.answer.strength === "strong" ? guess.answer.project?.id : undefined) ?? "";
   const [people, setPeople] = useState<{ key: string; rows: LinePerson[] } | null>(null);
-  const peopleKey = said ? `${where}|${said.split(/\s+/)[0]}` : "";
+  const peopleKey = said ? `${where}|${said.first}` : "";
   useEffect(() => {
     if (!peopleKey) return;
     let mine = true;
@@ -150,6 +151,8 @@ export function useCaptureLine({ text, setText }: {
 
   const hashAt = text.lastIndexOf("#");
   const fragment = on ? openHashQuery(text) : null;
+  // A new "#" at the same place opens the picker again.
+  if (fragment === null && closedHash !== -1) setClosedHash(-1);
   const byHash = part === null && fragment !== null && hashAt !== closedHash;
   const open = byHash ? "project" : part;
   const setOpen = (next: LinePart | null) => {
@@ -164,13 +167,14 @@ export function useCaptureLine({ text, setText }: {
     setOpen,
     show: on && Boolean(text.trim() || pick.waits),
     hashQuery: byHash ? fragment : null,
-    setPick: (patch) => {
+    setPick: (patch, fromList = false) => {
       const strong = guess?.text === asked && guess.answer.strength === "strong" ? guess.answer.project?.id : undefined;
       const overruled = patch.project !== undefined && strong !== undefined && patch.project?.id !== strong;
-      // A pick from the list that `#…` opened takes the fragment out of the title.
-      const strip = byHash && patch.project !== undefined && isFragmentOf(fragment ?? "", patch.project?.name ?? "");
+      // A pick from the list that `#…` filters takes the fragment out of the
+      // title. After Tab the list has its own search, so the fragment must fit.
+      const strip = fromList && fragment !== null && (byHash || isFragmentOf(fragment, patch.project?.name ?? ""));
       const next = strip ? stripOpenHash(text) : text;
-      setPickState((p) => ({ ...p, ...patch, ...(overruled ? { overruled } : {}), ...(next.trim() ? {} : { waits: true }) }));
+      setPickState((p) => ({ ...p, ...patch, ...(overruled ? { overruled } : {}), ...(!next.trim() && patch.project ? { waits: true } : {}) }));
       if (strip) setText(next);
       else if (fragment !== null) setClosedHash(hashAt);
       setPart(null);
@@ -185,7 +189,7 @@ export function useCaptureLine({ text, setText }: {
       setPickState({});
       setPart(null);
       setClosedHash(-1);
-      return useTaskStore.getState().fileCapture({ ...line, day: line.day ?? opts?.day ?? null }, opts);
+      return useTaskStore.getState().fileCapture({ ...line, day: line.day ?? (pick.day === undefined ? opts?.day : null) ?? null }, opts);
     },
     targets,
     areas,

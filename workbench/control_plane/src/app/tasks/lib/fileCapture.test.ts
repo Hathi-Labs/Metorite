@@ -111,9 +111,18 @@ describe("fileCapture", () => {
     expect(vi.mocked(apiCapture).mock.calls[0]).toContainEqual({ dueAt: dueInstantForDay("2027-01-04"), isHardDate: true, filed: "changed" });
     expect(projectsApi.previewMove).not.toHaveBeenCalled();
     vi.mocked(apiMoveTask).mockResolvedValue(undefined as never);
-    await store().fileCapture(line({ project: { id: "a1", name: "Home", kind: "area" } }));
+    expect(await store().fileCapture(line({ project: { id: "a1", name: "Home", kind: "area" } }))).toBe("filed");
     expect(apiMoveTask).toHaveBeenCalledWith("t1", { projectId: "a1" });
     expect(apiOrganize).not.toHaveBeenCalled();
+  });
+
+  it("an Area answers what happened, so no Undo reaches an earlier capture", async () => {
+    const home = line({ project: { id: "a1", name: "Home", kind: "area" } });
+    vi.mocked(apiMoveTask).mockRejectedValue(new Error("offline"));
+    expect(await store().fileCapture(home)).toBe("kept");
+    expect(store().syncFailure?.message).toContain("It stays in To sort.");
+    vi.mocked(apiCapture).mockRejectedValue(new Error("offline"));
+    expect(await store().fileCapture(home)).toBe("failed");
   });
 
   it("a capture that failed says so, and files nothing", async () => {

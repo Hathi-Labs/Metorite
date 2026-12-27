@@ -155,6 +155,8 @@ function PersonPicker({ projectId, onPick }: { projectId: string | null; onPick:
 }
 
 function DayPicker({ day, onPick }: { day: string | null; onPick: (day: string | null) => void }) {
+  // Each key in a date field makes a whole date, so only Enter or the button picks it.
+  const [draft, setDraft] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-1">
       {dayChoices(new Date()).map((c, i) => (
@@ -169,11 +171,18 @@ function DayPicker({ day, onPick }: { day: string | null; onPick: (day: string |
         className="max-sm:min-h-11"
         defaultValue={day ?? ""}
         aria-label="Another day"
-        onChange={(e) => {
-          const typed = typedDay(e.target.value);
-          if (typed) onPick(typed);
+        onChange={(e) => setDraft(typedDay(e.target.value))}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || !draft) return;
+          e.preventDefault();
+          onPick(draft);
         }}
       />
+      {draft && draft !== day ? (
+        <Button type="button" variant="secondary" size="sm" icon="Check" layout="flex w-full items-center justify-start" className={PART} onClick={() => onPick(draft)}>
+          Set {dayLabel(draft, new Date())}
+        </Button>
+      ) : null}
       <Button type="button" variant="ghost" size="sm" icon="X" layout="flex w-full items-center justify-start" className={PART} onClick={() => onPick(null)}>
         No date
       </Button>
@@ -196,8 +205,8 @@ export function CaptureLine({
 }) {
   const createArea = useTaskStore((s) => s.createArea);
   const { line, areas, roots, projects, hashQuery } = control;
-  const pickProject = (id: string | undefined) => {
-    control.setPick({ project: id ? destinationOf(id, control) : null });
+  const pickProject = (id: string | undefined, fromList: boolean) => {
+    control.setPick({ project: id ? destinationOf(id, control) : null }, fromList);
     onDone();
   };
   const shared = line.project?.kind === "project";
@@ -222,12 +231,12 @@ export function CaptureLine({
           autoFocus={hashQuery === null}
           value={line.project?.id}
           noProjectLabel={VIEW_TITLES.inbox}
-          onChange={pickProject}
+          onChange={(id) => pickProject(id, true)}
           onCreateArea={createArea}
         />
       </Part>
       {line.offers.map((p) => (
-        <Button key={p.id} type="button" variant="secondary" size="sm" icon="FolderKanban" className={PART} aria-label={`Put it in ${p.name}`} onClick={() => pickProject(p.id)}>
+        <Button key={p.id} type="button" variant="secondary" size="sm" icon="FolderKanban" className={PART} aria-label={`Put it in ${p.name}`} onClick={() => pickProject(p.id, false)}>
           <span className="truncate">{p.name}?</span>
         </Button>
       ))}
@@ -252,5 +261,9 @@ export function CaptureLine({
 function destinationOf(id: string, control: CaptureLineControl): CaptureDestination | null {
   const offer = control.line.offers.find((p) => p.id === id);
   if (offer) return { ...offer, kind: "project" };
-  return control.targets.find((t) => t.id === id) ?? null;
+  const known = control.targets.find((t) => t.id === id);
+  if (known) return known;
+  // "New Area…" answers before this render knows the Area, so read the store.
+  const made = useTaskStore.getState().areas.find((a) => a.id === id);
+  return made ? { id, name: made.name, kind: "area" } : null;
 }
