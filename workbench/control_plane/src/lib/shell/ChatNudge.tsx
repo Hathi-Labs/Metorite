@@ -62,6 +62,7 @@ import { chatScope, fetchAndMergeSessionsFromDb } from "@/lib/sessions";
 import { CHAT_LANDED_KEY, assistantState, openAssistant, opensOnLanding, useAssistant } from "./assistant";
 import { noteBeforeHello } from "./buddyHello";
 import { chatFirstOn } from "./chatFlag";
+import { jobOpenedThisPage } from "./doJob";
 import { guideState, isActive, useGuide, useGuideAllowed } from "./guide";
 import {
   helloIsPending,
@@ -304,7 +305,9 @@ export function useChatFirstLanding(phone: boolean): void {
     }
     // The hello belongs to the landing page, as the phone's open does: a
     // link that someone sent (`/projects?task=...`) gets no hello (D-CF-3).
-    const onLanding = pathname === "/" && !(window.location.search ?? "").replace(/^\?/, "").trim();
+    // A job link (`/?do=connect-work`) has left the address by now, and it counts as one.
+    const search = jobOpenedThisPage() ? "?do" : window.location.search;
+    const onLanding = pathname === "/" && !(search ?? "").replace(/^\?/, "").trim();
     if (onLanding && !seen && !helloIsPending() && helloOpens({ guideAllowed, fresh, hasChats, guideActive })) {
       try {
         window.sessionStorage.setItem(CHAT_LANDED_KEY, "1");
@@ -319,7 +322,7 @@ export function useChatFirstLanding(phone: boolean): void {
       return;
     }
     if (!landing) return;
-    if (!opensOnLanding({ chatFirst, phone, pathname, search: window.location.search, seen })) return;
+    if (!opensOnLanding({ chatFirst, phone, pathname, search, seen })) return;
     try {
       window.sessionStorage.setItem(CHAT_LANDED_KEY, "1");
     } catch {
