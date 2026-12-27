@@ -2067,7 +2067,7 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
 
-    # ── A label change of Metorite teaches nothing (task 6680, S1) ──────────
+    # ── A label change of Metorite teaches nothing (task 6680) ──────────────
     #
     # `email_own_label_orgs` lists the organization ids whose label writes
     # leave a note, so the label learner does not take them for an act of the

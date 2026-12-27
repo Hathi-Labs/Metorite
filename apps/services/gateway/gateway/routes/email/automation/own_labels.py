@@ -11,22 +11,25 @@ member made. The false lesson can come one sync later, so no time decides it.
 A NOTE with a direction does: "Metorite added this label to this mail", or
 "Metorite removed it" (the table ``email_own_label_changes``, migration 863).
 
-* :func:`note` writes it, in the transaction that changes our copy.
+* :func:`note` and :func:`note_all` write it, in the transaction that changes
+  our copy, or in the last one before the mail server hears the change.
 * :func:`settle` reads it before the learner learns. The label then teaches
   nothing in that direction. The first read that shows the change ends the note.
 
-⚠️ **The locks.** A note is the LAST lock that a writer takes: the caller has the
-row of the mail already, from its own UPDATE. :func:`settle` runs in a
+⚠️ **The locks.** A note is the LAST lock of a mail that a writer takes. The
+statement locks the row of each mail first, and most callers hold it already. A
+mail that another writer holds gets no note, so the statement waits for no mail.
+So only the holder of a mail has its notes. :func:`settle` runs in a
 transaction of its own, and its DELETE skips a row that a writer holds. So a
 sync never waits for a note. A writer can wait a moment for the commit of that
 DELETE, and it cannot deadlock, because :func:`settle` then waits for nothing.
-Never call :func:`note` before the UPDATE of the mail, and never call
+Never write a note before the UPDATE of the mail, and never call
 :func:`settle` inside another transaction.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -63,21 +66,41 @@ def _names(labels: Iterable[Any] | None) -> set[str]:
     return {str(lab).strip().lower() for lab in labels or () if lab}
 
 
-#: Gmail and Outlook only: an IMAP mail has no labels, so no read ends a note.
-#: The order of the rows is the one of the names, so two writers of one mail
-#: take their notes in one order.
-_NOTE = text("""
+def _silent() -> frozenset[str]:
+    """The labels that get no note: the status labels. The rule of a status
+    teaches no pattern (``sync._learn_from_label_changes``).
+
+    "Follow-up" is not one of them, and "Task" is not either. No status has
+    that name, so a rule that the member made can carry it, and that rule
+    learns from the sender."""
+    from gateway.routes.email.automation.mark_done import _CONVERSATION_LOWER
+
+    return _CONVERSATION_LOWER - {"follow-up"}
+
+
+#: One statement for all the notes of a write. Gmail and Outlook only: an IMAP
+#: mail has no labels, so no read ends a note. The order of the rows is the one
+#: of the mails and the names, so two writers take their notes in one order.
+#: ``SKIP LOCKED``: see "The locks" above. A mail that the block changed is its
+#: own already.
+_NOTE_SQL = """
     INSERT INTO email_own_label_changes
            (account_id, message_id, label, removed)
     SELECT m.account_id, m.id, c.label, c.removed
-      FROM email_messages m
+      FROM unnest(CAST(:mails AS text[]), CAST(:labels AS text[]),
+                  CAST(:removed AS boolean[])) AS c(mail, label, removed)
+      JOIN email_messages m ON {mail}
       JOIN email_accounts a ON a.id = m.account_id
-     CROSS JOIN unnest(CAST(:labels AS text[]), CAST(:removed AS boolean[]))
-                AS c(label, removed)
-     WHERE m.id = CAST(:id AS uuid) AND a.provider IN ('gmail', 'microsoft')
+     WHERE a.provider IN ('gmail', 'microsoft')
+     ORDER BY m.id, c.label, c.removed
+       FOR NO KEY UPDATE OF m SKIP LOCKED
     ON CONFLICT (message_id, label, removed)
     DO UPDATE SET created_at = clock_timestamp()
-""")
+"""
+_NOTE = text(_NOTE_SQL.format(mail="m.id = CAST(c.mail AS uuid)"))
+#: The same, for the provider ids of the mails of one mailbox.
+_NOTE_BY_PROVIDER_ID = text(_NOTE_SQL.format(mail=(
+    "m.account_id = CAST(:aid AS uuid) AND m.provider_message_id = c.mail")))
 
 
 async def note(
@@ -89,25 +112,43 @@ async def note(
     Call it in the block of the change, right AFTER the UPDATE of
     ``categories``, and only when the mail server heard the change or will hear
     it. A name in both lists is off, as in the PATCH route. A status label gets
-    no note, because it teaches no pattern.
+    no note (:func:`_silent`)."""
+    await note_all(db, {message_id: (added, removed)})
 
-    It runs in a savepoint, and a fault is logged: the label write goes on."""
-    if not own_label_on():
+
+async def note_all(
+    db: Any, changes: Mapping[Any, tuple[Iterable[str], Iterable[str]]], *,
+    account_id: str | None = None,
+) -> None:
+    """:func:`note` for the mails of a thread: ``{mail: (added, removed)}``, in
+    one statement. With *account_id*, each key is the provider id of a mail of
+    that mailbox, and else it is the id of our row.
+
+    It runs in a savepoint, and a fault is logged: the label write goes on.
+    With the flag off, or with no label to name, it runs no statement."""
+    if not changes or not own_label_on():
         return
-    from gateway.routes.email.automation.mark_done import _CONVERSATION_LOWER
-
-    off = _names(removed) - _CONVERSATION_LOWER
-    on = _names(added) - _CONVERSATION_LOWER - off
-    rows = sorted([*((name, False) for name in on), *((name, True) for name in off)])
+    silent = _silent()
+    rows: list[tuple[str, str, bool]] = []
+    for mail, (added, removed) in changes.items():
+        off = _names(removed) - silent
+        rows += [(str(mail), name, False) for name in _names(added) - silent - off]
+        rows += [(str(mail), name, True) for name in off]
     if not rows:
         return
+    params: dict[str, Any] = {
+        "mails": [mail for mail, _, _ in rows],
+        "labels": [name for _, name, _ in rows],
+        "removed": [gone for _, _, gone in rows]}
+    if account_id is not None:
+        params["aid"] = account_id
     try:
         async with _savepoint(db):
-            await db.execute(_NOTE, {
-                "id": str(message_id), "labels": [name for name, _ in rows],
-                "removed": [gone for _, gone in rows]})
+            await db.execute(
+                _NOTE if account_id is None else _NOTE_BY_PROVIDER_ID, params)
     except Exception as exc:
-        _log.warning("email.own_label_note_failed", message_id=str(message_id),
+        _log.warning("email.own_label_note_failed", mails=len(changes),
+                     message_id=str(next(iter(changes))),
                      error_type=type(exc).__name__)
 
 
