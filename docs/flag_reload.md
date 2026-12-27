@@ -1528,8 +1528,9 @@ it. `*` lists every org, and the default is empty. Empty reads and writes no not
 A flip off keeps the open notes. After a flip on again, each one can judge one
 more sync, and then it ends. A label write from before a flip on has no note.
 
-⚠️ Do not flip it before slice S2 of task 6680 is on production. Before S2, a
-status write can still teach a false exclude pattern.
+⚠️ Do not flip it before slice S2 of task 6680 is on production, and before the
+ledger names migration 863. Before S2, a status write can still teach a false
+exclude pattern.
 
 Its one reader is
 `gateway.routes.email.automation.own_labels.own_label_on`. Each label write and

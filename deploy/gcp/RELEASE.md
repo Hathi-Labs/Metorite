@@ -321,6 +321,57 @@ minutes. Post on the task 15 minutes before it.
 5. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh status`. Report the
    backup id, the sha of `/version`, the probe summary and the agent line.
 
+### 9.5 Turn the sign-in landing on or off (task 6733)
+
+`AROH_SIGNIN_LANDING` in the conf file is the setting. The owner of Aroh
+approves the flip. Only a render reads the setting, so `configure` alone
+changes nothing on the box.
+
+⚠️ Write `AROH_CONF=gcp.prod.conf` in each command. Without it, the command
+acts on the test VM. Use a checkout of the newest main: `configure` writes the
+whole conf file and `startup.sh`, not one key.
+
+**Before `on`, each of these must hold:**
+
+1. The report ends with `CLEAN`, and its `BOX` line shows the right number of
+   aliases: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh report signin_landing`.
+2. The Entra app sends `xms_edov`. One real token shows it. The report cannot
+   check this claim. Without it, the landing refuses each Microsoft sign-in.
+3. The last release printed `AROH-CC-KEY ... state=armed`.
+
+**On:**
+
+1. Set `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`, with a pull request. It
+   changes `test_no_box_has_it_on_yet` too.
+2. Write the metadata: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
+3. Release a NEW commit. A release of the live sha stops with
+   `state=unchanged` before the render, so it does not change the flag. Keep
+   the sha of its `AROH-SWITCH from=` line: that folder has the flag off.
+4. Check that this release printed `AROH-CC-KEY ... state=armed`. If not, the
+   render kept the landing off.
+5. Read `SIGNIN_LANDING_ENABLED` in the output of
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. It shows the
+   gateway side. After a sign-in, a `signin.landed` line proves both sides:
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh logs 30m acb-gateway`.
+
+**Off, at once and with no outage:**
+
+1. Run `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh rollback` **ONCE**.
+   ⚠️ A second rollback goes back to the folder with the landing on. Do this
+   only while the folder from before the flip is the one that a rollback takes.
+2. Read the new `AROH-LIVE` line. Its sha must be the sha from before the flip.
+3. Set `AROH_SIGNIN_LANDING=off` in `gcp.prod.conf`, and run
+   `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <sha of step 2>`.
+   With the sha of the flip release, the next boot deploys that release again.
+4. Merge the `off` edit. Without it, the next `configure` writes `on` again.
+
+When a rollback does not fit, do step 3 with the live sha, merge the edit, and
+release a new commit. This is slower: it takes a backup and does a full build.
+
+If the flip release printed `minted=1`, the folder from before the flip has a
+revoked key. Sign-in works there, because the old path does not call the
+Console. AI and the seat pages do not work until the next release.
+
 ## 10. Why this design, and not two VMs (task 6362)
 
 Ishaan asked for a deploy with no downtime on 2026-12-16. Two designs fit.
@@ -375,6 +426,7 @@ VM.
 | `infra.sh status` | The live sha, the units, the disk, the memory and the last AROH-* lines (guest attribute `aroh-ops/status`) |
 | `infra.sh logs <since> [unit]` | The allow-listed events of one unit since `30m`, `6h` or up to `7d` (default `acb-gateway`). Only their numbers and a few plain words. Rows on serial port 2 (task 6365) |
 | `infra.sh sql <template>` | One fixed read-only query of `deploy/gcp/ops_sql/`: `agent_run_timings` or `agent_run_summary`. Rows on serial port 2 (task 6365) |
+| `infra.sh report <name>` | One fixed read-only report of the live release: `signin_landing` (`project-docs/specs/signin_and_joining.md` §4.8). It prints counts for each org id, and no address. `ops_report.sh` drops each line of another form. Rows on serial port 2 (task 6733) |
 | `infra.sh restart <unit>` | Restart one live `acb-*` unit, then wait for its health URL. It refuses while a release or its candidates run. The line `AROH-RESTART` on port 2 gives the state (task 6366) |
 | `infra.sh flags` | The flag names of the app `.env`, each with `on`, `off`, `all` or `n=<count>`. Read-only, and it never prints a value (task 6366) |
 

@@ -18,6 +18,7 @@ import { goLiveSteps, railSummary } from "@/lib/golive";
 import NewCustomer from "./NewCustomer";
 import Header from "./Header";
 import { productName, signInPlace } from "@/lib/brand";
+import { provisionBothPlanes } from "@/lib/provision";
 
 export const dynamic = "force-dynamic";
 
@@ -110,7 +111,10 @@ export default async function CustomersPage() {
             plan, seats and AI credits.
           </p>
         </div>
-        <NewCustomer defaultDeploymentLabel={defaultDeploymentLabel()} />
+        <NewCustomer
+          defaultDeploymentLabel={defaultDeploymentLabel()}
+          bothPlanes={provisionBothPlanes()}
+        />
       </div>
 
       {error && <div className="banner">{error}</div>}

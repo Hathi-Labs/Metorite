@@ -2281,6 +2281,8 @@ WHERE au.status = 'active'
 async def resolve_session_access(
     session_id: str | None,
     actor_email: str | None,
+    *,
+    strict: bool = False,
 ) -> tuple[EffectiveAccess, list[str]]:
     """The authority a run in *session_id* acts with, and whose it is.
 
@@ -2309,7 +2311,8 @@ async def resolve_session_access(
     * Fail-open to actor-only on any other lookup error, matching
       :func:`resolve_access`'s posture: the sharing feature must not become
       a new way for a solo run to lose its authority. (Pre-133 databases land
-      here via the missing-table branch.)
+      here via the missing-table branch.) With *strict* the error goes to the
+      caller, and a read with no tenant bound is an error too (task 6875).
 
     Returns ``(access, members)`` where *members* is the sorted list of
     emails the intersection covered — the provenance the room UI shows, so a
@@ -2349,6 +2352,8 @@ async def resolve_session_access(
         else:
             if cutover:
                 _log.warning("session_access_unbound", session=session_id)
+                if strict:
+                    raise RuntimeError("no tenant is bound")
             session_cm = _get_session_factory()()
         async with session_cm as session:
             subjects = [
@@ -2399,6 +2404,8 @@ async def resolve_session_access(
                 "session_access_resolve_failed",
                 session=session_id, error=str(exc)[:200],
             )
+        if strict:
+            raise
         return actor_access, sorted(emails)
 
     if len(emails) <= 1:

@@ -41,6 +41,7 @@ import {
 } from "@/lib/format";
 import { customerMoney, formatCr, formatInr, priceFrom, type Price } from "@/lib/money";
 import { lifecycleSteps, nextStep, tabFrom, TABS, type TabKey } from "@/lib/lifecycle";
+import { provisionBothPlanes } from "@/lib/provision";
 import { consoleQuery, rangeFrom, type UsageRange } from "@/lib/range";
 import RangePicker from "../../RangePicker";
 import {
@@ -54,6 +55,7 @@ import { readSeatPicture, type SeatPicture } from "@/lib/seatTiers";
 import { AccessActions, BillingActions, PeopleActions } from "./Actions";
 import CustomerBreakdown from "./CustomerBreakdown";
 import CustomerUsage from "./CustomerUsage";
+import JoinedPanel from "./JoinedPanel";
 import ArohPanel from "./Aroh";
 import Header from "../../Header";
 
@@ -660,6 +662,9 @@ export default async function CustomerDetailPage({
               <strong>Plans unavailable.</strong> {plansError} The seat pickers below
               cannot list plans until it loads.
             </div>
+          )}
+          {provisionBothPlanes() && (
+            <JoinedPanel members={members} membersError={membersError} />
           )}
           <PeopleActions
             slug={org.slug}

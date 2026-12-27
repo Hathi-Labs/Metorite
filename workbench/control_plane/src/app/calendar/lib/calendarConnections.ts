@@ -31,6 +31,8 @@ export interface CalendarConnection {
   entry_count: number;
   /** Do the task blocks of the member go out to this calendar? Absent on the wire means yes. */
   push_tasks: boolean;
+  /** A new consent asks the provider for more than the member gave before (OB-16c). */
+  asks_more?: boolean;
   /** CE-10e: the calendars of this account that the sync may read, primary first. Empty until the first sync. */
   calendars: CalendarChoice[];
 }
@@ -549,6 +551,7 @@ function parseRow(v: unknown): CalendarConnection | null {
     metorite_calendar: v.metorite_calendar === true,
     entry_count: typeof v.entry_count === "number" ? v.entry_count : 0,
     push_tasks: v.push_tasks !== false,
+    ...(v.asks_more === true ? { asks_more: true } : {}),
     calendars: parseChoices(v.calendars),
   };
 }

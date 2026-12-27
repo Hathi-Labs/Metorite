@@ -766,6 +766,8 @@ async def persist_interrupted(records: list[dict[str, Any]]) -> int:
             extra["same_reply_parked_end"] = str(rec.get("parkedEndId"))
         if rec.get("chatHadRow"):
             extra["chat_had_row"] = True  # task 6075: a deleted chat stays deleted
+        if isinstance(rec.get("startLabel"), dict):
+            extra["start_label"] = rec["startLabel"]  # task 6875
         try:
             folded = await persist_final_assistant_message(
                 tid, mid,
