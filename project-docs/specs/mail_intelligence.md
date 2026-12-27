@@ -510,7 +510,7 @@ The limits of MIQ-9t:
 **The acceptance of MIQ-9t:**
 
 1. A mail of 3 days ago has a clock of 25 hours, and 12 older mails are not read. The next batch of 10 reads the mail that waits and 9 others.
-2. 12 mails with a clock that is over, and 12 mails that nobody read: a batch reads 2 and 8. The next batch reads 2 other mails that wait. Neither side stops the other.
+2. 12 mails with a clock that is over, and 20 mails that nobody read: a batch reads 2 and 8. The next batch reads 2 other mails that wait. Neither side stops the other. When less new mail is left, the mails that wait take the free places.
 3. A clock of 23 hours gives no place. The mail stays behind, as before.
 4. A mail with a slow file and a backlog in front of it is closed by the batch. The facts of the body are there, with the mark and 3 tries. `gave_up` counts the mail, and `waiting` goes down by 1.
 5. With no such mail, the batch is the one of before, in the same order.
