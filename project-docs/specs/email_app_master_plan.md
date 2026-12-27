@@ -20130,7 +20130,8 @@ digest line and the view are not built.
 - It shows only when the settings read gives `insights_available: true`.
 - A change sends `insights_enabled` with the marker `insights_choice`. No other save sends the marker.
 - The switch changes only after the server answers, and then it changes its one field.
-- The page sends its saves one at a time, so no save writes over a newer one.
+- Each save of this page sends the whole settings. Two saves that run at the same time can write
+  an older value back, as the other settings do on main today.
 - A refused save shows its reason on the row.
 - The right is `manage` on the mailbox, as for each other setting of the page.
 - OFF stops new reads. The job reads the choice before each mail, and a later ON reads the rest.

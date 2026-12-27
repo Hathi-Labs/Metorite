@@ -119,21 +119,6 @@ export function withInsightsChoice(
 }
 
 /**
- * Sends the saves of one screen one after the other, in the order of the
- * clicks. Each save holds the whole settings object. So two saves that run at
- * the same time can reach the server out of order, and the older object then
- * writes over the newer one.
- */
-export function createSaveQueue(): <T>(save: () => Promise<T>) => Promise<T> {
-  let last: Promise<unknown> = Promise.resolve();
-  return <T>(save: () => Promise<T>): Promise<T> => {
-    const next = last.then(save, save);
-    last = next.catch(() => {});
-    return next;
-  };
-}
-
-/**
  * The body of the member's own Auto-run act: the switch in AI settings, the
  * switch and Done of setup, and "Turn on" of the notice. It sets `auto_run`
  * and adds the marker `auto_run_choice`, so the server stamps the choice. No

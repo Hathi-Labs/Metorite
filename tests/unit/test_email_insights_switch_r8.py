@@ -174,6 +174,69 @@ async def test_r8_off_during_a_batch_stops_the_model_calls(
 
 
 @_DB_GATE
+async def test_r8_off_leaves_a_late_second_read_waiting(
+    promoted, app_engine, ready, monkeypatch,  # noqa: F811
+) -> None:
+    """A mail that the job read gets a late file. OFF comes during the batch
+    before that read, and ON reads it one time."""
+    p, tag = promoted, uuid.uuid4().hex[:8]
+    box = _box(p, p.org_a, tag)
+    model = Model(monkeypatch, screen=frozenset())
+    opened: list[str] = []
+
+    async def _text_of(_aid, att, _stats=None):
+        opened.append(str(att.id))
+        return job._FileText(str(att.id), str(att.filename), "Invoice INV-9", cut=False)
+
+    monkeypatch.setattr(job, "_read_file", _text_of)
+    real = job.insights_screen.screen
+    body: dict = {}
+    off_at: list[int] = []
+
+    async def _screen(*a, **k):
+        answer = await real(*a, **k)
+        if len(model.screens) in off_at:
+            await _save(box, body, insights_enabled=False, insights_choice=True)
+        return answer
+
+    monkeypatch.setattr(job.insights_screen, "screen", _screen)
+    late = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+    try:
+        async with _as_app(p, p.org_a):
+            body = await _read(box)
+            await job.extract_insights(box.aid)
+            mark = _row(p.admin_engine, late).insights_at
+            assert mark is not None
+            with p.admin_engine.begin() as c:
+                fid = str(c.execute(text(
+                    "INSERT INTO email_attachments (message_id, filename, size_bytes, "
+                    "organization_id) VALUES (CAST(:m AS uuid), 'inv.txt', 100, "
+                    "CAST(:o AS uuid)) RETURNING id"),
+                    {"m": late, "o": p.org_a}).scalar_one())
+            new = _message(p.admin_engine, org=p.org_a, aid=box.aid)
+
+            # New mail goes first, so OFF comes before the late read.
+            off_at.append(2)
+            stats = await job.extract_insights(box.aid)
+            assert stats.stopped == "opted_out"
+            assert [s["message_id"] for s in model.screens] == [late, new]
+            assert opened == []
+            row = _row(p.admin_engine, late)
+            assert (row.insights_at, row.insights_tries) == (mark, 0)
+
+            await _save(box, await _read(box),
+                        insights_enabled=True, insights_choice=True)
+            stats = await job.extract_insights(box.aid)
+            assert (stats.read, stats.late) == (1, 1)
+            assert (await job.extract_insights(box.aid)).read == 0
+            assert opened == [fid]
+            assert [s["message_id"] for s in model.screens] == [late, new, late]
+            assert _row(p.admin_engine, late).insights_at > mark
+    finally:
+        _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
 async def test_r8_a_member_with_no_right_changes_no_choice(
     promoted, app_engine, ready,  # noqa: F811
 ) -> None:

@@ -21,7 +21,7 @@ import {
 } from "../../../lib/api";
 import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
-  createSaveQueue, INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice,
+  INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice,
   settingsSaveBody, withInsightsChoice, withoutAutoRunChoice,
 } from "../../../lib/assistantSettings";
 import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
@@ -321,12 +321,6 @@ export function SettingsTab({
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
   const [insightsBusy, setInsightsBusy] = useState(false);
   const [insightsError, setInsightsError] = useState<string | null>(null);
-  // One save at a time, in the order of the clicks (task 6933).
-  const [inTurn] = useState(createSaveQueue);
-  const send = useCallback(
-    (body: AssistantSettingsSave) => inTurn(() => saveAssistantSettings(body)),
-    [inTurn],
-  );
 
   useEffect(() => {
     if (!accountId) return;
@@ -366,7 +360,7 @@ export function SettingsTab({
     setError(null);
     setSaved(false);
     try {
-      const res = await send(settingsSaveBody(next, autoRunChoice));
+      const res = await saveAssistantSettings(settingsSaveBody(next, autoRunChoice));
       setSettings(withoutAutoRunChoice(res));
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -385,7 +379,7 @@ export function SettingsTab({
     setInsightsBusy(true);
     setInsightsError(null);
     setSaved(false);
-    const result = await saveInsightsChoice(settings, on, send);
+    const result = await saveInsightsChoice(settings, on, saveAssistantSettings);
     setSettings((now) => withInsightsChoice(now, id, result.enabled));
     setInsightsBusy(false);
     setInsightsError(result.error);
@@ -405,7 +399,7 @@ export function SettingsTab({
   // A signature save changes the state only on success. A refusal leaves the
   // stored signature in the state and on the card (signatureSave.ts).
   const persistSignature = async (signature: string): Promise<SignatureSave> => {
-    const result = await saveSignature(s, signature, send);
+    const result = await saveSignature(s, signature, saveAssistantSettings);
     setSettings((now) => (now ? settingsAfterSave(now, result) : now));
     return result;
   };

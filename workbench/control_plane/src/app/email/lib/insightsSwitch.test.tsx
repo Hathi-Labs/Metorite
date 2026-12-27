@@ -15,7 +15,6 @@ import { InsightsCard } from "../components/automation/ai-settings/SettingsTab";
 import {
   INSIGHTS_DESCRIPTION,
   autoRunChoiceBody,
-  createSaveQueue,
   insightsChoiceBody,
   insightsRowShown,
   saveInsightsChoice,
@@ -108,52 +107,66 @@ describe("the save of the choice", () => {
 });
 
 /**
- * Two saves at the same time: the switch, then another toggle, as
- * `SettingsTab` sends them. The fake server takes the whole object, and keeps
- * its choice when the body has no marker. The FIRST request is the slow one.
+ * The switch, then another toggle before the answer, as `SettingsTab` does
+ * them. The toggle shows its value at once and then takes its whole answer.
+ * The switch changes its one field.
  */
-describe("two saves at the same time", () => {
-  async function twoSaves(refuse: boolean) {
-    const server = { digest_frequency: "DAILY", insights_enabled: true };
-    let calls = 0;
-    const put = async (body: AssistantSettingsSave): Promise<AssistantSettings> => {
-      const turns = (calls += 1) === 1 ? 20 : 1;
-      for (let i = 0; i < turns; i += 1) await Promise.resolve();
-      if (refuse && body.insights_choice) throw refusal(404);
-      server.digest_frequency = body.digest_frequency as string;
-      if (body.insights_choice) server.insights_enabled = body.insights_enabled === true;
-      return { ...withoutAutoRunChoice(body), insights_enabled: server.insights_enabled };
-    };
-    const inTurn = createSaveQueue();
-    const send = (body: AssistantSettingsSave) => inTurn(() => put(body));
-
-    let state = { ...STORED, digest_frequency: "DAILY" } as AssistantSettings;
-    const insights = saveInsightsChoice(state, false, send);
-    state = patchBody(state, { digest_frequency: "OFF" });
-    const digest = send(settingsSaveBody(state, false)).then((res) => {
-      state = withoutAutoRunChoice(res);
-    });
-    const [choice] = await Promise.all([insights, digest]);
-    state = withInsightsChoice(state, "a1", choice.enabled) as AssistantSettings;
-    return { server, state };
+describe("another setting changes before the switch answers", () => {
+  function deferred() {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    return { gate, release };
   }
 
-  it("loses neither change", async () => {
-    const { server, state } = await twoSaves(false);
-    expect(server).toEqual({ digest_frequency: "OFF", insights_enabled: false });
-    expect(state).toMatchObject(server);
+  async function race(order: "switch-last" | "switch-first", refuse = false) {
+    let state = { ...STORED, digest_frequency: "DAILY" } as AssistantSettings;
+    const first = deferred();
+    const second = deferred();
+    // The server takes the requests in the order of the clicks.
+    let choice = true;
+    const put = (gate: Promise<void>) => async (body: AssistantSettingsSave) => {
+      if (refuse && body.insights_choice) {
+        await gate;
+        throw refusal(404);
+      }
+      if (body.insights_choice) choice = body.insights_enabled === true;
+      const answer = { ...withoutAutoRunChoice(body), insights_enabled: choice };
+      await gate;
+      return answer;
+    };
+    const insights = saveInsightsChoice(state, false, put(first.gate)).then((result) => {
+      state = withInsightsChoice(state, "a1", result.enabled) as AssistantSettings;
+    });
+    state = patchBody(state, { digest_frequency: "OFF" });
+    const digest = put(second.gate)(settingsSaveBody(state, false)).then((answer) => {
+      state = withoutAutoRunChoice(answer);
+    });
+    if (order === "switch-last") {
+      second.release();
+      await digest;
+      first.release();
+      await insights;
+    } else {
+      first.release();
+      await insights;
+      second.release();
+      await digest;
+    }
+    return state;
+  }
+
+  it("keeps the other setting when the switch answers last", async () => {
+    expect(await race("switch-last")).toMatchObject({ digest_frequency: "OFF", insights_enabled: false });
   });
 
-  it("keeps the other change after a refused switch", async () => {
-    const { server, state } = await twoSaves(true);
-    expect(server).toEqual({ digest_frequency: "OFF", insights_enabled: true });
-    expect(state).toMatchObject(server);
+  it("keeps both when the switch answers first", async () => {
+    expect(await race("switch-first")).toMatchObject({ digest_frequency: "OFF", insights_enabled: false });
   });
 
-  it("goes on after a save that failed", async () => {
-    const inTurn = createSaveQueue();
-    await expect(inTurn(async () => Promise.reject(new Error("x")))).rejects.toThrow("x");
-    await expect(inTurn(async () => 2)).resolves.toBe(2);
+  it("keeps the other setting after a refusal, in each order", async () => {
+    for (const order of ["switch-last", "switch-first"] as const) {
+      expect(await race(order, true)).toMatchObject({ digest_frequency: "OFF", insights_enabled: true });
+    }
   });
 });
 
@@ -201,14 +214,9 @@ describe("SettingsTab wiring", () => {
 
   it("saves through saveInsightsChoice, and nothing else in the tab does", () => {
     expect(src).toContain("onChange={(v) => void chooseInsights(v)}");
-    expect(src).toContain("await saveInsightsChoice(settings, on, send)");
+    expect(src).toContain("await saveInsightsChoice(settings, on, saveAssistantSettings)");
     expect(src).toContain("setSettings((now) => withInsightsChoice(now, id, result.enabled))");
     expect(src).toContain("error={insightsError}");
     expect(src).not.toContain("insights_choice");
-  });
-
-  it("sends each save through the one queue", () => {
-    expect(src.match(/saveAssistantSettings\(/g)).toEqual(["saveAssistantSettings("]);
-    expect(src).toContain("inTurn(() => saveAssistantSettings(body))");
   });
 });

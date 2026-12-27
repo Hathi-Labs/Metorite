@@ -1461,15 +1461,21 @@ async def _stop_before(
 
     OFF can come during a batch (task 6933), so the choice is read before each
     mail. A mail that the batch did not reach keeps its mark and its tries, so
-    a later ON reads it."""
+    a later ON reads it. A choice that cannot be read stops the batch too:
+    ``choice_unread``, and no model call."""
     # The hard cap: a screen, each file and the body. No late file reads it.
     if max_calls is not None and (
             stats.calls + 1 + len(files) + (mail.mark is None) > max_calls):
         return "max_calls"
     if daily_cap and stats.calls and not (await _budget(account_id))[0]:
         return "daily_cap"
-    async with _tenant_session() as db:
-        opted = await _opted_in(db, account_id)
+    try:
+        async with _tenant_session() as db:
+            opted = await _opted_in(db, account_id)
+    except Exception as exc:  # a fault is never a yes
+        _log.warning("email.insights.choice_unread", account_id=account_id,
+                     error_type=type(exc).__name__)
+        return "choice_unread"
     return None if opted else "opted_out"
 
 

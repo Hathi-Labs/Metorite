@@ -187,7 +187,7 @@ describe("the Auto-run choice marker (task 2305)", () => {
     expect(src).toMatch(
       /const persist = async \(next: AssistantSettingsSave, autoRunChoice = false\) => \{\s*setSettings\(withoutAutoRunChoice\(next\)\);/,
     );
-    expect(src).toContain("await send(settingsSaveBody(next, autoRunChoice));");
+    expect(src).toContain("await saveAssistantSettings(settingsSaveBody(next, autoRunChoice));");
     expect(src).toContain("setSettings(withoutAutoRunChoice(res));");
   });
 });
