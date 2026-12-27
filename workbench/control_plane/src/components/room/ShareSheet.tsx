@@ -33,6 +33,7 @@ import {
   type DirectoryEntry,
   type RoomRole,
   type RoomState,
+  shortNames,
 } from "@/lib/rooms";
 import { PersonAvatar } from "./Identity";
 
@@ -374,7 +375,7 @@ export function ShareSheet({
                       <span className="font-medium text-foreground">
                         {capabilityLabel(c.capability)}
                       </span>{" "}
-                      — {c.missingFor.map((m) => m.split("@")[0]).join(", ")}{" "}
+                      — {shortNames(c.missingFor)}{" "}
                       {c.missingFor.length === 1 ? "does not" : "do not"} have it
                     </li>
                   ))}
