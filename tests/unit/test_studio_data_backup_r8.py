@@ -446,7 +446,8 @@ def test_r8_the_copy_knows_each_table_under_an_app(world) -> None:
     copied = {"studio_objects", "studio_object_fields", "studio_object_counters",
               "studio_records", "studio_record_changes", "studio_record_files"}
     # The store computes the hot rows again from the records.
-    computed = {"studio_record_hot"}
+    # The sweep of the search by meaning makes the vectors again (BRAIN-10a).
+    computed = {"studio_record_hot", "studio_record_vectors"}
     assert {r[0] for r in rows} == copied | computed
 
 

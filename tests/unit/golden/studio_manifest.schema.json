@@ -919,6 +919,17 @@
           "title": "Samples",
           "type": "array"
         },
+        "search": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchDef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "writer": {
           "anyOf": [
             {
@@ -1195,6 +1206,33 @@
         }
       },
       "title": "RuntimeDef",
+      "type": "object"
+    },
+    "SearchDef": {
+      "additionalProperties": false,
+      "description": "BRAIN-10a. The opt-in of one object to the search by meaning. The text of each field goes\nto the vendor of the embeddings. `_check_search` holds the rules.",
+      "properties": {
+        "fields": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]{0,47}$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "semantic": {
+          "const": true,
+          "title": "Semantic",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "fields",
+        "semantic"
+      ],
+      "title": "SearchDef",
       "type": "object"
     },
     "SectionDef": {

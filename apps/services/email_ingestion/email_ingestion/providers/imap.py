@@ -1039,6 +1039,9 @@ class IMAPProvider(BaseEmailProvider):
         plans, it raises."""
         floor = import_window.sync_floor(
             since=since, import_since=None, max_days=self.window_max_days)
+        #: WS-17 EM-T6g: this floor can be later than ``since``. The end of
+        #: the import must name the one that it read to.
+        self.import_floor = floor
         top = None if until is None else _aware(until)
         size = max(size, 1)
 
