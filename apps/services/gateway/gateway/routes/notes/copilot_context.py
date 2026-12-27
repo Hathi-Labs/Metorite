@@ -245,7 +245,10 @@ async def _lookup(agent: str, prompt: str, org: str, owner: str) -> str:
     (``load_owned_meeting``), so no other member sees the owner's tasks. A meeting
     with no owner is open to the organization, and it never starts this run. The live
     loop holds no tenant, so *org*, the tenant of the meeting row, is bound here.
-    When that run cannot start, the specialist answers as before."""
+    A meeting with no owner, and a run that cannot start, then give no answer
+    (rows C and D): ``call_agent`` would read as the member of the request, and it
+    would put a refusal into the prompt. A covered organization keeps the
+    specialist (row K)."""
     from acb_skills import tool_packs
 
     slug = _PACK_OF.get(agent)
@@ -257,10 +260,15 @@ async def _lookup(agent: str, prompt: str, org: str, owner: str) -> str:
         try:
             return await one_consult.run_consult((slug,), prompt, member=owner)
         except one_consult.ConsultUnavailable as exc:
-            _log.info("notes.copilot_consult_kept_specialist", agent=agent,
+            _log.info("notes.copilot_consult_unavailable", agent=agent,
                       reason=str(exc)[:160])
         finally:
             release_tenant(token)
+    if slug and tool_packs.specialists_retired_on(org):
+        from orchestrator import consult as one_consult
+
+        if one_consult.org_retired(org):
+            return ""
     from acb_skills import call_agent
 
     return await call_agent(agent, prompt)

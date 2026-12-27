@@ -16,6 +16,7 @@ caller keeps the specialist.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections.abc import Iterable
 from typing import Any
@@ -26,7 +27,7 @@ from orchestrator._tool_injection import NoEgressRefused
 _log = get_logger("orchestrator.consult")
 
 __all__ = ["CONSULT_PACKS", "ConsultUnavailable", "apply_consult_packs", "handoff_retired",
-           "retired_handoff", "run_consult"]
+           "org_retired", "retired_handoff", "run_consult"]
 
 #: The packs that a consult may name. Each one reads the member's own records.
 #: No email pack is here: its owner reads the text of strangers.
@@ -168,15 +169,27 @@ async def run_consult(slugs: Iterable[str], question: str, *, member: str) -> st
     return "" if answer.strip(".").upper() == "NONE" else answer
 
 
+def org_retired(org: str | None) -> bool:
+    """True when *org* runs no retired specialist: it is on ``SPECIALISTS_RETIRED_ORGS``,
+    and it is not covered (row K, H-236)."""
+    from acb_skills import tool_packs
+    from orchestrator import _tool_injection as ti
+
+    return bool(org) and tool_packs.specialists_retired_on(org) and not ti._run_covered(
+        "projects-assistant", org)
+
+
 def handoff_retired(agent_name: Any) -> str | None:
     """The retired owner that *agent_name* names, when this run holds no pack record.
 
     None keeps the hand-off: another agent, an org off ``SPECIALISTS_RETIRED_ORGS``, a
-    covered org (row K), or a run with a record, where ``PackRun.retired`` decides. It
-    reads the run binding of the CALLING run and never a tool argument (R5)."""
+    covered org (row K), or a run with a record, where ``PackRun.retired`` decides. A
+    WhatsApp run keeps it too: row E gives that run a record, and without
+    ``CHAT_PACKS_BATCH_ORGS`` only a specialist has its acts. It reads the run binding of
+    the CALLING run and never a tool argument (R5)."""
+    from acb_common.assistant_profile import channel
     from acb_skills import tool_packs
     from acb_skills.write_artifact import artifact_context
-    from orchestrator import _tool_injection as ti
     from orchestrator.executor import _current_run_org
 
     owner = tool_packs._owner_name(agent_name)
@@ -184,10 +197,9 @@ def handoff_retired(agent_name: Any) -> str | None:
         return None
     if isinstance((artifact_context() or {}).get(tool_packs.PACKS_KEY), tool_packs.PackRun):
         return None
-    org = _current_run_org()
-    if not org or not tool_packs.specialists_retired_on(org):
+    if channel() == "whatsapp":
         return None
-    return None if ti._run_covered("projects-assistant", org) else owner
+    return owner if org_retired(_current_run_org()) else None
 
 
 async def _room_may_read(member: str, feature: str) -> bool:
@@ -195,14 +207,18 @@ async def _room_may_read(member: str, feature: str) -> bool:
 
     The rule of ``groups_sessions_authority.md`` §3. The room is the chat at the top of
     the chain (``executor._delegated_authority_thread``). The read is strict, so a fault
-    gives False and never the access of the typer alone."""
+    gives False. A run with the memory of a room and no chat gives False too. So neither
+    one reads with the access of the typer alone."""
     from acb_auth import resolve_session_access
+    from acb_skills.memory_tools import _get_memory_user_id
     from acb_skills.write_artifact import artifact_context
     from orchestrator.executor import _delegated_authority_thread
 
+    thread = _delegated_authority_thread(artifact_context() or {})
+    if not thread and _get_memory_user_id().startswith("room:"):
+        return False
     try:
-        access, _members = await resolve_session_access(
-            _delegated_authority_thread(artifact_context() or {}), member, strict=True)
+        access, _members = await resolve_session_access(thread, member, strict=True)
     except Exception as exc:  # the class only
         _log.warning("consult.room_access_unread", error=type(exc).__name__)
         return False
@@ -218,15 +234,17 @@ async def retired_handoff(agent_name: Any, message: str) -> str | None:
     memory id is the room (``room:<thread>``), and the read tools refuse it. So this
     binds the member for the consult only. The consult holds no memory tool, so the
     room writes nothing into the memory of that member (task 6876). In the member's own
-    solo run no text names "their own chat". Never raises."""
+    solo run no text names "their own chat". The model of the parent reads the answer
+    next, so the profile writes of the parent close, as after each hand-off (PZ-6a). A
+    fault or a timeout gives a sentence, and never an exception."""
     owner = handoff_retired(agent_name)
     if owner is None:
         return None
-    from acb_skills.agent_tools import _note_budget
+    from acb_skills.agent_tools import _SUB_AGENT_TIMEOUT, _note_budget
     from acb_skills.handoff import head_task
     from acb_skills.memory_tools import _bind_memory_user_id, _unbind_memory_user_id
     from acb_skills.tool_packs import LOAD_RETIRED_PLAIN
-    from orchestrator.executor import _verified_run_member, run_is_solo
+    from orchestrator.executor import _close_profile_writes, _verified_run_member, run_is_solo
 
     solo = run_is_solo()
     not_here = LOAD_RETIRED_PLAIN if solo else HANDOFF_OWN_CHAT
@@ -240,7 +258,8 @@ async def retired_handoff(agent_name: Any, message: str) -> str | None:
     question = head_task(message)
     bound = _bind_memory_user_id(member)
     try:
-        answer = await run_consult((slug,), question, member=member)
+        answer = await asyncio.wait_for(
+            run_consult((slug,), question, member=member), timeout=_SUB_AGENT_TIMEOUT)
     except ConsultUnavailable:
         return not_here
     except Exception as exc:  # the class only
@@ -249,5 +268,6 @@ async def retired_handoff(agent_name: Any, message: str) -> str | None:
         return HANDOFF_FAILED
     finally:
         _unbind_memory_user_id(bound)
+        _close_profile_writes()
     tail = HANDOFF_READ_ONLY if solo else f"{HANDOFF_READ_ONLY} {HANDOFF_CHANGE}"
     return f"{answer or HANDOFF_NOTHING}\n\n{tail}"

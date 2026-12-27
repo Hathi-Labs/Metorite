@@ -135,7 +135,44 @@ async def test_a_run_with_no_verified_member_reads_nothing(room: Any) -> None:
     assert room.asked == []
 
 
-@pytest.mark.parametrize("case", ["flag-off", "other-org", "covered", "other-agent"])
+async def test_the_fold_uses_the_chat_at_the_top_of_the_chain(room: Any) -> None:
+    """A batch sub-run of a room has a thread of its own, with no participant. Mutation:
+    fold on ``session_id`` -> the typer alone decides -> red."""
+    with artifact_context_scope():
+        bind_artifact_context(run_id="r-2", session_id="worker:r-2", agent_name="worker",
+                              member=MEMBER, workspace_root="/tmp/x",
+                              deliver_to={"session_id": "t-room", "workspace_root": "/tmp/x"})
+        await _call("call_agent", CRM)
+    assert room.folds == [("t-room", MEMBER, True)]
+
+
+async def test_a_room_with_no_chat_reads_nothing(room: Any) -> None:
+    """``POST /copilot/chat`` binds the memory of the room and no artifact context.
+    Mutation: fold on no thread -> the typer alone decides -> red."""
+    with artifact_context_scope():
+        bind_artifact_context(run_id="r-3", session_id="", agent_name="orchestrator",
+                              member=MEMBER, workspace_root="/tmp/x")
+        assert await _call("call_agent", CRM) == consult.HANDOFF_NOT_SHARED
+    assert room.folds == [] and room.asked == []
+
+
+@pytest.mark.parametrize("fail", [None, RuntimeError("model down")])
+async def test_the_answer_closes_the_profile_writes(room: Any, monkeypatch: Any, fail: Any) -> None:
+    """Text of a record must not steer a profile write (PZ-6a). Mutation: drop the close
+    of ``retired_handoff`` -> red."""
+    from acb_common import assistant_profile as ap
+
+    room.fail = fail
+    token = ap.bind_writes(True)
+    try:
+        assert ap.writes_open() is True
+        await _call("call_agent", CRM)
+        assert ap.writes_open() is False
+    finally:
+        ap.release_writes(token)
+
+
+@pytest.mark.parametrize("case", ["flag-off", "other-org", "covered", "other-agent", "whatsapp"])
 async def test_what_keeps_its_hand_off(room: Any, monkeypatch: Any, case: str) -> None:
     """Mutation: drop one gate of ``handoff_retired`` -> red."""
     agent = "notes-helper" if case == "other-agent" else PA
@@ -145,6 +182,8 @@ async def test_what_keeps_its_hand_off(room: Any, monkeypatch: Any, case: str) -
         monkeypatch.setattr(get_settings(), "specialists_retired_orgs", g2.ORG_B)
     if case == "covered":
         monkeypatch.setattr(ti, "_run_covered", lambda *_a: True)
+    if case == "whatsapp":  # row E decides there, and its acts need a specialist
+        monkeypatch.setattr("acb_common.assistant_profile.channel", lambda: "whatsapp")
     assert consult.handoff_retired(agent) is None
     assert await _call("call_agent", agent) == "ran"
     assert room.ran == [agent] and room.asked == []
@@ -179,6 +218,42 @@ async def test_the_background_tool_starts_nothing(room: Any) -> None:
         assert (await agent_tools.call_agent_background(agent, "x")).startswith("Not run.")
     await asyncio.sleep(0.02)
     assert room.ran == [] and room.asked == []
+
+
+def test_a_real_consult_of_a_room_acts_as_the_member(run: Any, monkeypatch: Any) -> None:
+    """The real run boundary, from a frame with the memory of a room. Mutation: bind no
+    member in ``retired_handoff`` -> the read tools see the room and refuse -> red."""
+    seen: list[tuple[str, bool]] = []
+    model = ex._run_with_maf_agent
+
+    async def look(agents: list[Any], **kw: Any) -> Any:
+        seen.append((mt._get_memory_user_id(), ex.run_is_solo()))
+        return await model(agents, **kw)
+
+    async def fold(_thread: Any, member: Any, *, strict: bool = False) -> Any:
+        return SimpleNamespace(is_active=True, has=lambda _p: True), [member, "b@x.io"]
+
+    async def ask() -> str | None:
+        with run_context_scope(), artifact_context_scope():
+            bind_run_context(user=MEMBER, member_verified=True)
+            bind_artifact_context(run_id="r-1", session_id="t-room", agent_name="orchestrator",
+                                  member=MEMBER, workspace_root="/tmp/x")
+            bound = mt._bind_memory_user_id(ROOM)
+            try:
+                said = await consult.retired_handoff(CRM, "Where is Acme?")
+                assert mt._get_memory_user_id() == ROOM
+                return said
+            finally:
+                mt._unbind_memory_user_id(bound)
+
+    monkeypatch.setattr(ex, "_run_with_maf_agent", look)
+    monkeypatch.setattr("acb_auth.resolve_session_access", fold)
+    monkeypatch.setattr(ti, "_run_covered", lambda *_a: False)
+    monkeypatch.setattr(get_settings(), "specialists_retired_orgs", ORG, raising=False)
+    with g2._tenant(ORG):
+        said = asyncio.run(ask())
+    assert "Negotiation" in str(said)
+    assert seen == [(MEMBER, False)]
 
 
 def test_the_consult_ignores_the_tools_of_its_parent(run: Any) -> None:

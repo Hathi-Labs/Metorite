@@ -276,13 +276,9 @@ async def _retired_answer(agent_name: str, message: str) -> str | None:
     read mail."""
     if not _handoff_retired(agent_name):
         return None
-    from orchestrator.consult import HANDOFF_FAILED, retired_handoff
+    from orchestrator.consult import retired_handoff
 
-    try:
-        return await asyncio.wait_for(
-            retired_handoff(agent_name, message), timeout=_SUB_AGENT_TIMEOUT)
-    except TimeoutError:
-        return HANDOFF_FAILED
+    return await retired_handoff(agent_name, message)
 
 
 def _parent_run_model() -> str | None:
@@ -788,6 +784,9 @@ async def call_agents_parallel(tasks: str) -> str:
         return "\n\n".join(
             ["Error: each task must have 'agent' and 'message' fields", *_not_run()])
 
+    # Read before the branches run, so a reload of the flag in the middle never takes the
+    # frame from an answer that the email agent gave.
+    retired = {str(t["agent"]) for t in runnable if _handoff_retired(str(t["agent"]))}
     results = await _fan_out(coros)
 
     parts = []
@@ -801,7 +800,7 @@ async def call_agents_parallel(tasks: str) -> str:
         agent_name, response = result
         # WS-67 OA-7c: a pack refusal is not an answer of the agent, so it is
         # not framed and it marks nothing.
-        if _pack_refusal(agent_name) is not None or _handoff_retired(agent_name):
+        if _pack_refusal(agent_name) is not None or agent_name in retired:
             parts.append(f"[{agent_name}]\n{response}")
             continue
         parts.append(f"[{agent_name}]\n{await _answer_of(agent_name, response)}")
