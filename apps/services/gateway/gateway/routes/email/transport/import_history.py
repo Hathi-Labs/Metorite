@@ -39,7 +39,12 @@ from typing import Any, NoReturn
 
 from acb_auth import UserContext, get_current_user
 from email_ingestion import window_policy
-from email_ingestion.import_window import DAYS_PER_MONTH, MAX_WINDOW_DAYS, sync_floor
+from email_ingestion.import_window import (
+    DAYS_PER_MONTH,
+    MAX_WINDOW_DAYS,
+    cut_start_sql,
+    sync_floor,
+)
 from email_ingestion.storage import at_limit
 from fastapi import Depends, HTTPException
 from gateway.routes.email.account_ref import resolve_account_filter
@@ -197,10 +202,11 @@ _OWNED_SQL = (
 )
 
 #: Stop (§14.4.5b end 2). The same columns as the end at the storage limit
-#: (``scheduler._HISTORY_CUT``). ``import_reached_at`` NULL gives
+#: (``scheduler._HISTORY_CUT``), from ``import_window.cut_start_sql``: never
+#: later than the last sync before the extend (EM-T6i). ``import_reached_at`` NULL gives
 #: ``import_since`` NULL again, and ``history_before`` stays.
 _STOP_SQL = (
-    "UPDATE email_accounts SET import_since = import_reached_at, "
+    f"UPDATE email_accounts SET {cut_start_sql()}, "
     "import_phase = 'done', updated_at = now() "
     "WHERE id = :id AND import_phase = 'history' AND "
 )
