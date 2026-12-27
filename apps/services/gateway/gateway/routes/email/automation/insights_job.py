@@ -55,6 +55,11 @@ mark of a mail is the START of the batch read. A file row that is newer than it
 late file, and never for the body. :data:`LATE_PLACES` places of a batch are for
 such mail. The filters, the tries and the budget are the ones of new mail.
 
+**A mail that waited** (WS-MIQ MIQ-9t, ``mail_intelligence.md`` §5.1a). A mail with
+a running clock goes last, so a large backlog holds it back for weeks.
+:data:`WAITED_PLACES` places of a batch are for new mail whose
+:data:`BUSY_LIMIT_HOURS` hours are over. One read then ends most of these waits.
+
 **Another mail on the row** (WS-MIQ MIQ-9m, ``mail_intelligence.md`` §5.1). An
 IMAP server that builds a folder again gives a UID to another mail. The sync
 then puts that mail on the row of the old one, with no mark. So a write after a
@@ -146,6 +151,7 @@ __all__ = [
     "MAX_TRIES",
     "TEXT_WAIT_DAYS",
     "UNREAD_CAP",
+    "WAITED_PLACES",
     "BatchStats",
     "Pending",
     "Unread",
@@ -163,6 +169,10 @@ BATCH = 10
 #: backlog of new mail keeps the late files out for days. A place that one kind
 #: does not use goes to the other kind.
 LATE_PLACES = 2
+#: The places of a batch for a new mail whose clock is OVER (MIQ-9t). 0 turns them
+#: off. ⚠️ Never for each mail with a clock: the job has no memory of the last read,
+#: so the same mails would hold the places for a day, and pay for a screen each time.
+WAITED_PLACES = 2
 #: After this many failures the job marks a message read with no facts.
 MAX_TRIES = 3
 #: Mail of the last this many hours always goes first (§13.6).
@@ -198,6 +208,8 @@ class BatchStats:
     read: int = 0
     #: The part of ``read`` that a file made late (MIQ-9i).
     late: int = 0
+    #: The part of ``read`` that is new and whose clock was over (MIQ-9t).
+    waited: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     screen: Counter[str] = field(default_factory=Counter)
     calls: int = 0
@@ -214,7 +226,8 @@ class BatchStats:
 
     def fields(self) -> dict[str, Any]:
         return {
-            "read": self.read, "late": self.late, "calls": self.calls, "facts": self.facts,
+            "read": self.read, "late": self.late, "waited": self.waited,
+            "calls": self.calls, "facts": self.facts,
             "kept": self.kept, "failed": self.failed, "busy": self.busy,
             "stored_files": self.stored_files, "stopped": self.stopped,
             **{f"skip_{k}": v for k, v in sorted(self.skipped.items())},
@@ -564,13 +577,16 @@ _COLUMNS = (
     f"COALESCE(em.{_WAITED_OUT}, false) AS waited_out "
     "FROM email_messages em WHERE ")
 
-# The filters and the order of the two kinds of mail, in one text.
-_PICK = (
+# The filters of each kind of mail, in one text.
+_MAY_PICK = (
     # A skipped mail gets no mark, so it must never take a place in the batch.
     f"AND ({_SKIP_CASE}) IS NULL "
     f"AND (CAST(:backlog AS boolean) OR {_RECENT}) "
-    "AND NOT (em.id = ANY(CAST(:skip_ids AS uuid[]))) "
-    f"ORDER BY {_RECENT} DESC, "
+    "AND NOT (em.id = ANY(CAST(:skip_ids AS uuid[]))) ")
+
+# The order of new mail and of late mail.
+_PICK = (
+    f"{_MAY_PICK}ORDER BY {_RECENT} DESC, "
     # A mail that waits goes after the others, so ten waits never block the
     # queue (review of 6c2eee28e9, P1).
     "(em.insights_busy_since IS NOT NULL), "
@@ -580,6 +596,10 @@ _PICK = (
 
 _BATCH_SQL = text(f"{_COLUMNS}{_PENDING}{_PICK}")
 _LATE_SQL = text(f"{_COLUMNS}{_LATE}{_PICK}")
+# The new mail whose clock is over (MIQ-9t). The oldest clock goes first.
+_WAITED_SQL = text(
+    f"{_COLUMNS}{_PENDING}AND em.{_WAITED_OUT} {_MAY_PICK}"
+    "ORDER BY em.insights_busy_since, em.id LIMIT :limit")
 
 # JIT makes a batch read of 60 ms take 570 ms (56,000 mails), because the cost
 # of the skip filter starts it. LOCAL, so it ends with the transaction.
@@ -1407,12 +1427,22 @@ async def _plan(
             "aid": account_id, "max_tries": MAX_TRIES, "backlog": backlog,
             "skip_labels": list(SKIP_LABELS), "skip_ids": sorted(skip_ids),
             "suffixes": sorted(FILE_SUFFIXES)}
-        rows = (await db.execute(_BATCH_SQL, {
-            **binds, "grace": RULES_GRACE_MINUTES, "limit": limit})).fetchall()
+        new = {**binds, "grace": RULES_GRACE_MINUTES}
+        rows = (await db.execute(_BATCH_SQL, {**new, "limit": limit})).fetchall()
         # A batch of one place gives it to new mail first.
         late = (await db.execute(_LATE_SQL, {**binds, "limit": max(
             min(LATE_PLACES, limit - 1), limit - len(rows))})).fetchall()
-        rows = [*rows[:limit - len(late)], *late]
+        room = limit - len(late)
+        # The mail that waited (MIQ-9t). New mail keeps one place, and late mail keeps
+        # its own. When *rows* holds each pending mail and each one fits, no read is due.
+        places = min(WAITED_PLACES, room - 1)
+        waited: list[Any] = []
+        if places > 0 and (len(rows) == limit or len(rows) > room):
+            waited = list((await db.execute(
+                _WAITED_SQL, {**new, "limit": places})).fetchall())
+        taken = {r.id for r in waited}
+        rows = [r for r in rows if r.id not in taken]
+        rows = [*rows[:room - len(waited)], *waited, *late]
         ids = [str(r.id) for r in rows]
         file_rows = (await db.execute(_FILES_SQL, {
             "ids": ids, "suffixes": sorted(FILE_SUFFIXES)})).fetchall() if ids else []
@@ -1434,6 +1464,8 @@ async def _plan(
             if not mine:
                 continue  # Its file landed after the read started.
             stats.late += 1
+        elif r.waited_out:
+            stats.waited += 1
         mine.sort(key=_file_order)
         if len(mine) > insights_screen.FILE_LIMIT:
             # The mark moves past them, so no later batch reads them.
