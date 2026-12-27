@@ -444,9 +444,9 @@ async def persist_org_billing_profile(
             its own recovery path.** Step 0a's ``AlreadyMember`` blocks any
             resubmit once step 1 has committed, so the reconciler is the ONLY
             repair for a failed step 2 — and it rebuilds the Console call from
-            these columns alone. Without the count it re-drove with none, the
-            Console applied its default of 1, and ``grant_seats`` runs once
-            only, so the organization was stuck at one seat for ever.
+            these columns alone. Without the count the organization gets the
+            1 of a NULL row (``console_resolve.reconcile``), and
+            ``grant_seats`` runs once only, so it is stuck at one seat.
 
     Best-effort: a write failure is logged and swallowed. The org still exists
     and still works dark; the profile degrades to NULL, which the sweep

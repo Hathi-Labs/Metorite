@@ -12,6 +12,11 @@ Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
 
+**SGN-6 (task 6619) is ACTIVE too, 2026-12-27.** Vijay approved it on task 6610
+on 2026-12-27: "Approve all: 1A, 2A, 3A and both exceptions". 3A is Q3, and it
+covers 5 seats on both products. SGN-6 is built. It has no flag, so each release
+that holds it gives 5 seats to a new company (§4.5).
+
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
 not start before its answer.
@@ -307,8 +312,9 @@ and the gateway checks its signature.
 
 ### 4.5 Seats
 
-- **Five seats for each new company**, on both arms. Today the defaults are 1 (`settings.py:1264`), 1 (`customer_console/main.py:505`), 25 on Aroh (`deploy/gcp/env/app.env.template:148-150`) and 5 in the operator form (`NewCustomer.tsx:56`).
-- **A company that exists keeps its count.** No slice writes a grant for it.
+- **Five seats for each new company**, on both arms (built, SGN-6). Four places hold the number: `signup_default_core_seats` (`settings.py`), `ProvisionRequest.core_seats` (`customer_console/main.py`), `START_TEAM_SIZE` of both sign-up forms (`SignUpForm.tsx`) and the seat field of the operator form (`NewCustomer.tsx`). The Aroh template sets no number of its own.
+- **A company that exists keeps its count.** No slice writes a grant for it. `reconcile()` sends 1 by name for a tenant row with no stored count, because that row is a company from before migration 198.
+- **A founder can still ask for another number.** The team size field starts at 5, and it accepts 1 to 10. The gateway bound is 10 on Metorite and 250 on Aroh.
 - **The hard cap stays (D19.3).** The Console alone gives a seat: at sign-in, or by an admin's Assign. No code buys a seat.
 - **Each way to `active` meets the same gate.** An admin's status change, an approved request and a join each write a row. None of them gives a seat. The person gets the seat, or the waiting card, at the next sign-in.
 - **A released seat ends entry at the next resolve (D-SEAT-3).** The plan does not change that, and it does not end an open session. The resolve cache can still admit that member for 15 minutes, and for up to 24 hours in a Console outage (`console_resolve.py:2515-2527`).
@@ -399,7 +405,7 @@ dispatch. Paths: `cp/` is `workbench/control_plane/src/`, `gw/` is
 | G8 | `organization.domain` is plain text, with no proof. Signup and the sweep never set it | `infra/postgres/130_org_access_control.sql:41`, `packages/acb_common/acb_common/provisioning.py:172` | `organization_domain`, set at creation | SGN-3, SGN-5 |
 | G9 | The session token keeps the address and the provider only | `cp/auth.ts:444-457` | The claims reach the gateway, and rung 4 stores the key | SGN-4, rung 4 |
 | G10 | No code compares the domain of a join with `hd` or `tid` | `cp/lib/entraEmailVerified.ts:58-66` | The `directory` proof mode | SGN-4 |
-| G11 | A new company gets 1 seat (Metorite), 25 (Aroh), or 5 only in the operator form | `packages/acb_common/acb_common/settings.py:1264`, `cc/main.py:505`, `workbench/operator_console/src/app/NewCustomer.tsx:56` | 5 on each path | SGN-6 |
+| G11 | Closed by SGN-6. A new company got 1 seat (Metorite), 25 (Aroh), or 5 only in the operator form | `packages/acb_common/acb_common/settings.py`, `cc/main.py`, `cp/app/signup/SignUpForm.tsx`, `workbench/operator_console/src/app/NewCustomer.tsx` | 5 on each path | SGN-6 |
 | G12 | Closed by SGN-8, behind its flag. With the flag OFF, the operator create writes the Console only, and the sweep makes the org and its owner later | `workbench/operator_console/src/app/api/operator/provision/route.ts`, `auth/console_resolve.py`, `bootstrap_placed_orgs` | One act, both planes | SGN-8 |
 | G13 | Closed by SGN-8. The Console provision had no lifecycle check and no cap check for the owner | `cc/main.py`, `_refuse_existing_org` and `_seat_the_owner` | Both checks | SGN-8 |
 | G14 | Assign seat on Aroh makes a member by hand. Make owner gives a role by hand | `workbench/operator_console/src/app/api/operator/seats/route.ts:118-171`, `gw/routes/operator.py:611-716`, `:834` | OFF, then removed | SGN-9 |
@@ -462,7 +468,7 @@ Vijay. Each row is one question on task 6610.
 |---|---|---|---|
 | Q1 | D-OB-7: "Join before create is OFF until an org admin turns it on", because "it reveals that an org exists, and only the org should choose that". `seat_plans.md` §8a.1 rule 7: "The match uses the exact address, never the domain." OB-22 sends a request to a queue | A person who proved an address at a claimed domain presses Join and is a member at once, with no approval. For a NEW company the switch is ON, and the founder can turn it off on the form. A company that exists keeps it OFF until its owner turns it on. **The cost:** before rung 6, any person with one mailbox at the domain can make a second company with the same name and offer the same domain (§10 risk 1). The safe choice is OB-22 as written: a request that an admin approves | Ishaan for Aroh. Vijay for Metorite |
 | Q2 | No rule exists. D70.3 warns, for staff: "a domain match alone admits anybody who receives mail at a staff domain." | The default proof mode for a join is `verified_address`, with the limits of §4.4. A company can choose `directory`. The reason: the role is member, an admin sees each join, and many small companies hold no Google Workspace | Ishaan for Aroh. Vijay for Metorite |
-| Q3 | CP-2c: "The self-serve seat bound is TEN." Metorite starts a signup with 1 seat, and Aroh with 25 (task 6341). D-SEAT-2: with no free seat, "admit the member" and show the card in the shell. `console_resolve.py:2550`: a new answer code is "a decision for the owner" | Each new company starts with 5 seats, on both products and both arms. At the limit, the person stays at the sign-in page with the waiting card, and no session starts. The Console client gets the code `seat-waiting` | Ishaan for Aroh. Vijay for Metorite |
+| Q3 | CP-2c: "The self-serve seat bound is TEN." Metorite starts a signup with 1 seat, and Aroh with 25 (task 6341). D-SEAT-2: with no free seat, "admit the member" and show the card in the shell. `console_resolve.py:2550`: a new answer code is "a decision for the owner" | Each new company starts with 5 seats, on both products and both arms. At the limit, the person stays at the sign-in page with the waiting card, and no session starts. The Console client gets the code `seat-waiting`. **Answer for the seat number: 5, on both products** (3A, Vijay, 2026-12-27, task 6610) | Ishaan for Aroh. Vijay for Metorite |
 | Q4 | Tasks 6348 and 6438: an operator assigns a seat that makes a member, and makes an owner. `launch_surface.md` §7: "we are not adding a door that creates people inside a customer's organization." | SGN-9 turns both doors OFF on each deployment, after the demo of SGN-8 passes. A later slice removes the code | Ishaan |
 | Q5 | `building_blocks.md` §4.9: a member or role write is one of "the four acts that always ask". `customer_console.md` R11: under a deployment key "the org is DERIVED, never named" | Record one exception to each rule, for a join by a domain that the owner of the company turned on. The join writes the member role with a notice to each admin. One Console door lets the gateway name an org that is placed on its own deployment. The owner then adds the new key capability on each box by hand | Vijay. Ishaan adds the capability on Aroh |
 
@@ -534,7 +540,7 @@ the card. The admin frees a seat, and the company opens for the sixth person.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-6** | 6619 | Each new company starts with 5 seats | HIGH | Q3 | Signup, the Console provision and the operator form each give 5 with no input. Aroh and Metorite give the same number. A company that exists keeps its grants. The team size field still accepts up to the bound of the deployment | `tests/unit/test_signup_provision_route.py`, `tests/unit/test_aroh_self_signup.py`, `tests/unit/test_customer_console_lifecycle.py` | None (a setting) | None |
+| **SGN-6** | 6619 | Each new company starts with 5 seats | HIGH | Q3 | Signup, the Console provision and the operator form each give 5 with no input. Aroh and Metorite give the same number. A company that exists keeps its grants. The team size field still accepts up to the bound of the deployment | `tests/unit/test_signup_provision_route.py`, `tests/unit/test_aroh_self_signup.py`, `tests/unit/test_customer_console_lifecycle.py` (R8), `tests/unit/test_console_bootstrap.py` (R8, `reconcile()`), `tests/unit/test_console_provision_slug_shape.py`, `cp/app/signup/signup.test.ts`, `cp/app/signup/signupFields.test.tsx`, `workbench/operator_console/src/lib/provision.test.ts` | None (a setting) | None |
 | **SGN-7** | 6620 | At the limit, the person waits outside the app and the admin sees it | HIGH | SGN-1, Q3 | The Console client returns `seat-waiting` for 409 `seat_cap_exceeded`, and the three other answers stay as today. At that code no session starts, an invited row stays `invited`, and the card shows on the sign-in page in both brands. Each owner and admin sees the count, Add seats and Free a seat. After a seat is free, Check again admits the person and clears the waiting row. A member with a released seat gets the same card, after the cache time of the resolve. The Assign of the Seats tab still works, and it gives the seat to a person who waits. The "no seat is free" line shows only for the code `seat-waiting`, and never for a suspended or unpaid org. No code writes a grant | `tests/unit/test_seat_waiting_r8.py` (new, R8, with mutation testing), `tests/unit/test_customer_console_seats.py` | `SEAT_WAITING_ORGS` | One: the waiting list |
 
 ### Rung 3: an operator makes a customer and touches no member

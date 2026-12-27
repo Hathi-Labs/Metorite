@@ -50,6 +50,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** The team size field: it starts at five (SGN-6), with the form's cap of ten (D123.3). */
+const TEAM_SIZE_FIELD = /<input\b[^>]*type="number"[^>]*min="1"[^>]*max="10"[^>]*value="5"/;
+
 describe("the default brand: the form of before, whatever the flag (task 6341)", () => {
   it("asks what it asked on main, and never the one field", () => {
     for (const flag of [undefined, "1"]) {
@@ -63,6 +66,7 @@ describe("the default brand: the form of before, whatever the flag (task 6341)",
       ]);
       expect(html, String(flag)).toContain("Create new organization");
       expect(html, String(flag)).not.toContain("What is your company called?");
+      expect(html, String(flag)).toMatch(TEAM_SIZE_FIELD);
     }
   });
 });
@@ -82,8 +86,7 @@ describe("the Aroh form without the flag", () => {
     expect(html).toMatch(/<select\b[^>]*aria-required="true"/);
     expect(html.match(/<option\b/g)?.length).toBe(37);
     expect(html).toMatch(/<option value="" disabled="" selected="">Select a state…<\/option>/);
-    // The team size starts at one, with the form's cap of ten (D123.3).
-    expect(html).toMatch(/<input\b[^>]*type="number"[^>]*min="1"[^>]*max="10"[^>]*value="1"/);
+    expect(html).toMatch(TEAM_SIZE_FIELD);
   });
 
   it("does the same for a flag value that is not exactly 1", () => {

@@ -6071,6 +6071,12 @@ bought.
 
 **Task 6341 (2026-12-16): Aroh sets three gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250`, `SIGNUP_DEFAULT_CORE_SEATS=25` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, one, and a required state (D123.3, D33.4a).
 
+**SGN-6 (task 6619, 2026-12-27) makes the start seats one number: 5.** The
+gateway default, the Console default and the sign-up forms each say 5, on both
+products. Aroh sets no default of its own now. The two maximums do not change.
+Vijay approved it on task 6610, as Q3 of `signin_and_joining.md` §6.2. An
+organization that exists keeps its count.
+
 **Migration 198 — `organization.signup_core_seats`.** This is not cosmetic. CP-2c
 now asks the founder for a team size, and step 0a's `AlreadyMember` blocks every
 resubmit once step 1 has committed. So **the CP-2e reconciler is the only repair
@@ -6082,7 +6088,8 @@ seat for ever. That is the exact dead end CP-2c's team-size question removes,
 reached through its own recovery path.
 
 The column is nullable and forward-only, with no default (181's ruling). NULL
-means *"pre-dates the question"*, and the client omits the field. It is a
+means *"pre-dates the question"*, and `reconcile()` then sends 1 by name (SGN-6),
+so the Console default of 5 never reaches such a company. It is a
 **record of what was asked**, and never the authority on seats held, because the
 Console owns that.
 

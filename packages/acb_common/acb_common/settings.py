@@ -1246,22 +1246,28 @@ class Settings(FlagRegistry):
 
     # ── The sign-up rules of a deployment (task 6341) ─────────────────────────
     #
-    # Three settings, one per rule. Metorite keeps every default: D123.3 (a cap
-    # of ten, and one seat when the body sends no team size) and D33.4a (the
-    # registered state is required, and a GSTIN is checked). Aroh sets all
-    # three in `deploy/gcp/env/app.env.template`: 250, 25 and true. Its form
-    # asks only for the company name (NEXT_PUBLIC_SIGNUP_ONE_FIELD).
+    # Three settings, one per rule. The seats are one number on both products:
+    # five (Q3 of `signin_and_joining.md` §6.2, which Vijay approved on
+    # 2026-12-27, task 6610). Metorite keeps the other two defaults: D123.3 (a
+    # cap of ten) and D33.4a (the registered state is required, and a GSTIN is
+    # checked). Aroh sets those two in `deploy/gcp/env/app.env.template`: 250
+    # and true. Its form asks only for the company name
+    # (NEXT_PUBLIC_SIGNUP_ONE_FIELD).
     #
     # The upper bound on a team size that a signup may ask for. The `le` is the
     # signup route's TEAM_SIZE_CEILING (250), and
     # `tests/unit/test_signup_provision_route.py` pins the two together.
     signup_max_team_size: int = Field(default=10, ge=1, le=250)
 
-    # The Core seats a signup gets when the body sends no team size. A 0, a
-    # negative or a value over the ceiling fails at start, never at a
+    # The Core seats a signup gets when the body sends no team size: FIVE, on
+    # both products (SGN-6, Q3). No env template sets it, so the two products
+    # read this one number. It equals the default of the Console
+    # (`ProvisionRequest.core_seats`) and the first value of both sign-up forms.
+    # A 0, a negative or a value over the ceiling fails at start, never at a
     # customer's sign-up. `_signup_seats_fit` refuses a value over
     # `signup_max_team_size` at start too.
-    signup_default_core_seats: int = Field(default=1, ge=1, le=250)
+    # Fence: `tests/unit/test_aroh_self_signup.py`.
+    signup_default_core_seats: int = Field(default=5, ge=1, le=250)
 
     # True: a blank registered state provisions, as NULL. False (the default,
     # D33.4a): a blank state is a 400 `MissingState`. A GSTIN that is sent is

@@ -510,6 +510,16 @@ def _rows(db) -> dict[str, list[str]]:
     return out
 
 
+def _grants(db, slug: str) -> list[tuple[str, int, str, str]]:
+    """Each seat grant of *slug*: plan, quantity, reason and the whole row as
+    text. ``seat_grant`` is append-only, so two equal lists mean no write."""
+    with db.connect() as c:
+        return [tuple(r) for r in c.execute(text(
+            "SELECT g.plan_slug, g.quantity_purchased, g.reason, g::text "
+            "  FROM seat_grant g JOIN organization o ON o.id = g.organization_id "
+            " WHERE o.slug = :s ORDER BY g::text"), {"s": slug})]
+
+
 def _org_sql(db, sql: str, slug: str) -> None:
     """Run *sql* with ``:org`` bound to the id of *slug*."""
     with db.begin() as c:
@@ -575,6 +585,50 @@ class TestACreateWritesOnceOrRefuses:
         else:
             assert new == set()
             assert r.json() == {"detail": "slug unavailable"}
+
+    @both
+    def test_a_new_company_starts_with_five_seats_and_the_owner_takes_one(self, arm, db):
+        """SGN-6 (task 6619, ``signin_and_joining.md`` §4.5)."""
+        slug = f"five-{uuid.uuid4().hex[:8]}"
+        assert arm(slug).json()["created"] is True
+        assert [(p, q, r) for p, q, r, _row in _grants(db, slug)] == [
+            ("core", 5, "provision")]
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+
+    @both
+    @pytest.mark.parametrize("half_made", [
+        None, "seat_assignment", "org_subscription", "org_placement",
+        "org_membership", "provisioning_run"])
+    @pytest.mark.parametrize(("seats", "extra"), [
+        (1, []), (25, []), (1, [("pro", 2)]), (25, [("core", -20)])])
+    def test_a_company_that_exists_keeps_every_grant(
+        self, arm, db, seats, extra, half_made
+    ):
+        """SGN-6: the 5 is for a NEW company only. A create with no
+        ``core_seats`` on a company that exists writes no grant, when it is
+        complete and when a row of it is missing."""
+        slug = f"keep-{uuid.uuid4().hex[:8]}"
+        assert arm(slug, core_seats=seats).status_code == 200
+        for plan, quantity in extra:
+            _org_sql(db, "INSERT INTO seat_grant (organization_id, plan_slug, "
+                         f"quantity_purchased, reason) VALUES (:org, '{plan}', {quantity}, 'test')",
+                     slug)
+        if half_made is not None:
+            _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", slug)
+            if half_made != "seat_assignment":
+                _org_sql(db, f"DELETE FROM {half_made} WHERE organization_id = :org", slug)
+            else:
+                # A complete org is not resumed, so the run row goes too.
+                _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", slug)
+        before = _grants(db, slug)
+        assert len(before) == 1 + len(extra)
+
+        r = arm(slug)
+
+        assert r.status_code == 200, r.text
+        assert r.json()["created"] is False
+        assert _grants(db, slug) == before
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
 
     def test_a_second_address_never_becomes_a_co_owner(self, client, org, db, box):
         """Before SGN-8 the operator arm wrote a second owner in silence."""
