@@ -701,9 +701,11 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert marker not in said and rid not in said
 
     def test_a_refusal_names_no_customer(self, k):
+        before = base._audit(k)  # The set-up of the module writes rows of its own.
         got = _go(k, _PAY, {"customer": _id(MISSING)})
         row = _one(k, "SELECT row_to_json(r)::text AS said FROM workflow_runs r "
                       "WHERE id = CAST(:r AS uuid)", r=got.run)
-        assert MISSING not in row.said and base._audit(k) == []
+        assert MISSING not in row.said
         assert _scan(k) == 0
+        assert base._audit(k) == before
 
