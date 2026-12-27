@@ -136,7 +136,7 @@ jobs:
       # job SUITE_JOB_BEFORE, which carries the same notice. With no notice,
       # the step takes the run's push commit: an ancestor of what it tested,
       # so the range can hold more commits, never fewer. It reads the JOB,
-      # not the run: a run is red when only `publish-staging` failed. With no
+      # not the run: a run is red when only the type check failed. With no
       # answer, it writes "unknown". It writes nothing but the summary, and
       # it runs before the suite, so a red batch still names its PRs. A
       # failure here never fails the batch (`continue-on-error`).

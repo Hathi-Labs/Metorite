@@ -468,3 +468,288 @@ test.describe("a WhatsApp group that goes on", () => {
     expect(world.sent).toEqual([]);
   });
 });
+
+/** The photos and files in the messages (FILES-4a, §7.15.8, task 6748). */
+test.describe("the files of a group", () => {
+  test.setTimeout(90_000);
+
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const FILES = "**/api/team-chats/*/files/*/content";
+  const mid = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+
+  /** 40 messages. Each one of *photos* is a photo with no name. */
+  async function openWithPhotos(page: Page, photos: readonly number[]) {
+    const seen = { now: 0, most: 0, all: 0 };
+    const waiting: (() => void)[] = [];
+    const held = { on: false };
+    const world = await openTeamChats(page);
+    await page.route(FILES, async (route) => {
+      seen.all += 1;
+      seen.now += 1;
+      seen.most = Math.max(seen.most, seen.now);
+      if (held.on) await new Promise<void>((go) => waiting.push(go));
+      else await new Promise((go) => setTimeout(go, 40));
+      seen.now -= 1;
+      // A request that the page stopped takes no answer.
+      await route.fulfill({ contentType: "image/png", body: PNG }).catch(() => undefined);
+    });
+    await page.route("**/api/team-chats/*/messages**", (route) =>
+      route.fulfill({
+        json: {
+          has_older: false,
+          has_newer: false,
+          messages: messages("the newest message").map((m, i) =>
+            photos.includes(i)
+              ? {
+                  ...m, kind: "media", body: `photo ${i}`,
+                  file: { id: mid(900 + i), state: "stored", kind: "image", mime: "image/png", size: 900 },
+                }
+              : m,
+          ),
+        },
+      }),
+    );
+    const open = async () => {
+      await page.reload();
+      await expect(page.getByText("the newest message")).toBeVisible({ timeout: 30_000 });
+    };
+    const release = () => {
+      held.on = false;
+      for (const go of waiting.splice(0)) go();
+    };
+    return { world, seen, held, open, release };
+  }
+
+  const thread = (page: Page) => page.getByRole("region", { name: "Messages of Dispatch" });
+  const photos = (page: Page) => page.getByRole("button", { name: /^Open the photo from/ });
+
+  test("many photos never send more than two requests at one time", async ({ page }) => {
+    const all = Array.from({ length: 39 }, (_, i) => i);
+    const { seen, open } = await openWithPhotos(page, all);
+    await open();
+    for (let step = 0; step < 12; step += 1) {
+      await thread(page).evaluate((el) => el.scrollBy(0, -900));
+      await page.waitForTimeout(150);
+    }
+    await expect.poll(() => photos(page).count()).toBeGreaterThan(3);
+    expect(seen.all).toBeGreaterThan(5);
+    expect(seen.most).toBeLessThanOrEqual(2);
+  });
+
+  test("a hidden tab loads no photo", async ({ page }) => {
+    const { seen, open } = await openWithPhotos(page, [36, 37]);
+    await page.goto(`/team-chats/${ID}?view=happened`);
+    await expect(page.getByText("Will send the revised quote")).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(500);
+    expect(seen.all).toBe(0);
+    await page.getByRole("tab", { name: "Messages" }).click();
+    await expect(photos(page)).toHaveCount(2);
+    await open();
+  });
+
+  test("a photo that arrives moves no message", async ({ page }) => {
+    const { held, open, release } = await openWithPhotos(page, [30, 38]);
+    held.on = true;
+    await open();
+    const newest = page.getByText("the newest message");
+    const before = await newest.boundingBox();
+    release();
+    await expect(photos(page).last()).toBeVisible();
+    expect(Math.abs((await newest.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(2);
+
+    // The one above the screen loads while the person reads below it.
+    await expect(newest).toBeInViewport();
+  });
+
+  test("the large photo opens and closes with the keyboard, and asks for nothing again", async ({ page }) => {
+    const { seen, open } = await openWithPhotos(page, [38]);
+    await open();
+    const photo = photos(page);
+    await expect(photo).toBeVisible();
+    await photo.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Photo" });
+    await expect(dialog.getByRole("img", { name: /^The photo from Meena, 9 Dec/ })).toBeVisible();
+    const saved = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "Download" }).click();
+    expect((await saved).suggestedFilename()).toBe("Photo.png");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(photo).toBeFocused();
+    expect(seen.all).toBe(1);
+  });
+
+  test("a person who is taken off the list loses the photo and the open dialog", async ({ page }) => {
+    const { world, open } = await openWithPhotos(page, [38]);
+    await open();
+    await photos(page).click();
+    await expect(page.getByRole("dialog", { name: "Photo" })).toBeVisible();
+    world.list = { status: 200, body: { chats: [{ ...CHAT, can_read: false }], can_manage: true } };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("You are not on the list for this group.")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.locator('img[src^="blob:"]')).toHaveCount(0);
+  });
+
+  test("the photos of a group leave the memory with the group", async ({ page }) => {
+    await page.addInitScript(() => {
+      const drop = URL.revokeObjectURL.bind(URL);
+      const gone: string[] = [];
+      Object.assign(window, { gone });
+      URL.revokeObjectURL = (url) => {
+        gone.push(url);
+        drop(url);
+      };
+    });
+    const { world, open } = await openWithPhotos(page, [37, 38]);
+    await open();
+    await expect(photos(page)).toHaveCount(2);
+    const urls = await page.locator('img[src^="blob:"]').evaluateAll((all) => all.map((i) => (i as HTMLImageElement).src));
+    expect(urls).toHaveLength(2);
+    world.list = { status: 200, body: { chats: [{ ...CHAT, can_read: false }], can_manage: true } };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByText("You are not on the list for this group.")).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { gone: string[] }).gone))
+      .toEqual(expect.arrayContaining(urls));
+  });
+
+  test("a refusal shows our words and a way to try again", async ({ page }) => {
+    const { open } = await openWithPhotos(page, [38]);
+    let answers = 0;
+    await page.route(FILES, (route) => {
+      answers += 1;
+      return answers === 1
+        ? route.fulfill({ status: 502, json: { detail: { code: "store_failed", message: "x" } } })
+        : route.fulfill({ contentType: "image/png", body: PNG });
+    });
+    await open();
+    await expect(page.getByText("This file did not open. Try again in a minute.")).toBeVisible();
+    // The focus goes from "Show" to the photo, for a person with a keyboard.
+    await page.getByRole("button", { name: /^Show the photo from Meena/ }).focus();
+    await page.keyboard.press("Enter");
+    await expect(photos(page)).toBeVisible();
+    await expect(photos(page)).toBeFocused();
+  });
+});
+
+/** The tab "Files" (FILES-4b, §7.15.8 items 8 to 10, task 6748). */
+test.describe("the tab Files", () => {
+  test.setTimeout(90_000);
+
+  const mid = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  /** 45 files, the newest first. Each third one is a photo, and the rest are PDFs. */
+  const ALL = Array.from({ length: 45 }, (_, i) => ({
+    id: mid(800 + i),
+    message_id: mid(i % 40),
+    sent_at: new Date(Date.UTC(2026, 11, 9 - Math.floor(i / 10), 5)).toISOString(),
+    sender: "Arun",
+    state: "stored",
+    kind: i % 3 ? "document" : "image",
+    mime: i % 3 ? "application/pdf" : "image/png",
+    name: i % 3 ? `Offer ${i}.pdf` : null,
+    size: 900,
+  }));
+
+  async function openWithFiles(page: Page, files: typeof ALL) {
+    const asks: string[] = [];
+    await openTeamChats(page);
+    await page.route("**/api/team-chats/*/files?**", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      asks.push(query.toString());
+      const kind = query.get("kind");
+      const found = files.filter((f) => !kind || f.kind === kind);
+      const from = found.findIndex((f) => f.id === query.get("before_id")) + 1;
+      return route.fulfill({ json: { files: found.slice(from, from + 30), more: found.length > from + 30 } });
+    });
+    await page.route("**/api/team-chats/*/files/*/content", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="gray"/></svg>',
+      }),
+    );
+    await page.goto(`/team-chats/${ID}`);
+    await expect(page.getByText("the newest message")).toBeVisible({ timeout: 30_000 });
+    return asks;
+  }
+  const tab = (page: Page) => page.getByRole("tab", { name: "Files" });
+  const links = (page: Page) => page.getByRole("link", { name: /^Go to the message of/ });
+
+  test("a group with no file has no tab, also when it is linked", async ({ page }) => {
+    const asks = await openWithFiles(page, []);
+    await expect.poll(() => asks.length).toBeGreaterThan(0);
+    await expect(page.getByRole("tab", { name: "Messages" })).toBeVisible();
+    await expect(tab(page)).toHaveCount(0);
+    // The address of the tab still answers.
+    await page.goto(`/team-chats/${ID}?view=files`);
+    await expect(page.getByText("No files here yet.")).toBeVisible({ timeout: 30_000 });
+    await expect(tab(page)).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("the pages and the filters hold each file once", async ({ page }) => {
+    const asks = await openWithFiles(page, ALL);
+    await tab(page).click();
+    await expect(links(page)).toHaveCount(30);
+    await expect(page.getByText("Older photos and files are not here.")).toHaveCount(0);
+    await page.getByRole("button", { name: "Older files" }).click();
+    await expect(links(page)).toHaveCount(45);
+    expect(asks.at(-1)).toBe(`before_id=${ALL[29].id}`);
+    await expect(page.getByText("Older photos and files are not here. Look for them in WhatsApp.")).toBeVisible();
+    await page.getByRole("button", { name: "Photos" }).click();
+    await expect(links(page)).toHaveCount(15);
+    expect(asks.at(-1)).toBe("kind=image");
+    await expect(page.getByText("Older photos and files are not here.")).toHaveCount(0);
+    await page.getByRole("button", { name: "Video" }).click();
+    await expect(page.getByText("No files of this kind.")).toBeVisible();
+  });
+
+  test("Back closes the large photo with its tab", async ({ page }) => {
+    await openWithFiles(page, ALL);
+    await tab(page).click();
+    await page.getByRole("button", { name: /^Open the photo from/ }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("tab", { name: "Messages" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+
+  test("when the last file of the list went, Older files reads the list again", async ({ page }) => {
+    const now = [...ALL];
+    await openWithFiles(page, now);
+    await page.route("**/api/team-chats/*/files?*before_id*", (route) => {
+      const id = new URL(route.request().url()).searchParams.get("before_id");
+      return now.some((f) => f.id === id)
+        ? route.fallback()
+        : route.fulfill({ status: 404, json: { detail: { code: "no_file", message: "x" } } });
+    });
+    await tab(page).click();
+    await expect(links(page)).toHaveCount(30);
+    now.splice(29, 1);
+    await page.getByRole("button", { name: "Older files" }).click();
+    await expect(page.getByText("Offer 31.pdf")).toHaveCount(0);
+    await expect(links(page)).toHaveCount(30);
+    await page.getByRole("button", { name: "Older files" }).click();
+    await expect(links(page)).toHaveCount(44);
+  });
+
+  test("Go to the message opens it, and Back finds the filter and the place", async ({ page }) => {
+    await openWithFiles(page, ALL);
+    await tab(page).click();
+    await page.getByRole("button", { name: "Documents" }).click();
+    await expect(links(page)).toHaveCount(30);
+    const link = links(page).nth(25);
+    await link.scrollIntoViewIfNeeded();
+    const before = await link.boundingBox();
+    await link.click();
+    await expect(page).toHaveURL(/\?message=/);
+    await expect(page.getByRole("tab", { name: "Messages" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(`[data-message="${ALL.filter((f) => f.kind === "document")[25].message_id}"]`)).toBeInViewport();
+    await page.goBack();
+    await expect(tab(page)).toHaveAttribute("aria-selected", "true");
+    await expect(links(page)).toHaveCount(30);
+    expect(Math.abs((await link.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(2);
+  });
+});

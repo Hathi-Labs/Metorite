@@ -2,7 +2,7 @@
 
 **Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). On Aroh, a conf key holds `TEAM_CHATS_OFF_ORGS` (task 6472), and a digest pins the Go image (task 6404). The cap of numbers stays 20 (task 6406, §7.12). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b (task 6464) is built dark behind `TEAM_CHATS_VOICE_ORGS`: migration 802, the door of the audio, the confined decoder, the claim and the write (§7.11). Its fences are `tests/unit/test_team_chats_voice_r8.py` and `tests/unit/test_voice_note.py`. TC-8c (task 6465) is built: the service fetches a note only when the gateway asks for it. Its fence is `apps/services/wa_group_trial/voice_test.go`. TC-8d (task 6466) is built: the page and Mira say why a note has no text. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c (task 6322, PR 4601) is built: the Daily brief on the page. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is built dark behind `TEAM_CHATS_DAY_PUSH_ORGS`, with migration 803. Its fence is `tests/unit/test_team_chats_day_push_r8.py`. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`. TC-L7 (task 6170) is built dark: an Android phone shares the export to the app (§7.14). Its fence is `src/lib/sharedFile.test.ts`.**
 
-**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 860, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 861, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`. FILES-3b (task 6784) is built dark: `open_team_chat_file` reads one file, fence `tests/unit/test_team_chats_file_tool.py`. FILES-6a (task 6839) is built dark: the gateway takes the files of an export (§7.15.9), fence `tests/unit/test_team_chats_files_export_r8.py`. FILES-6b and FILES-6c are not built. The page of the files is FILES-4 (task 6807), and §7.15.8 comes with it.**
+**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 860, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 861, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`. FILES-3b (task 6784) is built dark: `open_team_chat_file` reads one file, fence `tests/unit/test_team_chats_file_tool.py`. FILES-4a and FILES-4b (task 6807) are built: the page shows the files and has the tab "Files" (§7.15.8), fences `files.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`. FILES-6a (task 6839) is built dark: the gateway takes the files of an export (§7.15.9), fence `tests/unit/test_team_chats_files_export_r8.py`. FILES-6b and FILES-6c are not built.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp, the voice notes and the files each have a flag of their own (§7.12.1, §7.11 item 10, §7.15). Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -409,7 +409,8 @@ Each slice is AGENT-SAFE to build, dark. The flip of `TEAM_CHATS_ORGS` is an OWN
 | **FILES-3a** | 3 | Mira finds the files of a group (§7.15.7) | HIGH | FILES-2 | 6748 |
 | **FILES-3b** | 3 | Mira opens a file and reads it (§7.15.7) | HIGH | FILES-3a | 6784 |
 | **FILES-3c** | 3 | Mira saves files to the chat (§7.15.7) | HIGH, owner answer first | FILES-3b | 6785 |
-| **FILES-4** | 3 | The page shows the picture and the file, and a Files tab (§7.15) | STANDARD, UI, owner preview | FILES-2 | 6748 |
+| **FILES-4a** | 3 | The page shows the picture and the file in the message (§7.15.8) | STANDARD, UI, owner preview | FILES-2 | 6748 |
+| **FILES-4b** | 3 | The tab "Files" shows all files of the group (§7.15.8) | STANDARD, UI, owner preview | FILES-4a | 6748 |
 | **FILES-6a** | 3 | The gateway takes the files of an export with media (§7.15.9) | HIGH | FILES-1a | 6839 |
 | **FILES-6b** | 3 | The page opens the zip and sends its files (§7.15.9) | STANDARD, UI | FILES-6a, FILES-4 | 6840 |
 | **FILES-6c** | 3 | Names for older imports, and the documents of an iPhone (§7.15.9) | HIGH | FILES-6a, two real zips | 6841 |
@@ -1028,7 +1029,7 @@ The path is the path of a voice note (§7.11), with these differences.
 5. **The order of the gateway.** A session checks the flag, the device, the link and the message. Then come the caps, the type of the bytes and the object, with no session open. The last session locks the group, then the device and the link (FOR SHARE), and asks the flag again. The link must be the link of the first check. Then it writes the row. With no row, the gateway deletes the object.
 6. **The type.** `files.type_of` reads the first bytes, and the names inside a zip for an Office file. The end of the name only picks between the old Office types and between plain text types. The gateway keeps a file of any type, and it runs none. HTML, SVG, XML, a script and unknown bytes are `application/octet-stream`, so they only download.
 7. **The cap of the day.** 300 files for each org, through `daily_cap.py`, before the bytes are stored. Past it, the gateway writes no row.
-8. **No second try.** A lost file stays a label, as a lost note does. A media row from before the flip has no key, so its file never comes. The page says so (FILES-4).
+8. **No second try.** A lost file stays a label, as a lost note does. A media row from before the flip has no key, so its file never comes. The page keeps its label (FILES-4a).
 9. **No log line** holds a name of a file, a text, a person, a group or a key of an object.
 
 #### 7.15.4 How a file goes away
@@ -1081,7 +1082,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
    - One session checks the reader and reads the row. It ends before the bucket is read with `object_store.get_bytes`.
    - A file with no bytes gives 409 `no_bytes` with its `state`. An object that is gone gives 404 `no_file`. A bucket that is off or does not answer gives 503 `store_failed`.
    - The route answers no part of a file, and it never gives a URL of the bucket.
-4. **What a browser may show.** PNG, JPEG, GIF, WebP and PDF, and the audio and video types of `files.type_of`, open in the page. Each other type is a download, and so are HEIC and AVIF. Each answer holds `nosniff` and `Cache-Control: private, no-store`. Each answer except a PDF also holds the Content-Security-Policy `default-src 'none'; sandbox`. A PDF holds none, because the viewer of the browser does not run in a sandbox. A file with no name gets the name `file` and the end of its type.
+4. **What a browser may show.** PNG, JPEG, GIF, WebP and PDF, and the audio and video types of `files.type_of`, go inline. The page itself saves an audio and a video file, and it does not open them (§7.15.8 item 5). Each other type is a download, and so are HEIC and AVIF. Each answer holds `nosniff` and `Cache-Control: private, no-store`. Each answer except a PDF also holds the Content-Security-Policy `default-src 'none'; sandbox`. A PDF holds none, because the viewer of the browser does not run in a sandbox. A file with no name gets the name `file` and the end of its type.
 5. **The browser.** The proxy `/api/team-chats` passes the bytes of the content route as a stream, for 180 seconds at most. It passes only the type, the disposition, the length, `nosniff`, the cache rule and the Content-Security-Policy. Each refusal stays JSON.
 6. **A message says that it has a file.** Each row of the messages, the search and the day gains `file`: the id, the kind, the type, the size and the state, or null. The facts come from one statement of `files.py` for the messages that the answer shows. The statement never reads `content`. The insights, My Day and the job get no `file`. The day gives it only with `messages`.
 7. **A file shows on its own message only.** An export writes `<Media omitted>` or the name of the file in the text, and the live number writes the caption. So the two copies of a photo have no equal text, and both show, one of them with no file. Two photos of one minute cannot be told apart, so nothing moves a file to another message. A media message is never a double: `_first` skips the kind `media`. FILES-6 looks at this again with the names of the files.
@@ -1161,7 +1162,76 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 
 Fences of 3b: `test_team_chats_pack.py`, `test_team_chats_file_tool.py`, `test_attachment_analyze_image.py` and `test_tool_result_spill.py`. Fences of 3c: `test_email_save_attachment.py`, `test_package_artifacts.py`, `test_held_card_writes.py` and `test_team_chats_files.py`.
 
-FILES-4 gets its "done when" here from its own audit, before its build. §7.15.9 holds the one of FILES-6.
+FILES-6 is in §7.15.9.
+
+#### 7.15.8 The page shows the files (FILES-4a and FILES-4b)
+
+**Audited on 2026-12-25: GO-NARROWED, two slices.** FILES-4a puts the files in the messages. FILES-4b adds the tab "Files". One pull request holds both, with one preview, because they share the loader. Built dark on 2026-12-25. Both stay dark: with the flag off no message has a `file`, and no group has a list.
+
+**The demo of 4a.** A reader opens a group and sees each photo in its message. A tap opens it large. A PDF opens in a new tab, and an Office file downloads.
+
+**The demo of 4b.** The reader opens the tab "Files" and sees all files of the group. "Go to the message" opens the message of one.
+
+1. **In a message (4a).** A PNG, a JPEG, a GIF and a WebP show as a picture, with the whole caption under it. A caption that is only the name of the file does not show two times. The rule reads `mime`, never `kind` or the name. Each other stored file is one row: an icon, the name and the size. A voice note stays as it is.
+2. **The box of a picture (4a)** is always 240 by 240 px. The picture stands whole in it, with no crop. The loading box, the "Show" button and the failed box have the same size, so the thread never moves.
+3. **Names (4a).** The name is `media_name` of the message. A file with no name shows "Photo", "Video", "Audio" or "File". A null sender shows "Someone", and a null time shows no time. The page takes out of a name each mark that turns the direction of the text. The size comes from `readableSize`.
+4. **A file that did not come (4a)** has one quiet line and no button. The line starts with the name of the file, when it has one, so the person can find it in WhatsApp. The line replaces the label of today:
+
+   | State | The line |
+   |---|---|
+   | `too_large` | "This file is too large to keep here. Open it in WhatsApp." |
+   | `org_full` | "There was no room to keep this file. Open it in WhatsApp." |
+   | `failed` | "This file did not arrive. Open it in WhatsApp." |
+   | No `file` | The label of today, such as "Photo or file, not brought in" |
+
+5. **What a tap does (4a).** A photo opens in a dialog, with its name, its sender, its time and a Download button. A PDF opens in a new tab, through a link with `noopener noreferrer`. Each other type downloads, audio and video too. A download goes through the loader and `saveBlob`, so a refusal shows our words. When the gateway gives no PDF, its tab shows the same words, as plain text and not as JSON. The dialog closes when another tab of the group shows.
+6. **The loader (4a).** One loader in `lib/files.ts` serves the thread, the tab and the dialog.
+   - It uses `fetch` with `no-store`, and it makes a blob address. An `<img>` with the address of the route cannot show a refusal, and nothing can queue it.
+   - One picture loads by itself at a time. The second place is for a tap, and a tap goes first. So the loader has two requests at most. The gateway gives a member two places (§7.15.6).
+   - A picture loads when it comes near the screen and its tab shows. A picture over 4 MB waits for "Show", with its size.
+   - A 503 `busy` gets one more try after 5 seconds, and then "Show".
+   - The dialog uses the bytes that the message has, with no second request.
+   - The page holds 40 pictures at most. The one that left the screen the longest time ago goes first, and its address goes with it.
+   - A picture that leaves the screen stops its request, if no person asked for it. The browser proxy stops the call to the gateway too, so the place of the member is free again.
+7. **Words of a refusal (4a).** `lib/files.ts` holds them, because the words of the page are about other things:
+
+   | Code | The words |
+   |---|---|
+   | `busy` | "Many files open right now. Try again in a moment." |
+   | `no_file` | "This file is not here any more." |
+   | `store_failed` | "This file did not open. Try again in a minute." |
+   | `no_bytes` | The line of its state |
+
+   An answer of `closesGroup` closes the group, as it does for a message.
+8. **The tab "Files" (4b)** stands after "Messages", at `?view=files`. It shows only when the group has a file. An open link is not enough, because each linked group would get an empty tab with the flag off. The page asks for the first page of the list one time when a group opens. That answer is also the first thing that the tab shows. The tab reads its first page again each time that it comes on the screen, so a deleted file goes. When the last file of the list went, "Older files" reads the list again. When the read fails, no tab shows. The address `?view=files` always shows the tab, with the shared empty state.
+9. **The filter (4b)** holds All, Photos, Documents, Video and Audio. Each one is one `kind`. A filter shows stored files only. All also shows the files that did not come. Photos show as a grid of buttons, and the others as rows, by day, newest first.
+10. **The end of All (4b)**, when `more` is false, has one line: "Older photos and files are not here. Look for them in WhatsApp." It names no date. A delete and an unlink remove files too, so a date would be false.
+11. **Accessibility.** Each picture is a button with a name, such as "Open the photo from Arun, 9 Dec, 4:12 pm". The image in it has an empty `alt`. In the dialog, the `alt` is the name of the file, or that same text. Escape closes the dialog, and the focus returns to the picture. After "Show", the focus goes to the photo. A PDF link says that it opens a new tab.
+12. **Privacy.** The bytes live in memory only, while the group is open. When the person loses the group, the pictures, the open dialog and the blob addresses go with it. An idle page learns it within one minute. A file that the person downloaded stays, and so does a PDF in another tab. No name of a file or a person goes in a URL, a store or a log line.
+13. **The shared parts.** The large picture is `components/ImageStage.tsx` inside `components/ui/Modal.tsx`. The tabs are `Tabs`, the filter is `FilterPills`, and the empty state is `EmptyState`. The slice adds no colour and no second viewer.
+14. **The parity list.** 4a adds the row of `GET /api/team-chats/{}/files/{}/content` to `chat_parity.py`, and 4b adds `GET /api/team-chats/{}/files`.
+
+**Not in this slice:** a small copy of a photo, a player for audio or video, and a view of an Office file. A picture in the search results, a save to Files (FILES-3c) and the files of an export (FILES-6) are out too.
+
+**Done when, FILES-4a:**
+
+1. A photo, a HEIC, a PDF, a Word file, a video, each state and a file with no name show as the items say (`teamChats.test.tsx`).
+2. The loader: one request by itself and two in all with 50 photos. A tap goes first. A `busy` gets one more try. A dropped picture revokes its address (`lib/files.test.ts`, with a fake fetch and clock).
+3. In a browser with 39 photos, the stub never sees more than two content requests at one time. A hidden tab sends none (`e2e/team-chats.spec.ts`).
+4. A photo that loads above the message on the screen moves it 2 px at most. At the bottom, the newest message stays in view (e2e).
+5. The dialog opens from the keyboard, Escape closes it, and the focus returns. It makes no second request (e2e).
+6. When the person leaves the list, the picture and the open dialog leave the screen (e2e).
+7. Each code of a file has its own words (`lib/files.test.ts`).
+8. A group with no file looks as it does today, linked or not (`teamChats.test.tsx`).
+9. The owner approved the captures: light and dark, at 1440 and 390, with an accent and at compact density.
+
+**Done when, FILES-4b:**
+
+1. No tab shows for a group with no file, also when it is linked (e2e).
+2. The five filters, the second page with `before_id` and the end line work (`lib/files.test.ts` and e2e).
+3. "Go to the message" opens the message. Back returns to the tab, with its filter and its place (e2e).
+4. A link with `?message=` still opens the messages.
+5. The owner approved the captures, as in 4a.
 
 #### 7.15.9 An export brings its files (FILES-6)
 

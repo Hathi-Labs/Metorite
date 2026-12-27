@@ -15,6 +15,7 @@ import Button from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 
 import { asTeamChatError, closesGroup, isAbort, searchMessages, type ChatMessage, type FoundPage } from "../lib/api";
+import { fileLabel } from "../lib/files";
 import { NO_NAME, messageView, snippet } from "../lib/thread";
 import { messageCount, shortDate, timeOf } from "../lib/words";
 import { useLate } from "../lib/useLate";
@@ -165,9 +166,11 @@ export default function SearchResults({
   );
 }
 
-function Hit({ message, words, onPick }: { message: ChatMessage; words: string; onPick: () => void }) {
+export function Hit({ message, words, onPick }: { message: ChatMessage; words: string; onPick: () => void }) {
   const view = messageView(message);
-  const text = view.text ? snippet(view.text, words) : (view.quiet ?? "");
+  const text = view.text
+    ? snippet(view.text, words)
+    : (view.quiet ?? (message.file ? fileLabel(message, message.file) : ""));
   return (
     <button
       type="button"

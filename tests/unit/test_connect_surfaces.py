@@ -209,6 +209,13 @@ def test_a_surface_is_live_only_with_the_real_flags_of_its_app(monkeypatch, surf
         monkeypatch.setenv("PROJECTS_IMPORT", "1")
     assert cs._live(surface, ORG, ME)
     assert [s for s in LIVE if cs._live(s, ORG, ME)] == [surface]
+    for name, value in LIVE[surface].items():  # each flag alone turns the row off
+        with monkeypatch.context() as one:
+            one.setattr(get_settings(), name, False if value is True else "", raising=False)
+            assert not cs._live(surface, ORG, ME), name
+    if surface == "calendar":
+        monkeypatch.setattr(get_settings(), "calendar_sync_members", "other@ob15.test", raising=False)
+        assert not cs._live(surface, ORG, ME)
     assert set(LIVE) | {"mail"} == {s.id for s in cs.SURFACES}
 
 
