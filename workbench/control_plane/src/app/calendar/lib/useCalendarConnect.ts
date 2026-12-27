@@ -36,9 +36,14 @@ const CONSENT_SURFACE: Record<Provider, ConsentSurface> = {
   outlook: "outlook_calendar",
 };
 
-/** Does a new consent of this provider ask for more than the member gave (`asks_more`)? */
-const asksMore = (p: Provider) =>
-  (peek<ConnectionsList | null>(CONNECTIONS_KEY)?.data?.connections ?? []).some((c) => c.provider === p && c.asks_more);
+/**
+ * Does this Reconnect ask for more than the member gave (`asks_more`)? The row of the press
+ * answers. A door with no row reads the rows of the provider that need a Reconnect.
+ */
+const asksMore = (p: Provider, rowId?: string) =>
+  (peek<ConnectionsList | null>(CONNECTIONS_KEY)?.data?.connections ?? []).some(
+    (c) => c.provider === p && c.asks_more && (rowId ? c.id === rowId : c.status === "needs_reconnect"),
+  );
 
 /** The list, read through the cache. `null` data means "not enabled". */
 export function useCalendarConnections() {
@@ -56,11 +61,11 @@ export function useConnect() {
   const [connecting, setConnecting] = useState<Provider | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
-  async function connect(p: Provider, loginHint?: string, again = false) {
+  async function connect(p: Provider, loginHint?: string, again = false, rowId?: string) {
     // One press at a time: a double click sends one POST and assigns the location once.
     if (inFlight.current) return;
     inFlight.current = true;
-    if ((!again || asksMore(p)) && !(await askConsent(CONSENT_SURFACE[p]))) {
+    if ((!again || asksMore(p, rowId)) && !(await askConsent(CONSENT_SURFACE[p]))) {
       inFlight.current = false;
       return;
     }

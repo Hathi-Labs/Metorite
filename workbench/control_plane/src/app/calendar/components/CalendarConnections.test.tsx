@@ -275,8 +275,8 @@ describe("CE-10i-3: several accounts of one provider", () => {
     expect(reconnectHint(list([work]), work)).toBeUndefined();
     expect(reconnectHint(list([], multi), { account_email: "" })).toBeUndefined();
     const src = readFileSync(new URL("./CalendarConnections.tsx", import.meta.url), "utf8");
-    expect(src).toContain("p.onConnect(row.provider, reconnectHint(list, row), true)");
-    expect(src).toContain("connect(p, hint, again)");
+    expect(src).toContain("p.onConnect(row.provider, reconnectHint(list, row), true, row.id)");
+    expect(src).toContain("connect(p, hint, again, rowId)");
   });
 
   it("names the address in the disconnect dialog", () => {

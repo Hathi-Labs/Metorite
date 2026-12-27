@@ -64,8 +64,18 @@ describe("the facts behind the words", () => {
       new Set(["source", "status", "busy", "title", "location"]),
     );
     for (const s of ["google_calendar", "outlook_calendar"] as const) {
-      expect(text(s, "reads")).toContain("The AI reads the title, the time and the place");
+      expect(text(s, "reads")).toContain("The AI reads the title, the time and the place when it helps you with your calendar or your customers.");
     }
+  });
+
+  it("the AI reads the names of Drive files, and the panel says it", () => {
+    expect(repo("packages/acb_skills/acb_skills/knowledge_tools.py")).toMatch(/async def list_sources\([\s\S]*?\/tree"[\s\S]*?node\.get\('name'\)/);
+    expect(text("google_drive", "reads")).toContain("The AI reads the names when it helps you with Knowledge.");
+  });
+
+  it("the meeting line of a deal gives the AI the title, the time and the place, and nothing more", () => {
+    const line = repo("apps/agents/agent-crm/agents.py").split('entry.get("meeting") or {}')[1].split("continue")[0];
+    expect(new Set([...line.matchAll(/meeting(?:\.get\('|\.get\("|\[')(\w+)/g)].map((m) => m[1]))).toEqual(new Set(["title", "location"]));
   });
 
   it("no code reads the text of a Drive file yet", () => {
@@ -123,7 +133,7 @@ describe("the question", () => {
 
 describe("each connect asks first", () => {
   it("in the calendar hook and in the Drive view, and a Reconnect does not", () => {
-    expect(src("app/calendar/lib/useCalendarConnect.ts")).toContain("if ((!again || asksMore(p)) && !(await askConsent(CONSENT_SURFACE[p])))");
+    expect(src("app/calendar/lib/useCalendarConnect.ts")).toContain("if ((!again || asksMore(p, rowId)) && !(await askConsent(CONSENT_SURFACE[p])))");
     expect(src("app/knowledge/components/SourcesView.tsx")).toContain('if (!again && !(await askConsent("google_drive")))');
     expect(src("app/knowledge/components/SourcesView.tsx")).toContain("onReconnect={() => void connect(true)}");
     expect(src("components/AppShell.tsx").match(/<ConsentPanelHost \/>/g)).toHaveLength(1);

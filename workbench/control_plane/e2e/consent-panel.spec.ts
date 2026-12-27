@@ -101,6 +101,33 @@ test("a Reconnect that asks for more shows the panel, and a low screen keeps its
   expect(started).toEqual(["google"]);
 });
 
+test("a Reconnect of one account asks nothing for the sake of another account", async ({ page }) => {
+  test.setTimeout(300_000);
+  const other = { ...ROW, id: "7c9e6679-7425-40de-944b-e07fc1f90ae8", account_email: "asha@other.example", status: "active", asks_more: true };
+  const started = await install(page, { rows: [ROW, other] });
+  await page.goto("/calendar?settings=1");
+  await page.getByRole("dialog").getByRole("button", { name: /reconnect/i }).first().click({ timeout: 90_000 });
+  await expect(page.getByRole("heading", { name: "accounts.google.com" })).toBeVisible();
+  expect(started).toEqual(["google"]);
+});
+
+test("Back ends the question, and nothing starts", async ({ page }) => {
+  test.setTimeout(300_000);
+  const started = await install(page);
+  await page.goto("/tasks");
+  await expect(page.getByRole("navigation").first()).toBeVisible({ timeout: 90_000 });
+  // A client navigation, so Back does not load a new document.
+  await page.waitForFunction(() => Boolean((window as { next?: { router?: unknown } }).next?.router));
+  await page.evaluate(() => (window as unknown as { next: { router: { push: (h: string) => void } } }).next.router.push("/calendar?settings=1"));
+  await page.getByRole("button", { name: /add (a |another )?calendar|connect a calendar/i }).first().click({ timeout: 90_000 });
+  await page.getByRole("menuitem", { name: /google/i }).click();
+  await expect(panel(page)).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/tasks/);
+  await expect(panel(page)).toHaveCount(0);
+  expect(started).toEqual([]);
+});
+
 test("with the flag off, a connect goes to the provider at once", async ({ page }) => {
   test.setTimeout(300_000);
   const started = await install(page, { on: false });

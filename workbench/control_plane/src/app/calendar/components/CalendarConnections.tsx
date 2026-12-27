@@ -170,8 +170,8 @@ export interface SectionViewProps {
   tickingId?: string | null;
   tickLines?: Record<string, string>;
   now: number;
-  /** `loginHint` is the address of the account of a Reconnect press (CE-10i-3), and `again` marks one. */
-  onConnect: (p: Provider, loginHint?: string, again?: boolean) => void;
+  /** `loginHint` is the address of the account of a Reconnect press (CE-10i-3), `again` marks one, and `rowId` names its account. */
+  onConnect: (p: Provider, loginHint?: string, again?: boolean, rowId?: string) => void;
   onSync: (row: CalendarConnection) => void;
   onAskDisconnect: (row: CalendarConnection) => void;
   onDismissNotice: () => void;
@@ -483,7 +483,7 @@ export function ConnectedCalendarsView(p: SectionViewProps) {
               reconnecting={pressedId === row.id && p.connecting === row.provider}
               onReconnect={() => {
                 setPressedId(row.id);
-                p.onConnect(row.provider, reconnectHint(list, row), true);
+                p.onConnect(row.provider, reconnectHint(list, row), true, row.id);
               }}
               onSync={p.onSync}
               onAskDisconnect={p.onAskDisconnect}
@@ -649,7 +649,7 @@ export function ConnectedCalendarsSection({
         tickingId={tickingId}
         tickLines={tickLines}
         now={now}
-        onConnect={(p, hint, again) => void connect(p, hint, again)}
+        onConnect={(p, hint, again, rowId) => void connect(p, hint, again, rowId)}
         onSync={(row) => void sync(row)}
         onAskDisconnect={setAsking}
         onDismissNotice={onDismissNotice}
