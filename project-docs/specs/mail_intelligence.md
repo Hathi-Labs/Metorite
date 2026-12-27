@@ -1208,7 +1208,7 @@ A period that ends before the day gets "after this whole period" beside the day.
 10. Another member, another organization, an admin with no grant and a member after the grant ended get no key. A read grant gives it. A separate mailbox gives it by its id only. A mailbox with Insights off gives none.
 11. The rows, the totals, `total_count`, `undated` and `unread` are equal with and without a late start.
 12. A slow read gives null, the totals come, and the old time limit is back. Each other fault is an error.
-13. The tool gives one line with each address and day, the three states, the whole period outside, null, and "and N more". It comes with rows and with none. A strange address or value breaks nothing, and an old gateway gives no line.
+13. The tool gives one line with each address, its day and its state. It also covers a period that ended before the day, a null, and "and N more". It comes with rows and with none. A strange address or value breaks nothing, and an old gateway gives no line.
 14. The question of the task goes through the real route and the real tool, and the answer names the day.
 
 Null covers each case with no name to show, so it does not say which one. A thread that is ambiguous or not linked, and a company that the member cannot open, look the same.
