@@ -2022,6 +2022,21 @@ class VectorText:
     text: str = dc_field(default="", repr=False)
 
 
+#: The time of one read of the sweep, and of one delete. A delete holds its rows this long at most.
+#: The record delete of a member waits for them in its cascade, and it holds the org lock then. So
+#: this is less than :data:`ORG_LOCK_WAIT_MS`, and no other member gets :class:`StoreBusy` for it.
+VECTOR_READ_MS, VECTOR_DELETE_MS = 5_000, 800
+
+
+@asynccontextmanager
+async def vector_limit(db: Any, ms: int) -> AsyncIterator[None]:
+    """BRAIN-10b. Give each statement of the sweep in this block *ms* (:func:`_time_limit`). A
+    statement that is late raises ``QueryError(query_timeout)``."""
+    async with _time_limit(db, _deadline(ms), "The sweep took too long.") as timed:
+        await timed.arm()
+        yield
+
+
 async def vector_fields(db: Any, package_ids: Sequence[str]) -> dict[tuple[str, str, str], str]:
     """The id of the object of each ``(package id, object name, field key)`` that may go to the
     vendor by the STORED type and level. The caller keeps the keys that the live version names."""

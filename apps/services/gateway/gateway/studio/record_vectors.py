@@ -7,8 +7,11 @@ Spec: ``project-docs/specs/ai_studio_rows/BRAIN-10.md``. A tick starts each
 
 * An org on the flag loses each vector of a field that the live version of no app opts in, and of a
   field that is not one ``normal`` text now. An archived app opts nothing in. A paused app does.
-* Then the md5 of :data:`STALE_PAGE` rows is compared with the text of now, also in a paused app.
-  A row of another text goes, and so does a row of a text that is gone.
+* Then the md5 of :data:`STALE_PAGES` pages of rows is compared with the text of now, also in a
+  paused app. A row of another text goes, and so does a row of a text that is gone. Each page is a
+  short transaction, because the record delete of a member waits for a row that the sweep deletes.
+  Each statement has a time limit (``objects_store.vector_limit``). After a timeout the cursor
+  stays, and the next page is smaller, so an org with slow texts still goes on.
 * An org off the flag loses all its vectors after :data:`OFF_WAIT_S`. This reads no record.
 
 **2. The embed, for each org on the flag**, until :data:`TICK_SEND_S`. It finds the texts with no
@@ -25,19 +28,31 @@ one tick after the last restart. That is the safe side: the first tick off the f
 and only the delete waits. A key in Redis with an expiry could end early, or never start.
 
 **The bounds.** The caps of an org are :data:`DAILY_REQUESTS` and :data:`MAX_VECTORS`. A tick reads
-at most :data:`SCAN_PAGE` records of an org, and :data:`SCAN_MIN` more for each object after that, and
-sends at most :data:`TICK_TEXTS`. The objects take turns, and a cursor for each object goes on in the
-next tick. So an org with more records finds
-an edit after more than one tick. The cursors live in memory, and a restart starts them again.
+at most :data:`SCAN_PAGE` records of an org, and :data:`SCAN_MIN` more for each object after that,
+and sends at most :data:`TICK_TEXTS`. The objects take turns, and a cursor for each object goes on in
+the next tick. So an org with more records finds an edit after more than one tick.
 ``studio_records.updated_at`` is no help: ``_FOLLOW_SQL`` changes a text and leaves the time.
+
+**A small request waits.** A request of fewer than :data:`embed_door.BATCH` texts waits until
+:data:`SMALL_WAIT_S` after the last small one of the same owner in the same org. A full one goes at
+once, and so does the first small one. So one busy owner makes about 144 small requests a day. A
+cursor stays while its texts wait. After the day cap, the org has no scan until midnight UTC.
+The cursors and these times live in memory. After a restart, one small request goes at once, and an
+org at the cap has one more scan. Redis holds the count, so nothing more goes out.
+
+**A Redis that does not answer** is a fault after :data:`REDIS_TIMEOUT_S`. The embed of each org
+then stops for this tick, because all use one Redis. Redis can have done the command. A count is then
+one too high, never too low. A lease then stays until :data:`LEASE_S`, and the org sends nothing.
 
 **One tick at a time.** The loop waits for its tick. A lease in Redis (:func:`_lease`) keeps a
 second process out of the embed of one org. The deletes need no lease: they skip a locked row.
 
 **A failure and an outage.** The door gives None for both. After a request with no vector at all,
 the sweep asks for the vector of :data:`PROBE`, a fixed word. No answer is an outage: it counts no
-failure, and the org waits :data:`OUTAGE_WAIT_S`. With an answer, one text of the request is bad,
-so the sweep halves the request until it finds that text. Three failures park it.
+failure, and the OWNER waits :data:`OUTAGE_WAIT_S`, because a refusal can be of one owner. The next
+owner goes on. After :data:`MAX_SILENT_IN_A_ROW` owners the org stops for this tick. With an answer,
+one text of the request is bad, so the sweep halves the request until it finds that text. Three
+failures park it.
 
 **The cost.** An embed draws 0 credits (D19.2). The Router writes one ``usage_event`` for each
 request, with the app ``studio``. A log line holds ids and counts only, and the type of an error.
@@ -58,6 +73,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger, tenant_redis
+from acb_common.db import mark_background
 from acb_common.studio_flags import search_meaning_on
 from acb_common.tenant_redis import key, organization_scope
 
@@ -79,14 +95,14 @@ OFF_WAIT_S = 600.0
 #: The caps of one org: the requests of one UTC day, and the rows of vectors.
 DAILY_REQUESTS = 400
 MAX_VECTORS = 50_000
-#: The work of one org in one tick: the texts, the requests, the records that the scan reads, and
-#: the rows that the compare of the md5 reads.
+#: The work of one org in one tick: the texts, the requests and the records that the scan reads.
 TICK_TEXTS = 8 * embed_door.BATCH
 TICK_REQUESTS = 16
 SCAN_PAGE = 20_000
 #: The page of an object after the others took all of :data:`SCAN_PAGE`.
 SCAN_MIN = 1_000
-STALE_PAGE = 20_000
+#: The rows of one compare of the md5, which is one transaction, and the most of these in one tick.
+STALE_PAGE, STALE_PAGES = 5_000, 4
 #: The most rows of one delete by field, and the most of these deletes in one tick.
 DROP_CHUNK, DROP_CHUNKS = 5_000, 10
 #: Seconds after which one org, and one whole tick, start no new request.
@@ -94,8 +110,13 @@ ORG_SEND_S = 90.0
 TICK_SEND_S = 300.0
 #: The life of the lease. More than :data:`ORG_SEND_S`, one call and the writes of its vectors.
 LEASE_S = 600
-#: Seconds that an org waits after an outage. Two requests for each wait stay below the day cap.
+#: Seconds that an owner waits after no answer, and the owners in a row that stop the org for the tick.
 OUTAGE_WAIT_S = 900.0
+MAX_SILENT_IN_A_ROW = 2
+#: Seconds between two small requests of one owner in one org.
+SMALL_WAIT_S = 600.0
+#: The time of one command of Redis. The shared pool has no limit of its own.
+REDIS_TIMEOUT_S = 2.0
 #: The life of the counter of one day.
 COUNTER_TTL_S = 26 * 3600
 #: The Redis namespace, and the app and the job of each call.
@@ -116,8 +137,11 @@ _stale_after: dict[str, tuple[str, str, str]] = {}
 _scan_after: dict[tuple[str, str], str] = {}
 #: The count of the ticks of each org. It turns the order of the objects.
 _turn: dict[str, int] = {}
-#: When an org may ask the door again after an outage.
-_outage_until: dict[str, float] = {}
+#: When an ``(org, owner)`` may ask the door again after no answer, and send a small request again.
+_outage_until: dict[tuple[str, str], float] = {}
+_small_until: dict[tuple[str, str], float] = {}
+#: The UTC day on which each org met the day cap.
+_capped_on: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
@@ -147,6 +171,22 @@ class TickResult:
 
 class _Stop(Exception):
     """The org sends no more in this tick. The one argument is the reason, a fixed word."""
+
+
+class _Silent(Exception):
+    """The door gave no answer for one owner, also not to :data:`PROBE`."""
+
+
+@contextlib.asynccontextmanager
+async def _timed_session(org: str, *, delete: bool = False) -> AsyncIterator[Any]:
+    """A session of *org* with a time limit on each statement, for a read or a *delete*."""
+    ms = objects_store.VECTOR_DELETE_MS if delete else objects_store.VECTOR_READ_MS
+    async with tenant_session(org) as db, objects_store.vector_limit(db, ms):
+        yield db
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()
 
 
 # --- the apps, and the erase -------------------------------------------------
@@ -190,12 +230,12 @@ async def _units(db: Any) -> tuple[list[Unit], list[tuple[str, str]]]:
 async def _drop_others(org: str, keep: Sequence[tuple[str, str]], result: TickResult) -> bool:
     """Delete each vector that *keep* does not name, in short transactions. True when one is left."""
     for _ in range(DROP_CHUNKS):
-        async with tenant_session(org) as db:
+        async with _timed_session(org, delete=True) as db:
             gone = await objects_store.drop_other_vectors(db, keep, limit=DROP_CHUNK)
         result.dropped += gone
         if gone < DROP_CHUNK:
             break
-    async with tenant_session(org) as db:
+    async with _timed_session(org) as db:
         return bool(await objects_store.count_vectors(db))
 
 
@@ -211,18 +251,27 @@ async def _erase_off(org: str, result: TickResult) -> None:
 async def _erase_on(org: str, result: TickResult) -> list[Unit]:
     """The erase of an org on the flag. Answers what may be sent."""
     _off_since.pop(org, None)
-    async with tenant_session(org) as db:
+    async with _timed_session(org) as db:
         units, keep = await _units(db)
     if not await _drop_others(org, keep, result):
         _stale_after.pop(org, None)
         return units
-    async with tenant_session(org) as db:
-        gone, after = await objects_store.drop_stale_vectors(
-            db, _stale_after.get(org), page=STALE_PAGE)
-    result.dropped += gone
-    if after is None:
-        _stale_after.pop(org, None)
-    else:
+    page = STALE_PAGE
+    for _ in range(STALE_PAGES):
+        if _stopping.is_set():
+            break
+        try:
+            async with _timed_session(org, delete=True) as db:
+                gone, after = await objects_store.drop_stale_vectors(
+                    db, _stale_after.get(org), page=page)
+        except objects_store.QueryError:  # late: the cursor stays, and a smaller page can end
+            result.stops["stale_timeout"] = result.stops.get("stale_timeout", 0) + 1
+            page = max(1, page // 4)
+            continue
+        result.dropped += gone
+        if after is None:
+            _stale_after.pop(org, None)
+            break
         _stale_after[org] = after
     return units
 
@@ -230,38 +279,40 @@ async def _erase_on(org: str, result: TickResult) -> list[Unit]:
 # --- Redis: the lease and the counter ----------------------------------------
 
 
+async def _redis(org: str, work: Callable[[tenant_redis.TenantRedis], Awaitable[Any]]) -> Any:
+    """One command of Redis for *org*, in :data:`REDIS_TIMEOUT_S`. A fault or a late answer raises
+    :class:`_Stop`. ⚠️ Redis can have done a command that is late."""
+    try:
+        async with asyncio.timeout(REDIS_TIMEOUT_S):
+            with organization_scope(org):
+                return await work(tenant_redis.get_tenant_redis())
+    except Exception:
+        raise _Stop("no_redis") from None
+
+
 @contextlib.asynccontextmanager
 async def _lease(org: str) -> AsyncIterator[bool]:
     """True while this process is the one that sends for *org*. A fault of Redis raises
     :class:`_Stop`, so nothing goes out. The lease ends by itself when a process dies."""
     token = uuid.uuid4().hex
+    got = await _redis(org, lambda r: r.set(key(NAMESPACE, "lease"), token, nx=True, ex=LEASE_S))
     try:
-        with organization_scope(org):
-            name = key(NAMESPACE, "lease")
-            got = bool(await tenant_redis.get_tenant_redis().set(name, token, nx=True, ex=LEASE_S))
-    except Exception:
-        raise _Stop("no_redis") from None
-    try:
-        yield got
+        yield bool(got)
     finally:
         if got:
-            with contextlib.suppress(Exception), organization_scope(org):
-                await tenant_redis.get_tenant_redis().delete_if(name, token)
+            with contextlib.suppress(_Stop):
+                await _redis(org, lambda r: r.delete_if(key(NAMESPACE, "lease"), token))
 
 
 async def _count_request(org: str) -> None:
     """Count one request of today BEFORE it goes out. The first command gives the key its expiry,
     so no counter stays for ever. Past the cap, or after a fault of Redis, it raises
     :class:`_Stop`, and nothing goes out."""
-    try:
-        with organization_scope(org):
-            redis = tenant_redis.get_tenant_redis()
-            name = key(NAMESPACE, "requests", datetime.now(UTC).date().isoformat())
-            await redis.set(name, 0, nx=True, ex=COUNTER_TTL_S)
-            used = int(await redis.incr(name, 1))
-    except Exception:
-        raise _Stop("no_redis") from None
+    day = _today()
+    await _redis(org, lambda r: r.set(key(NAMESPACE, "requests", day), 0, nx=True, ex=COUNTER_TTL_S))
+    used = int(await _redis(org, lambda r: r.incr(key(NAMESPACE, "requests", day), 1)))
     if used > DAILY_REQUESTS:
+        _capped_on[org] = day
         raise _Stop("daily_cap")
 
 
@@ -336,7 +387,7 @@ async def _write(run: _Run, item: VectorText, vector: list[float] | None) -> Non
 async def _send(run: _Run, owner: str, wanted: Sequence[VectorText]) -> None:
     """The vectors of *wanted*, at most one request of the door, and their rows."""
     async def load() -> list[VectorText]:
-        async with tenant_session(run.org) as db:
+        async with _timed_session(run.org) as db:
             return await objects_store.read_vector_texts(db, wanted, owner=owner)
 
     async def probe() -> list[str]:
@@ -349,8 +400,7 @@ async def _send(run: _Run, owner: str, wanted: Sequence[VectorText]) -> None:
             run.answers = False
             await _ask(run, owner, probe, str)
         if not run.answers:
-            _outage_until[run.org] = _clock() + OUTAGE_WAIT_S
-            raise _Stop("outage")
+            raise _Silent
         if len(pairs) > 1:
             items = [i for i, _ in pairs]
             half = len(items) // 2
@@ -377,7 +427,7 @@ async def _scan(org: str, units: Sequence[Unit]) -> tuple[list[VectorText], dict
     found: list[VectorText] = []
     after: dict[str, str | None] = {}
     records = SCAN_PAGE
-    async with tenant_session(org) as db:
+    async with _timed_session(org) as db:
         room = MAX_VECTORS - await objects_store.count_vectors(db)
         if room <= 0:
             raise _Stop("vector_cap")
@@ -394,6 +444,24 @@ async def _scan(org: str, units: Sequence[Unit]) -> tuple[list[VectorText], dict
             texts -= len(more)
             found += more
     return found, after
+
+
+async def _send_owner(run: _Run, owner: str, items: Sequence[VectorText]) -> Sequence[VectorText]:
+    """The requests of one owner. Answers the texts that had their turn. A small request waits
+    until :data:`SMALL_WAIT_S` after the last one."""
+    who = (run.org, owner)
+    for at in range(0, len(items), embed_door.BATCH):
+        chunk = items[at:at + embed_door.BATCH]
+        small = len(chunk) < embed_door.BATCH
+        if (small and _small_until.get(who, 0.0) > _clock()) or not await _may_pay(run.org, owner):
+            return items[:at]
+        run.answers, before = False, run.requests
+        try:
+            await _send(run, owner, chunk)
+        finally:
+            if small and run.requests > before:
+                _small_until[who] = _clock() + SMALL_WAIT_S
+    return items
 
 
 async def _embed_org(org: str, units: Sequence[Unit], run: _Run) -> None:
@@ -414,16 +482,19 @@ async def _embed_org(org: str, units: Sequence[Unit], run: _Run) -> None:
     for item in found:
         by_owner.setdefault(owner_of[item.object_id], []).append(item)
     open_items = {oid: sum(i.object_id == oid for i in found) for oid in after}
+    silent = 0
     try:
         for owner, items in by_owner.items():
-            for at in range(0, len(items), embed_door.BATCH):
-                chunk = items[at:at + embed_door.BATCH]
-                if not await _may_pay(org, owner):
-                    break
-                run.answers = False
-                await _send(run, owner, chunk)
-                for item in chunk:
+            try:
+                for item in await _send_owner(run, owner, items):
                     open_items[item.object_id] -= 1
+                    silent = 0
+            except _Silent:
+                _outage_until[org, owner] = _clock() + OUTAGE_WAIT_S
+                run.result.stops["outage"] = run.result.stops.get("outage", 0) + 1
+                silent += 1
+                if silent >= MAX_SILENT_IN_A_ROW:
+                    return
     finally:
         # A cursor moves only past the texts that had their turn.
         for oid, cursor in after.items():
@@ -437,7 +508,8 @@ async def _embed_org(org: str, units: Sequence[Unit], run: _Run) -> None:
 
 async def _embed(org: str, units: Sequence[Unit], result: TickResult, until: float) -> None:
     """Pass 2 for one org. The reason of a stop is a count of the log line."""
-    if not units or _outage_until.get(org, 0.0) > _clock():
+    units = [u for u in units if _outage_until.get((org, u.owner), 0.0) <= _clock()]
+    if not units or _capped_on.get(org) == _today():
         return
     run = _Run(org, result, min(until, _clock() + ORG_SEND_S))
     reason = ""
@@ -497,6 +569,8 @@ async def run_tick() -> TickResult:
             if _stopping.is_set() or _clock() >= until:
                 break
             await guard(org, _embed(org, units, result, until))
+            if "no_redis" in result.stops:
+                break  # one Redis for all, so each org more would wait for the same fault
     if result.dropped or result.requests or result.failed or result.stops:
         _log.info("studio.record_vectors.tick", **asdict(result))
     return result
@@ -509,6 +583,7 @@ async def _wait(seconds: float) -> None:
 
 
 async def _loop() -> None:
+    mark_background()  # its sessions never take the connection of a member
     await _wait(TICK_SECONDS)
     while not _stopping.is_set():
         try:

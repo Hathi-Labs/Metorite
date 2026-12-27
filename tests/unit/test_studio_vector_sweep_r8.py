@@ -1,6 +1,6 @@
 """BRAIN-10b (task 6772): the sweep of the vectors of the Studio records, on a real database (R8).
 
-Spec: ``project-docs/specs/ai_studio_rows/BRAIN-10.md``, "Done when" 5 to 8 and "Four rules of the
+Spec: ``project-docs/specs/ai_studio_rows/BRAIN-10.md``, "Done when" 5 to 8 and "Three rules of the
 review". Code: ``gateway/studio/record_vectors.py`` and its statements in ``objects_store.py``. The
 hermetic half is ``test_studio_vector_sweep.py``. The apps are published by the real routes, in two
 organizations, as the app role with no BYPASSRLS. The door of the vendor is a fake that keeps each
@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import json
 import os
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,7 +42,17 @@ from tests.unit.test_studio_data_backup_r8 import world as _backup_world  # noqa
 from tests.unit.test_studio_data_import_r8 import _draft, _object, world  # noqa: F401
 from tests.unit.test_studio_data_migrate_r8 import _ok, _publish, connection  # noqa: F401
 from tests.unit.test_studio_data_restore_r8 import _restore
-from tests.unit.test_studio_file_upload_r8 import OWEN, _admin, _run
+from tests.unit.test_studio_file_upload_r8 import (
+    ANA,
+    BEN,
+    OWEN,
+    TAG,
+    ZED,
+    _admin,
+    _package,
+    _record,
+    _run,
+)
 from tests.unit.test_studio_file_upload_r8 import world as _upload_world  # noqa: F401
 
 pytestmark = [
@@ -148,7 +159,7 @@ def s(world, monkeypatch):  # noqa: F811
     for name in FLAGS:
         monkeypatch.setattr(get_settings(), name, f"{w.a},{w.b}")
     for state in (sweep._off_since, sweep._stale_after, sweep._scan_after, sweep._turn,
-                  sweep._outage_until):
+                  sweep._outage_until, sweep._small_until, sweep._capped_on):
         monkeypatch.setattr(sweep, _name_of(state), {})
     door, redis, log, clock = Door(sessions), Redis(), Log(), SimpleNamespace(now=1000.0)
     monkeypatch.setattr(embed_door, "embed", door)
@@ -243,6 +254,12 @@ def _sql(s: Any) -> list[str]:
 
 
 def _tick(s: Any) -> Any:
+    """A tick after the wait of a small request. :func:`_soon` is one inside that wait."""
+    sweep._small_until.clear()
+    return _soon(s)
+
+
+def _soon(s: Any) -> Any:
     return _run(s.w, sweep.run_tick)
 
 
@@ -269,14 +286,14 @@ def _secrets(doc: dict[str, Any]) -> None:
                      "expr": {"fn": "upper", "args": [{"ref": "pay"}]}}]
 
 
-def _force_live(w: Any, change: Any) -> None:
+def _force_live(w: Any, change: Any, pid: str = "") -> None:
     """Change the LIVE manifest with no check, as a fault or an old version could leave it."""
     [(doc,)] = _admin(w, "SELECT v.manifest FROM app_versions v JOIN apps a ON a.id = v.app_id "
-                         "AND a.live_version = v.version WHERE a.id = CAST(:p AS uuid)", p=w.pid)
+                         "AND a.live_version = v.version WHERE a.id = CAST(:p AS uuid)", p=pid or w.pid)
     change(doc)
     _admin(w, "UPDATE app_versions v SET manifest = CAST(:m AS jsonb) FROM apps a "
               "WHERE a.id = v.app_id AND a.live_version = v.version AND a.id = CAST(:p AS uuid)",
-           m=json.dumps(doc), p=w.pid)
+           m=json.dumps(doc), p=pid or w.pid)
 
 
 def _spec_level(w: Any, key: str, level: str) -> None:
@@ -547,7 +564,8 @@ def test_r8_a_restart_starts_the_wait_again(s) -> None:
 
 def test_r8_the_day_cap_and_a_fault_of_redis_send_nothing(s) -> None:
     """Done when 8. The erase still runs. Mutation: go on after a fault of the
-    counter -> red. Mutation: drop ``ex`` of the counter -> red."""
+    counter -> red. Mutation: drop ``ex`` of the counter -> red. Mutation: drop the test of
+    ``_capped_on`` in ``_embed`` -> red."""
     w = s.w
     s.redis.fail = True
     assert _tick(s).stops == {"no_redis": 1} and s.door.calls == []
@@ -566,9 +584,18 @@ def test_r8_the_day_cap_and_a_fault_of_redis_send_nothing(s) -> None:
     _run(w, lambda: _edit(w, w.r1, title="Newer"))
     done = _tick(s)
     assert (len(s.door.calls), done.stops, done.dropped) == (1, {"daily_cap": 1}, 1)
+    # The rest of the day has no scan and no command of Redis, and the erase goes on.
+    s.sql.clear()
     s.redis.fail = True
     _run(w, lambda: _edit(w, w.r2, title=None))
-    assert _tick(s).dropped == 1 and _rows(w) == {}
+    done = _tick(s)
+    assert (done.dropped, done.stops) == (1, {}) and _rows(w) == {}
+    assert not any("miss AS" in q for q in _sql(s))
+    # The next day goes on.
+    s.redis.fail = False
+    s.redis.store.clear()
+    s.patch.setattr(sweep, "_today", lambda: "2999-01-01")
+    assert _tick(s).embedded == 1
 
 
 def test_r8_the_vector_cap_holds_under_a_full_tick(s) -> None:
@@ -642,6 +669,7 @@ def test_r8_a_vector_that_is_no_number_is_a_failure_of_its_text(s) -> None:
 
 def test_r8_one_bad_text_fails_alone_and_holds_no_other(s) -> None:
     """The door gives no vector for a request with a bad text. The sweep halves the request.
+    Each half counts in the day cap. Mutation: count the first request of a tick only -> red.
     Mutation: write a failure for each text of the request -> red. Mutation: take each request with
     no vector for an outage -> red."""
     w = s.w
@@ -657,11 +685,13 @@ def test_r8_one_bad_text_fails_alone_and_holds_no_other(s) -> None:
     assert len(rows) == 7 and _fail_state(w, rid) == (None, 1)
     assert all(r[2] == 0 and r[3] for at, r in rows.items() if at[0] != rid)
     assert len(s.door.calls) <= sweep.TICK_REQUESTS
+    assert list(s.redis.store.values()) == [len(s.door.calls)] and len(s.door.calls) > 3
 
 
 @pytest.mark.parametrize("records", [1, 2])
 def test_r8_an_outage_counts_no_failure_and_waits(s, records: int) -> None:
-    """Also for one text alone, which looks like a bad text. Mutation: drop the probe of ``_send``
+    """Also for one text alone, which looks like a bad text. The probe counts in the day cap. Mutation:
+    call the door for the probe with no ``_count_request`` -> red. Mutation: drop the probe of ``_send``
     -> red for one text. Mutation: drop ``_outage_until`` -> red."""
     w = s.w
     if records == 1:
@@ -671,6 +701,7 @@ def test_r8_an_outage_counts_no_failure_and_waits(s, records: int) -> None:
         done = _tick(s)
     assert _rows(w) == {} and done.failures == 0
     assert len(s.door.calls) == 2 and s.door.calls[1] == [sweep.PROBE]
+    assert list(s.redis.store.values()) == [2]
     s.door.down = False
     s.clock.now += sweep.OUTAGE_WAIT_S
     _tick(s)
@@ -736,7 +767,7 @@ def test_r8_a_small_page_reaches_each_record_and_each_stale_row(s) -> None:
     ``_scan_after`` -> red. Mutation: never move ``_stale_after`` -> red. Mutation: never turn back
     to the start -> red."""
     w = s.w
-    for name, value in (("SCAN_PAGE", 2), ("SCAN_MIN", 1), ("STALE_PAGE", 2)):
+    for name, value in (("SCAN_PAGE", 2), ("SCAN_MIN", 1), ("STALE_PAGE", 1), ("STALE_PAGES", 2)):
         s.patch.setattr(sweep, name, value)
 
     async def more() -> list[str]:
@@ -752,7 +783,7 @@ def test_r8_a_small_page_reaches_each_record_and_each_stale_row(s) -> None:
             await _edit(w, rid, title=f"new {rid}")
 
     _run(w, edit)
-    for _ in range(9):
+    for _ in range(11):
         assert _tick(s).dropped <= 2
     _holds(s, {(rid, "title"): f"new {rid}" for rid in ids})
 
@@ -854,3 +885,295 @@ def test_r8_the_sweep_of_one_org_changes_no_other_org(s) -> None:
     assert _run(w, drop) == 2
     assert _admin(w, "SELECT count(*) FROM studio_record_vectors WHERE organization_id = "
                      "CAST(:b AS uuid)", b=str(w.b))[0][0] == 1
+
+
+# --- the repairs of the review: a slow statement, a small request, one owner --
+
+
+def _opt_live(w: Any, pid: str) -> None:
+    """The live version of *pid* opts ``title`` of ``invoice`` in."""
+    def change(doc: dict[str, Any]) -> None:
+        _object(doc, "invoice")["search"] = {"fields": ["title"], "semantic": True}
+        doc["shell"] = {**(doc.get("shell") or {}), "search": ["invoice"]}
+    _force_live(w, change, pid)
+
+
+@contextlib.contextmanager
+def _payer(w: Any, email: str, org: Any):
+    _member_of(w.p, email, org)
+    yield
+    _admin(w, "DELETE FROM org_membership m USING user_identity i WHERE m.user_id = i.id "
+              "AND i.email = :e", e=email)
+    _admin(w, "DELETE FROM user_identity WHERE email = :e", e=email)
+
+
+@pytest.fixture()
+def two(s):
+    """Org B sends too. It has one record, and ZED pays."""
+    _opt_live(s.w, s.w.pid_b)
+    with _payer(s.w, ZED, s.w.b):
+        yield s
+
+
+def _count_b(w: Any) -> int:
+    return int(_admin(w, "SELECT count(*) FROM studio_record_vectors WHERE organization_id = "
+                         "CAST(:b AS uuid) AND embedding IS NOT NULL", b=str(w.b))[0][0])
+
+
+def test_r8_one_tick_sends_for_two_orgs_and_each_pays_for_itself(two) -> None:
+    """A whole tick. Mutation: end the embed pass of ``run_tick`` after one org -> red. Mutation:
+    pass a fixed org to the door -> red."""
+    s = two
+    done = _tick(s)
+    assert (done.orgs, done.requests, done.embedded, done.failed) == (2, 2, 3, 0)
+    assert sorted(s.door.who) == sorted([(str(s.w.a), OWEN, "studio"), (str(s.w.b), ZED, "studio")])
+    assert {frozenset(c) for c in s.door.calls} == {frozenset(["One", "Two"]), frozenset(["Org B"])}
+    assert _count_b(s.w) == 1
+    used = [k for k in s.redis.store if ":requests:" in k]
+    assert len(used) == 2 and all(s.redis.store[k] == 1 for k in used)
+
+
+def test_r8_a_fault_of_redis_stops_the_embed_of_each_org_once(two) -> None:
+    """All orgs use one Redis, so the tick waits for one fault only. The erase of each org runs
+    first. Mutation: drop the ``break`` of ``run_tick`` -> red."""
+    two.redis.fail = True
+    done = _tick(two)
+    assert (done.orgs, done.stops, two.door.calls) == (2, {"no_redis": 1}, [])
+
+
+def _slow_stale(s: Any, slow: Any, seconds: float = 30.0) -> None:
+    """Make the compare of the md5 slow while ``slow(org, size of the page)`` is true."""
+    real = store.drop_stale_vectors
+
+    async def drop(db: Any, after: Any, *, page: int) -> Any:
+        org = str((await db.execute(store.text(
+            "SELECT current_setting('app.tenant_id', true)"))).scalar_one())
+        if slow(org, page):
+            await db.execute(store.text("SELECT pg_sleep(:n)"), {"n": seconds})
+        return await real(db, after, page=page)
+
+    s.patch.setattr(store, "drop_stale_vectors", drop)
+
+
+def test_r8_a_late_compare_keeps_the_cursor_and_stops_no_other_org(two) -> None:
+    """The first pages of org A are too slow, and a smaller one ends. Mutation: drop
+    ``vector_limit`` of ``_timed_session`` -> red at the time. Mutation: keep the page as it is after
+    a timeout -> red, because the erased text keeps its vector. Mutation: let the error of the
+    timeout go up -> red, because org A then sends nothing."""
+    s, w = two, two.w
+    _tick(s)
+    s.patch.setattr(store, "VECTOR_DELETE_MS", 300)
+    _slow_stale(s, lambda org, page: org == str(w.a) and page > 400)
+    _run(w, lambda: _edit(w, w.r1, title="Erased"))
+    _admin(w, "UPDATE studio_record_vectors SET content_md5 = md5('old') WHERE organization_id = "
+              "CAST(:b AS uuid)", b=str(w.b))
+    done = _tick(s)
+    assert done.stops == {"stale_timeout": 2} and (done.dropped, done.failed) == (2, 0)
+    _holds(s, {(w.r1, "title"): "Erased", (w.r2, "title"): "Two"})
+    assert _count_b(w) == 1
+    # Each page of org A is late now. The cursor stays, and org B goes on.
+    sweep._stale_after[str(w.a)] = at = (w.inv, "0" * 8 + "-0000-0000-0000-" + "0" * 12, "")
+    _slow_stale(s, lambda org, _page: org == str(w.a))
+    _admin(w, "UPDATE studio_record_vectors SET content_md5 = md5('old') WHERE organization_id = "
+              "CAST(:b AS uuid)", b=str(w.b))
+    done = _tick(s)
+    assert done.stops == {"stale_timeout": sweep.STALE_PAGES} and done.dropped == 1
+    assert sweep._stale_after[str(w.a)] == at and _count_b(w) == 1
+
+
+def test_r8_a_late_delete_by_field_of_one_org_stops_no_other(two) -> None:
+    """Mutation: call ``_erase_on`` with no ``guard`` -> red."""
+    s, w, real = two, two.w, store.drop_other_vectors
+
+    async def drop(db: Any, keep: Any, *, limit: int) -> int:
+        if any(o == w.inv for o, _ in keep):
+            await db.execute(store.text("SELECT pg_sleep(30)"))
+        return await real(db, keep, limit=limit)
+
+    s.patch.setattr(store, "VECTOR_DELETE_MS", 300)
+    s.patch.setattr(store, "drop_other_vectors", drop)
+    done = _tick(s)
+    assert (done.failed, done.requests, _count_b(w)) == (1, 1, 1)
+
+
+def test_r8_a_record_delete_waits_for_a_stale_delete_a_bounded_time(s) -> None:
+    """The delete of the sweep took the row of ``r1`` and then hangs. The cascade of the member waits
+    for that row. The time limit ends the statement, and the member goes on. Mutation: drop
+    ``timed.arm()`` of ``vector_limit`` -> red at the time."""
+    w = s.w
+    _tick(s)
+    _run(w, lambda: _edit(w, w.r1, title="Newer"))
+    s.patch.setattr(store, "VECTOR_DELETE_MS", 1_500)
+    # The same statement, and each row that it locks costs time after the lock.
+    slow = store._DROP_STALE_VECTORS_SQL.replace(
+        "DELETE FROM studio_record_vectors v USING gone ",
+        "DELETE FROM studio_record_vectors v USING (SELECT at, pg_sleep(30) FROM gone) gone ")
+    assert slow != store._DROP_STALE_VECTORS_SQL
+    s.patch.setattr(store, "_DROP_STALE_VECTORS_SQL", slow)
+    s.patch.setattr(sweep, "STALE_PAGES", 1)
+
+    async def delete() -> float:
+        await asyncio.sleep(0.6)
+        at = time.monotonic()
+        async with tenant_session(w.a) as db:
+            assert await store.delete_record(db, OWEN, w.inv, w.r1, package_id=w.pid, viewer=Viewer(OWEN))
+        return time.monotonic() - at
+
+    async def both() -> tuple[Any, float]:
+        async def erase() -> Any:
+            result = sweep.TickResult()
+            await sweep._erase_on(str(w.a), result)
+            return result
+
+        return tuple(await asyncio.wait_for(asyncio.gather(erase(), delete()), 20))  # type: ignore[return-value]
+
+    done, waited = _run(w, both)
+    assert done.stops == {"stale_timeout": 1}
+    assert 0.3 < waited < 4, "the member waited for the row, and not for the 30 s of the sweep"
+    assert (w.r1, "title") not in _rows(w)
+
+
+@pytest.mark.parametrize("which", ["others", "stale"])
+def test_r8_the_deletes_of_the_sweep_skip_a_locked_row(s, which: str) -> None:
+    """A member holds the vector of ``r1``. The sweep takes the other row and waits for nothing.
+    Mutation: drop ``SKIP LOCKED`` of ``_DROP_OTHER_VECTORS_SQL`` or of ``_DROP_STALE_VECTORS_SQL``
+    -> red for its case at the time limit."""
+    w = s.w
+    _tick(s)
+    _admin(w, "UPDATE studio_record_vectors SET content_md5 = md5('old') WHERE organization_id = "
+              "CAST(:a AS uuid)", a=str(w.a))
+
+    async def go() -> int:
+        async with tenant_session(w.a) as member:
+            await member.execute(store.text(
+                "SELECT 1 FROM studio_record_vectors WHERE record_id = CAST(:r AS uuid) FOR UPDATE"),
+                {"r": w.r1})
+            async with sweep._timed_session(str(w.a), delete=True) as db:
+                if which == "others":
+                    return await store.drop_other_vectors(db, (), limit=100)
+                return (await store.drop_stale_vectors(db, None, page=100))[0]
+
+    assert _run(w, go) == 1
+    assert set(_rows(w)) == {(w.r1, "title")}
+
+
+def test_r8_a_small_request_waits_and_a_full_one_goes_at_once(s) -> None:
+    """One busy owner. Mutation: drop the test of ``_small_until`` -> red. Mutation: hold a full
+    request too -> red. Mutation: move the cursor of ``_embed_org`` past a text that waits -> red."""
+    w = s.w
+    s.patch.setattr(embed_door, "BATCH", 3)
+    assert _soon(s).embedded == 2, "the first small request goes at once"
+    _run(w, lambda: _edit(w, w.r1, title="Newer"))
+    s.clock.now += sweep.SMALL_WAIT_S - 1
+    done = _soon(s)
+    assert (done.requests, done.dropped, len(s.door.calls)) == (0, 1, 1)
+
+    async def add(n: int) -> None:
+        for i in range(n):
+            await _add(w, title=f"text {n} {i}")
+
+    _run(w, lambda: add(3))  # with the edit, one full request and one text
+    assert _soon(s).embedded == 3 and [len(c) for c in s.door.calls] == [2, 3]
+    s.clock.now += 1
+    assert _soon(s).embedded == 1
+    assert _soon(s).requests == 0
+    assert len(_rows(w)) == 5
+    # A scan of one record in each tick. The text that waits is not passed.
+    s.patch.setattr(sweep, "SCAN_PAGE", 1)
+    s.patch.setattr(sweep, "SCAN_MIN", 1)
+    _run(w, lambda: _edit(w, w.r1, title="Newest"))
+    for _ in range(12):
+        _soon(s)
+    assert (w.r1, "title") not in _rows(w)
+    s.clock.now += sweep.SMALL_WAIT_S
+    assert _soon(s).embedded == 1 and s.door.calls[-1] == ["Newest"]
+
+
+@pytest.fixture()
+def owners(s):
+    """Two more apps of org A, one of ANA and one of BEN, with one record each."""
+    w = s.w
+
+    async def app(email: str) -> str:
+        pid = await _package(w.a, email, f"stufile{TAG}-{email[:3].lower()}")
+        await _record(w.a, email, pid, "invoice", {"title": f"text of {email[:3].lower()}"})
+        return pid
+
+    for email in (ANA, BEN):
+        _opt_live(w, _run(w, lambda email=email: app(email)))
+    with _payer(w, ANA, w.a), _payer(w, BEN, w.a):
+        yield s
+
+
+def test_r8_a_refusal_of_one_owner_holds_no_other_owner(owners) -> None:
+    """The door refuses the owner that asks first. Mutation: key ``_outage_until`` by the org
+    -> red. Mutation: stop the org after ONE owner -> red. Mutation: drop the wait of the owner
+    -> red."""
+    s = owners
+
+    async def before(_texts: list[str]) -> None:
+        s.door.down = s.door.who[-1][1] == s.door.who[0][1]
+
+    s.door.before = before
+    done = _tick(s)
+    lost = len(s.door.calls[0])
+    assert (done.embedded, done.failures, done.stops) == (4 - lost, 0, {"outage": 1})
+    assert len({w[1] for w in s.door.who}) == 3 and len(_rows(s.w)) == 4 - lost
+    calls = len(s.door.calls)
+    assert _tick(s).requests == 0 and len(s.door.calls) == calls, "one waits, and nothing is left"
+    s.door.before, s.door.down = None, False
+    s.clock.now += sweep.OUTAGE_WAIT_S
+    _tick(s)
+    assert len(_rows(s.w)) == 4
+
+
+def test_r8_two_owners_in_a_row_with_no_answer_stop_the_org_for_the_tick(owners) -> None:
+    """Mutation: ``MAX_SILENT_IN_A_ROW = 9`` -> red."""
+    s = owners
+    s.door.down = True
+    done = _tick(s)
+    assert done.stops == {"outage": 2} and len({w[1] for w in s.door.who}) == 2
+    assert len(s.door.calls) == 4 and _rows(s.w) == {}
+    assert _tick(s).stops == {"outage": 1}, "the third owner asks in the next tick"
+    assert _tick(s).requests == 0
+
+
+@pytest.mark.parametrize(("bound", "calls"), [("stop", 1), ("time", 1), ("requests", 3)])
+def test_r8_each_bound_ends_the_requests_of_an_org(s, bound: str, calls: int) -> None:
+    """Each request holds one text here. Mutation: drop one of the three tests of ``_ask`` -> red
+    for its case."""
+    w = s.w
+
+    async def more() -> None:
+        for n in range(4):
+            await _add(w, title=f"text {n}")
+
+    async def before(_texts: list[str]) -> None:
+        if bound == "stop":
+            sweep._stopping.set()
+        elif bound == "time":
+            s.clock.now += sweep.ORG_SEND_S
+
+    _run(w, more)
+    s.patch.setattr(embed_door, "BATCH", 1)
+    if bound == "requests":
+        s.patch.setattr(sweep, "TICK_REQUESTS", calls)
+    s.door.before = before
+    try:
+        done = _soon(s)
+    finally:
+        sweep._stopping.clear()
+    assert done.stops == {"bound": 1} and len(s.door.calls) == done.embedded == calls
+    s.door.before = None
+    for _ in range(3):
+        _soon(s)
+    assert len(_rows(w)) == 6, "no text is lost"
+
+
+def test_r8_a_field_with_many_values_sends_nothing(s) -> None:
+    """The live manifest names the field, and its stored spec holds a list. Mutation: drop the
+    ``many`` test of ``_VECTOR_FIELD`` -> red."""
+    w = s.w
+    _admin(w, "UPDATE studio_object_fields SET spec = jsonb_set(spec, '{many}', 'true') "
+              "WHERE key = 'title' AND object_id = CAST(:o AS uuid)", o=w.inv)
+    assert _tick(s).requests == 0 and s.door.calls == [] and _rows(w) == {}
