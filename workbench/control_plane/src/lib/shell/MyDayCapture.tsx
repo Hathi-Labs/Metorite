@@ -176,7 +176,13 @@ export default function MyDayCapture({ className = "" }: { className?: string })
       say(words.description);
       // The box is free again now. The words come when the capture has answered.
       void Promise.resolve(filed ?? ("kept" as const)).then((how) => {
-        if (how === "filing" || mine !== turn.current) return;
+        if (how === "filing") return;
+        if (mine !== turn.current) {
+          // A newer capture has the toast and its Undo. A reminder that was
+          // not set must still be said.
+          if (words.description) toast.show({ key: `${TOAST_KEY}-late`, title: words.description });
+          return;
+        }
         if (how === "failed") {
           // The store says that the capture failed, so there is nothing to undo
           // here. A reminder can still be set.
