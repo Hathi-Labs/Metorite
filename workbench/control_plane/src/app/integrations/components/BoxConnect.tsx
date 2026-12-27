@@ -359,8 +359,9 @@ export const CLOSE_ASK_BODY = "You will not see this token again. Close anyway?"
 /**
  * Escape, an outside press and Done all ask first while a token is shown and
  * not yet copied. `holdRef` is set by `BoxTokenPanel`. Render `dialog` once.
+ * `body` is for a dialog that holds more than one token.
  */
-export function useTokenCloseGuard(close: () => void) {
+export function useTokenCloseGuard(close: () => void, body: string = CLOSE_ASK_BODY) {
   const holdRef = useRef(false);
   const [asking, setAsking] = useState(false);
   const request = () => {
@@ -371,7 +372,7 @@ export function useTokenCloseGuard(close: () => void) {
     <ConfirmDialog
       open={asking}
       title={CLOSE_ASK_TITLE}
-      body={CLOSE_ASK_BODY}
+      body={body}
       confirmLabel="Close anyway"
       confirmVariant="destructive"
       icon="TriangleAlert"

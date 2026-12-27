@@ -442,7 +442,8 @@ describe("D7: no orphan", () => {
   });
 
   it("no time of the server: it revokes nothing, and names the row", async () => {
-    // Mutation: fall back to `Date.now()`.
+    // Mutation: fall back to `Date.now()`. Here the two clocks agree, so a fallback would find the row near.
+    server.now = Date.now();
     server.mints = ["lost"];
     server.noDate = true;
     const out = failed(await press());

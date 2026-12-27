@@ -51,6 +51,8 @@ import { TokenField, useCopy, useTokenCloseGuard } from "./BoxConnect";
 import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
 
 export const RUN_AGENTS_TITLE = "Run agents on this machine";
+/** The question of the close. This dialog holds two tokens. */
+export const CLOSE_ASK_BOTH = "You will not see these tokens again. Close anyway?";
 const NO_PROJECT = "Each team project that you can see";
 /** One empty tree, so a render does not seed the picker again. */
 const NO_ROOTS: readonly ProjectNode[] = [];
@@ -423,7 +425,7 @@ export function RunAgentsRow({
   const [open, setOpen] = useState(false);
   const [ready, setReady] = useState(initialReady ?? false);
   const close = useCallback(() => setOpen(false), []);
-  const guard = useTokenCloseGuard(close);
+  const guard = useTokenCloseGuard(close, CLOSE_ASK_BOTH);
   useEffect(() => {
     if (initialReady !== undefined) return;
     let live = true;

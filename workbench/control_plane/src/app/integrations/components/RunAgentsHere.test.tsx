@@ -13,9 +13,9 @@ import type { ProjectNode } from "@/app/projects/lib/tree";
 import type { IssuedBoxToken } from "../lib/box";
 import * as rules from "../lib/runAgents";
 import { MACHINE_SEEN_WORDS } from "../lib/runAgents";
-import { ConnectBoxButton } from "./BoxConnect";
+import { CLOSE_ASK_BODY, ConnectBoxButton } from "./BoxConnect";
 import { BoxSeenStatus } from "./BoxSeen";
-import { ProjectChoice, RunAgentsHere, RunAgentsRow, RunAgentsSteps } from "./RunAgentsHere";
+import { CLOSE_ASK_BOTH, ProjectChoice, RunAgentsHere, RunAgentsRow, RunAgentsSteps } from "./RunAgentsHere";
 
 const noop = () => undefined;
 const PROJECT = "7f0c1b9e-0000-4000-8000-00000000000a";
@@ -200,6 +200,35 @@ describe("the project of the press", () => {
   });
 });
 
+describe("the wiring of a press (D7)", () => {
+  // The rules run in `runAgents.test.ts`. The runner has no DOM, so this holds the lines that feed them.
+  const code = src("./RunAgentsHere.tsx");
+  const submit = code.slice(code.indexOf("async function submit()"), code.indexOf("return (", code.indexOf("async function submit()")));
+
+  it("gives the leftovers of a press to the next one, so Try again clears the old row first", () => {
+    // Mutation: drop either line. The next press then makes a third live row.
+    expect(submit).toContain("left: left.current,");
+    const kept = submit.indexOf("left.current = result.left;");
+    expect(kept).toBeGreaterThan(submit.indexOf("if (result.ok)"));
+    // Before the return of a closed dialog and before the button is live again.
+    expect(kept).toBeLessThan(submit.indexOf("setPressed(null)"));
+  });
+
+  it("a close while the tokens are made reaches the press, so it undoes both", () => {
+    // Mutation: drop the line of the cleanup, or the one that a second mount of React needs.
+    expect(code).toMatch(/useEffect\(\(\) => \{\s*gone\.current = false;\s*return \(\) => \{\s*gone\.current = true;\s*\};\s*\}, \[\]\);/);
+    expect(submit).toContain("closed: () => gone.current");
+  });
+
+  it("a double press makes one pair", () => {
+    // Mutation: drop the read, the set or the reset of `pressing`.
+    expect(submit).toMatch(/if \(problem \|\| pressing\.current\) return;\s*pressing\.current = true;/);
+    const reset = submit.indexOf("pressing.current = false;");
+    expect(reset).toBeGreaterThan(submit.indexOf("await makePair("));
+    expect(reset).toBeLessThan(submit.indexOf("if (result.ok)"));
+  });
+});
+
 describe("the close (D13)", () => {
   const code = src("./RunAgentsHere.tsx");
   it("asks first until both tokens are copied", () => {
@@ -210,6 +239,17 @@ describe("the close (D13)", () => {
     expect(code).toMatch(/onCopied=\{\(\) => took\("runner"\)\}/);
     expect(code).toContain("onClose={guard.request}");
     expect(code).toContain("onDone={guard.request}");
+  });
+
+  it("asks about both tokens, and Connect a box still asks about one", () => {
+    // Mutation: call the guard with no words of its own.
+    expect(CLOSE_ASK_BOTH).toBe("You will not see these tokens again. Close anyway?");
+    expect(code).toContain("useTokenCloseGuard(close, CLOSE_ASK_BOTH)");
+    const box = src("./BoxConnect.tsx");
+    expect(box).toContain("body: string = CLOSE_ASK_BODY");
+    expect(box).toContain("body={body}");
+    expect(box).toContain("useTokenCloseGuard(onClose)");
+    expect(CLOSE_ASK_BODY).toBe("You will not see this token again. Close anyway?");
   });
 
   it("mounts the form only while the dialog is open, and undoes a press that nobody can see", () => {
