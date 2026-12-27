@@ -127,7 +127,8 @@ export interface NewEventViewProps {
   onChange: (patch: Partial<EventForm>) => void;
   onKnown: (emails: string[]) => void;
   onAccount: (id: string) => void;
-  onConnect: (p: Provider) => void;
+  /** `again` marks a Reconnect: it skips the consent panel (OB-16c). */
+  onConnect: (p: Provider, again?: boolean) => void;
   onSubmit: () => void;
   onClose: () => void;
   /** Read `send-options` again, after a failed read. */
@@ -412,7 +413,7 @@ export function NewEventView(p: NewEventViewProps) {
             {mode === "permission" ? permissionLine(connectTarget) : reconnectLine(connectTarget)}
           </p>
           <div>
-            <Button type="button" variant="secondary" size="sm" loading={p.connecting === connectTarget} onClick={() => p.onConnect(connectTarget)}>
+            <Button type="button" variant="secondary" size="sm" loading={p.connecting === connectTarget} onClick={() => p.onConnect(connectTarget, mode === "reconnect")}>
               {mode === "permission" ? PERMISSION_BUTTON : `Connect ${PROVIDER_NAME[connectTarget]} again`}
             </Button>
           </div>
@@ -582,7 +583,7 @@ export function NewEventModal({ zone, at, busy, onSave, onClose, edit = null, on
         onChange={(patch) => setForm((f) => ({ ...f, accountId, ...patch }))}
         onKnown={rememberKnown}
         onAccount={(id) => setForm((f) => chooseAccount({ ...f, accountId }, accounts, id, provider, options))}
-        onConnect={(p) => void connect(p)}
+        onConnect={(p, again) => void connect(p, undefined, again)}
         onSubmit={submit}
         onClose={onClose}
         onRetryOptions={sendOptions.refresh}

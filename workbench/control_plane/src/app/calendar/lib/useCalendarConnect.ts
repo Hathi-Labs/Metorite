@@ -9,6 +9,7 @@
 import { useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/Toast";
+import { askConsent, type ConsentSurface } from "@/lib/consent";
 import { put } from "@/lib/dataCache";
 import { loadFeedPrefs, saveFeedPref } from "@/lib/shell/feed";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -30,6 +31,11 @@ import {
 } from "./calendarConnections";
 import { safeConsentUrl } from "./calendarIds";
 
+const CONSENT_SURFACE: Record<Provider, ConsentSurface> = {
+  google: "google_calendar",
+  outlook: "outlook_calendar",
+};
+
 /** The list, read through the cache. `null` data means "not enabled". */
 export function useCalendarConnections() {
   return useCachedResource<ConnectionsList | null>(CONNECTIONS_KEY, () => getConnections());
@@ -38,15 +44,22 @@ export function useCalendarConnections() {
 /**
  * The Connect press: ask for the consent URL, then send the browser there. A `loginHint` is the
  * address of a connected mailbox (CE-10d).
+ *
+ * The plain panel comes first (OB-16c). `again` is a Reconnect: the member agreed before, so it
+ * stays one click.
  */
 export function useConnect() {
   const [connecting, setConnecting] = useState<Provider | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
-  async function connect(p: Provider, loginHint?: string) {
+  async function connect(p: Provider, loginHint?: string, again = false) {
     // One press at a time: a double click sends one POST and assigns the location once.
     if (inFlight.current) return;
     inFlight.current = true;
+    if (!again && !(await askConsent(CONSENT_SURFACE[p]))) {
+      inFlight.current = false;
+      return;
+    }
     setConnecting(p);
     setError(null);
     const r = await startConnect(p, fetch, loginHint);

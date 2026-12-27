@@ -204,7 +204,7 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |
 | **OB-16a** | Reconnect on My Day and in the bell, for each own mailbox and calendar (§12.5) | An account that needs a new sign-in gives its owner one row on the next read. A reconnect removes it, within one minute on My Day. A colleague, another org and a 429 give none | AGENT-SAFE · MEDIUM. BUILT 2026-12-26 (task 1357), dark behind `OWN_RECONNECT_ORGS`. Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` |
 | **OB-16b** | Each failed connect of a calendar or of Drive is logged by cause: declined, admin-blocked, abandoned, expired | A test for each cause shows its log line | AGENT-SAFE · MEDIUM |
-| **OB-16c** | The plain panel before each provider screen | The owner reads the words in the preview | AGENT-SAFE · MEDIUM |
+| **OB-16c** | The plain panel before the page of Google or Microsoft, for a calendar and for Drive (§12.5) | Nothing starts before Continue. A Reconnect stays one click. The owner reads the words in the preview | AGENT-SAFE · MEDIUM. BUILT 2026-12-27 (task 1357), dark behind `NEXT_PUBLIC_CONSENT_PANEL`. Fences: `consent.test.ts` and `e2e/consent-panel.spec.ts`. The mailbox has its own step in PR 1604 |
 | **OB-16d** | Metorite tells the member when their Microsoft admin approved | Needs a design first | AGENT-SAFE · MEDIUM |
 | **OB-11 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
 
@@ -428,6 +428,15 @@ reason to come back, at a time that the member picks.
   another person asks first. An output to a non-member has a preview and an off
   switch.
 - Website text and pasted text are untrusted data.
+
+**The panel (OB-16c).** `askConsent` in `src/lib/consent.ts` shows it, and one host in
+`AppShell` draws it. The calendar connect and the Drive connect ask it first. It names
+what Metorite reads, what it writes, what it never does without the member, and how to
+stop. Each sentence must be true for every org, so it names the widest access that the
+provider may ask for. `consent.test.ts` reads the scopes of the gateway, so a new scope
+turns it red. A Reconnect asks nothing, because the member agreed before.
+`NEXT_PUBLIC_CONSENT_PANEL` is off by default, and the owner approves the words first.
+The mailbox is not in this slice. PR 1604 (WS-17) holds the step that Google asks for.
 
 **The limits of the providers.** Gmail runs in Testing mode: 100 users at most,
 7-day refresh tokens, and no CASA yet (tasks 601 and 648). So Connect breaks

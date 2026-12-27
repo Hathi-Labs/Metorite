@@ -92,6 +92,6 @@ describe("the page wires the ended sign-in (CAL-UX-9)", () => {
 
   it("reads the connections and offers Reconnect", () => {
     expect(view).toContain("reconnectNotice(connections?.connections ?? [])");
-    expect(view).toContain('{ label: "Reconnect", onClick: () => void signIn.connect(direct) }');
+    expect(view).toContain('{ label: "Reconnect", onClick: () => void signIn.connect(direct, undefined, true) }');
   });
 });
