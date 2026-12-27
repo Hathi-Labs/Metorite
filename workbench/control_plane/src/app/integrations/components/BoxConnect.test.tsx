@@ -142,7 +142,7 @@ describe("the dialog", () => {
     // The effect RETURNS the stop function, so an unmount or a close ends the poll.
     // Mutation: call watchBoxSeen in a block with no return.
     expect(seen).toMatch(/\(\) => watchBoxSeen\(\{ connectionId, rotate, onState: /);
-    expect(seen).toContain("[connectionId, rotate],");
+    expect(seen).toContain("[connectionId, rotate, isSeen],");
     expect(seen).not.toMatch(/setInterval|setTimeout/);
   });
 
@@ -393,7 +393,10 @@ describe("revoke all", () => {
 
 describe("where the token may live", () => {
   const dir = join(__dirname, "..");
-  const sources = [join(dir, "components/BoxConnect.tsx"), join(dir, "lib/box.ts")].map((p) => readFileSync(p, "utf-8"));
+  // FORGE-8d-1: "Run agents on this machine" holds two tokens, so its two files are here too.
+  const sources = ["components/BoxConnect.tsx", "lib/box.ts", "components/RunAgentsHere.tsx", "lib/runAgents.ts"].map((p) =>
+    readFileSync(join(dir, p), "utf-8"),
+  );
 
   it("is not stored, logged or put in a URL", () => {
     for (const src of sources) {
