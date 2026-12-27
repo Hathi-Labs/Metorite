@@ -356,6 +356,8 @@ async def test_mail_that_was_here_comes_back_once(
                           "account_id = CAST(:a AS uuid)").scalar_one()
         await _hard(m, monkeypatch, make())
         assert _stored(m) == {}
+        # The new cursor of Gmail is from before the delete.
+        assert _account(m).last_history_id == ("500" if provider == "gmail" else None)
         gmail.stale_history = False
         await _loop(m, monkeypatch, make)
         assert _stored(m) == first
@@ -402,13 +404,14 @@ async def test_mail_before_the_start_stays(
         promoted, app_engine, monkeypatch, start):  # noqa: F811
     _assert_non_priv(app_engine)
     m = _box(promoted, promoted.org_b, since_days=start, synced=_ago(0.01))
-    ages = [2, 25, 60, 150, 200, 390]
+    # A mail of the first day of the range stays too: the edge of the filter.
+    ages = [2, 25, 60, 150, 200, 390, (start or 180) - 0.5]
     mail = {f"m-{d}": _ago(d) for d in ages}
     try:
         for pid, at in mail.items():
             _seed(m, pid, at)
         await _hard(m, monkeypatch, _Box(mail))
-        old = {f"m-{d}" for d in ages if d > (start or 180)}
+        old = {f"m-{d}" for d in ages if d > (start or 180) - 1}
         assert set(_stored(m)) == old
         row = _row(m)
         assert _near(row.import_since, _ago(start or 180))

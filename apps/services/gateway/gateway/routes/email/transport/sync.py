@@ -384,7 +384,7 @@ async def _managed_account(db: Any, account_id: str, email: str) -> tuple[str, s
     ), {"id": account_id, "uid": email})).fetchone()
     if not own:
         raise HTTPException(status_code=404, detail="Account not found")
-    return account_id, str(own.organization_id)
+    return account_id, str(own[0])
 
 
 @router.get("/accounts/{account_id}/hard-resync", response_model=HardResyncModel)

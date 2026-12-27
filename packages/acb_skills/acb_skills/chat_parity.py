@@ -433,6 +433,7 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "DELETE /api/email/rules/{}": "delete_rule",
     "DELETE /api/email/voice-profile": "voice_profile",
     "GET /api/email/accounts": "list_accounts",
+    "GET /api/email/accounts/{}/hard-resync": "sync_account",
     "GET /api/email/accounts/{}/labels": "list_labels",
     "GET /api/email/analytics/overview": "get_account_overview",
     "GET /api/email/assistant/always-copy": "get_rules_and_settings",
