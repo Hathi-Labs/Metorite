@@ -198,6 +198,17 @@ test("a failed read of the steps says so, and Try again opens the panel", async 
   // Base UI keeps an error toast out of the role tree until it has focus, so find the act by its text.
   await page.getByText("Try again", { exact: true }).click();
   await expect(page.getByTestId("connect-work").locator("li")).toHaveCount(4);
+  await expect(page.getByText("Connect your work did not load.")).toHaveCount(0);
+});
+
+test("the failure toast leaves with the page, because its act needs the card", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stub(page, { down: false, stepsDown: true });
+  await page.goto(LINK);
+  await expect(page.getByText("Connect your work did not load.").first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("link", { name: "Projects", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/projects/, { timeout: 60_000 });
+  await expect(page.getByText("Connect your work did not load.")).toHaveCount(0);
 });
 
 test("the panel waits for the pref, so it never jumps from its own place into the card", async ({ page }) => {

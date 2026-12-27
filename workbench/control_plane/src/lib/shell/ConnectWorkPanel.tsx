@@ -16,6 +16,7 @@ import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { importEnabled } from "@/app/projects/lib/importFlow";
+import { revealWithin } from "@/lib/scrollWithin";
 
 import {
   SURFACE_COPY,
@@ -27,6 +28,7 @@ import {
   whoLine,
   type SurfaceRow,
 } from "./connectWorkModel";
+import { scrollerOf } from "./GuideSpotlight";
 import { useShellPrefs } from "./shellPrefs";
 
 const URL = "/api/shell/connect";
@@ -63,7 +65,8 @@ export default function ConnectWorkPanel({
   const drawn = rows !== null || failed;
   useEffect(() => {
     if (asked <= scrolled.current) return;
-    root.current?.scrollIntoView({ block: "nearest" });
+    // One scroller, and never the frame of the app (`lib/scrollWithin.ts`).
+    if (root.current) revealWithin(scrollerOf(root.current), root.current);
     if (drawn) scrolled.current = asked;
   }, [asked, drawn, scrolled]);
 

@@ -195,6 +195,7 @@ interface ConnectState {
   open: boolean;
   asked: number;
 }
+const CONNECT_TOAST = "connect-work-failed";
 /** The panel moves between the card and its own place, so what it scrolled to lives outside it. */
 type Scrolled = { current: number };
 
@@ -345,17 +346,25 @@ function Card({
 
   // OB-15b: a link asked for the panel. The steps say whether the org has it, so a
   // failed read tells the member, and never opens the panel at some later time.
+  // Steps that an earlier read gave stay good, so then the panel stays open.
+  const offered = useRef(false);
+  useEffect(() => {
+    offered.current = steps?.some((s) => s.id === CONNECT_STEP) ?? false;
+  }, [steps]);
   useEffect(() => {
     if (connect.asked === 0) return;
     let live = true;
     void loadSteps().then((next) => {
       if (!live) return;
       if (next !== null) setSteps(next);
-      if (next?.some((s) => s.id === CONNECT_STEP)) return;
+      if (next === null ? offered.current : next.some((s) => s.id === CONNECT_STEP)) {
+        dismiss(CONNECT_TOAST);
+        return;
+      }
       setConnectOpen(false);
       if (next === null) {
         show({
-          key: "connect-work-failed",
+          key: CONNECT_TOAST,
           title: CONNECT_FAILED,
           variant: "error",
           action: { label: TRY_AGAIN_LABEL, onClick: askConnect },
@@ -365,7 +374,9 @@ function Card({
     return () => {
       live = false;
     };
-  }, [connect.asked, setConnectOpen, askConnect, show]);
+  }, [connect.asked, setConnectOpen, askConnect, show, dismiss]);
+  // Its act needs this card, so the toast leaves with the page.
+  useEffect(() => () => dismiss(CONNECT_TOAST), [dismiss]);
 
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
   const sayingSetUp = view?.mode === "set_up";
