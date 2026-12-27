@@ -31,6 +31,11 @@ predicate of history, and :func:`sweep_floor` keeps the recurring sweep
 above ``history_before``. :func:`history_cut_sql` is the ONE test of a history
 run that a Stop ended. No other module writes a copy of any of the three.
 
+**The end of an import (WS-17 EM-T6g, D-EM-83).** ``done`` means "read with no
+gap down to ``import_since``". :func:`true_start_sql` is the ONE text that an
+end uses to write the start that the import really reached, and
+:func:`share_moved` is the ONE test that a share may pause.
+
 The sync core passes the floor on every sync, deep or shallow, and drops a
 message older than the floor before it writes (:func:`below_floor`). Fence:
 ``tests/unit/test_email_import_floor.py``.
@@ -54,9 +59,11 @@ __all__ = [
     "history_cut_sql",
     "history_sql",
     "is_import_months",
+    "share_moved",
     "since_for_months",
     "sweep_floor",
     "sync_floor",
+    "true_start_sql",
 ]
 
 #: The code counts a month as 30 days (D-EM-10).
@@ -194,6 +201,53 @@ def sweep_floor(floor: datetime, history_before: datetime | None) -> datetime:
     return max(_aware(floor), _aware(history_before))
 
 
+def share_moved(reached: datetime | None, until: datetime | None) -> bool:
+    """True when a share of an import may pause (WS-17 EM-T6g).
+
+    ``until`` is the point where the share began, and ``reached`` is the point
+    that it wrote. The next share begins at the whole second of ``reached``,
+    because a provider filters by the second. So the point must be in an
+    earlier second, or the next share reads the same mails again, for ever.
+    With no ``reached``, the share wrote no point, so the next one would begin
+    where this one began."""
+    if reached is None:
+        return False
+    if until is None:
+        return True
+    return (_aware(reached).replace(microsecond=0)
+            < _aware(until).replace(microsecond=0))
+
+
+def true_start_sql() -> str:
+    """The SET clauses of an end of an import: the start that it really
+    reached (WS-17 EM-T6g part B, D-EM-83). It binds ``:floor``, the floor
+    that the run used.
+
+    * The start is the earlier of ``:floor`` and ``import_reached_at``. The
+      mailbox holds each mail down to the reached point, also when the floor
+      is newer after a long pause. ``LEAST`` ignores a NULL point.
+    * It only moves ``import_since`` later. A NULL ``import_since`` stays
+      NULL, or the rules step of the guided setup opens again.
+    * ``window_chosen_at`` moves by the same time, and never past now. The
+      window is ``window_chosen_at - import_since``
+      (``window_policy.window_max_days``), so it keeps its length. A NULL
+      stays NULL.
+
+    Each expression reads the old row. Fence:
+    ``tests/unit/test_email_import_true_start_r8.py``."""
+    start = ("GREATEST(import_since,"
+             " LEAST(CAST(:floor AS timestamptz), import_reached_at))")
+    return (
+        "import_since = CASE WHEN import_since IS NULL THEN NULL"
+        f" ELSE {start} END,"
+        " window_chosen_at = CASE"
+        " WHEN import_since IS NULL OR window_chosen_at IS NULL"
+        " THEN window_chosen_at"
+        f" WHEN {start} = import_since THEN window_chosen_at"
+        f" ELSE LEAST(now(), window_chosen_at + ({start} - import_since)) END"
+    )
+
+
 def history_sql(alias: str = "em") -> str:
     """The SQL test that the ``email_messages`` row ``alias`` is history.
 
@@ -230,7 +284,9 @@ def history_cut_sql(alias: str = "ea") -> str:
     that ends at its date writes only the phase, so ``import_since`` is before
     ``import_reached_at``. Each other pair of dates reads as cut: a NULL, and an
     ``import_since`` that a later removal of older mail moved up
-    (``storage.advance_import_since``). The answer is never NULL.
+    (``storage.advance_import_since``). An extend that read nothing after a
+    long pause has the two dates equal (:func:`true_start_sql`), so it reads as
+    cut too, and it did end before its date. The answer is never NULL.
 
     ⚠️ It fails closed in one state that the columns cannot tell apart: a run that
     ended at its date, and then a removal of mail past ``import_reached_at``, has
