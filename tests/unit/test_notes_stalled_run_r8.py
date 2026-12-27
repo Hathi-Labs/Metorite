@@ -161,12 +161,13 @@ async def test_a_dead_run_does_not_hold_the_stream_of_a_ready_meeting(world):  #
 
 
 async def test_an_abandoned_recording_does_not_win(world, spawned):  # noqa: F811
-    """A reload in the middle of a recording leaves a row with no size."""
+    """A reload in the middle of a recording leaves a row with no size. It loses even
+    as the newest row. Of two real recordings, the newest wins."""
     _age(world, timedelta(0), "failed")
     with world.p.admin_engine.begin() as c:
         c.execute(text("UPDATE meeting_recording SET channel = 'mic' WHERE id = CAST(:r AS uuid)"),
                   {"r": world.b["recording"]})
-        for age, size in (("1 hour", 0), ("2 hours", 10)):
+        for age, size in (("-1 minute", 0), ("2 hours", 10)):
             c.execute(text(
                 "INSERT INTO meeting_recording (meeting_id, organization_id, channel, "
                 "artifact_path, mime, byte_size, created_at) VALUES (CAST(:m AS uuid), "
