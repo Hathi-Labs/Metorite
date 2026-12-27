@@ -1321,7 +1321,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **A known limit.** Silence proves no death. With another machine as the target, two agents can work until the old one syncs or writes. Metorite refuses each write of the old agent. Nothing protects its files, and work that it did not push stays on the old machine.
 - **Verify.** `uv run pytest tests/unit/test_forge_silent_r8.py tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_claim_r8.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_forge_server_prompt_fence.py -q`
 - **Fence.** `test_forge_silent_r8.py` (new).
-- **Status (2026-12-27).** FORGE-4c-1 is in build on branch `forge-silent-job`. It ships dark behind `FORGE_ORGS`. FORGE-4c-2 is not built.
+- **Status (2026-12-27).** FORGE-4c-1 is built on branch `forge-silent-job`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-4c-2 is not built.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
 
