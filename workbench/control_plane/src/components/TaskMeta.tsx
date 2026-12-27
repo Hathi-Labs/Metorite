@@ -226,7 +226,7 @@ export function ParentCrumb({
       className={`flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground ${className}`}
     >
       <Icon name="CornerDownRight" className="h-3 w-3 shrink-0" aria-hidden />
-      <span className="truncate">{text}</span>
+      <span data-ux={parent?.hidden ? undefined : "member"} className="truncate">{text}</span>
     </span>
   );
 }

@@ -24,6 +24,7 @@
  * Pure and framework-free. `components/CardFieldValue.tsx` draws the result.
  */
 
+import { TASK_WORDS } from "@/app/tasks/lib/viewTitles";
 import { splitFenced, unfenced } from "@/lib/fencedText";
 
 export type FieldKind =
@@ -39,6 +40,8 @@ export type FieldKind =
   | "minutes"
   | "flag"
   | "words"
+  /** A stored disposition, drawn as its word in `viewTitles.ts` (§9f.4). */
+  | "triage"
   | "markdown";
 
 export interface FieldSpec {
@@ -104,17 +107,19 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "created_at": { label: "Created", kind: "date" },
   // CRX 10f-1 (task 6199): the cards of `crm_add_price` and `crm_change_price`.
   "currency": { label: "Currency" },
-  "current triage": { label: "Your triage now" },
+  "current triage": { label: "Your triage now", kind: "triage" },
   "cycle": { label: "Cycle" },
   "deal": { label: "Deal" },
   "decision": { label: "Decision", kind: "words" },
   "deep_work": { label: "Deep work", kind: "flag" },
+  // PF-1: the card of `defer`. Not "Until", because nothing moves the task on it.
+  "defer date": { label: "Defer date", kind: "date" },
   "delegated_at": { label: "Delegated", kind: "date" },
   "dependency warnings": { label: "Order warnings" },
   "description": { label: "Description" },
   // `file_tasks`: one project the batch files into, its count and its drops.
   "destination N": { label: "Destination" },
-  "disposition": { label: "Triage", kind: "words" },
+  "disposition": { label: "Triage", kind: "triage" },
   "dropped links": { label: "Links dropped" },
   "drops (values with no field in the destination)": { label: "Values dropped" },
   "due": { label: "Due", kind: "date" },
@@ -201,7 +206,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // Task 6102 (CRM-M2j): the card of a pipeline rename.
   "new name": { label: "New name" },
   "next copy": { label: "Next copy" },
-  "next_action": { label: "Next action" },
+  "next_action": { label: TASK_WORDS.toDoFirst },
   // PJM-4: the tasks of a bulk assign that the server will refuse.
   "will fail": { label: "Will fail" },
   // PJM-4: the people whom an assign makes members of the project.

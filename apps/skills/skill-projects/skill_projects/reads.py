@@ -1091,11 +1091,13 @@ async def _personal_home(home: list[str]) -> None:
 #: RSA-2e: the lists of My tasks that ``my_work`` reads by disposition, over the
 #: route of the screen, each with its title in the answer.
 _MY_LISTS: dict[str, tuple[str, str]] = {
-    "next": ("NEXT", "My Next list"),
-    "waiting": ("WAITING", "Waiting on other people"),
-    "someday": ("SOMEDAY", "My Someday list"),
-    "reference": ("REFERENCE", "My Reference list"),
+    "next": ("NEXT", "Next in My tasks"),
+    "waiting": ("WAITING", "Waiting on someone"),
+    "someday": ("SOMEDAY", "Maybe later"),
+    "reference": ("REFERENCE", "Kept as a note"),
 }
+#: The word of each list in the health line, as the screens say it.
+_LIST_WORDS = {"INBOX": "To sort", "NEXT": "My tasks", **{d: t for d, t in _MY_LISTS.values() if d != "NEXT"}}
 _MY_VIEWS = ("assigned", "inbox", *_MY_LISTS, "archived", "health")
 
 
@@ -1104,14 +1106,14 @@ async def _my_health() -> str:
     facts = (await get("/projects/my/health")) or {}
     counts = facts.get("counts") or {}
     # The route counts each task of mine, finished and binned ones too.
-    listed = ", ".join(f"{str(k).lower()} {int(v)}" for k, v in sorted(counts.items())
+    listed = ", ".join(f"{_LIST_WORDS.get(str(k).upper(), str(k).lower())} {int(v)}" for k, v in sorted(counts.items())
                        if str(k).upper() not in ("DONE", "TRASH"))
     return "\n".join([
         "The health of my lists:",
         f"- Open tasks in each list: {listed or 'none'}",
-        f"- Oldest capture in the inbox: {_day(facts.get('oldest_inbox_at')) or 'none'}",
+        f"- Oldest capture in To sort: {_day(facts.get('oldest_inbox_at')) or 'none'}",
         f"- Waiting on another person for more than 5 days: {int(facts.get('stale_waiting') or 0)}",
-        "- My projects with no next action: "
+        "- My projects with no first step: "
         f"{int(facts.get('projects_without_next_action') or 0)}",
     ])
 
@@ -1134,17 +1136,17 @@ async def my_work(
     context: str = "",
 ) -> str:
     """The member's own work. view="assigned" lists tasks assigned to them
-    across every project. view="inbox" lists the member's task inbox: only
-    what they captured, as the app's inbox shows it. view="archived" lists the
+    across every project. view="inbox" lists To sort, the member's task inbox: only
+    what they captured, as the app shows it. view="archived" lists the
     tasks they archived, across projects (ARC-1), as the Archive chip of My
     tasks shows them. To bring one back, use unarchive_task. view="next", "waiting",
     "someday" or "reference" lists that list of My tasks. "waiting" says who each task
     waits on, and since when: "what am I waiting on?". context="@calls" narrows one of
     these four or the inbox. view="health" counts each list, and gives the oldest
-    capture, the old waiting tasks and the projects with no next action. untriaged=true reads the
+    capture, the old waiting tasks and the projects with no first step. untriaged=true reads the
     work assigned to them that they have not planned, with who
     assigned each one. My tasks shows it as New: "what landed on my plate". A ready agent
-    task (D170 amendment) is not here. It shows under Next or Someday. The first line is the member's own date and
+    task (D170 amendment) is not here. It shows under Next or Maybe later. The first line is the member's own date and
     zone. Use this for "what is mine?" and for triage. Never for another
     person's work — use list_tasks with assignee for that."""
     which = "inbox" if untriaged else (view or "assigned").strip().lower()
@@ -1178,7 +1180,7 @@ async def my_work(
         if context:
             params["context"] = context
         payload = await get("/projects/my/inbox", params)
-        title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Someday." if untriaged else "My task inbox"
+        title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Maybe later." if untriaged else "To sort"
         # The personal project is where a private task lives (D53). Named
         # here so "add this to my own list" has an id to land on later.
         # 404 until the member captures their first private task. That is

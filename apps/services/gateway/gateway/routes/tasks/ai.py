@@ -272,7 +272,7 @@ def propose(item: Any, people: list[dict], projects: list[Any],
                     "context": "@computer", "energy": "medium",
                     "confidence": "medium",
                     "rationale": "Needs more than one action — track it as a "
-                                 "project with a next action."}
+                                 "project with a first step."}
         elif _has(t, CALENDAR_HINTS):
             core = {"actionable": True, "disposition": "CALENDAR",
                     "next_action": _draft_next_action(item.title, ctx),
@@ -293,7 +293,7 @@ def propose(item: Any, people: list[dict], projects: list[Any],
                     "time_estimate_mins": 10 if ctx == "@calls"
                     else 20 if ctx == "@errands" else 25,
                     "confidence": "medium",
-                    "rationale": f"Actionable now — a next action for {ctx}."}
+                    "rationale": f"You can do this now — it fits {ctx}."}
 
     # Project auto-match. A PROJECT-classified capture that clearly belongs
     # to an EXISTING active project files there as a next action instead of
@@ -307,7 +307,7 @@ def propose(item: Any, people: list[dict], projects: list[Any],
                 "next_action": _draft_next_action(item.title, ctx),
                 "context": ctx, "energy": "medium", "confidence": "medium",
                 "rationale": "Part of an existing project — filing it there "
-                             "as a next action instead of starting a new one."}
+                             "as a task instead of starting a new one."}
     project = matched or next(
         (p for p in projects if item.project_id and str(p.id) == str(item.project_id)),
         None)
@@ -896,7 +896,7 @@ async def _llm_propose(
                        if data.get("confidence") in ("low", "medium", "high")
                        else "medium"),
         "rationale": str(data.get("rationale") or "").strip()
-        or "Clarified by the assistant.",
+        or "Sorted by the assistant.",
     }
     # Optional cognition fields, validated: outcome (free text), context (only
     # from the USER's own lists — canonicalized, never invented), energy (enum),
@@ -1032,7 +1032,7 @@ def propose_with_llm(
         "disposition": disp,
         "next_action": llm_core.get("next_action") or item.title,
         "confidence": llm_core.get("confidence", "medium"),
-        "rationale": llm_core.get("rationale") or "Clarified by the assistant.",
+        "rationale": llm_core.get("rationale") or "Sorted by the assistant.",
         "clarified_by": "llm",
         # Default complexity to the heuristic's read; the LLM's own value (if it
         # returned one) overwrites this in the copy loop below.
