@@ -1880,6 +1880,8 @@ build time (R1). The file name ends in `agent_box_health_cli_order.sql`.
   journal, because the journal has a limit of 2,000 files.
 - The file holds the organization, so no other organization gets the result. It also
   holds the process id and the start time of the update.
+- The update command saves its word in a second file beside it. So each file has one
+  writer and needs no lock, and a program that died holds up no sync.
 - An order with no valid id cannot be reported. Foreman drops it, with a log line that
   holds no value of the order.
 - **An offline machine.** The route refuses when `foreman_seen_at` is older than
