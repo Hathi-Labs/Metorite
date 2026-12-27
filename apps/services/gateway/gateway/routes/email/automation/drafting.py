@@ -85,6 +85,7 @@ from gateway.routes.email.draft_body import (
     read_live_draft,
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.provider_errors import gmail_draft_error
 from gateway.routes.email.quoting import split_quoted_text
@@ -519,6 +520,10 @@ async def _fetch_reply_memories(
     GLOBAL memories are injected separately via the enriched `about`."""
     sender = (email.get("from") or "").strip().lower()
     domain = sender.split("@")[-1] if "@" in sender else ""
+    if domain in CONSUMER_DOMAINS:
+        # A DOMAIN memory of a free mail host came from one other person. Rows
+        # stored before the list grew stay, so the read leaves them out.
+        domain = ""
     content = f"{email.get('subject', '')} {email.get('body', '')}".lower()[:2000]
     try:
         rows = (await db.execute(text(
@@ -823,13 +828,6 @@ async def _store_ai_draft(
         _log.warning("email.store_ai_draft_failed", error=str(exc)[:160])
 
 
-_PUBLIC_EMAIL_DOMAINS = frozenset({
-    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
-    "yahoo.com", "icloud.com", "me.com", "aol.com", "proton.me",
-    "protonmail.com", "gmx.com", "mail.com", "msn.com",
-})
-
-
 async def _llm_extract_reply_memories(
     incoming: str, draft: str, sent: str,
 ) -> list[dict[str, str]]:
@@ -908,7 +906,7 @@ def _resolve_memory_scope(
     if scope == "SENDER":
         return ("SENDER", sender_email) if sender_email else ("GLOBAL", "")
     if scope == "DOMAIN":
-        if domain and domain not in _PUBLIC_EMAIL_DOMAINS:
+        if domain and domain not in CONSUMER_DOMAINS:
             return ("DOMAIN", domain)
         return ("SENDER", sender_email) if sender_email else ("GLOBAL", "")
     if scope == "TOPIC":

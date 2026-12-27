@@ -146,8 +146,14 @@ Task 6173 (2026-12-26): three more paths follow this rule. The save on close and
 that holds a message of another member. **Fence:**
 `tests/unit/test_private_memory_in_rooms_r8.py`.
 
+**A store that the whole organization reads** (task 6172, 2026-12-26). An agent
+tool writes into it only from a chat with the visibility `org`. This binds
+`save_episode`, `save_agent_memory` and `save_org_memory`. The run boundary states the audience
+(`org_room` of `run_agent_stream`), and each other run reads False. **Fence:**
+`tests/unit/test_chat_episode_audience_r8.py`.
+
 **Background runs are unchanged.** Cron/webhook/reconciler runs have no
-participants and keep their current behaviour, for the reasons
+participants and keep their current behaviour, but for the three shared stores above. The reasons are the ones that
 `executor._integration_authorizer` already documents: starving them on an
 unfamiliar address fails silently. Who may *start* those runs is enforced
 upstream.
