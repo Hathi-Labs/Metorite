@@ -248,3 +248,31 @@ def test_a_red_that_the_cap_cut_before_its_name_blocks(repo, body, code):  # noq
     res = _real(repo, {"tests/test_a.py": body, "tests/test_b.py": more}, PREMERGE_TEST_TIMEOUT="10")
     assert res.returncode == code, res.stdout + res.stderr
     assert ("before pytest named it" in res.stderr) == bool(code)
+
+
+_SLOW_RED = "import time\n\n\ndef test_s():\n    time.sleep(6)\n    assert False\n"
+
+
+@pytest.mark.parametrize(("first", "second", "code"), [
+    # A named red of the first group must not hide the red that the cap cut (review of PR 5196).
+    ("def test_t():\n    assert False\n", _SLOW_RED, 1),
+    # The red of the first group passed its second try, so only the cut group counts.
+    ("import pathlib\n\n\ndef test_t():\n    p = pathlib.Path(__file__ + '.seen')\n    seen = p.exists()\n"
+     "    p.touch()\n    assert seen\n", "import time\n\n\ndef test_s():\n    time.sleep(30)\n", 0),
+])
+def test_only_the_group_that_the_cap_cut_decides(repo, first, second, code):  # noqa: F811
+    res = _real(repo, {"tests/test_a.py": first, "tests/test_b.py": second},
+                PREMERGE_GROUP_SIZE="1", PREMERGE_TEST_TIMEOUT="12")
+    assert res.returncode == code, res.stdout + res.stderr
+    assert ("before pytest named it" in res.stderr) == bool(code)
+    assert ("UNPROVEN. The affected tests passed no verdict" in res.stdout) == (not code)
+
+
+def test_the_words_of_a_dead_worker_in_a_test_are_no_dead_worker(repo):  # noqa: F811
+    """A name or an output can hold them. Here the test is red once, so its id is printed."""
+    body = ("import pathlib\n\nimport pytest\n\n\n@pytest.mark.parametrize('x', ['[gw0] node down: Not properly'])\n"
+            "def test_t(x):\n    print('node down')\n    p = pathlib.Path(__file__ + '.seen')\n    seen = p.exists()\n"
+            "    p.touch()\n    assert seen\n")
+    res = _real(repo, {"tests/test_a.py": body})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "red once." in res.stdout

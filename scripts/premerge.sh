@@ -617,11 +617,17 @@ skipped() {
   said "$1" 'node down|Not properly terminated|crashed|INTERNALERROR|^ERROR' && return 1
   while IFS= read -r f; do [ -z "$f" ] || [ -e "${f%%::*}" ] || return 1; done < "$2"
 }
+# died <byte>: xdist says that a worker is down. The id of a test can hold these words too.
+died() {
+  tail -c "+$(($1 + 1))" "$logs/affected.log" | grep -avE '^(PASSED|RERUN|FAILED|ERROR) ' \
+    | grep -aE '\[gw[0-9]+\] node down' > /dev/null
+}
 phase() {
   split -l "$size" -a 4 "$logs/args$1.txt" "$logs/args$1." || none "split failed in phase $1"
   for g in "$logs/args$1."????; do
-    from=$(wc -c < "$logs/affected.log"); r=0
+    from=$(wc -c < "$logs/affected.log"); r=0; echo "$from" > "$logs/cut_from"
     pytest_group "@$argslogs/${g##*/}" || r=$?
+    rm -f "$logs/cut_from"
     [ "$r" = 5 ] || ran=1
     case $r in
       0) ! said "$from" '(^|[ =])no tests ran' || none "exit 0 and no test ran in ${g##*/}" ;;
@@ -630,7 +636,7 @@ phase() {
         said "$from" '^(FAILED|ERROR) ' || none "exit $r with no test named in ${g##*/}" ;;
       *) none "exit $r in ${g##*/}" ;;
     esac
-    ! said "$from" 'node down|Not properly terminated' || none "a test worker died in ${g##*/}"
+    ! died "$from" || none "a test worker died in ${g##*/}"
   done
 }
 n=$(cat "$logs/first.txt" 2>/dev/null || echo 0); total=$(grep -c . "$logs/sel.txt" || true)
@@ -786,13 +792,6 @@ else
   rc=0; test_t=$SECONDS
   timeout -k 10 "$TEST_TIMEOUT" bash -c "$AFFECTED_CMD" > "$logs/affected.log" 2>&1 || rc=$?
   merged_fail="$(failed_ids "$logs/affected.log")"
-  # Which tests needed the second try. The merge can be the cause of a red that shows sometimes.
-  once="$({ grep -a '^RERUN ' "$logs/affected.log" || true; } | tr -d '\r' | awk '{print $2}' | sed 's/\[.*//' | sort -u)"
-  once="$(comm -23 <(printf '%s\n' "$once") <(printf '%s\n' "$merged_fail"))"
-  if [ -n "$once" ]; then
-    say "red once. These tests were red on the merge result and not red on a second try at once, so they do not block:"
-    printf '  %s\n' $once
-  fi
   if [ "$rc" != 0 ]; then
     keep_logs=1
     # Both print here and not from the trap: merge_bot.sh sends the LAST 3 lines to the
@@ -814,12 +813,22 @@ else
     stage "tests"
     fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory: run premerge again. An exit 5 that comes back means that no file of the group holds a test for this run."
   fi
-  # pytest names a red test only at its end. A run that the cap cut can hold a red with no name,
-  # and the second try makes that run longer (R in the progress line, or F or E).
-  if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ] \
-    && grep -qaE '^[.sxX]*[FER][.sxXFER]*( *\[ *[0-9]+%\])?$' "$logs/affected.log"; then
+  # pytest names a red test only at its end. So the group that the cap cut can hold a red with no
+  # name, and the second try makes that group longer. $logs/cut_from is where its output starts.
+  if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -s "$logs/cut_from" ] \
+    && tail -c "+$(($(cat "$logs/cut_from") + 1))" "$logs/affected.log" > "$logs/cut.log" \
+    && grep -qaE '^([^ ]+ )?[.sxX]*[FER][.sxXFER]*( *\[ *[0-9]+%\])?$|(^| )(FAILED|ERROR|RERUN)( |$)' "$logs/cut.log"; then
+    # shellcheck disable=SC2086
+    [ -z "$merged_fail" ] || printf '  failed in the other groups: %s\n' $merged_fail >&2
     stage "tests"
     fail "a test was red on the merge result, and the run hit ${TEST_TIMEOUT}s before pytest named it. Raise PREMERGE_TEST_TIMEOUT and run premerge again."
+  fi
+  # Which tests needed the second try. The merge can be the cause of a red that shows sometimes.
+  once="$({ grep -a '^RERUN ' "$logs/affected.log" || true; } | tr -d '\r' | awk '{print $2}' | sed 's/\[.*//' | sort -u)"
+  once="$(comm -23 <(printf '%s\n' "$once") <(printf '%s\n' "$merged_fail"))"
+  if [ -n "$once" ]; then
+    say "red once. These tests were red on the merge result and not red on a second try at once, so they do not block:"
+    printf '  %s\n' $once
   fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."
