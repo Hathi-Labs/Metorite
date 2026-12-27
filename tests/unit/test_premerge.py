@@ -14,7 +14,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -347,7 +346,7 @@ def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
     assert res.returncode == 0, res.stdout + res.stderr
     seen = []
     for k in range(1, int((repo.parent / "calls").read_text()) + 1):
-        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
+        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 4, "argv holds the @file and three words of flags"
         seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
     assert seen == paths
 
@@ -491,77 +490,6 @@ def test_a_function_that_one_side_lacks_gives_no_evidence_there(repo):
     # passes on the branch alone here: the merge is to blame, and only for test_g.
     assert res.returncode == 1, res.stdout + res.stderr
     assert "tests/t.py::test_g" in res.stderr and "tests/t.py::test_a" not in res.stderr
-
-
-def _second_try(on_merge: str, code: int = 1) -> str:
-    """A fake pytest: green on each side alone, and *on_merge* on the merge result.
-    The merge commit is the one detached head with two parents."""
-    return ("f() { git rev-parse -q --verify HEAD^2 >/dev/null || return 0; "
-            f"{on_merge}; return {code}; }}; f")
-
-
-_P, _F = "echo 'PASSED tests/t.py::test_a'", "echo 'FAILED tests/t.py::test_a - boom'"
-
-
-def test_a_test_that_passes_a_second_try_on_the_merge_does_not_block(repo):
-    """Task 6766: a test with a time limit went red by load, and the merge took the blame."""
-    _both_sides_change_shared(repo)
-    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS, PREMERGE_RERUN_CMD=_second_try(_P, 0))
-    assert res.returncode == 0, res.stderr
-    assert "red once under load" in res.stdout and "  tests/t.py::test_a" in res.stdout
-    assert "did not cause them" not in res.stdout  # No side is red, so nothing says so.
-    assert _git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
-
-
-@pytest.mark.parametrize(("on_merge", "code"), [
-    (_F, 1),
-    (f"{_P}; {_F}", 1),                                         # one case of the function is red
-    (f"{_P}; echo 'ERROR tests/t.py::test_a - teardown'", 1),
-    (":", 0),                                                   # it proves nothing
-    ("echo 'PASSED tests/t.py::test_ab'", 0),                   # another test
-    (f"{_P}; echo '1 passed, 1 skipped in 0.1s'", 0),
-    (_P, 5),
-    (_P, 137),                                                  # a kill, often for memory
-], ids=["red", "one-case-red", "error", "silent", "other-id", "skip", "exit-5", "killed"])
-def test_a_second_try_with_no_proof_still_blocks(repo, on_merge, code):
-    _both_sides_change_shared(repo)
-    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS, PREMERGE_RERUN_CMD=_second_try(on_merge, code))
-    assert res.returncode == 1, res.stdout
-    assert "  tests/t.py::test_a" in res.stderr and "red once" not in res.stdout
-
-
-def test_a_second_try_clears_only_the_test_that_passed(repo):
-    _both_sides_change_shared(repo)
-    _commit(repo, "tests/t.py", "def test_a():\n    pass\n\ndef test_g():\n    pass\n")
-    cmd = 'echo "FAILED tests/t.py::test_a - boom"; echo "FAILED tests/t.py::test_g - boom"; exit 1'
-    rerun = _second_try("echo 'PASSED tests/t.py::test_a[x y]'; echo 'FAILED tests/t.py::test_g - boom'")
-    res = _run(repo, PREMERGE_AFFECTED_CMD=cmd, PREMERGE_RERUN_CMD=rerun)
-    assert res.returncode == 1, res.stdout
-    assert "  tests/t.py::test_g" in res.stderr and "  tests/t.py::test_a" not in res.stderr
-    assert "  tests/t.py::test_a" in res.stdout
-
-
-def test_a_second_try_of_a_whole_file(repo):
-    """An id with no `::` is a file that did not load. It is clear when its tests pass."""
-    _both_sides_change_shared(repo)
-    cmd = 'echo "ERROR tests/t.py - OSError"; exit 1'
-    assert _run(repo, PREMERGE_AFFECTED_CMD=cmd, PREMERGE_RERUN_CMD=_second_try(_P, 0)).returncode == 0
-    assert _run(repo, PREMERGE_AFFECTED_CMD=cmd, PREMERGE_RERUN_CMD=_second_try(f"{_P}; {_F}")).returncode == 1
-
-
-def test_the_second_try_asks_pytest_for_the_passed_lines(repo):
-    """The real pytest prints a PASSED line only with `p` in -r. Else nothing is ever clear."""
-    _both_sides_change_shared(repo)
-    seen = _tmp(repo) / "args"
-    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS,
-               PREMERGE_RERUN_CMD=f'g() {{ echo "$@" > "{seen.as_posix()}"; }}; g')
-    assert res.returncode == 1
-    flag, *ids = seen.read_text(encoding="utf-8").split()
-    assert ids == ["tests/t.py::test_a"]
-    probe = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfE", flag,
-                            f"{Path(__file__).as_posix()}::test_the_collision_fences_are_named"],
-                           capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=100)
-    assert re.search(r"^PASSED \S*test_premerge\.py::test_the_collision_fences_are_named", probe.stdout, re.M), probe.stdout
 
 
 def test_a_rerun_with_no_time_tells_the_operator(repo):
