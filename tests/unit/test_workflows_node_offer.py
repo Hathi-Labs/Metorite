@@ -604,11 +604,11 @@ async def _copies_link(monkeypatch, case: dict[str, Any]) -> bool:
             SimpleNamespace(id="p"), False, source, None).refuse(None, [source_key])
         found = await reader._fit(None, "job", SimpleNamespace(name="Claims"), source, {
             source_key: [value] if source.fields[0].many else value})
-        card = record_write._Card(None, "a@b.test", "p", [], found)
-        [line] = await record_write._value_lines(card, target, found.data, change=False)
-        return found.refused_link() is None and "`Acme`" in line and rid not in line
     except park.ParkRefused:
-        return False
+        return False  # before the CRM is asked. A refusal of the card itself fails the test.
+    card = record_write._Card(None, "a@b.test", "p", [], found)
+    [line] = await record_write._value_lines(card, target, found.data, change=False)
+    return found.refused_link() is None and "`Acme`" in line and rid not in line
 
 
 async def test_the_picker_offers_a_link_exactly_when_the_gateway_copies_it(monkeypatch) -> None:
