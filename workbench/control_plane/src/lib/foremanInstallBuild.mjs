@@ -93,7 +93,7 @@ export function buildForemanInstall({ files, sh, ps1, boot, appHost }) {
   return {
     "install.sh": `${[
       "#!/usr/bin/env bash",
-      `# bash <(curl -fsSL https://${appHost}/foreman/install.sh)`,
+      `# bash <(curl --proto '=https' -fsSL https://${appHost}/foreman/install.sh)`,
       "foreman_install_main() {",
       fill(dropCommentLines(sh), slots),
       "}",

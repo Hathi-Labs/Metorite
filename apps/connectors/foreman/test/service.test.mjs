@@ -8,7 +8,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { FOREMAN, sleep, until, WIN } from './helpers.mjs';
 import { saveConnection, saveRunner } from '../src/connection.mjs';
-import { installService, LABEL, noteService, serviceCommand, serviceStatus, uninstallService, UNIT } from '../src/service.mjs';
+import { installService, LABEL, noteService, serviceCommand, serviceHome, serviceStatus, uninstallService, UNIT } from '../src/service.mjs';
 import { allowFolder, saveCopy, serviceFile } from '../src/store.mjs';
 import { connectCommand } from '../src/connect.mjs';
 import { alive, procStart } from '../src/tree.mjs';
@@ -384,6 +384,33 @@ for (const p of ['linux', 'darwin']) {
     assert.throws(() => installService(o), /did not make the file/);
     uninstallService(o);
     assert.deepEqual(tree(home), was);
+  }));
+}
+
+each('the Foreman home of the service comes back from its own files', (p, { root, home, o }) => {
+  assert.equal(serviceHome(o), null);
+  installService(o);
+  assert.equal(serviceHome(o), path.join(home, '.metorite', 'foreman'));
+  const other = path.join(root, p === 'win32' ? "ot'her & <$x>" : "ot'her & 100% <$x> \\ &amp;");
+  installService({ ...o, env: { ...o.env, FOREMAN_HOME: other } });
+  assert.equal(serviceHome(o), other);
+});
+
+for (const p of ['linux', 'darwin']) {
+  test(`${p}: the unit gets the name of Node on the PATH, so an upgrade that moves its real file does not break it`, { skip }, () => world(p, ({ root, bin, o }) => {
+    const cellar = path.join(root, 'Cellar', '22.1.0');
+    fs.mkdirSync(cellar, { recursive: true });
+    const real = path.join(cellar, 'node');
+    fs.writeFileSync(real, '');
+    const text = () => fs.readFileSync(installService({ ...o, node: real }).files[0], 'utf8');
+    assert.ok(text().includes(real), 'with no such name, the real path');
+    fs.writeFileSync(path.join(bin, 'node'), '');
+    assert.ok(text().includes(real), 'another Node on the PATH is not taken');
+    fs.rmSync(path.join(bin, 'node'));
+    fs.symlinkSync(real, path.join(bin, 'node'));
+    const t = text();
+    assert.ok(!t.includes(real));
+    assert.ok(t.includes(p === 'linux' ? `ExecStart="${path.join(bin, 'node').replace('%', '%%')}" ` : `<string>${path.join(bin, 'node')}</string>`), t);
   }));
 }
 

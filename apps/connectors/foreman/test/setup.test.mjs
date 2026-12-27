@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { FOREMAN, WIN } from './helpers.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { plan } from '../src/screen/desktop.mjs';
-import { installService, UNIT, LABEL } from '../src/service.mjs';
+import { installService, serviceHome, UNIT, LABEL } from '../src/service.mjs';
 import { install, uninstall, uninstallCommand } from '../src/setup.mjs';
 import { allowFolder, saveCopy } from '../src/store.mjs';
 
@@ -124,13 +124,43 @@ test('the command on Linux and macOS runs the program with its arguments', { ski
   assert.deepEqual(JSON.parse(r.stdout), { allowed: [], commands: [] }, r.stderr);
 }));
 
-test('the command on Windows is plain ASCII, and an uninstall can delete it while it runs', { skip }, () => world('win32', async ({ root, base, o }) => {
-  const text = async (node) => { await install({ ...o, run: (cmd, args, x) => o.run(cmd === node ? '/opt/n ode/node' : cmd, args, x), node, from: program(root) }); return fs.readFileSync(path.join(base, 'bin', 'foreman.cmd'), 'utf8').split('\r\n'); };
-  const [rem, line, end] = await text('C:\\Program Files\\nodejs\\100%\\node.exe');
-  assert.match(rem, /^@rem /);
-  assert.equal(line, '@"C:\\Program Files\\nodejs\\100%%\\node.exe" "%LOCALAPPDATA%\\MetoriteForeman\\app\\foreman.mjs" %* & exit /b');
-  assert.equal(end, '');
-  assert.match((await text('C:\\Users\\Zoë\\node.exe'))[1], /^@"node\.exe" /);
+test('the command on Linux and macOS works after Node moves, and says what to do with no Node', { skip }, () => world('linux', async ({ root, home, state, base, o }) => {
+  const old = path.join(root, '22.1.0', 'node'); // as Homebrew and nvm name it
+  fs.mkdirSync(path.dirname(old));
+  fs.symlinkSync(process.execPath, old);
+  const io = { ...o, run: (cmd, args, x) => o.run(cmd === old ? '/opt/n ode/node' : cmd, args, x), node: old };
+  await install({ ...io, from: program(root) });
+  const now = path.join(root, 'new');
+  fs.mkdirSync(now);
+  const go = (PATH) => spawnSync(path.join(home, '.local', 'bin', 'foreman'), ['allow', '--list', '--json'], { env: { PATH, HOME: home, FOREMAN_HOME: state }, encoding: 'utf8', timeout: 30000 });
+  assert.equal(go(now).status, 0);
+  fs.rmSync(path.dirname(old), { recursive: true }); // the upgrade
+  const none = go(now);
+  assert.deepEqual([none.status, none.stdout], [1, '']);
+  assert.equal(none.stderr, "Foreman did not find Node. Install Node 20 or newer, open a new terminal, then run the install command again: bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)\n");
+  fs.symlinkSync(process.execPath, path.join(now, 'node'));
+  assert.deepEqual(JSON.parse(go(now).stdout), { allowed: [], commands: [] });
+  assert.ok(fs.existsSync(base));
+}));
+
+test('the command on Windows is plain ASCII, finds a moved Node on the PATH alone, and an uninstall can delete it while it runs', { skip }, () => world('win32', async ({ root, base, o }) => {
+  const env = { ...o.env, USERPROFILE: 'C:\\Users\\Zoë' };
+  const text = async (node) => { await install({ ...o, env, run: (cmd, args, x) => o.run(cmd === node ? '/opt/n ode/node' : cmd, args, x), node, from: program(root) }); return fs.readFileSync(path.join(base, 'bin', 'foreman.cmd'), 'utf8'); };
+  const saved = (t) => /^@set "FOREMAN_NODE=(.*)"\r$/m.exec(t)[1];
+  const plain = await text('C:\\Program Files\\nodejs\\100%\\node.exe');
+  assert.equal(saved(plain), 'C:\\Program Files\\nodejs\\100%%\\node.exe');
+  const mine = await text('c:\\users\\zoë\\100%\\node.exe');
+  assert.equal(saved(mine), '%USERPROFILE%\\100%%\\node.exe');
+  const other = await text('D:\\Zoë\\node.exe');
+  assert.equal(saved(other), '', 'no path that cmd.exe would read wrong');
+  for (const t of [plain, mine, other]) {
+    assert.match(t, /^[\x20-\x7e\r\n]+$/);
+    const lines = t.split('\r\n');
+    // cmd.exe looks in the current folder first for a bare name, and an agent can write there.
+    for (const l of lines) assert.ok(!/node\.exe/.test(l) || /^@set "FOREMAN_NODE=|^@if not exist "%FOREMAN_NODE%" for %%i in \(node\.exe\) do @set "FOREMAN_NODE=%%~\$PATH:i"$/.test(l), l);
+    assert.match(lines[4], /^@if not defined FOREMAN_NODE \(>&2 echo Foreman did not find Node\. .*: irm https:\/\/app\.metorite\.com\/foreman\/install\.ps1 \^\| iex& exit \/b 1\)$/);
+    assert.deepEqual(lines.slice(5), ['@"%FOREMAN_NODE%" "%LOCALAPPDATA%\\MetoriteForeman\\app\\foreman.mjs" %* & exit /b', '']);
+  }
 }));
 
 each('A8 install and uninstall refuse an administrator, a root user and an agent, and change nothing', async (p, { root, home, m, o }) => {
@@ -229,12 +259,63 @@ test('uninstall from a checkout or an npm install never deletes that program, an
   assert.match(said, /did not come from the install command.*npm uninstall -g metorite-foreman/);
 }));
 
-test('uninstall waits for agents that work, and removes nothing', { skip }, () => world('linux', async ({ root, home, state, m, o }) => {
-  await install({ ...o, from: program(root) });
+const job = (state, folder) => {
   const dir = path.join(state, 'jobs', 'aaaaaaaa');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id: 'aaaaaaaa', agent: 'claude', folder: root, status: 'running', turn: 1, startedAt: new Date().toISOString() }));
+  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id: 'aaaaaaaa', agent: 'claude', folder, status: 'running', turn: 1, startedAt: new Date().toISOString() }));
   fs.writeFileSync(path.join(dir, 'heartbeat.1'), '');
+};
+
+for (const p of ['linux', 'darwin', 'win32']) {
+  test(`${p}: uninstall refuses when the service uses another Foreman home, and names it`, { skip }, () => world(p, async ({ root, home, base, m, o }) => {
+    await install({ ...o, from: program(root) });
+    // A path with a quote cannot go into a unit, so this home has the other signs.
+    const dir = path.join(root, "ot'her & 100% <ho$me>");
+    fs.mkdirSync(dir);
+    if (p === 'win32') {
+      fs.mkdirSync(path.join(base, 'service'));
+      fs.writeFileSync(path.join(base, 'service', 'service-aaaaaaaa.vbs'), `\ufeff' x\r\nenv("FOREMAN_HOME") = "${dir}"\r\nenv("X") = own\r\n`, 'utf16le');
+      m.known = true;
+    } else installService({ ...o, find: () => 'x', env: { ...o.env, FOREMAN_HOME: dir } });
+    assert.equal(serviceHome(o), dir);
+    const was = files(home);
+    m.sys.length = 0;
+    await assert.rejects(uninstall(o), (e) => e.message.includes(`The service uses the Foreman home "${dir}"`) && /Foreman removed nothing\. Set FOREMAN_HOME to/.test(e.message));
+    assert.deepEqual(files(home), was);
+    assert.equal(m.known, true);
+    job(dir, root); // an agent of that home uses this program too
+    await assert.rejects(uninstall(o), (e) => e.message.startsWith('Agents still work') && e.message.includes(`"${dir}"`));
+    fs.rmSync(path.join(dir, 'jobs'), { recursive: true });
+    const mine = process.env.FOREMAN_HOME;
+    process.env.FOREMAN_HOME = dir; // what the sentence says
+    try {
+      saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box' });
+      let said = '';
+      await uninstallCommand((d, t) => { said = t; }, o);
+      assert.match(said, /^Removed from this machine: the service, one token, the program\./);
+      assert.ok(said.includes(`A token stays in another Foreman home: ${mine}.`), said);
+    } finally { process.env.FOREMAN_HOME = mine; }
+    assert.ok(hasRunner(), 'and it does');
+  }));
+}
+
+test('uninstall says only what it removed', { skip }, () => world('linux', async ({ root, state, o }) => {
+  const said = async () => { let t = ''; await uninstallCommand((d, x) => { t = x; }, o); return t; };
+  await install({ ...o, from: program(root) });
+  for (const f of ['connection.json', 'connection-runner.json']) fs.rmSync(path.join(state, f)); // they went to another home, or a disconnect came first
+  const none = await said();
+  assert.match(none, /^Removed from this machine: the program\.\nNo token was in /);
+  assert.ok(none.includes(state) && none.includes('another FOREMAN_HOME'));
+  assert.doesNotMatch(none, /both tokens|one token|the service/);
+  await install({ ...o, from: program(root) });
+  installService({ ...o, find: () => 'x' });
+  assert.match(await said(), /^Removed from this machine: the service, both tokens, the program\.\nTo end a token itself, revoke it/);
+  assert.match(await said(), /^Nothing of Metorite Foreman was set up here\./);
+}));
+
+test('uninstall waits for agents that work, and removes nothing', { skip }, () => world('linux', async ({ root, home, state, m, o }) => {
+  await install({ ...o, from: program(root) });
+  job(state, root);
   const was = files(home);
   m.sys.length = 0;
   await assert.rejects(uninstall(o), /Agents still work on this machine, so Foreman removed nothing/);
@@ -252,12 +333,17 @@ test('a service that does not stop keeps the tokens and the program, so the comm
   assert.ok(!fs.existsSync(base));
 }));
 
-test('a test that gives no runner is refused, and foreman uninstall takes no other word', () => {
+test('a test that gives no runner is refused, and foreman uninstall takes only --json', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-setup-'));
   try {
     const run = (...args) => spawnSync(process.execPath, [FOREMAN, ...args], { env: { ...process.env, HOME: home, USERPROFILE: home, FOREMAN_HOME: path.join(home, 's'), FOREMAN_TEST: '1' }, encoding: 'utf8', timeout: 30000 });
     assert.match(run('uninstall').stderr, /A test must give its own command runner/);
-    assert.match(run('uninstall', 'x').stderr, /Give nothing after/);
+    assert.match(run('uninstall', '--json').stdout, /A test must give its own command runner/, 'it goes on to the uninstall');
+    for (const more of [['x'], ['--dry-run'], ['--force'], ['--status'], ['-n'], ['--from', 'x'], ['--json', '--dry-run'], ['--json=1'], ['--']]) {
+      const r = run('uninstall', ...more);
+      assert.match(r.stdout + r.stderr, /Give nothing but --json with \\?"foreman uninstall\\?"\. Foreman removed nothing\./, more.join(' '));
+      assert.equal(r.status, 1);
+    }
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 

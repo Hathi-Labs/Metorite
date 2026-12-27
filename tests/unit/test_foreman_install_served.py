@@ -289,8 +289,18 @@ def test_the_one_command_installs_and_one_command_removes(box: _Machine, shell: 
     assert (rc, box.unused) == (0, 0), out
     assert _HIDDEN not in out
 
+    # Another terminal removes it: its Foreman home is not the one of the install.
+    rc, out = box.tty([str(box.command), "uninstall"], [], FOREMAN_HOME=str(box.tmp / "other"))
+    assert rc == 1, out
+    assert f'The service uses the Foreman home "{state}"' in out
+    rc, out = box.tty([str(box.command), "uninstall", "--dry-run"], [])
+    assert rc == 1 and "Foreman removed nothing." in out
+    for stays in (unit, box.command, *tokens):
+        assert stays.exists(), stays
+
     rc, out = box.tty([str(box.command), "uninstall"], [])
     assert rc == 0, out
+    assert "Removed from this machine: the service, both tokens, the program." in out
     for gone in (unit, box.share, box.command, *tokens):
         assert not gone.exists(), gone
     assert "RUN systemctl --user disable --now metorite-foreman-watch.service" in box.spied()

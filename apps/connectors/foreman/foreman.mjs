@@ -190,7 +190,7 @@ export async function main(argv) {
     }
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
     case 'service': return serviceCommand(rest, out);
-    case 'uninstall': if (rest.length) throw new Error('Give nothing after "foreman uninstall".'); return uninstallCommand(out);
+    case 'uninstall': if (rest.length || argv.some((a) => a !== 'uninstall' && a !== '--json')) throw new Error('Give nothing but --json with "foreman uninstall". Foreman removed nothing.'); return uninstallCommand(out);
     case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);
   }

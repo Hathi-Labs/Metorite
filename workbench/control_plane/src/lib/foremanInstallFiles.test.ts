@@ -61,7 +61,7 @@ describe("a download that stops early runs nothing", () => {
   it("holds the whole bash body in one function, and turns the trace off before the call", async () => {
     const lines = (await text("install.sh")).split("\n");
     expect(lines[0]).toBe("#!/usr/bin/env bash");
-    expect(lines[1]).toMatch(/^# bash <\(curl -fsSL https:\/\/app\.metorite\.com\/foreman\/install\.sh\)$/);
+    expect(lines[1]).toMatch(/^# bash <\(curl --proto '=https' -fsSL https:\/\/app\.metorite\.com\/foreman\/install\.sh\)$/);
     expect(lines[2]).toBe("foreman_install_main() {");
     expect(lines.slice(-4)).toEqual(["}", "{ set +x; } 2>/dev/null", '{ foreman_install_main "$@"; }', ""]);
   });

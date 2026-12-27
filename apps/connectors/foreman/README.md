@@ -16,7 +16,7 @@ FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built 
 
 Run one command in your own terminal, as an ordinary user.
 
-- Linux and macOS: `bash <(curl -fsSL https://app.metorite.com/foreman/install.sh)`
+- Linux and macOS: `bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)`
 - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
 
 1. The command downloads Foreman and checks it. A file that is not complete installs nothing.
@@ -26,6 +26,7 @@ Run one command in your own terminal, as an ordinary user.
 
 - To update Foreman, run the same command again. Press Enter to keep your sign-in.
 - To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
+- If you installed with another `FOREMAN_HOME`, set it again before `foreman uninstall`. Foreman refuses when the service uses another home, and it names that home.
 - `foreman uninstall` refuses while an agent works. Run `foreman stop --all` first. That command also closes the sessions that are still open.
 - The program is in `~/.local/share/metorite-foreman/app`. On Windows it is in `%LOCALAPPDATA%\MetoriteForeman\app`. No agent may work there.
 - When your terminal does not find `foreman`, use the full path that the installer prints.
@@ -104,7 +105,7 @@ Before you install it, run `foreman connect` and `foreman connect --runner`. For
 - **Before `foreman disconnect`, run `foreman service uninstall`.** A disconnect leaves the service, which then starts no agent.
 - Close each `foreman watch` in a terminal before the install. Foreman refuses the install while one runs the sync.
 - Foreman leaves some folders out of the PATH of the service, and it names them. They are allowed folders, copies of projects, the Foreman home, and on Linux and macOS folders that each user can write.
-- The unit keeps the PATH of the terminal where you ran the install. Run the install again after you move `node`, `claude` or `git`.
+- The unit keeps the PATH of the terminal where you ran the install. Run the install again after you move `node`, `claude` or `git`. A new Node version of nvm moves `node`. An upgrade by Homebrew does not.
 - The unit holds no token and no key. So sign in to Claude Code with its own login, and not with an environment value. An SSH agent of your terminal does not reach the service.
 - After `foreman update`, the watcher that runs keeps the old program. To start the new one now, run `foreman service uninstall` and then `foreman service install`.
 - `foreman watch --off` stops new agents, and the service stays.

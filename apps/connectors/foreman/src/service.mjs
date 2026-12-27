@@ -121,6 +121,17 @@ function pathOf(c) {
 }
 const leftText = (left) => `Foreman left out these folders of the PATH, because an agent or another person can put a program there: ${left.join(', ')}.`;
 
+/**
+ * The Node of the unit. The real path of a Homebrew Node has the version in it, and an upgrade deletes it. So the unit
+ * gets the name on the PATH that leads to this same Node, when there is one. @param {Ctx} c
+ */
+function nodeOf(c) {
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
+  const mine = real(c.node);
+  const name = c.platform === 'win32' ? 'node.exe' : 'node';
+  return (mine && c.path.dirs.map((d) => path.join(d, name)).find((p) => real(p) === mine)) || c.node;
+}
+
 /** The environment of the unit: folders only. @param {Ctx} c */
 function envOf(c) {
   /** @type {[string,string][]} */ const out = [];
@@ -162,7 +173,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-ExecStart=${q(plainPath(c, c.node))} ${word(c.foreman)} watch
+ExecStart=${q(plainPath(c, nodeOf(c)))} ${word(c.foreman)} watch
 ${[['PATH', c.path.dirs.join(':')], ...envOf(c)].map(([k, v]) => `Environment=${q(`${k}=${v}`)}`).join('\n')}
 Restart=always
 RestartSec=${AGAIN_S}
@@ -213,7 +224,7 @@ function mac(c) {
 <!-- ${MADE} -->
 <plist version="1.0"><dict>
 <key>Label</key>${s(LABEL)}
-<key>ProgramArguments</key><array>${s(plainPath(c, c.node))}${s(plainPath(c, c.foreman))}${s('watch')}</array>
+<key>ProgramArguments</key><array>${s(plainPath(c, nodeOf(c)))}${s(plainPath(c, c.foreman))}${s('watch')}</array>
 <key>EnvironmentVariables</key><dict>${[['PATH', c.path.dirs.join(':')], ...envOf(c)].map(([k, v]) => `<key>${k}</key>${s(v)}`).join('')}</dict>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
@@ -279,7 +290,7 @@ ${c.path.dirs.map((d) => `p = p & ${vbs(`${d};`)}`).join('\n')}
 env("PATH") = p
 ${envOf(c).map(([k, v]) => `env("${k}") = ${vbs(v)}\n`).join('')}env("${SERVICE_ENV}") = own
 Do While files.FileExists(own)
-sh.Run ${vbs(`"${plainPath(c, c.node)}" "${plainPath(c, c.foreman)}" watch`)}, 0, True
+sh.Run ${vbs(`"${plainPath(c, nodeOf(c))}" "${plainPath(c, c.foreman)}" watch`)}, 0, True
 If Not files.FileExists(own) Then Exit Do
 WScript.Sleep ${AGAIN_S * 1000}
 Loop
@@ -400,6 +411,22 @@ export function uninstallService(o = {}) {
   if (there) s.stop();
   drop(serviceFile());
   return { platform: c.platform, there, removed };
+}
+
+/**
+ * The Foreman home of the service, from its own files: the watcher works there, whatever this terminal says. Null with
+ * no file of ours. The three patterns undo the quoting of the three `texts`.
+ * @param {Parameters<typeof context>[0]} [o] @returns {string|null}
+ */
+export function serviceHome(o = {}) {
+  const c = context(o);
+  const file = systemOf(c).files()[0];
+  const t = file && (c.platform !== 'win32' || file.endsWith('.vbs')) && read(file)?.toString(c.platform === 'win32' ? 'utf16le' : 'utf8');
+  if (!t) return null;
+  const at = c.platform === 'linux' ? /^Environment="FOREMAN_HOME=(.*)"$/m.exec(t)?.[1].replace(/\\(.)/g, '$1').replace(/%%/g, '%')
+    : c.platform === 'darwin' ? /<key>FOREMAN_HOME<\/key><string>(.*?)<\/string>/.exec(t)?.[1].replace(/&(lt|gt|quot|apos|amp);/g, (_, n) => ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[n]))
+      : /^env\("FOREMAN_HOME"\) = "(.*)"\r?$/m.exec(t)?.[1].replace(/""/g, '"');
+  return at || path.join(c.home, '.metorite', 'foreman');
 }
 
 /** @param {Parameters<typeof context>[0]} [o] */

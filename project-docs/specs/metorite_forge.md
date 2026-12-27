@@ -1222,7 +1222,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8a, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`
 - **FORGE-8b, status (2026-12-27).** Built on branch `forge8b-install`, not merged. It adds no server API and no migration.
 - **FORGE-8b, scope.** The app host serves three fixed files. `/foreman/install.sh` is for Linux and macOS, `/foreman/install.ps1` is for Windows, and `/foreman/bundle.json` is the program. No package registry holds the Foreman.
-  - Linux and macOS: `bash <(curl -fsSL https://app.metorite.com/foreman/install.sh)`
+  - Linux and macOS: `bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)`
   - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
   - To remove all of it: `foreman uninstall`
 - **FORGE-8b, the flag.** `FORGE_INSTALL_ENABLED=true` on the workbench opens the three paths. It is off by default, and then each path answers 404. `next build` bakes the files, so `proxy.ts` reads the flag at each request. A flip needs a restart and no rebuild. It is one flag for the deployment, because a terminal has no session and so no organization. The dialog of FORGE-8d stays behind `FORGE_ORGS`.
@@ -1232,13 +1232,14 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **A3, the tokens.** `foreman connect` and `foreman connect --runner` ask for them at hidden prompts. No token is in an argument, an environment value or an output, also under `bash -x`.
   - **A4, Node.** Without Node 20 or newer, the installer stops with one sentence.
   - **A5, the service.** It runs `foreman service install`. Then it names the one step that is left: `foreman allow` with the folder and its project.
-  - **A6, the removal.** `foreman uninstall` removes the service, the entries of `foreman app install`, both tokens and the program. The copies of projects, the settings and the records of jobs stay. It refuses while an agent works.
+  - **A6, the removal.** `foreman uninstall` removes the service, the entries of `foreman app install`, both tokens and the program. The copies of projects, the settings and the records of jobs stay. It refuses while an agent works, in each Foreman home that it knows. It also refuses when the service uses another home, and it names that home. The output says only what it really removed. It takes no argument but `--json`.
   - **A7, the brand.** A brand gets the files only when its MCP address is the one in the program. So the Aroh host answers 404. The name of the program for Aroh waits for the owner (Q1).
   - **A8, the person.** The installer and the removal refuse root, an administrator and a coding agent.
   - **A9, dark.** With the flag off, each path answers 404, also for a member and in another encoding of the path. Fence: `proxy.test.ts`.
+- **FORGE-8b, Node.** Homebrew and nvm put the version in the path of Node. So the command `foreman` looks for Node on the PATH when the saved one is gone. With no Node, it names the install command. The service uses the name on the PATH that leads to this Node, so an upgrade by Homebrew does not break it.
 - **FORGE-8b, the place.** The program is in `~/.local/share/metorite-foreman/app`, or in `%LOCALAPPDATA%\MetoriteForeman\app` on Windows. No agent may work there. The same command installs a newer version, and it can keep the sign-in.
 - **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.
-- **FORGE-8b, known limits.** No real Windows and no real macOS ran it. A deploy between the two downloads gives a sha256 that differs, and then the person runs the command again.
+- **FORGE-8b, known limits.** No real Windows and no real macOS ran it. With nvm, the folder on the PATH has the version too. So after nvm deletes that Node, the service does not start. Run `foreman service install` again then. A deploy between the two downloads gives a sha256 that differs, and then the person runs the command again.
 - **FORGE-8b, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`, `uv run pytest tests/unit/test_foreman_install_served.py -q`, and `cd workbench/control_plane && npx vitest run src/lib/foremanInstallFiles.test.ts src/proxy.test.ts`
 
 **FORGE-9 · "Ask an agent" starts the agent.**
