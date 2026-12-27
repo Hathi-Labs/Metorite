@@ -257,7 +257,7 @@ export const MAIL_HISTORY_COPY = {
     `This passes the ${limit} limit. The import stops when the mailbox is full.`,
   long: "A longer window can use more AI credits.",
   noRules:
-    "Imported older mail runs no rules until you ask. If Insights is on for this mailbox, it reads this mail too, and that can use AI credits. To sort it, use Process past emails.",
+    "Imported older mail runs no rules until you ask. If Insights is on for this mailbox, it reads this mail too, and that can use AI credits. To sort this mail, use Process past emails.",
   processPast: "Process past emails",
   confirm: "Import older mail",
   cancel: "Cancel",
