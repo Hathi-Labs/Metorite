@@ -109,6 +109,7 @@ from acb_skills.attachment_text import (
     Extracted,
     FontsRefused,
     ReaderBusy,
+    ReaderGaveUp,
     ReaderStopped,
     text_state,
     too_large_sentence,
@@ -539,19 +540,23 @@ async def _await_parse(
     try:
         return await asyncio.wait_for(asyncio.shield(future), wait)
     except AttachmentRefused as exc:
-        return _OcrMayRead(exc) if isinstance(exc, FontsRefused) else str(exc)
+        if isinstance(exc, FontsRefused):
+            return _OcrMayRead(exc)
+        # The limit of the child and the kill both say this one sentence.
+        said = str(exc)
+        return ReaderGaveUp(said) if said == attachment_text._TOO_SLOW else said
     except ReaderUnavailable as exc:
         # No fault of the file: the next read can work, so no caller keeps it.
         return (ReaderStopped if isinstance(exc, ReaderEnded) else ReaderBusy)(exc)
     except TimeoutError:
         # The slot stays held until the worker ends.
-        return (
+        return ReaderGaveUp(
             "Reading this file took too long, so I stopped. Try again in a minute, "
             "or attach a shorter file."
         )
     except Exception as exc:  # a bug here is a refusal, never a crash
         _log.warning("attachment.parse_failed", kind=suffix, error=type(exc).__name__)
-        return "The file could not be read. Attach a PDF or a text copy of it."
+        return ReaderGaveUp("The file could not be read. Attach a PDF or a text copy of it.")
 
 
 def _render(name: str, got: Extracted, offset: int) -> str:
