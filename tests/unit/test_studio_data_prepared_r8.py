@@ -672,6 +672,50 @@ def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(w
         "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
 
 
+def test_r8_the_read_counts_the_version_that_the_org_has_now(world) -> None:  # noqa: F811
+    """BRAIN-9e. The live version gives a field that the version of the org does not. The press moves
+    the org, so its other apps get the field then. Mutation: ``_land`` gives no installs to
+    ``_newly_given`` -> red."""
+    gives = [{"object": "invoice", "fields": ["title"], "copy": True}]
+
+    async def go() -> Any:
+        await _install(world, "org")
+        _ok(await _publish(world, await _draft(world, lambda d: d.update(exports=gives)), None))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: d.update(exports=gives, name="Next"))
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        return _ok(await _read(world, bid))
+
+    assert _run(world, go)["sync"] == {
+        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
+
+
+def test_r8_no_copy_stops_when_only_the_version_of_the_org_had_the_mark(world) -> None:  # noqa: F811
+    """BRAIN-9e. The live version has no mark, so no copy works. The mark of the version that the org
+    has opens nothing alone. Mutation: ``effect`` asks each version of *before* -> red."""
+    def gives(*fields: str, **mark: bool) -> Any:
+        def change(d: Any) -> None:
+            [own] = [o["fields"] for o in d["objects"] if o["name"] == "invoice"]
+            if not any(f["key"] == "amount" for f in own):
+                own.append({"key": "amount", "type": "number"})
+            d["exports"] = [{"object": "invoice", "fields": list(fields), **mark}]
+        return change
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, gives("title", "amount", copy=True)), None))
+        await _install(world, "org")
+        _ok(await _publish(world, await _draft(world, gives("title", "amount")), None))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, gives("title", copy=True))
+        _ok(await _import(world, bid, sha, [{"id": r, "data": {}} for r in (world.r1, world.r2)]))
+        _ok(await _publish(world, sha, bid))
+        return _ok(await _read(world, bid))
+
+    assert _run(world, go)["sync"] == {
+        "copy_blocked": [["invoice", "amount", "older", "waits"]], "chat_readers": []}
+
+
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811
     """BRAIN-9a. The owner agrees to a read of another app, so the box gets its name and owner."""
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)

@@ -1181,14 +1181,16 @@ def test_r8_a_restore_says_what_other_apps_can_read_again(
     nothing = {"revealed": [], "lowered": [], "chat_readers": []}
     assert same == nothing
     assert early == done == {**nothing, **({"exported": exported} if exported else {}),
-                             **({"copied": copied} if copied else {})}
+                             **({"copied": copied} if copied else {}),
+                             # BRAIN-9e. The mark of the backup gives no copy, and the owner reads why.
+                             **({} if copied else {"copy_blocked": [["case", "qty", "older", "waits"]]})}
     assert (shut, opened) == (False, copied is not None)
 
 
 def test_r8_the_audit_row_names_what_other_apps_read_again(world, monkeypatch) -> None:  # noqa: F811
     """Task 6900. The backup exports three fields, and the live version one. The owner reads what comes back
-    before the press, and the answer and the audit row say it too. `pay` is sensitive now, so no line names
-    it, and the entry without it opens no copy. A publish that changes its exports only has an audit row. Mutation:
+    before the press, and the answer and the audit row say it too. `pay` is sensitive now, so no line gives
+    it, and one line says that it blocks the copy. A publish that changes its exports only has an audit row. Mutation:
     only ``result.changed`` in ``_sync_audited`` -> red."""
     monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
 
@@ -1218,8 +1220,8 @@ def test_r8_the_audit_row_names_what_other_apps_read_again(world, monkeypatch) -
     early, done, undo = _run(world, go)
     assert early["sync"] == done["sync"] == {
         "revealed": [], "lowered": [], "chat_readers": [],
-        "exported": [["case", "qty"]]}
-    assert not {"exported", "copied"} & undo["sync"].keys(), "the undo gives nothing"
+        "exported": [["case", "qty"]], "copy_blocked": [["case", "pay", "level", "waits"]]}
+    assert not {"exported", "copied", "copy_blocked"} & undo["sync"].keys(), "the undo gives nothing"
     [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
                                 "AND detail->>'op' = 'package.data_restore'", p=world.pid)
     assert detail["exported"] == ["case.qty"] and "copied" not in detail

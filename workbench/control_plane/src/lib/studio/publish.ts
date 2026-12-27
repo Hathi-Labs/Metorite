@@ -16,6 +16,7 @@ import type { Problem } from "./draftProblems";
 import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
+import { copyBlockedLines } from "./copyBlocked";
 import { COPY_HOW } from "./installWords";
 import { cleanName } from "./manifestDiff";
 import { EVERY, type Levels, MORE } from "./packageLevels";
@@ -174,6 +175,7 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
       ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
       ...raw(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}» in the AI chat too.`),
       ...others,
+      ...copyBlockedLines(sync.copy_blocked, ahead),
     ];
   }
   const rows = (v: unknown, size: number): string[][] =>
@@ -183,6 +185,7 @@ export function openedLines(sync: Record<string, unknown>, ahead?: (table: strin
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
     ...rows(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${role}»`} reads the field «${key}» in «${o}» in the AI chat too now.`),
     ...others,
+    ...copyBlockedLines(sync.copy_blocked),
   ];
 }
 

@@ -38,8 +38,9 @@ from sqlalchemy import text
 
 #: True for a type whose value copies as it is. Nothing converts, so a relation, a
 #: file and each other type is refused: its value has a meaning in its own list
-#: only. ``record_links.LINKS`` holds the one link that copies, and :func:`offer` never
-#: names it: the picker and the helper compare types only. A new type needs a decision
+#: only. ``record_links.LINKS`` holds the one link that copies, and the ``types`` of
+#: :func:`offer` never name it: two plain fields fit by type only, and a link also needs its
+#: kind (``record_links.fits``), for the write and for the helper. A new type needs a decision
 #: here, and the test of this file fails until it has one. A type with no entry never
 #: copies.
 COPIES: Mapping[str, bool] = {
@@ -97,13 +98,15 @@ _RUN_SQL = (
 )
 
 
-def offer() -> dict[str, list[str]]:
+def offer() -> dict[str, Any]:
     """What the picker of the editor needs to list only the fields that this module
     takes (BRAIN-5d-2): the types that copy, the events that give values, and the kinds
-    of rule that compute a field. It is the offer and no check: each run asks again.
+    of rule that compute a field. ``links`` holds the links that copy (BRAIN-5g-2), and an
+    editor that does not know the key offers none. It is the offer and no check: each run asks again.
     Fence: ``recordValues.json``, which the tests of the gateway and the editor read."""
     return {"types": sorted(t for t, copies in COPIES.items() if copies),
-            "events": sorted(VALUE_EVENTS), "computing": sorted(COMPUTING)}
+            "events": sorted(VALUE_EVENTS), "computing": sorted(COMPUTING),
+            "links": record_links.offer()}
 
 
 @dataclass(frozen=True)

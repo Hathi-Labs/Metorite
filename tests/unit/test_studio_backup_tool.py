@@ -396,15 +396,38 @@ async def test_a_card_holds_the_export_of_a_whole_table(gw, card) -> None:
     assert card.shown[0]["context"].count("«field_59»") == 2
 
 
+@pytest.mark.parametrize(("rows", "words"), [
+    ([["visit", "site", "older", "waits"], ["visit", "title", "older", "waits"]],
+     "Other apps cannot keep a copy of the records in «Visits» («visit») yet, because an older version "
+     "also gave «site», «title»."),
+    ([["visit", "site", "older", "stops"]],
+     "New copies of the records in «Visits» («visit») stop, because an older version also gave «site»."),
+    ([["visit", "site", "older", "waits"], ["visit", "title", "level", "waits"]],
+     "Other apps cannot keep a copy of the records in «Visits» («visit»), because this app now protects «title»."),
+])
+async def test_the_tool_says_why_a_copy_is_blocked(gw, card, rows, words) -> None:
+    """BRAIN-9e. The words of ``copyBlocked.ts``. Mutation: no ``copy_blocked`` in ``_bkp_change`` -> red.
+    Mutation: no ``stops``, or no test of the level, in ``_bkp_blocked`` -> one case red."""
+    gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "copy_blocked": rows})
+    said = _block((await _call("prepared"))["prepared"])
+    assert words in said and said.count("because") == 1
+    # A cause or an effect that the tool does not know is a refusal, and not a missing line.
+    for bad in (["visit", "site", "moon", "waits"], ["visit", "site", "older", "moon"], ["visit", "site"]):
+        gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "copy_blocked": [bad]})
+        assert (await _call("prepared"))["ok"] is False
+
+
 def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
     """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
     key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""
     from gateway.routes.studio import backups
-    from gateway.routes.studio.packages import GIVEN_KEYS
+    from gateway.studio import app_exports
 
     asked = set(re.findall(r'sync\.get\("(\w+)"', inspect.getsource(st._bkp_change)))
+    # What other apps get comes from ``newly_open``, so its keys count for the restore.
+    [given] = re.findall(r"said = \{(.*)\}", inspect.getsource(app_exports.newly_open))
     # The restore and the prepared version each build their own ``sync``: read the whole of both.
-    for door, end, more in ((backups._opens, '"more_roles"', set(GIVEN_KEYS)),
+    for door, end, more in ((backups._opens, '"more_roles"', set(re.findall(r'"(\w+)":', given))),
                             (backups.read_prepared, '"closed_objects"', set())):
         [block] = re.findall(r'"sync": \{(.*?)' + end, inspect.getsource(door), re.DOTALL)
         assert set(re.findall(r'"(\w+)"', block)) - {"answer", "sync"} | more == asked, door.__name__

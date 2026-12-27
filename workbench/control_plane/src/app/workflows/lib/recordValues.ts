@@ -8,6 +8,7 @@
  * says before the publish what the gateway refuses at the run. The types, the
  * events and the kinds of rule come from the catalog (`record_write.values`),
  * and so do the words of a secret name. The editor holds no list of its own.
+ * BRAIN-5g-2: a link to a CRM record copies too, by the kinds of `values.links`.
  *
  * Every rule here is a pure function. Without `record_write.values` in the
  * catalog no caller comes here, so the editor stays as before. Fences:
@@ -16,6 +17,8 @@
  */
 
 import { isLines, labelOf } from "@/lib/studio/blocks";
+import { pluralOf } from "@/lib/studio/blockState";
+import { corePickTarget } from "@/lib/studio/corePick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { isSensitive } from "@/lib/studio/fieldLevel";
 import type { Drafts } from "@/lib/studio/formModel";
@@ -190,9 +193,58 @@ export function sourceView(source: ValueSource, detail: PackageDetail | null, re
 
 export const OTHER_KIND = "does not hold the same kind of value as this field, and a workflow converts no value.";
 
-/** `RecordValues._fit`: one type, one `many`, and a type that copies. */
-const fits = (from: FieldSpec | null, to: FieldSpec, rules: RecordValueRules): boolean =>
-  !!from && from.type === to.type && !!from.many === !!to.many && rules.types.includes(to.type);
+/** `record_links.link_kind`: the kind of the CRM record that a link names, or null for each other field. */
+export function linkKind(f: FieldSpec | null, rules: RecordValueRules): string | null {
+  const links = rules.links;
+  if (!f?.to || !links?.types.includes(f.type) || isLinesField(f)) return null;
+  return Object.hasOwn(links.kinds, f.to) ? links.kinds[f.to] : null;
+}
+
+/** `RecordValues._fit`: one type and one `many`, and a type that copies or two links to one kind. */
+const fits = (from: FieldSpec | null, to: FieldSpec, rules: RecordValueRules): boolean => {
+  if (!from || from.type !== to.type || !!from.many !== !!to.many) return false;
+  const kind = linkKind(to, rules);
+  return rules.types.includes(to.type) || (kind !== null && kind === linkKind(from, rules));
+};
+
+/** The word of a kind that the gateway sent: "company", or "companies" for a field of more than one. */
+const kindWord = (kind: string, many = false): string => {
+  const label = corePickTarget(kind)?.label;
+  if (!label) return many ? "CRM records" : "CRM record";
+  return many ? pluralOf(label) : label.toLowerCase();
+};
+
+/** What a picked link gives, as "the same company", or null for a field that is no link. */
+export function sameWords(f: FieldSpec | null, rules: RecordValueRules): string | null {
+  const kind = linkKind(f, rules);
+  return kind && `the same ${kindWord(kind, !!f?.many)}`;
+}
+
+/** The line under a taken link: what the card shows, and what stops the step (`LINK_CLOSED`). */
+export function linkNote(f: FieldSpec | null, rules: RecordValueRules): string | null {
+  const kind = linkKind(f, rules);
+  if (!kind) return null;
+  return f?.many
+    ? `The approval card shows the names of the ${kindWord(kind, true)} before you say yes. If you cannot open one of them in the CRM, the step stops.`
+    : `The approval card shows the name of the ${kindWord(kind)} before you say yes. If you cannot open that ${kindWord(kind)} in the CRM, the step stops.`;
+}
+
+/** Why the field *from* gives no value to the field *to*, or null when it fits. */
+function kindProblem(label: string, from: FieldSpec | null, to: FieldSpec, rules: RecordValueRules): string | null {
+  if (fits(from, to, rules)) return null;
+  if (!from || from.type !== to.type || !rules.links?.types.includes(to.type)) return `${label} ${OTHER_KIND}`;
+  const [has, wants] = [linkKind(from, rules), linkKind(to, rules)];
+  if (has && wants && has !== wants) {
+    return `${label} links to a ${kindWord(has)}, and this field links to a ${kindWord(wants)}. A step cannot change one into the other.`;
+  }
+  if (has && wants) {
+    return from.many
+      ? `${label} can hold more than one ${kindWord(has)}, and this field holds only one.`
+      : `${label} holds only one ${kindWord(has)}, and this field can hold more than one. A step cannot change one into the other.`;
+  }
+  const words = [...new Set(Object.values(rules.links.kinds))].map((k) => `a ${kindWord(k)}`);
+  return `A step cannot copy the link of ${label} to this field. It copies only a link to ${words.slice(0, -1).join(", ")} or ${words.at(-1)} in the CRM.`;
+}
 
 /** The write that gets the values. */
 export type Target = Pick<WriteOffer, "verb" | "object">;
@@ -330,15 +382,20 @@ export function takenProblem(
   const field = view.fields.find((f) => f.key === value.key);
   if (!field) return `The ${view.listing} has no field "${value.key}" now. ${PICK_OTHER}`;
   if (field.refusal) return `${field.refusal} ${PICK_OTHER}`;
-  return fits(field.spec, to, rules) ? null : `${field.label} ${OTHER_KIND} ${PICK_OTHER}`;
+  const kind = kindProblem(field.label, field.spec, to, rules);
+  return kind && `${kind} ${PICK_OTHER}`;
 }
 
-/** What the form says in the place of the control. It never shows an id. */
-export function takenWords(value: TakenValue, view: SourceView | undefined): { title: string; from: string } {
+/** What the form says in the place of the control. It never shows an id. *to* is the field that gets the value. */
+export function takenWords(
+  value: TakenValue, view: SourceView | undefined, to: FieldSpec, rules: RecordValueRules,
+): { title: string; from: string } {
   if (value.key === null) return { title: "A value that the step cannot read", from: "" };
   if (!view || view.problem) return { title: `The field "${value.key}"`, from: "From the record that starts the workflow" };
-  const label = view.fields.find((f) => f.key === value.key)?.label ?? `The field "${value.key}"`;
-  return { title: label, from: `From the ${view.listing} in ${view.app} that starts the workflow` };
+  const field = view.fields.find((f) => f.key === value.key);
+  const label = field?.label ?? `The field "${value.key}"`;
+  const same = field && fits(field.spec, to, rules) ? sameWords(field.spec, rules) : null;
+  return { title: same ? `${label} (${same})` : label, from: `From the ${view.listing} in ${view.app} that starts the workflow` };
 }
 
 /** The line under a value whose empty record value stops the run (`EMPTY_REQUIRED`), or null. */
@@ -358,6 +415,9 @@ export const sourceName = (view: SourceView): string => `${view.listing} in ${vi
 /** The line above the values, when the owner can pick a field. */
 export const pickNote = (view: SourceView): string =>
   `Type a fixed value, or take it from the ${sourceName(view)} that starts the workflow. The list beside a value holds only the fields that can give it.`;
+
+/** BRAIN-5g-2. The link leaves the app, and the name of the record does not. */
+export const LINK_READERS = "The name of a linked record shows only to a person who may open it in the CRM.";
 
 /** BRAIN-5d-2 point 4. What the owner must know before the values leave the app. */
 export const whoReads = (target: string, from = "the app that they come from"): string =>

@@ -12,6 +12,8 @@ rules, the grants or the other objects of the package.
 * **The refusals** (:func:`level_problems`). Each one names an object and a field.
 * **The exports** (:func:`export_problems`, BRAIN-9a). No export gives a field with
   a level, also when the field takes it from its inputs.
+* **The search by meaning** (:func:`search_problems`, BRAIN-10a). It reads no field with a level,
+  because the text of the field goes to a vendor.
 * **The views** (:func:`read_problems`). No view filters, sorts, groups or measures a
   ``restricted`` field, because the door refuses that read for every person.
 * **What a publish opens** (:func:`readers`, :func:`opened`, :func:`raw_opened`): who reads a
@@ -127,6 +129,17 @@ def export_problems(objects: Sequence[LevelObject], exports: object) -> list[Lev
                 out.append(LevelProblem(name, key, f"Field `{key}` of `{name}` is {level}, so no "
                                         "export gives it. Remove it from `exports`."))
     return out
+
+
+def search_problems(objects: Sequence[LevelObject],
+                    semantic: Mapping[str, Sequence[str]]) -> list[LevelProblem]:
+    """BRAIN-10a. Each field with a level that ``search.fields`` names. *semantic* gives
+    these keys by object name. A key that names no field is a refusal of A2."""
+    levels = package_levels(objects) if semantic else {}
+    return [LevelProblem(name, key, f"Field `{key}` of `{name}` is {level}, so no search by meaning "
+                         "reads it. Remove it from `search.fields`.")
+            for name, keys in semantic.items() for key in dict.fromkeys(keys)
+            if (level := levels.get(name, {}).get(key, NORMAL)) != NORMAL]
 
 
 def _taint(objects: Sequence[LevelObject]) -> tuple[
