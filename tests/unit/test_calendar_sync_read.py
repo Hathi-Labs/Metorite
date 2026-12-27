@@ -685,9 +685,14 @@ async def test_r8_connect_signs_a_state_and_the_callback_refuses_a_forged_one(wo
         # The good path: the code is exchanged, the row saved, the browser sent back.
         assert cal.is_calendar_state(state, "google", ana)
         world.http.on("POST", "/token", answer(fixture("google_token.json")))
-        good = await cal.finish_consent(ana, "google", "c", state, None, base="https://app.test")
+        from structlog.testing import capture_logs
+        with capture_logs() as logs:
+            good = await cal.finish_consent(ana, "google", "c", state, None, base="https://app.test")
     assert good.status_code == 302
     assert good.headers["location"] == "https://app.test/calendar?calendar_connected=google"
+    # OB-16b: a saved account ends the try of its ``connect.started`` line.
+    [end] = [e for e in logs if str(e["event"]).startswith("connect.")]
+    assert (end["event"], end["surface"], end["provider"]) == ("connect.finished", "calendar", "google")
     with world.p.admin_engine.connect() as c:
         row = c.execute(text(
             "SELECT owning_app, scope_kind, member_email, status, provider_meta, scopes "

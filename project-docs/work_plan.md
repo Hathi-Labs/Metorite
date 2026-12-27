@@ -7770,6 +7770,17 @@ and one thing that cannot be written until a second person exists.
 > FORGE-11 (task 5964) is the flip task. `specs/metorite_forge.md` §4 and §14.2
 > are the authority. The R8 fence is `tests/unit/test_forge_starts_r8.py`.
 >
+> **Forge — `FORGE_INSTALL_ENABLED`, the public installer of the Foreman.**
+> *(Registered 2026-12-27 with FORGE-8b, task 6829. Gate id `enforcement-flip`.)*
+> With the flag `true` on the workbench, `/foreman/install.sh`,
+> `/foreman/install.ps1` and `/foreman/bundle.json` serve public repo code with
+> no sign-in. Off, the default, each one answers 404. The one reader is
+> `foremanInstallEnabled` of `lib/foremanInstallNames.ts`.
+>
+> A person then installs a program that starts agents, so the flip is an owner
+> act. FORGE-11 (task 5964) is the flip task. `specs/metorite_forge.md` §14.2 is
+> the authority. The fence is `src/proxy.test.ts`.
+>
 > **Forge — `FORGE_FIX_ORGS`, the fix of a bug (rung 3).**
 > *(Registered 2026-12-11 with FORGE-12, task 5965. Gate id `enforcement-flip`.)*
 > With the flag on, an agent claim or start of a task with an open fix order

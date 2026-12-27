@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import {
   SURFACE_COPY,
   SURFACE_RANK,
+  offeredRows,
   parseSurfaces,
   rankSurfaces,
   rowAct,
@@ -61,6 +62,13 @@ describe("the answer of the server", () => {
   it("a wrong shape is null, so the panel says that the list did not load", () => {
     for (const raw of [null, undefined, "x", [], {}, { surfaces: "x" }]) expect(parseSurfaces(raw)).toBeNull();
     expect(parseSurfaces({ surfaces: [] })).toEqual([]);
+  });
+
+  it("the import row needs the import page of this build", () => {
+    const rows = [row({ id: "mail" }), row({ id: "import", state: null })];
+    expect(offeredRows(rows, false)?.map((r) => r.id)).toEqual(["mail"]);
+    expect(offeredRows(rows, true)).toEqual(rows);
+    expect(offeredRows(null, false)).toBeNull();
   });
 
   it("an unknown row, state or person drops", () => {

@@ -21,6 +21,11 @@ failed files, the reach of the fix, and the reach of main's move (`gate-meta`).
 §8.5 holds the state of each other slice. CIV-30, CIV-30c and CIV-33a to
 CIV-33f are BUILT.
 
+**The one gate of a release is BUILT on 2026-12-27** (task 6915, branch
+`mt-1feed7b8-release-gate`). The section "One gate for a release" holds it.
+**A shorter line for a release is BUILT on 2026-12-27** (task 6921, branch
+`mt-6e9cd931-release-line`). The section "One line for each workflow file" holds it.
+
 **CIV-4e-1 is BUILT on 2026-11-30** (task 4495, branch `civ4e-mt-58dbaa7c`).
 The daily timing refresh can land again. The section CIV-4e holds the plan.
 **CIV-4e-2 is BUILT on 2026-11-30** (task 4499, branch `civ4e2`). Each pr-check
@@ -414,14 +419,14 @@ nowhere before production.
   plus the guard's 4 files that need no database (`GUARD_ALSO`). It uses
   pr-check's split by duration, `--reruns 1`, no `-x`, and a JUnit report.
 - A list of fewer than 100 files stops the shard before pytest starts.
-- `r8-gate` fails when a shard failed. Then it runs
-  `ci_unit_guard.py check` over the 6 reports. It uses the full lists of the
-  release commit's `tests/fences.json` (`r8` key), and no `--only-selected`.
+- `release-gate` was the job `r8-gate` before task 6915. It fails when a shard
+  failed. Then it runs `ci_unit_guard.py check` over the 6 reports. It uses
+  the full lists of the release commit's `tests/fences.json` (`r8` key), and no `--only-selected`.
   A release commit from before CIV-33c-2 has no such key. Then the guard
   reads the lists in that commit's own deploy.yml.
-- `publish-release` needs `r8-gate` green. It accepts a skip only on a
-  `skip_tests` dispatch, the same rule as for `test`. `release-window` reads
-  the clock after `r8-gate`.
+- `publish-release` needs `release-gate` green. It accepts a skip only on a
+  `skip_tests` dispatch, the same rule as for `test`. `release-gate` reads
+  the clock after its last check.
 - No job in deploy.yml sets `DATABASE_URL`. pr-check.yml gives the reason.
 - `r8_files()` in `affected_tests.py` is the one rule for an R8 file. The
   file holds `_DB_GATE`, names an R8 variable, or names a
@@ -451,7 +456,7 @@ covers the R8 rule.
 **Verify:** `uv run pytest tests/unit/test_deploy_pipeline.py tests/unit/test_daily_release.py tests/unit/test_fence_lists.py tests/unit/test_ci_unit_guard.py tests/unit/test_affected_tests.py tests/unit/test_affected_tests_real_tree.py -q`.
 
 After the merge, the live evidence is the first 21:30 UTC run: six green R8
-shards, a green `r8-gate`, and a moved `release` ref.
+shards, a green `r8-gate` (now `release-gate`), and a moved `release` ref.
 AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review.
 
 ### CIV-4d · The push batch runs in 8 shards (task 4065, HIGH: deploy path)
@@ -487,12 +492,20 @@ longest shard of 13 min at 8 shards. Each shard adds about 5 min of setup.
   guard over each report, and uploads them all as `unit-junit`.
 - The shard count is `ci_unit_guard.ALL_SHARDS`, so one constant drives both
   workflows. Each shard has `timeout-minutes: 45`.
+  Since task 6904 (2026-12-27) each job of each workflow has a limit. Without
+  one, GitHub stops a hung job after 6 hours. A new limit is about three times
+  the longest measured run, and at least 10 minutes. A job with `fetch-depth: 0`
+  gets 45 minutes or more, because a slow checkout took 29 minutes on
+  2026-12-25. Two older limits stay lower: `pull-delivery` (30) and
+  `release-record` (5).
+  Fence: `tests/unit/test_ci_job_time_limits.py`.
 - The batch shards take the name "Unit batch (shard N/8)". The repair rounds
   of `ci_unit_guard.py` match only "Unit tests (shard N)".
 - `needs.test.result` and `needs.test.outputs.tested` keep their meaning for
-  `mark-green`, `release-window` and `publish-release`.
+  `mark-green`, `release-gate` and `publish-release`.
 
-**As built (2026-11-29).**
+**As built (2026-11-29).** Task 6915 (2026-12-27) amends this list: the
+aggregate runs on a push batch only. See "One gate for a release" below.
 
 - The file is `.github/workflows/unit-batch.yml`. Its jobs are `tip`,
   `shard` and `aggregate`. `test` passes one input, `release_sha`.
@@ -517,7 +530,8 @@ reads the artifact `unit-junit` by name, and that name stays.
 **Done when:**
 
 - A push batch, a release and a dispatch each run `tests/unit` in 8 shards.
-- `needs.test.result` is `success` only when all 8 shards pass.
+- `needs.test.result` is `success` only when all 8 shards pass. On a release,
+  the gate also asks the jobs API (task 6915, "One gate for a release").
 - `needs.test.outputs.tested` is the one tip commit.
 - `unit-junit` holds each shard report, and `r8-covered` reads them all.
 - A live run on a test branch or a dispatch shows these points:
@@ -541,6 +555,123 @@ reads the artifact `unit-junit` by name, and that name stays.
 then one `workflow_dispatch` of deploy.yml outside the release windows.
 AGENT-SAFE. **HIGH tier.** Opus builds it, with an adversarial review. A live
 test of the group must pass before the merge.
+
+### One gate for a release (task 6915, HIGH: deploy path)
+
+**Status: BUILT (2026-12-27).** Branch `mt-1feed7b8-release-gate`. The first
+slot after the merge is the live proof.
+
+**Why.** GitHub gives this account 20 jobs at once, so a job waits 20 to 60
+minutes for a runner. A release had two waits between the last test shard and
+the clock of the window. In run 52011426477 the last shard was green at 00:16
+UTC, and the two result jobs ran at 00:53. The window closed at 02:00 with no
+runner for `release-window`. Production got nothing.
+
+**What it gives.** From 24 to 27 December, the queue took 4 of 9 slots. This
+change saves one kind of loss: the last shard is green in time, and the clock
+is read too late. That was 1 of the 4. In the other 3, the last shard itself
+ended after the window closed. The hours of the windows and the plan of the
+GitHub account (task 4815) decide those.
+
+| | The jobs after the last shard |
+|---|---|
+| Before | the aggregate and `r8-gate`, then `release-window`, then `publish-release`, then `deploy` |
+| After | `release-gate`, then `publish-release`, then `deploy` |
+
+**Built:**
+- The job `release-gate` of `deploy.yml` replaces `r8-gate` and
+  `release-window`. It runs on the schedule and on each dispatch without
+  `skip_tests`. Its token has read rights only.
+- It does the checks first: the results of the jobs before it, each unit
+  shard, the R8 guard, and the three checks of the aggregate. The clock and
+  "a slot ships once" are its last two steps, on a nightly run only.
+- `unit-batch.yml` has a new input, `aggregate`, with the default true.
+  `deploy.yml` passes true on a push only. So a push batch, `mark-green` and
+  the bisect poller do not change.
+- `scripts/ci_batch_checks.sh` holds the three checks for both jobs.
+- `publish-release` needs `release-gate` green, and it needs its output `open`
+  on a nightly run. `RELEASE_HOLD` and a plain dispatch behave as before.
+
+**How the gate reads the shards.** The aggregate skips on a release. The
+caller job `test` then reads `success` when each other inner job passed. It
+reads `failure` when one failed. Two public runs showed both on 2026-12-27.
+Nobody saw the value for a cancelled inner job. GitHub also gives an empty
+text for `jobs.<id>.result` as an output of a called workflow
+(actions/runner issues 2495 and 3087). So the gate needs `needs.test.result`
+to be `success`, and it asks the jobs API for each shard by name
+(`batch_verdict.py --shards`). It asks 5 times, and then it fails closed.
+
+**A cancel stops the release.** `release-gate` and `publish-release` run on
+`!cancelled()`, not on `always()`. Before, a run that a person cancelled could
+still take a runner for its gate, and then move `release`.
+
+**Undo.** Revert the PR, but keep `scripts/ci_batch_checks.sh` for one release.
+A push run from before the revert still calls it in the tip tree.
+
+**An older release tree.** The steps come from the tip of `main`, and the tree
+comes from `green/main` (CIV-30b). So `ci_batch_checks.sh` and
+`batch_verdict.py` come from the commit of the workflow
+(`github.workflow_sha`), as the steps do. They call `ci_unit_guard.py`,
+`affected_tests.py` and `fences.py` of the release tree. A check that needs a
+newer subcommand asks first if the tree knows it.
+
+**Fail open stays for one step.** A crash of the step `once` falls back to the
+clock (CIV-13). `publish-release` now needs the job green, so `once` has
+`continue-on-error` and a limit of 5 minutes.
+
+**What does not change.** The hours of the windows. `publish-release` and
+`deploy` still wait for a runner each, after the clock.
+
+**Fence:** `tests/unit/test_release_gate.py`. It computes the waits from the
+two workflow files, and it runs the steps of the gate in bash.
+
+### One line for each workflow file (task 6921, HIGH: deploy path)
+
+**Status: BUILT (2026-12-27).** Branch `mt-6e9cd931-release-line`.
+
+**The finding.** At the limit of 20 jobs at once, the waiting jobs of one
+workflow FILE start in turn, and each file has its own line. GitHub does not
+document this. The measurement of 26 and 27 December:
+
+| | Jobs of `deploy.yml` | Jobs of `unit-batch.yml`, called from it |
+|---|---|---|
+| Median wait, 27 December, 00:00 to 07:00 UTC | 98 min | 23 min |
+| Started out of turn by more than 3 minutes | 10 of 416 | not measured |
+
+So the pushes to PR branches do not hold a release back much. The merges do.
+Each merge added five jobs to the line of `deploy.yml`, and a release joined that
+line six times. At 06:55 UTC, 23 jobs of older merges stood in front of one job of
+the 05:30 release.
+
+**Built:**
+- The job `lint` is gone. Its ruff and mypy steps were "info only", and
+  pr-check lints each PR. Its `uv sync` could fail, and each suite runs the same
+  command. A release waited for this job before each suite.
+- One path lost a check. A plain dispatch with `skip_tests` runs no suite, so no
+  job runs `uv sync` before `release` moves. A broken lock file then fails on the
+  box. Only a person can start that run.
+- The job `publish-staging` is gone. D144 retired staging, and no box polls the
+  ref. The ref `staging` stays where it is.
+- A merge now adds three jobs: `release-commit`, `workbench-types` and
+  `mark-green`. A release joins the line five times.
+
+**Not built, on purpose:**
+- `release-commit` still runs on a push. GitHub skips a job when any job before
+  it in the chain skipped (actions/runner issue 2205). Nobody has shown what the
+  inner jobs of `unit-batch.yml` do then.
+- `workbench-types` joins no group on a push. A fold cancels a job, and
+  `batch_verdict.py` reads a cancelled type check as a red gate.
+
+**A lost slot opens an issue.** `vps-health.yml` named each lost slot before, and
+it only turned its own run red. Now `scripts/release_alarm.sh` keeps one open issue
+with the label `release-stuck`. One slot sends at most one message. A slot can send
+none when the next slot ships before a check runs. Only a proven recovery
+closes the issue. GitHub tells only the assignee, because nobody watches the
+repository. The repository variable `RELEASE_ALARM_TO` names that person, and the
+owner sets it. With no name, the issue opens and tells nobody.
+
+**Fence:** `tests/unit/test_release_line.py`, `tests/unit/test_release_alarm.py`.
+**Verify:** `uv run pytest tests/unit/test_release_gate.py tests/unit/test_daily_release.py tests/unit/test_deploy_pipeline.py tests/unit/test_green_pointer.py tests/unit/test_green_slot.py tests/unit/test_batch_verdict.py -q`.
 
 ### CIV-4e · pr-check under 15 minutes (task 4495, HIGH)
 
@@ -1080,8 +1211,8 @@ fence still catches a form that it does not read.
   guard starts.
 - pr-check.yml gets no copy. Its shards have both databases, and its guard
   already fails on each R8 skip.
-- `r8-suite`, `r8-gate`, `publish-release` and the release window do not
-  change.
+- `r8-suite`, `r8-gate`, `publish-release` and the release window did not
+  change in this slice. Task 6915 later joined the gate and the window.
 
 **Fence:** `tests/unit/test_ci_unit_guard.py` covers the rule with JUnit
 reports in a temporary folder. `tests/unit/test_deploy_pipeline.py` covers
@@ -1308,7 +1439,7 @@ so the window of 21:00 to 02:00 UTC often closed first.
   not return the inputs.
 - `RELEASE_HOLD` and the window hold a nightly dispatch, as they hold the
   schedule. A nightly dispatch with `skip_tests` does not publish.
-- A night ships once. The step `once` of `release-window` holds a nightly
+- A night ships once. The step `once` of `release-gate` holds a nightly
   run when another nightly run's `publish-release` passed since 21:00 UTC.
   After midnight, it looks back to 21:00 on the day before.
 - The cron stays as the backup.
@@ -1367,7 +1498,7 @@ supersedes D145 point 5 and the time in D178 point 1.
   is 11:00, 19:00 and 03:00 IST.
 - `deploy.yml` has three crons: `30 5 * * *`, `30 13 * * *` and
   `30 21 * * *`.
-- The step `clock` of `release-window` opens a window for each slot. Each
+- The step `clock` of `release-gate` opens a window for each slot. Each
   window opens 30 min before its slot: 21:00 to 02:00, 05:00 to 10:00 and
   13:00 to 18:00 UTC. The windows do not overlap. A late nightly run waits
   for the next slot. A person's rerun is not held.
@@ -1903,8 +2034,8 @@ step 1c keep the old table.
 `.github/workflows/deploy.yml` holds it. The fence is
 `tests/unit/test_green_pointer.py`.
 
-- **Mark.** The job `mark-green` runs after a push batch. When `lint` and
-  `test` pass, it moves `green/main` to the commit that `test` tested. That
+- **Mark.** The job `mark-green` runs after a push batch. When `test`
+  passes, it moves `green/main` to the commit that `test` tested. That
   is the tip of main when the batch started. It moves forward only. It does
   not move to a commit that is off main or that does not contain the current
   pointer. A folded, cancelled, failed or skipped `test` does not move it. It
@@ -1914,7 +2045,7 @@ step 1c keep the old table.
   schedule run, or a dispatch with `nightly=true`), it reads the head of
   `green/main`. Since CIV-30c, it takes a newer commit with the status
   `green/main` when one exists. Each job that builds, tests, gates or deploys the release
-  checks out that one commit: `lint`, `test`, `r8-suite`, `r8-gate`,
+  checks out that one commit: `workbench-types`, `test`, `r8-suite`, `release-gate`,
   `publish-release`, `deploy`, `pull-delivery` and `chat-smoke`. The box
   applies it as `DEPLOY_REF`. A push and a plain dispatch use their own
   commit, as before.
@@ -1927,7 +2058,7 @@ step 1c keep the old table.
   later slot finds `green/main` older than `release`, it publishes nothing,
   and the deploy skips.
 - **The R8 guard reads the lists of the release commit.** GitHub runs the
-  workflow file of the tip of main. So `r8-gate` does not use the lists on its
+  workflow file of the tip of main. So `release-gate` does not use the lists on its
   own command line. It reads the same step in the release commit's copy of
   `deploy.yml` (`git show`), and `ci_unit_guard.py check --lists-from` uses
   those lists. An R8 suite that lands after `green/main` does not hold the
@@ -1937,6 +2068,7 @@ step 1c keep the old table.
   `refs/heads/green/main` fails the job.
 - **A known limit: the steps and the scripts come from two commits.** The tip
   gives the steps, and the release commit gives the scripts that they call.
+  Two scripts of `release-gate` come from the tip too (task 6915).
   A merge after `green/main` can change a step and its script together. The
   tip's step then calls the old script, the release fails closed, and a later
   slot ships.
@@ -1977,7 +2109,7 @@ The fence of this change is `tests/unit/test_green_slot.py`.
 - **Fix 3: a slot run picks at its slot.** The step "Wait for the slot" holds
   a slot run that starts in the 30 min before a slot until 2 min after it.
   The 2 min let the mark of a batch that ended just before the slot land.
-  `release-window` reads `picked_at` and holds a run that picked before the
+  `release-gate` reads `picked_at` and holds a run that picked before the
   slot of its window. That covers a cron that starts in the gap, and whose
   tests end inside the window. A person's rerun does not wait and is not held.
 - **What stays.** Each release still runs the full unit suite and the R8 gate
@@ -2035,8 +2167,8 @@ The fences are `tests/unit/test_batch_verdict.py`,
   stretch. The new key `batch_main.no_verdict` counts the runs with no verdict.
   A red run with no suite verdict stays in `no_verdict`, because the metrics
   measure the test batches.
-- **The hourly health check.** It looks at the last slot that started 2.5 hours
-  ago or more. It fails when a commit that was 6 hours old at that slot still
+- **The hourly health check.** It looks at the last slot that started 5 hours
+  ago or more. Until task 6921 it was 2.5 hours, and a slot can still ship then. It fails when a commit that was 6 hours old at that slot still
   waits for a release (CIV-21b, task 2219). When `green/main` equals `release`,
   the slots ran. The check then says "main has been red since <sha>. green/main
   holds the release." Otherwise it names the slot that did not ship the commit.

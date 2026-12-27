@@ -37,6 +37,10 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_the_log_and_an_error_hold_no_text`` goes red.
 * M7. ``similar.shared_words_sql``: drop ``_agent_triage``.
   ``test_r8_an_agent_never_sees_a_task_of_the_triage_lane`` goes red.
+* M8. ``core._FINISHED_SQL``: drop a state, or the walk down to the children.
+  ``test_r8_a_finished_project_is_weak_at_most`` goes red.
+* M9. ``guess.guess_my_project``: drop the time limit.
+  ``test_r8_a_read_past_its_limit_answers_none`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments,
@@ -45,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -100,7 +105,7 @@ def _set(w: Any, node: dict, **columns: Any) -> dict:
         _exec(w.p, "UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:i AS uuid)",
               i=node["id"])
     for column, value in columns.items():
-        assert column in {"name", "kind", "personal_owner"}
+        assert column in {"name", "kind", "personal_owner", "status"}
         _exec(w.p, f"UPDATE pm_projects SET {column} = :v WHERE id = CAST(:i AS uuid)",
               v=value, i=node["id"])
     w.made.append(node["id"])
@@ -393,6 +398,22 @@ def test_r8_a_like_task_in_hindi_is_found_by_its_whole_words(w: Any) -> None:
     assert answer["why"] == {"kind": "similar", "words": ["पानी", "टंकी", "मरम्मत"]}
 
 
+@pytest.mark.parametrize("status", ["done", "stopped"])
+@pytest.mark.parametrize("on_parent", [False, True])
+def test_r8_a_finished_project_is_weak_at_most(w: Any, status: str, on_parent: bool) -> None:
+    """It still takes a task, so the guess offers it and never files there. A
+    paused project is not finished, and neither is the project beside it."""
+    child = _node(w, w.site, "Quasar turbine overhaul")
+    for running in ("queued", "active", "on_hold"):
+        _set(w, child, status=running)
+        assert _guess(w)["strength"] == "strong", running
+    _set(w, child, status="active")
+    _set(w, w.site if on_parent else child, status=status)
+    answer = _guess(w)
+    assert (answer["strength"], answer["project"]["id"]) == ("weak", child["id"])
+    assert _guess(w, line="pump upkeep")["strength"] == "strong"
+
+
 # ── 3. The eval leaves a task out ───────────────────────────────────────────
 
 
@@ -470,6 +491,46 @@ def test_r8_the_log_and_an_error_hold_no_text(w: Any, monkeypatch, caplog) -> No
         _post(w, w.m, {"text": TEXT})
     assert "no_such_column" in str(caught.value), "the statement did fail"
     assert "Quasar" not in str(caught.value)
+
+
+def test_r8_a_read_past_its_limit_answers_none(w: Any, monkeypatch, caplog) -> None:
+    _task(w, w.pumps)
+    assert _guess(w)["strength"] == "strong"
+    real = similar.shared_words_sql
+    monkeypatch.setattr(guess, "READ_MS", 300)
+    monkeypatch.setattr(similar, "shared_words_sql", lambda vis, n: real(vis, n).replace(
+        "SELECT", "SELECT /* slow */", 1).replace("WHERE", "WHERE pg_sleep(20) IS NOT NULL AND", 1))
+    caplog.set_level(logging.DEBUG)
+    started = time.perf_counter()
+    with structlog.testing.capture_logs() as lines:
+        assert _guess(w) == NOBODY
+    assert time.perf_counter() - started < 15, "the read stopped before its end"
+    mine = [line for line in lines if line["event"] == "projects.guess"]
+    assert [(m["strength"], m["kind"]) for m in mine] == [("none", "timeout")]
+    assert "quasar" not in f"{lines} {caplog.text}".lower()
+
+
+def test_r8_the_time_limit_ends_with_the_request(w: Any) -> None:
+    """The limit is LOCAL. One engine and one connection, so the read after the
+    guess runs where the guess ran. A guess that works commits, and a rollback
+    would hide a limit of the session. Mutation: ``false`` in
+    ``guess._READ_LIMIT_SQL`` -> red."""
+    from acb_common.db import tenant_session
+
+    async def read() -> tuple[int, str]:
+        async with tenant_session(w.m.organization_id) as db:
+            row = (await db.execute(text(
+                "SELECT pg_backend_pid(), current_setting('statement_timeout')"))).one()
+            return row[0], row[1]
+
+    async def go() -> tuple[Any, Any, Any]:
+        async with _session(w.p) as call:
+            before = await read()
+            answer = await call(w.m, "POST", "/projects/my/guess", {"text": "website redesign"})
+            return before, answer.json()["strength"], await read()
+    before, strength, after = asyncio.run(go())
+    assert strength == "strong"
+    assert after == before, "the same connection, and the same limit as before"
 
 
 # ── 5. The eval (`scripts/eval_project_guess.py`) ───────────────────────────
