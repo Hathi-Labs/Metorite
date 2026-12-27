@@ -25,7 +25,12 @@ personal project and no Area. Both signals read that one rule. The words of
 
 **Strong.** The first project reaches :data:`STRONG_SCORE`, and it leads the
 second by :data:`STRONG_LEAD`. ``scripts/eval_project_guess.py`` measures both
-numbers, and §9f.5 item 4 states them.
+numbers, and §9f.5 item 4 states them. A name of short words only ("PM") is
+never strong by itself, and a finished project is never strong.
+
+**A time limit.** Each statement has a LOCAL ``statement_timeout`` of
+:data:`READ_MS`. Past it the answer is :data:`NO_GUESS`, so a slow read never
+fails the screen.
 
 **Dark by org.** :func:`require_plain_flow` reads ``PLAIN_FLOW_ORGS`` before
 the fields are checked and before a session opens. The log line holds the
@@ -63,6 +68,7 @@ from gateway.routes.projects.similar import (
     word_spans,
 )
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
 from sqlalchemy.exc import StatementError
 
 _log = get_logger("gateway.projects.guess")
@@ -82,11 +88,18 @@ WEAK_SCORE = 0.2
 #: name says more than a single word of a task title.
 ONE_NAME_WORD = 0.8
 ONE_TASK_WORD = 0.5
-#: A name of one letter, such as "C", is never strong by itself.
-ONE_LETTER = 0.5
+#: A name of short words only, such as "C", "PM" or "R&D", is never strong by
+#: itself: "call Ravi at 5 PM" says nothing about the project PM.
+SHORT_NAME = 0.5
 
 #: The most other projects in an answer.
 MAX_OTHERS = 2
+
+#: The LOCAL ``statement_timeout`` of each statement of the route, in ms. The
+#: target of §9f.5 item 3 is 300 ms at p95, so only a sick read gets here.
+READ_MS = 1000
+_READ_LIMIT_SQL = text("SELECT set_config('statement_timeout', :ms, true)")
+_QUERY_CANCELED = "57014"
 
 
 class Score(NamedTuple):
@@ -167,9 +180,10 @@ def name_scores(text: str, homes: Iterable[Any]) -> dict[str, Score]:
             continue
         weight = sum(1 / spread[w.lower()] for w in held)
         value = weight / sum(1 / spread[w.lower()] for w in words)
-        if len(held) == 1:
-            letters = sum(ch.isalnum() for ch in held[0])
-            value *= ONE_LETTER if letters == 1 else ONE_NAME_WORD
+        if all(len(w) < MIN_WORD for w in words):
+            value *= SHORT_NAME
+        elif len(held) == 1:
+            value *= ONE_NAME_WORD
         out[project_id] = Score(
             value, tuple(typed[w.lower()] if len(w) >= MIN_WORD else w for w in held))
     return out
@@ -226,17 +240,23 @@ def standings(homes: Iterable[Any], by_name: dict[str, Score],
 
 def is_strong(found: Sequence[Standing], *, score: float = STRONG_SCORE,
               lead: float = STRONG_LEAD) -> bool:
-    """True when the first project reaches *score* and leads by *lead*."""
-    if not found or found[0].score < score:
+    """True when the first project reaches *score* and leads by *lead*. A
+    finished project is never strong: new work there is a rare choice, so the
+    member makes it."""
+    if not found or found[0].score < score or found[0].home.finished:
         return False
     second = found[1].score if len(found) > 1 else 0.0
     return round(found[0].score - second, 3) >= lead
 
 
+#: The answer with no project.
+NO_GUESS: dict[str, Any] = {"strength": "none", "project": None, "why": None, "others": []}
+
+
 def answer_of(found: Sequence[Standing]) -> dict[str, Any]:
     """The body of the answer (§9f.5)."""
     if not found:
-        return {"strength": "none", "project": None, "why": None, "others": []}
+        return dict(NO_GUESS)
     first = found[0]
     named = first.by_name.value >= first.by_task.value
     return {
@@ -291,20 +311,26 @@ async def guess_my_project(
     """The company project that a typed line most likely belongs to.
 
     ``strength`` is ``strong``, ``weak`` or ``none``. A weak guess names its
-    best project too, and the screen offers it and never files there."""
+    best project too, and the screen offers it and never files there. A read
+    past :data:`READ_MS` answers ``none``."""
     started = time.perf_counter()
+    late = False
     try:
         async with _tenant_session() as db:
+            await db.execute(_READ_LIMIT_SQL, {"ms": str(READ_MS)})
             vis = await resolve_visibility(db, user)
             answer = answer_of(await guess_standings(db, vis, payload.text))
     except StatementError as exc:
         # The error text of a failed statement holds its binds, and the binds
         # hold the words of the member. The log must not (§9f.5 item 7).
         exc.hide_parameters = True
-        raise
+        late = str(getattr(exc.orig, "sqlstate", "") or "") == _QUERY_CANCELED
+        if not late:
+            raise
+        answer = dict(NO_GUESS)
     _log.info(
         "projects.guess", strength=answer["strength"],
-        kind=answer["why"]["kind"] if answer["why"] else "none",
+        kind="timeout" if late else answer["why"]["kind"] if answer["why"] else "none",
         ms=round((time.perf_counter() - started) * 1000),
     )
     return answer
@@ -319,9 +345,11 @@ router.add_api_route(
 
 __all__ = [
     "MAX_OTHERS",
-    "ONE_LETTER",
+    "NO_GUESS",
     "ONE_NAME_WORD",
     "ONE_TASK_WORD",
+    "READ_MS",
+    "SHORT_NAME",
     "STRONG_LEAD",
     "STRONG_SCORE",
     "TEXT_CHARS",

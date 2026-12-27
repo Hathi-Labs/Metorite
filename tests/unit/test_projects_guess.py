@@ -28,7 +28,7 @@ from gateway.routes.projects.similar import SharedTask, telling_words
 
 
 def _homes(*names: str) -> list[SimpleNamespace]:
-    return [SimpleNamespace(id=f"p{i}", name=name) for i, name in enumerate(names)]
+    return [SimpleNamespace(id=f"p{i}", name=name, finished=False) for i, name in enumerate(names)]
 
 
 def _rank(text: str, homes: list, tasks: tuple = ()) -> dict:
@@ -176,13 +176,32 @@ def test_scattered_short_words_are_never_strong(name: str, text: str) -> None:
 
 
 @pytest.mark.parametrize(("name", "text"), [
-    ("C D", "buy C D sleeves"), ("Phase 2", "wire phase 2 tomorrow"),
-    ("Phase 2", "the phase-2 wiring"), ("IT", "reset the IT laptop"),
-    ("R&D", "ask R&D for a sample"), ("Plan B", "draw the plan B sheet"),
+    ("Phase 2", "wire phase 2 tomorrow"), ("Phase 2", "the phase-2 wiring"),
+    ("Plan B", "draw the plan B sheet"),
     ("Bank of India", "call the bank of India"),
 ])
 def test_a_whole_name_as_a_phrase_stays_strong(name: str, text: str) -> None:
     assert _rank(text, _homes(name, "Plant upkeep"))["strength"] == "strong"
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("PM", "call Ravi at 5 PM"), ("IT", "reset the IT laptop"), ("C D", "buy C D sleeves"),
+    ("R&D", "ask R&D for a sample"), ("KG", "order 20 KG of resin"),
+])
+def test_a_name_of_short_words_only_is_weak_by_itself(name: str, text: str) -> None:
+    """One Enter files a strong guess (PF-3), and "5 PM" is a time. Mutation:
+    set ``SHORT_NAME`` to 1 -> red."""
+    out = _rank(text, _homes(name, "Plant upkeep"))
+    assert out["strength"] == "weak" and out["project"]["name"] == name
+
+
+def test_a_finished_project_is_weak_and_never_lifts_the_second() -> None:
+    """Mutation: drop ``finished`` from ``is_strong`` -> red."""
+    homes = _homes("Website redesign", "Website copy")
+    assert _rank("website redesign", homes)["strength"] == "strong"
+    homes[0].finished = True
+    out = _rank("website redesign", homes)
+    assert out["strength"] == "weak" and out["project"]["id"] == "p0"
 
 
 def test_the_name_signal_is_fast_for_a_long_text_and_many_projects() -> None:
