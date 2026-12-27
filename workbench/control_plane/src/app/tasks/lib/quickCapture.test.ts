@@ -68,7 +68,8 @@ describe("the sources", () => {
     const src = read("components/QuickCapture.tsx");
     expect(src).toContain("Goes to {hit ? hit.name : VIEW_TITLES.inbox}");
     expect(src).toContain("const hit = parsed.title ? parsed.match : null;");
-    expect(src).toContain('if (dateIso && dateKind === "remind") return null;');
+    expect(src).toContain("if (reminding) return null;");
+    expect(src).toContain('const reminding = Boolean(dateIso) && dateKind === "remind";');
   });
 
   it("QuickCapture and the Inbox both call captureLine, and neither parses by itself", () => {
@@ -83,9 +84,9 @@ describe("the sources", () => {
     expect(sheet).toMatch(/captureDestinations\(\{ areas, tree: destinations\(roots\), projects \}\)/);
   });
 
-  it("one promote dialog, hosted once on the page", () => {
-    const page = read("page.tsx");
-    expect(page.match(/<PromoteHost \/>/g)?.length).toBe(2);
+  it("one promote dialog, hosted once by the shell (PF-3)", () => {
+    expect(read("../../components/AppShell.tsx").match(/<PromoteHost \/>/g)?.length).toBe(1);
+    expect(read("page.tsx")).not.toContain("<PromoteHost />");
     expect(read("components/InboxView.tsx")).not.toMatch(/<PromoteDialog/);
   });
 });

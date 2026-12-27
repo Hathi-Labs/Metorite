@@ -28,6 +28,7 @@ import {
 } from "./statusCategory";
 import { type ReceiptPlace, doneReceipt, moveReceipt } from "./statusReceipt";
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
+import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import {
   type DeferredCommit,
   type PromoteOutcome,
@@ -39,6 +40,7 @@ import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
 import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
 import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
+import { type CaptureLineState, type FilingWords, filingBody, filingRefused, filingWords } from "./captureLine";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -1274,7 +1276,11 @@ interface TaskState {
     commit: () => Promise<PromoteOutcome>;
     dropped?: readonly string[] | null;
     onCancel?: () => void;
+    /** PF-3 — the words of a filing from a capture line, in place of the words of a move. */
+    words?: FilingWords;
   }) => void;
+  /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
+  sendFiling: (id: string, projectName: string, body: OrganizeBody) => Promise<PromoteOutcome>;
   /** Cancel the pending promote. True when nothing was sent. */
   undoPromote: () => boolean;
   /**
@@ -1286,11 +1292,20 @@ interface TaskState {
    */
   cancelPromoteFor: (ids: readonly string[]) => boolean;
   /** The promote waiting to be sent, for the toast. */
-  pendingPromote: { id: string; projectName: string; key: string; sending: boolean } | null;
+  pendingPromote: {
+    id: string;
+    projectName: string;
+    key: string;
+    sending: boolean;
+    /** PF-3 — a filing from a capture line. To sort hides the row while it waits. */
+    filing?: FilingWords;
+  } | null;
   /** The last promote's outcome, for the toast. `PromoteToast` clears it. */
   promoteNotice:
-    | { key: string; taskId: string; title: string; description: string }
+    | { key: string; taskId: string; title: string; description?: string }
     | { key: string; failed: true }
+    /** PF-3 — Undo of a filing. The task is in To sort, and the toast says so. */
+    | { key: string; kept: true }
     | null;
   clearPromoteNotice: () => void;
   /**
@@ -1323,9 +1338,22 @@ interface TaskState {
       dates?: import("./api").CaptureDates;
     },
   ) => CaptureDestination | null;
-  /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). */
-  promoteDialog: { id: string; destination?: string } | null;
-  openPromote: (id: string, destination?: string) => void;
+  /**
+   * PF-3 — save the line of a capture box and file it (`one_projects_app.md`
+   * §9f.6). The capture saves at once, so no text is lost. The filing waits in
+   * `schedulePromote`, and it is ONE organize request with the disposition of
+   * D274. A line with no project stays in To sort, and an Area takes the path
+   * of `captureTo`. `note` goes in the toast, such as a reminder that was set.
+   * Answers true when the filing toast speaks for this capture.
+   */
+  fileCapture: (
+    line: CaptureLineState,
+    opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined> },
+  ) => Promise<boolean>;
+  /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). `filing` is the
+   *  PF-3 line whose project needs a field: the dialog then sends that request. */
+  promoteDialog: { id: string; destination?: string; filing?: CaptureLineState } | null;
+  openPromote: (id: string, destination?: string, filing?: CaptureLineState) => void;
   closePromote: () => void;
   /** Skip the current item (leave it in the inbox to process later) and move on. */
   skipToNextInbox: () => void;
@@ -1827,7 +1855,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   promoteNotice: null,
   clearPromoteNotice: () => set({ promoteNotice: null }),
 
-  schedulePromote: ({ id, projectName, commit, dropped, onCancel }) => {
+  schedulePromote: ({ id, projectName, commit, dropped, onCancel, words }) => {
     // One pending promote at a time. A second one for ANOTHER task sends the
     // first now, so the member never has two Undo windows over two moves.
     // ⚠️ A second one for the SAME task replaces the first: cancel, never
@@ -1849,7 +1877,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     const key = `tasks-promote:${id}:${++promoteSeq}`;
     pendingCancel = onCancel ?? carried;
-    set({ pendingPromote: { id, projectName, key, sending: false } });
+    set({ pendingPromote: { id, projectName, key, sending: false, ...(words ? { filing: words } : {}) } });
     pendingCommit = deferCommit(() => {
       pendingCommit = null;
       pendingCancel = null;
@@ -1877,7 +1905,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           const name =
             get().projects.find((p) => p.id === projectId)?.outcome ?? projectName;
           set({
-            promoteNotice: { key, taskId: id, ...promoteToast(outcome, name, dropped ?? null) },
+            promoteNotice: {
+              key, taskId: id, ...(words ? words.done : promoteToast(outcome, name, dropped ?? null)),
+            },
           });
         },
       ).catch(() => {
@@ -1899,8 +1929,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     pendingCommit = null;
     const hook = pendingCancel;
     pendingCancel = null;
-    const key = get().pendingPromote?.key;
-    set({ pendingPromote: null, promoteNotice: key ? { key, failed: true } : null });
+    const { key, filing } = get().pendingPromote ?? {};
+    set({
+      pendingPromote: null,
+      promoteNotice: key ? (filing ? { key, kept: true } : { key, failed: true }) : null,
+    });
     hook?.();
     return true;
   },
@@ -1946,7 +1979,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   promoteDialog: null,
-  openPromote: (id, destination) => set({ promoteDialog: { id, destination } }),
+  openPromote: (id, destination, filing) =>
+    set({ promoteDialog: { id, destination, ...(filing ? { filing } : {}) } }),
   closePromote: () => set({ promoteDialog: null }),
 
   subtaskPrompt: null,
@@ -1975,6 +2009,68 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     else get().archiveItem(prompt.ids[0], true, answer);
   },
   cancelSubtaskPrompt: () => set({ subtaskPrompt: null }),
+
+  fileCapture: async (line, opts) => {
+    const { project, title } = line;
+    const attachments = opts?.attachments;
+    const dates = line.day ? { dueAt: dueInstantForDay(line.day), isHardDate: true } : undefined;
+    const body = filingBody(line);
+    if (!title) return false;
+    if (!project) {
+      get().capture(title, attachments, dates);
+      return false;
+    }
+    if (!body || get().backend !== "live") {
+      await get().captureTo(title, project, attachments, dates);
+      return false;
+    }
+    let server: MyTask;
+    try {
+      server = await apiCapture(title, undefined, attachments, dates);
+    } catch (err) {
+      get().reportSyncFailure(
+        err instanceof Error && err.message ? `Couldn't capture it: ${err.message}` : "Couldn't capture it.",
+      );
+      return false;
+    }
+    void get().refreshPersonalRoot();
+    // From here the task is in To sort, whatever happens next.
+    const land = () =>
+      set((s) => ({ items: [server, ...s.items.filter((i) => i.id !== server.id)], lastCaptureIds: [server.id] }));
+    const [plan, note] = await Promise.all([
+      projectsApi
+        .previewMove({ task_ids: [server.id], destination_project_id: project.id })
+        .catch((err: unknown) => err as Error),
+      opts?.note,
+    ]);
+    land();
+    if (plan instanceof Error) {
+      get().reportSyncFailure(filingRefused(project.name, plan));
+      return true;
+    }
+    if ((plan.required_missing ?? []).length > 0) {
+      get().openPromote(server.id, project.id, line);
+      return true;
+    }
+    get().schedulePromote({
+      id: server.id,
+      projectName: project.name,
+      words: filingWords(line, note),
+      commit: () => get().sendFiling(server.id, project.name, body),
+    });
+    return true;
+  },
+
+  sendFiling: async (id, projectName, body) => {
+    try {
+      const item = await apiOrganize(id, body);
+      set((s) => ({ items: s.items.map((i) => (i.id === id ? item : i)) }));
+      return { left: false, item };
+    } catch (err) {
+      get().reportSyncFailure(filingRefused(projectName, err));
+      throw err;
+    }
+  },
 
   captureLine: (raw, { targets, dest, attachments, dates }) => {
     const line = raw.trim();

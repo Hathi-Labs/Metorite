@@ -554,7 +554,7 @@ describe("closing the tab while a promote waits (S6g repair P2-b)", () => {
 
   it("the toast bridge holds that handler while it blocks", () => {
     const src = read("components/PromoteToast.tsx");
-    expect(src).toMatch(/const blocks = promoteBlocksUnload\(pending\);/);
+    expect(src).toMatch(/const blocks = !pending\?\.filing && promoteBlocksUnload\(pending\);/);
     expect(src).toMatch(/window\.addEventListener\("beforeunload", onPromoteUnload\)/);
     expect(src).toMatch(/window\.removeEventListener\("beforeunload", onPromoteUnload\)/);
   });

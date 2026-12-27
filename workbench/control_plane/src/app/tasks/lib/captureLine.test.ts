@@ -1,0 +1,184 @@
+/**
+ * The rules of the capture line (WS-64 PF-3, `one_projects_app.md` §9f.6):
+ * the late answer, the pick that wins, the words of the line and the request.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
+
+import {
+  type GuessAnswer,
+  type LineInput,
+  GUESS_LIMIT_MS,
+  GUESS_WAIT_MS,
+  askGuess,
+  dayInWords,
+  dayLabel,
+  filingBody,
+  filingWords,
+  guessText,
+  lineOf,
+  personNamed,
+  personWords,
+} from "./captureLine";
+
+// Wednesday, 30 December 2026.
+const NOW = new Date(2026, 11, 30, 15, 0);
+const SITE = { id: "p1", name: "Website redesign" };
+const OPS = { id: "p2", name: "Ops" };
+const HR = { id: "p3", name: "HR" };
+const RAVI = { email: "ravi@x.test", name: "Ravi Kumar" };
+const ASHA = { email: "asha@x.test", name: "Asha Rao" };
+const guess = (over: Partial<GuessAnswer> = {}): GuessAnswer => ({
+  strength: "strong", project: SITE, why: { kind: "name", words: ["website"] }, others: [], ...over,
+});
+const line = (over: Partial<LineInput> = {}) =>
+  lineOf({ title: "fix the site", asked: "fix the site", hash: null, guess: null, pick: {}, named: null, me: "me@x.test", now: NOW, ...over });
+
+describe("where the task goes", () => {
+  it("a strong guess names the project, and no guess goes to To sort", () => {
+    expect(line({ guess: { text: "fix the site", answer: guess() } }).project).toEqual({ ...SITE, kind: "project" });
+    expect(line().project).toBeNull();
+  });
+
+  it("an answer for an older text is dropped", () => {
+    const late = line({ guess: { text: "fix the", answer: guess() } });
+    expect(late.project).toBeNull();
+    expect(late.offers).toEqual([]);
+  });
+
+  it("a weak guess never files, and it offers two projects at most", () => {
+    const weak = line({ guess: { text: "fix the site", answer: guess({ strength: "weak", others: [OPS, HR] }) } });
+    expect(weak.project).toBeNull();
+    expect(weak.offers).toEqual([SITE, OPS]);
+    expect(filingBody(weak)).toBeNull();
+  });
+
+  it("the member's pick wins over the guess and the # token, also a pick of To sort", () => {
+    const g = { text: "fix the site", answer: guess() };
+    const ops = { ...OPS, kind: "project" as const };
+    expect(line({ guess: g, pick: { project: ops } }).project).toEqual(ops);
+    expect(line({ guess: g, hash: { ...HR, kind: "project" }, pick: { project: null } })).toMatchObject({ project: null, offers: [] });
+    expect(line({ guess: g, hash: { ...HR, kind: "project" } }).project?.id).toBe("p3");
+  });
+
+  it("the guess reads 500 characters", () => {
+    expect(guessText(`  ${"x".repeat(600)}`)).toHaveLength(500);
+  });
+});
+
+describe("asking for the guess (item 4)", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+  const seen = () => ({ answer: vi.fn(), off: vi.fn(), isOff: (e: unknown) => e === 404 });
+
+  it("waits for a pause, and a new key drops the wait", async () => {
+    const send = vi.fn(async () => guess());
+    const on = seen();
+    const stop = askGuess("fix", send, on);
+    await vi.advanceTimersByTimeAsync(GUESS_WAIT_MS - 1);
+    stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(send).not.toHaveBeenCalled();
+    askGuess("fix the site", send, on);
+    await vi.advanceTimersByTimeAsync(GUESS_WAIT_MS);
+    expect(on.answer).toHaveBeenCalledTimes(1);
+    expect(on.answer).toHaveBeenCalledWith({ text: "fix the site", answer: guess() });
+  });
+
+  it("an answer after the stop or after the limit never lands, and the request is cancelled", async () => {
+    for (const end of ["stop", "limit"]) {
+      let done: (a: GuessAnswer) => void = () => {};
+      let signal: AbortSignal | undefined;
+      const on = seen();
+      const stop = askGuess("fix", (_t, s) => { signal = s; return new Promise((r) => { done = r; }); }, on);
+      await vi.advanceTimersByTimeAsync(GUESS_WAIT_MS);
+      if (end === "stop") stop();
+      else await vi.advanceTimersByTimeAsync(GUESS_LIMIT_MS);
+      expect(signal?.aborted, end).toBe(true);
+      done(guess());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(on.answer, end).not.toHaveBeenCalled();
+    }
+  });
+
+  it("only the flag turns the line off, and another failure is one lost guess", async () => {
+    for (const [err, off] of [[404, 1], [500, 0]] as const) {
+      const on = seen();
+      askGuess("fix", () => Promise.reject(err), on);
+      await vi.advanceTimersByTimeAsync(GUESS_WAIT_MS);
+      expect(on.off, String(err)).toHaveBeenCalledTimes(off);
+      expect(on.answer).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("the person", () => {
+  const at = { project: { ...SITE, kind: "project" as const } };
+
+  it("reads a name after @, ask, tell or remind, and no other word", () => {
+    expect(personWords("send the plan @Ravi today")).toBe("Ravi today");
+    expect(personWords("Ask Ravi Kumar for the plan")).toBe("Ravi Kumar");
+    expect(personWords("tell Asha")).toBe("Asha");
+    for (const t of ["remind me to call", "ask the team", "mail a@b.com", "Ravi has the plan", "task Ravi"]) {
+      expect(personWords(t), t).toBeNull();
+    }
+  });
+
+  it("names one person or nobody", () => {
+    expect(personNamed("Ravi today", [RAVI, ASHA])).toEqual(RAVI);
+    expect(personNamed("ravi kumar", [RAVI, { email: "r2@x.test", name: "Ravi Shah" }])).toEqual(RAVI);
+    expect(personNamed("Ravi", [RAVI, { email: "r2@x.test", name: "Ravi Shah" }])).toBeNull();
+    expect(personNamed("Rav", [RAVI])).toBeNull();
+    expect(personNamed("José", [{ email: "j@x.test", name: "Jose Luis" }])?.email).toBe("j@x.test");
+  });
+
+  it("has an effect only in a company project, and I am never another person", () => {
+    expect(line({ named: RAVI, pick: at })).toMatchObject({ person: RAVI, waitingPerson: null });
+    expect(line({ named: RAVI })).toMatchObject({ person: null, waitingPerson: RAVI });
+    expect(line({ named: RAVI, pick: { project: { id: "a1", name: "Home", kind: "area" } } }).person).toBeNull();
+    expect(line({ named: { email: "ME@x.test", name: "Me" }, pick: at }).person).toBeNull();
+    expect(line({ named: RAVI, pick: { ...at, person: null } }).person).toBeNull();
+    expect(line({ named: RAVI, pick: { ...at, person: ASHA } }).person).toEqual(ASHA);
+  });
+});
+
+describe("the date", () => {
+  it.each([
+    ["ship it today", "2026-12-30"], ["call tonight", "2026-12-30"], ["Tomorrow: the invoice", "2026-12-31"],
+    ["day after tomorrow", "2027-01-01"], ["plan next week", "2027-01-04"], ["send it Friday", "2027-01-01"],
+    ["send it on wednesday", "2027-01-06"], ["next Friday", "2027-01-08"], ["next monday", "2027-01-04"],
+  ])("%s", (text, day) => expect(dayInWords(text, NOW)).toBe(day));
+
+  it.each(["every Monday", "last Friday", "the Monday.com export", "move Friday to Monday", "Sundays", "no date"])(
+    "%s names no day", (text) => expect(dayInWords(text, NOW)).toBeNull());
+
+  it("a pick wins over the words, also a pick of no date", () => {
+    expect(line({ title: "ship it today" }).day).toBe("2026-12-30");
+    expect(line({ title: "ship it today", pick: { day: null } }).day).toBeNull();
+    expect(line({ title: "ship it today", pick: { day: "2027-02-01" } }).day).toBe("2027-02-01");
+    expect([dayLabel("2026-12-30", NOW), dayLabel("2026-12-31", NOW)]).toEqual(["Today", "Tomorrow"]);
+  });
+});
+
+describe("the request and its words", () => {
+  const at = { project: { ...SITE, kind: "project" as const } };
+
+  it("my task is Next, and a task for another person is Waiting (D274)", () => {
+    expect(filingBody(line({ pick: at }))).toEqual({ kind: "next", next_action: "fix the site", project_id: "p1" });
+    expect(filingBody(line({ pick: { ...at, person: RAVI, day: "2027-01-01" } }))).toEqual({
+      kind: "delegate", next_action: "fix the site", project_id: "p1",
+      due_at: dueInstantForDay("2027-01-01"), assignee: { name: "Ravi Kumar", email: "ravi@x.test" },
+    });
+  });
+
+  it("an Area takes no such request, because it stays private", () => {
+    expect(filingBody(line({ pick: { project: { id: "a1", name: "Home", kind: "area" } } }))).toBeNull();
+  });
+
+  it("the toast says where it goes, for whom, and where Undo leaves it", () => {
+    const w = filingWords(line({ pick: { ...at, person: RAVI } }), "A reminder is set for 3 pm today.");
+    expect(w.waiting).toEqual({ title: "Goes to Website redesign for Ravi Kumar", description: "A reminder is set for 3 pm today. Undo keeps it in To sort." });
+    expect(w.done.title).toBe("Added to Website redesign for Ravi Kumar");
+  });
+});

@@ -9,6 +9,8 @@ import { apiAtomize } from "../lib/api";
 import { snoozeOptions, detectDateHint, matchWhere, browserTimeZone } from "../lib/utils";
 import { CAPTURE_TRIGGERS } from "../lib/mockData";
 import { AttachmentComposer } from "./AttachmentComposer";
+import { CaptureLine } from "./CaptureLine";
+import { useCaptureLine } from "../lib/useCaptureLine";
 import type { TaskAttachment } from "../lib/types";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { captureDestinations, destinations, useCompanyTree } from "../lib/companyTree";
@@ -96,6 +98,10 @@ function QuickCapturePanel() {
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // PF-3 — the shared line under the box. A reminder makes no task, so it has none.
+  const goes = useCaptureLine({ text: mode === "single" ? value : "", setText: setValue });
+  const reminding = Boolean(dateIso) && dateKind === "remind";
+
   const switchMode = (m: "single" | "sweep") => {
     setMode(m);
     setPhase("write");
@@ -158,6 +164,14 @@ function QuickCapturePanel() {
       void setReminderFrom(t);
       return;
     }
+    if (goes.on) {
+      void goes.file({ attachments: pendingAtts.length ? pendingAtts : undefined });
+      setValue("");
+      setPendingAtts([]);
+      setAdded((a) => a + 1);
+      inputRef.current?.focus();
+      return;
+    }
     // A captured "due" date rides along (due_at + hard date). No date → pure
     // capture, unchanged.
     const dates = dateIso ? { dueAt: dateIso, isHardDate: true } : undefined;
@@ -210,7 +224,8 @@ function QuickCapturePanel() {
     // Multi-task detection only when it's worth it: live backend, no per-item
     // date/attachment already chosen (those signal a single item), and the text
     // reads like several actions. Everything else files instantly.
-    if (backend === "live" && !pendingAtts.length && !dateIso && looksMultiTask(t)) {
+    // A line that already has its project is one task, and Enter files it (PF-3).
+    if (backend === "live" && !pendingAtts.length && !dateIso && !(goes.on && goes.line.project) && looksMultiTask(t)) {
       void verifyAndMaybeSplit(t);
       return;
     }
@@ -323,6 +338,7 @@ function QuickCapturePanel() {
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
                 onKeyDown={(e) => {
+                  if (!reminding && goes.onTab(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     submitSingle();
@@ -360,7 +376,12 @@ function QuickCapturePanel() {
               // S6g — say where the line goes, before Enter: the project of a
               // `#` token, else To sort. A reminder makes no task, so it gets
               // no line here. Its own chip says "Remind".
-              if (dateIso && dateKind === "remind") return null;
+              if (reminding) return null;
+              if (goes.on) {
+                return value.trim() ? (
+                  <CaptureLine control={goes} layer="top" onDone={() => inputRef.current?.focus()} className="mt-1.5" />
+                ) : null;
+              }
               // A token with no title is a plain capture (`captureLine`).
               const parsed = parseProjectToken(value.trim(), targets);
               const hit = parsed.title ? parsed.match : null;
@@ -377,6 +398,7 @@ function QuickCapturePanel() {
               kind={dateKind}
               hint={detectDateHint(value)}
               error={remindError}
+              remindOnly={goes.on}
               onChange={(iso, k) => { setDateIso(iso); setDateKind(k); }}
               onClear={() => setDateIso("")}
             />
@@ -609,6 +631,7 @@ function CaptureWhen({
   kind,
   hint,
   error,
+  remindOnly = false,
   onChange,
   onClear,
 }: {
@@ -617,6 +640,8 @@ function CaptureWhen({
   hint: string | null;
   /** The words of a refused reminder, under the controls. */
   error: string;
+  /** PF-3 — the capture line holds the due date, so this offers the reminder only. */
+  remindOnly?: boolean;
   onChange: (iso: string, kind: "remind" | "due") => void;
   onClear: () => void;
 }) {
@@ -653,9 +678,9 @@ function CaptureWhen({
           onClick={() => setOpen(true)}
           className="tech-transition inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:border-primary/40 hover:text-foreground"
         >
-          <AppIcon name="Bell" className="h-3 w-3" /> Remind me at a time / due date
+          <AppIcon name="Bell" className="h-3 w-3" /> {remindOnly ? "Remind me at a time" : "Remind me at a time / due date"}
         </button>
-        {hint && (
+        {hint && !remindOnly && (
           <button
             type="button"
             onClick={() => setOpen(true)}
@@ -672,7 +697,7 @@ function CaptureWhen({
   return (
     <div className="mt-2 flex flex-col gap-2 rounded-lg border border-border bg-background/50 p-2.5">
       <div className="flex items-center gap-1.5">
-        {(["remind", "due"] as const).map((k) => (
+        {(remindOnly ? (["remind"] as const) : (["remind", "due"] as const)).map((k) => (
           <button
             key={k}
             type="button"

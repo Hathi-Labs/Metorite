@@ -45,6 +45,7 @@ import { useState } from "react";
 import { MoveTasksDialog, type PromoteAnswers } from "@/app/projects/components/MoveTasksDialog";
 
 import { useCompanyTree } from "../lib/companyTree";
+import { type CaptureLineState, type LinePerson, filingBody, filingWords } from "../lib/captureLine";
 import { promotePlan } from "../lib/promote";
 import { useTaskStore } from "../lib/taskStore";
 import type { MyTask } from "../lib/types";
@@ -61,18 +62,28 @@ function ownerIds(item: MyTask): string[] {
     .filter(Boolean);
 }
 
+/** The person that the dialog named, or null for the member who made the capture. */
+function personOf(id: string | undefined, item: MyTask): LinePerson | null {
+  return id && !ownerIds(item).includes(id) ? { email: id, name: id } : null;
+}
+
 export function PromoteDialog({
   item,
   onClose,
   initialDestination,
+  filing,
 }: {
   item: MyTask;
   onClose: () => void;
   /** S6g — the capture door opens the card on the `#Project` it named. */
   initialDestination?: string | null;
+  /** PF-3 — the capture line whose project needs a field. The dialog then sends
+   *  the ONE request of the filing, with the fields in it. */
+  filing?: CaptureLineState;
 }) {
   const promoteItem = useTaskStore((s) => s.promoteItem);
   const schedulePromote = useTaskStore((s) => s.schedulePromote);
+  const sendFiling = useTaskStore((s) => s.sendFiling);
   const reportSyncFailure = useTaskStore((s) => s.reportSyncFailure);
   const backend = useTaskStore((s) => s.backend);
 
@@ -83,7 +94,7 @@ export function PromoteDialog({
   const [error, setError] = useState<string | null>(null);
   // Seeded ONCE, when the dialog opens. The owners the member started from
   // are the baseline "unchanged" is judged against.
-  const [initialAssignees] = useState(() => ownerIds(item));
+  const [initialAssignees] = useState(() => (filing?.person ? [filing.person.email] : ownerIds(item)));
 
   function confirm(
     destinationId: string,
@@ -109,6 +120,27 @@ export function PromoteDialog({
     }
     const name = nodeName(roots, destinationId) ?? "the project";
     onClose();
+    // PF-3 — a capture line files with its disposition, person and date. The
+    // member may pick another project or person in the dialog, and that wins.
+    if (filing) {
+      const { projectId, customFields, assignees } = plan.request;
+      const line: CaptureLineState = {
+        ...filing,
+        project: { id: destinationId, name, kind: "project" },
+        person: assignees ? personOf(assignees[0], item) : filing.person,
+      };
+      const body = filingBody(line);
+      if (body) {
+        schedulePromote({
+          id: item.id,
+          projectName: name,
+          words: filingWords(line),
+          commit: () =>
+            sendFiling(item.id, name, { ...body, project_id: projectId, ...(customFields ? { custom_fields: customFields } : {}) }),
+        });
+        return;
+      }
+    }
     // S6g — the deferred commit. Nothing is sent for `PROMOTE_UNDO_MS`, and
     // the toast's Undo cancels it. After the send there is no Undo (D62).
     schedulePromote({

@@ -1,0 +1,289 @@
+/**
+ * The capture line, pure half (WS-64 PF-3, `one_projects_app.md` §9f.6).
+ *
+ * The line under a capture box says where a task goes before Enter: the
+ * project, the person and the date. This module holds each rule of it, with
+ * no React and no network: what the words of the member set, which guess
+ * counts, what the member's pick changes, and the one request that files the
+ * task. `useCaptureLine.ts` holds the timers and the reads.
+ *
+ * Fence: `captureLine.test.ts`.
+ */
+
+import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
+
+import type { OrganizeBody } from "./api";
+import type { CaptureDestination } from "./quickAdd";
+import { VIEW_TITLES } from "./viewTitles";
+
+/** The wait after the last key before the guess is asked for (item 4). */
+export const GUESS_WAIT_MS = 250;
+/** How long the line waits for one guess. Past it the request is dropped (item 4). */
+export const GUESS_LIMIT_MS = 2000;
+/** The most characters that `POST /projects/my/guess` takes (§9f.5). */
+export const GUESS_CHARS = 500;
+
+// ── The guess ───────────────────────────────────────────────────────────────
+
+export interface GuessProject {
+  id: string;
+  name: string;
+}
+
+/** The answer of `POST /projects/my/guess` (§9f.5). */
+export interface GuessAnswer {
+  strength: "strong" | "weak" | "none";
+  project: GuessProject | null;
+  why: { kind: "name" | "similar"; words: string[] } | null;
+  others: GuessProject[];
+}
+
+/** A guess, with the text that it answers. A guess for another text is dropped (item 5). */
+export interface HeldGuess {
+  text: string;
+  answer: GuessAnswer;
+}
+
+/** The text of the box as the guess reads it. */
+export const guessText = (raw: string): string => raw.trim().slice(0, GUESS_CHARS);
+
+/**
+ * Ask for one guess after a pause in the typing (item 4). The returned stop
+ * drops the wait and the request, so an answer for an older text never lands.
+ * A request past {@link GUESS_LIMIT_MS} is dropped too. *off* runs when
+ * *isOff* reads the failure as "the flag is off". Any other failure is one
+ * lost guess, and the line then goes where a weak guess goes.
+ */
+export function askGuess(
+  asked: string,
+  send: (text: string, signal: AbortSignal) => Promise<GuessAnswer>,
+  on: { answer: (held: HeldGuess) => void; off: () => void; isOff: (err: unknown) => boolean },
+): () => void {
+  const ctl = new AbortController();
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  const wait = setTimeout(() => {
+    limit = setTimeout(() => ctl.abort(), GUESS_LIMIT_MS);
+    send(asked, ctl.signal)
+      .then(
+        (answer) => {
+          if (!ctl.signal.aborted) on.answer({ text: asked, answer });
+        },
+        (err: unknown) => {
+          if (!ctl.signal.aborted && on.isOff(err)) on.off();
+        },
+      )
+      .finally(() => clearTimeout(limit));
+  }, GUESS_WAIT_MS);
+  return () => {
+    clearTimeout(wait);
+    clearTimeout(limit);
+    ctl.abort();
+  };
+}
+
+// ── The words of the line (item 3) ──────────────────────────────────────────
+
+export interface LinePerson {
+  email: string;
+  name: string;
+}
+
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+/** "every Monday", "last Friday" and "Monday.com" name no due day. */
+const DAY_WORD = new RegExp(
+  "(?<![\\p{L}\\p{N}_])(?:(?<skip>every|each|last|since|yesterday)\\s+)?(?:" +
+    "(?<today>today|tonight)|(?<after>day after tomorrow)|(?<tomorrow>tomorrow|tmrw)|" +
+    `(?<nextWeek>next week)|(?:(?<next>next)\\s+)?(?<day>${WEEKDAYS.join("|")})` +
+    ")(?![\\p{L}\\p{N}_]|\\.\\p{L})",
+  "giu",
+);
+
+const dayOf = (now: Date, add: number): string => {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + add);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+};
+
+/**
+ * The due day that the words name, as `YYYY-MM-DD`, or null. A weekday is the
+ * next one after today. "next Monday" is that day of the next week, which
+ * starts on Monday. Two different days name none, because "move the Friday
+ * call to Monday" does not say which one is due.
+ */
+export function dayInWords(text: string, now: Date): string | null {
+  const today = now.getDay();
+  const toMonday = (8 - today) % 7 || 7;
+  const days = new Set<string>();
+  for (const m of text.matchAll(DAY_WORD)) {
+    const g = m.groups ?? {};
+    if (g.skip) continue;
+    if (g.today) days.add(dayOf(now, 0));
+    else if (g.after) days.add(dayOf(now, 2));
+    else if (g.tomorrow) days.add(dayOf(now, 1));
+    else if (g.nextWeek) days.add(dayOf(now, toMonday));
+    else {
+      const want = WEEKDAYS.indexOf((g.day ?? "").toLowerCase());
+      days.add(dayOf(now, g.next ? toMonday + ((want + 6) % 7) : (want - today + 7) % 7 || 7));
+    }
+  }
+  return days.size === 1 ? [...days][0] : null;
+}
+
+/** "Today", "Tomorrow" or "Fri 2 Jan", in the words of the member's browser. */
+export function dayLabel(day: string, now: Date): string {
+  if (day === dayOf(now, 0)) return "Today";
+  if (day === dayOf(now, 1)) return "Tomorrow";
+  return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
+    weekday: "short", day: "numeric", month: "short",
+  });
+}
+
+/** The days that the date part offers. */
+export function dayChoices(now: Date): { label: string; day: string }[] {
+  return [
+    { label: "Today", day: dayOf(now, 0) },
+    { label: "Tomorrow", day: dayOf(now, 1) },
+    { label: "Next week", day: dayOf(now, (8 - now.getDay()) % 7 || 7) },
+  ];
+}
+
+const NAME = "\\p{L}[\\p{L}\\p{M}'’-]*";
+const AT_NAME = new RegExp(`(?:^|\\s)@(${NAME}(?:\\s+${NAME})?)`, "u");
+const ASK_NAME = new RegExp(`(?:^|\\s)(?:ask|tell|remind)\\s+(${NAME}(?:\\s+${NAME})?)`, "iu");
+/** Words after "ask", "tell" or "remind" that name nobody. */
+const NOBODY = new Set(["me", "myself", "us", "him", "her", "them", "it", "the", "a", "an", "my", "our", "your",
+  "everyone", "everybody", "someone", "about", "for", "to", "if", "that"]);
+
+/** The one or two words that may name a person: after `@`, or after "ask", "tell" or "remind". */
+export function personWords(text: string): string | null {
+  const said = (AT_NAME.exec(text) ?? ASK_NAME.exec(text))?.[1];
+  if (!said || NOBODY.has(said.split(/\s+/)[0].toLowerCase())) return null;
+  return said;
+}
+
+const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().trim();
+
+/**
+ * The ONE person that *said* names, or null. A full name wins. Else the first
+ * word must be the first name of exactly one person. Two matches name nobody,
+ * so the person stays "You" (item 3).
+ */
+export function personNamed(said: string | null, people: readonly LinePerson[]): LinePerson | null {
+  if (!said) return null;
+  const full = fold(said).replace(/\s+/g, " ");
+  const whole = people.filter((p) => fold(p.name).replace(/\s+/g, " ") === full);
+  if (whole.length) return whole.length === 1 ? whole[0] : null;
+  const first = full.split(" ")[0];
+  const hits = people.filter((p) => fold(p.name).split(/\s+/)[0] === first);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+// ── The line ────────────────────────────────────────────────────────────────
+
+/** What the member picked in the line. An absent key is no pick, and null is a pick of none. */
+export interface LinePick {
+  project?: CaptureDestination | null;
+  person?: LinePerson | null;
+  day?: string | null;
+}
+
+export interface CaptureLineState {
+  /** The title that Enter saves, with a `#` token taken out. */
+  title: string;
+  /** Where the task goes, or null for To sort. */
+  project: CaptureDestination | null;
+  /** Up to two projects to press, for a weak guess (§9f.5 item 8). */
+  offers: GuessProject[];
+  /** The person who does it, or null for the member. */
+  person: LinePerson | null;
+  /** The due day, `YYYY-MM-DD`, or null. */
+  day: string | null;
+  /** A named person who has no effect, because the task goes to no company project. */
+  waitingPerson: LinePerson | null;
+}
+
+export interface LineInput {
+  /** The words of the box, with the `#` token taken out. */
+  title: string;
+  /** The text that the guess must answer: `guessText` of the box. */
+  asked: string;
+  /** The project of a `#` token. */
+  hash: CaptureDestination | null;
+  guess: HeldGuess | null;
+  pick: LinePick;
+  /** The person that the words name, already looked up (`personNamed`). */
+  named: LinePerson | null;
+  me: string | null;
+  now: Date;
+}
+
+/** The line that shows, and that Enter files. The member's pick wins over each word and guess (item 5). */
+export function lineOf(input: LineInput): CaptureLineState {
+  const { pick, hash, named, me } = input;
+  const guess = input.guess && input.guess.text === input.asked ? input.guess.answer : null;
+  const picked = pick.project !== undefined;
+  const guessed: CaptureDestination | null =
+    guess?.strength === "strong" && guess.project
+      ? { id: guess.project.id, name: guess.project.name, kind: "project" }
+      : null;
+  const project = picked ? (pick.project ?? null) : (hash ?? guessed);
+  const offers = !picked && !project && guess?.strength === "weak" && guess.project
+    ? [guess.project, ...guess.others].slice(0, 2)
+    : [];
+  const other = pick.person !== undefined ? pick.person : named;
+  const someone = other && other.email.toLowerCase() !== (me ?? "").toLowerCase() ? other : null;
+  const shared = project?.kind === "project";
+  return {
+    title: input.title.trim(),
+    project,
+    offers,
+    person: shared ? someone : null,
+    day: pick.day !== undefined ? pick.day : dayInWords(input.title, input.now),
+    waitingPerson: shared ? null : someone,
+  };
+}
+
+/**
+ * The one request that files the task (item 6, D274). The disposition makes the
+ * task planned: Next for the member, Waiting for another person. `next_action`
+ * is the title, because the route refuses a filing without it. `assignee` goes
+ * only for another person, because the route reads any assignee as a hand-over.
+ */
+export function filingBody(line: CaptureLineState): OrganizeBody | null {
+  if (line.project?.kind !== "project") return null;
+  return {
+    kind: line.person ? "delegate" : "next",
+    next_action: line.title,
+    project_id: line.project.id,
+    ...(line.day ? { due_at: dueInstantForDay(line.day) } : {}),
+    ...(line.person ? { assignee: { name: line.person.name, email: line.person.email } } : {}),
+  };
+}
+
+/** What the toast of a filing says while it waits, and after it is sent. */
+export interface FilingWords {
+  waiting: { title: string; description: string };
+  done: { title: string; description?: string };
+}
+
+/** The words of the toasts of one filing. */
+export function filingWords(line: CaptureLineState, note?: string): FilingWords {
+  const where = line.project?.name ?? VIEW_TITLES.inbox;
+  const who = line.person ? ` for ${line.person.name}` : "";
+  return {
+    waiting: {
+      title: `Goes to ${where}${who}`,
+      description: [note, `Undo keeps it in ${VIEW_TITLES.inbox}.`].filter(Boolean).join(" "),
+    },
+    done: { title: `Added to ${where}${who}`, ...(note ? { description: note } : {}) },
+  };
+}
+
+/** The words of a filing that failed. The task stays where the capture put it. */
+export const filingRefused = (projectName: string, err: unknown): string =>
+  `Couldn't add it to ${projectName}: ${
+    err instanceof Error && err.message ? err.message : "the project refused it"
+  }. It stays in ${VIEW_TITLES.inbox}.`;
+
+/** The toast after an Undo. The task is safe, and it says where. */
+export const KEPT_WORDS = `Kept in ${VIEW_TITLES.inbox}`;

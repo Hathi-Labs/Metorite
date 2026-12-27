@@ -27,7 +27,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 
+import { CaptureLine } from "@/app/tasks/components/CaptureLine";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
+import { useCaptureLine } from "@/app/tasks/lib/useCaptureLine";
 import { browserTimeZone } from "@/app/tasks/lib/utils";
 import { projectsApi, projectsKey, type NodeSummary } from "@/app/projects/lib/api";
 import { myWorkEnabled } from "@/app/projects/lib/myWorkFlag";
@@ -128,6 +130,10 @@ export default function MyDayCapture({ className = "" }: { className?: string })
     [refreshCount, toast],
   );
 
+  // PF-3 — the shared line under the box, once the server has it on.
+  const boxRef = useRef<HTMLDivElement>(null);
+  const goes = useCaptureLine({ text: value, setText: setValue });
+
   if (!allowed) return null;
 
   async function file() {
@@ -135,10 +141,14 @@ export default function MyDayCapture({ className = "" }: { className?: string })
     if (!text || busy) return;
     setBusy(true);
     setError("");
+    // PF-3 — the filing waits for these words, so each way out must say them.
+    let say: (note?: string) => void = () => {};
     try {
       await ensureLive();
-      const store = useTaskStore.getState();
-      store.captureLine(text, { targets: [] });
+      // The filing speaks through its own toast, with the reminder in it.
+      const hasToast = goes.on && goes.line.project?.kind === "project";
+      if (goes.on) void goes.file({ note: new Promise<string | undefined>((done) => { say = done; }) });
+      else useTaskStore.getState().captureLine(text, { targets: [] });
       const now = new Date();
       const named: NamedTime | null = text.length <= REMINDER_TITLE_MAX ? namedTimeToday(text, now) : null;
       let reminderId: string | undefined;
@@ -155,6 +165,8 @@ export default function MyDayCapture({ className = "" }: { className?: string })
       setValue("");
       refreshCount();
       const words = captureToast({ reminder: reminderId ? named! : undefined, reminderFailed, reminderSkipped });
+      say(words.description);
+      if (hasToast) return;
       toast.show({
         key: TOAST_KEY,
         ...words,
@@ -164,6 +176,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : `${productName()} could not file it. Try again.`);
     } finally {
+      say();
       setBusy(false);
     }
   }
@@ -188,7 +201,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
     <div className={className} data-testid="my-day-capture">
       <div className="flex flex-wrap items-center gap-2">
         {/* A phone gives the field its own row. From sm it shares the row. */}
-        <div className="w-full sm:min-w-48 sm:flex-1 sm:basis-0">
+        <div ref={boxRef} className="w-full sm:min-w-48 sm:flex-1 sm:basis-0">
           <Input
             icon="Plus"
             inputSize="lg"
@@ -196,6 +209,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
             onChange={(e) => setValue(e.target.value)}
             onFocus={() => void ensureLive().catch(() => {})}
             onKeyDown={(e) => {
+              if (goes.onTab(e)) return;
               if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
               e.preventDefault();
               if (e.shiftKey) void split();
@@ -228,8 +242,11 @@ export default function MyDayCapture({ className = "" }: { className?: string })
           {typeof inbox === "number" ? `${inbox} ${TASK_WORDS.toSort} · ${TASK_WORDS.sortNow}` : `${VIEW_TITLES.inbox} · ${TASK_WORDS.sortNow}`}
         </Button>
       </div>
+      {goes.on && value.trim() ? (
+        <CaptureLine control={goes} onDone={() => boxRef.current?.querySelector("input")?.focus()} className="mt-1.5" />
+      ) : null}
       <p id="my-day-capture-hint" className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground sm:block">
-        ↵ adds it to {VIEW_TITLES.inbox} · ⇧↵ splits it with AI · a time such as “at 3 pm” also sets a reminder
+        ↵ adds it{goes.on ? "" : ` to ${VIEW_TITLES.inbox}`} · ⇧↵ splits it with AI · a time such as “at 3 pm” also sets a reminder
       </p>
       {error ? (
         <p role="alert" className="mt-1.5 px-1 text-xs text-destructive">

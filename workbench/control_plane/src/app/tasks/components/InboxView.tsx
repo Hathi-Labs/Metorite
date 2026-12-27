@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   KeyboardEvent,
@@ -50,7 +51,9 @@ import { InboxTable } from "./InboxTable";
 import { AttachmentComposer } from "./AttachmentComposer";
 import type { TaskAttachment } from "../lib/types";
 import { ClarifyModal } from "./ClarifyModal";
+import { CaptureLine } from "./CaptureLine";
 import { CaptureProjectChip } from "./CaptureProjectChip";
+import { useCaptureLine } from "../lib/useCaptureLine";
 import { filterWord, shellBarOn } from "@/lib/shell/registry";
 import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
 
@@ -131,7 +134,10 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
     [personalRootId, areaIds],
   );
   const kindOf = useCallback((i: MyTask) => inboxKind(i, scope), [scope]);
-  const allRows = useMemo(() => inboxRows(items), [items]);
+  // PF-3 — a task that waits to be filed is on its way out, so it does not show
+  // here in the seconds of its Undo. An Undo or a failure shows it again.
+  const filingId = useTaskStore((s) => (s.pendingPromote?.filing ? s.pendingPromote.id : null));
+  const allRows = useMemo(() => inboxRows(items).filter((i) => i.id !== filingId), [items, filingId]);
   const activeInbox = allRows;
   // Tickler = deferred captures.
   const tickler = useMemo(
@@ -330,7 +336,17 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
     openClarify,
   ]);
 
+  // PF-3 — with the line on, it says where the task goes and it files it.
+  const boxRef = useRef<HTMLInputElement>(null);
+  const goes = useCaptureLine({ text: value, setText: setValue });
   const submit = () => {
+    if (goes.on) {
+      if (!value.trim()) return;
+      void goes.file({ attachments: pendingAtts.length ? pendingAtts : undefined });
+      setValue("");
+      setPendingAtts([]);
+      return;
+    }
     // S6g — the ONE capture-line flow (`captureLine`), and the box's next
     // state from `submitCaptureBox`, which puts the chip back on "Inbox".
     const next = submitCaptureBox(
@@ -349,6 +365,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
       setChipOpen(false);
       return;
     }
+    if (goes.onTab(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       submit();
@@ -356,6 +373,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   };
   const onCaptureChange = (next: string) => {
     setValue(next);
+    if (goes.on) return; // The line opens its own picker for `#`.
     // `#` at the start of a word opens the picker, filtered by what follows.
     if (openHashQuery(next) !== null) setChipOpen(true);
     // Deleting the `#` closes the picker it opened. Left open, the picker
@@ -401,6 +419,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="tech-transition order-last flex min-w-0 flex-1 basis-full items-center gap-2 overflow-hidden rounded-lg border border-border bg-background px-3 py-1.5 focus-within:border-primary/50 xl:order-none xl:basis-0">
             <AppIcon name="Plus" className="h-4 w-4 shrink-0 text-muted-foreground" />
             <input
+              ref={boxRef}
               value={value}
               onChange={(e) => onCaptureChange(e.target.value)}
               onKeyDown={onKeyDown}
@@ -419,17 +438,19 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             )}
             {/* S6g — where the capture lands. "Inbox" until picked; `#` in
                 the box opens the same picker. */}
-            <CaptureProjectChip
-              value={captureDest}
-              onChange={pickDest}
-              open={chipOpen}
-              onOpenChange={setChipOpen}
-              query={hashQuery}
-              areas={areas}
-              roots={roots}
-              projects={projects}
-              onCreateArea={createArea}
-            />
+            {goes.on ? null : (
+              <CaptureProjectChip
+                value={captureDest}
+                onChange={pickDest}
+                open={chipOpen}
+                onOpenChange={setChipOpen}
+                query={hashQuery}
+                areas={areas}
+                roots={roots}
+                projects={projects}
+                onCreateArea={createArea}
+              />
+            )}
           </div>
           {/* Context attachments: photo/file/link kept WITH the capture —
               icon triggers inline; pending chips appear above the icons. */}
@@ -449,6 +470,9 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             <span className="hidden lg:inline">{TASK_WORDS.addMany}</span>
           </button>
         </div>
+        {goes.on && value.trim() ? (
+          <CaptureLine control={goes} onDone={() => boxRef.current?.focus()} className="px-3 pb-2" />
+        ) : null}
       </div>
 
       {/* Capture undo — kept out of the hero so it shows on mobile too */}

@@ -1,0 +1,181 @@
+"use client";
+
+/**
+ * The capture line, live half (WS-64 PF-3, `one_projects_app.md` §9f.6).
+ *
+ * One hook for each capture box. It asks for the guess after a pause in the
+ * typing, it drops an answer that is late, and it holds the picks of the
+ * member. `captureLine.ts` holds the rules, and `CaptureLine.tsx` draws them.
+ *
+ * ⚠️ **The line shows only after the route answered 200 once.** With
+ * `PLAIN_FLOW_ORGS` off the route answers 404. The hook then asks no more, and
+ * the box keeps its controls of today.
+ *
+ * ⚠️ **Enter never waits (item 4).** `file()` takes the line as it stands. With
+ * no answer yet, the task goes to To sort.
+ */
+import { useEffect, useMemo, useState } from "react";
+
+import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
+import type { PickerRow } from "@/app/projects/lib/assignees";
+import type { ProjectNode } from "@/app/projects/lib/tree";
+import { useAccess } from "@/components/AccessProvider";
+
+import {
+  type CaptureLineState,
+  type HeldGuess,
+  type LinePerson,
+  type LinePick,
+  GUESS_WAIT_MS,
+  askGuess,
+  guessText,
+  lineOf,
+  personNamed,
+  personWords,
+} from "./captureLine";
+import { captureDestinations, destinations, useCompanyTree } from "./companyTree";
+import type { LensArea } from "./lens";
+import { type CaptureDestination, openHashQuery, parseProjectToken, stripOpenHash } from "./quickAdd";
+import { useTaskStore } from "./taskStore";
+import type { MyTasksProject, TaskAttachment } from "./types";
+
+/** What the route said about the flag, for this page load. Null before the first answer. */
+let supported: boolean | null = null;
+
+/** The parts of the line that open a picker. */
+export type LinePart = "project" | "person" | "day";
+
+/** The people who can open the project. A person who must be added first is not offered (item 3). */
+export const linePeople = (rows: readonly PickerRow[] | undefined): LinePerson[] =>
+  (rows ?? [])
+    .filter((r) => r.kind === "person" && r.has_login && r.member !== false)
+    .map((r) => ({ email: r.assignee, name: r.name || r.assignee }));
+
+export interface CaptureLineControl {
+  /** The line shows. False until the route answered, and with the flag off. */
+  on: boolean;
+  line: CaptureLineState;
+  open: LinePart | null;
+  setOpen: (part: LinePart | null) => void;
+  setPick: (patch: LinePick) => void;
+  /** The `#` fragment in the box, which filters the project picker. */
+  hashQuery: string | null;
+  /** Tab opens the project picker. Answers true when it took the key. */
+  onTab: (e: { key: string; shiftKey: boolean; preventDefault(): void }) => boolean;
+  /** Save the line and file it, and clear the picks. Answers whether the filing toast speaks. */
+  file: (opts?: { attachments?: TaskAttachment[]; note?: Promise<string | undefined> }) => Promise<boolean>;
+  /** Each place that takes a capture: my Areas and the company projects. */
+  targets: CaptureDestination[];
+  areas: LensArea[];
+  roots: ProjectNode[];
+  projects: MyTasksProject[];
+}
+
+export function useCaptureLine({ text, setText }: {
+  text: string;
+  setText: (next: string) => void;
+}): CaptureLineControl {
+  const { access } = useAccess();
+  const live = useTaskStore((s) => s.backend) === "live";
+  const areas = useTaskStore((s) => s.areas);
+  const projects = useTaskStore((s) => s.projects);
+  const [known, setKnown] = useState(supported);
+  const [guess, setGuess] = useState<HeldGuess | null>(null);
+  const [pick, setPickState] = useState<LinePick>({});
+  const [part, setPart] = useState<LinePart | null>(null);
+  /** Where the `#` stood when the member closed its picker, so it stays closed. */
+  const [closedHash, setClosedHash] = useState(-1);
+
+  const on = live && known === true;
+  const { roots } = useCompanyTree(on);
+  const targets = useMemo(
+    () => captureDestinations({ areas, tree: destinations(roots), projects }),
+    [areas, roots, projects],
+  );
+  const parsed = useMemo(() => parseProjectToken(text.trim(), targets), [text, targets]);
+  // A token with no title is a plain capture, as in `captureLine` of the store.
+  const hash = parsed.title ? (parsed.match ?? null) : null;
+  const title = hash ? parsed.title : text.trim();
+  const asked = guessText(text);
+
+  // ── The guess ──
+  // A project that the member named needs no guess, once the flag is known.
+  const settled = known !== null && (pick.project !== undefined || hash !== null);
+  useEffect(() => {
+    if (!live || known === false || settled || asked.length < 2) return;
+    return askGuess(asked, projectsApi.guessProject, {
+      answer: (held) => {
+        supported = true;
+        setKnown(true);
+        setGuess(held);
+      },
+      off: () => {
+        supported = false;
+        setKnown(false);
+      },
+      isOff: (err) => err instanceof ProjectsApiError && err.status === 404,
+    });
+  }, [live, known, settled, asked]);
+
+  // ── The person that the words name ──
+  const said = on && pick.person === undefined ? personWords(title) : null;
+  const where = pick.project?.id ?? hash?.id ?? (guess?.text === asked && guess.answer.strength === "strong" ? guess.answer.project?.id : undefined) ?? "";
+  const [people, setPeople] = useState<{ key: string; rows: LinePerson[] } | null>(null);
+  const peopleKey = said ? `${where}|${said.split(/\s+/)[0]}` : "";
+  useEffect(() => {
+    if (!peopleKey) return;
+    let mine = true;
+    const [project, first] = [peopleKey.slice(0, peopleKey.indexOf("|")), peopleKey.slice(peopleKey.indexOf("|") + 1)];
+    const wait = setTimeout(() => {
+      projectsApi.suggestAssignees(first, null, project || null).then(
+        (res) => mine && setPeople({ key: peopleKey, rows: linePeople(res.people) }),
+        () => {},
+      );
+    }, GUESS_WAIT_MS);
+    return () => {
+      mine = false;
+      clearTimeout(wait);
+    };
+  }, [peopleKey]);
+  const named = people?.key === peopleKey ? personNamed(said, people.rows) : null;
+
+  const line = lineOf({ title, asked, hash, guess, pick, named, me: access.email || null, now: new Date() });
+
+  const hashAt = text.lastIndexOf("#");
+  const hashQuery = on ? openHashQuery(text) : null;
+  const open = part ?? (hashQuery !== null && hashAt !== closedHash ? "project" : null);
+  const setOpen = (next: LinePart | null) => {
+    if (next === null) setClosedHash(hashQuery !== null ? hashAt : -1);
+    setPart(next);
+  };
+
+  return {
+    on,
+    line,
+    open,
+    setOpen,
+    hashQuery,
+    setPick: (patch) => {
+      setPickState((p) => ({ ...p, ...patch }));
+      // A pick made while `#…` is typed takes the fragment out of the title.
+      if (patch.project !== undefined && hashQuery !== null) setText(stripOpenHash(text));
+      setPart(null);
+    },
+    onTab: (e) => {
+      if (!on || e.key !== "Tab" || e.shiftKey || !text.trim()) return false;
+      e.preventDefault();
+      setPart("project");
+      return true;
+    },
+    file: (opts) => {
+      setPickState({});
+      setPart(null);
+      setClosedHash(-1);
+      return useTaskStore.getState().fileCapture(line, opts);
+    },
+    targets,
+    areas,
+    roots,
+    projects,
+  };
+}
