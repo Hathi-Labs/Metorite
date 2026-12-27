@@ -105,7 +105,7 @@ Before you install it, run `foreman connect` and `foreman connect --runner`. For
 - **On Linux, a logout ends the watcher and its agents.** To keep them running, run `loginctl enable-linger`. On Windows and macOS, a sign-out always ends them.
 - **Before `foreman disconnect`, run `foreman service uninstall`.** A disconnect leaves the service, which then starts no agent.
 - Close each `foreman watch` in a terminal before the install. Foreman refuses the install while one runs the sync.
-- Foreman leaves some folders out of the PATH of the service, and it names them. They are allowed folders, copies of projects, the Foreman home, and on Linux and macOS folders that each user can write.
+- Foreman leaves some folders out of the PATH of the service, and it names them. They are allowed folders, copies of projects, the Foreman home, and on Linux and macOS folders that each user can write. A link in such a folder stays out too, also when it leads to a safe place. So does a folder whose `claude`, `git` or `node` is a link to such a place. When only a `node` in such a place is there, Foreman refuses the install.
 - The unit keeps the PATH of the terminal where you ran the install. Run the install again after you move `node`, `claude` or `git`. A new Node version of nvm moves `node`. An upgrade by Homebrew does not.
 - The unit holds no token and no key. So sign in to Claude Code with its own login, and not with an environment value. An SSH agent of your terminal does not reach the service.
 - After `foreman update`, the watcher that runs keeps the old program. To start the new one now, run `foreman service uninstall` and then `foreman service install`.
