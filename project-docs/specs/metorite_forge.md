@@ -942,9 +942,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-8a (6828) | The start at sign-in: `foreman service install`, `uninstall` and `status`. MERGED (#5156, `6d044f99`) | 2 | HIGH | AGENT-SAFE | none: a person runs it | FORGE-7 | none |
 | FORGE-8b (6829) | A served installer for each system, and the command that removes all. MERGED (#5192, `661c859def`) | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED`, on the workbench | FORGE-8a | none |
 | FORGE-8c (6830) | A machine that runs the Foreman is a place in "Ask an agent" (§11.4). MERGED (#5173, `e699d429`) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-4 | none |
-| FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens, the project pin, the commands and "Connected". FORGE-8d-1 is BUILT on branch `forge8d-dialog`, not merged | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS`. It also needs `AGENT_BOX_TOKENS_ENABLED`, `AGENT_BOX_HEALTH_ORGS` and `FORGE_INSTALL_ENABLED` | FORGE-8b, FORGE-8c | none |
+| FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens, the project pin, the commands and "Connected". FORGE-8d-1 is MERGED (#5214, `28813c803a`) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS`. It also needs `AGENT_BOX_TOKENS_ENABLED`, `AGENT_BOX_HEALTH_ORGS` and `FORGE_INSTALL_ENABLED` | FORGE-8b, FORGE-8c | none |
 | FORGE-8d-2 (6931) | The installer repairs the link of `foreman` on the PATH, so the last step of the dialog finds the command | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED` | FORGE-8b | none |
-| FORGE-8d-3 (6932) | Rotate and revoke the two tokens of one machine together | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8d-1 | none |
+| FORGE-8d-3 (6932) | Rotate and revoke the two tokens of one machine together. BUILT on branch `forge8d3-pair`, not merged | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8d-1 | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
@@ -1243,7 +1243,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.
 - **FORGE-8b, known limits.** No real Windows and no real macOS ran it. With nvm, the folder on the PATH has the version too. So after nvm deletes that Node, the service does not start. Run `foreman service install` again then. A deploy between the two downloads gives a sha256 that differs, and then the person runs the command again.
 - **FORGE-8b, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`, `uv run pytest tests/unit/test_foreman_install_served.py -q`, and `cd workbench/control_plane && npx vitest run src/lib/foremanInstallFiles.test.ts src/proxy.test.ts`
-- **FORGE-8d-1, status (2026-12-27).** Built on branch `forge8d-dialog`, not merged. It adds no migration, no route and no flag, and it changes no server code.
+- **FORGE-8d-1, status (2026-12-27).** Merged (#5214, `28813c803a`), dark behind `FORGE_ORGS`. It adds no migration, no route and no flag, and it changes no server code.
 - **FORGE-8d-1, the interaction.** A member presses "Run agents on this machine", gives the machine a name and gets five steps with two tokens. When the program calls in, the dialog says "Connected".
 - **FORGE-8d-1, done when.** The rules are in `lib/runAgents.ts`, and the dialog is `RunAgentsHere.tsx`, both under `src/app/integrations`.
   - **D1, dark.** The entry draws only when four answers are yes: `quick_start` of the list, box tokens, the machine reporter and `HEAD /foreman/install.sh`. One that is off or unknown gives no entry. The rest of the page stays as it was.
@@ -1263,6 +1263,31 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8d-1, fences.** `runAgents.test.ts`, `RunAgentsHere.test.tsx`, `BoxConnect.test.tsx`, `boxSeen.test.ts`, `agentBlock.test.ts`, `test_agent_place.py` and `test_agent_change_access.py`.
 - **FORGE-8d-1, known limits.** No real Foreman ran behind the dialog. A browser tab that closes while the tokens are made cannot undo them. The two tokens stop after 90 days, and FORGE-8d-3 rotates them together. The seat of a stopped agent on the card still matches by the id of the connection only.
 - **FORGE-8d-1, verify.** `cd workbench/control_plane && npx vitest run src/app/integrations src/app/projects`, and with a database `uv run pytest tests/unit/test_agent_place.py tests/unit/test_agent_change_access.py -q`
+- **FORGE-8d-3, status (2026-12-27).** Built on branch `forge8d3-pair`, not merged. It adds no migration, no route and no flag, and it changes no server code. It is dark behind `FORGE_ORGS`, as `quick_start` of the list says it.
+- **FORGE-8d-3, the interaction.** A member sees one row for one machine under "My connected agents". One press rotates both tokens, and a dialog shows the two new tokens with their two commands. One press and one confirm revoke both.
+- **FORGE-8d-3, done when.** The rules are in `lib/machinePair.ts`, and the row parts and the dialog are in `MachinePair.tsx`, both under `src/app/integrations`.
+  - **P1, the pair.** `machinePairs` pairs two rows of the member's own list, and only with `quick_start` on. Both are box tokens. One has the scope `box:runner` alone. The other has `projects:read` and `projects:write`, and not `box:runner`. Rule A or rule B must hold too. Any doubt gives no pair.
+    - **Rule A.** `place.same_as` of one row names the other, in either direction. Exactly one row of the full list names that target.
+    - **Rule B, a new pair that never called.** Neither row has `same_as`, and no row names one of them. The two names pair as on the server (D6), and no third box token of the member has that name. The two rows were made within 2 minutes, both times have a zone, and the runner token has no use.
+    - A name proves only the choice of the member. An editor sign-in names itself, so it never pairs.
+  - **P2, one row.** The row has the name of the machine from `place.name` of the runner token, else the name that the member gave. It shows the chips of the box token, the earlier end date, and the new-address mark of either token.
+  - **P3, the access.** "Change access" changes the box token only.
+  - **P4, the two tokens.** "Show the two tokens" is closed at first. It shows "Box token" and "Runner token", each with its own Revoke.
+  - **P5, look again.** Before each rotate or revoke of a pair, the page reads the list and finds the pair again. When the read fails or the ids differ, it sends nothing and says so.
+  - **P6, the revoke.** One confirm names the machine. It says that both tokens stop and that no agent starts there. The runner token goes first. A token that is gone already counts as done.
+  - **P7, half a revoke.** When the runner token fails, the box token is not sent. When the box token fails, the dialog says that the machine stopped and that one token still works. The next press reads the list and sends only the token that is left. The page never says "revoked" while a token can live.
+  - **P8, the rotate.** Rotate and "Rotate now" send the same days and the same `now` for both tokens, the box token first. "Rotate now" asks one time for both. A lock holds both ids, so a double press or a rotate of one of them sends nothing.
+  - **P9, half a rotate.** When the server refuses the box token, the runner token is not sent and nothing changed. When the runner token fails after that, the dialog shows the new box token and says what is known of the runner token. "Try again" sends the runner token only. No token that arrived is lost to an error.
+  - **P10, a lost answer.** `rotateBoxTokenOutcome` says when an answer is lost. No code sends the rotation again by itself. The words say that a new Rotate stops the token on the machine at once, until the member gives the new one. The reason is in `rotate_box_token`: it first revokes each token except the newest live one.
+  - **P11, the dialog.** It shows two token fields and two commands, `foreman connect` and then `foreman connect --runner`. It never shows `/connect-box.sh` or `--replace`. No command holds a token or a name. Rotate says that the old tokens work for 24 hours at most, and "Rotate now" says that they stopped.
+  - **P12, one poll.** `lib/boxSeen.ts` looks at the stamp of the runner token. `machineSeen` proves nothing after a rotation. A plain Rotate says only that the machine called. After "Rotate now" the dialog may say that the new runner token works. It claims nothing about the box token.
+  - **P13, a runner token alone.** A runner token of a machine with a Foreman and no pair rotates with `foreman connect --runner`. Each other single row stays as it was.
+  - **P14, the tokens.** They live in the state of the open dialog only. A close asks first until each token that shows is copied. No URL, storage, log, toast or cached list holds one.
+- **FORGE-8d-3, the list of an administrator** keeps two rows, because it has no `same_as`. With `quick_start` on, the confirm of a revoke says when another token of that member with this name stays live.
+- **FORGE-8d-3, dark.** With `FORGE_ORGS` off, the page has the same rows, words and requests as before.
+- **FORGE-8d-3, fences.** `machinePair.test.ts`, `MachinePair.test.tsx`, `BoxConnect.test.tsx` and `box.test.ts`.
+- **FORGE-8d-3, known limits.** The health reporter can hold the same runner token in its own env file, `machine-health.env`. A rotation does not change that file, so its reports stop when the old token stops. Give the reporter the new token by hand. Two rotations are two requests, so a page that closes between them leaves one token old. No real Foreman ran behind the dialog.
+- **FORGE-8d-3, verify.** `cd workbench/control_plane && npx vitest run src/app/integrations src/app/projects`, and with a database `uv run pytest tests/unit/test_agent_place.py tests/unit/test_agent_change_access.py -q`
 - **After it, and before FORGE-11.** FORGE-8d-2 repairs the link of `foreman` on the PATH (task 6931). FORGE-8d-3 rotates and revokes the two tokens together (task 6932).
 
 **FORGE-9 · "Ask an agent" starts the agent.**
@@ -2161,3 +2186,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-26. FORGE-8c (task 6830): a machine that runs the Foreman is one place in "Ask an agent" (§11.4).
 - 2026-12-27. FORGE-8b (task 6829): one command installs the Foreman, and `foreman uninstall` removes it. §14.2 holds the criteria A1 to A9. It is dark behind `FORGE_INSTALL_ENABLED`. S6 now says that Windows has no check of folders that another user can write.
 - 2026-12-27. FORGE-8d-1 (task 6831): the dialog "Run agents on this machine". §14.2 holds the criteria D1 to D14. New rows: FORGE-8d-2 (task 6931) and FORGE-8d-3 (task 6932), both before FORGE-11.
+- 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
