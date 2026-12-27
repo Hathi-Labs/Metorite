@@ -112,6 +112,11 @@ test("Manage in the dialog opens the connection, and starts no sign-in", async (
   await dialog.getByRole("button", { name: "Manage", exact: true }).click();
   await expect(page.getByRole("list", { name: "Connections" }).getByRole("button", { name: /^Zoho Books/ })).toBeVisible();
   expect(started).toBe(0);
+
+  // The panel of a live connection can take a new sign-in. Nothing asks for it.
+  await page.getByRole("list", { name: "Connections" }).getByRole("button", { name: /^Zoho Books/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Sign in again" }).click();
+  await expect(page.getByRole("heading", { name: "Zoho consent" })).toBeVisible();
 });
 
 test("a member who cannot manage reads the state and asks an admin", async ({ page }) => {

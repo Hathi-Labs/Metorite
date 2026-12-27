@@ -238,7 +238,8 @@ describe("used by, and the disconnect preview (IN-10)", () => {
   });
 
   it("says that the chat reads an API only when it does", () => {
-    expect(usedBy(row())).toEqual({ names: [], line: "The chat can read this connection." });
+    expect(usedBy(row({ attention: "none" }))).toEqual({ names: [], line: "The chat can read this connection." });
+    expect(usedBy(row({ attention: "disconnected" }))).toBeNull();
     expect(usedBy(row({ provider: SALESFORCE_PROVIDER }))).toEqual({ names: [], line: "No app, workflow or chat tool uses this connection yet." });
     expect(usedBy(row({ provider: "zoho" }))).toBeNull();
     expect(usedBy(row({ provider: "github" }))).toBeNull();

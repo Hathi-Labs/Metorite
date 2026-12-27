@@ -14,8 +14,8 @@ import { connector } from "@/lib/connectors";
 
 import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, parseBooksStatus } from "../lib/apiConnect";
 import { buildCards } from "../lib/catalog";
-import { actOffer, connectionAct, parseAttention, rowAct, type AttentionKeys } from "../lib/connectionActs";
-import { statusPills, type Connection } from "../lib/connections";
+import { actOffer, connectionAct, parseAttention, plainLabel, rowAct, sourceName, type AttentionKeys } from "../lib/connectionActs";
+import { rowLabel, statusPills, type Connection } from "../lib/connections";
 import { ConnectApiBody } from "./ApiConnect";
 import { ProviderCard, type CardActions } from "./CatalogView";
 import ConnectionList from "./ConnectionList";
@@ -118,6 +118,32 @@ describe("a live connection", () => {
   });
 });
 
+describe("a new sign-in of a live connection", () => {
+  const panel = (r: Connection, canManage: boolean) =>
+    renderToStaticMarkup(createElement(SheetBody, { row: r, canManage, onNavigate: noop, onDisconnect: noop, onTest: noop, onApiReconnect: noop }));
+  it("is a quiet button of the panel, for a manager and an API with a sign-in here", () => {
+    const live = row(LIVE, "connected");
+    expect(panel(live, true)).toContain("Sign in again");
+    expect(panel(live, false)).not.toContain("Sign in again");
+    expect(panel(row(LIVE, "connected", { provider: "api:acme_erp" }), true)).not.toContain("Sign in again");
+    expect(panel(row({ attention: "reconnect" }, "needs_reconnect"), true)).not.toContain("Sign in again");
+  });
+  it("says that the chat reads the connection only while it works", () => {
+    const line = "The chat can read this connection.";
+    expect(sheet(row(LIVE, "connected"), true)).toContain(line);
+    expect(sheet(row({ attention: "more_access", missing }, "needs_reconnect"), true)).toContain(line);
+    for (const attention of ["reconnect", "disconnected"] as const) expect(sheet(row({ attention }, "connected"), true)).not.toContain(line);
+  });
+});
+
+describe("the names on the Integrations screens", () => {
+  it("drop the mark of an API connection", () => {
+    expect(["api:zoho_books", "api:salesforce", "api:acme_erp", "github"].map(sourceName)).toEqual(["Zoho Books", "Salesforce", "Acme erp", "GitHub"]);
+    expect(plainLabel({ provider: "api:acme_erp", label: "Api:Acme Erp" })).toBe("Acme Erp");
+    expect(rowLabel(row(LIVE, "connected", { provider: "api:erp", label: "Api:Erp" }))).toBe("Erp");
+  });
+});
+
 describe("no connection yet", () => {
   it("offers Connect with no chip", () => {
     expect(card(null, true, status(LIVE, null))).toContain("Connect by API");
@@ -164,10 +190,17 @@ describe("the table", () => {
   });
 
   it("gives no button to an API with no sign-in here, and no act to another kind of row", () => {
-    const own = row({ attention: "reconnect" }, "needs_reconnect", { provider: "api:acme_erp", label: "Acme" });
-    expect(actOffer(own, true)).toBeNull();
-    expect(actOffer(own, false)).toBe("ask");
-    expect(sheet(own, true)).not.toContain("Connect again<");
+    // The label is the one that the gateway sends (`_registry_label`).
+    const own = row({ attention: "reconnect", reasons: ["operations_changed"] }, "needs_reconnect", { provider: "api:acme_erp", label: "Api:Acme Erp" });
+    for (const manager of [true, false]) {
+      expect(actOffer(own, manager)).toBeNull();
+      for (const out of [list(own, manager), sheet(own, manager)]) {
+        expect(out).toContain("The actions of Acme Erp changed and need a new approval.");
+        expect(out).not.toContain("Api:");
+        expect(out).not.toContain("Connect again<");
+        expect(out).not.toContain("Ask an admin");
+      }
+    }
     expect(actOffer(row({ attention: "reconnect" }, "needs_reconnect", { provider: SALESFORCE_PROVIDER }), true)).toBe("button");
     expect(rowAct(row({ attention: "reconnect" }, "needs_reconnect", { provider: "zoho" }))).toBeNull();
   });

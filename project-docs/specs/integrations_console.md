@@ -2737,7 +2737,7 @@ of another kind gets no `attention` value, and it draws as today.
 
 - The registry status is `connected`, `needs_reconnect`, `disconnected` or
   `error`. FLOW-1 (task 5240) adds `attention`, `reasons` and `missing` to
-  the answers (§3.11.3). No screen reads them yet.
+  the answers (§3.11.3). FLOW-3 (task 5242) reads them on each surface.
 - A changed approval reads `needs_reconnect` with `last_error`
   `operations_changed` (`routes/integrations_connections.py`, near line 267).
 - A missing scope also reads `needs_reconnect` (the same file,
@@ -2783,6 +2783,11 @@ org template gets no deep link (§3.11.4).
 
 **One state, one act.** Each surface shows one state and one act for a
 connection. Two surfaces never show two different acts for one row.
+
+**A live connection can take a new sign-in.** The side panel of a connected Zoho
+Books or Salesforce row holds a second button, "Sign in again", for a manager.
+No state asks for it. An admin uses it before a secret ends. The old sign-in
+works until the new one passes its test read.
 
 **The one exception is `finishing`.** Only the status response sends it, and
 only to the admin who started the consent (§3.11.3). In the same moment, the

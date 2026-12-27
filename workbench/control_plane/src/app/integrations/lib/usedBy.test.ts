@@ -136,7 +136,7 @@ describe("the sheet lists what uses the connection", () => {
       "data-used-by",
     );
     // An API connection keeps its line of API-5 while the route is dark.
-    const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
+    const api = row({ provider: "api:zoho_books", label: "Zoho Books", attention: "none" });
     expect(sheet(api, null)).toContain("The chat can read this connection.");
   });
 });

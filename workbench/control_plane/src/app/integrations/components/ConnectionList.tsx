@@ -9,14 +9,13 @@
 
 import type { ReactNode } from "react";
 
-import { providerLabel } from "../lib/providerLabel";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
-import { ASK_ADMIN_LINE, RECONNECT_LABEL, actOffer, rowAct, type Chip } from "../lib/connectionActs";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, actOffer, rowAct, sourceName, type Chip } from "../lib/connectionActs";
 import { linkReconnectOffer } from "../lib/connectGuide";
 import { isLinkRow, linkStateLine } from "../lib/connectorLink";
 import { programName } from "../lib/connectorPairing";
@@ -59,7 +58,7 @@ const KIND_ICON: Record<ConnectionKind, string> = {
  */
 /** The first word of a row subtitle. A computer that the program links reads as the program, not as "MCP" (LCJ-2c, task 5869). */
 export function subtitleProvider(row: Connection): string {
-  return isLinkRow(row) ? programName() : providerLabel(row.provider);
+  return isLinkRow(row) ? programName() : sourceName(row.provider);
 }
 
 /** What a row is, once per word. This app is not named in its own list (INT-SHAPE). */

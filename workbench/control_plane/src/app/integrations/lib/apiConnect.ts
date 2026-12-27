@@ -16,7 +16,7 @@
 
 import { chatReads, connector, connectorRows, type Connector } from "@/lib/connectors";
 
-import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, parseAttention, type AttentionKeys } from "./connectionActs";
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, parseAttention, plainLabel, type AttentionKeys } from "./connectionActs";
 import type { Connection } from "./connections";
 import { productName } from "@/lib/brand";
 
@@ -286,8 +286,11 @@ function chatReadsRow(provider: string): boolean {
  * What uses an API connection, while the used-by route does not answer. `null`
  * for a row that is not an API connection: the console shows no list there.
  */
-export function usedBy(row: Pick<Connection, "provider">): UsedBy | null {
+export function usedBy(row: Pick<Connection, "provider" | "attention">): UsedBy | null {
   if (!row.provider.startsWith("api:")) return null;
+  // The chat reads only a connection that works, in full or in part.
+  const works = row.attention === "none" || row.attention === "more_access";
+  if (!works && chatReadsRow(row.provider)) return null;
   return {
     names: [],
     line: chatReadsRow(row.provider)
@@ -312,7 +315,7 @@ export function apiDisconnectCopy(
   const stops =
     usersText ||
     (chatReadsRow(row.provider)
-      ? `The chat then cannot read ${row.label}.`
+      ? `The chat then cannot read ${plainLabel(row)}.`
       : "Nothing uses this connection now, so nothing stops.");
   const at = row.provider.startsWith("api:zoho")
     ? "Zoho"
@@ -320,7 +323,7 @@ export function apiDisconnectCopy(
       ? "Salesforce"
       : "the provider";
   return {
-    title: `Disconnect ${row.label}?`,
+    title: `Disconnect ${plainLabel(row)}?`,
     body:
       `${productName()} revokes the sign-in at ${at} and deletes it. ${stops} ` +
       "To use it again, connect it again in Integrations.",

@@ -11,14 +11,13 @@
 // stores a secret value. The MCP form below is write-only: it builds a body
 // and forgets the header value.
 
-import { providerLabel } from "./providerLabel";
 import type { Access } from "@/lib/access";
 import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
 import { apiDisconnectCopy } from "./apiConnect";
-import { actBucket, type AttentionKeys } from "./connectionActs";
+import { actBucket, plainLabel, sourceName, type AttentionKeys } from "./connectionActs";
 import { KIND_FACT_LABEL, kindLabel } from "./connectorPairing";
 import { ROLE_REFUSAL } from "./honest";
 import {
@@ -1316,8 +1315,8 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
     return "Zoho CRM (old settings)";
   }
   // The gateway capitalises an unnamed provider ("Github"). The brand spelling wins.
-  if (row.label.toLowerCase() === row.provider.toLowerCase()) return providerLabel(row.provider);
-  return row.label;
+  if (row.label.toLowerCase() === row.provider.toLowerCase()) return sourceName(row.provider);
+  return plainLabel(row);
 }
 
 const TEST_TEXT: Record<string, string> = {

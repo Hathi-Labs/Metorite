@@ -5,7 +5,6 @@ const KNOWN: Record<string, string> = {
   whatsapp: "WhatsApp",
   salesforce: "Salesforce",
   zoho: "Zoho",
-  zoho_books: "Zoho Books",
   hubspot: "HubSpot",
   github: "GitHub",
   slack: "Slack",
@@ -16,8 +15,7 @@ const KNOWN: Record<string, string> = {
 };
 
 export function providerLabel(provider: string | null | undefined): string {
-  // `api:` marks an API connection. It is no word for a member.
-  const p = (provider ?? "").trim().replace(/^api:/, "");
+  const p = (provider ?? "").trim();
   if (!p) return "";
   const known = KNOWN[p.toLowerCase()];
   if (known) return known;

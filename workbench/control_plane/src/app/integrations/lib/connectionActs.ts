@@ -9,6 +9,9 @@
  */
 
 import { productName } from "@/lib/brand";
+import { connector } from "@/lib/connectors";
+
+import { providerLabel } from "./providerLabel";
 
 export const BOOKS_PROVIDER = "api:zoho_books";
 /** API-11: the provider of the Salesforce connection. */
@@ -20,6 +23,22 @@ export const ASK_ADMIN_LINE = "Ask an admin to connect it again.";
 /** The T1 APIs that the console can start a sign-in for. */
 export function hasConsent(provider: string): boolean {
   return provider === BOOKS_PROVIDER || provider === SALESFORCE_PROVIDER;
+}
+
+/**
+ * The provider of a row in words. `api:` marks an API connection, and it is no
+ * word for a member. ⚠️ Only the Integrations screens use this. The install
+ * consent of an app keeps `providerLabel`, because there `github` and
+ * `api:github` are two connections that must not read the same.
+ */
+export function sourceName(provider: string): string {
+  if (!provider.startsWith("api:")) return providerLabel(provider);
+  return connector(provider)?.label ?? providerLabel(provider.slice(4));
+}
+
+/** The label of a row. The gateway names an API that the company added "Api:Acme Erp". */
+export function plainLabel(row: { provider: string; label: string }): string {
+  return row.provider.startsWith("api:") ? row.label.replace(/^api:\s*/i, "") : row.label;
 }
 
 // ── What the gateway says ─────────────────────────────────────────────────
@@ -132,18 +151,19 @@ export function connectionAct(keys: AttentionKeys, label: string, exists = true)
 
 /** The act of a list row, or null for a row that is not an API connection. */
 export function rowAct(row: AttentionKeys & { provider: string; label: string }): ConnectionAct | null {
-  return row.provider.startsWith("api:") ? connectionAct(row, row.label) : null;
+  return row.provider.startsWith("api:") ? connectionAct(row, plainLabel(row)) : null;
 }
 
 /**
  * What a row that asks for an act offers this member: the button for a manager,
  * the words for each other member, else nothing. An API with no sign-in in the
- * console, such as one that the company added, gets no button that leads nowhere.
+ * console, such as one that the company added, gets no button that leads
+ * nowhere, and no member is sent to an admin who has none.
  */
 export function actOffer(row: AttentionKeys & { provider: string; label: string }, canManage: boolean): "button" | "ask" | null {
   if (!rowAct(row)?.asks) return null;
-  if (!canManage) return "ask";
-  return hasConsent(row.provider) ? "button" : null;
+  if (!hasConsent(row.provider)) return null;
+  return canManage ? "button" : "ask";
 }
 
 /** The status filter that holds an API row, so the pills count what the chips say. */

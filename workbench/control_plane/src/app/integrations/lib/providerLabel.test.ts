@@ -7,12 +7,11 @@ describe("providerLabel", () => {
     expect(providerLabel("whatsapp")).toBe("WhatsApp");
   });
   it("turns an unknown id into words", () => {
-    expect(providerLabel("acme_erp")).toBe("Acme erp");
-  });
-  it("shows no mark of an API connection", () => {
-    expect(providerLabel("api:zoho_books")).toBe("Zoho Books");
-    expect(providerLabel("api:salesforce")).toBe("Salesforce");
+    expect(providerLabel("zoho_books")).toBe("Zoho books");
     expect(providerLabel("acme-crm")).toBe("Acme crm");
+  });
+  it("keeps an own API apart from the service of the same name, for the install consent", () => {
+    expect(providerLabel("api:github")).not.toBe(providerLabel("github"));
   });
   it("returns an empty text for no provider", () => {
     expect(providerLabel(null)).toBe("");

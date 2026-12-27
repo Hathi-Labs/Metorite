@@ -64,10 +64,9 @@ import {
 import { Textarea } from "@/components/ui/Input";
 
 import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
-import { ASK_ADMIN_LINE, RECONNECT_LABEL, actOffer, rowAct } from "../lib/connectionActs";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, actOffer, hasConsent, rowAct, sourceName } from "../lib/connectionActs";
 import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
-import { providerLabel } from "../lib/providerLabel";
 import { linkStateLine } from "../lib/connectorLink";
 import { companiesNote } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
@@ -269,7 +268,7 @@ export function SheetBody({
         ) : (
           <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
         )}
-        <span className="text-xs text-muted-foreground">{providerLabel(row.provider)}</span>
+        <span className="text-xs text-muted-foreground">{sourceName(row.provider)}</span>
       </div>
       {/* CSY-12: the chat's view of the server, beside its Test button. */}
       <HealthLine row={row} now={now} />
@@ -368,6 +367,14 @@ export function SheetBody({
           <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
             onClick={onApiReconnect} data-api-reconnect="button">
             {act?.label}
+          </Button>
+        ) : null}
+        {act?.kind === "manage" && canManage && onApiReconnect && hasConsent(row.provider) ? (
+          // Nothing asks for it. It replaces the sign-in, for example before a
+          // secret ends, and the old one works until the new one is proven.
+          <Button variant="secondary" size="sm" icon="RefreshCw" loading={reconnecting} disabled={reconnecting}
+            onClick={onApiReconnect} data-api-renew="">
+            Sign in again
           </Button>
         ) : null}
         {plan.connect && onConnect ? (
