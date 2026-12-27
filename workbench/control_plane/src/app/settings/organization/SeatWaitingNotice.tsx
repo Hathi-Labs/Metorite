@@ -53,7 +53,8 @@ export default function SeatWaitingNotice({
           </p>
           {seatsHidden && (
             <p className="mt-1 text-xs text-muted-foreground">
-              Only the founder of this organization can see which members hold a seat.
+              You cannot see which members hold a seat. The person who manages the seats of this
+              organization can.
             </p>
           )}
         </div>

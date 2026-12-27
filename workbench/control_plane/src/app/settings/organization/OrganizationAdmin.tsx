@@ -83,6 +83,7 @@ import {
   waitingTitle,
   waitsFor,
   type SeatWaiting,
+  WAITING_HOLD_MS,
 } from "./lib/seatWaiting";
 import { USAGE_CAPABILITY } from "./lib/usageTable";
 import { useUsageReport } from "./lib/useUsageReport";
@@ -280,6 +281,8 @@ export default function OrganizationAdmin() {
   const [requests, setRequests] = useState<AccessRequest[]>([]);
   /** SGN-7: who waits for a seat. A failed read keeps the last answer. */
   const [seatWaiting, setSeatWaiting] = useState<SeatWaiting>(NOBODY_WAITS);
+  /** True after the first waiting read settled, or after its limit. */
+  const [waitingSettled, setWaitingSettled] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -396,6 +399,13 @@ export default function OrganizationAdmin() {
     const mine = (waitingRead.current += 1);
     const answer = await fetchWaiting();
     if (answer && mine === waitingRead.current) setSeatWaiting(answer);
+    setWaitingSettled(true);
+  }, []);
+  // The notice stands above the seat rows, and a row there can release a seat at
+  // once. So those rows wait for the first answer, and never longer than this.
+  useEffect(() => {
+    const t = setTimeout(() => setWaitingSettled(true), WAITING_HOLD_MS);
+    return () => clearTimeout(t);
   }, []);
 
   const load = useCallback(async () => {
@@ -811,7 +821,7 @@ export default function OrganizationAdmin() {
           // indistinguishable from one that failed silently.
           <SeatsTab
             members={members}
-            loading={loading}
+            loading={loading || !waitingSettled}
             onChanged={load}
             waiting={seatWaiting}
             onOpenMembers={() => {

@@ -13,6 +13,9 @@ export const NOBODY_WAITS: SeatWaiting = { count: 0, since: new Map() };
 
 export const WAITING_URL = "/api/admin/members/waiting";
 
+/** The longest time that the seat rows wait for the first waiting read. */
+export const WAITING_HOLD_MS = 2000;
+
 /** The mark of a person who waits, on their row of the Seat assignments tab. */
 export const WAITS_LABEL = "Waits for a seat";
 

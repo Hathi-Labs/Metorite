@@ -41,7 +41,7 @@ vi.mock("@/components/ScrollStrip", () => ({
 vi.mock("@/lib/shell/phoneBarEvent", () => ({ usePhoneBar: () => {} }));
 
 import OrganizationAdmin from "./OrganizationAdmin";
-import { WAITING_URL } from "./lib/seatWaiting";
+import { WAITING_HOLD_MS, WAITING_URL } from "./lib/seatWaiting";
 
 const ACCESS = { email: "admin@example.com", is_admin: true, capabilities: ["admin:members:read"] };
 const member = (email: string, display_name: string, status = "active") => ({
@@ -95,7 +95,33 @@ it("gives the count to the tab and the notice to the Seat assignments tab", asyn
   await open(answers, "tab=seats");
   expect(control("Seat assignments").textContent).toBe("Seat assignments1");
   expect(words()).toContain("1 person waits for a seat");
-  expect(words()).toContain("Only the founder of this organization can see which members hold a seat.");
+  expect(words()).toContain("You cannot see which members hold a seat. The person who manages the seats of this organization can.");
+});
+
+it("holds the seat rows until the first waiting read, so the notice moves no row", async () => {
+  let send: (r: Response) => void = () => {};
+  await open(() => new Promise((done) => { send = done; }), "tab=seats");
+  expect(words()).toContain("Loading");
+  expect(words()).not.toContain("Seats are managed by");
+  send(Response.json(DANA));
+  await settle();
+  expect(words()).toContain("1 person waits for a seat");
+  expect(words()).toContain("Seats are managed by");
+});
+
+it("stops the hold of the seat rows when the waiting read never answers", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    h.query = "tab=seats";
+    const opened = open(() => new Promise(() => {}), "tab=seats");
+    await vi.advanceTimersByTimeAsync(WAITING_HOLD_MS - 100);
+    await opened;
+    expect(words()).not.toContain("Seats are managed by");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(words()).toContain("Seats are managed by");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("draws the page of before when nobody waits", async () => {

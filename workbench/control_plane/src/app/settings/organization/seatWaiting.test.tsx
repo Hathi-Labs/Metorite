@@ -35,7 +35,7 @@ const waits = (n: number): SeatWaiting => ({
   count: n,
   since: new Map(Array.from({ length: n }, (_, i) => [`p${i}@example.com`, "2026-12-27T09:00:00Z"])),
 });
-const FOUNDER_LINE = "Only the founder of this organization can see which members hold a seat.";
+const FOUNDER_LINE = "You cannot see which members hold a seat. The person who manages the seats of this organization can.";
 
 const tab = (view: string | SeatPlane, waiting?: SeatWaiting, members: never[] = []) =>
   renderToStaticMarkup(

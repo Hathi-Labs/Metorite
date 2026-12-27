@@ -360,7 +360,7 @@ waits for the person who decides (§7).
 | Flip | The effect on a company that exists |
 |---|---|
 | `SIGNIN_LANDING_ENABLED` | Each `invited` row becomes `active` at that person's next sign-in, when the company has a free seat |
-| The same, on Aroh | The Console seat step starts at each sign-in. A member with no seat takes a free one. A member of a company with no free seat cannot sign in. With `SEAT_WAITING_ORGS` off for that company, the refusal says "Ask your admin for an invite". With it on, the person gets the waiting card |
+| The same, on Aroh | The Console seat step starts at each sign-in. A member with no seat takes a free one. A member with no seat, in a company with no free seat, cannot sign in. A member who holds a seat still signs in. With `SEAT_WAITING_ORGS` off for that company, the refusal says "Ask your admin for an invite". With it on, the person gets the waiting card |
 | The same, on Aroh | The Console lifecycle rule starts. A company that the Console holds as suspended or deleted cannot sign in |
 | The same, on Aroh | A member whom the Console lists in no org gets no company. The Console answers "no org" for that address |
 | The same | A Microsoft sign-in with no `xms_edov` is refused. That person signs in with Google or the email code |
@@ -374,8 +374,9 @@ waits for the person who decides (§7).
 
 **The order of the two seat flags.** On Aroh, `SIGNIN_LANDING_ENABLED` and
 `SEAT_WAITING_ORGS` go on together, or `SEAT_WAITING_ORGS` goes on first. Never
-turn `SIGNIN_LANDING_ENABLED` on alone. A member of a full company would then
-read a refusal that names the wrong cause.
+turn `SIGNIN_LANDING_ENABLED` on alone. A member with no seat, in
+a full company, would then read a refusal that names the wrong cause. To turn
+them off, turn `SEAT_WAITING_ORGS` off last.
 
 **No flip before the report is clean.** SGN-1 ships one read-only report,
 `scripts/signin_landing_report.py`. It lists these things:
