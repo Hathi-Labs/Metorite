@@ -928,11 +928,12 @@ class SyncResult:
     # EM-G4b review round 1 F6). The scheduler then logs the reset with the
     # mailbox id. When ``reseed_history_id`` is None too, the seed failed.
     cursor_reset: bool = False
-    # True when a rate limit stopped the read after one or more finished
-    # pages (WS-17 EM-G4b-f1, D-G4b-f1-2). Only Gmail sets it. The messages
+    # True when a rate limit or the share of the cycle stopped the read after
+    # one or more finished pages (WS-17 EM-G4b-f1, D-G4b-f1-2). The messages
     # above are those of the finished pages, and ``new_history_id`` is the
     # end of the last finished page. The scheduler writes both, keeps the
-    # watermark and backs the loop off. Outlook and IMAP never set it.
+    # watermark and comes back soon. Gmail sets it, and IMAP sets it when a
+    # sweep left new mail unread (EM-T6i). Outlook never sets it.
     rate_limited: bool = False
 
 
