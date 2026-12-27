@@ -78,6 +78,7 @@ import type { Member } from "@/app/settings/members/types";
 import { assignBody, releaseBody } from "@/app/settings/billing/lib/manage";
 import { SEAT_COUNTS, type SeatPlan } from "@/app/settings/billing/lib/seats";
 
+import SeatWaitingNotice from "./SeatWaitingNotice";
 import {
   buildSeatRows,
   canOfferSeat,
@@ -164,12 +165,18 @@ export default function SeatsTab({
   members,
   loading,
   onChanged,
+  waiting = 0,
+  onOpenMembers = () => {},
 }: {
   /** The gateway roster the parent already loaded. One read, two tabs. */
   members: Member[];
   loading: boolean;
   /** Refetch the parent's roster after a write. */
   onChanged: () => Promise<void> | void;
+  /** SGN-7: how many members wait for a seat. It comes from the tenant plane. */
+  waiting?: number;
+  /** Open the Members tab, where Remove frees a seat. */
+  onOpenMembers?: () => void;
 }) {
   const { access } = useAccess();
   const [plane, setPlane] = useState<SeatPlane>(FIRST_LOAD);
@@ -260,6 +267,8 @@ export default function SeatsTab({
       }}
       onDismiss={() => setSaid(null)}
       onWrite={(...args) => void write(...args)}
+      waiting={waiting}
+      onOpenMembers={onOpenMembers}
     />
   );
 }
@@ -277,6 +286,8 @@ export function SeatsView({
   onRetry,
   onDismiss,
   onWrite,
+  waiting = 0,
+  onOpenMembers = () => {},
 }: {
   plane: SeatPlane;
   said: SeatWords | null;
@@ -295,9 +306,13 @@ export function SeatsView({
     body: unknown,
     words: (status: number, payload: unknown) => SeatWords,
   ) => void;
+  waiting?: number;
+  onOpenMembers?: () => void;
 }) {
   return (
     <div className="flex flex-col gap-4">
+      {/* SGN-7: above each state of the seat plane. Most admins read the 403. */}
+      <SeatWaitingNotice count={waiting} onOpenMembers={onOpenMembers} />
       <SeatsBody
         view={plane.view}
         data={plane.data}

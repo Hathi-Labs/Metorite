@@ -76,6 +76,7 @@ import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
 import { orgTabFromSearch } from "./lib/orgTab";
+import { NOBODY_WAITS, fetchWaiting, waitsFor, type SeatWaiting } from "./lib/seatWaiting";
 import { USAGE_CAPABILITY } from "./lib/usageTable";
 import { useUsageReport } from "./lib/useUsageReport";
 import { hasCapability } from "@/lib/access";
@@ -270,6 +271,8 @@ export default function OrganizationAdmin() {
    */
   const [removed, setRemoved] = useState<Member[]>([]);
   const [requests, setRequests] = useState<AccessRequest[]>([]);
+  /** SGN-7: who waits for a seat. A failed read keeps the last answer. */
+  const [seatWaiting, setSeatWaiting] = useState<SeatWaiting>(NOBODY_WAITS);
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -380,12 +383,14 @@ export default function OrganizationAdmin() {
       // The fetch goes first so no setState runs synchronously in the mount
       // effect — clearing the error afterwards is equivalent and avoids a
       // cascading render.
-      const [m, r, q] = await Promise.all([
+      const [m, r, q, w] = await Promise.all([
         fetch(ROSTER_URL, { cache: "no-store" }),
         fetch("/api/admin/roles", { cache: "no-store" }),
         fetch("/api/admin/members/requests", { cache: "no-store" }),
+        fetchWaiting(),
       ]);
       setError("");
+      if (w) setSeatWaiting(w);
       if (!m.ok) {
         const body = await m.json().catch(() => ({}));
         throw new Error(body.detail ?? `Failed to load members (${m.status})`);
@@ -671,6 +676,7 @@ export default function OrganizationAdmin() {
             id: "seats",
             label: "Seat assignments",
             icon: "UserCheck",
+            count: seatWaiting.count || undefined,
             note: "Who holds a paid seat, and who is unassigned",
           },
           {
@@ -782,7 +788,16 @@ export default function OrganizationAdmin() {
           // so the two tabs cannot show different people, and refetches it after
           // a write via `load` — an assign that changed nothing visible would be
           // indistinguishable from one that failed silently.
-          <SeatsTab members={members} loading={loading} onChanged={load} />
+          <SeatsTab
+            members={members}
+            loading={loading}
+            onChanged={load}
+            waiting={seatWaiting.count}
+            onOpenMembers={() => {
+              setFilter("all");
+              setTab("members");
+            }}
+          />
         ) : loading ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Icon name="Loader2" size={14} className="animate-spin" /> Loading members…
@@ -802,6 +817,7 @@ export default function OrganizationAdmin() {
               <MemberRow
                 key={m.email}
                 member={m}
+                waitsForSeat={waitsFor(seatWaiting, m.email)}
                 roles={roles}
                 viewerEmail={viewerEmail}
                 setStatus={setStatus}
@@ -870,6 +886,7 @@ export default function OrganizationAdmin() {
  */
 function MemberRow({
   member,
+  waitsForSeat,
   roles,
   viewerEmail,
   setStatus,
@@ -877,6 +894,8 @@ function MemberRow({
   onPurge,
 }: {
   member: Member;
+  /** SGN-7: this member signed in, and no seat was free for them. */
+  waitsForSeat: boolean;
   roles: Role[];
   /** The signed-in member's address, from `/auth/me`. */
   viewerEmail: string;
@@ -922,22 +941,25 @@ function MemberRow({
       <div className="flex items-center gap-1.5">
         <span
           className={`h-1.5 w-1.5 rounded-full ${
-            member.status === "active"
+            member.status === "active" && !waitsForSeat
               ? "bg-success"
-              : member.status === "invited"
+              : member.status === "invited" || waitsForSeat
                 ? "bg-warning"
                 : "bg-muted"
           }`}
         />
         <span
-          className={`text-[11px] ${STATUS_STYLES[member.status]}`}
+          className={`text-[11px] ${waitsForSeat ? "text-warning" : STATUS_STYLES[member.status]}`}
           title={
-            member.status === "invited"
+            waitsForSeat
+              ? "They signed in, and no seat on their plan was free."
+              : member.status === "invited"
               ? "Their row exists but is not active — they still see the same dead-end screen as a stranger. Activate them."
               : undefined
           }
         >
-          {STATUS_LABELS[member.status]}
+          {/* "never signed in" is not true of a person who waits. */}
+          {waitsForSeat ? "waits for a seat" : STATUS_LABELS[member.status]}
         </span>
       </div>
 
