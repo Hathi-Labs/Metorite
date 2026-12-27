@@ -199,6 +199,11 @@ Each app declares its setup items (D196). The chat raises one missing item at a 
 | The AI router and the meter | The Router routes and meters every model call | D90, CP-11 |
 | The audit | Every change leaves a change record | D164.5 |
 
+**One exception to the four acts, approved by the owner on 2026-12-27 (task
+6610).** A join by domain writes a member and asks nobody again. The owner of
+the company turned that rule on for the domain. The join writes the role
+`member` only, and each admin sees it. `signin_and_joining.md` §4.4 owns it.
+
 ---
 
 ## 5. The user experience principles

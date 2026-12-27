@@ -114,6 +114,7 @@ from customer_console.auth import (
     Caller,
     CatalogCaller,
     DeploymentCaller,
+    DomainJoinCaller,
     Internal,
     KeyCaller,
     MemberAdminCaller,
@@ -714,6 +715,26 @@ class MemberAdminRequest(AdminSchemeRequest):
     #: and it is why they take different capabilities.
     member_email: str
     display_name: str | None = None
+
+
+class DomainJoinRequest(BaseModel):
+    """The body of ``POST /registry/members/domain-join`` (SGN-4b).
+
+    It is NOT an :class:`AdminSchemeRequest`. A join has no acting admin, and
+    this is the one door where a deployment key names the org (R11 exception,
+    owner, 2026-12-27).
+
+    ⚠️ **Extra fields are refused (422).** A ``role``, a ``status`` or an
+    ``actor_email`` here would be a caller who believes it chose them.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    #: The Console slug of the company that the person picked.
+    org_slug: str = Field(min_length=1, max_length=200)
+    #: The address that the box proved at this sign-in. One ``@`` and no space,
+    #: because a stray space would be a second identity beside a removed one.
+    member_email: str = Field(max_length=320, pattern=r"^[^\s@]+@[^\s@]+$")
 
 
 class MemberRemoveRequest(AdminSchemeRequest):
@@ -9270,6 +9291,96 @@ def add_member_admin(
         )
 
     return {"created": created, "status": status_now}
+
+
+# ── The join-by-domain door (SGN-4b, `signin_and_joining.md` §4.4) ──────────
+#
+# A person with the domain of a company presses Join. Nobody invited them, so
+# the add door above cannot serve: it derives the org from an acting member.
+
+#: The placement question for a slug that no organization has. It matches no
+#: row, so an unknown org runs the same reads as an org on another box.
+_NO_ORGANIZATION = "00000000-0000-0000-0000-000000000000"
+
+
+@app.post("/registry/members/domain-join")
+def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str, Any]:
+    """Add the person who joins a company by its domain, as ``invited``.
+
+    🔴 **The one R11 exception: a deployment key names the org here** (owner,
+    2026-12-27, ``customer_console.md`` "The join by domain"). The bound is the
+    placement. The org must be placed NOW on the box of the key. An unknown org
+    and an org on another box get one 404, after the same reads, so the answer
+    is no oracle for the customers of another box.
+
+    **The box decides that the person may join.** The proof of the address, the
+    claim of the domain and the limits live on the tenant plane, and the Console
+    holds none of them.
+
+    It writes through ``store.add_invited_member`` with ``reinstate=False``:
+    ``invited``, the default role, and no seat. The first resolve takes the seat
+    (D19.3). The answers:
+
+    * 200 ``{"outcome": "added", "status": "invited"}``, and one audit row in
+      the same transaction. The actor is the joiner, because no admin acted.
+    * 200 ``{"outcome": "already", "status": "invited" | "active"}``. It writes
+      nothing, and no audit row.
+    * 409 ``{"reason": "removed" | "suspended"}``. An admin took the person out,
+      so only an admin takes them back.
+    * 403 ``{"reason": "org_locked"}`` when the lifecycle locks seat writes.
+    * 404 ``{"reason": "unknown_org"}``.
+    """
+    if caller is None:
+        raise HTTPException(
+            status_code=403,
+            detail="this door serves the key of a box; an operator does not join for a person",
+        )
+    with get_engine().begin() as conn:
+        org = conn.execute(
+            text("SELECT id, status FROM organization WHERE slug = :slug"),
+            {"slug": req.org_slug},
+        ).first()
+        org_id = _NO_ORGANIZATION if org is None else str(org[0])
+        placed_on = store.current_placement(conn, org_id=org_id)
+        if org is None or placed_on != caller.deployment_id:
+            raise HTTPException(status_code=404, detail={"reason": "unknown_org"})
+        if not capabilities_of(org[1]).can_write_seats:
+            raise HTTPException(status_code=403, detail={"reason": "org_locked"})
+
+        # Read first, so a repeat writes nothing at all. The write below answers
+        # the status again, because a second press can win between the two.
+        identity_id = store.identity_id_for_email(conn, email=req.member_email)
+        status_now = (
+            None
+            if identity_id is None
+            else store.membership_status(conn, org_id=org_id, identity_id=identity_id)
+        )
+        created = False
+        if status_now is None:
+            identity_id = store.ensure_identity(conn, email=req.member_email)
+            created, status_now = store.add_invited_member(
+                conn, org_id=org_id, identity_id=identity_id, reinstate=False
+            )
+        if status_now not in ("invited", "active"):
+            _log.warning(
+                "registry.domain_join_refused",
+                extra={"organization_id": org_id, "reason": status_now},
+            )
+            raise HTTPException(status_code=409, detail={"reason": status_now})
+        if created:
+            _audit(
+                conn,
+                org_id,
+                "member.domain_join",
+                {
+                    "kind": "domain_join",
+                    "email": req.member_email,
+                    "status": status_now,
+                    "deployment_id": caller.deployment_id,
+                },
+                actor=req.member_email,
+            )
+    return {"outcome": "added" if created else "already", "status": status_now}
 
 
 # ── The member-REMOVE door (owner request, 2026-10-15) ──────────────────────

@@ -149,7 +149,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from acb_common import get_logger, get_settings
 
@@ -166,7 +166,7 @@ from acb_common import get_logger, get_settings
 # answer its own first question.
 from acb_common.db import get_session_factory as _get_session_factory
 
-from acb_auth.org_aliases import console_org_aliases
+from acb_auth.org_aliases import console_org_aliases, console_slug_for_org
 
 _log = get_logger("acb_auth.console_resolve")
 
@@ -191,6 +191,7 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "DomainJoinResult",
     "ReconcileSummary",
     "ResolveDecision",
     "assign_seat_on_console",
@@ -203,6 +204,7 @@ __all__ = [
     "invalidate",
     "invite_member_on_console",
     "is_wired",
+    "join_by_domain_on_console",
     "provider_health_on_console",
     "provision_org_on_console",
     "read_order_on_console",
@@ -1093,6 +1095,88 @@ async def remove_member_on_console(
         {"member_email": member_email, "actor_email": actor_email},
         unavailable=ConsoleMemberWriteUnavailable,
     )
+
+
+@dataclass(frozen=True)
+class DomainJoinResult:
+    """What the Console said about one join by domain (SGN-4b).
+
+    * ``added``: the Console now lists the person as ``invited``.
+    * ``already``: it listed the person before. ``status`` says how.
+    * ``refused``: a verdict. ``reason`` is one word: ``removed``,
+      ``suspended``, ``org_locked`` or ``unknown_org``.
+    * ``unavailable``: no verdict, so the caller may try again. ``reason`` is
+      for a log line only.
+    """
+
+    outcome: Literal["added", "already", "refused", "unavailable"]
+    status: str = ""
+    reason: str = ""
+
+
+#: Each refusal of the join door, with the HTTP status that carries it. Any
+#: other pair is not a verdict that this client knows.
+_DOMAIN_JOIN_REFUSALS = frozenset({
+    (404, "unknown_org"),
+    (403, "org_locked"),
+    (409, "removed"),
+    (409, "suspended"),
+})
+
+
+async def join_by_domain_on_console(
+    *,
+    organization_id: str,
+    organization_slug: str,
+    member_email: str,
+) -> DomainJoinResult:
+    """Tell the Console that a person joined a company by its domain (SGN-4b).
+
+    ``POST /registry/members/domain-join``, behind the capability
+    ``domain_join``. No live key holds it until the owner adds it by hand.
+
+    The two org values are the TENANT id and the TENANT slug. The Console slug
+    can differ (Aroh), so ``org_aliases.console_slug_for_org`` translates them.
+    🔴 The caller must take the org from its own list of companies and the
+    address from the session, never from request input (R11).
+
+    It allocates no seat and never calls :func:`resolve_for_signin`. It never
+    raises: an outage, an unwired box, a key without the capability and an
+    answer that it cannot read are all ``unavailable``.
+    """
+    if not is_wired():
+        return DomainJoinResult("unavailable", reason="unwired")
+    slug = console_slug_for_org(
+        organization_id=organization_id, tenant_slug=organization_slug
+    )
+    if slug is None:
+        _log.error("domain_join.no_console_slug", organization_id=organization_id)
+        return DomainJoinResult("unavailable", reason="no_console_slug")
+    try:
+        code, body = await _post_deployment_door(
+            "/registry/members/domain-join",
+            {"org_slug": slug, "member_email": member_email.strip()},
+            unavailable=ConsoleMemberWriteUnavailable,
+        )
+    except ConsoleMemberWriteUnavailable as exc:
+        _log.warning("domain_join.console_unavailable", error=str(exc))
+        return DomainJoinResult("unavailable", reason="no_answer")
+
+    outcome, status = body.get("outcome"), body.get("status")
+    if code == 200 and (outcome, status) == ("added", "invited"):
+        return DomainJoinResult("added", status=status)
+    if code == 200 and outcome == "already" and status in ("invited", "active"):
+        return DomainJoinResult("already", status=status)
+    detail = body.get("detail")
+    reason = detail.get("reason") if isinstance(detail, dict) else None
+    if isinstance(reason, str) and (code, reason) in _DOMAIN_JOIN_REFUSALS:
+        return DomainJoinResult("refused", reason=reason)
+    # A key without the capability lands here too: a setting of this box, and
+    # never a fact about the person.
+    _log.error(
+        "domain_join.console_answer_unread", status_code=code, detail=str(detail)[:200]
+    )
+    return DomainJoinResult("unavailable", reason="unread_answer")
 
 
 async def rename_org_on_console(

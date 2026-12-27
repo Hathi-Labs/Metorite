@@ -22,7 +22,8 @@ request input").
     ``serve`` opens the Router (H-152), ``billing_read`` opens the
     customer billing reads ``POST /registry/{billing,usage}/*`` and
     ``billing_purchase`` the checkout ``POST /registry/billing/orders*``
-    (both H-152). A
+    (both H-152), and ``domain_join`` opens the join by domain
+    ``POST /registry/members/domain-join`` (SGN-4b). A
     key carrying only ``{resolve}`` — the column default, and the only set
     anything mints by accident — is refused at every one of the other three
     with a **403**, and the refusal is logged. Growing a REAL key's set is
@@ -111,6 +112,7 @@ __all__ = [
     "AUTHENTICATING_DEPENDENCIES",
     "BILLING_PURCHASE_CAPABILITY",
     "BILLING_READ_CAPABILITY",
+    "DOMAIN_JOIN_CAPABILITY",
     "MEMBER_ADMIN_CAPABILITY",
     "ORGANIZATION_KEY_DEPENDENCIES",
     "PROVISION_CAPABILITY",
@@ -124,6 +126,7 @@ __all__ = [
     "Caller",
     "CatalogCaller",
     "DeploymentCaller",
+    "DomainJoinCaller",
     "Internal",
     "KeyCaller",
     "MemberAdminCaller",
@@ -294,6 +297,27 @@ BILLING_PURCHASE_CAPABILITY = "billing_purchase"
 #: production key is minted by hand (O-b, §8 gate 7), and the doors ship
 #: dark until then.
 SANDBOX_METER_CAPABILITY = "sandbox_meter"
+
+#: **The NINTH capability: a person joins a company by its domain** (SGN-4b,
+#: ``signin_and_joining.md`` §4.4). It opens ``POST /registry/members/domain-join``
+#: and nothing else.
+#:
+#: 🔴 **Its door is the ONE door where a deployment key names an organization.**
+#: The owner approved that exception to R11 on 2026-12-27. The joiner is a
+#: member of nothing yet, so placement ∩ membership has no answer to give. The
+#: door accepts an org only when its current placement is the box of the key.
+#:
+#: ⚠️ **Not a reuse of** :data:`MEMBER_ADMIN_CAPABILITY`. That one adds a person
+#: whom an active member invited. This one adds a person whom nobody invited,
+#: into an org that the box names. A key argued for on the first basis must not
+#: gain the second.
+#:
+#: ⚠️ **Same three rules as the capabilities above.** A capability is not a
+#: scheme. No migration carries this string. No HTTP route grants it, so the
+#: owner adds it by hand on each box (§8 gate 8), and the door ships dark. No
+#: script and no env template names it. Fence:
+#: ``tests/unit/test_console_domain_join.py``.
+DOMAIN_JOIN_CAPABILITY = "domain_join"
 
 
 @dataclass(frozen=True)
@@ -1121,8 +1145,8 @@ class DeploymentCaller:
 
     deployment_id: str
     key_prefix: str
-    #: What this credential was issued for, as stored. Four capabilities exist
-    #: (``resolve``, ``provision``, ``seat_admin``, ``member_admin``) and a key
+    #: What this credential was issued for, as stored. The capabilities are
+    #: the ``*_CAPABILITY`` constants of this module, and a key
     #: may hold any subset; the DEFAULT here is the narrowest one, so a
     #: construction that forgets to pass the set denies rather than grants.
     #: Checked in the dependency below, before the route body runs — never by an
@@ -1341,6 +1365,11 @@ _serve_read_dependency = deployment_or_operator(SERVE_CAPABILITY)
 #: that creates it. :func:`sandbox_meter_caller` refuses its operator arm.
 _sandbox_meter_dependency = deployment_or_operator(SANDBOX_METER_CAPABILITY)
 
+#: The join-by-domain door's key check (SGN-4b). A NINTH closure from the same
+#: factory, registered in :data:`AUTHENTICATING_DEPENDENCIES` in the change that
+#: creates it. Its route refuses the operator arm itself.
+_domain_join_dependency = deployment_or_operator(DOMAIN_JOIN_CAPABILITY)
+
 #: The refusal for an operator token at the sandbox meter. Written once.
 _SANDBOX_OPERATOR_REFUSAL = (
     "this door serves the sandbox meter key of a box on behalf of a member; "
@@ -1520,6 +1549,12 @@ ServeReadCaller = Annotated[
     DeploymentCaller | None, Depends(_serve_read_dependency)
 ]
 
+#: The join by domain (SGN-4b). The same two-arm shape. The route refuses
+#: ``None``: an operator does not join a company for a person.
+DomainJoinCaller = Annotated[
+    DeploymentCaller | None, Depends(_domain_join_dependency)
+]
+
 #: The sandbox admit door (SBX-7a). A :class:`Caller` whose organization comes
 #: from the ``sandbox_meter`` key and the proven member, and the key's box.
 #: Never ``None``: the dependency refuses the operator arm itself.
@@ -1557,6 +1592,7 @@ AUTHENTICATING_DEPENDENCIES: frozenset = frozenset({
     _member_admin_dependency,
     _billing_read_dependency,
     _billing_purchase_dependency,
+    _domain_join_dependency,
     _serve_read_dependency,
     _sandbox_meter_dependency,
     router_reader,
