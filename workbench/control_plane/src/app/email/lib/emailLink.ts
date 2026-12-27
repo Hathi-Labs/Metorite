@@ -46,3 +46,28 @@ export function emailIdFromSearch(search: { get(name: string): string | null } |
   const raw = search?.get(EMAIL_PARAM)?.trim() ?? "";
   return UUID.test(raw) ? raw.toLowerCase() : null;
 }
+
+/** The held mailbox that a link with no mail names, in view or not, or `null`. */
+export function mailboxNamed(
+  search: { get(name: string): string | null } | null,
+  accounts: readonly { id: string }[],
+): string | null {
+  const raw = search?.get(ACCOUNT_PARAM)?.trim().toLowerCase() ?? "";
+  if (!UUID.test(raw) || emailIdFromSearch(search)) return null;
+  return accounts.find((a) => a.id.toLowerCase() === raw)?.id ?? null;
+}
+
+/**
+ * The mailbox that a link with no mail asks for, or `null` when the page has nothing to do.
+ *
+ * `/email?account=<id>` is the Reconnect link of My Day (OB-16a). The store reads the name once, on
+ * the first load. So a link that comes later needs this. `null` when the link names a mail (the open
+ * moves to its mailbox by itself), when the member does not hold the mailbox, and when it is in view.
+ */
+export function accountToOpen(
+  search: { get(name: string): string | null } | null,
+  view: { accounts: readonly { id: string }[]; selectedAccountId: string | null; viewAll: boolean },
+): string | null {
+  const box = mailboxNamed(search, view.accounts);
+  return !box || (!view.viewAll && view.selectedAccountId === box) ? null : box;
+}

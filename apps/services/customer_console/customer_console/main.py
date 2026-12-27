@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -56,7 +57,7 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -182,6 +183,7 @@ from customer_console.handlers import (
 from customer_console.image_sniff import sniff_image
 from customer_console.keys import (
     ENV_DISCOUNT,
+    MintedKey,
     is_discount_code,
     mint_key,
     split_key,
@@ -5879,6 +5881,153 @@ def placed_orgs(caller: ProvisionCaller) -> dict[str, Any]:
     }
 
 
+#: The one refusal of the deployment-key arm of ``POST /orgs/provision``.
+_SLUG_UNAVAILABLE = "slug unavailable"
+
+
+def _refuse_existing_org(
+    conn, req: ProvisionRequest, caller: Any, *,
+    org_id: str, state: str, deployment_id: str,
+) -> None:
+    """Refuse a provision of a slug that exists, or return (SGN-8, task 6621).
+
+    It runs before the first write, so a refusal leaves no row.
+
+    **Both arms** refuse an organization whose state is not
+    ``can_be_provisioned``: a ``cancelled`` or ``deleted`` customer has left,
+    and a create must not write a membership, a seat or a key for one.
+
+    **The operator arm** is cross-org staff BY DESIGN, so it names the cause.
+    Provisioning never MOVES a placement: a move is a separate operator act
+    (D46.6 item 4). And a create never ADDS an owner. Before SGN-8 a second
+    address became a co-owner in silence.
+
+    **The deployment-key arm** CREATES an org, it never JOINS one (WS-31 CP-2c
+    slice 1, R11). A per-box ``provision`` key is driven by a USER-supplied
+    slug from a signup form, so a second address must not become a co-owner of
+    a stranger's org. Its three causes collapse to ONE refusal that reveals
+    nothing: no placement, no owner, no state and no deployment. A split
+    answer is an existence oracle over the GLOBAL slug namespace, which
+    ``customer_console.md`` §5 forbids. An org with NO owner yet is not a
+    conflict, so the same ``owner_email`` may complete it after a crash.
+
+    ⚠️ Agent-proposed default (D16/D17 class), recorded in
+    ``customer_console.md`` CP-2c slice 1. The residual is that slug
+    AVAILABILITY stays observable at any signup door.
+    """
+    may_provision = capabilities_of(state).can_be_provisioned
+    placed_on = store.current_placement(conn, org_id=org_id)
+    placed_elsewhere = placed_on is not None and placed_on != deployment_id
+
+    if caller is not None:
+        if (
+            not may_provision
+            or placed_elsewhere
+            or store.org_owned_by_other(conn, org_id=org_id, owner_email=req.owner_email)
+        ):
+            raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE)
+        return
+
+    if not may_provision:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{req.slug!r} is {state!r}, and a create never opens a "
+                f"{state} organization again. Nothing was changed."
+            ),
+        )
+    if placed_elsewhere:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{req.slug!r} is already placed on another "
+                f"deployment; provisioning never moves a placement — "
+                f"moving it to {req.deployment_label!r} is a separate "
+                f"operator act (saas_multitenancy.md §11 MT-1j "
+                f"slice 4)"
+            ),
+        )
+    if store.org_has_only_other_owners(conn, org_id=org_id, owner_email=req.owner_email):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{req.slug!r} already has an owner, and this address is not one. "
+                "A create never adds an owner. Nothing was changed."
+            ),
+        )
+
+
+def _seat_the_owner(
+    conn, *, org_id: str, identity_id: str, state: str, operator_arm: bool
+) -> None:
+    """Give the new owner a seat through the ONE seat path (SGN-8).
+
+    :func:`_allocate_member_seat` asks ``decide_assignment``, so a full pool
+    refuses here as it does at a sign-in. Before SGN-8 this step called
+    ``try_assign_seat`` with no cap check. A ``removed`` or ``suspended``
+    membership takes no seat: an admin made that decision.
+
+    A 409 rolls the whole transaction back. The operator arm relays the payload
+    of the seat doors. The deployment-key arm gives its one bare refusal,
+    because its caller is a signup form.
+    """
+    if store.membership_status(conn, org_id=org_id, identity_id=identity_id) in (
+        "removed", "suspended",
+    ):
+        return
+    try:
+        _allocate_member_seat(
+            conn, org_id=org_id, identity_id=identity_id,
+            seats_locked=not capabilities_of(state).can_write_seats,
+        )
+    except HTTPException:
+        if operator_arm:
+            raise
+        raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE) from None
+
+
+def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
+    """Mint the organization key when the org holds no LIVE one, else None.
+
+    ⚠️ The secret exists once, in the answer of the caller. The audit row
+    records the PREFIX under the act name of ``POST /keys``, never the token.
+    """
+    if store.has_live_key(conn, org_id=org_id):
+        return None
+    minted = mint_key()
+    store.issue_key(
+        conn,
+        org_id=org_id,
+        prefix=minted.prefix,
+        key_hash=minted.key_hash,
+        label="provisioned",
+        created_by="operator",
+    )
+    _audit(
+        conn,
+        org_id,
+        "key.issue",
+        {"prefix": minted.prefix, "label": "provisioned", "source": "provision"},
+        actor=actor,
+    )
+    return minted
+
+
+def _provision_answer(
+    org_id: str, slug: str, *, created: bool, minted: MintedKey | None
+) -> dict[str, Any]:
+    """The 200 body of both arms. ``created`` says if THIS call made the org.
+
+    ⚠️ **The key is shown once and never again.** Only the hash is stored, so
+    this is the only moment the secret exists anywhere. A re-provision answers
+    with no `key` at all rather than a second one.
+    """
+    body: dict[str, Any] = {"organization_id": org_id, "slug": slug, "created": created}
+    if minted is not None:
+        body["key"] = {"prefix": minted.prefix, "token": minted.token}
+    return body
+
+
 @app.post("/orgs/provision")
 def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) -> dict[str, Any]:
     """Create an organization, its owner and its Core seats. Idempotent.
@@ -5919,14 +6068,19 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
       is cross-org by design, so telling it what it asked about is not an
       existence oracle (``customer_console.md`` CP-9 clause 7 — "the contrast,
       not the precedent").
+    * **409** — the organization has left (``cancelled`` or ``deleted``), or it
+      has an owner and the typed address is not one, or its seats are full
+      (SGN-8, task 6621). Under the key each of these is the bare refusal below.
     * **409** — the organization is already placed on a *different*
       deployment. Provisioning never MOVES a placement (D46.6 item 4); a move
       is a separate operator act with its own semantics and its own ticket.
       **Both arms**, and it matters more under the key: the caller there is a
       box rather than a human who might notice a 200 that changed nothing.
 
-    Re-running against the SAME deployment is a no-op on the placement row —
-    ``moved_at`` is untouched — exactly like every other step here.
+    Re-running against the SAME deployment writes NOTHING when the organization
+    is complete and holds a live key (SGN-8): no audit row, no ``updated_at``
+    and no ``moved_at``. The body then says ``created: false``. An organization
+    that an earlier run left half made is completed.
 
     **The deployment-key arm CREATES an org, it never JOINS one** (WS-31 CP-2c
     slice 1 repair, R11). ``ensure_organization`` is idempotent on the slug, so
@@ -5994,6 +6148,33 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 )
             deployment_id = caller.deployment_id
 
+        # The staff member on the operator arm, "deployment" on self-serve.
+        # CP-12e: `auth._stash` put the operator identity on the request, and
+        # the deployment arm never sets one.
+        actor = "deployment" if caller is not None else request.state.staff.actor
+
+        # SGN-8 (task 6621): one create of a slug at a time. The second one
+        # reads what the first one committed, so it finds a complete org.
+        store.lock_org_provision(conn, slug=req.slug)
+        existing = store.org_for_provision(conn, slug=req.slug)
+        if existing is not None:
+            # Each refusal comes BEFORE the first write, so none leaves a row.
+            _refuse_existing_org(
+                conn, req, caller,
+                org_id=existing[0], state=existing[1], deployment_id=deployment_id,
+            )
+            if store.provision_is_complete(
+                conn, org_id=existing[0], slug=req.slug, deployment_id=deployment_id,
+                owner_email=req.owner_email, plan_slug=CORE_PLAN_SLUG,
+            ):
+                # A repeat writes nothing: no audit row, no `updated_at`. The
+                # one thing it may still owe is a live key (operator arm).
+                return _provision_answer(
+                    existing[0], req.slug, created=False,
+                    minted=None if caller is not None
+                    else _mint_missing_key(conn, org_id=existing[0], actor=actor),
+                )
+
         org_id = store.ensure_organization(
             conn,
             slug=req.slug,
@@ -6005,60 +6186,6 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # Placement lands before seats and membership: where an organization
         # lives is the most fundamental fact about it, and an org that has
         # seats but no placement is the shape this slice exists to remove.
-        placed_on = store.current_placement(conn, org_id=org_id)
-        placed_elsewhere = placed_on is not None and placed_on != deployment_id
-
-        if caller is None:
-            # ── Operator arm — UNCHANGED from slice 4. ──────────────────────
-            # Cross-org staff BY DESIGN, so it names the target back in the
-            # operator's own vocabulary. Provisioning never MOVES a placement;
-            # a move is a separate operator act with its own ticket (D46.6
-            # item 4). The operator is a human who might otherwise believe a
-            # 200 moved a customer, so the refusal is explicit and legible.
-            if placed_elsewhere:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"{req.slug!r} is already placed on another "
-                        f"deployment; provisioning never moves a placement — "
-                        f"moving it to {req.deployment_label!r} is a separate "
-                        f"operator act (saas_multitenancy.md §11 MT-1j "
-                        f"slice 4)"
-                    ),
-                )
-        else:
-            # ── Deployment-key arm — it CREATES an org, it never JOINS one. ──
-            # Two causes, ONE refusal that reveals NOTHING an oracle could read:
-            #   * the slug is placed on ANOTHER box (never move — inherited); or
-            #   * the slug already has an owner who is not this request's
-            #     `owner_email` (R11 — a per-box `provision` key is driven in
-            #     slice 2 by a USER-supplied slug from an unauthenticated signup
-            #     form, so making its caller a co-owner of a stranger's org must
-            #     be refused at THIS door, not the gateway).
-            # Both collapse to a bare 409 "slug unavailable": no placement, no
-            # owner, no deployment id, no label, no distinction between "taken
-            # here" / "taken elsewhere" / "owned by someone else". The old split
-            # (409 naming the box when placed elsewhere, a 200 that JOINED
-            # otherwise) was BOTH a hijack and an existence oracle over the
-            # GLOBAL slug namespace — the exact thing `customer_console.md` §5
-            # forbids ("never the existence of an organization this deployment
-            # does not serve"). Refused BEFORE any write (placement, membership,
-            # seat, audit), so the transaction rolls back having committed
-            # nothing.
-            #
-            # ⚠️ Agent-proposed default (D16/D17 class), recorded for owner
-            # ratification in `customer_console.md` CP-2c slice 1. Residual,
-            # flagged honestly there: slug AVAILABILITY stays observable at any
-            # signup-provision door because global-unique-slug is a hard
-            # constraint a form must report — this narrows the oracle to "slug
-            # taken: yes/no" and removes the placement/ownership discrimination;
-            # the residual is inherent, not closed here. The no-owner-yet resume
-            # case (org created, crash before membership) is NOT a conflict, so
-            # the same `owner_email` may complete it.
-            if placed_elsewhere or store.org_owned_by_other(
-                conn, org_id=org_id, owner_email=req.owner_email
-            ):
-                raise HTTPException(status_code=409, detail="slug unavailable")
         store.place_organization(conn, org_id=org_id, deployment_id=deployment_id)
 
         identity_id = store.ensure_identity(conn, email=req.owner_email)
@@ -6085,12 +6212,12 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             ),
             {"org": org_id, "identity": identity_id},
         )
-        store.try_assign_seat(
+        _seat_the_owner(
             conn,
             org_id=org_id,
-            plan_slug=CORE_PLAN_SLUG,
             identity_id=identity_id,
-            source="core",
+            state=_org_state(conn, org_id),
+            operator_arm=caller is None,
         )
         # The trial subscription. Without this row an org has seats and no
         # commercial state at all, and every billing surface has to invent a
@@ -6124,11 +6251,7 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 org_id=org_id,
                 # The SAME actor the `org.provision` row names below: a staff
                 # member on the operator arm, "deployment" on self-serve.
-                actor=(
-                    getattr(getattr(request, "state", None), "staff", None).actor
-                    if caller is None
-                    else "deployment"
-                ),
+                actor=actor,
                 # The one-grant-per-email limit keys on the verified owner.
                 owner_email=req.owner_email,
             )
@@ -6190,13 +6313,7 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
             # door, so `caller is None` means the operator arm ran —
             # and `auth._stash` put that arm's identity on the request.
-            # `getattr` rather than a bare attribute because the
-            # deployment arm never sets it.
-            actor=(
-                getattr(getattr(request, "state", None), "staff", None).actor
-                if caller is None
-                else "deployment"
-            ),
+            actor=actor,
         )
 
         # ── The organization key, minted HERE so nobody has to remember to ──
@@ -6230,40 +6347,14 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # seats (D-SEAT-4) — recorded as a handoff, not faked here.
         #
         # ⚠️ Idempotent on LIVE keys, because provisioning is re-run by design.
-        minted_token: str | None = None
-        minted_prefix: str | None = None
-        if caller is None and not store.has_live_key(conn, org_id=org_id):
-            minted = mint_key()
-            store.issue_key(
-                conn,
-                org_id=org_id,
-                prefix=minted.prefix,
-                key_hash=minted.key_hash,
-                label="provisioned",
-                created_by="operator",
-            )
-            minted_token, minted_prefix = minted.token, minted.prefix
-            # The SAME act name `POST /keys` writes, so the key trail is one
-            # story rather than two. The audit row records the PREFIX, never
-            # the token.
-            _audit(
-                conn,
-                org_id,
-                "key.issue",
-                {"prefix": minted.prefix, "label": "provisioned",
-                 "source": "provision"},
-                actor=getattr(
-                    getattr(request, "state", None), "staff", None
-                ).actor,
-            )
+        minted = (
+            None if caller is not None
+            else _mint_missing_key(conn, org_id=org_id, actor=actor)
+        )
 
-    body: dict[str, Any] = {"organization_id": org_id, "slug": req.slug}
-    if minted_token is not None:
-        # ⚠️ **Shown once and never again.** Only the hash is stored, so this
-        # is the only moment the secret exists anywhere. A re-provision answers
-        # with no `key` at all rather than a second one.
-        body["key"] = {"prefix": minted_prefix, "token": minted_token}
-    return body
+    return _provision_answer(
+        org_id, req.slug, created=existing is None, minted=minted
+    )
 
 
 #: The steps of taking a public form down (task 5900), and their audit actions.
@@ -10185,8 +10276,9 @@ async def _hold_sweeper() -> None:
     🔴 `store.sweep_orphan_holds` existed and NOTHING called it (2026-09-28).
 
     ⚠️ **Every release is logged LOUDLY**, one line each. The route releases on
-    every exit it sees, so a hold that reaches here means a crash, or a stream
-    Starlette never started (§8.6). Each one is a defect report.
+    every exit it sees, and `_StreamedResponse` covers a stream that Starlette
+    never started (§8.6). So a hold that reaches here means a crash or a
+    stopped process. Each one is a defect report.
     """
     while True:
         try:
@@ -10281,6 +10373,7 @@ def _record_completion(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+    client_left: bool = False,
 ) -> None:
     """Write ONE usage row and draw the credits for it. Never raises.
 
@@ -10324,6 +10417,11 @@ def _record_completion(
     customer doing"*, and the price must read (chosen tier, ``chat``) or we
     charge them for a second call nobody made. Every other caller passes
     ``None``, the two names agree, and nothing changes.
+
+    ⚠️ **``client_left`` names the fault, and it never changes the bill**
+    (task 3638, `credit_pricing.md` §3.2a). It is read only when no usage
+    arrived. The row then says ``client_left`` and not ``usage_unreadable``.
+    Both bill zero. When the counts did arrive, the call bills as each other.
     """
     # 🔴 The partition, checked BEFORE anything prices it (`credit_pricing.md`
     # §3). `cached_tokens` must be a subset of `prompt_tokens`, and one of the
@@ -10378,10 +10476,17 @@ def _record_completion(
     # ⚠️ A prompt of zero is the signal, not a completion of zero. A provider
     # can legitimately return an empty completion. Nobody sends an empty
     # prompt — every chat call carries at least a system message.
+    #
+    # ⚠️ **A caller who stopped the stream is not a broken provider** (migration
+    # 046, task 3638). The usage frame comes last, so it never came. INFO and
+    # not ERROR, because each closed composer makes one. ⚠️ The Console sets no
+    # log level, so this INFO line reaches no journal. The row and
+    # `clientLeftCalls` are the evidence, and never the log.
     if metering_fault is None and quantity is None and usage.prompt_tokens == 0:
-        metering_fault = "usage_unreadable"
-        _log.error(
-            "router.usage_unreadable",
+        metering_fault = store.FAULT_CLIENT_LEFT if client_left else "usage_unreadable"
+        _log.log(
+            logging.INFO if client_left else logging.ERROR,
+            f"router.{metering_fault}",
             extra={
                 "router_org": org_id,
                 "router_client_ref": client_ref,
@@ -11041,9 +11146,26 @@ def _stream_unavailable() -> HTTPException:
     return HTTPException(status_code=503, detail={"reason": STREAM_UNAVAILABLE})
 
 
-async def _streamed_completion(
-    head: list[Any],
-    source: Any,
+#: How long a response waits for the provider to close its stream. A bound on
+#: the WAIT, and not on the close: see :func:`_release_and_close`.
+STREAM_CLOSE_SECONDS = 5.0
+
+#: The closes that run now. The loop holds a task by a weak reference only, so
+#: a close that outlives its wait needs an owner here.
+_STREAM_CLOSES: set[asyncio.Task[None]] = set()
+
+
+def _stream_close_ended(task: asyncio.Task[None]) -> None:
+    """Drop a finished close, and read its error so asyncio prints none."""
+    _STREAM_CLOSES.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+def _meter_stream(
+    usage: ExtractedUsage,
+    started: bool,
+    client_left: bool,
     *,
     org_id: str,
     caller: Any,
@@ -11053,9 +11175,72 @@ async def _streamed_completion(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+) -> None:
+    """Write the one row of a stream. A stream with no chunk writes none.
+
+    The two exits of a stream share it: the relay, and a body that never
+    started (:func:`_settle_unstarted_stream`).
+    """
+    if not started:
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=resolved,
+        client_ref=client_ref,
+        byok=byok,
+        # A streamed `vision` call takes D-AI-2's lift exactly as a buffered
+        # one does, so its row says `vision` too (§8.5 clause 4).
+        declared_task=declared_task,
+        request_id=request_id,
+        # 🔴 The window follows the moment the request STARTED, not the moment
+        # the last frame arrived. A stream is exactly the call that can span a
+        # boundary, and the vendor charges the window it entered on
+        # (`credit_pricing.md` §4.1 clause 6).
+        started_at=started_at,
+        client_left=client_left,
+    )
+
+
+async def _release_and_close(source: Any, *, org_id: str, request_id: str | None) -> None:
+    """Give the hold back, then close the provider stream.
+
+    🔴 **The release comes FIRST.** A provider that is slow to close must never
+    keep a customer's credits.
+
+    🔴 **The close runs in a task of its own, and no cancel scope bounds it.**
+    ``CustomStreamWrapper.aclose`` of litellm opens its own shielded scope, so
+    an outer ``anyio.move_on_after`` cannot end it. ``asyncio.wait`` ends the
+    WAIT and leaves the task alone. A slow close then finishes later, and the
+    socket still goes back.
+
+    At a server shutdown, asyncio cancels each task that is left. That cancel
+    goes through an anyio shield, so a close that hangs does not hold the
+    process.
+    """
+    try:
+        if request_id:
+            await asyncio.to_thread(_release_call_hold, org_id, request_id)
+    finally:
+        closing = asyncio.create_task(router_mod.aclose_quietly(source))
+        _STREAM_CLOSES.add(closing)
+        closing.add_done_callback(_stream_close_ended)
+        await asyncio.wait({closing}, timeout=STREAM_CLOSE_SECONDS)
+
+
+async def _streamed_completion(
+    head: list[Any],
+    source: Any,
+    *,
+    org_id: str,
+    request_id: str | None = None,
     dsml_policy: DsmlPolicy | None = None,
-) -> AsyncIterator[bytes]:
+    **call: Any,
+) -> AsyncGenerator[bytes]:
     """Replay the first chunk, relay the rest, and meter the result once.
+
+    ``call`` is the rest of what :func:`_meter_stream` records.
 
     ⚠️ **The stream is ALREADY OPEN when this runs**, and its first chunk is
     already in hand. The route pulled it while walking the chain, because
@@ -11071,38 +11256,24 @@ async def _streamed_completion(
     phantom-row defect which produced the 501, closed by construction
     (done-when 4).
 
-    🔴 **The ``finally`` CLOSES THE WINNER, and the walk moving earlier is why
-    it has to.** Starlette 1.1.0 never calls ``aclose`` on a body iterator, and
-    a client that goes away leaves this generator to the loop's async-generator
-    finalizer. That raises ``GeneratorExit`` at the ``yield`` below, so the
-    ``finally`` runs and the provider socket is released. Without it an
-    abandoned stream held a connection until the process ended.
+    🔴 **The ``finally`` meters, gives the hold back and CLOSES THE WINNER, in
+    that order.** It runs on each exit: the last frame, a caller who left, a
+    provider that died. Starlette never calls ``aclose`` on a body iterator, so
+    :class:`_StreamedResponse` does it. Nothing waits for the loop's
+    async-generator finalizer any more.
 
-    ⚠️ **One window stays open, and no code here can close it.** If Starlette
-    never pulls a single item — the client vanishes between the route returning
-    and ``http.response.start`` — this generator never starts, so no
-    ``finally`` of ours exists to run. §8.6 records it.
+    🔴 **The ``finally`` is SHIELDED** (task 3638). Starlette cancels the
+    response task when the caller leaves, and anyio sends that cancel again at
+    each ``await``. Without the shield the first ``await`` below ends the
+    cleanup, and the hold can stay until the sweeper runs.
+
+    ⚠️ **If Starlette never pulls one item, no line of this runs.**
+    :class:`_StreamedResponse` settles that call (§8.6).
     """
 
-    def _on_finish(usage: ExtractedUsage, started: bool) -> None:
-        if not started:
-            return
-        _record_completion(
-            usage,
-            org_id=org_id,
-            caller=caller,
-            resolved=resolved,
-            client_ref=client_ref,
-            byok=byok,
-            # A streamed `vision` call takes D-AI-2's lift exactly as a
-            # buffered one does, so its row says `vision` too (§8.5 clause 4).
-            declared_task=declared_task,
-            request_id=request_id,
-            # 🔴 The window follows the moment the request STARTED, not the
-            # moment the last frame arrived. A stream is exactly the call that
-            # can span a boundary, and the vendor charges the window it
-            # entered on (`credit_pricing.md` §4.1 clause 6).
-            started_at=started_at,
+    def _on_finish(usage: ExtractedUsage, started: bool, client_left: bool) -> None:
+        _meter_stream(
+            usage, started, client_left, org_id=org_id, request_id=request_id, **call
         )
 
     async def _replayed() -> AsyncIterator[Any]:
@@ -11111,26 +11282,128 @@ async def _streamed_completion(
         async for chunk in source:
             yield chunk
 
+    # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
+    # tool-call text into `content`. `normalise_stream` turns it into
+    # real `tool_calls` deltas, and passes every other chunk unchanged.
+    relay = relay_stream(
+        normalise_stream(_replayed(), dsml_policy or DsmlPolicy()), on_finish=_on_finish
+    )
     try:
-        # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
-        # tool-call text into `content`. `normalise_stream` turns it into
-        # real `tool_calls` deltas, and passes every other chunk unchanged.
-        relayed = normalise_stream(_replayed(), dsml_policy or DsmlPolicy())
-        async for frame in relay_stream(relayed, on_finish=_on_finish):
+        async for frame in relay:
             yield frame
     finally:
-        # Every exit: the last frame, a client that left, a provider that
-        # died. `aclose_quietly` is the ONE close, shared with the walk's
-        # loser path, and it is safe on a stream that already finished.
-        await router_mod.aclose_quietly(source)
-        # 🔴 A stream that ends without settling gives its hold back here. On a
-        # clean end `relay_stream` has already settled, so this is a no-op. On
-        # a client disconnect the ORDER flips: this runs first, and the inner
-        # generator settles later through the loop's finalizer. The ledger is
-        # right either way, because a hold nets to zero against its one
-        # release and the usage row is separate (`store.record_usage`).
-        if request_id:
-            await asyncio.to_thread(_release_call_hold, org_id, request_id)
+        with anyio.CancelScope(shield=True):
+            # The row first. When the caller left at the `yield` above, this
+            # close is what tells the relay, and its `finally` writes the row.
+            # On each other exit the relay has ended, and this is a no-op.
+            await relay.aclose()
+            # The settle released the hold with the row, so the release is a
+            # no-op unless the stream wrote no row. `aclose_quietly` is the ONE
+            # close, shared with the walk's loser path, and it is safe on a
+            # stream that already finished.
+            await _release_and_close(source, org_id=org_id, request_id=request_id)
+
+
+async def _settle_unstarted_stream(
+    head: list[Any],
+    source: Any,
+    *,
+    org_id: str,
+    request_id: str | None = None,
+    **call: Any,
+) -> None:
+    """Settle a stream whose body never started: one row, one release, one close.
+
+    The caller left before Starlette pulled the first item. The provider had
+    already sent the chunk in ``head``, so the call served and it writes its
+    row. A ``head`` that holds the counts bills them, as each other call does.
+    An empty ``head`` writes no row, because the provider sent nothing.
+    """
+    try:
+        read = [router_mod.read_chunk(chunk) for chunk in head]
+        usage = ExtractedUsage()
+        for one in read:
+            if one.usage.prompt_tokens or one.usage.completion_tokens:
+                usage = one.usage
+        # The database call runs off the loop.
+        client_left = not any(one.done for one in read)
+        await asyncio.to_thread(
+            lambda: _meter_stream(
+                usage, bool(head), client_left,
+                org_id=org_id, request_id=request_id, **call,
+            )
+        )
+    finally:
+        # Also after a chunk that we cannot read.
+        await _release_and_close(source, org_id=org_id, request_id=request_id)
+
+
+class _StreamedResponse(StreamingResponse):
+    """A stream that always settles, also when its body never started (§8.6).
+
+    🔴 **Starlette closes no body iterator** (read in 1.7.0). Two exits leave
+    the body with no code of ours that runs:
+
+    * ASGI spec 2.4 and up: ``send`` raises ``OSError`` for a caller who left.
+      At ``http.response.start`` that is before the first item.
+    * Below 2.4: Starlette cancels the response task when it sees the
+      disconnect. A ``send`` of the start message that waits (a full socket
+      buffer) ends there, before the first item.
+
+    Then the provider stream stayed open, the hold stayed for 30 to 40 minutes
+    and no row existed. The ``finally`` here runs in both.
+
+    🔴 **Exactly one of the two settles, by the state of the generator.** A body
+    that is ``AGEN_CREATED`` has run no line. ``aclose`` on it runs no line and
+    makes it unable to start, so its own ``finally`` can never settle too. A
+    body in each other state settles itself, and ``aclose`` runs that now.
+    """
+
+    def __init__(
+        self,
+        body: AsyncGenerator[bytes],
+        *,
+        settle_unstarted: Callable[[], Awaitable[None]],
+        headers: dict[str, str],
+    ) -> None:
+        super().__init__(body, media_type="text/event-stream", headers=headers)
+        self._body = body
+        self._settle_unstarted = settle_unstarted
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
+                await self._body.aclose()
+                if unstarted:
+                    await self._settle_unstarted()
+
+
+def _stream_response(
+    head: list[Any],
+    source: Any,
+    *,
+    dsml_policy: DsmlPolicy,
+    headers: dict[str, str],
+    **call: Any,
+) -> _StreamedResponse:
+    """The response of an open stream, with the one settle for each exit.
+
+    ⚠️ Both settles are plain CALLS here, and never a ``partial``. The money
+    fence in `test_customer_console_payments.py` reads the call graph, and a
+    ``partial`` would hide a ledger writer from it.
+    """
+
+    async def _settle_unstarted() -> None:
+        await _settle_unstarted_stream(head, source, **call)
+
+    return _StreamedResponse(
+        _streamed_completion(head, source, dsml_policy=dsml_policy, **call),
+        settle_unstarted=_settle_unstarted,
+        headers=headers,
+    )
 
 
 def _preflight_gates(
@@ -11518,25 +11791,24 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             raise _stream_failure(opened)
         head, source, resolved = opened
 
-        return StreamingResponse(
-            _streamed_completion(
-                head,
-                source,
-                org_id=org_id,
-                caller=caller,
-                # The step that ANSWERED, so the row carries its `served_rank`
-                # and its BYOK bit — exactly as the buffered path does.
-                resolved=resolved,
-                client_ref=req.client_ref,
-                byok=_byok_served(resolved),
-                # What the CUSTOMER asked for. The bill follows `resolved`.
-                declared_task=req.task,
-                started_at=started_at,
-                request_id=request_id,
-                # What DSML text may run: offered tools, no echoed input.
-                dsml_policy=_dsml_policy(req),
-            ),
-            media_type="text/event-stream",
+        # ⚠️ The caller may have left during the walk. The route is `def`, so
+        # nothing told it. The response sees that, and it settles the call.
+        return _stream_response(
+            head,
+            source,
+            org_id=org_id,
+            caller=caller,
+            # The step that ANSWERED, so the row carries its `served_rank`
+            # and its BYOK bit — exactly as the buffered path does.
+            resolved=resolved,
+            client_ref=req.client_ref,
+            byok=_byok_served(resolved),
+            # What the CUSTOMER asked for. The bill follows `resolved`.
+            declared_task=req.task,
+            started_at=started_at,
+            request_id=request_id,
+            # What DSML text may run: offered tools, no echoed input.
+            dsml_policy=_dsml_policy(req),
             headers=headers,
         )
 
@@ -12839,6 +13111,20 @@ def _record_paid_failure(
     )
 
 
+@app.post("/v1/ai/allowed")
+def ai_allowed(_caller: ServingCaller) -> dict[str, bool]:
+    """May this organization use AI now? Task 6836.
+
+    For a call of a box that goes to a vendor directly, such as speech-to-text.
+    🔴 The dependency is the whole check: ``ServingCaller`` refuses a closed
+    organization with the same 403 as each door that serves AI. So there is one
+    rule (``capabilities_of(state).can_use_ai``) and no second one here.
+
+    It writes no usage row, reads no balance and places no hold. It names no
+    organization, and its answer is not a promise for a later call."""
+    return {"use_ai": True}
+
+
 @app.post("/v1/decide")
 def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     """Answer typed questions about a state, gate the call, and meter tokens.
@@ -14026,6 +14312,10 @@ class OrgUsageRow(BaseModel):
     #: BY DEFINITION, so a large count beside a small token total is itself
     #: the signal that the provider's SHAPE broke and not our arithmetic.
     unbilledTokens: int = 0
+    #: Streams the caller stopped before the provider sent its usage (migration
+    #: 046). Billed zero, mostly normal traffic, and never in `unbilledCalls`. No
+    #: page draws it yet.
+    clientLeftCalls: int = 0
     #: 🔴 **What the customer PAID for, of the credits they spent** (migration
     #: 036, `operator_console_money.md` §3). Credits drawn from a purchase lot
     #: in the window, and their value at the price each lot was SOLD at.
@@ -14076,6 +14366,8 @@ class OrgUsageView(BaseModel):
     unbilledOrgs: int = 0
     unbilledCallsTotal: int = 0
     unbilledTokensTotal: int = 0
+    #: `clientLeftCalls` over every organization. ⚠️ Never part of an alarm.
+    clientLeftCallsTotal: int = 0
     #: WS-50 slice 7: the inclusive India dates of a chosen range, or NULL for
     #: the default "last windowDays days".
     rangeFrom: str | None = None
@@ -14206,6 +14498,7 @@ def admin_usage_by_org(
         unbilledOrgs=unbilled["orgs"],
         unbilledCallsTotal=unbilled["calls"],
         unbilledTokensTotal=unbilled["tokens"],
+        clientLeftCallsTotal=unbilled["client_left_calls"],
         drawsSince=draws["since"],
         inrPerCredit=None if price is None else str(price[0]),
         usdToInr=None if price is None else str(price[1]),
@@ -14226,6 +14519,7 @@ def admin_usage_by_org(
                 refusals=r["refusals"],
                 unbilledCalls=r["unbilled_calls"],
                 unbilledTokens=r["unbilled_tokens"],
+                clientLeftCalls=r["client_left_calls"],
                 **_draw_fields(draws["rows"].get(r["slug"], no_draws)),
                 creditsLast7Days=str(burn.get(r["slug"], Decimal(0))),
             )

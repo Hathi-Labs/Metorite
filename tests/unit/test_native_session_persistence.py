@@ -1388,7 +1388,11 @@ def test_each_chat_read_names_the_organization() -> None:
 
 def test_the_solo_thread_rule() -> None:
     """Only a thread whose one party is the acting member is solo."""
-    solo = store.solo_thread
+    def solo(participants: list[str], creator: str, actor: str) -> bool:
+        return store.solo_thread(participants, creator, actor, "private")
+
+    for open_to in ("org", "people"):  # task 6173: others read it
+        assert not store.solo_thread(["alice@x.io"], "alice@x.io", "alice@x.io", open_to)
     assert solo(["alice@x.io"], "alice@x.io", "alice@x.io")
     assert solo([" Alice@X.io "], "alice@x.io", "alice@x.io")
     assert solo([], "alice@x.io", "Alice@x.io")

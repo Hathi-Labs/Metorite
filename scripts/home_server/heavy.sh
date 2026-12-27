@@ -97,8 +97,10 @@ pick_runner() {
   runner=()
   # A reachable user manager (it may read "degraded"): run in the tests slice.
   # --foreground: without it, Ctrl-C does not reach a check that hangs.
+  # gnutimeout: Ubuntu 26.04 has another `timeout` (uutils 0.10), which swallows Ctrl-C. Then
+  # heavy.sh went on and ran the job that a person had stopped (task 6877).
   if [ "$USE_SYSTEMD" = 1 ] && command -v systemd-run >/dev/null 2>&1 \
-     && timeout --foreground 10 systemctl --user show-environment >/dev/null 2>&1; then
+     && "$(command -v gnutimeout || echo timeout)" --foreground 10 systemctl --user show-environment >/dev/null 2>&1; then
     runner=(systemd-run --user --scope --quiet --collect "--slice=$SLICE" --)
   fi
   CG_PATH="${HEAVY_CGROUP_PATH:-}"

@@ -202,6 +202,83 @@ def rename_org(conn: Connection, *, org_id: str, name: str) -> dict[str, Any] | 
     return None if row is None else dict(row)
 
 
+def lock_org_provision(conn: Connection, *, slug: str) -> None:
+    """Serialise ``POST /orgs/provision`` for one slug (SGN-8, task 6621).
+
+    Two creates of one slug at once each read "no organization" and "no live
+    key", and then each one wrote. This lock makes the second one wait, and it
+    then reads what the first one committed. Take it BEFORE the first read.
+    It is the idiom of :func:`lock_seat_capacity`: transaction-scoped, so a
+    409 path releases it too, and a hash collision costs a short wait only.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"org-provision:{slug}"},
+    )
+
+
+def org_for_provision(conn: Connection, *, slug: str) -> tuple[str, str] | None:
+    """``(id, status)`` of the organization that holds *slug*, or None.
+
+    ``FOR NO KEY UPDATE`` holds the row until the commit, so a lifecycle move
+    to ``cancelled`` cannot land between this read and the writes behind it.
+    It is the lock that the upsert of :func:`ensure_organization` takes, so a
+    re-provision holds nothing that it did not hold before.
+    """
+    row = conn.execute(
+        text("SELECT id, status FROM organization WHERE slug = :slug FOR NO KEY UPDATE"),
+        {"slug": slug},
+    ).first()
+    return None if row is None else (str(row[0]), str(row[1]))
+
+
+def provision_is_complete(
+    conn: Connection, *, org_id: str, slug: str, deployment_id: str,
+    owner_email: str, plan_slug: str,
+) -> bool:
+    """True when a provision of this org has nothing left to write (SGN-8).
+
+    Complete means all five: it is placed on this deployment, this address
+    holds the ``owner`` role, and the seat grant, the subscription and the run
+    row exist. One missing row means that an earlier run stopped half way, and
+    the caller then resumes it. The live key is not part of it, because only
+    the operator arm mints one (:func:`has_live_key`).
+
+    ⚠️ The grant has NO ``effective_from <= now()`` test, and that is a rule.
+    ``now()`` is the START of the transaction. A create that began first and
+    then waited on :func:`lock_org_provision` reads a grant from its own
+    future. With the test it saw no grant and gave the seats twice (measured
+    by ``test_two_creates_at_once_make_one_customer``).
+    """
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT EXISTS (SELECT 1 FROM org_placement
+                                WHERE organization_id = :org AND deployment_id = :dep)
+                   AND EXISTS (SELECT 1 FROM org_membership m
+                                 JOIN user_identity ui ON ui.id = m.user_identity_id
+                                WHERE m.organization_id = :org AND m.role = 'owner'
+                                  AND ui.email = :owner_email)
+                   AND EXISTS (SELECT 1 FROM seat_grant
+                                WHERE organization_id = :org AND plan_slug = :plan)
+                   AND EXISTS (SELECT 1 FROM org_subscription WHERE organization_id = :org)
+                   AND EXISTS (SELECT 1 FROM provisioning_run
+                                WHERE idempotency_key = :key AND organization_id = :org
+                                  AND status = 'complete')
+                """
+            ),
+            {
+                "org": org_id,
+                "dep": deployment_id,
+                "owner_email": owner_email,
+                "plan": plan_slug,
+                "key": f"provision:{slug}",
+            },
+        ).scalar_one()
+    )
+
+
 def ensure_identity(conn: Connection, *, email: str, display_name: str | None = None) -> str:
     """Create the global identity for a human, or return the existing one.
 
@@ -2160,6 +2237,17 @@ USAGE_MAX_DAYS = 365
 RANGE_TZ = "Asia/Kolkata"
 
 
+#: The caller stopped a stream before the provider sent its usage (migration
+#: 046, task 3638). Mostly normal traffic, and never an alarm. ⚠️ A report that counts
+#: broken meters must leave it out and count it apart.
+FAULT_CLIENT_LEFT = "client_left"
+
+#: Every code that the CHECK `usage_event_metering_fault_known` admits. The
+#: database is the fence. `test_customer_console_stream_left.py` fails when the
+#: two lists disagree.
+METERING_FAULTS = frozenset({"usage_partition", "usage_unreadable", FAULT_CLIENT_LEFT})
+
+
 def unbilled_fleet_total(
     conn: Connection,
     *,
@@ -2184,25 +2272,35 @@ def unbilled_fleet_total(
     ⚠️ **Counts organizations AND calls.** "One customer, 400 calls" is a
     broken integration and "400 customers, one call each" is a broken
     provider. One number cannot say which, and they need different people.
+
+    ⚠️ **``client_left`` is a count of its own** (migration 046, task 3638). A
+    caller who stops a stream is mostly normal traffic. In ``calls`` it would raise
+    the operator's alarm for a broken provider each day.
     """
     row = conn.execute(
         text(
             """
-            SELECT COUNT(DISTINCT organization_id) AS orgs,
-                   COUNT(*)                        AS calls,
-                   COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS tokens
+            SELECT COUNT(DISTINCT organization_id) FILTER
+                       (WHERE metering_fault <> :client_left) AS orgs,
+                   COUNT(*) FILTER
+                       (WHERE metering_fault <> :client_left) AS calls,
+                   COALESCE(SUM(prompt_tokens + completion_tokens) FILTER
+                       (WHERE metering_fault <> :client_left), 0) AS tokens,
+                   COUNT(*) FILTER
+                       (WHERE metering_fault = :client_left) AS client_left_calls
             FROM usage_event
             WHERE metering_fault IS NOT NULL
               AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
             """
         ),
-        {"days": days, "start": start, "end": end},
+        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT},
     ).one()
     return {
         "orgs": int(row.orgs),
         "calls": int(row.calls),
         "tokens": int(row.tokens),
+        "client_left_calls": int(row.client_left_calls),
     }
 
 
@@ -2336,8 +2434,14 @@ def usage_by_org(
                    -- ⚠️ NOT a refusal and NOT excluded from `calls`. The
                    -- customer holds their completion. What is missing is our
                    -- money, not their service.
+                   --
+                   -- ⚠️ `client_left` is counted apart (migration 046). A NULL
+                   -- fault gives NULL here, so a metered call is never in it.
                    COUNT(u.id) FILTER
-                       (WHERE u.metering_fault IS NOT NULL) AS unbilled_calls,
+                       (WHERE u.metering_fault <> :client_left) AS unbilled_calls,
+                   COUNT(u.id) FILTER
+                       (WHERE u.metering_fault = :client_left)
+                                                         AS client_left_calls,
                    -- The tokens those calls consumed, so the size of the leak
                    -- is legible rather than just its count. ⚠️ Zero on an
                    -- `usage_unreadable` row BY DEFINITION — we could not read
@@ -2345,7 +2449,7 @@ def usage_by_org(
                    -- itself the signal that the shape, not the arithmetic, is
                    -- what broke.
                    COALESCE(SUM(u.prompt_tokens + u.completion_tokens) FILTER
-                       (WHERE u.metering_fault IS NOT NULL), 0)
+                       (WHERE u.metering_fault <> :client_left), 0)
                                                          AS unbilled_tokens,
                    COALESCE(SUM(u.provider_cost_usd), 0) AS cost_usd,
                    -- ⚠️ `last_seen` takes NO filter, on purpose. A refusal
@@ -2372,7 +2476,11 @@ def usage_by_org(
             LIMIT :lim
             """
         ),
-        {"days": days, "start": start, "end": end, "lim": max(1, int(limit)), "slug": slug},
+        {
+            "days": days, "start": start, "end": end,
+            "lim": max(1, int(limit)), "slug": slug,
+            "client_left": FAULT_CLIENT_LEFT,
+        },
     )
     out = [
         {
@@ -2390,6 +2498,8 @@ def usage_by_org(
             # estimating is the defect migration 023 exists to stop.
             "unbilled_calls": int(r.unbilled_calls),
             "unbilled_tokens": int(r.unbilled_tokens),
+            # Streams the caller stopped before the usage arrived. No alarm.
+            "client_left_calls": int(r.client_left_calls),
             "cost_usd": Decimal(r.cost_usd),
             "last_seen": r.last_seen.isoformat() if r.last_seen else None,
         }
@@ -2794,6 +2904,29 @@ def org_owned_by_other(conn: Connection, *, org_id: str, owner_email: str) -> bo
                       AND m.role = 'owner'
                       AND ui.email <> :owner_email
                 )
+                """
+            ),
+            {"org": org_id, "owner_email": owner_email},
+        ).scalar_one()
+    )
+
+
+def org_has_only_other_owners(conn: Connection, *, org_id: str, owner_email: str) -> bool:
+    """True when the org has an owner, and *owner_email* is not one of them.
+
+    The question of the OPERATOR arm (SGN-8). :func:`org_owned_by_other` asks
+    if ANY other person is an owner, and it stays the question of the
+    deployment-key arm. An org with two owners (task 6438 "Make owner") is
+    complete for each of them on the operator arm. ``email`` is ``CITEXT``.
+    """
+    return bool(
+        conn.execute(
+            text(
+                """
+                SELECT count(*) > 0 AND NOT bool_or(ui.email = :owner_email)
+                  FROM org_membership m
+                  JOIN user_identity ui ON ui.id = m.user_identity_id
+                 WHERE m.organization_id = :org AND m.role = 'owner'
                 """
             ),
             {"org": org_id, "owner_email": owner_email},

@@ -290,11 +290,19 @@ class ConsoleProvisionRefused(Exception):
 
 
 class ConsoleProvisionSlugTaken(ConsoleProvisionRefused):
-    """The Console answered 409: another org holds this slug. Permanent.
+    """The Console answered a bare 409, "slug unavailable". Permanent.
 
-    Task 6336 (Fault 2). The deployment-key arm answers 409 "slug unavailable"
-    when the slug is placed on another box, or has an owner who is not this
-    request's owner. The class docstring of :class:`ConsoleProvisionUnavailable`
+    Task 6336 (Fault 2). The deployment-key arm answers it when the slug is
+    placed on another box, or has an owner who is not this request's owner.
+
+    ⚠️ Since SGN-8 the same 409 also means that THIS customer left (its Console
+    state is ``cancelled`` or ``deleted``), or that no seat is free for the
+    owner. The wire does not say which one, on purpose: a split answer tells a
+    stranger about another org. So this type is never a reason to rename or
+    remove a tenant org that exists. A cancelled customer still has its export
+    window there.
+
+    The class docstring of :class:`ConsoleProvisionUnavailable`
     said a fresh slug cannot meet that. It can: a tenant slug is unique only on
     its own box, and a Console org of another tenant can hold the same slug. The
     signup route answers ``SlugTaken`` and removes the tenant org it made, so no
@@ -633,7 +641,7 @@ async def _post_provision(
     # distinct type the reconciler counts as REFUSED and reports, rather than
     # burying at warning level in a retry loop nobody reads.
     if response.status_code == 409:
-        raise ConsoleProvisionSlugTaken("HTTP 409: the slug is held by another org")
+        raise ConsoleProvisionSlugTaken("HTTP 409: slug unavailable")
     if response.status_code in (400, 422):
         raise ConsoleProvisionRefused(
             f"HTTP {response.status_code}: {response.text[:200]}"
@@ -1654,7 +1662,9 @@ async def reconcile() -> ReconcileSummary:
             # summary's fields are the operator's, not a taxonomy; the LOG is
             # what distinguishes the two, and it is the thing somebody reads.
             # Task 6336: a 409 (`ConsoleProvisionSlugTaken`) arrives here too.
-            # Then another Console org holds the slug, and the detail says so.
+            # The Console gives one bare answer for several causes, so the
+            # detail names them and orders no act on the tenant org (SGN-8): for
+            # a cancelled customer that org is their own, in its export window.
             summary["unavailable"] += 1
             taken = isinstance(exc, ConsoleProvisionSlugTaken)
             _log.error(
@@ -1662,9 +1672,10 @@ async def reconcile() -> ReconcileSummary:
                 slug=slug, error=str(exc)[:200],
                 cause="slug_taken" if taken else "shape",
                 detail=(
-                    "another Console org holds this slug (409), and the "
-                    "Console will refuse it on every future pass. A human has "
-                    "to rename or remove the tenant org"
+                    "the Console refuses this slug (409): another org holds "
+                    "it, or this customer left, or no seat is free for the "
+                    "owner. Read the org on the Console before any act, and "
+                    "change nothing in the app"
                     if taken else
                     "the Console refused this org's SHAPE and will refuse it "
                     "on every future pass — a human has to fix the row"
@@ -1812,6 +1823,66 @@ async def _post_placed_orgs() -> list[dict[str, Any]]:
     return [o for o in organizations if isinstance(o, dict)]
 
 
+async def placed_org(slug: str) -> dict[str, Any] | None:
+    """The roster row of ONE Console org placed on this deployment, or None.
+
+    The read of the operator's create door (SGN-8). ``POST /registry/orgs``
+    takes no slug, because the key is its whole subject, so the filter is here.
+    The slug is compared byte for byte.
+
+    Raises:
+        ConsoleProvisionUnavailable: the box is not wired, or the Console gave
+            no readable answer. It is never None: "I could not ask" and "the
+            Console does not place it here" are different facts.
+    """
+    if not is_wired():
+        raise ConsoleProvisionUnavailable("unwired")
+    return next(
+        (org for org in await _post_placed_orgs() if org.get("slug") == slug), None
+    )
+
+
+async def create_placed_org(org: dict[str, Any]) -> str:
+    """Create the TENANT half of one roster row. The one body of both callers.
+
+    The sweep below and the operator's create door (``gateway/routes/
+    operator.py``, SGN-8) both call it, so a company means one thing whichever
+    made it. The caller has checked ``provisionable`` and ``owner_email``.
+
+    Returns the tenant organization id.
+
+    Raises:
+        AlreadyProvisioned: the slug names a tenant org now. Nothing was
+            written. The other caller can win the race to here.
+        OwnerBelongsElsewhere, SlugOwnedByAnother: a real conflict on the
+            tenant plane. Nothing was written.
+    """
+    from acb_common.provisioning import (
+        mark_console_mirrored,
+        persist_org_billing_profile,
+        provision_local_organization,
+    )
+
+    slug = str(org["slug"])
+    org_id = await provision_local_organization(
+        slug,
+        str(org.get("display_name") or "") or None,
+        owner_email=str(org["owner_email"]).strip(),
+        create_only=True,
+    )
+    # Best-effort, and in the same order the signup route writes them: the GST
+    # profile is persisted nowhere else on the tenant plane, and the mirror
+    # marker stops `reconcile()` from pushing this org straight back up to the
+    # Console it just came from.
+    await persist_org_billing_profile(
+        slug,
+        gstin=(str(org["gstin"]) if org.get("gstin") else None),
+        billing_state=(str(org["billing_state"]) if org.get("billing_state") else None),
+    )
+    await mark_console_mirrored(slug)
+    return org_id
+
+
 async def bootstrap_placed_orgs() -> BootstrapSummary:
     """Provision, on the TENANT plane, every org the Console places here.
 
@@ -1859,11 +1930,9 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
     # Imported at call time, for the reason `reconcile()` gives: importing this
     # module must not drag `acb_common.provisioning` in with it.
     from acb_common.provisioning import (
+        AlreadyProvisioned,
         OwnerBelongsElsewhere,
         SlugOwnedByAnother,
-        mark_console_mirrored,
-        persist_org_billing_profile,
-        provision_local_organization,
     )
 
     summary = {"placed": len(placed), "already_local": 0, "provisioned": 0,
@@ -1914,11 +1983,13 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
             continue
 
         try:
-            await provision_local_organization(
-                slug,
-                str(org.get("display_name") or "") or None,
-                owner_email=owner_email,
-            )
+            await create_placed_org({**org, "slug": slug})
+        except AlreadyProvisioned:
+            # Another caller made it after the read above: a signup, or the
+            # operator's create door (SGN-8).
+            local.add(slug)
+            summary["already_local"] += 1
+            continue
         except (OwnerBelongsElsewhere, SlugOwnedByAnother) as exc:
             # A REAL conflict on the tenant plane, and never something to force:
             # the owner already belongs to another local org, or this slug is
@@ -1928,7 +1999,8 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
             summary["refused"] += 1
             _log.error(
                 "console_resolve.bootstrap_refused",
-                slug=slug, owner=owner_email, error=str(exc)[:200],
+                # The TYPE only. The text of P1001 holds the other company's id.
+                slug=slug, owner=owner_email, error=type(exc).__name__,
             )
             continue
         except Exception as exc:
@@ -1938,19 +2010,6 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
                 slug=slug, error=str(exc)[:200],
             )
             continue
-
-        # Best-effort, and in the same order the signup route writes them: the
-        # GST profile is persisted nowhere else on the tenant plane, and the
-        # mirror marker stops `reconcile()` from pushing this org straight back
-        # up to the Console it just came from.
-        await persist_org_billing_profile(
-            slug,
-            gstin=(str(org["gstin"]) if org.get("gstin") else None),
-            billing_state=(
-                str(org["billing_state"]) if org.get("billing_state") else None
-            ),
-        )
-        await mark_console_mirrored(slug)
 
         # Added to `local` so a slug the Console lists TWICE is provisioned once.
         # The operator arm of `/orgs/provision` can leave two `role='owner'`
@@ -3542,6 +3601,52 @@ async def transcribe_on_console(
     if not isinstance(body, dict):
         body = {}
     return response.status_code, body
+
+
+#: The yes-or-no question is one read, so a slow Console must not hold a click.
+_AI_ALLOWED_TIMEOUT_SECONDS = 5.0
+
+
+async def ai_allowed_on_console(
+    *,
+    member: str | None = None,
+    member_proven: bool = False,
+    agent: str | None = None,
+    module_slug: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Ask the Console's ``POST /v1/ai/allowed`` door: may this org use AI now?
+
+    Task 6836. For a call that goes to a vendor directly, such as speech-to-text
+    (``acb_stt.gate`` is the one caller). It sends no content and no org: the
+    Console finds the org from the credential, or from the proven member.
+
+    Returns ``(status_code, body)`` for EVERY answer. A 200 holds
+    ``{"use_ai": true}``. It raises :class:`ConsoleRouterUnavailable` only when no
+    answer came. The credential path is the chat client's, exactly. There is no
+    retry, because the caller treats "no answer" as "do not spend"."""
+    if not router_is_wired():
+        raise ConsoleRouterUnavailable("unwired")
+    base = get_settings().customer_console_url.strip().rstrip("/")
+    chosen = router_credential()
+    if chosen is None:  # pragma: no cover - `router_is_wired` guards above
+        raise ConsoleRouterUnavailable("unwired")
+    kind, key = chosen
+    _require_proven_member_on_deployment(kind, member, member_proven)
+    headers = {"Authorization": f"Bearer {key}"}
+    headers.update(_attribution_headers(
+        member=member, agent=agent, module_slug=module_slug, run_id=None,
+        member_proven=member_proven,
+    ))
+    try:
+        async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
+            response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
+    except Exception as exc:
+        raise ConsoleRouterUnavailable(str(exc)[:200]) from exc
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    return response.status_code, body if isinstance(body, dict) else {}
 
 
 class ConsoleRouterVerdict(Exception):

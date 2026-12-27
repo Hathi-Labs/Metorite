@@ -799,12 +799,21 @@ async def _key_rows(org: str, user: UserContext) -> list[Row]:
     return out
 
 
-async def build_rows(org: str, user: UserContext) -> tuple[list[Row], list[str]]:
-    """Every connection of *org*, sorted, and the sources that failed to read."""
+async def build_rows(
+    org: str, user: UserContext, *, sources: AbstractSet[str] | None = None,
+) -> tuple[list[Row], list[str]]:
+    """Every connection of *org*, sorted, and the sources that failed to read.
+
+    *sources* names the sources to read, for a caller that needs a few of them
+    (OB-15a, ``gateway.connect_surfaces``). ``None`` reads each one. The rows
+    hold the connections of every member, so a caller that serves a member
+    must keep that member's own rows only."""
     rows: list[Row] = []
     unavailable: list[str] = []
 
     async def _source(name: str, read: Any) -> None:
+        if sources is not None and name not in sources:
+            return
         try:
             rows.extend(await read())
         except Exception as exc:  # one broken source must not blank the console

@@ -64,7 +64,7 @@ import NodePalette, { type PaletteDrop } from "@/app/workflows/components/NodePa
 import RunConsole, { shownStatus, withNoData } from "@/app/workflows/components/RunConsole";
 import TriggerPanel from "@/app/workflows/components/TriggerPanel";
 import { CANVAS_STYLE } from "@/app/workflows/lib/canvasLook";
-import { catalogOffersCrmEvents, catalogOffersWhatsapp, cleanTriggers } from "@/app/workflows/lib/eventTriggers";
+import { catalogOffersCrmEvents, catalogOffersWhatsapp, triggersSaved, triggersToSave } from "@/app/workflows/lib/eventTriggers";
 import WorkflowEdge from "@/app/workflows/components/WorkflowEdge";
 import WorkflowNode, { type CCNodeData } from "@/app/workflows/components/WorkflowNode";
 import {
@@ -452,8 +452,9 @@ function EditorInner({ id }: { id: string }) {
 
   // `parts`: "draft" saves the name and the steps, and leaves the triggers out.
   // The gateway puts a saved trigger of a published workflow live at once.
+  // "all" sends the triggers only when they changed here (`triggersToSave`).
   const save = useCallback(async (parts: "all" | "draft" = "all"): Promise<boolean> => {
-    const withTriggers = parts === "all";
+    const withTriggers = parts === "all" && triggersDirty;
     setSaving(true);
     setNotice(null);
     setRefusal(null);
@@ -462,12 +463,12 @@ function EditorInner({ id }: { id: string }) {
       const wf = await updateWorkflow(id, {
         name: name.trim() || "Untitled workflow",
         graph: toGraph(),
-        ...(withTriggers ? { triggers: cleanTriggers(triggers) } : {}),
+        ...triggersToSave(withTriggers, triggers),
       });
       // The save answer holds no versions or hook fields: keep what the page already has.
       setDetail((d) => (d ? { ...d, ...wf } : wf));
       // A trigger that changed while this save ran is still to save.
-      if (withTriggers && (triggersNow.current ?? triggers) === triggers) setTriggersDirty(false);
+      if (triggersSaved(withTriggers, triggers, triggersNow.current)) setTriggersDirty(false);
       setDirty(false);
       return true;
     } catch (e) {
@@ -477,7 +478,7 @@ function EditorInner({ id }: { id: string }) {
     } finally {
       setSaving(false);
     }
-  }, [id, name, toGraph, triggers]);
+  }, [id, name, toGraph, triggers, triggersDirty]);
 
   // ── Canvas callbacks ────────────────────────────────────────────────────
   const onNodesChange = useCallback((changes: NodeChange[]) => {
@@ -635,6 +636,7 @@ function EditorInner({ id }: { id: string }) {
         sourceHandle: (e.sourceHandle as string | null | undefined) ?? null,
       })),
       started: startsRecordWrite(triggers),
+      triggers,
     }),
     [studioRole, detail?.owner_email, nodes, edges, triggers],
   );
@@ -1436,6 +1438,7 @@ function EditorInner({ id }: { id: string }) {
           whatsappEvents={catalogOffersWhatsapp(catalog?.event_topics)}
           crmEvents={catalogOffersCrmEvents(catalog?.event_topics)}
           studioPicker={offersStudioPicker(studioRole, catalog?.record_write)}
+          recordWrite={catalog?.record_write}
         />
       )}
 

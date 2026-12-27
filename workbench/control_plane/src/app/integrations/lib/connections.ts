@@ -11,13 +11,13 @@
 // stores a secret value. The MCP form below is write-only: it builds a body
 // and forgets the header value.
 
-import { providerLabel } from "./providerLabel";
 import type { Access } from "@/lib/access";
 import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
-import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import { apiDisconnectCopy } from "./apiConnect";
+import { actBucket, plainLabel, sourceName, type AttentionKeys } from "./connectionActs";
 import { KIND_FACT_LABEL, kindLabel } from "./connectorPairing";
 import { ROLE_REFUSAL } from "./honest";
 import {
@@ -41,7 +41,8 @@ export type ConnectionStatus =
   | "error"
   | "configured";
 
-export interface Connection {
+/** `attention`, `reasons` and `missing` are on an `api:` row only (FLOW-3, `connectionActs.ts`). */
+export interface Connection extends AttentionKeys {
   id: string;
   kind: ConnectionKind;
   provider: string;
@@ -252,16 +253,6 @@ export function errorMessage(code: string | null | undefined): string {
   return ERROR_TEXT[code] ?? `The last sync failed (${code}).`;
 }
 
-/**
- * The muted line of an API row whose template gained ops, or "" (API-10a). It
- * takes the place of the error line, because nothing failed.
- */
-export function approvalLine(row: Pick<Connection, "provider" | "label" | "last_error">): string {
-  return row.provider.startsWith("api:") && row.last_error === OPS_CHANGED_CODE
-    ? newReadsLine(row.label)
-    : "";
-}
-
 /** "Company" for a shared connection, or the member's address. */
 export function scopeLabel(row: Pick<Connection, "scope" | "owner">): string {
   if (row.scope === "org") return "Company";
@@ -296,7 +287,7 @@ export const STATUS_ORDER: ConnectionStatus[] = [
 
 /** The status bucket of a row: its status, or `not_answering` (CSY-12). */
 export function statusBucket(row: Connection): Exclude<StatusFilter, "all"> {
-  return mcpDown(row) ? NOT_ANSWERING_FILTER : row.status;
+  return mcpDown(row) ? NOT_ANSWERING_FILTER : (actBucket(row) ?? row.status);
 }
 
 export function filterConnections(
@@ -554,10 +545,10 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
     // A WhatsApp row offers no "Connect again" here (D241.18). Its link opens the
     // API keys view, which only disconnects. `companyNumberToReconnect` holds the
     // button of a company number, and `numberAgainNote` says the way back.
-    // API-10a: only a manager can connect an API again.
+    // An API row takes its act from `connectionActs.ts` (FLOW-3). This link would only open this page again.
     reconnect:
       !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp" &&
-      (canManage || !row.provider.startsWith("api:")),
+      !row.provider.startsWith("api:"),
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
     test: canManage && row.kind === "mcp" && mcpName(row) !== null,
@@ -1324,8 +1315,8 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
     return "Zoho CRM (old settings)";
   }
   // The gateway capitalises an unnamed provider ("Github"). The brand spelling wins.
-  if (row.label.toLowerCase() === row.provider.toLowerCase()) return providerLabel(row.provider);
-  return row.label;
+  if (row.label.toLowerCase() === row.provider.toLowerCase()) return sourceName(row.provider);
+  return plainLabel(row);
 }
 
 const TEST_TEXT: Record<string, string> = {

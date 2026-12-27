@@ -39,7 +39,8 @@
 #      diff since the merge base), on the merge result (CIV-MT, task 3277).
 #      The two sides need not share a file: PR A makes an argument required,
 #      PR B calls the function without it, and no file overlaps.
-#      A test that fails here and passes on the branch alone blocks. The run
+#      A test that fails here and passes on the branch alone blocks. A red test gets one
+#      more try at once in the same process, as in pr-check (task 6766). The run
 #      sits under PREMERGE_TEST_TIMEOUT seconds (default 420; merge_bot allows 900 in all). A timeout
 #      at the cap that main's version gives is not a red: the script says UNPROVEN and still
 #      exits 0. A cap that the budget cut below it, and a picker with no verdict, FAIL. It prints
@@ -64,8 +65,9 @@
 # pr-check tested exactly what lands. Off: PREMERGE_MERGE_TEST=0 or --no-tests.
 #
 # EXIT 0: merge now. EXIT 1: merge origin/main into the branch, fix, push, and
-# wait for pr-check. EXIT 75: the release freeze (step 00). Wait, and run it again
-# later. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
+# wait for pr-check. EXIT 75: each check ended as for exit 0, and the release freeze is on
+# (step 00). Do not merge. After the freeze, fetch main: merge when it did not move, and else
+# run premerge again. Fence: tests/unit/test_premerge.py and test_premerge_caps.py.
 # ════════════════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -149,21 +151,43 @@ git rev-parse -q --verify MERGE_HEAD >/dev/null && fail "a merge is already in p
 # $BASE. The next run would then read "contains main. Merge now" with no test (task 6664).
 git symbolic-ref -q --short HEAD >/dev/null || fail "HEAD is detached. Check out the PR branch first."
 
-[ "${PREMERGE_SKIP_FETCH:-0}" = 1 ] || git fetch -q origin "${BASE#origin/}"
+# All worktrees of a user share one refs/remotes/origin/main. When another lane fetches at the
+# same moment, one fetch ends with "cannot lock ref". A premerge that had waited four hours for
+# its slot died of that, so the fetch tries again (task 6874). The last error still stops it.
+fetch() { local n; for n in 1 2 3; do git fetch "$@" && return; sleep "$n"; done; git fetch "$@"; }
+[ "${PREMERGE_SKIP_FETCH:-0}" = 1 ] || fetch -q origin "${BASE#origin/}"
 
 # ── 00. The release freeze (CIV, task 3415) ────────────────────────────────
 # No merge from 04:20, 12:20 and 20:20 UTC until the release run of that slot
 # starts, or slot + 30 minutes. scripts/release_freeze.sh is the ONE copy of the
-# rule, and merge_bot.sh runs it too. Exit 75 = frozen: wait, it is not a defect
-# of the branch. Override: PREMERGE_FREEZE_OK=<task number>.
-# Fence: tests/unit/test_release_freeze.py.
-freeze_rc=0
-bash "$(dirname "$LEDGER_CHECK")/release_freeze.sh" || freeze_rc=$?
-case "$freeze_rc" in
-  0) ;;
-  75) exit 75 ;;
-  *) fail "the release freeze check failed (exit $freeze_rc)." ;;
-esac
+# rule, and merge_bot.sh runs it too. Override: PREMERGE_FREEZE_OK=<task number>.
+# The checks run in a freeze too, and only the last line refuses (task 6843). A run that
+# waited hours for its slot ended here after 2 s, and lost its place in the queue.
+# Fence: tests/unit/test_release_freeze.py and test_premerge.py.
+# frozen: exit 0 in a freeze, and 1 outside of it.
+frozen() {
+  local rc=0
+  bash "$(dirname "$LEDGER_CHECK")/release_freeze.sh" || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    75) return 0 ;;
+    *) fail "the release freeze check failed (exit $rc)." ;;
+  esac
+}
+# land <what passed> [command]: the ONE way to say yes. It reads the freeze again, because a
+# run can start before a window and end inside it. Callers match the words "Merge now", so the
+# line for a freeze never holds them. It names the main of the START of this run: another
+# worktree can fetch a newer one into the same ref while the tests run.
+base_at_start="$(git rev-parse --short=12 "$BASE")"
+land() {
+  if frozen; then
+    say "$1 The release freeze is on, so wait for the end of the freeze and do not merge yet. Main can move until then. After the freeze, run 'git fetch origin ${BASE#origin/}': when $BASE is no longer at $base_at_start, run premerge again."
+    exit 75
+  fi
+  if [ -n "${2:-}" ]; then say "$1 Merge now: $2"; else say "$1 Merge now."; fi
+  exit 0
+}
+if frozen; then say "the checks run now, and the merge waits for the end of the freeze."; fi
 base="$(git merge-base HEAD "$BASE")"
 
 # ── 0. A reverted patch does not land again unchanged (CIV-31) ─────────────
@@ -296,9 +320,8 @@ pf_show
 
 behind="$(git rev-list --count "HEAD..$BASE")"
 if [ "$behind" = 0 ]; then
-  say "the branch contains $BASE. pr-check tested what will land. Merge now."
   pf_show
-  exit 0
+  land "the branch contains $BASE. pr-check tested what will land."
 fi
 say "the branch is $behind commit(s) behind $BASE"
 
@@ -567,11 +590,19 @@ if [ -z "${PREMERGE_AFFECTED_CMD:-}" ]; then
   # a red test named, or exit 5 for a group that skips itself (red only when every group does).
   # pytest with -n also exits 5 when all its workers died, or when a path is missing. With
   # --max-worker-restart=0 it exits 0 with "no tests ran" when one worker died.
+  # A red test gets a second try (`--reruns 1`, as the shards of pr-check). The box runs two
+  # merge checks at once, so a test with a time limit can go red by load, and the re-runs on the
+  # two sides have little load and pass (task 6766). The try is in the SAME process, after the
+  # same tests. So a test that is red only behind a test of the other side stays red, unless its
+  # own teardown repairs the state (pr-check has that limit too). Never move the try into a
+  # pytest of its own: it would clear that merge fault each time.
+  # The plugin turns the red of a dead xdist worker into a retry. With --max-worker-restart=0 no
+  # worker is left to run it, and pytest exits 0. So a dead worker is never a verdict.
   # Fence: test_premerge_groups.py.
   cat > "$logs/groups.sh" <<GROUPS
 logs='$logs'; argslogs='$argslogs'; size=$GROUP_SIZE
 pytest_group() {
-$PYT "\$@"
+$PYT "\$@" --reruns 1 -rfER
 }
 GROUPS
   cat >> "$logs/groups.sh" <<'GROUPS'
@@ -586,11 +617,17 @@ skipped() {
   said "$1" 'node down|Not properly terminated|crashed|INTERNALERROR|^ERROR' && return 1
   while IFS= read -r f; do [ -z "$f" ] || [ -e "${f%%::*}" ] || return 1; done < "$2"
 }
+# died <byte>: xdist says that a worker is down. The id of a test can hold these words too.
+died() {
+  tail -c "+$(($1 + 1))" "$logs/affected.log" | grep -avE '^(PASSED|RERUN|FAILED|ERROR) ' \
+    | grep -aE '\[gw[0-9]+\] node down' > /dev/null
+}
 phase() {
   split -l "$size" -a 4 "$logs/args$1.txt" "$logs/args$1." || none "split failed in phase $1"
   for g in "$logs/args$1."????; do
-    from=$(wc -c < "$logs/affected.log"); r=0
+    from=$(wc -c < "$logs/affected.log"); r=0; echo "$from" > "$logs/cut_from"
     pytest_group "@$argslogs/${g##*/}" || r=$?
+    rm -f "$logs/cut_from"
     [ "$r" = 5 ] || ran=1
     case $r in
       0) ! said "$from" '(^|[ =])no tests ran' || none "exit 0 and no test ran in ${g##*/}" ;;
@@ -599,6 +636,7 @@ phase() {
         said "$from" '^(FAILED|ERROR) ' || none "exit $r with no test named in ${g##*/}" ;;
       *) none "exit $r in ${g##*/}" ;;
     esac
+    ! died "$from" || none "a test worker died in ${g##*/}"
   done
 }
 n=$(cat "$logs/first.txt" 2>/dev/null || echo 0); total=$(grep -c . "$logs/sel.txt" || true)
@@ -775,6 +813,23 @@ else
     stage "tests"
     fail "a group of the affected tests gave no verdict on the merge result ($(paste -sd ',' "$logs/no_verdict" | cut -c1-300)). Its tests are not proven. Exit 137 is a kill, often for memory: run premerge again. An exit 5 that comes back means that no file of the group holds a test for this run."
   fi
+  # pytest names a red test only at its end. So the group that the cap cut can hold a red with no
+  # name, and the second try makes that group longer. $logs/cut_from is where its output starts.
+  if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -s "$logs/cut_from" ] \
+    && tail -c "+$(($(cat "$logs/cut_from") + 1))" "$logs/affected.log" > "$logs/cut.log" \
+    && grep -qaE '^([^ ]+ )?[.sxX]*[FER][.sxXFER]*( *\[ *[0-9]+%\])?$|(^| )(FAILED|ERROR|RERUN)( |$)' "$logs/cut.log"; then
+    # shellcheck disable=SC2086
+    [ -z "$merged_fail" ] || printf '  failed in the other groups: %s\n' $merged_fail >&2
+    stage "tests"
+    fail "a test was red on the merge result, and the run hit ${TEST_TIMEOUT}s before pytest named it. Raise PREMERGE_TEST_TIMEOUT and run premerge again."
+  fi
+  # Which tests needed the second try. The merge can be the cause of a red that shows sometimes.
+  once="$({ grep -a '^RERUN ' "$logs/affected.log" || true; } | tr -d '\r' | awk '{print $2}' | sed 's/\[.*//' | sort -u)"
+  once="$(comm -23 <(printf '%s\n' "$once") <(printf '%s\n' "$merged_fail"))"
+  if [ -n "$once" ]; then
+    say "red once. These tests were red on the merge result and not red on a second try at once, so they do not block:"
+    printf '  %s\n' $once
+  fi
   if hit_cap "$rc" "$test_t" "$TEST_TIMEOUT" && [ -z "$merged_fail" ]; then
     say "UNPROVEN. The affected tests passed no verdict in ${TEST_TIMEOUT}s. The merge is not shown to be red, and not shown to be green. Raise PREMERGE_TEST_TIMEOUT, or read pr-check."
   elif [ "$rc" != 0 ]; then
@@ -811,4 +866,4 @@ else
 fi
 
 pf_show
-say "PASS. The merge with $BASE is clean and the fences hold. Merge now: gh pr merge --squash"
+land "PASS. The merge with $BASE is clean and the fences hold." "gh pr merge --squash"

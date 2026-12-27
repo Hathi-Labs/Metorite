@@ -40,9 +40,11 @@ import {
   type Thread,
 } from "../lib/thread";
 import { holeLine } from "../lib/connect";
+import type { FileLoader } from "../lib/files";
 import { splitLinks } from "../lib/links";
 import { errorWords, timeOf } from "../lib/words";
 import { useLate } from "../lib/useLate";
+import MessageFile, { type FileWorld } from "./MessageFile";
 
 /** The message to open at, or null for the newest. `n` makes each ask new. */
 export interface Target {
@@ -62,11 +64,17 @@ type Landing =
 export default function MessageThread({
   chat,
   target,
+  loader,
+  shown: onTop,
   onNewest,
   onGone,
 }: {
   chat: Pick<TeamChat, "id" | "title">;
   target: Target;
+  /** The bytes of the files of this group. */
+  loader: FileLoader;
+  /** False while another tab or the results stand over the messages. No photo loads then. */
+  shown: boolean;
   /** Open the newest messages. The parent clears the link from the address. */
   onNewest: () => void;
   /** The person may not read this group any more. */
@@ -98,6 +106,8 @@ export default function MessageThread({
   useEffect(() => {
     gone.current = onGone;
   });
+
+  const files: FileWorld = { chatId: chat.id, loader, root: box, shown: onTop };
 
   const setEdge = useCallback((way: Way, value: Edge) => {
     edge.current = { ...edge.current, [way]: value };
@@ -318,7 +328,7 @@ export default function MessageThread({
                 </p>
                 {item.messages.map((m) => (
                   <div key={m.id} ref={attach(m.id)} data-message={m.id} className="rounded-lg">
-                    <Bubble message={m} />
+                    <Bubble message={m} files={files} />
                   </div>
                 ))}
               </div>
@@ -329,18 +339,20 @@ export default function MessageThread({
         {thread.hasNewer || farUp ? (
           // In the box, so it stands above the room that the box leaves for the Ask bar.
           <div className="pointer-events-none sticky bottom-3 flex h-0 items-end justify-center">
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="ArrowDown"
-              className="pointer-events-auto shadow-md"
-              onClick={() => {
-                if (thread.hasNewer) onNewest();
-                else if (box.current) box.current.scrollTop = box.current.scrollHeight;
-              }}
-            >
-              Newest messages
-            </Button>
+            {/* The button lets the ground through, so over a white photo it needs a ground of its own. */}
+            <span className="pointer-events-auto flex rounded-full bg-card shadow-md">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="ArrowDown"
+                onClick={() => {
+                  if (thread.hasNewer) onNewest();
+                  else if (box.current) box.current.scrollTop = box.current.scrollHeight;
+                }}
+              >
+                Newest messages
+              </Button>
+            </span>
           </div>
         ) : null}
       </div>
@@ -351,8 +363,9 @@ export default function MessageThread({
 /** A text longer than this folds, with "Show all". */
 const LONG_TEXT = 1_200;
 
-function Bubble({ message }: { message: ChatMessage }) {
+function Bubble({ message, files }: { message: ChatMessage; files: FileWorld }) {
   const view = messageView(message);
+  const file = message.kind === "media" ? message.file : null;
   const text = view.text ? (
     <span className="whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]">
       {splitLinks(view.text).map((part, i) =>
@@ -374,13 +387,15 @@ function Bubble({ message }: { message: ChatMessage }) {
   ) : null;
   return (
     <div className="flow-root w-fit max-w-[88%] rounded-lg bg-muted px-3 py-1.5 sm:max-w-[75%]">
-      {view.quiet ? (
+      {file ? (
+        <MessageFile world={files} message={message} file={file} />
+      ) : view.quiet ? (
         <span className="inline-flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
           {view.icon ? <Icon name={view.icon} size={14} className="shrink-0" aria-hidden /> : null}
           <span className="min-w-0 italic [overflow-wrap:anywhere]">{view.quiet}</span>
         </span>
       ) : null}
-      {view.quiet && text ? <br /> : null}
+      {(file || view.quiet) && text ? <br /> : null}
       {view.text.length > LONG_TEXT ? <ShowMore>{text}</ShowMore> : text}
       <span className="float-right ml-3 mt-1 whitespace-nowrap text-[10px] text-muted-foreground">
         {message.edited ? "Edited, " : ""}

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import re
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -25,6 +26,7 @@ from acb_common import studio_fields as sf
 from acb_common import studio_query as sq
 from acb_common.paging import page_line
 from acb_common.studio_query import Condition, Query, QueryError
+from gateway.studio import data_publish
 from gateway.studio import objects_store as store
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -983,3 +985,44 @@ def test_edges_with_no_age_get_the_plain_group_text_in_a_store_with_no_age() -> 
     with pytest.raises(QueryError) as aged:
         sq.check_aggregate_shape(None, group, buckets=_AGE)
     assert aged.value.message == "Field `day`: only the bucket `age` takes edges."
+
+
+# ── The floor of the limit of one statement (task 6880) ─────────────────────
+
+
+class _Limits:
+    """A session that keeps each ``statement_timeout`` that the store sets."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def execute(self, stmt: Any, params: dict[str, Any]) -> None:
+        if "set_config('statement_timeout'" in str(stmt):
+            self.sent.append(params["ms"])
+
+
+async def test_the_limit_of_one_statement_never_goes_below_the_floor(monkeypatch) -> None:
+    """With almost no time left, the store gives a statement the floor. A limit
+    as short as the prepare of a statement closes the asyncpg connection. With
+    more time left, the statement gets that time. With none left, the store
+    refuses and sends nothing. Mutation: drop the floor in ``statement_ms``."""
+    monkeypatch.setattr(store, "_clock", lambda: 100.0)
+    db = _Limits()
+    for deadline in (100.0005, 102.0):
+        timed = store._Timed(db, deadline, "slow")
+        await timed.execute("SELECT 1", {})
+        await timed.arm()
+    assert db.sent == ["50", "50", "2000", "2000"]
+    with pytest.raises(QueryError) as spent:
+        await store._Timed(db, 100.0, "slow").execute("SELECT 1", {})
+    assert spent.value.code == "query_timeout" and len(db.sent) == 4
+
+
+async def test_the_limit_of_a_publish_job_has_the_same_floor() -> None:
+    """``data_publish.limit_time`` sets the limit of each statement of a
+    migration or a restore. A deadline that passed gives the floor."""
+    db = _Limits()
+    await data_publish.limit_time(db, time.monotonic() - 1)
+    await data_publish.limit_time(db, time.monotonic() + 3_600)
+    assert db.sent[0] == "50"
+    assert 3_500_000 < int(db.sent[1]) <= 3_600_000

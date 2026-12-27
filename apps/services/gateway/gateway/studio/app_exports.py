@@ -20,6 +20,8 @@ action door (``routes/studio/invoke.py``) is its one caller for a record.
 * A field that is ``personal`` or ``restricted`` NOW is not exported, also when the
   version of the member exports it (SHARE-2a, :func:`_levels_now`). It holds for the
   owner of A too, because the app B is the reader.
+* A field that the store holds NOW as a relation or a file, or with ``lines``, is not
+  exported (BRAIN-9b, :func:`_normal`). The manifest of the member has the same rule.
 * An answer holds the record id and the exported fields. It holds no writer, no
   name of a related record and no time.
 
@@ -39,8 +41,12 @@ from typing import Any
 
 from acb_common import studio_query
 from acb_common.studio_access import SURFACE_EXPORT, AccessChanged, Viewer
-from acb_common.studio_fields import NORMAL, RESTRICTED
-from acb_common.studio_manifest import EXPORT_OPS, exported_fields
+from acb_common.studio_fields import NORMAL, RESTRICTED, FieldSpec
+from acb_common.studio_manifest import (
+    EXPORT_OPS,
+    EXPORT_REFUSED_TYPES,
+    exported_fields,
+)
 from acb_common.studio_rules import stored_rules
 from acb_common.studio_sensitivity import LevelObject, package_levels, raw_levels
 
@@ -48,9 +54,11 @@ from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
 from gateway.package_host.flags import package_host_allowed
 from gateway.studio import app_index, objects_store
+from gateway.studio.packages_store import CopyTerms
 from gateway.studio.reach import live_package, reach_package
 
-__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "reach"]
+__all__ = ["Export", "app_names", "check_list", "export_rows", "get", "list_page", "newly_open",
+           "reach"]
 
 #: The words of a catalog row whose app has no name that may show.
 OTHER_APP = "another app"
@@ -115,17 +123,64 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
                               if isinstance(e, Mapping) and isinstance(e.get("object"), str)))
 
 
+def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, Any],
+               history: CopyTerms, was: CopyTerms | None = None) -> dict[str, list[list[str]]]:
+    """BRAIN-9d and BRAIN-9f. What *after* opens to other apps, in the shape of an answer. A publish
+    and a restore both answer it, and a key with no row is absent.
+
+    ``exported``: each object and field that other apps can read, and could not with one of *before*.
+    *before* holds the live version FIRST, and then each version of an install that moves to *after*.
+    None is "no version". ``copied``: the same for a copy, by the rule of the door
+    (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*. *was* is the
+    same, read before the sync of *after* changed a level, and it judges *before*. None is *history*.
+
+    ``copy_blocked`` (BRAIN-9e): each field that stops a copy of a marked entry of *after*, as
+    ``[object, field, cause, effect]``. The cause is that of ``CopyTerms.blocks``. The effect is
+    ``stops`` when the live version allowed the copy, and else ``waits``. The version of an install
+    alone opens no copy (``viewer.copy_rule``), so it does not count here.
+
+    Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
+    was = history if was is None else was
+    own = raw_levels(after) if _names(after) else {}
+    # The store gets the levels of a prepared version at the press only.
+    now = dataclasses.replace(
+        history, every=(*history.every, after.get("exports")),
+        levels=history.levels | {(o, k) for o, held in own.items() for k, level in held.items() if level != NORMAL})
+
+    def given(manifest: Mapping[str, Any] | None, copies: CopyTerms | None) -> set[tuple[str, str]]:
+        names = [n for n in (_names(manifest) if manifest else [])
+                 if copies is None or copies.allows((manifest or {}).get("exports"), n)]
+        said = raw_levels(manifest) if names and manifest else {}
+        return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
+
+    def opened(old: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
+        held = set.intersection(*(given(m, old) for m in before)) if before else set()
+        return [list(row) for row in sorted(given(after, copies) - held)]
+
+    def effect(name: str) -> str:
+        live = before[0] if before else None
+        return "stops" if live and was.allows(live.get("exports"), name) else "waits"
+
+    blocked = [[name, key, cause, effect(name)] for name in sorted(_names(after))
+               for key, cause in (now.blocks(after.get("exports"), name) or {}).items()]
+    said = {"exported": opened(None, None), "copied": opened(was, now), "copy_blocked": blocked}
+    return {key: rows for key, rows in said.items() if rows}
+
+
 def _open_now(manifest: Mapping[str, Any], stored: Sequence[objects_store.StudioObject],
               names: Sequence[str]) -> dict[str, frozenset[str]]:
-    """The fields that *manifest* exports of each object of *names* and that hold no
-    level now. An object with none is absent. *stored* is the objects of the same app.
+    """The fields that *manifest* exports of each object of *names* and that the store
+    still opens (:func:`_normal`). An object with none is absent. *stored* is the objects
+    of the same app.
 
     Pure. ⚠️ Run it in a thread: an app at the caps costs more than 50 ms. The levels of
     the manifest and of the store are each computed once for all *names*."""
     said = raw_levels(manifest)
     given = {n: f for n in names if (f := exported_fields(manifest, n, said)) is not None}
     levels = _levels_now(stored, manifest) if given else {}
-    return {n: left for n, f in given.items() if (left := _normal(f, levels, n))}
+    held = {o.name: o.fields for o in stored}
+    return {n: left for n, f in given.items()
+            if (left := _normal(f, levels.get(n, {}), held.get(n, ())))}
 
 
 def _levels_now(stored: Sequence[objects_store.StudioObject],
@@ -143,12 +198,15 @@ def _levels_now(stored: Sequence[objects_store.StudioObject],
         for o in stored])
 
 
-def _normal(fields: frozenset[str], levels: Mapping[str, Mapping[str, str]],
-            object_name: str) -> frozenset[str]:
-    """*fields* with no field that holds a level. A field that the store does not hold
-    leaves too (fail closed)."""
-    own = levels.get(object_name, {})
-    return frozenset(k for k in fields if own.get(k, RESTRICTED) == NORMAL)
+def _normal(fields: frozenset[str], levels: Mapping[str, str],
+            held: Sequence[FieldSpec]) -> frozenset[str]:
+    """*fields* that the store opens now. *levels* and *held* are the levels and the
+    fields of the stored object. A field that holds a level leaves, and so does a field
+    that the store does not hold (fail closed). BRAIN-9b: a field whose stored type is
+    in :data:`EXPORT_REFUSED_TYPES`, or that holds ``lines``, leaves too. The manifest
+    of an older version can still name its old type."""
+    refused = {f.key for f in held if f.type in EXPORT_REFUSED_TYPES or f.lines is not None}
+    return frozenset(k for k in fields - refused if levels.get(k, RESTRICTED) == NORMAL)
 
 
 def _shown(export: Export, record: objects_store.Record) -> dict[str, Any]:

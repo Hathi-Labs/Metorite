@@ -382,6 +382,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                     "have an agent write the price page"),
     "agent_sessions": ("what are my agents doing?", "show the agent sessions"),
     "stop_agent": ("stop the agent on the extruder task",),
+    # FORGE-10b: the agents that stopped before they finished.
+    "stopped_agents": ("did my agents crash?", "which agents stopped?"),
+    "restart_agents": ("start the stopped agents again",),
     # -- studio (STU-G1) --
     "studio_describe": ("which field types can a studio app manifest use?",),
     "studio_draft": ("draft an app manifest in AI Studio",),
@@ -457,6 +460,10 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "studio_revisions": ("which versions of my claims app do I have?",
                          "undo my last change to the app",
                          "restore version 4 of my claims app"),
+    # STU-MCP S5 (task 6734): the data backups of an app, in the same pack.
+    "studio_backups": ("which backups does my claims app have?",
+                       "restore the backup of my claims app",
+                       "bring back the records of my claims app"),
     # SHARE-3a-3b (task 6701): the people of an app, in the dark pack studio-people.
     "studio_app_people": ("who can use my claims app?",
                           "share the leave app with Ana",
@@ -616,6 +623,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # TC-9b (task 6321): the day of every group of the member.
     "team_chats_day": ("what happened in my WhatsApp groups today?",
                        "give me the daily brief of my group chats for yesterday"),
+    # FILES-3b (task 6784): the text of a file of a group.
+    "open_team_chat_file": ("what does the PDF in the Dispatch WhatsApp group say?",),
     # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),

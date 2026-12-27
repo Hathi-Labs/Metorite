@@ -29,7 +29,7 @@ from gateway.routes import chat as chat_routes
 ORG_A = "11111111-1111-4111-8111-111111111111"
 ORG_B = "22222222-2222-4222-8222-222222222222"
 ALICE, BOB = "alice@t6061.test", "bob@t6061.test"
-LABEL = {"members": [ALICE, BOB], "caps": ["agents:run:orchestrator"]}
+LABEL = {"v": 2, "members": [ALICE, BOB], "caps": ["agents:run:orchestrator"], "denied": []}
 
 
 class _Log:
@@ -59,7 +59,7 @@ def reads(monkeypatch, log) -> list[str | None]:
 
     async def _fold(_sid: str, _actor: str) -> Any:
         seen.append(current_tenant())
-        return (types.SimpleNamespace(allowed=frozenset({"agents:run:orchestrator"})),
+        return (acb_auth.EffectiveAccess(role_granted=frozenset({"agents:run:orchestrator"})),
                 [BOB, ALICE])
 
     monkeypatch.setattr(acb_auth, "resolve_session_access", _fold)

@@ -36,7 +36,8 @@
  * the read cache is bound to this member, and the welcome dialog is shut. So
  * the question is never asked over the sheet, and a late identity bind
  * (`clearAll`, which closes the assistant) never follows the open (review
- * of #1206).
+ * of #1206). A running guide takes the place of both opens on that page load
+ * (GD-5c): the full sheet would cover the ring of its step.
  *
  * **The hello** (WS-BUD BUD-1, D177, `onboarding.md` §13). The same hook
  * makes the one other open of the landing: a member whom the server never
@@ -61,7 +62,8 @@ import { chatScope, fetchAndMergeSessionsFromDb } from "@/lib/sessions";
 import { CHAT_LANDED_KEY, assistantState, openAssistant, opensOnLanding, useAssistant } from "./assistant";
 import { noteBeforeHello } from "./buddyHello";
 import { chatFirstOn } from "./chatFlag";
-import { isActive, useGuide, useGuideAllowed } from "./guide";
+import { jobOpenedThisPage } from "./doJob";
+import { guideState, isActive, useGuide, useGuideAllowed } from "./guide";
 import {
   helloIsPending,
   markChatFirstMessage,
@@ -289,8 +291,12 @@ export function useChatFirstLanding(phone: boolean): void {
     // The hello waits for the member's session list, unless the server's
     // layout already settles it ("no hello"): a stamp needs no list.
     const stamped = !!fresh && (fresh.buddy_hello_at !== null || fresh.chat_first_message_at !== null || fresh.tour_seen_at !== null);
-    if (guideAllowed && !stamped && fresh !== undefined && hasChats === null) return;
+    // GD-5c: the store itself, not this render's copy. The welcome dialog can
+    // close and start the tour in one act, before a render carries both.
+    const touring = guideActive || isActive(guideState());
+    if (!touring && guideAllowed && !stamped && fresh !== undefined && hasChats === null) return;
     decided.current = true;
+    if (touring) return;
     let seen = false;
     try {
       seen = window.sessionStorage.getItem(CHAT_LANDED_KEY) === "1";
@@ -299,7 +305,9 @@ export function useChatFirstLanding(phone: boolean): void {
     }
     // The hello belongs to the landing page, as the phone's open does: a
     // link that someone sent (`/projects?task=...`) gets no hello (D-CF-3).
-    const onLanding = pathname === "/" && !(window.location.search ?? "").replace(/^\?/, "").trim();
+    // A job link (`/?do=connect-work`) has left the address by now, and it counts as one.
+    const search = jobOpenedThisPage() ? "?do" : window.location.search;
+    const onLanding = pathname === "/" && !(search ?? "").replace(/^\?/, "").trim();
     if (onLanding && !seen && !helloIsPending() && helloOpens({ guideAllowed, fresh, hasChats, guideActive })) {
       try {
         window.sessionStorage.setItem(CHAT_LANDED_KEY, "1");
@@ -314,7 +322,7 @@ export function useChatFirstLanding(phone: boolean): void {
       return;
     }
     if (!landing) return;
-    if (!opensOnLanding({ chatFirst, phone, pathname, search: window.location.search, seen })) return;
+    if (!opensOnLanding({ chatFirst, phone, pathname, search, seen })) return;
     try {
       window.sessionStorage.setItem(CHAT_LANDED_KEY, "1");
     } catch {

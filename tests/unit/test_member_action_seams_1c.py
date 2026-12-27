@@ -78,9 +78,17 @@ def test_the_flag_off_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert db.sql == []
 
 
-def test_the_forward_row_reads_a_jsonb_sender() -> None:
-    from gateway.routes.email.transport import forward
+def test_the_forward_row_reads_a_jsonb_sender(monkeypatch) -> None:
+    from contextlib import asynccontextmanager
 
+    from gateway.routes.email.transport import forward, send
+
+    @asynccontextmanager
+    async def session():
+        yield "DB"
+
+    monkeypatch.setattr(send, "_tenant_session", session)
+    monkeypatch.setattr(member_actions, "enabled_for", lambda org: org == ORG)
     seen: dict[str, Any] = {}
 
     async def fake(db: Any, **kw: Any) -> bool:
@@ -94,7 +102,7 @@ def test_the_forward_row_reads_a_jsonb_sender() -> None:
                               from_address={"email": "Bob@GE.com", "name": "Bob"})
         req = SimpleNamespace(to=["v@ge.com"], cc=["k@ge.com"], bcc=["no-address"])
         user = SimpleNamespace(organization_id=ORG, email="ana@x.com")
-        asyncio.run(forward._record_forward("DB", user, row, req))
+        asyncio.run(forward._record_forward(user, row, req))
     finally:
         member_actions.record_act = orig  # type: ignore[assignment]
     assert seen["features"] == {"sender_domain": "ge.com"}

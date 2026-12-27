@@ -22,6 +22,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS  # noqa: E402
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.quoting import split_quoted_text
 from gateway.routes.email.signature import SignatureForms  # noqa: E402 (as each import here)
@@ -531,6 +532,9 @@ async def put_assistant_settings(
         # marker AND a value. The upsert keeps a stamp that exists (COALESCE),
         # so no body clears it, and a body with no marker leaves it as it is.
         choice = req.auto_run_choice is True and req.auto_run is not None
+        # SG-3e: a draft from before this save can hold the old signature.
+        from gateway.routes.email.signature import keep_pasted
+        await keep_pasted(db, req.account_id, signature)
         saved = (await db.execute(text(
             """INSERT INTO email_assistant_settings
                  (account_id, about, signature, auto_run, auto_run_chosen_at,
@@ -892,7 +896,13 @@ async def list_learned_patterns(
     account_id: str = Query(...),
     user: UserContext = Depends(get_current_user),
 ):
-    """Preferences the assistant has learned from the user's draft edits."""
+    """Preferences the assistant has learned from the user's draft edits.
+
+    Each row holds ``applies`` (task 6913). It is false for a DOMAIN memory
+    of a free mail host, because ``drafting._fetch_reply_memories`` leaves
+    that row out of each draft. The row stays, so the member can delete it. A
+    PREFERENCE row of this kind still feeds the learned writing style.
+    """
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
@@ -907,7 +917,11 @@ async def list_learned_patterns(
             {"id": str(r.id), "pattern": r.pattern, "weight": r.weight,
              "kind": getattr(r, "kind", None),
              "scope_type": getattr(r, "scope_type", None),
-             "scope_value": getattr(r, "scope_value", None)}
+             "scope_value": getattr(r, "scope_value", None),
+             "applies": not (
+                 getattr(r, "scope_type", None) == "DOMAIN"
+                 and (getattr(r, "scope_value", None) or "").lower() in CONSUMER_DOMAINS
+             )}
             for r in rows
         ]}
 

@@ -2398,7 +2398,9 @@ def _start_pack_turn(
         return None
     allowed = tool_packs.packs_on(organization_id)
     if whatsapp:
-        allowed = (tool_packs.batch_allowed(allowed)
+        # RSA-3 row E: the apply decides for a mail pack (``_batch_mail_open``).
+        allowed = (tool_packs.batch_allowed(
+                       allowed, mail=tool_packs.specialists_retired_on(organization_id))
                    if tool_packs.packs_batch_on(organization_id) else frozenset())
     if not allowed:
         return None
@@ -2487,6 +2489,7 @@ async def _apply_pack_turn(
     agent_config: dict[str, Any] | None,
     is_authorized: Any = None,
     read_only: bool = False,
+    batch_mail: bool | None = None,
 ) -> Any:
     """Await the read of :func:`_start_pack_turn` and apply layer (a).
 
@@ -2502,8 +2505,9 @@ async def _apply_pack_turn(
     check, which the MCP lookahead of the loader plan reads.
 
     G2 (task 3494): *read_only* is the WhatsApp turn of the batch path. It
-    offers no loader and no ``find_tools``, and the apply keeps the read
-    tools of each pack only.
+    offers no ``find_tools``, and the apply keeps the read tools of each pack
+    only. RSA-3 row E: where the turn retires its specialists, the apply
+    itself offers the loader and adds the acts that park behind Confirm.
     """
     if task is None:
         return None
@@ -2517,7 +2521,7 @@ async def _apply_pack_turn(
                 agents, turn, run_ctx, allowed=allowed, agent_name=agent_name,
                 tool_scope=tool_scope, agent_config=agent_config,
                 bullets=PACK_DELEGATION_BULLETS, offer_loader=False,
-                is_authorized=is_authorized, read_only=True,
+                is_authorized=is_authorized, read_only=True, batch_mail=batch_mail,
             )
         return await _apply_tool_packs(
             agents, turn, run_ctx, allowed=allowed, agent_name=agent_name,
@@ -2674,7 +2678,7 @@ def _pack_finder(agent: Any) -> Any | None:
 def _pack_loader_offer(agent: Any) -> tuple[str, ...]:
     """The packs that the run still offers to load (layer (b)), for the pack
     items of the turn-kind request (WS-67 OA-7f). Empty when the run has no
-    loader, so a room, a WhatsApp run and a run with the flag off send none.
+    loader, so a room and a run with the flag off send none.
     Each pack is one that layer (a) did not load and that fits the caps."""
     loader = _pack_loader(agent)
     return tuple(loader.offered) if loader is not None else ()
@@ -3487,6 +3491,45 @@ def run_is_solo() -> bool:
     (``rooms.room_is_solo``), never from the body, and a delegated run cannot
     widen it. A frame with no run reads False."""
     return _RUN_SOLO_ROOM.get() is True
+
+
+# Task 6172: True only when the RUN BOUNDARY says that every member of the
+# organization may read this chat (``rooms.room_is_org_readable``). A tool that
+# writes into a store of the whole organization asks it. The same rules as
+# :data:`_RUN_SOLO_ROOM`: default False, and never from the payload (R5).
+_RUN_ORG_ROOM: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("_run_org_room", default=False)
+)
+
+
+def _bind_org_room(
+    solo_room: bool | None, org_room: bool = False,
+) -> contextvars.Token[bool] | None:
+    """Set :data:`_RUN_ORG_ROOM` for this run. A run that passes no
+    *solo_room* keeps the value of its parent, as in :func:`_bind_solo_room`.
+    Each other run states its own, so a task run or a workflow that starts in
+    an open chat does not take the audience of that chat."""
+    if solo_room is None:
+        return None
+    return _RUN_ORG_ROOM.set(org_room is True)
+
+
+def _release_org_room(token: contextvars.Token[bool] | None) -> None:
+    """Close a :func:`_bind_org_room` scope. Never raises, and a failed reset
+    sets False, as in :func:`_release_solo_room`."""
+    if token is None:
+        return
+    try:
+        _RUN_ORG_ROOM.reset(token)
+    except (ValueError, RuntimeError):
+        _RUN_ORG_ROOM.set(False)
+
+
+def run_is_org_readable() -> bool:
+    """True when every member of the organization may read the chat of the run
+    on this frame. A frame with no run, or a run with no chat, reads False.
+    Fence: ``tests/unit/test_chat_episode_audience_r8.py``."""
+    return _RUN_ORG_ROOM.get() is True
 
 
 def _bind_profile_writes(open_: bool) -> Any:
@@ -6815,7 +6858,12 @@ def _bind_run_identity(event_payload: Any, agent_name: str = "") -> Any:
             _bind_memory_user_id,
             _get_memory_user_id,
         )
-        binding = _bind_memory_user_id(_payload_user(event_payload))
+        # Task 6876: a run in a shared chat, and each run inside it, keeps the
+        # memory of the room that the route bound. A member that the payload
+        # names never replaces it, or ``save_memory`` writes the facts of the
+        # room into that member's private memory. An empty name inherits.
+        in_room = _get_memory_user_id().startswith("room:")
+        binding = _bind_memory_user_id("" if in_room else _payload_user(event_payload))
         if not _get_memory_user_id():
             # Not an error: a platform run (cron, reconciler, an event with no
             # person behind it) legitimately has nobody. Logged because the
@@ -6855,7 +6903,10 @@ class _BatchRunInputs:
     ``None`` on any of the three means the first attempt failed before that
     step, and the retry then fails closed (nothing). *step* (HRD-1b) is the
     mode of the answer to an unknown tool name. The run decides it before
-    the first attempt, so the retry answers the same way.
+    the first attempt, so the retry answers the same way. *packs* is the
+    holder of a WhatsApp turn that retired its specialists (RSA-3 row E). The
+    retry applies it again, because the packs are then the one path to the
+    work. For any other run it is None, and the retry holds no pack.
     """
 
     repo_name: str | None = None
@@ -6864,6 +6915,7 @@ class _BatchRunInputs:
     run_tools: frozenset[str] | None = None
     integrations: frozenset[str] | None = None
     step: bool = False
+    packs: _BatchPacks | None = None
 
 
 @dataclasses.dataclass
@@ -6909,8 +6961,8 @@ class _BatchPacks:
     the bound org, the chat thread, the session's member, the solo answer
     and the delegation answer. *run_ctx* is the server's run context of the
     pack build. :func:`_assemble_batch_agents` fills *applied*, and the run
-    binds its keys after ``bind_artifact_context``. A retry passes no
-    holder, so it holds no pack tool."""
+    binds its keys after ``bind_artifact_context``. A retry passes a
+    holder only for a turn that retired its specialists (:func:`_retry_packs`)."""
 
     organization_id: str
     thread_id: str
@@ -6920,6 +6972,11 @@ class _BatchPacks:
     run_ctx: dict[str, Any]
     is_authorized: Any = None
     applied: Any = None
+    #: The read of the turn (:func:`_start_pack_turn`), once for all attempts.
+    read: asyncio.Future[Any] | None = None
+    #: RSA-3 row E: a retry holds the answer of the first attempt here. True when
+    #: that attempt read the mail itself, False when it kept the email assistant.
+    mail: bool | None = None
     #: RSA-3 row A: the packs of a consult run (``orchestrator.consult``). With
     #: one, the run holds the read tools of these packs and nothing else.
     consult: tuple[str, ...] = ()
@@ -6978,6 +7035,24 @@ def _batch_packs_for_run(
     )
 
 
+def _retry_packs(packs: _BatchPacks | None) -> _BatchPacks | None:
+    """The holder that a self-anneal retry applies again, or None (RSA-3 row E).
+
+    Only a WhatsApp turn that retired its specialists has one. Such a retry
+    with no pack and no loader has no path to that work. The copy starts with
+    nothing applied, so the retry makes its own run key and record. It keeps
+    *read*, so the retry chooses the packs that the first attempt chose. A
+    pack that the model loaded in the first attempt is then on offer again. It
+    keeps the same path to the mail (*mail*), because a retry only narrows."""
+    record = getattr(getattr(packs, "applied", None), "record", None)
+    if packs is None or not getattr(record, "retired", None):
+        return None
+    from acb_skills.tool_packs import BATCH_KEPT_OWNERS
+
+    return dataclasses.replace(packs, applied=None,
+                               mail=record.retired >= BATCH_KEPT_OWNERS)
+
+
 def _bind_batch_packs(packs: _BatchPacks | None) -> None:
     """G2 (task 3494): put the run key and the read-only record of an applied
     WhatsApp pack turn into the run binding, after ``bind_artifact_context``.
@@ -6997,16 +7072,18 @@ async def _apply_batch_packs(
     The read starts here and the apply awaits it at once, so no task outlives
     a fault before it. It is the batch twin of the stream path's two calls,
     through the same :func:`_start_pack_turn` and :func:`_apply_pack_turn`.
-    Never raises."""
-    task = _start_pack_turn(
+    A retry uses the read of the first attempt again, so the member's turn
+    counts once. Never raises."""
+    packs.read = packs.read or _start_pack_turn(
         agent_name, packs.organization_id, packs.thread_id, member=packs.member,
         delegated=packs.delegated, solo_room=packs.solo_room, batch_thread=False,
         shows_cards=False, whatsapp=True,
     )
     return await _apply_pack_turn(
-        task, agents, packs.run_ctx, agent_name=agent_name,
+        packs.read, agents, packs.run_ctx, agent_name=agent_name,
         tool_scope=_job_tool_scope(agent_name, loaded.config.get("tool_scope") or None),
         agent_config=loaded.config, is_authorized=packs.is_authorized, read_only=True,
+        batch_mail=packs.mail,
     )
 
 
@@ -7065,7 +7142,7 @@ async def _assemble_batch_agents(
 
     *packs* (G2, task 3494) gives a WhatsApp turn the read tools of its
     packs, at the place of the stream path: after the overrides and before
-    the scope and the injection. A retry passes none.
+    the scope and the injection. A retry passes :func:`_retry_packs`.
 
     HRD-1b: the first agent goes on a view that answers a call of an unknown
     tool name (:func:`_unknown_tool_view`). *step* is the mode of that
@@ -7221,6 +7298,7 @@ async def run_agent(
         _open_answer_count(organization_id)
     # WS-63 PZ-2: closed in the same finally as the identity.
     _solo_token = _bind_solo_room(solo_room)
+    _org_room_token = _bind_org_room(solo_room)
     # WS-63 PZ-6a: True only for a solo run. ``_run_agent_inner`` closes it
     # again for a run with no verified member or with no_egress.
     _writes_token = _bind_profile_writes(solo_room is True)
@@ -7255,6 +7333,7 @@ async def run_agent(
             # the top level no holder is bound, and this does nothing.
             _close_profile_writes()
         _release_solo_room(_solo_token)
+        _release_org_room(_org_room_token)
         _unbind_run_identity(_identity)
         _budget_stop.close_turn(_turn)
 
@@ -7651,6 +7730,7 @@ async def _run_agent_inner(
             # The retry narrows to what this attempt holds (never a union).
             _anneal_inputs = dataclasses.replace(
                 _anneal_inputs, held=_held_tool_names(agents), run_tools=_run_tools,
+                packs=_retry_packs(_batch_packs),
             )
             # WS-43n: the label OR the object, as the stream path decides. A
             # repo agent that declares no runtime is labelled "maf" (§15.5).
@@ -8716,6 +8796,8 @@ async def run_agent_stream(
     #: WS-63 PZ-2: True when the caller's run boundary knows the room is the
     #: member's own. ``None`` keeps the parent's value. See `_RUN_SOLO_ROOM`.
     solo_room: bool | None = None,
+    #: Task 6172: every member of the organization may read this chat.
+    org_room: bool = False,
     #: PZ-39: ``(reply_id, prompt_id)``, the ids of THIS turn's own rows, set by
     #: the gateway route from its own mint. The greeting decision leaves them
     #: out of the gap. Empty means no decision.
@@ -8980,6 +9062,7 @@ async def run_agent_stream(
     _model_token = _active_run_model.set((model or "").strip() or None)
     # WS-63 PZ-2: the run boundary's solo-room bit. Released in the same finally.
     _solo_token = _bind_solo_room(solo_room)
+    _org_room_token = _bind_org_room(solo_room, org_room)
     # WS-63 PZ-6a: the profile writes open only for a solo room, a verified
     # member and a run with no no_egress. A delegated run passes no
     # solo_room, so it binds False. Released in the same finally.
@@ -11797,6 +11880,7 @@ async def run_agent_stream(
                 _build_stack.close()
             _release_profile_writes(_writes_token)
             _release_solo_room(_solo_token)
+            _release_org_room(_org_room_token)
             # H-201: the run's workspace, tenant key and session end with it.
             reset_artifact_context(_artifact_token)
             # Same reason, for the thing that says WHO this run was: an acting user
@@ -12002,10 +12086,13 @@ async def _self_anneal(
                     _set_memory_permission(lambda _permission: False)
                 except Exception:
                     pass
+            packs = (dataclasses.replace(inputs.packs, applied=None)
+                     if inputs.packs is not None else None)
             agents, _md_spec, run_tools = await _assemble_batch_agents(
                 loaded, agent_name=agent_name,
                 no_egress=no_egress,  # H-236
                 held=inputs.held,
+                packs=packs,  # RSA-3 row E: a turn that retired its specialists
                 step=inputs.step,  # HRD-1b: the first attempt's mode
             )
             # ``run_tools`` (§14.10): the retry ALWAYS binds its own, the part
@@ -12016,6 +12103,7 @@ async def _self_anneal(
             derive_artifact_context(
                 run_tools=run_tools & (inputs.run_tools or frozenset()),
             )
+            _bind_batch_packs(packs)  # the run key and the record of this retry
             return await _run_with_maf_agent(
                 agents,
                 agent_name=agent_name,

@@ -60,7 +60,10 @@ new)
 
   # Fetch first. A worktree cut from a stale `origin/main` starts behind and
   # every PR from it opens with an avoidable merge.
-  git -C "$REPO" fetch --quiet origin
+  # Another lane that fetches at the same moment makes one fetch end with "cannot
+  # lock ref", so try again (task 6874). The last error still stops the script.
+  for n in 1 2 3; do git -C "$REPO" fetch --quiet origin && n=ok && break; sleep "$n"; done
+  [ "$n" = ok ] || git -C "$REPO" fetch --quiet origin
   git -C "$REPO" worktree add -b "$slug" "$path" "$base"
 
   # LANE-LIFE-2 (task 4630, docs/home_box.md §3.11.2): write the name of the

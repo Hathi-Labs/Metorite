@@ -23,6 +23,7 @@ import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
   settingsSaveBody, withoutAutoRunChoice,
 } from "../../../lib/assistantSettings";
+import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
   dialogAfterSave, patchBody, saveSignature, settingsAfterSave, shownError, type SignatureSave,
 } from "../../../lib/signatureSave";
@@ -1321,6 +1322,48 @@ function KnowledgeBase({ accountId }: { accountId: string | null }) {
   );
 }
 
+/** One learned preference, with the button that forgets it. */
+export function LearnedPreferenceRow({
+  p,
+  onForget,
+}: {
+  p: LearnedPattern;
+  onForget: (id: string) => void;
+}) {
+  const scope =
+    !p.scope_type || p.scope_type === "GLOBAL"
+      ? null
+      : p.scope_type === "TOPIC"
+        ? `topic: ${p.scope_value}`
+        : p.scope_value || p.scope_type.toLowerCase();
+  const note = unusedPreferenceNote(p);
+  return (
+    <div className="flex items-start gap-2">
+      <div className="flex-1 min-w-0 text-xs text-foreground/80">
+        {p.pattern}
+        {scope && (
+          <span className="ml-1.5 inline-flex items-center text-[9px] px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border align-middle">
+            {scope}
+          </span>
+        )}
+        {p.weight > 1 && (
+          <span className="ml-1 text-[10px] text-muted-foreground">
+            ×{p.weight}
+          </span>
+        )}
+        {note && <p className="mt-0.5 text-[11px] text-muted-foreground">{note}</p>}
+      </div>
+      <button
+        onClick={() => onForget(p.id)}
+        title="Forget this"
+        className="text-muted-foreground hover:text-destructive flex-shrink-0"
+      >
+        <Icon name="X" size={13} />
+      </button>
+    </div>
+  );
+}
+
 function LearnedPreferences({ accountId }: { accountId: string | null }) {
   const [patterns, setPatterns] = useState<LearnedPattern[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1362,38 +1405,9 @@ function LearnedPreferences({ accountId }: { accountId: string | null }) {
         sender, company, or topic. Remove any you don&apos;t want.
       </p>
       <div className="space-y-1.5">
-        {patterns.map((p) => {
-          const scope =
-            !p.scope_type || p.scope_type === "GLOBAL"
-              ? null
-              : p.scope_type === "TOPIC"
-                ? `topic: ${p.scope_value}`
-                : p.scope_value || p.scope_type.toLowerCase();
-          return (
-          <div key={p.id} className="flex items-start gap-2">
-            <div className="flex-1 min-w-0 text-xs text-foreground/80">
-              {p.pattern}
-              {scope && (
-                <span className="ml-1.5 inline-flex items-center text-[9px] px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border align-middle">
-                  {scope}
-                </span>
-              )}
-              {p.weight > 1 && (
-                <span className="ml-1 text-[10px] text-muted-foreground">
-                  ×{p.weight}
-                </span>
-              )}
-            </div>
-            <button
-              onClick={() => forget(p.id)}
-              title="Forget this"
-              className="text-muted-foreground hover:text-destructive flex-shrink-0"
-            >
-              <Icon name="X" size={13} />
-            </button>
-          </div>
-          );
-        })}
+        {patterns.map((p) => (
+          <LearnedPreferenceRow key={p.id} p={p} onForget={forget} />
+        ))}
       </div>
     </div>
   );

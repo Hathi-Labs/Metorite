@@ -46,6 +46,9 @@ R7 fences named here:
 * ``email-insights-job-other-mail`` (R8, WS-MIQ MIQ-9m, task 6731): the sync
   puts another mail on the row during a model call. No write of the job lands
   on that mail, and the next batch reads it.
+* ``email-insights-job-slow-file`` (R8, WS-MIQ MIQ-9r, task 6910): a file that
+  the reader could not finish makes the mail wait with no try. After 24 hours it
+  costs its own facts only, and ``gave_up`` counts the mail.
 * ``email-insights-job-text-wait`` (R8, WS-MIQ MIQ-9h, task 6692): a mail
   waits for its text, at most ``TEXT_WAIT_DAYS`` days. The text comes through
   the real fill of the sync.
@@ -63,6 +66,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import inspect
 import json
 import random
@@ -70,6 +74,7 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -84,6 +89,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import offboard
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
+from acb_skills import attachment_text, attachment_tools
 from acb_skills.untrusted import has_marker_shape
 from email_ingestion import body_backfill, llm_cap, scheduler
 from email_ingestion.persist import upsert_message
@@ -252,6 +258,18 @@ async def _as_app(p, org: str):
             yield
     finally:
         release_tenant(token)
+
+
+def _in_one_scope(test):
+    """Hold ONE ``_as_app`` of org A around a test with many steps (task 6893).
+
+    Each ``_as_app`` builds a new engine and makes new connections. A random test
+    took most of its time for that, because it opened one for each mail."""
+    @functools.wraps(test)
+    async def _run(self, w, *args, **kwargs):
+        async with _as_app(w.p, w.p.org_a):
+            await test(self, w, *args, **kwargs)
+    return _run
 
 
 def _box(p, org: str, tag: str, **kw: Any) -> SimpleNamespace:
@@ -2672,11 +2690,169 @@ class TestTheStoredText:
         async with _as_app(w.p, w.p.org_a), job._tenant_session() as db:
             assert (await job.count_unread(db, w.box.aid, None, None)).gave_up == int(bool(at))
 
+    #: Two vendors: the address in the header, and the name in the bill (MIQ-9p).
+    _FIRMS = (("ar@acme.test", "Acme Pvt Ltd"), ("ar@brown.test", "Brown Steel"))
+
+    @staticmethod
+    def _forward(firm: str, words: str) -> str:
+        return f"FYI\n\nFrom: N <{firm}>\nSent: Monday\nTo: asha@t14b.test\n\n{words}"
+
+    async def test_two_vendors_through_a_colleague_give_both_amounts(self, w, monkeypatch):
+        """Task 6793 through the real job, the real route and the real tool. The answer
+        and the log name the colleague and no address of a header."""
+        async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
+            said = messages[-1]["content"]
+            line = re.search(r"^Invoice (INV-\d+)? ?of (.+) for (INR [\d,]+)$", said, re.M)
+            return {"facts": [{"type": "invoice", "quote": line[0], "ref": line[1],
+                               "counterpart": line[2], "amount": line[3], "due_on": None,
+                               "direction": "payable"}]}, "", name
+        Model(monkeypatch)
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+        asha = f"asha{_SUFFIX}"
+        for ref, inr in (("INV-1 ", "5,000"), ("", "700")):
+            for address, name in self._FIRMS:
+                _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, sender=asha,
+                         body=self._forward(address, f"Invoice {ref}of {name} for INR {inr}"))
+        for _read in (1, 2):
+            assert (await self._run(w)).read == 4
+            facts = _facts(w.p.admin_engine, w.box.aid)
+            assert sorted((f["counterpart"], int(f["amount"])) for f in facts) == [
+                ("Acme Pvt Ltd", 700), ("Acme Pvt Ltd", 5000),
+                ("Brown Steel", 700), ("Brown Steel", 5000)]
+            assert {f["counterpart_email"] for f in facts} == {asha}
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        out = await self._answer(w, monkeypatch)
+        assert "11400.00" in out.replace(",", "")
+        assert not re.search(r"ar@|(acme|brown)\.test", out + repr(w.log))
+
+    @pytest.mark.parametrize("seed", range(16))
+    @_in_one_scope
+    async def test_random_forwards_lose_no_order(self, w, monkeypatch, seed):
+        """Two vendors, two colleagues and the vendors themselves, in few threads and with
+        one amount, so the rules meet often. A mail can have no header, and a bill can have
+        no name. The model knows the vendor and the name of each mail, and it checks each
+        write, because a fact that joined a row leaves no trace:
+
+        * Each fact of the mail has its own row, or a NAMED row that can hold it: near, with
+          the same number, and not PROVEN to be of the other vendor.
+        * A row with a number never goes. A plain row goes only when the number of this mail
+          can take it. The mail and the row of the number are both not proven to be of the
+          other vendor, and one number never takes two vendors.
+
+        * In an even seed, a number takes the plain bill of its own vendor.
+
+        One source can give its fact two times. A second read can lose the name. The model keeps the name of the first read."""
+        rng = random.Random(seed)
+        Model(monkeypatch)
+        given: dict[str, Any] = {}
+
+        async def _file(_aid, att, _stats=None):
+            return att
+
+        async def _facts_of(source, _domains, _stats):
+            ref, kind, amount = given[re.search(r"#[0-9a-f]+#", source.text)[0]]
+            fact = store.Fact(
+                fact_type=kind, title="Bill", quote=f"{ref} {amount}", confidence=0.9, ref=ref,
+                direction="payable", counterpart=given["name"], amount=Decimal(amount),
+                currency="INR")
+            if rng.random() < 0.6:
+                return [fact]
+            # A summary and a table: one order two times, and one of them can lose the name.
+            again = replace(fact, ref=ref and rng.choice([ref, ref.replace("-", " ")]),
+                            counterpart=rng.choice([given["name"], None]))
+            return rng.sample([fact, again], 2)
+        monkeypatch.setattr(job, "_read_file", _file)
+        monkeypatch.setattr(job, "_extract", _facts_of)
+
+        def token(*fact: Any) -> str:
+            key = f"#{uuid.uuid4().hex}#"
+            given[key] = fact
+            return key
+
+        mails, truth = [], {}
+        for n in range(26):
+            pair = n < 2 and seed % 2 == 0  # A plain bill, and then its number.
+            firm = 0 if pair else rng.randrange(2)
+            address, name = self._FIRMS[firm]
+            direct = not pair and rng.random() < 0.25
+            header = pair or rng.random() < 0.7
+            name = name if pair or rng.random() < 0.8 else None
+            kind = "invoice" if pair else rng.choice(["invoice"] * 3 + ["credit_note"])
+            ref, amount = rng.choice([None, None, "INV-1", "INV 1", "INV-2"]), 100
+            ref = (None, "INV-1")[n] if pair else ref
+            body = token(None if rng.random() < 0.5 else ref, kind, amount)
+            body = f"{body}\n{self._forward(address, '')}" if header and not direct else body
+            sender = address if direct else f"{rng.choice(['asha', 'ravi'])}{_SUFFIX}"
+            mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body=body,
+                           sender=sender)
+            at = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=rng.randint(0, 200))
+            thread = "t" if pair else rng.choice(["t", "t", "t", "u", None, mid])
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET received_at = :at, thread_id = :t, "
+                               "internet_message_id = :i WHERE id = CAST(:m AS uuid)"),
+                          {"at": at, "t": thread, "m": mid,
+                           "i": rng.choice([None, f"<{mid}@x.test>"])})
+            files = [job._FileText(self._add_file(w, mid), "b.pdf", token(ref, kind, amount),
+                                   cut=False, ocr=False)]
+            truth[mid] = SimpleNamespace(
+                kind=kind, no=ref and ref[-1], firm=firm if direct or header else None,
+                name=name, thread=thread, at=at)
+            mails.append((mid, job._Mail(mid, "s", sender, at, body, True), files))
+
+        def apart(a: Any, b: Any) -> bool:
+            """Two proofs: the vendors and the names are known, and they differ."""
+            return None not in (a.firm, b.firm, a.name, b.name) and a.firm != b.firm
+
+        def stored() -> dict[Any, Any]:
+            return {r["id"]: SimpleNamespace(
+                **{**vars(truth[str(r["message_id"])]), "no": r["ref"] and r["ref"][-1]},
+                mid=str(r["message_id"])) for r in _facts(w.p.admin_engine, w.box.aid)}
+
+        rows, taken = {}, 0
+        for read in (1, 2):
+            rng.shuffle(mails)
+            if read == 1 and seed % 2 == 0:  # A number then finds plain bills to take.
+                pair = list(truth)[:2]
+                mails.sort(key=lambda m: (truth[m[0]].no is not None, m[0] not in pair))
+            for mid, row, files in mails:
+                me = truth[mid]
+                given["name"] = me.name if read == 1 or rng.random() < 0.6 else None
+                await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+                before, rows = rows, stored()
+                if read == 1 and seed % 2 == 0 and mid == pair[1]:
+                    assert not any(r.mid == pair[0] and r.no is None for r in rows.values())
+                now = SimpleNamespace(**{**vars(me), "name": given["name"]})
+                assert any(r.mid == mid or (
+                    r.kind == me.kind and me.no in (None, r.no) and not apart(now, r)
+                    and (r.no or (me.thread and r.thread == me.thread) or abs(r.at - me.at) <= timedelta(21)))
+                    for r in rows.values()), ("no row holds it", now)
+                gone = [r for i, r in before.items() if i not in rows]
+                taken += len(gone)
+                for r in gone:
+                    assert r.no is None and me.no and r.kind == me.kind, ("a row went", r)
+                    if r.mid == mid:  # The sources of one mail are one vendor.
+                        continue
+                    assert r.thread == me.thread and not apart(me, r), ("another vendor", r)
+                    assert any(g.no == me.no and g.kind == me.kind and not apart(g, r)
+                               for g in rows.values()), ("no number holds it", r)
+                assert not any(apart(a, b) for a in gone for b in gone), "one number, two vendors"
+            # Task 6571: a number of a known vendor has one row. Two credits can be parts.
+            known = [(r.no, r.firm) for r in rows.values()
+                     if r.no and r.kind == "invoice" and None not in (r.firm, r.name)]
+            assert len(known) == len(set(known))
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE email_messages SET insights_at = NULL "
+                               "WHERE account_id = CAST(:a AS uuid)"), {"a": w.box.aid})
+        assert taken or seed % 2  # Else the rule of the delete is not in the test.
+
     @pytest.mark.parametrize("seed", [*range(6), 116])
     @pytest.mark.parametrize("apart", [True, False], ids=["apart", "mixed"])
     @pytest.mark.parametrize(("near", "forms"), [
         (True, False), (False, False), (True, True), (False, True)],
         ids=["near", "far", "near-forms", "far-forms"])
+    @_in_one_scope
     async def test_random_mails_against_a_simple_model(self, w, monkeypatch, seed, apart, near,
                                                        forms):
         """Mails with files, scans and text, with and without numbers. Some of
@@ -2789,8 +2965,7 @@ class TestTheStoredText:
                     plain = {o for o in plain if o[0] != mid} | {
                         (mid, *o) for o in _alone(clear, {
                             f: n for f, (m, n) in first.items() if m == mid})}
-                async with _as_app(w.p, w.p.org_a):
-                    await job._one_message(w.box.aid, row, files, None, job.BatchStats())
+                await job._one_message(w.box.aid, row, files, None, job.BatchStats())
                 rows = _facts(w.p.admin_engine, w.box.aid)
                 if not apart and rows and rng.random() < 0.3:
                     hit, state = rng.choice(rows)["id"], rng.choice(["done", "dismissed"])
@@ -3152,6 +3327,37 @@ class TestALateFile:
         self._add_file(w, mid, name="later.txt")
         stats = await self._run(w)
         assert (stats.late, stats.drops["files_left_out"], len(w.fetched)) == (1, 0, 4)
+
+    async def test_five_orders_in_five_pdfs(self, w, monkeypatch):
+        """MIQ-9q (task 6740), through the real job, the real parse, the real route and the
+        real tool. The total holds 3 of the 5 orders, and the answer names the mail."""
+        self._flag(monkeypatch, "")
+        model = Model(monkeypatch)
+
+        async def _llm(name, messages, *, max_tokens, feature=None, **_kw):
+            model.calls.append(messages)
+            line = re.search(r"Purchase order (PO-\d+) for (INR [\d,]+)", messages[-1]["content"])
+            return {"facts": [] if line is None else [{
+                "type": "purchase_order", "quote": line[0], "ref": line[1], "amount": line[2],
+                "due_on": None, "direction": "receivable"}]}, "", name
+        monkeypatch.setattr(email_core, "_llm_json", _llm)
+
+        async def _bytes(db, row, **_kw):
+            n = int(row.filename[3])
+            return SimpleNamespace(row=row, stopped=None, content=pdf(
+                [f"Purchase order PO-{n} for INR {n},000"]))
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        mid = _message(w.p.admin_engine, org=w.p.org_a, aid=w.box.aid, body="Five new orders.")
+        for n in range(1, 6):
+            self._add_file(w, mid, name=f"po-{n}.pdf")
+        stats = await self._run(w)
+        assert (stats.facts, stats.drops["files_left_out"], len(model.calls)) == (3, 2, 4)
+        assert self._refs(w) == ["PO-1", "PO-2", "PO-3"]
+        out = (await TestTheStoredText._answer(w, monkeypatch)).splitlines()
+        assert "• INR receivable: 6000.00 (3 facts)" in out
+        [line] = [x for x in out if x.startswith("1 mail of these facts has more files")]
+        assert f": [mail with 5 files](/email?email={mid}). " in line
+        assert (await self._run(w)).read == 0
 
     async def test_the_late_files_of_another_mailbox(self, w, monkeypatch):
         """Two mailboxes of one organization. The count, the estimate and the
@@ -3981,5 +4187,354 @@ class TestAnotherMailOnTheRow:
         from email_ingestion import persist
 
         assert persist.OTHER_MAIL_SQL in persist._EMPTY_OTHER_MAIL
-        for sql in (job._MARK_READ_SQL, job._ADD_TRY_SQL, job._BUSY_SQL, job._LOCK_MAIL_SQL):
+        for sql in (job._MARK_READ_SQL, job._ADD_TRY_SQL, job._GIVE_UP_SQL, job._BUSY_SQL,
+                    job._LOCK_MAIL_SQL):
             assert persist.OTHER_MAIL_SQL in sql.text
+
+
+def test_the_stops_of_the_process_are_bounded(monkeypatch):
+    """``email-insights-job-slow-file``, with no database."""
+    monkeypatch.setattr(job, "_reader_stops", {})
+    for n in range(999):
+        job._note_stop(str(n))
+    job._note_stop("0")  # A new stop of an old file.
+    job._note_stop("full")
+    job._note_stop("new")
+    assert len(job._reader_stops) == 1_000
+    assert "1" not in job._reader_stops and {"0", "2", "full", "new"} <= set(job._reader_stops)
+
+
+@_DB_GATE
+class TestAFileThatTheReaderCouldNotFinish:
+    """``email-insights-job-slow-file`` (WS-MIQ MIQ-9r, task 6910, D-EM-81). The
+    parse is a fake here: a real stop needs a file that takes 20 seconds."""
+
+    _FILE = "Invoice INV-300 for INR 700 is due on 3 Feb 2027."
+    _GOOD = "Invoice INV-400 for INR 800 is due on 4 Feb 2027."
+    _SLOW = attachment_text.ReaderGaveUp(attachment_text._TOO_SLOW)
+    _ENDED = attachment_text.ReaderStopped("The reader stopped before the end of this file.")
+
+    w = TestTheStoredText.w
+    _flag = staticmethod(TestTheStoredText._flag)
+    _add_file = staticmethod(TestTheStoredText._add_file)
+    _run = staticmethod(TestTheStoredText._run)
+    _refs = staticmethod(TestTheStoredText._refs)
+    _tried = staticmethod(TestTheStoredText._tried)
+    _count = staticmethod(TestALateFile._count)
+    _sql = staticmethod(TestALateFile._sql)
+
+    @pytest.fixture
+    def r(self, w, monkeypatch):
+        """*w*, with the flag of the stored text off as on production. ``says`` is
+        the answer of the reader for each file, by its id: a text, or a refusal.
+        ``during`` runs in each parse."""
+        self._flag(monkeypatch, "")
+        monkeypatch.setattr(job, "_reader_stops", {})
+        w.model, w.says, w.during = Model(monkeypatch), {}, lambda: None
+        TestTheStoredText._reads_each_line(monkeypatch, w.model)
+
+        async def _bytes(db, row, **_kw):
+            w.fetched.append(str(row.id))
+            return SimpleNamespace(row=row, content=str(row.id).encode(), stopped=None)
+
+        async def _parse(data, _suffix, *, ocr):
+            assert ocr is False
+            w.during()
+            said = w.says[data.decode()]
+            if type(said) is not str:
+                return said
+            return attachment_text.Extracted(said, "txt", "line", 1, 1, False)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        monkeypatch.setattr(attachment_tools, "parse_bounded", _parse)
+        return w
+
+    def _mail(self, r, *, slow: Any = _SLOW, good: bool = False, body: str = _INVOICE,
+              ) -> tuple[str, str, str | None]:
+        """A mail with an order in its body and a slow file. With *good* it has a
+        second file, which the job reads after the slow one."""
+        mid = _message(r.p.admin_engine, org=r.p.org_a, aid=r.box.aid, body=body)
+        fid = self._slow_file(r, mid, slow)
+        other = None
+        if good:
+            other = self._add_file(r, mid, name="b.txt")
+            r.says[other] = self._GOOD
+        return mid, fid, other
+
+    def _slow_file(self, r, mid: str, slow: Any = _SLOW) -> str:
+        fid = self._add_file(r, mid, name="a.txt")
+        r.says[fid] = slow
+        return fid
+
+    @staticmethod
+    def _hour() -> None:
+        """The pause of each file is over."""
+        for fid in job._reader_stops:
+            job._reader_stops[fid] -= job.READER_PAUSE_SECONDS + 1
+
+    async def _to_the_end(self, r, mid: str) -> Any:
+        """The first read, then the batch after 24 hours."""
+        assert (await self._run(r)).busy == 1
+        _age_busy(r.p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+        self._hour()
+        r.fetched.clear()
+        return await self._run(r)
+
+    def _state(self, r, mid: str) -> tuple[bool, int, bool]:
+        """The mark, the tries, and the clock."""
+        row = _row(r.p.admin_engine, mid)
+        return (row.insights_at is not None, row.insights_tries,
+                _busy_since(r.p.admin_engine, mid) is not None)
+
+    @staticmethod
+    def _slow_count(stats: Any) -> int:
+        return stats.fields().get("drop_files_slow", 0)
+
+    @pytest.mark.parametrize("slow", [_SLOW, _ENDED], ids=["limit", "ended"])
+    async def test_a_slow_file_waits_and_then_gives_its_order(self, r, slow):
+        """Before MIQ-9r, a stop at the limit marked the mail as read, and its
+        order was in no total and in no count."""
+        mid, fid, _ = self._mail(r, slow=slow)
+        for _ in range(job.MAX_TRIES + 1):
+            stats = await self._run(r)
+            assert (stats.read, stats.busy, stats.calls, stats.failed) == (1, 1, 0, 0)
+            assert self._refs(r) == [] and self._state(r, mid) == (False, 0, True)
+            assert await self._count(r) == (1, 0)
+            self._hour()
+        assert r.model.screens == [] and r.fetched == [fid] * (job.MAX_TRIES + 1)
+
+        r.says[fid] = self._FILE
+        stats = await self._run(r)
+        assert (stats.facts, self._slow_count(stats)) == (2, 0)
+        assert self._refs(r) == ["INV-204", "INV-300"]
+        assert self._state(r, mid) == (True, 0, False) and await self._count(r) == (0, 0)
+        assert (await self._run(r)).read == 0
+
+    @pytest.mark.parametrize("slow", [_SLOW, _ENDED], ids=["limit", "ended"])
+    async def test_a_file_that_is_always_slow_costs_its_own_facts_only(
+        self, r, monkeypatch, slow,
+    ):
+        from tests.unit.test_email_insights_route import agents
+
+        mid, fid, good = self._mail(r, slow=slow, good=True)
+        seen: list[Any] = []
+        real = store.write_facts
+
+        async def _spy(db, aid, m, att, *a, **k):
+            res = await real(db, aid, m, att, *a, **k)
+            # Another session sees nothing until the one commit.
+            seen.append((att, self._refs(r), self._state(r, mid)))
+            return res
+        monkeypatch.setattr(job, "write_facts", _spy)
+        assert (await self._run(r)).busy == 1 and await self._count(r) == (1, 0)
+        _age_busy(r.p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+        self._hour()
+        r.fetched.clear()
+
+        stats = await self._run(r)
+        assert r.fetched == [fid, good]
+        assert seen == [(good, [], (False, 0, True)), (None, [], (False, 0, True))]
+        assert self._refs(r) == ["INV-204", "INV-400"]
+        assert self._state(r, mid) == (True, 3, False) and await self._count(r) == (0, 1)
+        assert (stats.facts, stats.failed, stats.busy, self._slow_count(stats)) == (2, 0, 0, 1)
+        [gave_up] = [kw for name, kw in r.log if name == "email.insights.gave_up"]
+        assert (gave_up["message_id"], gave_up["lost_sources"]) == (mid, 1)
+
+        assert "INV-400" in await TestTheStoredText._answer(r, monkeypatch)
+        day = (datetime.now(UTC) - timedelta(days=3)).date().isoformat()
+        async with _as_app(r.p, r.p.org_a):
+            answer = await agents.query_insights("finance", window="all", since=day)
+        assert "Insights could not read: 1." in answer and "not read yet" not in answer
+        r.fetched.clear()
+        for _ in range(2):
+            self._hour()
+            stats = await self._run(r)
+            assert (stats.read, stats.calls, r.fetched) == (0, 0, [])
+
+    @pytest.mark.parametrize("tries", [0, 2])
+    async def test_the_clock_that_ends_during_the_parse_costs_no_try(self, r, tries):
+        """The batch read the clock before the parse. A try here clears the clock,
+        and on the last try the mail loses its body."""
+        mid, fid, _ = self._mail(r)
+        self._tried(r, mid, tries)
+        await self._run(r)
+        self._hour()
+        r.during = lambda: _age_busy(r.p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+        old = _busy_since(r.p.admin_engine, mid)
+        for reads in (2, 2):  # The parse, and then a cycle in the pause.
+            assert (await self._run(r)).busy == 1 and r.fetched == [fid] * reads
+            assert self._state(r, mid) == (False, tries, True) and self._refs(r) == []
+        assert _busy_since(r.p.admin_engine, mid) < old - timedelta(hours=24)
+        assert await self._count(r) == (1, 0)
+        self._hour()
+        assert (await self._run(r)).facts == 1
+        assert self._refs(r) == ["INV-204"] and self._state(r, mid) == (True, 3, False)
+        assert await self._count(r) == (0, 1)
+
+    @pytest.mark.parametrize("case", ["no-finance", "no-text", "late"])
+    async def test_each_way_out_closes_as_gave_up(self, r, case):
+        """With no fact to write, the unread file can still hold an order."""
+        admin = r.p.admin_engine
+        if case == "late":
+            mid = _message(admin, org=r.p.org_a, aid=r.box.aid)
+            assert (await self._run(r)).facts == 1
+            r.model.screens.clear()
+            self._slow_file(r, mid)
+        else:
+            mid, _fid, _ = self._mail(r, body="" if case == "no-text" else _INVOICE)
+            self._sql(r, "UPDATE email_messages SET synced_at = now() - interval '30 days' "
+                         "WHERE id = CAST(:m AS uuid)", m=mid)
+        r.model.screen_answer = frozenset()
+        stats = await self._to_the_end(r, mid)
+        assert self._state(r, mid) == (True, 3, False) and await self._count(r) == (0, 1)
+        assert (self._slow_count(stats), stats.failed, stats.facts) == (1, 0, 0)
+        assert len(r.model.screens) == (case == "no-finance")
+        assert self._refs(r) == (["INV-204"] if case == "late" else [])
+        assert (await self._run(r)).read == 0
+
+    async def test_a_late_file_that_is_always_slow(self, r):
+        mid = _message(r.p.admin_engine, org=r.p.org_a, aid=r.box.aid)
+        await self._run(r)
+        self._sql(r, "UPDATE email_insights SET state = 'done' WHERE message_id = "
+                     "CAST(:m AS uuid)", m=mid)
+        [body] = _facts(r.p.admin_engine, r.box.aid)
+        self._slow_file(r, mid)
+        r.says[self._add_file(r, mid, name="b.txt")] = self._GOOD
+        r.model.calls.clear()
+        stats = await self._to_the_end(r, mid)
+        assert (stats.late, stats.facts, self._slow_count(stats)) == (1, 1, 1)
+        [prompt] = r.model.calls  # The body is not read again.
+        assert self._GOOD in prompt[-1]["content"]
+        rows = {str(f["ref"]): f for f in _facts(r.p.admin_engine, r.box.aid)}
+        assert set(rows) == {"INV-204", "INV-400"} and dict(rows["INV-204"]) == dict(body)
+        assert self._state(r, mid) == (True, 3, False) and await self._count(r) == (0, 1)
+
+    async def test_the_pause_of_one_hour(self, r):
+        """No cycle inside the hour reads a file of the mail, also not the good
+        one, and also not when the 24 hours are over."""
+        mid = _message(r.p.admin_engine, org=r.p.org_a, aid=r.box.aid)
+        good = self._add_file(r, mid, name="a.txt")
+        slow = self._add_file(r, mid, name="b.txt")
+        r.says |= {good: self._GOOD, slow: self._SLOW}
+        await self._run(r)
+        assert r.fetched == [good, slow]
+        start = _busy_since(r.p.admin_engine, mid)
+        for hours in (0, 0, job.BUSY_LIMIT_HOURS + 1):
+            if hours:
+                assert _busy_since(r.p.admin_engine, mid) == start
+                _age_busy(r.p.admin_engine, mid, hours)
+            stats = await self._run(r)
+            assert (stats.busy, stats.calls, len(r.fetched)) == (1, 0, 2)
+            assert self._state(r, mid) == (False, 0, True)
+        self._hour()
+        await self._run(r)
+        assert r.fetched == [good, slow] * 2 and self._refs(r) == ["INV-204", "INV-400"]
+
+    @pytest.mark.parametrize("fault", [False, True])
+    async def test_a_stored_text_ends_the_pause(self, r, monkeypatch, fault):
+        """MIQ-2 read the file inside the hour. A fault of that read waits, and
+        it costs no try."""
+        mid, fid, _ = self._mail(r)
+        await self._run(r)
+        self._flag(monkeypatch, r.p.org_a)
+        self._sql(r, "INSERT INTO email_attachment_texts (organization_id, account_id, "
+                     "message_id, attachment_id, status, text) VALUES (CAST(:o AS uuid), "
+                     "CAST(:a AS uuid), CAST(:m AS uuid), CAST(:f AS uuid), 'done', :t)",
+                  o=r.p.org_a, a=r.box.aid, m=mid, f=fid, t=self._FILE)
+        if fault:
+            with monkeypatch.context() as m:
+                async def _down(*_a):
+                    raise RuntimeError("the database went away")
+                m.setattr(texts_mod, "read_stored", _down)
+                stats = await self._run(r)
+            assert (stats.busy, stats.failed) == (1, 0)
+            assert self._state(r, mid) == (False, 0, True) and r.fetched == [fid]
+        stats = await self._run(r)
+        assert (stats.stored_files, r.fetched) == (1, [fid])
+        assert self._refs(r) == ["INV-204", "INV-300"]
+        assert self._state(r, mid) == (True, 0, False)
+
+    @pytest.mark.parametrize("at", ["body", "close", "screen", "model"])
+    async def test_an_error_at_the_end_of_the_wait_closes_nothing(self, r, monkeypatch, at):
+        """It uses one try, and the wait starts again. The next end gives the facts."""
+        mid, _fid, _ = self._mail(r, good=True)
+        with monkeypatch.context() as m:
+            if at == "body":
+                TestTheStoredText._break(m, None)
+            elif at == "close":
+                m.setattr(job, "_GIVE_UP_IN_WRITE_SQL", text(
+                    "SELECT 1/0 WHERE CAST(:aid AS text) <> CAST(:mid AS text) "
+                    "AND :max_tries > 0 AND CAST(:read_at AS timestamptz) IS NOT NULL"))
+            elif at == "screen":
+                r.model.screen_answer = None
+                m.setattr(decide_features, "last_no_answer", lambda: "unreadable")
+            else:
+                async def _bad(*_a, **_k):
+                    return None, "", "m"
+                m.setattr(email_core, "_llm_json", _bad)
+            stats = await self._to_the_end(r, mid)
+        assert self._refs(r) == [] and self._state(r, mid) == (False, 1, False)
+        assert (stats.facts, self._slow_count(stats)) == (0, 0)
+        assert await self._count(r) == (1, 0)
+        r.model.screen_answer = frozenset({"finance"})
+        self._hour()
+        await self._to_the_end(r, mid)
+        assert self._refs(r) == ["INV-204", "INV-400"]
+        assert self._state(r, mid) == (True, 3, False)
+
+    async def test_a_write_that_fails_on_the_last_try(self, r, monkeypatch):
+        """Two sources are lost: the slow file, and the body."""
+        mid, _fid, _ = self._mail(r, good=True)
+        self._tried(r, mid, 2)
+        TestTheStoredText._break(monkeypatch, None)
+        stats = await self._to_the_end(r, mid)
+        assert self._refs(r) == ["INV-400"] and self._state(r, mid) == (True, 3, False)
+        assert (stats.failed, self._slow_count(stats)) == (1, 1)
+
+    async def test_an_opt_out_at_the_end_of_the_wait(self, r, monkeypatch):
+        mid, _fid, good = self._mail(r, good=True)
+        real = store.write_facts
+
+        async def _off(db, aid, m, att, *a, **k):
+            if att == good:
+                _choose(r.p.admin_engine, org=r.p.org_a, aid=aid, on=False)
+            return await real(db, aid, m, att, *a, **k)
+        monkeypatch.setattr(job, "write_facts", _off)
+        stats = await self._to_the_end(r, mid)
+        assert (stats.stopped, stats.facts, self._slow_count(stats)) == ("opted_out", 0, 0)
+        assert self._refs(r) == [] and self._state(r, mid) == (False, 0, True)
+
+    @pytest.mark.parametrize("kind", ["wait", "facts", "no-finance"])
+    @pytest.mark.parametrize("who", ["other-mail", "other-runner"])
+    async def test_the_row_changed_during_the_read(self, r, who, kind):
+        """The sync put another mail on the row (MIQ-9m), or another runner
+        finished this one (MIQ-9l). The mail gets no mark, no try and no clock."""
+        mid, _fid, _ = self._mail(r)
+        self._sql(r, "UPDATE email_messages SET internet_message_id = '<old@acme.test>' "
+                     "WHERE id = CAST(:m AS uuid)", m=mid)
+        if kind == "no-finance":
+            r.model.screen_answer = frozenset()
+        if kind != "wait":
+            await self._run(r)
+            _age_busy(r.p.admin_engine, mid, job.BUSY_LIMIT_HOURS + 1)
+            self._hour()
+        change = ("internet_message_id = '<new@acme.test>'" if who == "other-mail"
+                  else "insights_at = now()")
+        r.during = lambda: self._sql(
+            r, f"UPDATE email_messages SET {change}, insights_busy_since = NULL "
+               "WHERE id = CAST(:m AS uuid)", m=mid)
+        stats = await self._run(r)
+        assert self._state(r, mid) == (who == "other-runner", 0, False)
+        assert self._refs(r) == [] and self._slow_count(stats) == 0
+
+    async def test_the_log_line_counts_and_names_nothing(self, r):
+        """A file that the reader refuses costs only itself, with no wait."""
+        mid, _fid, _ = self._mail(r)
+        locked = self._add_file(r, mid, name="b-secret.txt")
+        r.says[locked] = attachment_tools._OcrMayRead("This PDF has a password.")
+        await self._to_the_end(r, mid)
+        line = [kw for name, kw in r.log if name == "email.insights.batch"][-1]
+        assert (line["drop_files_slow"], line["drop_files_refused"]) == (1, 1)
+        said = repr(r.log)
+        assert "INV-" not in said and "secret" not in said and "a.txt" not in said
+        assert "password" not in said and "too long" not in said
+        assert self._refs(r) == ["INV-204"]

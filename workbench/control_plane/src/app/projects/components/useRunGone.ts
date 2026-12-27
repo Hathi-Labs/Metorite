@@ -18,10 +18,22 @@ export function useRunGone(
   enabled: boolean,
   onRunGone?: (taskId: string, gone: boolean) => void,
 ): void {
+  useRunReport(taskId, enabled && runIsGone(run, taskId), onRunGone);
+}
+
+/**
+ * FORGE-10c. The one way that the run panel reports a yes or no fact of its
+ * run to the task panel: `useRunGone` and the agent that stopped. The task
+ * panel keeps the fact in its own state, and never in the task row.
+ */
+export function useRunReport(
+  taskId: string,
+  gone: boolean,
+  onRunGone?: (taskId: string, gone: boolean) => void,
+): void {
   const callback = useRef(onRunGone);
   useEffect(() => {
     callback.current = onRunGone;
   }, [onRunGone]);
-  const gone = enabled && runIsGone(run, taskId);
   useEffect(() => goneReport(() => callback.current, taskId, gone), [gone, taskId]);
 }
