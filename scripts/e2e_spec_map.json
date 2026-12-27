@@ -105,7 +105,7 @@
     },
     "integrations": {
       "paths": ["src/app/integrations/", "src/app/api/integrations/", "src/app/connect/", "src/components/IntegrationSetup", "src/lib/connectors"],
-      "specs": ["integrations-agents.spec.ts", "agent-change-access.spec.ts", "connect-authorize.spec.ts"]
+      "specs": ["integrations-agents.spec.ts", "integrations-connection-acts.spec.ts", "agent-change-access.spec.ts", "connect-authorize.spec.ts"]
     },
     "assistant": {
       "paths": [

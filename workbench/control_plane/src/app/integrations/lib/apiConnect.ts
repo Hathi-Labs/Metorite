@@ -14,16 +14,14 @@
 // row only after its test read worked, so this file never guesses a state.
 // Nothing here holds a token: the status carries none.
 
-import { chatReads, connectorRows, type Connector } from "@/lib/connectors";
+import { chatReads, connector, connectorRows, type Connector } from "@/lib/connectors";
 
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, parseAttention, type AttentionKeys } from "./connectionActs";
 import type { Connection } from "./connections";
 import { productName } from "@/lib/brand";
 
-/** The provider of the Zoho Books connection (`connect.py`, `PROVIDER`). */
-export const BOOKS_PROVIDER = "api:zoho_books";
 
-/** API-11: the provider of the Salesforce connection (`SALESFORCE_PROVIDER`). */
-export const SALESFORCE_PROVIDER = "api:salesforce";
+export { ASK_ADMIN_LINE, BOOKS_PROVIDER, RECONNECT_LABEL, SALESFORCE_PROVIDER, hasConsent } from "./connectionActs";
 
 /** The T1 API templates: the `api:` rows of the connector list, in file order. */
 export function t1Apis(): readonly Connector[] {
@@ -49,18 +47,13 @@ export interface BooksChoice {
 }
 
 /** `StatusOut` of `routes/integrations_api_connect.py`. No token, no blob. */
-export interface BooksStatus {
+export interface BooksStatus extends Required<AttentionKeys> {
   connected: boolean;
   status: string | null;
   organization_id: string | null;
   connected_by: string | null;
   choices: BooksChoice[];
   card: ResultCard | null;
-  /**
-   * API-10a: the template now has ops that the admin did not approve (§2.2).
-   * Each call answers `operations_changed` until an admin connects again.
-   */
-  operations_changed: boolean;
 }
 
 function text(v: unknown): string | null {
@@ -109,25 +102,11 @@ export function parseBooksStatus(body: unknown): BooksStatus {
     connected_by: text(b.connected_by),
     choices,
     card: b.connected === true ? parseCard(b.card) : null,
-    operations_changed: b.operations_changed === true,
+    ...parseAttention(b),
   };
 }
 
 // ── The row of one T1 API ─────────────────────────────────────────────────
-
-export type ApiRowState = "connected" | "needs_reconnect" | "not_connected";
-
-/** The state of the row, from the gateway's answer only. */
-export function apiRowState(
-  status: Pick<BooksStatus, "connected" | "status" | "operations_changed"> | null,
-): ApiRowState {
-  // API-10a: a row with ops that nobody approved asks for a new connect, as a
-  // dead sign-in does.
-  if (status?.connected === true && status.operations_changed) return "needs_reconnect";
-  if (status?.connected === true) return "connected";
-  if (status?.status === "needs_reconnect" || status?.status === "needs_reset") return "needs_reconnect";
-  return "not_connected";
-}
 
 /**
  * The line of a T1 API that no chat tool reads yet, or "" (API-5). The
@@ -136,52 +115,6 @@ export function apiRowState(
 export function chatLaterLine(c: Pick<Connector, "label" | "chat_reads">): string {
   return chatReads(c) ? "" : `The chat cannot read ${c.label} yet. That comes in a later release.`;
 }
-
-// ── Connect again from the Connected list (INT-RECON, task 5232) ───────────
-
-export const RECONNECT_LABEL = "Connect again";
-export const ASK_ADMIN_LINE = "Ask an admin to connect it again.";
-
-/** The T1 APIs that the console can start a sign-in for. */
-export function hasConsent(provider: string): boolean {
-  return provider === BOOKS_PROVIDER || provider === SALESFORCE_PROVIDER;
-}
-
-/**
- * What a row of a T1 API that serves nothing offers: the button for a member
- * with `integrations:manage`, the words for each other member, else nothing.
- */
-export function reconnectOffer(
-  row: Pick<Connection, "provider" | "status">,
-  canManage: boolean,
-): "button" | "ask" | null {
-  if (!hasConsent(row.provider)) return null;
-  if (row.status !== "disconnected" && row.status !== "needs_reconnect") return null;
-  return canManage ? "button" : "ask";
-}
-
-/** The `last_error` that the connection list sends for such a row (API-10a). */
-export const OPS_CHANGED_CODE = "operations_changed";
-
-/** The one muted line of an API whose template gained ops (API-10a). */
-export function newReadsLine(label: string): string {
-  return `${label} has new reads. Connect again to approve them.`;
-}
-
-/** The line of a dialog row, or "" when the row asks for no new approval. */
-export function approveAgainLine(
-  status: Pick<BooksStatus, "connected" | "operations_changed"> | null,
-  label: string,
-): string {
-  return status?.connected === true && status.operations_changed ? newReadsLine(label) : "";
-}
-
-/** The button of the row. */
-export const API_CONNECT_LABEL: Record<ApiRowState, string> = {
-  not_connected: "Connect",
-  needs_reconnect: "Connect again",
-  connected: "Reconnect",
-};
 
 /** The tile of the API keys view: "Connect an API" when a T1 API is open. */
 export function addApiLabel(connectApis: boolean): string {
@@ -343,14 +276,24 @@ export interface UsedBy {
   more?: string | null;
 }
 
+/** True when a chat tool reads the API of the row (`chat_reads` of the connector list). */
+function chatReadsRow(provider: string): boolean {
+  const known = connector(provider);
+  return known !== undefined && chatReads(known);
+}
+
 /**
- * What uses an API connection. Only the chat tools of API-4 will read it, and
- * they are not built yet, so the list is empty and the line says so. `null`
+ * What uses an API connection, while the used-by route does not answer. `null`
  * for a row that is not an API connection: the console shows no list there.
  */
 export function usedBy(row: Pick<Connection, "provider">): UsedBy | null {
   if (!row.provider.startsWith("api:")) return null;
-  return { names: [], line: "No app, workflow or chat tool uses this connection yet." };
+  return {
+    names: [],
+    line: chatReadsRow(row.provider)
+      ? "The chat can read this connection."
+      : "No app, workflow or chat tool uses this connection yet.",
+  };
 }
 
 /**
@@ -366,12 +309,11 @@ export function apiDisconnectCopy(
   body: string;
   confirmLabel: string;
 } {
-  const uses = usedBy(row);
-  const stops = usersText
-    ? usersText
-    : uses && uses.names.length > 0
-      ? `These stop: ${uses.names.join(", ")}.`
-      : "Nothing uses this connection now, so nothing stops.";
+  const stops =
+    usersText ||
+    (chatReadsRow(row.provider)
+      ? `The chat then cannot read ${row.label}.`
+      : "Nothing uses this connection now, so nothing stops.");
   const at = row.provider.startsWith("api:zoho")
     ? "Zoho"
     : row.provider === SALESFORCE_PROVIDER
@@ -424,14 +366,12 @@ export function returnDecision(
 // 403, the dialog does not list Salesforce, so no form shows.
 
 /** `SalesforceStatusOut` of `routes/integrations_api_connect.py`. No token, no secret. */
-export interface SalesforceStatus {
+export interface SalesforceStatus extends Required<AttentionKeys> {
   connected: boolean;
   status: string | null;
   domain: string | null;
   connected_by: string | null;
   card: ResultCard | null;
-  /** API-10a: as on {@link BooksStatus}. */
-  operations_changed: boolean;
   /** The form of the dialog has no pick. The return reads this as empty. */
   choices: BooksChoice[];
 }
@@ -445,7 +385,7 @@ export function parseSalesforceStatus(body: unknown): SalesforceStatus {
     domain: text(b.domain),
     connected_by: text(b.connected_by),
     card: b.connected === true ? parseCard(b.card) : null,
-    operations_changed: b.operations_changed === true,
+    ...parseAttention(b),
     choices: [],
   };
 }

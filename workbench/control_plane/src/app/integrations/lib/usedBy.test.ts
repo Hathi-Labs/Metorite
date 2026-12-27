@@ -137,7 +137,7 @@ describe("the sheet lists what uses the connection", () => {
     );
     // An API connection keeps its line of API-5 while the route is dark.
     const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
-    expect(sheet(api, null)).toContain("No app, workflow or chat tool uses this connection yet.");
+    expect(sheet(api, null)).toContain("The chat can read this connection.");
   });
 });
 
@@ -188,7 +188,7 @@ describe("the disconnect dialog names the users, and asks once", () => {
     const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
     const copy = disconnectCopy(api, users(THREE));
     expect(copy.body).toContain("2 apps and 1 workflow stop working. These stop: Board");
-    expect(copy.body).not.toContain("Nothing uses this connection now");
+    expect(copy.body).not.toContain("The chat then cannot read");
     expect(disconnectCopy(api, null)).toEqual(apiDisconnectCopy(api));
   });
 
@@ -196,7 +196,7 @@ describe("the disconnect dialog names the users, and asks once", () => {
     const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
     const said = "The list of what uses this connection did not load.";
     expect(disconnectCopy(api, null, "error").body).toContain(said);
-    expect(disconnectCopy(api, null, "error").body).not.toContain("Nothing uses this connection now");
+    expect(disconnectCopy(api, null, "error").body).not.toContain("The chat then cannot read");
   });
 
   it("shows main's words while the first read is in flight", () => {
@@ -213,7 +213,7 @@ describe("the disconnect dialog names the users, and asks once", () => {
   it("keeps the old words with the flag off, and the list when it is ready", () => {
     const api = row({ provider: "api:zoho_books", label: "Zoho Books" });
     expect(disconnectCopy(api, null, "off")).toEqual(apiDisconnectCopy(api));
-    expect(disconnectCopy(api, null, "off").body).toContain("Nothing uses this connection now, so nothing stops.");
+    expect(disconnectCopy(api, null, "off").body).toContain("The chat then cannot read Zoho Books.");
     const ready = disconnectCopy(api, users(THREE), "ready");
     expect(ready.body).toContain("2 apps and 1 workflow stop working. These stop: Board");
   });
@@ -232,7 +232,7 @@ describe("the disconnect dialog names the users, and asks once", () => {
       }),
     );
     expect(html).toContain("The list of what uses this connection did not load.");
-    expect(html).not.toContain("No app, workflow or chat tool uses this connection yet.");
+    expect(html).not.toContain("The chat can read this connection.");
   });
 
   it("reads the state of the cached resource", () => {
