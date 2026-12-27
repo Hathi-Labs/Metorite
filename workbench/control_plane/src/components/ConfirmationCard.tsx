@@ -114,6 +114,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** `key: value`. The key holds no colon and no fence, so a fenced title
  *  that holds a colon stays one value. */
 const FIELD = /^([^:«»]{1,48}):\s(.*)$/;
+/** The fixed first line of a skill card (`writes.py` `CARD_NOTE`). */
+export const CARD_NOTES: ReadonlySet<string> = new Set([
+  "This change is recorded as yours, made through the Projects assistant.",
+  "This change is recorded as yours.",
+]);
 /** The tools write the truncation marker last. */
 const TRUNCATED = /^…\s*\[truncated/;
 /** The mark of a list row at the start of a key: `- From` reads `From`. */
@@ -184,8 +189,11 @@ export function parseCardBody(context: string | undefined): CardBody {
   // a field (or the truncation marker). An email body that happens to hold
   // a colon, or a field whose value spans lines, stays text, and loses no
   // word.
+  // Task 4894: a card can put a second fixed line, its lead, under the card
+  // note. That is still a rows body.
+  const fixed = first <= 1 || (first === 2 && CARD_NOTES.has(lines[0]));
   const rows =
-    first >= 0 && first <= 1 && rest.every((l) => FIELD.test(l) || TRUNCATED.test(l.trim()));
+    first >= 0 && fixed && rest.every((l) => FIELD.test(l) || TRUNCATED.test(l.trim()));
   if (!rows) {
     return { notes: [], fields: [], trailing: [], text: lines.length ? (context ?? "").trim() : undefined };
   }
@@ -410,9 +418,6 @@ export default function ConfirmationCard({
   // The card holds no tick state and no tick logic (PR #691 review): a tick
   // goes up through `onToggle`, and Approve sends what the queue computed.
   const hasRows = rows !== undefined;
-  const base = cardSummary(title, detail);
-  const summary = rowsSummary(base.summary, rows);
-  const rest = base.rest;
   // EAC-2: Approve waits for a due date that the server would refuse, and for a person typed but not added.
   const formProblem = task.edits ? problemOf(task.edits) || pendingLine(task.typed) : "";
   const approvable = canApprove(rows) && !formProblem;
@@ -421,6 +426,15 @@ export default function ConfirmationCard({
   // report, 2026-10-07: "Impact" restated the detail word for word).
   // The form draws the rows that it edits (the due date, the people), so those rows go.
   const formRows = taskForm ? withoutFormRows(parsed.fields) : parsed.fields;
+  // Task 4894: when a Markdown field says what the detail says, the field
+  // stays and the flat detail goes, from the headline too. So the member reads
+  // the text once, with its lists and breaks.
+  const drawnAsMarkdown = formRows.some(
+    (f) => fieldSpec(f.key).kind === "markdown" && repeatsLine(f.value, [detail]),
+  );
+  const base = cardSummary(title, drawnAsMarkdown ? undefined : detail);
+  const summary = rowsSummary(base.summary, rows);
+  const rest = base.rest;
   const body = { ...parsed, fields: withoutRepeats(formRows, [rest, summary]) };
   // Task 3597: an assignee who is not a member draws as a warning, first. The
   // stranger row and the stranger in "gives access to" leave the rows below it.

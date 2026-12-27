@@ -315,6 +315,13 @@ SEEN_PREV_END_KEY = "seen_prev_end"
 SEEN_START_KEY = "seen_start"
 SEEN_COUNT_KEY = "seen_count"
 SEEN_KNOWN_KEY = "seen_known"
+#: Task 6467: the runs in a row that read only the last page of a walk and
+#: then had no credit above :data:`MODULES_RESERVE` for the check at Zoho.
+#: Each one keeps the walk for the next run, at most
+#: :data:`SEEN_MAX_PAUSES` times. The next run then refuses, so a walk never
+#: waits for ever. A page that lands writes a state with no count.
+SEEN_PAUSES_KEY = "seen_pauses"
+SEEN_MAX_PAUSES = 3
 #: Task 3870: two walks closer than this are one strike. A read for the label
 #: list can follow a weekly read by minutes, and two misses that close are not
 #: two looks at the module. The time runs from the END of the last passing walk
@@ -372,6 +379,11 @@ FAILED_CAP = 200
 #: an organization holds more than ``REFUSE_MIN_ROWS`` of them.
 REFUSE_FRACTION = 0.2
 REFUSE_MIN_ROWS = 10
+#: Task 6467: the most calls of the check at Zoho (:func:`_confirmed_gone`)
+#: when a walk missed more than :data:`REFUSE_FRACTION` of the rows. A larger
+#: set is refused with no call. A smaller share has no cap of its own, as
+#: before: the budget and :data:`MODULES_RESERVE` bound it.
+WALK_CHECK_MAX_CALLS = 10
 
 
 def daily_budget(profile: dict[str, Any] | None) -> int:
@@ -2340,21 +2352,26 @@ async def _changed_pass(ctx: _Ctx, entity: str) -> None:  # noqa: C901 - one res
                 # Task 4254: before a walk deletes, Zoho says which of the
                 # missed records it still holds. No session is open here.
                 listed = set(failed_map) | {r.ext_id for r in page.records}
+                control = min((r.ext_id for r in page.records), default=None)
+                pauses = _whole((row.state or {}).get(SEEN_PAUSES_KEY)) or 0
                 if walking:
                     gone = await _confirmed_gone(
-                        ctx, entity, table, prev_walk, walk_count, known, listed,
+                        ctx, entity, table, prev_walk, walk_count, known, listed, control,
                     )
                 elif not hidden and _seen_walk_may_strike(ctx, entity, seen):
                     try:
                         gone = await _confirmed_gone(
                             ctx, entity, table, seen.prev,
-                            seen.count + len(page.records), seen.known, listed,
-                            may_pause=pages_here > 1,
+                            seen.count + len(page.records), seen.known, listed, control,
+                            may_pause=pages_here > 1 or pauses < SEEN_MAX_PAUSES,
                         )
                     except _CheckPaused:
                         # The last page did not land, so the next run reads it
-                        # again and then asks Zoho.
+                        # again and then asks Zoho. A run that landed no page
+                        # made no progress, so its pause counts (task 6467).
                         _log.info("crm.sync.module_paused entity=%s reason=reserve", entity)
+                        if pages_here == 1:
+                            await _count_check_pause(ctx, row, pauses + 1)
                         return
             async with ctx.page() as db:
                 drops_before = dict(ctx.counts.get(ACTIVITY_DROPS_KEY) or {})
@@ -2837,8 +2854,12 @@ async def _drop_stale(
       that the walk read everything;
     * ``empty_walk``: the walk read nothing while rows exist here;
     * ``short_walk``: the walk read fewer records than the provider counts;
-    * ``large_delete``: more than 20 % of more than 10 local rows;
+    * ``large_delete``: the delete is more than 20 % of more than 10 local
+      rows, or that many rows are stale and Zoho did not say which it holds;
     * ``unconfirmed``: Zoho did not say which stale records it still holds.
+
+    Task 6467: the 20 % counts the rows that Zoho confirms gone. A record that
+    Zoho still holds is never deleted, so it does not count.
 
     ``gone`` is the answer of :func:`_confirmed_gone` (task 4254): the ids that
     Zoho no longer holds, or None with no answer. Only an id in it is deleted.
@@ -2863,9 +2884,10 @@ async def _drop_stale(
     base, params = _walk_scope(ctx, entity, table)
     local = int((await db.execute(text(f"SELECT count(*) AS n {base}"), params)).scalar() or 0)
     stale = await _stale_ids(db, base, params, prev_walk, failed_ids)
-    reason = _refuse_reason(local, walked, known, len(stale))
+    drop = [ext_id for ext_id in stale if ext_id in (gone or ())]
+    reason = _refuse_reason(local, walked, known, len(drop))
     if reason is None and stale and gone is None:
-        reason = "unconfirmed"
+        reason = "large_delete" if _too_many(local, len(stale)) else "unconfirmed"
     if reason:
         ctx.bump(entity, "refused")
         # CRM-Z10b round 6: the causes count apart. A walk that read fewer
@@ -2881,7 +2903,6 @@ async def _drop_stale(
             "local=%s stale=%s", entity, reason, walked, known, local, len(stale),
         )
         return False
-    drop = [ext_id for ext_id in stale if ext_id in (gone or ())]
     if len(drop) < len(stale):
         _log.info(
             "crm.sync.walk_kept_held entity=%s kept=%s", entity, len(stale) - len(drop),
@@ -2907,15 +2928,22 @@ async def _stale_ids(
     return [str(r.ext_id) for r in rows if str(r.ext_id) not in skip]
 
 
-def _refuse_reason(local: int, walked: int, known: int | None, stale: int) -> str | None:
-    """Why a walk may not delete, by its counts alone (:func:`_drop_stale`)."""
+def _too_many(local: int, rows: int) -> bool:
+    """True when *rows* is more than :data:`REFUSE_FRACTION` of more than
+    :data:`REFUSE_MIN_ROWS` local rows."""
+    return local > REFUSE_MIN_ROWS and rows > REFUSE_FRACTION * local
+
+
+def _refuse_reason(local: int, walked: int, known: int | None, drop: int) -> str | None:
+    """Why a walk may not delete *drop* rows, by its counts alone
+    (:func:`_drop_stale`)."""
     if known is None:
         return "count_unknown"
     if local and walked == 0:
         return "empty_walk"
     if walked < known:
         return "short_walk"
-    if local > REFUSE_MIN_ROWS and stale > REFUSE_FRACTION * local:
+    if _too_many(local, drop):
         return "large_delete"
     return None
 
@@ -2926,7 +2954,8 @@ class _CheckPaused(Exception):
 
 async def _confirmed_gone(
     ctx: _Ctx, entity: str, table: str, prev_walk: datetime | None,
-    walked: int, known: int | None, listed: set[str], *, may_pause: bool = False,
+    walked: int, known: int | None, listed: set[str], control: str | None,
+    *, may_pause: bool = False,
 ) -> frozenset[str] | None:
     """The missed records of a walk that Zoho no longer holds (task 4254).
 
@@ -2938,15 +2967,26 @@ async def _confirmed_gone(
     an unapproved record never enters the mirror here.
 
     None means "no answer", and :func:`_drop_stale` then refuses. That is the
-    result when a guard would refuse in any case (no call is made), when the
-    budget is too low, and when Zoho refuses the read. A dead token, a
+    result when the counts of the walk refuse in any case (no call is made),
+    when the budget is too low, and when Zoho refuses the read. A dead token, a
     throttle and a stop go up, as in :func:`_safe_count`: the last page did not
     land, and the next run reads it again.
 
     The check of a generic module never spends :data:`MODULES_RESERVE`. With
     ``may_pause`` it then raises :class:`_CheckPaused`, so the walk goes on in
-    the next run. Without it the walk refuses. The caller gives it only when
-    this run read an earlier page of the walk, so a walk never waits for ever.
+    the next run. Without it the walk refuses. The caller gives it when this
+    run read an earlier page of the walk, and else at most
+    :data:`SEEN_MAX_PAUSES` times (task 6467), so a walk never waits for ever.
+
+    Task 6467: with more than 20 % of the rows stale, the old code refused and
+    never asked. Now it asks under three more rules, and each one refuses:
+
+    * the check needs more than :data:`WALK_CHECK_MAX_CALLS` calls. No call is
+      made;
+    * an answer lacks *control*, a record that Zoho listed on the last page of
+      this walk. Each call asks for it too. So an empty or a cut answer never
+      proves a record gone;
+    * more than 20 % of the rows are gone. The calls stop there.
     """
     if prev_walk is None:
         return frozenset()
@@ -2956,19 +2996,26 @@ async def _confirmed_gone(
             (await db.execute(text(f"SELECT count(*) AS n {base}"), params)).scalar() or 0
         )
         stale = sorted(await _stale_ids(db, base, params, prev_walk, listed))
-    if _refuse_reason(local, walked, known, len(stale)) is not None:
+    if _refuse_reason(local, walked, known, 0) is not None:
         return None
-    chunks = [stale[i:i + IDS_PER_CALL] for i in range(0, len(stale), IDS_PER_CALL)]
+    large = _too_many(local, len(stale))
+    if large and control is None:
+        return None
+    extra = [control] if large and control is not None else []
+    size = IDS_PER_CALL - len(extra)
+    chunks = [stale[i:i + size] for i in range(0, len(stale), size)]
+    if large and len(chunks) > WALK_CHECK_MAX_CALLS:
+        return None
     if chunks and _module(entity) and _budget_low(ctx, MODULES_RESERVE + len(chunks) - 1):
         if may_pause:
             raise _CheckPaused
         _log.warning("crm.sync.walk_unconfirmed entity=%s error=reserve", entity)
         return None
-    held: set[str] = set()
+    gone: set[str] = set()
     for chunk in chunks:
         try:
             records = await ctx.call(
-                lambda s, c=tuple(chunk): s.list_by_ids(entity, c, any_state=True),
+                lambda s, c=(*chunk, *extra): s.list_by_ids(entity, c, any_state=True),
             )
         except (NotConnected, Stopped, ModeChanged):
             raise
@@ -2979,8 +3026,26 @@ async def _confirmed_gone(
                 "crm.sync.walk_unconfirmed entity=%s error=%s", entity, error_code(exc),
             )
             return None
-        held.update(r.ext_id for r in records)
-    return frozenset(stale) - held
+        held = {r.ext_id for r in records}
+        if not held.issuperset(extra):
+            _log.warning("crm.sync.walk_unconfirmed entity=%s error=control_missing", entity)
+            return None
+        gone.update(ext_id for ext_id in chunk if ext_id not in held)
+        if large and _too_many(local, len(gone)):
+            return None
+    return frozenset(gone)
+
+
+async def _count_check_pause(ctx: _Ctx, row: CursorRow, pauses: int) -> None:
+    """Keep the count of :data:`SEEN_PAUSES_KEY` in the cursor (task 6467).
+    Every other key stays, so the next run reads the same page again."""
+    paused = CursorRow(
+        row.module, row.last_pulled_at, {**(row.state or {}), SEEN_PAUSES_KEY: pauses},
+        row.initial_done_at, row.last_reconciled_at,
+    )
+    async with ctx.page() as db:
+        await _save_cursor(ctx, db, paused, "partial")
+    ctx.cursors[row.module] = paused
 
 
 def _walk_scope(ctx: _Ctx, entity: str, table: str) -> tuple[str, dict[str, Any]]:
@@ -3133,6 +3198,10 @@ async def _start_seen_walk(ctx: _Ctx, entity: str, seen: _SeenWalk) -> bool:
     A failed count is None, the read goes on, and its end refuses with
     ``count_unknown``. :attr:`_SeenWalk.known` keeps the count in the cursor,
     so a walk over several runs keeps the count of its start.
+
+    No credit is held here for the check at Zoho, because the start does not
+    know whether a record will be missing. A walk that then lacks the credit
+    waits for a later run (:data:`SEEN_PAUSES_KEY`, task 6467).
     """
     if not _seen_walk_may_strike(ctx, entity, seen):
         return True

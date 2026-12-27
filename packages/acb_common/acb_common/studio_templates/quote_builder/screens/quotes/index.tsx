@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Alert, AlertDescription, AlertTitle, AppShell, Badge, Button, DataTable, EmptyState, FilterBar, Skeleton, StatTile, formatMoney,
-  useMe,
+  useChangesLeft, useMe,
 } from "@cc/ui/blocks";
 import type { Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
-  createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, savePlan, type QuoteForm, type QuoteRow,
+  createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, sameStored, savePlan, type QuoteForm, type QuoteRow,
 } from "./data";
+import { FIRST_SAVE_TEXT, READ_FAILED, STORED_NOW, sendOnce, type LostWrites } from "./lost";
 import { QuoteDocument } from "./document";
 import { QuoteEditor, rupees } from "./editor";
 import { STATUSES, dayText, isExpired, isoDay, statusOf } from "./quote";
@@ -44,13 +45,6 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * toast or a dialog of the frame can draw out of sight: each result and each question stays in the page. */
 type Notice = { tone: "success" | "error"; title: string; text?: string };
 
-/**
- * The changes that one page of a live app can send. Each change waits for the member to approve its own card, and
- * the frame of a screen takes at most 5 of them for each page load. The app counts them, so it can warn before the
- * last one and never offer a save that cannot go.
- */
-export const CHANGES_PER_PAGE = 5;
-
 /** The words of a write that did not land, with the next step. */
 function notSaved(message: string | undefined, what: string): Notice {
   const declined = !!message && /declined/i.test(message);
@@ -72,14 +66,16 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [samplesHidden, setSamplesHidden] = useState(false);
   const [leaving, setLeaving] = useState<null | (() => void)>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [slow, setSlow] = useState(false);
-  const [changes, setChanges] = useState(0);
-  // The test door of the Studio IDE writes to memory at once, with no card and no limit.
-  const left = door.sample ? Number.POSITIVE_INFINITY : CHANGES_PER_PAGE - changes;
-  const run = (action: string, args: Record<string, unknown>) => {
-    if (!door.sample) setChanges((n) => n + 1);
-    return door.run(action, args);
-  };
+  // The page counts the changes, and the app only asks. `slow` is true while an approval card waits.
+  const { left, card: slow } = useChangesLeft(door, saving);
+  // The writes whose answer was lost. The next save of the same form looks for its own before it sends anything (`lost.ts`).
+  const lost = useRef<LostWrites>(new Map());
+  // The number of the last form or record that the member opened, so a lost write never counts for another one.
+  const formRun = useRef(0);
+  // A quote names no author, so each text of its head must match.
+  const run = (action: string, args: Record<string, unknown>) => sendOnce(door, lost.current, String(args.id ?? `${sample ? "copy" : "new"}-${formRun.current}`), { action, args },
+    ["number", "customer", "company", "email", "phone", "issued_on", "valid_until", "address", "terms"],
+    (records ?? []).map((r) => String(r.id)));
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [sort, setSort] = useState("issued");
@@ -103,16 +99,6 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const t = setTimeout(() => setNotice(null), 6000);
     return () => clearTimeout(t);
   }, [notice]);
-  // A write on the live app waits for the member to approve its card, under the app. After a moment the header says so.
-  useEffect(() => {
-    if (!saving || door.sample) {
-      setSlow(false);
-      return;
-    }
-    const t = setTimeout(() => setSlow(true), 1200);
-    return () => clearTimeout(t);
-  }, [saving, door]);
-
   const real = useMemo(() => (records ?? []).map((r) => quoteRowOf(r as Record<string, unknown>)), [records]);
   const showSamples = records !== null && !failed && real.length === 0 && !samplesHidden;
   const rows = useMemo(() => (showSamples ? sampleRows(today) : real), [showSamples, real, today]);
@@ -127,7 +113,14 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── open, save, mark as sent, delete and leave ─────────────────────────────
   const openQuote = async (row: QuoteRow, mode: Open["mode"] = "edit") => {
+    // The end of a save shows its own record, so no other one opens until then.
+    if (saving) {
+      setNotice({ tone: "error", title: "A change is still on its way", text: slow ? "Approve the change in the card under the app first." : "Open the quote when the change ends." });
+      return;
+    }
     setTried(false);
+    formRun.current += 1;
+    const at = formRun.current;
     if (isSampleId(row.id)) {
       const form = sampleForm(row.id, today);
       if (form) setOpen({ mode, form, before: form });
@@ -137,13 +130,17 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!record) return;
     try {
       const form = quoteFormOf(record, await readLines(door, row.id));
+      // Another quote or a new one is open by now, so a late answer replaces nothing.
+      if (at !== formRun.current) return;
+      if (!failed) lost.current.delete(row.id);
       setOpen({ mode, form, before: form });
     } catch {
-      setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
+      if (at === formRun.current) setNotice({ tone: "error", title: "The quote did not open", text: "Its lines did not load. Check the connection, then try again." });
     }
   };
 
   const startNew = () => {
+    formRun.current += 1;
     setTried(false);
     setNotice(null);
     setOpen({ mode: "edit", form: newQuote(real.map((r) => r.number), today) });
@@ -155,6 +152,25 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   /** Leave the open quote. A change that is not saved asks first. */
   const leave = (then: () => void) => (dirty && !sample ? setLeaving(() => then) : then());
+
+  /**
+   * After a lost answer of a saved quote: read the quote again. When it is not as the page read it, the change landed,
+   * so show the quote as it is stored. A second save of the same new lines would add them twice. Answers true when it showed it.
+   */
+  const landed = async (): Promise<boolean> => {
+    if (!open?.form.id || !open.before || !lost.current.has(open.form.id)) return false;
+    const id = open.form.id;
+    const fresh = await readAll(door, "object:quote.list");
+    const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
+    const now = record ? quoteFormOf(record, await readLines(door, id)) : null;
+    if (now && sameStored(now, open.before)) return false;
+    lost.current.delete(open.form.id);
+    setRecords(fresh);
+    setOpen(now ? { ...open, form: now, before: now } : null);
+    setNotice(now ? { tone: "error", title: `Check quote ${open.form.number}`, text: STORED_NOW }
+      : { tone: "error", title: `Quote ${open.form.number} is not in the app any more`, text: "Nothing more is saved. Another member can have deleted it." });
+    return true;
+  };
 
   const save = async () => {
     if (!open || saving || left <= 0) return;
@@ -172,13 +188,21 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const plan = savePlan(form, sample ? undefined : open.before);
     setSaving(true);
     setNotice(null);
+    let stored = false;
     try {
+      if (!sample && (await landed())) return;
       // One write: the quote and each new, changed or removed line. On the live app it is one approval.
       const res = await run(plan.action, plan.args);
+      if (res.unsure) {
+        if (sample || !(await landed())) setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, `Quote ${form.number}`));
         return;
       }
+      stored = true;
       const id = form.id ?? createdId(res.data);
       const fresh = await readAll(door, "object:quote.list");
       const record = fresh.find((r) => String(r.id) === id) as Record<string, unknown> | undefined;
@@ -187,9 +211,13 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setSamplesHidden(false);
       setOpen(saved ? { mode: open.mode, form: saved, before: saved } : null);
       setTried(false);
-      setNotice({ tone: "success", title: `Quote ${form.number} is saved` });
+      setNotice(res.edited ? { tone: "error", title: "Check the quote", text: FIRST_SAVE_TEXT } : { tone: "success", title: `Quote ${form.number} is saved` });
     } catch {
-      setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
+      if (stored) {
+        // The write landed, and only the read after it failed. The editor closes, because a second save would store it twice.
+        setOpen(null);
+        setNotice({ tone: "success", title: `Quote ${form.number} is saved`, text: "The page could not read it again. Open it from the list to check it." });
+      } else setNotice({ tone: "error", title: `Quote ${form.number} may not be saved`, text: "The connection dropped. Open the list to check, then try again." });
     } finally {
       setSaving(false);
     }
@@ -202,6 +230,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     setNotice(null);
     try {
       const res = await run("object:quote.update", { id: form.id, data: { status: "sent" } });
+      if (res.unsure) {
+        if (!(await landed())) setNotice({ tone: "error", title: "The sent mark may not be saved", text: res.message });
+        void load();
+        return;
+      }
       if (!res.ok) {
         setNotice(notSaved(res.message, "The sent mark"));
         return;
@@ -210,7 +243,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       setOpen({ ...open, form, before: form });
       await load();
     } catch {
-      setNotice({ tone: "error", title: "The list did not load again", text: "Check the connection, then try again." });
+      setNotice(lost.current.has(form.id as string) ? { tone: "error", title: "The sent mark may be saved", text: READ_FAILED }
+        : { tone: "error", title: "The list did not load again", text: "Check the connection, then try again." });
     } finally {
       setSaving(false);
     }
@@ -218,7 +252,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   // ── the header of the app: the page, or the open quote and its actions ──────
   const actions = !open ? (
-    <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New quote</Button>
+    <Button variant="primary" size="sm" icon="Plus" disabled={saving} onClick={startNew}>New quote</Button>
   ) : open.mode === "edit" ? (
     <>
       <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">
@@ -231,13 +265,12 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     </>
   ) : (
     <>
-      <Button variant={open.form.status === "draft" && !sample && open.form.id && !dirty ? "secondary" : "primary"} size="sm" icon="Pencil"
+      <Button variant={open.form.status === "draft" && !sample && open.form.id && !dirty ? "secondary" : "primary"} size="sm" icon="Pencil" disabled={saving}
         onClick={() => setOpen({ ...open, mode: "edit" })}>
         Edit
       </Button>
       {!sample && open.form.id && open.form.status === "draft" && !dirty ? (
         <>
-          {slow ? <span role="status" className="hidden text-xs text-muted-foreground @[48rem]:inline">Approve the change in the card under the app</span> : null}
           <Button variant="primary" size="sm" icon="Send" loading={saving} disabled={left <= 0} onClick={() => void markSent()}>Mark as sent</Button>
         </>
       ) : null}
@@ -245,17 +278,23 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   );
 
   // ── the pages ──────────────────────────────────────────────────────────────
-  const budgetView = left <= 1 ? (
+  // At none left a reload is right only after the last write ended: a reload also takes away its card.
+  const budgetView = left === 1 || (left <= 0 && !saving) ? (
     <Alert icon="Info">
       <div className="min-w-0">
-        <AlertTitle>{left <= 0 ? "This page has sent its 5 changes" : "One more change fits on this page"}</AlertTitle>
+        <AlertTitle>{left <= 0 ? "This page can send no more changes" : "One more change fits on this page"}</AlertTitle>
         <AlertDescription>
           {left <= 0
             ? "Reload the page to make more changes. A reload drops any edit that is not saved, so note it first."
-            : "Each change waits for your approval, and a page sends 5 at most. After the next save, reload the page to go on."}
+            : "After the next save, reload the page to go on."}
         </AlertDescription>
       </div>
     </Alert>
+  ) : null;
+
+  // New is off while a write runs, so each list says why.
+  const busyView = saving ? (
+    <p role="status" className="text-xs text-muted-foreground">{slow ? "Approve the change in the card under the app. New is off until then." : "Saving the change"}</p>
   ) : null;
 
   const noticeView = notice ? (
@@ -298,6 +337,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <div className="flex flex-col gap-4">
       {budgetView}
       {noticeView}
+      {busyView}
       {failed ? (
         <Alert variant="destructive" icon="TriangleAlert">
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
@@ -319,7 +359,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
             action={
               <div className="flex flex-wrap justify-center gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setSamplesHidden(false)}>Show the samples</Button>
-                <Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New quote</Button>
+                <Button variant="primary" size="sm" icon="Plus" disabled={saving} onClick={startNew}>New quote</Button>
               </div>
             }
           />
@@ -439,10 +479,11 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
 
   const customersPage = (
     <div className="flex flex-col gap-4">
+      {busyView}
       {sampleBanner}
       {customers.length === 0 ? (
         <EmptyState icon="Users" title="No customers yet" description="A customer shows here with the total of their quotes, after their first quote."
-          action={<Button variant="primary" size="sm" icon="Plus" onClick={startNew}>New quote</Button>} />
+          action={<Button variant="primary" size="sm" icon="Plus" disabled={saving} onClick={startNew}>New quote</Button>} />
       ) : (
         <>
         <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card @[64rem]:hidden" aria-label="Customers">
@@ -505,8 +546,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => leave(() => { setOpen(null); setNotice(null); })}>All quotes</Button>
-        <span className="text-xs text-muted-foreground @[48rem]:hidden" role="status">
-          {slow ? "Approve the change in the card under the app" : ""}
+        {/* The header says it for the editor on a wide page. The view has no such line there. */}
+        <span className={open.mode === "edit" ? "text-xs text-muted-foreground @[48rem]:hidden" : "text-xs text-muted-foreground"} role="status">
+          {slow ? "Approve the change in the card under the app" : saving && open.mode === "view" ? "Saving the change" : ""}
         </span>
       </div>
       {leaving ? (
@@ -526,7 +568,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       {budgetView}
       {noticeView}
       {open.mode === "edit" ? (
-        <QuoteEditor form={open.form} sample={sample} problems={problems} onChange={(form) => setOpen({ ...open, form })} />
+        <QuoteEditor form={open.form} busy={saving} sample={sample} problems={problems} onChange={(form) => setOpen({ ...open, form })} />
       ) : (
         <QuoteDocument form={open.form} preparedBy={me?.name || me?.email || ""} />
       )}

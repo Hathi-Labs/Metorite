@@ -2,7 +2,7 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. The flip is OWNER-GATE
+Gate: AGENT-SAFE. The flip is OWNER-GATE. Decide task 4399 before the flip: a reminder, a draft form and a new app draft still act with no card after a record read.
 
 Task: 6533
 

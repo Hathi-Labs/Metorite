@@ -166,7 +166,8 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     "list_tasks": [{"project_id": UUID, "status_category": "todo"}],
     "task_detail": [{"task_id": UUID}],
     # WS-46 P7: "what landed on my plate" reads the inbox with `untriaged`.
-    "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True}],
+    "my_work": [{"view": "inbox"}, {"view": "assigned"}, {"untriaged": True},
+                {"view": "waiting"}, {"view": "health"}],
     "people_for": [{"query": "pri"}, {"emails": "a@x.io,b@x.io"}],
     # Task 3865: with a task_id, a 404 on the project reads the task's own lanes.
     "vocabulary": [{"project_id": UUID}, {"project_id": HIDDEN, "task_id": UUID}],
@@ -199,7 +200,7 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-64 OP-6c — the filtered list as a CSV file of the chat.
     "export_tasks": [{}, {"project_id": UUID, "overdue": True, "shown_fields": "status"}],
     # S5 — the rest of the reads
-    "project_access": [{"project_id": UUID}],
+    "project_access": [{"project_id": UUID}, {"project_id": OTHER}],
     # WS-ALN ALN-4 — the pins of a project, and its removed pins
     "project_authorities": [{"project_id": UUID}, {"project_id": UUID, "include_removed": True}],
     # WS-39 LP-1a — the updates of a project, and an older page of them
@@ -233,6 +234,7 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # FORGE-W4: the machines and the sessions of the member's own agents.
     "agent_places": [{}],
     "agent_sessions": [{}, {"offset": 25}],
+    "stopped_agents": [{}],
     # SW-121c: who answers for the member, and with `candidates` the picker.
     "answer_stand_ins": [{}, {"candidates": True}],
     "agent_recent_runs": [{"agent_key": "external:mcp:abc"}, {"agent_key": "built_in:projects"}],
@@ -548,6 +550,9 @@ def _dataset_payload(
 def _s5_detail(call: dict) -> Any:
     """The S5 reads: grants, views, the calendars, contexts, watchers, intake, the bell."""
     path = call["path"]
+    if path.endswith(f"/{OTHER}/grants"):
+        # WS-64 PJM-2: `admins` says that this organization has project members.
+        return {"rows": [], "admins": []}
     if path.endswith("/grants"):
         return {"rows": [{"subject": "group:ops", "created_by": "pm@fracktal.in"}], "total": 1}
     if path.endswith("/views"):

@@ -67,6 +67,7 @@ from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     Visibility,
     mine_clause,
+    task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
 )
@@ -427,13 +428,14 @@ async def today_ids(db: Any, vis: Visibility, window: TodayWindow) -> list[str]:
     return [str(r.id) for r in found]
 
 
-def _row(row: Any) -> dict[str, Any]:
-    """One row of the set: the task, its block, and why it is in Today."""
+def _row(row: Any, task: dict[str, Any]) -> dict[str, Any]:
+    """One row of the set: the task, its block, and why it is in Today.
+
+    *task* is the wire form of *row* from ``core.task_rows``.
+    """
     # Imported here: `personal` imports this module.
-    from gateway.routes.projects.core import TaskModel, row_to_dict
     from gateway.routes.projects.personal import effective_disposition
 
-    task = row_to_dict(row, TaskModel)
     task["disposition"] = effective_disposition(
         getattr(row, "p_disposition", None),
         status_category=getattr(row, "status_category", None),
@@ -493,7 +495,8 @@ async def today_answer(
     found = (await db.execute(
         text(today_set_sql(vis)), {**today_binds(vis, window), "limit": MAX_ROWS},
     )).fetchall()
-    rows = [_row(r) for r in found]
+    tasks = await task_rows(db, vis, found)
+    rows = [_row(r, t) for r, t in zip(found, tasks, strict=True)]
     await attach_list_shape(db, user, vis, [r["task"] for r in rows])
     total = int(getattr(found[0], "total", 0) or 0) if found else 0
     return {

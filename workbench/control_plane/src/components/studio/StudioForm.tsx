@@ -29,7 +29,7 @@ import SelectButton from "@/components/ui/SelectButton";
 import { accentForHue } from "@/lib/statusAccent";
 import {
   FLAG_HUE, type Draft, type RelationNames, isLines, joinLinks, labelOf, manyUnsupported, quantityReading,
-  relationText, splitLinks,
+  linkText, relationText, splitLinks,
 } from "@/lib/studio/blocks";
 import { MAX_CODED_CHARS, MAX_QR_CHARS, ratingRange } from "@/lib/studio/fieldCheck";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
@@ -37,11 +37,15 @@ import type { StudioDataDoor } from "@/lib/studio/dataDoor";
 import {
   NATIVE_SUBMIT, RELATIONS_READ_ONLY, SAVE_WAITS_FOR_APPROVAL, pickTarget, pickerOf,
 } from "@/components/studio/formPicker";
+import StudioFileControl, { FormFiles, useFormFiles } from "@/components/studio/StudioFileControl";
 import { WAITING_SENTENCE } from "@/lib/studio/doorWords";
+import { STILL_UPLOADING, objectOfAction } from "@/lib/studio/formFile";
 import { draftIds, idsDraft } from "@/lib/studio/relationDraft";
 // Types only: the build erases them, so the frame bundle holds no part of the app picker.
 import type { PickTarget, RelationTargets } from "@/lib/studio/relationPick";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
+import { asOpened } from "@/lib/studio/memberCan";
+import { HIDDEN_WORD, isWithheld } from "@/lib/studio/fieldLevel";
 import {
   type Drafts, type LogicFormSpec, type LogicState, type StoredLinks, addRow, afterLogicSend, afterSend, blurProblem,
   checkForm, checkLogicForm, editInput, editRow, initialDrafts, initialLogicState, removeRow, rowFieldKey, sendArgs,
@@ -76,6 +80,8 @@ interface ControlProps {
   names?: RelationNames;
   /** REL-R3. The door and the objects that a relation field picks from. */
   pick?: RelationPick;
+  /** SHARE-2c-2. The server kept the stored value back. */
+  withheld?: boolean;
 }
 
 /** REL-R3. What a relation field needs to pick a record by name: the door and the objects of the app. */
@@ -98,6 +104,9 @@ export const PICK_PLACEHOLDER = "Search by name…";
  * serves shows it: `crm.product`, a held target, and a form with no `targets` or no declared names.
  */
 export const MORE_LINKS_HINT = "To add a link, type the id of a record on its own line";
+
+/** SHARE-2c-2. The hint of a control over a value that the server kept back. A blank control keeps that value. */
+export const KEEP_HINT = "Hidden. Leave it empty to keep the value that the record holds";
 
 /** REL-R2. The warning under an empty box that replaced a stored link. */
 export const UNLINK_WARNING = "If you save with an empty box, the form removes the current link";
@@ -236,7 +245,7 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
   const stored = links?.stored ?? [];
   const gone = stored.some((s) => !ids.includes(s));
   const label = labelOf(field);
-  const words = (rid: string) => picked[rid] ?? relationText(field, rid, names);
+  const words = (rid: string) => picked[rid] ?? linkText(field, rid, names, "fields" in target ? target.fields : []);
   const choose = (hit: SearchHit | null) => {
     if (!hit) return;
     setPicked((p) => ({ ...p, [hit.id]: hit.name }));
@@ -322,9 +331,9 @@ function PickedControl({ field, draft, id, errorId, onChange, onBlur, links, nam
  * the draft, so the stored links of `initial` can differ from it. A name shows only when `names`
  * holds the same id (`relationText`). Fence: `kitFormPicker.test.ts`.
  */
-function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names }: ControlProps) {
+function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names, withheld }: ControlProps) {
   const ids = draftIds(String(draft ?? ""));
-  const words = ids.map((rid) => relationText(field, rid, names)).join(", ") || "—";
+  const words = ids.map((rid) => relationText(field, rid, names)).join(", ") || (withheld ? HIDDEN_WORD : "—");
   return (
     <div id={id} role="group" tabIndex={-1} onBlur={onBlur} data-linked-record="" data-read-only=""
       aria-label={`${labelOf(field)}: ${words}`} aria-describedby={errorId}
@@ -336,6 +345,8 @@ function ReadOnlyRelation({ field, draft, id, errorId, onBlur, names }: ControlP
 
 function Control(props: ControlProps) {
   const { field, draft, id, errorId, onChange, onBlur, links, pick } = props;
+  const files = useFormFiles();
+  if (field.type === "file" && files) return <StudioFileControl field={field} draft={draft} id={id} errorId={errorId} files={files} stored={props.names} onChange={onChange} />;
   if (RELATIONS_READ_ONLY && field.type === "relation") return <ReadOnlyRelation {...props} />;
   const target = pick ? pickTarget(field, pick.targets, pick.declared) : null;
   if (pick && target) return <PickedControl {...props} door={pick.door} target={target} />;
@@ -476,11 +487,20 @@ export interface FormViewProps {
    * alone, and the markup is the same as before.
    */
   fieldAction?: (field: FieldSpec) => ReactNode;
+  /**
+   * BRAIN-5d-2. What stands in the place of the control and its hint, such as the words of a value that a
+   * workflow step takes from a record. The node carries *id*, so the label names it. Null, or absent: the control.
+   */
+  fieldValue?: (field: FieldSpec, id: string, errorId?: string) => ReactNode;
   /** REL-R2. The stored relation links of an edit, by field key, and the names of the records. */
   links?: Readonly<Record<string, StoredLinks>>;
   names?: RelationNames;
   /** REL-R3. The door and the objects that a relation field picks from. Absent: no field picks. */
   pick?: RelationPick;
+  /** SHARE-2c-2. The fields of an edit whose stored value the server kept back. */
+  withheld?: ReadonlySet<string>;
+  /** SHARE-1f-2. One muted line over the button, such as the fields that the role of the member does not set. */
+  note?: string;
   onDraft: (key: string, d: Draft) => void;
   onBlur: (key: string) => void;
   onSubmit: () => void;
@@ -517,26 +537,31 @@ interface FieldRowProps {
   errId: string;
   message?: string;
   fieldAction?: (field: FieldSpec) => ReactNode;
+  fieldValue?: (field: FieldSpec, id: string, errorId?: string) => ReactNode;
   linked?: StoredLinks;
   names?: RelationNames;
   pick?: RelationPick;
+  withheld?: boolean;
   onDraft: (d: Draft) => void;
   onBlur: () => void;
 }
 
 /** One field of a form: its label, its control, its hint and its error. Both forms draw it. */
-function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, names, pick, onDraft, onBlur }: FieldRowProps) {
+function FieldRow({ field: f, draft, id, errId, message, fieldAction, fieldValue, linked, names, pick, withheld, onDraft, onBlur }: FieldRowProps) {
   const errorId = message ? errId : undefined;
+  const value = fieldValue?.(f, id, errorId) ?? null;
+  // The control of a file states its own line.
+  const takesFile = useFormFiles() !== null && f.type === "file";
   // A picked relation names its records and needs no hint (REL-R3, REL-R4b-2, REL-R4c-3). A named
   // link has no id to type. A field of many links that no picker serves says how to add one.
   // A read-only relation (STU-L4b-2) has no box, so it takes no hint about an id.
-  const hint = (RELATIONS_READ_ONLY && f.type === "relation") || (pick && pickTarget(f, pick.targets, pick.declared))
+  const hint = withheld && !(RELATIONS_READ_ONLY && f.type === "relation") ? KEEP_HINT : (RELATIONS_READ_ONLY && f.type === "relation") || (pick && pickTarget(f, pick.targets, pick.declared))
     ? undefined : !linked ? hintOf(f) : f.many ? MORE_LINKS_HINT
     : splitLinks(String(draft), linked.known).kept.length > 0 ? undefined : hintOf(f);
   const label = (
     <label htmlFor={id} className="block text-xs font-medium text-foreground">
       {labelOf(f)}
-      {f.required && <span className="font-normal text-muted-foreground"> (required)</span>}
+      {f.required && !withheld && <span className="font-normal text-muted-foreground"> (required)</span>}
     </label>
   );
   return (
@@ -547,9 +572,9 @@ function FieldRow({ field: f, draft, id, errId, message, fieldAction, linked, na
           {fieldAction(f)}
         </div>
       ) : label}
-      <Control field={f} draft={draft} id={id} errorId={errorId} links={linked} names={names} pick={pick}
-        onChange={onDraft} onBlur={onBlur} />
-      {hint && !message && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {value ?? <Control field={withheld ? { ...f, required: false } : f} draft={draft} id={id} errorId={errorId} links={linked} names={names} pick={pick} withheld={withheld}
+        onChange={onDraft} onBlur={onBlur} />}
+      {hint && !message && !value && !takesFile && <p className="text-xs text-muted-foreground">{hint}</p>}
       <QuantityFlagLine field={f} draft={draft} />
       {message && (
         <p id={errorId} role="alert" className="text-xs text-destructive">{message}</p>
@@ -614,8 +639,8 @@ function SubmitRow({ submitLabel, submitting, status, onSubmit }: {
 
 /** The form, drawn from props. No state, so a test can draw each case. */
 export function FormView({
-  fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction,
-  links, names, pick, onDraft, onBlur, onSubmit,
+  fields, drafts, errors, formId, title, submitLabel = "Save", submitting = false, status, fieldAction, fieldValue,
+  links, names, pick, withheld, note, onDraft, onBlur, onSubmit,
 }: FormViewProps) {
   return (
     <form noValidate aria-label={title ?? "Record form"} className="space-y-3" {...formEvents(onSubmit)}>
@@ -623,11 +648,12 @@ export function FormView({
       <FieldsLock locked={submitting}>
         {fields.map((f) => (
           <FieldRow key={f.key} field={f} draft={drafts[f.key]} id={controlId(formId, f.key)}
-            errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction}
-            linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick}
+            errId={errorIdOf(formId, f.key)} message={errors[f.key]} fieldAction={fieldAction} fieldValue={fieldValue}
+            linked={f.type === "relation" ? links?.[f.key] : undefined} names={names} pick={pick} withheld={withheld?.has(f.key)}
             onDraft={(d) => onDraft(f.key, d)} onBlur={() => onBlur(f.key)} />
         ))}
       </FieldsLock>
+      {note ? <p className="text-xs text-muted-foreground" data-form-note="">{note}</p> : null}
       <SubmitRow submitLabel={submitLabel} submitting={submitting} status={status} onSubmit={onSubmit} />
     </form>
   );
@@ -638,6 +664,8 @@ export interface StudioFormProps {
   door: StudioDataDoor;
   /** The typed action that saves: `object:<name>.create` or `.update`. */
   action: string;
+  /** Task 6781. The object that the form writes, for an `action` that is a declared id. A typed action names its own. */
+  object?: string;
   /** The stored record of an edit. Omit it for a new record. */
   initial?: Record<string, unknown>;
   /** Sent with the record, as `{ id }` for an update. */
@@ -669,13 +697,24 @@ export interface StudioFormProps {
 }
 
 export function StudioForm({
-  fields, door, action, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
+  fields: now, door, action, object: written, initial, extraArgs, view, title, submitLabel, names, targets, declared, savedMessage = "Saved",
   onSaved,
 }: StudioFormProps) {
   const toast = useToast();
   const formId = useId().replace(/:/g, "");
-  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(fields, initial));
+  // SHARE-1f-2: a field that was closed or hidden at the open stays so, also when a later read widens the role.
+  const [atOpen, setAtOpen] = useState({ action, fields: now });
+  if (atOpen.action !== action) setAtOpen({ action, fields: now });
+  const all = useMemo(() => asOpened(now, atOpen.fields), [now, atOpen]);
+  // A field that no write of the member sets has no control here, and no save holds it.
+  const fields = useMemo(() => all.filter((f) => !f.closed), [all]);
+  const locked = useMemo(() => new Set(all.filter((f) => f.closed).map((f) => f.key)), [all]);
   const [opened] = useState(initial);
+  // SHARE-2c-2: what the member last saw or saved. "Touched" compares with it (`leaveOut`), so a second save counts too.
+  // An update names its record in `extraArgs.id`. Without one, `initial` holds the prefilled values of a new record.
+  const create = action.endsWith(".create") || extraArgs?.id === undefined;
+  const [drafts, setDrafts] = useState<Drafts>(() => initialDrafts(all, initial, create));
+  const [base, setBase] = useState(create ? undefined : initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<FormStatus | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -683,6 +722,10 @@ export function StudioForm({
   const busy = useRef(false);
   // The key to focus once the errors are on screen.
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  // Task 6781: a file field sends its file through the door, for the object that this form writes.
+  const [pending] = useState(() => new Set<string>());
+  const object = written ?? objectOfAction(action);
+  const files = useMemo(() => (object ? { door, object, pending, saving: submitting } : null), [door, object, pending, submitting]);
 
   useEffect(() => {
     if (!focusKey) return;
@@ -703,7 +746,11 @@ export function StudioForm({
     // click in that time sends nothing, and it keeps the errors, the waiting line and the busy
     // button. `sendRecord` would only answer `busy`, after this code had cleared them.
     if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
-    const check = checkForm(fields, drafts, initial);
+    if (pending.size > 0) {
+      setStatus({ ok: false, text: STILL_UPLOADING });
+      return;
+    }
+    const check = checkForm(all, drafts, initial, { opened: base, create, locked });
     if (!check.ok) {
       setErrors(check.errors);
       setStatus(null);
@@ -716,6 +763,7 @@ export function StudioForm({
     const out = await sendRecord(door, action, check.value, busy, extraArgs, view ? { view } : undefined);
     setSubmitting(false);
     if (out.kind === "busy") return;
+    if (out.ok) setBase((prev) => prev && { ...prev, ...check.value });
     const next = afterSend(fields, drafts, out, { savedMessage, reset: initial === undefined });
     setDrafts(next.drafts);
     setErrors(next.errors);
@@ -728,19 +776,23 @@ export function StudioForm({
   };
 
   return (
+    <FormFiles.Provider value={files}>
     <FormView fields={fields} drafts={drafts} errors={errors} formId={formId} title={title}
+      note={locked.size ? `Your role cannot change these fields: ${all.filter((f) => f.closed).map(labelOf).join(", ")}.` : undefined}
       submitLabel={submitLabel} submitting={submitting} status={status}
       links={storedLinks(fields, initial, opened)} names={names} pick={targets ? { door, targets, declared } : undefined}
+      withheld={base ? new Set(fields.filter((f) => isWithheld(f, base[f.key])).map((f) => f.key)) : undefined}
       onDraft={(key, d) => {
         // STU-L4b-2. The fields are locked while a frame save waits. A control that the lock
         // missed still changes nothing, so the screen never shows an edit that the save drops.
         if (SAVE_WAITS_FOR_APPROVAL && busy.current) return;
         setDrafts((prev) => ({ ...prev, [key]: d }));
         // A field that shows an error checks again as the member fixes it.
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+        if (errors[key]) setError(key, blurProblem(all, { ...drafts, [key]: d }, key, initial, { opened: base, create, locked }));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+      onBlur={(key) => setError(key, blurProblem(all, drafts, key, initial, { opened: base, create, locked }))}
       onSubmit={() => { void submit(); }} />
+    </FormFiles.Provider>
   );
 }
 

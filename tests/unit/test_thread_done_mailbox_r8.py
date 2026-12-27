@@ -148,16 +148,12 @@ def world():
 def armed(monkeypatch, world):
     monkeypatch.setattr(access_module, "_tables_missing", False)
 
-    from gateway.routes.email import automation
     from gateway.routes.projects import personal
 
     async def no_emit(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(personal, "emit", no_emit)
-    # The forward hop (task Done -> thread Done) talks to the provider after
-    # its status write. No provider exists here.
-    monkeypatch.setattr(automation, "_reconcile_labels_bg", no_emit)
     invalidate_access()
     try:
         yield world
@@ -248,7 +244,7 @@ async def _hop(w, who: str, box: str | None, thread: str) -> list[str]:
 
 
 async def _route(w, monkeypatch, who: str, box: str, thread: str, *,
-                 marked: bool) -> dict:
+                 marked: bool, jobs: Any = None) -> dict:
     """``POST /email/reply-zero/resolve`` with ``done``, as *who*. *marked*
     turns on ``EMAIL_MARK_DONE_ORGS`` (``mark_done.resolve_marked``)."""
     from acb_auth import build_access
@@ -267,7 +263,7 @@ async def _route(w, monkeypatch, who: str, box: str, thread: str, *,
         return await replyzero.resolve_thread(
             replyzero.ThreadResolveRequest(
                 account_id=box, thread_id=thread, done=True),
-            BackgroundTasks(), user=user)
+            BackgroundTasks() if jobs is None else jobs, user=user)
 
     token = bind_tenant(w.org)
     try:
@@ -390,3 +386,56 @@ class TestTheRouteBindsTheMailboxOfTheDone:
         assert got["ok"] is True and got["done"] is True
         _closed(w, owens)
         _open(w, ritas)
+
+
+class TestTheCloseOfALinkedTaskStartsNoSecondLabelJob:
+    """Task 6520. ``mark_done_by_thread`` drops the label step of the hop, so
+    these tests show that nothing is lost."""
+
+    LEFT = "projects.thread_label_step_left_to_caller"
+
+    @pytest.mark.parametrize("marked", [False, True])
+    async def test_the_resolve_route_starts_one_label_job(
+            self, armed, monkeypatch, marked):
+        """The route wrote DONE before the hop, so the hop finds nothing to
+        mark. The route has the one label job of the thread."""
+        import structlog
+        from fastapi import BackgroundTasks
+        from gateway.routes.email.automation import mark_done, replyzero
+
+        w = armed
+        thread, jobs = _thread(), BackgroundTasks()
+        _mail(w.s, w.rita_box, thread)
+        ritas = _ritas_task(w, thread)
+        with structlog.testing.capture_logs() as caps:
+            await _route(w, monkeypatch, RITA, w.rita_box, thread,
+                         marked=marked, jobs=jobs)
+        _closed(w, ritas)
+        [job] = jobs.tasks
+        assert job.func is (
+            mark_done.push_labels if marked else replyzero._reconcile_labels_bg)
+        assert job.args[:2] == (w.rita_box, thread)
+        assert [c for c in caps if c["event"] == self.LEFT] == []
+
+    async def test_a_hop_before_the_done_of_its_caller_says_so(self, armed):
+        """No caller has this order today. The hop then marks the thread, and
+        the lens leaves the labels to the caller, with a line in the log. The
+        second task of the thread finds DONE."""
+        import structlog
+
+        w = armed
+        thread = _thread()
+        _mail(w.s, w.rita_box, thread)
+        tasks = {_ritas_task(w, thread), _ritas_task(w, thread)}
+        with structlog.testing.capture_logs() as caps:
+            assert set(await _hop(w, RITA, w.rita_box, thread)) == tasks
+        for task in tasks:
+            _closed(w, task)
+        with w.admin.connect() as c:
+            assert c.execute(text(
+                "SELECT status, reason FROM email_thread_status WHERE "
+                "account_id = CAST(:a AS uuid) AND thread_id = :t"),
+                {"a": w.rita_box, "t": thread}).one() == (
+                    "DONE", "Task completed")
+        [line] = [c for c in caps if c["event"] == self.LEFT]
+        assert line["account_id"] == w.rita_box

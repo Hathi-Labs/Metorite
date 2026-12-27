@@ -302,8 +302,9 @@ def test_the_pack_sits_before_the_share_pack_which_stays_the_last_studio_pack() 
     # WS-STU G16a (task 4787): the code pack sits between this pack and the share pack.
     # WS-STU LOOK-4c-1 (task 5074): the look pack sits after the code pack.
     # STU-LOGO (task 5588): the logo pack sits after the look pack.
-    assert order[at - 1:at + 5] == ["studio-apps", "studio-views", "studio-code", "studio-look",
-                                    "studio-logo", "studio-share"]
+    assert order[at - 1:at + 8] == ["studio-apps", "studio-views", "studio-code", "studio-look",
+                                    "studio-logo", "studio-art", "studio-history",
+                                    "studio-people", "studio-share"]
     owned = [s for s in tp.PACKS if tp.PACKS[s].owner == "studio-builder"]
     assert owned[-1] == "studio-share"
 
@@ -367,6 +368,20 @@ async def test_a_list_needs_an_object(gw: Gateway) -> None:
     out = await st.studio_view_manage(op="list", package_id=PID)
     assert out["ok"] is False and out["errors"][0]["message"] == st._VIEW_NO_OBJECT
     assert gw.calls == []
+
+
+async def test_a_new_spec_over_a_view_with_hidden_parts_is_refused_before_a_card(gw: Gateway) -> None:
+    """Only a FILTER counts, as in the route: a hidden sort or column may go. Mutations: drop the read
+    of ``dropped_filters`` -> the PATCH goes out -> red. Read ``dropped`` -> the last case -> red."""
+    for shared in (False, True):
+        vid = gw.add(name=f"View {shared}", shared=shared, dropped=1, dropped_filters=1)
+        out = await _call(op="update", view_id=vid, spec={"layout": "board"})
+        assert out["ok"] is False and out["errors"][0]["message"] == st._VIEW_HIDES_PARTS
+        assert gw.writes() == [] and "decision" not in out
+    vid = gw.add(name="Private", dropped=1, dropped_filters=1)
+    assert (await _call(op="update", view_id=vid, name="New"))["ok"] is True
+    vid = gw.add(name="Sorted", dropped=2)
+    assert (await _call(op="update", view_id=vid, spec={"layout": "board"}))["ok"] is True
 
 
 async def test_a_list_pages_with_the_one_pager_and_explains_dropped(gw: Gateway) -> None:

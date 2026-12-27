@@ -847,8 +847,8 @@ From that point they only go down.
 shell debt from 16 rows to 7. Five tools of the orchestrator do the shell acts
 from the chat (`acb_skills/home_tools.py`).
 
-`home_read` reads the Home feed, Needs you, the brief, the quick find and the
-Home settings. `home_card` changes how one Home card shows. `home_prefs` saves one
+`home_read` reads the Home feed, Needs you, the brief, the quick find, the
+Home settings and the setup steps (OB-5, task 1346). `home_card` changes how one Home card shows. `home_prefs` saves one
 Home setting. `home_layout` sets the default sidebar of a role.
 `home_test_push` sends a test notification.
 
@@ -1089,7 +1089,7 @@ went down. P-1a then paid three rows of tasks and calendar, so the total is 424.
 | people | 19 | 1 | P-5 | 3114. PAR-13c exempted the avatar upload and clear and the two resume uploads as `file-upload`. ACC-3b added `GET /api/me/integrations`, and ACC-3c (task 5235) paid it with `people_my_integrations` |
 | knowledge | 17 | 19 | P-5 | 3105 |
 | memory | 5 | 5 | P-5 | 3114 |
-| workflows | 24 | 0 | P-6 | 3115, 3903 (PAR-8a built) |
+| workflows | 24 | 1 | P-6 | 3115, 3903 (PAR-8a built), 6794 (Safe test of the editor, added by FO-61a) |
 | apps | 29 | 28 | P-6 | 3115, 3950 (PAR-9 built) |
 | agents | 20 | 20 | P-6 | 3115 |
 | chat | 25 | 1 | P-7 | 3115. PAR-13c exempted the two file uploads as `file-upload` |
@@ -1108,6 +1108,11 @@ WhatsApp agent pay the 12 WhatsApp GET rows of the debt (25 to 13). They are
 `whatsapp_call_events`, `whatsapp_call_diagnostics`, `whatsapp_connection_info`
 and `whatsapp_link_status`. None sends a message. P-4b paid seven write rows after
 it.
+
+**FO-70d (task 6492) deleted the three call tools, 2026-12-23.**
+`list_whatsapp_calls`, `whatsapp_call_events` and `whatsapp_call_diagnostics`
+went with the WhatsApp Calls page. Its two debt rows went too, so the whatsapp
+ceiling goes from 5 to 3 (`front_office_apps.md` §2.7 TR9).
 
 **P-4b (task 3961) is BUILT, 2026-11-26, with no flag.** Seven write tools of the
 WhatsApp agent pay seven rows (13 to 6). None sends a message, and no tool calls

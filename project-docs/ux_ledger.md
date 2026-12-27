@@ -62,3 +62,4 @@ Both pass every rule. The U13 and U14 lints read the markup, so they can miss a
 stylesheet that changes the layout. The frame layout lint of the Studio branch
 (`layoutLint.ts`) reads the real styles, and it is the stronger guard there.
 | 2026-12-10 | The Calendar bar held up to eight tools, and below 1536 px four of them were icons with no words. It is now "Plan my day" and "New" menus, the Day, Week and Month switch and Settings, each with words from 1280 px (CAL-UX-2, task 6015). The "each tool has words" half stays advisory (J5), and a test pins it. The 12 px floor of U15 binds the new bar | U15 | `e2e/visual/ux-fixtures/calendar-bar-icons.html` |
+| 2026-12-23 | "Built-in skills" compared internal agents in a table, "Which agent has what", after D99 made one assistant. The page now says what the one assistant can do (INT-SHAPE, task 6557) | U2 | `e2e/visual/ux-fixtures/agents-matrix.html` |

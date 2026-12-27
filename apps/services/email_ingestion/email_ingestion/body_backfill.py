@@ -138,7 +138,7 @@ class FetchedBody:
     body_html: str | None
     snippet: str
     has_attachments: bool | None
-    #: Each file of a mail that holds an inline file (task 6040), else empty.
+    #: Each file of the mail (MIQ-9i, task 6695).
     files: tuple[Any, ...] = ()
     #: The proof that an IMAP read used (:func:`still_the_mail`), else None.
     stored: StoredMail | None = None
@@ -147,6 +147,14 @@ class FetchedBody:
 #: The messages that nothing proved (task 6066), by mailbox. This process asks
 #: for them no more, so they hold no place in the batch of the other messages.
 _REFUSED: dict[str, set[str]] = {}
+
+#: The provider ids that the provider does not know any more, by mailbox (task
+#: 6692). The same rule for Gmail and Outlook, which answer 404 or 410. Else 25
+#: deleted mails at the top of the list stop the whole fill. ⚠️ It holds the
+#: PROVIDER id: a mail that moved in Outlook gets a new one at the next sync,
+#: and the fill then asks for it again.
+_GONE: dict[str, set[str]] = {}
+_GONE_STATUS = frozenset({404, 410})
 
 _STILL_THE_MAIL_SQL = (
     "SELECT internet_message_id AS own_id FROM email_messages"
@@ -179,10 +187,12 @@ async def select_missing_bodies(
               AND (body_text IS NULL OR body_text = '')
               AND LOWER(COALESCE(folder, '')) NOT IN ('drafts', 'draft')
               AND NOT (id = ANY(CAST(:refused AS uuid[])))
+              AND NOT (provider_message_id = ANY(CAST(:gone AS text[])))
             ORDER BY received_at DESC NULLS LAST
             LIMIT :lim"""),
         {"aid": account_id, "lim": batch,
-         "refused": sorted(_REFUSED.get(account_id, ()))},
+         "refused": sorted(_REFUSED.get(account_id, ())),
+         "gone": sorted(_GONE.get(account_id, ()))},
     )).fetchall()
     return [BodyCandidate(id=str(r.id), provider_message_id=r.provider_message_id,
                           stored=StoredMail.of(r))
@@ -211,6 +221,12 @@ async def fetch_bodies(
                            account_id, r.id, exc.code)
             continue
         except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in _GONE_STATUS:
+                _GONE.setdefault(account_id, set()).add(r.provider_message_id)
+                logger.warning("body_backfill.gone account=%s msg=%s status=%s",
+                               account_id, r.id, status)
+                continue
             logger.debug("body_backfill.fetch_failed account=%s msg=%s err=%s",
                          account_id, r.provider_message_id, str(exc)[:120])
             continue
@@ -224,7 +240,8 @@ async def fetch_bodies(
             raw_text = _html_to_text(raw_html)
         body_text = _truncate(raw_text, _MAX_BODY_TEXT_BYTES)
         body_html = _truncate(raw_html, _MAX_BODY_HTML_BYTES) if raw_html else None
-        # Nothing to store (a genuinely empty message) — stamp a single space so
+        # Nothing to store (an empty message, or a Gmail body part that could
+        # not be fetched, which looks the same here) — stamp a single space so
         # the row stops matching the empty-body candidate query and we don't
         # re-fetch it forever.
         if not body_text and not body_html:
@@ -234,13 +251,12 @@ async def fetch_bodies(
             # candidate query stops re-selecting this row.
             body_text = " "
         snippet = (getattr(full, "snippet", "") or body_text or "")[:200]
-        # Graph says "no files" for a mail with an inline file only, so the next
-        # list clears the flag, and no open looks for the file. Its rows keep it
-        # (``persist``). Each file or none: an open stores the files of a mail
-        # only when it holds no row. A mail with no inline file waits for that.
+        # EACH file, with no added provider call (MIQ-9i). An Outlook file has no
+        # row before this, and the facts job reads a file from its row. The
+        # write is the upsert of an open, so a row that exists stays one row.
+        # Graph says "no files" for a mail with an inline file only, and the rows
+        # keep the flag (``persist``, task 6040).
         files = tuple(getattr(full, "attachments", None) or ())
-        if not any(getattr(f, "inline", False) for f in files):
-            files = ()
         fetched.append(FetchedBody(
             id=r.id, body_text=body_text, body_html=body_html, snippet=snippet,
             has_attachments=getattr(full, "has_attachments", None), files=files,
@@ -263,7 +279,7 @@ async def write_bodies(
     that held none. The row decides by its own ``received_at``, so a
     candidate needs no date."""
     # persist imports this module, so the import stays here (task 5395).
-    from email_ingestion.persist import (  # noqa: PLC0415
+    from email_ingestion.persist import (
         ATTACHMENT_UPSERT_BY_ID,
         attachment_params,
         strip_nul,

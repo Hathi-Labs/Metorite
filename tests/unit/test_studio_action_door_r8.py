@@ -241,13 +241,14 @@ from gateway.studio import objects_store, packages_store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit._held_lock import LIMIT_MS, held_lock
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
     promoted,
 )
+from tests.unit.test_studio_draft_live_r8 import go_live
 
 pytestmark = _DB_GATE
 
@@ -802,13 +803,12 @@ def test_r8_each_refused_query_is_422_and_the_session_stays_usable(
 def test_r8_a_real_timeout_is_503_with_retry_after_and_the_session_stays_usable(
         world, monkeypatch) -> None:
     """A second connection holds a lock on the record table, so Postgres itself
-    cancels the page statement at the 1 ms limit. The clock stands still, so
-    the store's own check never fires first."""
+    cancels the page statement at its limit. The clock stands still, so the
+    store's own check never fires first."""
     ran = _watch_the_door_session(monkeypatch)
-    monkeypatch.setattr(studio_query, "TIMEOUT_MS", 1)
+    monkeypatch.setattr(studio_query, "TIMEOUT_MS", LIMIT_MS)
     monkeypatch.setattr(objects_store, "_clock", lambda: 0.0)
-    with world.p.admin_engine.begin() as lock:
-        lock.execute(text("LOCK TABLE studio_records IN ACCESS EXCLUSIVE MODE"))
+    with held_lock(world.p.admin_engine, "studio_records"):
         refused = _run(world, lambda: _refusal(world.a, ANA, world.pkg, "find", {}))
     assert refused.status_code == 503
     assert refused.detail["code"] == "query_timeout"
@@ -1551,6 +1551,15 @@ def _bodies(w: Any) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
     }
 
 
+def test_r8_half_of_a_surrogate_pair_opens_no_card(rworld) -> None:
+    """BRAIN-8c P3-3. UTF-8 cannot write the character, so the digest raised."""
+    w, before = rworld, _studio_runs(rworld)
+    status, body = _run(w, lambda: _delegated(
+        w.a, ANA, w.pkg, "add", {"data": {**_DATA, "site": "a\ud800"}}))
+    assert (status, body[0]["code"]) == (422, "bad_args")
+    assert _studio_runs(w) == before
+
+
 @pytest.mark.parametrize("action,cls", [("add", "B"), ("change", "B"), ("remove", "C")])
 def test_r8_a_delegated_write_runs_only_after_the_card_and_runs_the_stored_call(
         rworld, action, cls) -> None:
@@ -1898,6 +1907,26 @@ def test_r8_a_write_with_no_ask_marker_opens_no_card_and_writes_nothing(rworld, 
     status, body = _run(w, lambda: _delegated(w.a, ANA, w.pkg, action, card))
     assert (status, body["state"]) == (202, "awaiting")
     assert _studio_runs(w) == 1
+
+
+@pytest.mark.parametrize("levels", [18, 600, 5_000])
+def test_r8_an_ask_with_too_many_levels_opens_no_card(rworld, levels) -> None:
+    """Task 6776. The body and its ``data`` are levels 1 and 2, so 18 more give
+    20, and the card opens (the store checks the type at the save). Each deeper ask is 422 in words, and
+    never a ``RecursionError``. Mutation: call ``holds_mark`` from itself."""
+    w = rworld
+    value: Any = "x"
+    for _ in range(levels):
+        value = [value]
+    count = _record_count(w, w.obj)
+    status, body = _run(w, lambda: _delegated(
+        w.a, ANA, w.pkg, "add", {"data": {**_DATA, "notes": value}}))
+    if levels == 18:
+        assert (status, body["state"]) == (202, "awaiting")
+    else:
+        assert status == 422 and "at most 20 levels" in body[0]["message"], body
+    assert _studio_runs(w) == (1 if levels == 18 else 0)
+    assert _record_count(w, w.obj) == count
 
 
 def test_r8_an_ask_after_a_run_opens_a_new_request(rworld) -> None:
@@ -3243,9 +3272,9 @@ _CLOSE = {"status": "done"}
 
 
 def _preview_request(pid: str, action: str, payload: Any) -> _Request:
-    """A request with ``preview=1`` and no proof, as the IDE sends it (G4)."""
+    """A request with ``preview=1`` and the direct proof (G4, SHARE-2c)."""
     return _Request(payload, path=f"/studio/apps/{pid}/actions/{action}",
-                    query={"preview": "1"})
+                    query={"preview": "1"}, headers=_headers(pid, action))
 
 
 async def _add_stored_action(w: Any, entry: dict[str, Any]) -> None:

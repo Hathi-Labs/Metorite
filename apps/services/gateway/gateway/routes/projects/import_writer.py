@@ -46,6 +46,12 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from fastapi import HTTPException
+from gateway.routes.projects.authority import (
+    REMOVED_REFUSED,
+    grant_creator,
+    project_members_allowed,
+    removed_among,
+)
 from gateway.routes.projects.core import (
     ACTOR_VIA,
     _log,
@@ -57,6 +63,7 @@ from gateway.routes.projects.core import (
     record_activity,
     reserve_task_numbers,
     resolve_visibility_for,
+    seed_order_board,
     status_order_sql,
     status_owner_id,
     update_row,
@@ -233,7 +240,7 @@ TYPES_SQL = (
     " WHERE project_id = CAST(:root AS uuid)"
 )
 GROUP_EXISTS_SQL = (
-    "SELECT 1 FROM org_group WHERE organization_id = CAST(:org AS uuid) AND slug = :slug"
+    "SELECT 1 FROM org_group WHERE organization_id = CAST(:org AS uuid) AND slug = :slug FOR KEY SHARE"
 )
 
 
@@ -515,6 +522,9 @@ async def _write_nodes(
             node_ids[spec.ref] = node_id
             created_nodes.append(node_id)
             root_of[spec.ref] = root_of[spec.parent_ref] if spec.parent_ref else node_id
+            if spec.kind != "space":
+                # A space gets its board from `_seed_root`.
+                await seed_order_board(db, node_id, admin)
             if spec.kind == "space":
                 counts["spaces"] += 1
                 await _seed_root(db, node_id, admin)
@@ -527,6 +537,7 @@ async def _write_nodes(
                         "created_by": admin,
                     },
                 )
+                await _importer_runs_space(db, organization_id, node_id, admin)
                 await record_activity(
                     db,
                     activity_type="system",
@@ -878,9 +889,21 @@ async def target_statuses(
     return lanes, reserved
 
 
+async def _importer_runs_space(
+    db: Any, organization_id: str, node_id: str, admin: str,
+) -> None:
+    """The person who imports is a project admin of the new space (PJM-5, rule
+    11), but not when an admin removed them since the start (PJM-7)."""
+    if project_members_allowed(str(organization_id)) and (
+            gone := await removed_among(db, organization_id, [admin])):
+        raise ImportRefused(REMOVED_REFUSED.format(who=", ".join(gone)))
+    await grant_creator(db, organization_id, node_id, admin)
+
+
 async def _check_grant(db: Any, organization_id: str, grant: str) -> None:
     """A group grant is checked again here: the mapping can change between
-    the apply route's check and this write."""
+    the apply route's check and this write. PJM-6: the row lock waits for a
+    delete of the group, as ``core.assert_grant_group_exists`` does."""
     if not grant.startswith("group:"):
         return
     found = (

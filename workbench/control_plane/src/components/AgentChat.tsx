@@ -19,6 +19,7 @@ import { useAgentChat } from "@/hooks/useAgentChat";
 import type { ArtifactEntry, ChatMessage } from "@/hooks/useAgentChat";
 import type { IntegrationStatus } from "@/app/api/integrations/status/route";
 import type { AgentEntry } from "@/app/api/agent/list/route";
+import { offeredAgents } from "@/lib/offeredAgents";
 import type { UnifiedModel } from "@/app/api/models/all/route";
 import ArtifactViewerModal from "@/components/ArtifactViewerModal";
 import { subscribe as subscribeSidePanel, getOpenDocsForSession, autoOpenGenUI } from "@/lib/sidePanelStore";
@@ -48,6 +49,7 @@ import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/feed";
 import { holdsOnlyBrief } from "@/lib/shell/briefTurn";
 import { announceHelloOnce, isHelloRow } from "@/lib/shell/buddyHello";
+import { useFirstAsks } from "@/lib/shell/useFirstAsks";
 import { useCachedResource } from "@/lib/useCachedResource";
 import { requestFollowUps } from "@/lib/chatFollowUps";
 import { ghostDescription, ghostKey, ghostShown, ghostSuggestion } from "@/lib/chatGhost";
@@ -185,7 +187,7 @@ import { PresenceRail } from "@/components/room/PresenceRail";
 import { useRoom } from "@/hooks/useRoom";
 import { peopleOf } from "@/lib/rooms";
 import { getMessages, getSessions, saveMessages, fetchMessagesFromDb, cacheMessages, isSaveBlocked, type PersistedMessage } from "@/lib/sessions";
-import { hydrateRows } from "@/lib/chatOrder";
+import { hydrateRows, redactionChanged } from "@/lib/chatOrder";
 import { computeContextUsage, activeContextSlice, isCompactionCheckpoint, ringContextWindow } from "@/lib/tokenCount";
 import { serializeReasoning } from "@/lib/chatStream";
 import { useAgentEvents } from "@/lib/agentEvents";
@@ -583,6 +585,8 @@ export default function AgentChat({
   const [thinkMode, setThinkMode] = useState<ThinkMode>("auto");
   const [showAgentMenu, setShowAgentMenu] = useState(false);
   const [agents, setAgents] = useState<AgentEntry[]>(externalAgents ?? []);
+  // RSA-3 row M: a menu draws these. A lookup by name reads `agents`.
+  const offered = useMemo(() => offeredAgents(agents), [agents]);
   // True once the agent list has answered (or the parent passed one). The
   // UI flag reads coverage from it, so nothing is decided before it lands.
   const [agentsKnown, setAgentsKnown] = useState(!!externalAgents);
@@ -896,14 +900,18 @@ export default function AgentChat({
     revalidateOnFocus: false,
   });
   const starterFeedCards = starterFeed.data?.cards;
+  // OB-10: a new member's fixed list is the three asks of their welcome answer.
+  // Undefined while their layout loads, and then no fixed pill shows.
+  const firstAsks = useFirstAsks(starterFeedWanted);
   const starters = useMemo<SuggestionItem[]>(
     () =>
       starterPills({
         chatFirst: starterFeedWanted,
         cards: starterFeedCards,
-        fallback: AGENT_SUGGESTIONS[currentAgentName] ?? DEFAULT_SUGGESTIONS,
+        fallback:
+          firstAsks === undefined ? [] : (firstAsks ?? AGENT_SUGGESTIONS[currentAgentName] ?? DEFAULT_SUGGESTIONS),
       }).map((p) => ({ label: p.label, message: p.message, icon: p.app ? feedAppIcon(p.app) : undefined })),
-    [starterFeedWanted, starterFeedCards, currentAgentName],
+    [starterFeedWanted, starterFeedCards, currentAgentName, firstAsks],
   );
 
   // On mount, fetch the authoritative FULL message history from Postgres and
@@ -957,7 +965,8 @@ export default function AgentChat({
       if (
         remoteTotalLen > localTotalLen ||
         remoteToolCount > localToolCount ||
-        remoteCustomCount > localCustomCount
+        remoteCustomCount > localCustomCount ||
+        redactionChanged(local, remote)
       ) {
         setMessages(hydrated());
       }
@@ -2017,12 +2026,15 @@ export default function AgentChat({
         customEvents: m.customEvents,
         todos: m.todos,
         segments: segmentsForCache(m.segments, m.customEvents),
+        // Without these the notice of a hidden reply opens as a normal reply.
+        redacted: m.redacted,
+        redactedCaps: m.redactedCaps,
       }));
       // Use sendBeacon for reliable delivery during page unload. A beacon
       // cannot see its answer, so it does not go to a session whose saves a
       // 403 stopped (task 5635). The local cache below still keeps the turns.
       const blocked = isSaveBlocked(sessionId);
-      const payload = toSave.map((m) => ({
+      const payload = toSave.filter((m) => !m.redacted).map((m) => ({
         id: m.id,
         role: m.role,
         content: m.content,
@@ -2037,7 +2049,7 @@ export default function AgentChat({
           ? { author_kind: "agent", author_email: m.authorEmail }
           : {}),
       }));
-      if (!blocked) {
+      if (!blocked && payload.length > 0) {
         try {
           navigator.sendBeacon(
             `/api/chat/sessions/${sessionId}/messages`,
@@ -2078,7 +2090,9 @@ export default function AgentChat({
     if (counted === 0) return;
     onActivityRef.current({
       firstUserMessage: firstUser ? wordsOfMessage(firstUser.content) : undefined,
-      lastPreview: lastAssistant?.content,
+      // The notice of a hidden reply is for this reader only, and the preview
+      // belongs to the whole chat.
+      lastPreview: lastAssistant?.redacted ? undefined : lastAssistant?.content,
       messageCount: counted,
     });
   }, [messages]);
@@ -3459,7 +3473,7 @@ export default function AgentChat({
           thread's 48rem), so the name and Share line up with the messages.
           Classic keeps its two full-width rows: the wrapper is `contents`. */}
       {!compact && !phoneChrome && !(headSlot && !isRoom) && (
-      <div data-chat-head="" className="contents glass:mx-auto glass:flex glass:w-full glass:max-w-[50rem] glass:shrink-0 glass:items-center glass:gap-2 glass:px-4">
+      <div data-chat-head="" className="contents glass:mx-auto glass:flex glass:w-full glass:max-w-[50rem] glass:shrink-0 glass:flex-wrap glass:items-center glass:gap-2 glass:px-4">
       <div data-chat-agent-row="" className="flex items-center gap-2 h-9 px-4 border-b border-border bg-card/40 shrink-0 glass:min-w-0 glass:flex-1 glass:px-0 glass:border-transparent glass:bg-transparent glass:h-11">
         <div className={`w-2 h-2 rounded-full shrink-0 ${isRunActive ? "bg-warning motion-safe:animate-pulse" : "bg-success"}`} />
         <AgentAvatar libraryId={agentAvatars[currentAgentName]} size={20} fallback={null} />
@@ -3484,7 +3498,7 @@ export default function AgentChat({
       </div>
       {/* Who is in this conversation, and what it costs the agents. Renders a
           lone Share button while you are alone — see RoomHeader. */}
-        <div data-chat-room-row="" className="shrink-0 border-b border-border bg-card/20 px-4 py-2 glass:border-transparent glass:bg-transparent glass:px-0 glass:py-0">
+        <div data-chat-room-row="" className="shrink-0 border-b border-border bg-card/20 px-4 py-2 glass:min-w-0 glass:max-w-full glass:border-transparent glass:bg-transparent glass:px-0 glass:py-0">
           <RoomHeader room={room} presence={presence} onChanged={refreshRoom} />
         </div>
       </div>
@@ -3983,7 +3997,7 @@ export default function AgentChat({
                   Specialised agents lock you into their session for clean history. */}
               {controls.showAgentSwitch && (
                 <div className="relative">
-                  <button onClick={() => setShowAgentMenu((v) => !v)}
+                  <button type="button" onClick={() => setShowAgentMenu((v) => !v)}
                     className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-secondary hover:text-foreground tech-transition">
                     <span className="w-1.5 h-1.5 rounded-full bg-success shrink-0" />
                     <span className="truncate max-w-[72px] sm:max-w-[90px] font-medium">{currentAgentLabel}</span>
@@ -3992,11 +4006,11 @@ export default function AgentChat({
                   {showAgentMenu && (
                     <div className="absolute bottom-full left-0 mb-1.5 w-64 rounded-lg border border-border bg-popover shadow-xl z-50 py-1 tech-glass-subtle"
                       onMouseLeave={() => setShowAgentMenu(false)}>
-                      {agents.length === 0 ? (
+                      {offered.length === 0 ? (
                         <div className="px-3 py-2 text-xs text-muted-foreground">No agents available</div>
                       ) : (
-                        agents.map((a) => (
-                          <button key={a.name} onClick={() => handleSwitchAgent(a)}
+                        offered.map((a) => (
+                          <button type="button" key={a.name} onClick={() => handleSwitchAgent(a)}
                             className={`w-full text-left px-3 py-1.5 text-xs hover:bg-secondary tech-transition ${a.name === currentAgentName ? "text-foreground bg-secondary/60" : "text-muted-foreground"}`}>
                             <div className="flex items-center justify-between gap-1">
                               <span className="flex items-center gap-1.5 min-w-0">
@@ -4061,6 +4075,7 @@ export default function AgentChat({
                         <div className="max-h-60 overflow-y-auto py-1 scrollbar-thin">
                           {mailboxes!.map((mb) => (
                             <button
+                              type="button"
                               key={mb.id}
                               role="option"
                               aria-selected={mb.id === activeMailboxId}
@@ -4115,7 +4130,7 @@ export default function AgentChat({
                   agent the tier policy covers (WS-45 S3, D90). */}
               {!lockModel && modelPlan.showPicker && (
               <div className="relative">
-                <button onClick={() => setShowModelMenu((v) => !v)}
+                <button type="button" onClick={() => setShowModelMenu((v) => !v)}
                   className="flex items-center gap-1 px-2 py-1 rounded-md hover:bg-secondary hover:text-foreground tech-transition truncate max-w-[110px] sm:max-w-[150px]">
                   <span className="truncate">{currentModelLabel}</span>
                   <span className="text-muted-foreground/50 shrink-0">▾</span>
@@ -4127,7 +4142,7 @@ export default function AgentChat({
                         <div key={group}>
                           <div className="px-3 pt-2 pb-1 text-[9px] text-muted-foreground/60 uppercase tracking-wider font-semibold">{group}</div>
                           {sortedModels.filter((m) => m.group === group).map((m) => (
-                            <button key={m.id}
+                            <button type="button" key={m.id}
                               onClick={() => { setCurrentModel(m.id); setShowModelMenu(false); }}
                               className={`w-full text-left px-3 py-1.5 text-xs tech-transition flex items-center justify-between gap-2 ${m.id === currentModel ? "text-foreground bg-secondary/60" : "text-muted-foreground hover:bg-secondary"}`}>
                               <span className="truncate">{m.label}</span>
@@ -4285,13 +4300,13 @@ export default function AgentChat({
       <>
         <div className="hidden lg:flex lg:shrink-0">
           <PresenceRail room={room} presence={presence} timeline={timeline}
-            availableAgents={agents.map((a) => a.name)}
+            availableAgents={offered.map((a) => a.name)}
             onChanged={refreshRoom} />
         </div>
         {railOpen && (
           <div className="fixed inset-y-0 right-0 z-50 flex w-72 max-w-[85vw] lg:hidden">
             <PresenceRail room={room} presence={presence} timeline={timeline}
-              availableAgents={agents.map((a) => a.name)}
+              availableAgents={offered.map((a) => a.name)}
               onChanged={refreshRoom} onClose={() => setRailOpen(false)} />
           </div>
         )}

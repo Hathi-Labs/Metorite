@@ -2,7 +2,7 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. J2b-2 is built
+Gate: do not build from this row. [SHARE-3a-3](SHARE-3a-3.md) owns the act now
 
 ## What
 

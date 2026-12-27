@@ -181,10 +181,21 @@ export interface FieldDef {
   system?: string | null;
   // D22b-1. The store fills the field on a create: a person with the author, a datetime with the clock.
   fill?: "author" | "created" | null;
+  // SHARE-2a. How sensitive the value is. No level says nothing, and the stored level stays.
+  sensitivity?: "normal" | "personal" | "restricted" | null;
 }
 
 export interface RecordDef {
   tabs: RecordTabName[];
+}
+
+// BRAIN-10a. The most fields of one object that the search by meaning reads.
+export const MAX_SEARCH_FIELDS = 4;
+
+// BRAIN-10a. The opt-in of one object to the search by meaning. `draftProblems.ts` checks it.
+export interface SearchDef {
+  fields: string[];
+  semantic: true;
 }
 
 export interface ObjectDef {
@@ -194,7 +205,7 @@ export interface ObjectDef {
   // The constraints and state machines of the object (C6).
   rules?: Record<string, unknown>[];
   // C8a. The grant of each role: read "all" or { where: "<person field> = $me" },
-  // write "all", and hide. No access means an open object.
+  // write "all", hide, and reveal (SHARE-2a). No access means an open object.
   access?: Record<string, unknown>[] | null;
   // The tabs of the record page of this object (STU-AF5b). No `record` means the defaults of §5.5 rule 3.
   record?: RecordDef | null;
@@ -206,6 +217,8 @@ export interface ObjectDef {
   notes_of?: string | null;
   // STU-CF-R3. At most 8 sample rows for the preview of the Studio IDE: field keys and values, no `id`. Publish and the live door never read them.
   samples?: Array<Record<string, unknown>>;
+  // BRAIN-10a. The search by meaning reads these fields. No `search` means that it reads none.
+  search?: SearchDef | null;
 }
 
 export interface ActionDef {
@@ -536,6 +549,23 @@ export interface ConnectionNeed {
   scopes?: string[] | null;
 }
 
+// STU-ART. One graphic of an app. The bytes live in the gateway store.
+export type AssetKind = "icon" | "illustration" | "banner" | "cover";
+
+export interface AssetRef {
+  stamp: string;
+  kind: AssetKind;
+}
+
+// BRAIN-9a. One object that other apps may read, and the fields that they get. The server
+// holds the check (`_check_exports`): a relation, lines and a file never leave the app.
+// BRAIN-9c. `copy` is true or absent. With it, another app may keep a copy of the fields.
+export interface ExportDef {
+  object: string;
+  fields: string[];
+  copy?: true;
+}
+
 export interface StudioManifest {
   studio: StudioVersion;
   kind?: ManifestKind;
@@ -546,6 +576,8 @@ export interface StudioManifest {
   team?: string | null;
   // STU-LOGO. The stamp of the app logo: 12 hex digits. The bytes live in the gateway store.
   logo?: string | null;
+  // STU-ART. The graphics of the app, by name. No key keeps the stored map.
+  assets?: Record<string, AssetRef> | null;
   // STU-I1a. Each name is `mcp:<server>` or a provider id, once, at most 32.
   // The server holds the check (`_check_connections`), and a missing one
   // makes the install `needs_setup`. STU-I9a: an item is a name, or an object
@@ -555,6 +587,8 @@ export interface StudioManifest {
   roles?: string[];
   objects?: ObjectDef[];
   actions?: ActionDef[];
+  // BRAIN-9a. Absent means that no other app reads a record of this app.
+  exports?: ExportDef[];
   views?: ViewDef[];
   pages?: PageDef[];
   nav?: NavSection[];

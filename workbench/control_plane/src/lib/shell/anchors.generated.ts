@@ -38,6 +38,7 @@ export type GuideAnchorId =
   | "home.app-list"
   | "home.ask"
   | "home.my-day"
+  | "home.get-started"
   | "home.account-menu"
   | "integrations.add"
   | "integrations.onprem";
@@ -210,6 +211,12 @@ export const GENERATED_ANCHORS: readonly GuideAnchor[] = [
     label: "My Day",
     route: "/",
     does: "Shows what needs the member today.",
+  },
+  {
+    id: "home.get-started",
+    label: "Get started steps",
+    route: "/",
+    does: "Lists the setup steps that are left, on My Day.",
   },
   {
     id: "home.account-menu",

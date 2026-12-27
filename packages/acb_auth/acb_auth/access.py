@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterable
 from contextvars import ContextVar
+from dataclasses import dataclass
 
 from acb_common import db_busy, get_logger
 
@@ -1044,8 +1046,9 @@ async def mirror_membership_status(
 # `m.status = 'active'` (`_IDENTITY_LEG_SQL`) — both fail closed on 'invited',
 # which is correct for every OTHER status and wrong only for the person the org
 # explicitly invited and whose sign-in the Console just ADMITTED. So the
-# promotion fires at exactly ONE site — sign-in completion, `routes/signin.py`
-# after `decision.admit` — mirroring where the registry does it, and NEVER on the
+# promotion fires only at sign-in completion, `POST /signin/resolve`, after
+# `decision.admit`: in the route itself, or in `acb_auth.landing` when
+# `SIGNIN_LANDING_ENABLED` is on (SGN-1). One request takes one of the two. It mirrors where the registry does it, and NEVER on the
 # per-request access path (the same farmable-surface argument that keeps the
 # resolve itself off `_with_resolved_access`).
 
@@ -1219,6 +1222,133 @@ async def promote_invited_member(*, email: str) -> None:
         # commit, in every outcome, so the first /auth/me reads the new status.
         # A failed promotion leaves them invited, and the next read says so.
         invalidate(email)
+
+
+# ── The person row of an address, for the landing (SGN-1, task 6614) ─────────
+
+
+@dataclass(frozen=True)
+class PersonRow:
+    """The one ``app_user`` row of an address: the org and the status."""
+
+    org_id: str
+    status: str
+
+
+class PersonReadFailed(RuntimeError):
+    """The person row could not be read. It never means "no row"."""
+
+
+#: The orgs that MAY hold this address, read UNBOUND from the RLS-EXEMPT shadow.
+#: Every status, because the landing must see a paused or a removed person. The
+#: shadow status is not the answer: :data:`_PERSON_STATUS_SQL` reads that.
+_PERSON_ORGS_SQL = """
+    SELECT m.organization_id::text AS org_id
+      FROM user_identity ui
+      JOIN org_membership m ON m.user_id = ui.id
+     WHERE lower(ui.email) = lower(:email)
+     ORDER BY m.organization_id
+"""
+
+#: The status of the address in ONE org, any status. ``app_user`` is RLS-FORCED,
+#: so this runs inside ``tenant_session(org)``. The org is a predicate too.
+_PERSON_STATUS_SQL = """
+    SELECT status
+      FROM app_user
+     WHERE lower(email) = lower(:email)
+       AND organization_id = CAST(:org AS uuid)
+     LIMIT 1
+"""
+
+
+async def read_person_row(email: str) -> PersonRow | None:
+    """The person row of *email*, in any status, or None when none is found.
+
+    ``signin_and_joining.md`` §4.1, the tenant step of the landing.
+
+    ⚠️ **An unbound read of ``app_user`` returns zero rows under FORCE RLS**, so
+    it would read each member as "nobody". This finds the org first, from the
+    RLS-EXEMPT shadow, and then confirms the status inside
+    ``tenant_session(org)``. A shadow row whose org holds no ``app_user`` row (a
+    purge orphan) is not a person row.
+
+    ⚠️ **The shadow is best effort, so its absence is not proof.** When it names
+    no org, this also asks :func:`resolve_identity`, the read that the gate of
+    each request uses. So the landing never says "nobody" about a person whom
+    that gate would let in.
+
+    Raises:
+        PersonReadFailed: a read failed, or two orgs hold the address. A
+            caller must refuse. It must never read this as "no row".
+    """
+    email = (email or "").strip()
+    if not email or "@" not in email:
+        raise PersonReadFailed("no address")
+    try:
+        from sqlalchemy import text
+
+        factory = _get_session_factory()
+        async with factory() as session:
+            orgs = [
+                str(o) for o in (
+                    await session.execute(text(_PERSON_ORGS_SQL), {"email": email})
+                ).scalars().all()
+            ]
+        found = await _person_rows_in(email, orgs)
+        if not found:
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            if gate_org and gate_org not in orgs:
+                found = await _person_rows_in(email, [gate_org])
+    except PersonReadFailed:
+        raise
+    except Exception as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+    if len(found) > 1:
+        # `app_user_email_lower_key` forbids this until rung 5 (PLN-26). Then a
+        # chooser picks the company, and this function never does.
+        raise PersonReadFailed("two organizations hold this address")
+    return found[0] if found else None
+
+
+async def gate_opens(email: str, org_id: str) -> bool:
+    """Would the gate of each request put *email* in *org_id*?
+
+    With ``IDENTITY_CUTOVER`` on, that gate reads the ``org_membership`` shadow
+    and not ``app_user``. One failed mirror then leaves an active member with an
+    ``invited`` shadow, and the landing would open a company that each request
+    refuses. So the landing asks here before it says "open".
+
+    Raises:
+        PersonReadFailed: the read failed. A caller must refuse.
+    """
+    try:
+        if identity_cutover_enabled():
+            _, gate_org = await resolve_identity(email)
+            if identity_read_failed():
+                raise PersonReadFailed("the identity read failed")
+            return gate_org == org_id
+        return await is_active_member(email, org_id, strict=True)
+    except IdentityUnavailable as exc:
+        raise PersonReadFailed(str(exc)[:200]) from exc
+
+
+async def _person_rows_in(email: str, orgs: list[str]) -> list[PersonRow]:
+    """The ``app_user`` row of *email* in each of *orgs*, one bind for each org."""
+    from sqlalchemy import text
+
+    found: list[PersonRow] = []
+    for org_id in orgs:
+        async with tenant_session(org_id) as session:
+            status = (
+                await session.execute(
+                    text(_PERSON_STATUS_SQL), {"email": email, "org": org_id},
+                )
+            ).scalar_one_or_none()
+        if status is not None:
+            found.append(PersonRow(org_id=org_id, status=str(status)))
+    return found
 
 
 # ── Identity shadow: PURGE closure (WS-29 H6 orphan-closure, D48) — DARK ──────
@@ -1791,6 +1921,144 @@ async def resolve_access_in_org(
     ), key, rules)
 
 
+#: The most members of one :func:`members_with_feature` read: one page of names.
+MAX_MEMBERS_AT_ONCE = 50
+
+
+def _access_of_members_sql() -> str:
+    """:data:`_ACCESS_SQL` for many addresses of the BOUND org, with the address
+    in each row. The org is the GUC of the session and never a parameter, so no
+    caller can name another org. An unbound session finds no row."""
+    out = _ACCESS_SQL
+    for old, new in (
+        ("SELECT u.id::text ", "SELECT lower(u.email) AS email,\n           u.id::text "),
+        ("WHERE lower(u.email) = :email\n     LIMIT 1",
+         "WHERE lower(u.email) = ANY(CAST(:emails AS text[]))\n"
+         "       AND u.organization_id ="
+         " CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"),
+    ):
+        if out.count(old) != 1:
+            raise RuntimeError(f"_ACCESS_SQL changed shape. It must hold {old!r} once.")
+        out = out.replace(old, new)
+    return out
+
+
+_ACCESS_OF_MEMBERS_SQL = _access_of_members_sql()
+
+
+async def members_with_feature(
+    session: object, emails: Iterable[str], slug: str,
+) -> frozenset[str]:
+    """Which of *emails* may open the feature *slug* in the org of *session*.
+
+    The batch form of ``resolve_access_in_org(..).can_use_feature(slug)``, for a
+    caller that holds a ``tenant_session(org)`` and must not open one for each
+    member (WS-STU SHARE-3a-1). One read of :data:`_ACCESS_OF_MEMBERS_SQL`, and
+    :func:`build_access` is the only matcher. The answer holds folded addresses.
+    A person with no row in the bound org, or who is not active, is not in it.
+
+    It answers for a FEATURE only. It does not read the integration rules of
+    the org (:func:`_rules_for_row`), which narrow ``integrations:`` alone.
+
+    ⚠️ It is a statement of its own. Under READ COMMITTED it can see a role
+    that is newer than an earlier read of the caller. It is never cached, and
+    it is for a screen that names people. It is no gate for a request.
+
+    An error reaches the caller, because the transaction is then broken too. It
+    never becomes "no access", which would be a false statement about a person.
+    More than :data:`MAX_MEMBERS_AT_ONCE` addresses raise ``ValueError``."""
+    wanted = sorted({e.strip().lower() for e in emails} - {""})
+    if len(wanted) > MAX_MEMBERS_AT_ONCE:
+        raise ValueError(f"at most {MAX_MEMBERS_AT_ONCE} members in one read")
+    if not wanted:
+        return frozenset()
+    from sqlalchemy import text
+
+    rows = (
+        await session.execute(  # type: ignore[attr-defined]
+            text(_ACCESS_OF_MEMBERS_SQL), {"emails": wanted},
+        )
+    ).mappings().all()
+    found = set()
+    for row in rows:
+        split = [str(entry).rpartition("=") for entry in row["overrides"] or []]
+        access = build_access(
+            row["role_permissions"] or [],
+            [(perm, effect) for perm, _, effect in split
+             if perm and effect in ("allow", "deny")],
+            roles=row["roles"] or [],
+            is_active=row["status"] == "active",
+        )
+        if access.can_use_feature(slug):
+            found.add(str(row["email"]))
+    return frozenset(found)
+
+
+_BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+#: What decides the access of each ACTIVE member of the bound org: the ids of the
+#: roles and the overrides, as two ``text[]``, a type that asyncpg knows. Each part is one pass over a table, so
+#: 5,000 members cost no 15,000 lookups.
+_ACCESS_PARTS_SQL = f"""
+    SELECT lower(u.email) AS email, held.roles, own.overrides
+      FROM app_user u
+      LEFT JOIN (SELECT ur.user_id,
+                        array_agg(ur.role_id::text ORDER BY ur.role_id) AS roles
+                   FROM user_role ur GROUP BY ur.user_id) held ON held.user_id = u.id
+      LEFT JOIN (SELECT o.user_id,
+                        array_agg(o.permission || '=' || o.effect
+                                  ORDER BY o.permission, o.effect) AS overrides
+                   FROM user_permission_override o GROUP BY o.user_id) own ON own.user_id = u.id
+     WHERE u.organization_id = {_BOUND_ORG}
+       AND u.status = 'active'
+"""
+
+#: The slug and the permissions of each role that a member of the bound org holds.
+_ROLES_HELD_SQL = f"""
+    SELECT r.id::text AS id, r.slug, array_agg(rp.permission) AS permissions
+      FROM org_role r LEFT JOIN org_role_permission rp ON rp.role_id = r.id
+     WHERE r.id IN (SELECT ur.role_id FROM user_role ur JOIN app_user u ON u.id = ur.user_id
+                     WHERE u.organization_id = {_BOUND_ORG})
+     GROUP BY r.id, r.slug
+"""
+
+
+async def org_with_feature(session: object, slug: str) -> frozenset[str]:
+    """The folded address of EACH active member of the org of *session* who may
+    open the feature *slug* (WS-STU SHARE-1g-1).
+
+    The form of :func:`members_with_feature` for a count over the whole org, and
+    each word of its text holds here: a feature only, a statement of its own, never
+    cached, no gate, and an error reaches the caller. :func:`build_access` is the
+    only matcher. It runs once for each different set of roles and overrides, so
+    the cost follows these sets and not the members. Fence:
+    ``test_access_of_members_r8.py`` compares the two forms."""
+    from sqlalchemy import text
+
+    roles = {r["id"]: r for r in (
+        await session.execute(text(_ROLES_HELD_SQL))  # type: ignore[attr-defined]
+    ).mappings().all()}
+    opens: dict[tuple[tuple[str, ...], tuple[str, ...]], bool] = {}
+    found = set()
+    for row in (
+        await session.execute(text(_ACCESS_PARTS_SQL))  # type: ignore[attr-defined]
+    ).mappings().all():
+        parts = (tuple(row["roles"] or ()), tuple(row["overrides"] or ()))
+        if parts not in opens:
+            held = [roles[i] for i in parts[0] if i in roles]
+            split = [entry.rpartition("=") for entry in parts[1]]
+            opens[parts] = build_access(
+                [p for r in held for p in r["permissions"] if p],
+                [(perm, effect) for perm, _, effect in split
+                 if perm and effect in ("allow", "deny")],
+                roles=[r["slug"] for r in held],
+                is_active=True,
+            ).can_use_feature(slug)
+        if opens[parts]:
+            found.add(str(row["email"]))
+    return frozenset(found)
+
+
 #: The id of the organization with a given slug. ``organization`` carries no
 #: RLS policy (it is the tenant registry itself), so this read needs no bind.
 #: It finds the tenant that :data:`_ORG_OWNER_SQL` must then be bound to.
@@ -1955,11 +2223,21 @@ async def membership_of(email: str | None) -> tuple[str, str] | None:
 
 # ── Shared-session authority (groups_sessions_authority.md §3) ──────────────
 
-#: More per-session subjects than this is a data error, not a room.
+#: A room of more people than this gets no run: each person costs one resolve.
 _MAX_PARTICIPANT_EXPANSION = 200
 
+
+class _RoomTooLarge(ValueError):
+    """The room has more people than :data:`_MAX_PARTICIPANT_EXPANSION`."""
+
+
+#: Who reads the room. A room with the visibility ``org`` is open to every
+#: member of the organization with no participant row, so it adds the ``org``
+#: subject (task 6173). The fold then caps the room as the same row does.
 _PARTICIPANT_SQL = """
 SELECT subject FROM chat_session_participant WHERE session_id = :sid
+UNION
+SELECT 'org' FROM chat_session WHERE id = :sid AND visibility = 'org'
 """
 
 #: Both expansions are scoped to the actor's organization, joined in as `actor`.
@@ -2026,7 +2304,9 @@ async def resolve_session_access(
     * Each member resolves through :func:`resolve_access` (shared 60s cache);
       a suspended member resolves inactive, which zeroes the intersection —
       the room is capped until they are removed, which is the visible act.
-    * Fail-open to actor-only on any lookup error, matching
+    * A room of more people than :data:`_MAX_PARTICIPANT_EXPANSION` holds
+      nothing (task 6173).
+    * Fail-open to actor-only on any other lookup error, matching
       :func:`resolve_access`'s posture: the sharing feature must not become
       a new way for a solo run to lose its authority. (Pre-133 databases land
       here via the missing-table branch.)
@@ -2101,10 +2381,15 @@ async def resolve_session_access(
                 elif "@" in s:
                     emails.add(s.lower())
                 if len(emails) > _MAX_PARTICIPANT_EXPANSION:
-                    raise ValueError(
+                    raise _RoomTooLarge(
                         f"session {session_id!r} expands past "
                         f"{_MAX_PARTICIPANT_EXPANSION} members"
                     )
+    except _RoomTooLarge:
+        # Task 6173: it returned the actor's own access, so the largest rooms
+        # had no cap at all. Nobody resolved these people, so nothing is allowed.
+        _log.warning("session_access_room_too_large", session=session_id)
+        return EffectiveAccess(is_active=False), sorted(emails)
     except Exception as exc:
         message = str(exc).lower()
         if "does not exist" in message or "undefinedtable" in message:

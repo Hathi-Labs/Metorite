@@ -72,8 +72,10 @@ import {
 } from "@/app/build/apps/lib/ccBridge";
 import { useAccess } from "@/components/AccessProvider";
 import { ScreenFactContext } from "@/components/studio/screenFact";
-import { useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
+import { useStudioArtOn, useStudioCodeFirstOn, useStudioFileUploadOn, useStudioMapsOn, useStudioMapsPlaceOn, useStudioMapsRouteOn, useStudioScreenClickWritesOn } from "@/lib/shell/shellPrefs";
 import type { StudioDataDoor } from "@/lib/studio/dataDoor";
+import { newHiddenMemory, noteHidden } from "@/lib/studio/hiddenMemory";
+import type { Rights } from "@/lib/studio/memberCan";
 import { type PickOffer, type PickWords, createFramePicker, openPicker } from "@/lib/studio/filePick";
 import { meOf, type ScreenMe } from "@/lib/studio/screenMe";
 import { frameMarkup, screenIconNames } from "@/lib/studio/frameRuntime";
@@ -114,6 +116,8 @@ export interface CustomScreenProps {
    * `door_refused` and opens no request. Only `CodeScreenCell` passes one.
    */
   onAsk?: ScreenAskHandler;
+  /** SHARE-1f-2. What the member may write. With no `can` (the owner, or the flag off) the frame acts as before. */
+  rights?: Rights;
   /**
    * STU-FILE Q6. The words of the button "Choose a file for <field> in <app>": the name of the app and the
    * label of a field, from the manifest that the page read. Never from the screen.
@@ -144,6 +148,8 @@ interface ScreenJob {
   codeFirst: boolean;
   /** STU-FILE. The org may also upload files (`studio_file_upload`). Off, the SDK has no file method. */
   uploads: boolean;
+  /** STU-ART. The org has the graphics of an app (`studio_art`). Off, the SDK has no `cc.door.asset`. */
+  art: boolean;
   /**
    * STU-MAPS MAPS-1a. The `studio_maps` fact, with the code-first fact. Off: the CSP is `FRAME_CSP`, `cc.maps` is
    * absent, and the compile refuses the two map imports. A flip starts a new compile and a new frame.
@@ -240,7 +246,7 @@ export function withoutVet(door: StudioDataDoor): StudioDataDoor {
   return Object.defineProperty(Object.create(door) as StudioDataDoor, "vet", { value: undefined, enumerable: true });
 }
 
-export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, walkViews = false, pickWords }: CustomScreenProps) {
+export default function CustomScreen({ screenId, files, entry = "index.tsx", door, onNavigate, author = false, onConsoleEvent, onResult, onReady, onRendered, onAsk, rights, walkViews = false, pickWords }: CustomScreenProps) {
   const [nonce, setNonce] = useState(newBridgeNonce);
   const [attempt, setAttempt] = useState(0);
   // STU-CF-R4: a preview door gives its sample member. The real door has none, so the member is the session.
@@ -259,6 +265,9 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const fileUpload = useStudioFileUploadOn();
   // Task 6001: a file upload reaches the outside, so the test view has no picker and no file method.
   const uploads = codeFirst && fileUpload && !isTestDoor(door);
+  // STU-ART: a read of a picture of the app itself, so the test view shows it too.
+  const artFact = useStudioArtOn();
+  const art = codeFirst && artFact;
   // STU-L1e (task 6191): a real click on Save stores a create or an update at once, for an org on
   // STUDIO_SCREEN_CLICK_WRITES_ORGS. A test door writes on memory anyway, so it takes no click path.
   const clickWrites = useStudioScreenClickWritesOn() && !isTestDoor(door);
@@ -270,8 +279,8 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const mapsRoute = maps && mapsRouteFact;
   const mapsPlaceFact = useStudioMapsPlaceOn();
   const mapsPlace = maps && mapsPlaceFact;
-  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walk: walkViews }),
-    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, maps, mapsRoute, mapsPlace, attempt, walkViews]);
+  const job = useMemo<ScreenJob>(() => ({ files, entry, screenId, nonce, me: frameMe, codeFirst, uploads, art, maps, mapsRoute, mapsPlace, attempt, walk: walkViews }),
+    [files, entry, screenId, nonce, frameMe, codeFirst, uploads, art, maps, mapsRoute, mapsPlace, attempt, walkViews]);
   // STU-LAND (task 5554): off the code-first fact the bridge gets the door with no `vet`, so an unknown action takes
   // main's path (the door answers it) and never the loud refusal of STU-CF-R3.
   const bridgeDoor = useMemo(() => (codeFirst ? door : withoutVet(door)), [codeFirst, door]);
@@ -325,15 +334,23 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
   const pickInput = useRef<HTMLInputElement | null>(null);
   const [offer, setOffer] = useState<PickOffer | null>(null);
   const wordsRef = useRef(pickWords);
+  // A ref: a focus read of the package gives a new `can`, and a new dispatcher would start the counts of the frame again.
+  const rightsRef = useRef(rights);
+  // SHARE-1f-2: what the document of the frame could not show. A job makes one document, so only a new job clears it. A new
+  // door makes a new dispatcher, and the document stays with its old records.
+  const hiddenRef = useRef<{ job: ScreenJob | null; seen: ReturnType<typeof newHiddenMemory> }>({ job: null, seen: newHiddenMemory() });
   useEffect(() => {
     navRef.current = onNavigate;
     askRef.current = onAsk;
     wordsRef.current = pickWords;
+    rightsRef.current = rights;
+    noteHidden(hiddenRef.current.seen, rights);
   });
   const frameJob = state.phase === "ready" ? job : null;
   // A layout effect: the dispatcher exists before the srcdoc of the frame can run.
   useLayoutEffect(() => {
     if (!frameJob) return;
+    if (hiddenRef.current.job !== frameJob) hiddenRef.current = { job: frameJob, seen: newHiddenMemory() };
     const ask: ScreenAskHandler | undefined = canAsk
       ? (action, args, gone, clicked) => {
           const handler = askRef.current;
@@ -354,7 +371,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
     // STU-MAPS MAPS-1a D4: the map lane and the credit opener, for an org with the `studio_maps` fact only.
     // STU-MAPS MAPS-2 D6: the route lane, with the `studio_maps_route` fact only. The door of the page answers it.
     // STU-MAPS MAPS-3b D3: the place lane, with the `studio_maps_place` fact only.
-    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute, mapsPlace: frameJob.mapsPlace });
+    const d = screenDispatcher({ door: bridgeDoor, navigate: (href) => navRef.current(href), ask, picker, limits, clickWrites, rights: () => rightsRef.current, hidden: hiddenRef.current.seen, maps: frameJob.maps, mapsRoute: frameJob.mapsRoute, mapsPlace: frameJob.mapsPlace });
     slot.set(d);
     return () => {
       d.dispose();
@@ -490,7 +507,7 @@ export default function CustomScreen({ screenId, files, entry = "index.tsx", doo
       // STU-LAND (task 5554): the CSS of the screen's own classes is for a code-first org. Off, the frame holds the
       // kit CSS only, as on main, so a live screen with a class outside the kit draws as it did.
       const css = job.codeFirst && result.css ? `${runtime.css}\n${result.css}` : runtime.css;
-      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace })
+      const html = buildScreenSdk({ slug: screenId, nonce, me: job.me, codeFirst: job.codeFirst, walk: job.walk, uploads: job.uploads, maps: job.maps, mapsRoute: job.mapsRoute, mapsPlace: job.mapsPlace, art: job.art })
         + frameMarkup([runtime.js, ...vendorJs, result.js], css);
       // MAPS-1a D3: a screen that imports the map part gets its icons too.
       const mapIcons = job.maps && result.vendors.includes("@cc/ui/maps");

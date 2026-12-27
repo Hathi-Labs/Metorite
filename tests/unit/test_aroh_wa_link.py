@@ -820,7 +820,8 @@ def _render_tail() -> str:
 
 
 def _render(
-    tmp: Path, switch: str, wa_link: str, parity: str = "on", armed: bool = True, off_orgs: str = ""
+    tmp: Path, switch: str, wa_link: str, parity: str = "on", armed: bool = True, off_orgs: str = "",
+    bc_orgs: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """The real parity loop and WA block, the real table, the real parity
     guard and the real render of the app env, with a fake wa_link.sh in a
@@ -854,6 +855,7 @@ def _render(
         'md_key() { case "$1" in instance/attributes/aroh-wa-link) printf \'%s\' "$WA_SWITCH" ;; '
         "instance/attributes/aroh-metorite-parity) printf '%s' \"$PARITY\" ;; "
         "instance/attributes/aroh-team-chats-off-orgs) printf '%s' \"$OFF_ORGS\" ;; "
+        "instance/attributes/aroh-bc-connector-orgs) printf '%s' \"$BC_ORGS\" ;; "
         "*) printf '' ;; esac; }\n"
         "org_aliases() { printf ''; }\n"  # task 6417
         "deployment_label() { printf 'aroh-prod'; }\n"
@@ -879,7 +881,7 @@ def _render(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        env={**os.environ, "WA_SWITCH": switch, "PARITY": parity, "OFF_ORGS": off_orgs,
+        env={**os.environ, "WA_SWITCH": switch, "PARITY": parity, "OFF_ORGS": off_orgs, "BC_ORGS": bc_orgs,
              "WA_MARK": str(tmp / "called")},
         timeout=60,
     )
@@ -1006,6 +1008,65 @@ def test_infra_refuses_a_bad_off_list(tmp_path: Path, value: str):
     r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_TEAM_CHATS_OFF_ORGS='{value}'")
     assert r.returncode != 0
     assert "AROH_TEAM_CHATS_OFF_ORGS holds" in r.stderr or "holds a comma" in r.stderr
+
+
+# ── The Business Central connector, one org at a time (task 6632) ──────────
+
+
+@needs_bash4
+@pytest.mark.parametrize(
+    ("listed", "on"),
+    [("none", set()), ("", set()), (ORG_A, {ORG_A}), (f"{ORG_A};{ORG_B}", {ORG_A, ORG_B})],
+)
+def test_only_a_listed_org_pairs_business_central_after_a_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: str, on: set[str]
+):
+    from acb_auth import connector_pairing as cp
+    from acb_common import get_settings
+
+    r, out = _render(tmp_path, "on", _GOOD, bc_orgs=listed)
+    assert r.returncode == 0, r.stderr
+    env = dict(ln.split("=", 1) for ln in _read(out / ".env").splitlines()
+               if ln.startswith(("BC_CONNECTOR_ORGS=", "LINK_CONNECTOR_ORGS=")))
+    assert env["LINK_CONNECTOR_ORGS"] == "*"
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    try:
+        for org in (ORG_A, ORG_B):
+            assert cp.bc_connector_allowed(org) is (org in on)
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()
+
+
+@needs_bash4
+@pytest.mark.parametrize("value", ["*", "not-an-org", f"{ORG_A};*"])
+def test_a_bad_bc_list_stops_the_render_and_infra(tmp_path: Path, value: str):
+    r, out = _render(tmp_path, "on", _GOOD, bc_orgs=value)
+    assert r.returncode != 0
+    assert "aroh-bc-connector-orgs holds" in r.stderr
+    assert not (out / ".env").exists()
+    r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_BC_CONNECTOR_ORGS='{value}'")
+    assert r.returncode != 0
+    assert "AROH_BC_CONNECTOR_ORGS holds" in r.stderr
+
+
+@needs_bash4
+@pytest.mark.parametrize(("line", "want"), [("", "none"), (ORG_A, ORG_A), (f"{ORG_A};{ORG_B}", f"{ORG_A};{ORG_B}")])
+def test_infra_always_writes_the_bc_list(tmp_path: Path, line: str, want: str):
+    r = _infra_plan(tmp_path, "gcp.prod.conf", f"AROH_BC_CONNECTOR_ORGS='{line}'")
+    assert r.returncode == 0, r.stderr
+    assert f"aroh-bc-connector-orgs={want}" in r.stdout.replace("\\", "")
+
+
+def test_no_overlay_writes_the_bc_list():
+    """An overlay line wins over the template, so it would open another org."""
+    from scripts import aroh_parity_snapshot as snapshot
+
+    assert snapshot.classify("BC_CONNECTOR_ORGS", "*")[0] == "skip"
+    for overlay in (GCP / "parity").glob("*.env"):
+        assert "BC_CONNECTOR_ORGS" not in _code(_read(overlay)), overlay.name
 
 
 def test_the_parity_snapshot_never_writes_the_off_list():

@@ -14,6 +14,8 @@ export const rupees = (paise: number) => formatMoney({ minor: paise, currency: "
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 interface EditorProps {
+  /** True while a write runs: a text that is typed then is lost when the write ends. */
+  busy: boolean;
   form: RequestForm;
   /** True for a sample: the editor says that nothing is saved. */
   sample: boolean;
@@ -42,7 +44,7 @@ const errorProps = (id: string, error?: string) =>
   error ? { "aria-invalid": true as const, "aria-describedby": `${id}-error` } : {};
 
 /** The editor of one request: what and why, the items with an estimate, and the quotes of each vendor. */
-export function RequestEditor({ form, sample, problems, today, onChange }: EditorProps) {
+export function RequestEditor({ form, sample, busy, problems, today, onChange }: EditorProps) {
   const set = <K extends keyof RequestForm>(key: K, value: RequestForm[K]) => onChange({ ...form, [key]: value });
   const setItem = (key: string, patch: Partial<ItemForm>) =>
     onChange({ ...form, items: form.items.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
@@ -52,7 +54,7 @@ export function RequestEditor({ form, sample, problems, today, onChange }: Edito
   const lowest = lowestQuote(form, today);
 
   return (
-    <div className="@container flex flex-col gap-4">
+    <fieldset disabled={busy} className="@container m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
       {sample ? (
         <Alert icon="Info">
           <div className="flex flex-col gap-0.5">
@@ -172,7 +174,7 @@ export function RequestEditor({ form, sample, problems, today, onChange }: Edito
           </div>
         </CardContent>
       </Card>
-    </div>
+    </fieldset>
   );
 }
 

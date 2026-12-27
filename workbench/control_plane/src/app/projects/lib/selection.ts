@@ -27,6 +27,7 @@ import {
 } from "@/lib/selection";
 
 import type { TaskRow } from "./api";
+import { ASSIGN_ADD_REFUSED } from "./assignees";
 import { type BulkFlagAction, bulkFlagPatch } from "./matrix";
 import { type Filters } from "./grouping";
 
@@ -157,7 +158,15 @@ export function describeOutcome(outcome: BulkOutcome): string {
   if (missing) parts.push(`${missing} not available`);
 
   if (outcome.failed.length) parts.push(`${outcome.failed.length} failed`);
-  return `${parts.join(", ")}.`;
+  // PJM-4: the one refusal that the member can act on, in the picker's words.
+  const refused = outcome.failed.some((f) => f.reason.includes(ASSIGN_ADD_REFUSED));
+  return `${parts.join(", ")}.${refused ? ` ${ASSIGN_ADD_REFUSED}.` : ""}`;
+}
+
+/** The one project of these tasks, or null when they span projects (PJM-4). */
+export function soleProject(rows: readonly { project_id: string }[]): string | null {
+  const ids = new Set(rows.map((r) => r.project_id));
+  return ids.size === 1 ? [...ids][0] : null;
 }
 
 /** Filters that would make the current selection meaningless if re-applied. */

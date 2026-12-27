@@ -588,7 +588,30 @@ describe("the logo of an app (STU-LOGO)", () => {
   });
   it("waits longer for the picture of a logo than for any other call", () => {
     const src = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
-    expect(src).toMatch(/method === "POST" && isLogoPath\(path\) \? 780_000 : 60_000/);
+    expect(src).toMatch(/method === "POST" && isPicturePost\(path\) \? 780_000 : 60_000/);
+  });
+});
+
+describe("the graphics of an app (STU-ART)", () => {
+  const PATH = ["packages", "p", "assets", "urgent"];
+  const URL_ = "http://x/api/studio/packages/p/assets/urgent";
+  it("sends the bytes of a PUT as they are", async () => {
+    const bytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+    await PUT(req(`${URL_}?kind=icon`, { method: "PUT", body: bytes }), ctx(PATH));
+    expect(new Uint8Array(seen[0].init.body as ArrayBuffer)).toEqual(bytes);
+  });
+  it("passes a WebP answer through with the cache rule of the gateway", async () => {
+    reply = () => new Response(new Uint8Array([1, 2]), { status: 200, headers: { "Content-Type": "image/webp", "Cache-Control": "private, no-cache", "Set-Cookie": "x=1" } });
+    const res = await GET(req(URL_), ctx(PATH));
+    expect(res.headers.get("Content-Type")).toBe("image/webp");
+    expect(res.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+  });
+  it("answers art_pending when the fetch of a generate gives up after it was sent", async () => {
+    reply = () => { throw new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); };
+    const res = await POST(req(URL_, { method: "POST", body: "{}" }), ctx(PATH));
+    expect(res.status).toBe(504);
+    expect((await res.json()).detail.code).toBe("art_pending");
   });
 });
 

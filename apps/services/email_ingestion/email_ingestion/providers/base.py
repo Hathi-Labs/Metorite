@@ -807,7 +807,18 @@ class EmailMessage:
     # its label-name map existed) silently erased every label the rule engine had
     # applied on the next re-sync — and since ``rules_processed_at`` was already
     # stamped, the rules never re-applied them. See persist._ON_CONFLICT_UPDATE.
+    # Task 6640: False too when one label of the mail has an id that Gmail does
+    # not list, when the list answer was empty, and when an Outlook item has no
+    # ``categories`` key.
     categories_authoritative: bool = False
+    # The user label ids of the mail that the label list does not name, while it
+    # names others. Then the read can still ADD a label to a stored mail, and it
+    # removes none (``scheduler._add_named_labels``, task 6640).
+    unnamed_labels: set[str] = field(default_factory=set)
+    # The label names that the PROVIDER added and took since its last read, as
+    # ``(added, taken)``. The scheduler writes it on a stored mail before the
+    # label learner runs. None means that nobody judged this mail.
+    label_moves: tuple[set[str], set[str]] | None = None
     # Best unsubscribe target parsed from the List-Unsubscribe header (https
     # one-click preferred, else mailto:). Powers bulk unsubscribe.
     unsubscribe_link: str | None = None
@@ -992,6 +1003,12 @@ class BaseEmailProvider(ABC):
     #: import, passes it to ``import_window.sync_floor``. The default is the
     #: floor of a mailbox with no chosen window.
     window_max_days: int = CEILING_DAYS
+
+    #: The floor that the last :meth:`import_batches` really read to, when it
+    #: is not the ``since`` that the call gave (WS-17 EM-T6g). Only a provider
+    #: that clamps its floor again sets it, such as IMAP. The end of an import
+    #: writes the later of the two (``scheduler._run_import``).
+    import_floor: datetime | None = None
 
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
@@ -1304,6 +1321,21 @@ class BaseEmailProvider(ABC):
         """
         return []
 
+    def label_name(self, label_id: str) -> str | None:
+        """The name of one entry of ``EmailMessage.labels``, with no call. The
+        entry is the name itself, except for Gmail."""
+        return label_id
+
+    async def labels_listed_now(self, label_ids: set[str]) -> dict[str, str]:
+        """``{label id: name}`` of those *label_ids* that the mailbox still
+        lists, from ONE read of its list now (task 6640).
+
+        ``{}`` when the provider has no list or gave no honest answer. The
+        scheduler asks after a sync in which a label went, so an answer from a
+        cache would be wrong here. It never raises.
+        """
+        return {}
+
     async def set_labels(
         self,
         provider_message_id: str,
@@ -1315,6 +1347,16 @@ class BaseEmailProvider(ABC):
         Default is a no-op so providers without labels degrade gracefully.
         """
         return None
+
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """The label names that the message wears at the provider NOW, or None
+        when the provider says that the message does not exist. Any other
+        failure raises.
+
+        The sweep of refused labels asks this before it writes (task 6501), so
+        it never writes over a label that the member set in the mail client.
+        The default is for a provider with no labels: none are worn."""
+        return set()
 
     # True only where fetch_label_assignments below is really implemented.
     # Callers MUST branch on this rather than on an empty result: "{}" from a

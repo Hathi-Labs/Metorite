@@ -338,11 +338,12 @@ async def test_a_grant_can_be_created_through_the_api(
     project = db.seed_project(name="Sales", subject=None)
 
     # The fake does not model ``org_group``. The route refuses a group that
-    # does not exist (WS-64 OP-6b fix round 1), so the one read says it does.
-    async def _groups(_db, _org):
-        return [{"slug": "sales", "display_name": "Sales"}]
+    # does not exist (WS-64 OP-6b fix round 1), so the check says it does. Its
+    # read and its lock run on Postgres in `test_project_roles_end_r8.py`.
+    async def _exists(_db, _org, _subject):
+        return None
 
-    monkeypatch.setattr(pm_core, "org_groups", _groups)
+    monkeypatch.setattr(pm_tree, "assert_grant_group_exists", _exists)
 
     created = await pm_tree.create_grant(
         str(project.id), pm_tree.GrantIn(subject="group:sales"), user=OWNER,

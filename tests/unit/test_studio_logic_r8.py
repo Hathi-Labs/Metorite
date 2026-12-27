@@ -46,6 +46,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from acb_auth import direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import Viewer
@@ -57,7 +58,6 @@ from gateway.studio.logic import apply as logic_apply
 from ingestion import event_hooks
 from sqlalchemy import text
 
-from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -70,6 +70,7 @@ from tests.unit.test_studio_action_door_r8 import (
     _run,
     _user,
 )
+from tests.unit.test_studio_draft_live_r8 import go_live
 from tests.unit.test_studio_logic import EchoInput, _echo
 from tests.unit.test_studio_package_viewer_r8 import (
     OPS,
@@ -380,7 +381,9 @@ def test_r8_a_signed_direct_call_of_a_viewer_is_read_only_and_the_module_runs_0_
 
 
 async def pdoor_preview(org: str, email: str, pid: str, body: Any) -> tuple[int, Any]:
-    request = _Request(body, path=f"/studio/apps/{pid}/actions/echo", query={"preview": "1"})
+    path = f"/studio/apps/{pid}/actions/echo"
+    request = _Request(body, path=path, query={"preview": "1"}, headers={
+        direct_proof.HEADER: direct_proof.sign(DIRECT_KEY, email, "POST", path)})
     token = bind_tenant(org)
     try:
         return 200, await invoke.invoke_action(pid, "echo", request=request,
@@ -408,7 +411,7 @@ def test_r8_a_preview_leaves_zero_rows_and_sends_zero_events_and_a_live_batch_se
     event_hooks.register_event_sink(sink)
     try:
         before, history = _count(w, w.obj), _changes(w, w.obj)
-        status, got = _run(w, lambda: _door(w.a, ANA, w.pkg, body, signed=False,
+        status, got = _run(w, lambda: _door(w.a, ANA, w.pkg, body,
                                             query={"preview": "1"}))
         assert status == 200, got
         assert got["preview"] is True and got["simulated"]["uses"] == "logic:test_echo"

@@ -53,6 +53,7 @@ The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import uuid
 from datetime import datetime
@@ -377,7 +378,9 @@ def armed(monkeypatch, world):
         invalidate_access()
 
 
+@functools.cache
 def _gateway() -> FastAPI:
+    """One app for the file. It holds no state, and to build its routes takes seconds."""
     from gateway.routes.projects import router as projects_router
 
     app = FastAPI(dependencies=[require_authenticated(public=frozenset())])

@@ -587,6 +587,11 @@ def _forgew4_answers(call: dict) -> Any:
                         "client_name": "Claude Code", "box": "metorite-home"}}
     if path == f"/projects/agent-runs/{SESSION_RUN_ID}/activities" and method == "POST":
         return {"created": True, "run": {"id": SESSION_RUN_ID, "status": "stopping"}}
+    if path.endswith("/lost-jobs"):
+        # FORGE-10b: one agent of the machine stopped, and a press starts it again.
+        return ({"jobs": [{"run_id": SESSION_RUN_ID, "task_id": UUID, "task_number": 7,
+                           "title": "Fix the extruder"}]} if method == "GET"
+                else {"starts": [{"run_id": OTHER}], "left": 0})
     return None
 
 
@@ -1073,6 +1078,8 @@ _WRITES: dict[str, list[dict[str, Any]]] = {
         {"instruction": "Build it", "new_task_title": "Fix the extruder", "project": UUID},
     ],
     "stop_agent": [{"run_id": SESSION_RUN_ID}],
+    # FORGE-10b: the agents of the one machine that stopped.
+    "restart_agents": [{}, {"place": "metorite-home"}],
     # SW-121c: the member names one admin, and ends one record, one card each.
     "add_answer_stand_in": [{"stand_in": "Ravi"}],
     "remove_answer_stand_in": [{"record_id": STAND_IN_ID}],

@@ -23,7 +23,7 @@
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
-import { callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
+import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
 /** What a step does. Drives the icon on the trail's axis. */
 export type StepKind = "read" | "edit" | "search" | "run" | "delegate" | "think" | "other";
@@ -300,6 +300,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   studio_view_manage: { kind: "edit", verb: V.change, object: "a view of the app" },
   studio_check_look: { kind: "run", verb: V.check, object: "how the app looks" },
   studio_logo: { kind: "edit", verb: V.create, object: "the app logo" },
+  studio_image: { kind: "edit", verb: V.create, object: "a graphic of the app" },
   // PAR-9 (task 3950): the Custom Apps of the App Workshop, noun-first names too.
   custom_app_read: { kind: "read", verb: V.read, object: "a custom app" },
   custom_app_save: { kind: "edit", verb: V.save, object: "a custom app" },
@@ -782,6 +783,9 @@ export function describeToolStep(
       if (notApproved(event.result)) {
         return { kind: "other", status: "done", label: didNotLabel(doneLabel, bare) };
       }
+      // BRAIN-F1: a 202 opened a card, so the write asked and did not fail.
+      const asked = status === "done" ? askedResult(event.result) : null;
+      if (asked) return { kind: "other", status: "done", label: askedLabel(doneLabel, bare, asked.state) };
       if (callFailed(event.result, status)) {
         return { kind: named.kind === "read" ? "read" : "other", status: "failed", label: couldNotLabel(doneLabel, bare) };
       }

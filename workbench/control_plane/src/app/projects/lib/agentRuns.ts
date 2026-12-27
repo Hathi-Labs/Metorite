@@ -40,6 +40,7 @@ import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
 import type { HostSource } from "./agentPlace";
+import { STOPPED_COPY } from "./stoppedAgents";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -250,6 +251,8 @@ export interface AgentRun {
   ended_at?: string | null;
   external_link?: string | null;
   last_activity_at?: string | null;
+  /** The newest act of an AGENT. FORGE-10c: a new one tells that a stopped agent is back. */
+  last_agent_activity_at?: string | null;
   /**
    * The open elicitation, if any. ASSUMED key name: the spec says "the open
    * elicitation" and names no key, so both spellings are read.
@@ -298,6 +301,14 @@ export interface AgentRun {
    * step is the agent's own: draw it as text and nothing else.
    */
   plan?: AgentPlanStep[] | null;
+  /**
+   * FORGE-STEER (task 6527). How to reach the live session. The key is there
+   * only for the run's own member, while `FORGE_STEER_ORGS` holds the
+   * organization. Read it through `reachOf`.
+   */
+  reach?: unknown;
+  /** FORGE-STEER. That member's newest message to the run, with its state. */
+  steers?: unknown;
   /** The connection that the run was asked on. Display data only. */
   connection_id?: string | null;
   /** The box that the run runs on, from the server's record. Display data only. */
@@ -501,6 +512,9 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   if (!("paused_resets_at" in fresh)) delete next.paused_resets_at;
   // SW-64b: a fresh run with no `steer_unread` key drops the held line too.
   if (!("steer_unread" in fresh)) delete next.steer_unread;
+  // FORGE-STEER: the same for the two keys of a flag that can go off.
+  if (!("reach" in fresh)) delete next.reach;
+  if (!("steers" in fresh)) delete next.steers;
   return next;
 }
 
@@ -860,6 +874,11 @@ export interface AgentPillFacts {
    * `ASK_AGAIN_TEXT`, neither "Needs you" nor "Waiting for <name>".
    */
   gone?: boolean;
+  /**
+   * FORGE-10c. The run panel read that the agent of this run stopped before it
+   * finished (`isStopped`). The open state of the run is then old.
+   */
+  stopped?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -923,6 +942,8 @@ export function agentPillText(
   facts: AgentPillFacts = {},
 ): AgentPillText {
   const client = clientName(facts.clientVia);
+  // Before the note: the last words of a stopped agent say that it works.
+  if (facts.stopped === true) return { text: `${client} stopped`, title: STOPPED_COPY.one(client) };
   const member = firstName(facts.memberEmail, facts.labels);
   const answer = pillText(state, facts, client, member);
   // The agent's newest line is the better hover than a sentence about the

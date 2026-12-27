@@ -219,7 +219,7 @@ describe("the dialog's note on the exceptions", () => {
 describe("the member who may not edit", () => {
   it("is told where the statuses come from and who to ask", () => {
     expect(readOnlyLine(read({ owner_name: "Client Projects" }))).toBe(
-      "Statuses come from Client Projects. Changing them needs the projects:settings:write permission. Ask an organization admin.",
+      "Statuses come from Client Projects. You cannot change them here. Ask a project admin or an organization admin.",
     );
   });
 });

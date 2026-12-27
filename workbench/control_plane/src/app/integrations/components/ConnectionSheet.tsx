@@ -26,6 +26,7 @@
  * draws nothing new while the used-by route is dark.
  */
 
+import Link from "next/link";
 import { useState } from "react";
 
 import Icon from "@/components/Icon";
@@ -45,7 +46,6 @@ import {
   mcpDescription,
   mcpName,
   detailRows,
-  approvalLine,
   errorMessage,
   lastSyncLabel,
   mcpDown,
@@ -59,17 +59,19 @@ import {
   tickSwitch,
   type Connection,
   type McpSwitches,
+  type NumberNote,
 } from "../lib/connections";
 import { Textarea } from "@/components/ui/Input";
 
-import { ASK_ADMIN_LINE, RECONNECT_LABEL, SALESFORCE_PROVIDER, reconnectOffer, usedBy } from "../lib/apiConnect";
+import { SALESFORCE_PROVIDER, usedBy } from "../lib/apiConnect";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, actOffer, hasConsent, rowAct, sourceName } from "../lib/connectionActs";
 import { USERS_UNREAD_LINE, hasUsersList, usedByView, usersUnknown, type ConnectionUsers, type UsersStatus } from "../lib/usedBy";
 
 import { linkStateLine } from "../lib/connectorLink";
 import { companiesNote } from "../lib/connectorPairing";
 import { AlwaysConfirmField, ReadOnlyKeyField } from "./AddMcpModal";
 import { UsedBySection } from "./ApiConnect";
-import { ConnectionState, HealthLine } from "./ConnectionList";
+import { ActChip, ConnectionState, HealthLine } from "./ConnectionList";
 import LinkTroublePanel from "./LinkTroublePanel";
 import SalesforceMirror from "./SalesforceMirror";
 
@@ -176,6 +178,13 @@ export interface SheetBodyProps {
   chat?: { brief: PanelRead<McpBrief>; use: PanelRead<McpUse> } | null;
   /** LCJ-6: the admin adds another office. Set only while the link flag is on. */
   onAddOffice?: () => void;
+  /**
+   * WS-20 WA-C4b: open the token dialog of a company WhatsApp number. Set only
+   * for a marked number and a person who may connect it (`companyNumberToReconnect`).
+   */
+  onNumberReconnect?: () => void;
+  /** WS-20 WA-C4b: the way back of a marked number with no button for this viewer. */
+  numberNote?: NumberNote | null;
 }
 
 /** LCJ-6: the two link-row acts. Own component, so the note state is a hook of its own. */
@@ -229,13 +238,15 @@ export function SheetBody({
   reconnecting,
   chat,
   onAddOffice,
+  onNumberReconnect,
+  numberNote,
 }: SheetBodyProps) {
   const plan = panelPlan(row, canManage, viewer);
   const switches = row.kind === "mcp" && heldPair ? heldPair : mcpSwitches(row);
   const switchLocked = !onSwitches || savingSwitches;
-  const offer = reconnectOffer(row, canManage);
-  const approve = approvalLine(row);
-  const error = approve ? "" : errorMessage(row.last_error) || testStateLine(row);
+  const offer = actOffer(row, canManage);
+  const act = rowAct(row);
+  const error = act ? "" : errorMessage(row.last_error) || testStateLine(row);
   // IN-10a: a registry or MCP row lists what uses it, from the route. While
   // the route is dark, an API connection keeps its line of API-5.
   const uses = usersUnknown(row, usersStatus)
@@ -252,8 +263,12 @@ export function SheetBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
       <div className="flex items-center gap-2">
-        <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
-        <span className="text-xs text-muted-foreground">{row.provider}</span>
+        {act?.chip ? (
+          <ActChip chip={act.chip} />
+        ) : (
+          <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
+        )}
+        <span className="text-xs text-muted-foreground">{sourceName(row.provider)}</span>
       </div>
       {/* CSY-12: the chat's view of the server, beside its Test button. */}
       <HealthLine row={row} now={now} />
@@ -268,9 +283,9 @@ export function SheetBody({
           {linkStateLine(row, now)}
         </p>
       ) : null}
-      {approve ? (
-        <p className="text-xs text-muted-foreground" data-approve-again="">
-          {approve}
+      {act?.line ? (
+        <p className="break-words text-xs text-muted-foreground" data-act-line="">
+          {act.line}
         </p>
       ) : null}
       {error ? (
@@ -328,7 +343,19 @@ export function SheetBody({
       {row.kind === "mcp" && canManage && chat && mcpName(row) ? (
         <McpModelSection name={mcpName(row) ?? ""} label={row.label} canManage={canManage} />
       ) : null}
-      {plan.memberNote ? (
+      {numberNote ? (
+        <p className="break-words rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground" data-number-note="">
+          {numberNote.before}
+          {numberNote.link.href ? (
+            <Link href={numberNote.link.href} className="text-primary hover:underline">
+              {numberNote.link.label}
+            </Link>
+          ) : (
+            numberNote.link.label
+          )}
+          {numberNote.after}
+        </p>
+      ) : plan.memberNote ? (
         <p className="rounded-lg bg-secondary px-3 py-2 text-xs text-muted-foreground">{plan.memberNote}</p>
       ) : null}
       {offer === "ask" ? (
@@ -339,7 +366,15 @@ export function SheetBody({
         {offer === "button" ? (
           <Button variant="primary" size="sm" icon="LogIn" loading={reconnecting} disabled={reconnecting}
             onClick={onApiReconnect} data-api-reconnect="button">
-            {RECONNECT_LABEL}
+            {act?.label}
+          </Button>
+        ) : null}
+        {act?.kind === "manage" && canManage && onApiReconnect && hasConsent(row.provider) ? (
+          // Nothing asks for it. It replaces the sign-in, for example before a
+          // secret ends, and the old one works until the new one is proven.
+          <Button variant="secondary" size="sm" icon="RefreshCw" loading={reconnecting} disabled={reconnecting}
+            onClick={onApiReconnect} data-api-renew="">
+            Sign in again
           </Button>
         ) : null}
         {plan.connect && onConnect ? (
@@ -352,6 +387,11 @@ export function SheetBody({
             data-mcp-connect={plan.connect}
           >
             {CONNECT_LABEL[plan.connect]}
+          </Button>
+        ) : null}
+        {onNumberReconnect ? (
+          <Button variant="primary" size="sm" icon="RefreshCw" onClick={onNumberReconnect} data-number-reconnect="">
+            {RECONNECT_LABEL}
           </Button>
         ) : null}
         {!offer && plan.reconnect && plan.reconnectHref ? (

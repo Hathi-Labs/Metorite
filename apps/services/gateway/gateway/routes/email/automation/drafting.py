@@ -4,10 +4,11 @@ style + learned-edit capture, and the draft/save endpoints."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
@@ -84,6 +85,7 @@ from gateway.routes.email.draft_body import (
     read_live_draft,
 )
 from gateway.routes.email.mailbox_access import mailbox_ids_sql
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.email.memory_purge import writable_memory_scope
 from gateway.routes.email.provider_errors import gmail_draft_error
 from gateway.routes.email.quoting import split_quoted_text
@@ -104,6 +106,7 @@ from gateway.routes.email.transport.send import (
     load_artifact_attachments,
     reply_row_match,
 )
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -116,8 +119,8 @@ async def _account_forms(db: Any, account_id: str) -> SignatureForms:
     draft paths that don't already hold it via _load_assistant_about.
 
     WS-17 SG-2 (D-EM-66): the resolver gives them. A failed read gives no
-    signature, as main did. SG-5a: each backstop, seal and strip takes its
-    form from :func:`draft_form`."""
+    signature, as main did. Each backstop takes its form from
+    :func:`draft_form`, and each seal and strip from :func:`held_form`."""
     try:
         return await signature_forms(db, account_id)
     except Exception:  # noqa: BLE001 — a draft save must not fail on settings
@@ -125,33 +128,61 @@ async def _account_forms(db: Any, account_id: str) -> SignatureForms:
 
 
 def draft_form(
-    forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+    forms: SignatureForms, body_text: str | None, kind: str | None, *,
+    spaced: bool = False,
 ) -> str:
-    """THE form of a stored draft: the one that its send adds, its backstop
-    adds and its seals and strips remove (WS-17 SG-5a, §23.3.6 decision 9).
+    """THE form that a draft of *kind* carries: its writer adds it, and
+    ``/drafts/send`` adds it (WS-17 SG-5b part 2, §23.3.6 decision 1).
 
-    A draft row records its kind (``draft_kind``), but no code reads it until
-    SG-5b part 2, so the kind is ``new``.
-    ``SignatureForms.for_body`` keeps a form that the text holds, so a draft
-    that holds the compact form keeps it. ``/drafts/send``,
-    ``GET /drafts/seal`` and ``held_card.seal_of`` each call this with the
-    stored text, so one draft gets one seal digest. Otherwise a chat-card
-    send of a compact reply answers 409. With ``rendered`` False the form is
-    ``forms.of("new")``, the signature of main.
+    *kind* is ``new``, ``reply`` or ``forward``, from the writer or from the
+    ``draft_kind`` of the row. NULL reads as ``new`` (decision 7).
+    ``SignatureForms.for_body`` keeps a form that the text holds, so an old
+    draft with the full form gets no second signature. ``""`` means that the
+    draft carries none (``reply_mode`` ``none``). With the flag off, or no
+    row, it is the signature of main for each kind.
 
     ``spaced`` (task 6469) is True under ``EMAIL_DRAFT_STALE_BODY_ORGS``:
     *body_text* is a live read of the draft (``_live_draft_row``), or the
-    stored text of an IMAP draft. The send and the two seals pass it alike, so
-    the digest of a card stays equal to the digest of its send."""
-    return forms.for_body("new", body_text, spaced=spaced)
+    stored text of an IMAP draft."""
+    return forms.for_body(kind or "new", body_text, spaced=spaced)
 
 
-def _signed_draft(forms: SignatureForms, body: str, *, spaced: bool = False) -> str:
+def held_form(
+    forms: SignatureForms, body_text: str | None, *, spaced: bool = False,
+    seal: bool = False,
+) -> str:
+    """THE form that a seal or a strip takes out of a text: the one that the
+    text holds, whatever the kind of the draft (WS-17 SG-5b part 2).
+
+    ``/drafts/send``, ``GET /drafts/seal`` and ``held_card.seal_of`` each
+    call this with the stored text, so one draft gets one seal digest
+    (§23.3.6 decision 9). It takes no kind on purpose. The kind and the
+    ``reply_mode`` say what a send ADDS, and they are no part of the text that
+    a card showed. So a card, or a schedule, from before a change of either
+    keeps its digest, and its send does not answer 409. It gives the form that
+    each seal took before SG-5b part 2.
+
+    The strips compare two texts of one draft (:func:`_fold_own`). A compact,
+    a full and an unsigned text fold the same, and so does a copy with other
+    white space, so a draft does not read as edited because of its signature.
+    A name inside a sentence is a word of the member, and it stays in the fold.
+    ``spaced`` is the keyword of :func:`draft_form`.
+
+    ``seal`` True is for the three seals (task 6608). A digest that a card or
+    a schedule holds took out the first match of the form, also a name inside
+    a sentence. So each seal keeps that rule, and an old digest still sends.
+    The rule is for the digest only, and never for what a send adds."""
+    return forms.for_body("new", body_text, spaced=spaced, in_sentence=seal)
+
+
+def _signed_draft(
+    forms: SignatureForms, body: str, kind: str | None, *, spaced: bool = False,
+) -> str:
     """The backstop of a draft write: ``body`` with :func:`draft_form` under
     the new text and above the quote. A body that holds the form comes back
     unchanged. A rendered form counts only above the quote (SG-5a).
     ``spaced`` is the keyword of ``build_signed_bodies`` (task 6416)."""
-    return append_signature_text(draft_form(forms, body, spaced=spaced), body,
+    return append_signature_text(draft_form(forms, body, kind, spaced=spaced), body,
                                  above_quote=forms.rendered, spaced=spaced)
 
 
@@ -489,6 +520,10 @@ async def _fetch_reply_memories(
     GLOBAL memories are injected separately via the enriched `about`."""
     sender = (email.get("from") or "").strip().lower()
     domain = sender.split("@")[-1] if "@" in sender else ""
+    if domain in CONSUMER_DOMAINS:
+        # A DOMAIN memory of a free mail host came from one other person. Rows
+        # stored before the list grew stay, so the read leaves them out.
+        domain = ""
     content = f"{email.get('subject', '')} {email.get('body', '')}".lower()[:2000]
     try:
         rows = (await db.execute(text(
@@ -553,7 +588,9 @@ def _live_draft_text(msg: Any) -> str:
     return body or html_to_text(getattr(msg, "body_html", "") or "")
 
 
-async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
+async def _cleanup_thread_drafts(
+    account_id: str, thread_id: str, sent_id: str | None = None,
+) -> None:
     """Trash the draft that Metorite left in a thread, after a reply is sent
     — e.g. a DRAFT_EMAIL draft a rule created, which the user never sent
     because they composed their own reply. Best-effort background task.
@@ -580,6 +617,10 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
     ⚠️ Both send routes add this task BEFORE ``_learn_from_sent``, because
     that task deletes the AI record. Starlette runs the tasks in order.
+
+    ⚠️ *sent_id* is the draft that just went out. Its row can still be here when
+    the database dropped after the send (task 6754). It is a sent mail now, and
+    this task never trashes it.
 
     🔴 No provider call runs inside a database block (round 2). Block R reads
     and closes. Then each provider call (authenticate, the live read, the
@@ -616,8 +657,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
 
             def _fold(body: str) -> str:
                 # SG-5a: each text drops the form that it holds.
-                return _normalize_text(
-                    strip_signature_text(draft_form(forms, body), body or ""))
+                return _fold_own(forms, body)
 
             wrote = {_fold(r.draft_text) for r in records
                      if (r.draft_text or "").strip()}
@@ -629,6 +669,7 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
                 "WHERE account_id = :aid AND thread_id = :tid "
                 "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft')"
             ), {"aid": account_id, "tid": thread_id})).fetchall()
+            rows = [r for r in rows if str(r.id) != str(sent_id)]
             candidates = [r for r in rows if _fold(r.body_text) in wrote]
             # Round 2: no draft of the thread holds the template text any
             # more, so the member sent the template draft (or removed it).
@@ -686,6 +727,31 @@ async def _cleanup_thread_drafts(account_id: str, thread_id: str) -> None:
         _log.warning("email.cleanup_thread_drafts_failed", error=str(exc)[:160])
 
 
+async def look_at_thread_draft(
+    db: Any, account_id: str, thread_id: str,
+) -> tuple[str, Any | None]:
+    """The verdict of :func:`_resolve_existing_thread_draft` and the row of the
+    draft. It changes nothing, and a failed read raises."""
+    row = (await db.execute(text(
+        "SELECT id, provider_message_id, internet_message_id, body_text "
+        "FROM email_messages "
+        "WHERE account_id = :aid AND thread_id = :tid "
+        "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft') "
+        "ORDER BY updated_at DESC NULLS LAST, received_at DESC LIMIT 1"
+    ), {"aid": account_id, "tid": thread_id})).fetchone()
+    if not row:
+        return "none", None
+    orig = (await db.execute(text(
+        "SELECT draft_text FROM email_ai_drafts "
+        "WHERE account_id = :aid AND thread_id = :tid"
+    ), {"aid": account_id, "tid": thread_id})).fetchone()
+    original = (orig.draft_text if orig else "") or ""
+    same = original and _normalize_text(
+        row.body_text or "") == _normalize_text(original)
+    # A user-edited (or unknown) draft: preserve it, and do not duplicate it.
+    return ("replace" if same else "keep"), row
+
+
 async def _resolve_existing_thread_draft(
     db: Any, provider: Any, account_id: str, thread_id: str,
     *, trash: bool = True,
@@ -711,36 +777,24 @@ async def _resolve_existing_thread_draft(
     if not thread_id or not account_id:
         return "none"
     try:
-        row = (await db.execute(text(
-            "SELECT id, provider_message_id, internet_message_id, body_text "
-            "FROM email_messages "
-            "WHERE account_id = :aid AND thread_id = :tid "
-            "AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft') "
-            "ORDER BY updated_at DESC NULLS LAST, received_at DESC LIMIT 1"
-        ), {"aid": account_id, "tid": thread_id})).fetchone()
-        if not row:
-            return "none"
-        orig = (await db.execute(text(
-            "SELECT draft_text FROM email_ai_drafts "
-            "WHERE account_id = :aid AND thread_id = :tid"
-        ), {"aid": account_id, "tid": thread_id})).fetchone()
-        original = (orig.draft_text if orig else "") or ""
-        if original and _normalize_text(row.body_text or "") == \
-                _normalize_text(original):
-            if not trash:
-                return "replace"
-            try:  # task 4100: the draft's own Message-ID, never the thread id
-                await trash_checked(provider, row.provider_message_id,
-                                    row.internet_message_id)
-            except Exception:  # noqa: BLE001 — a stuck draft shouldn't abort
-                pass
-            await db.execute(text(
-                "DELETE FROM email_messages WHERE id = :id"), {"id": row.id})
-            return "replace"
-        return "keep"  # user-edited (or unknown) → preserve, don't duplicate
+        verdict, row = await look_at_thread_draft(db, account_id, thread_id)
+        if verdict != "replace" or not trash:
+            return verdict
+        await trash_old_draft(provider, row)
+        await db.execute(text(
+            "DELETE FROM email_messages WHERE id = :id"), {"id": row.id})
+        return "replace"
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.resolve_existing_draft_failed", error=str(exc)[:160])
         return "none"
+
+
+async def trash_old_draft(provider: Any, row: Any) -> None:
+    """Trash the draft *row* at the provider. A stuck draft stops nothing. The
+    check takes its own Message-ID, never the thread id (task 4100)."""
+    with suppress(Exception):
+        await trash_checked(
+            provider, row.provider_message_id, row.internet_message_id)
 
 
 async def _store_ai_draft(
@@ -772,13 +826,6 @@ async def _store_ai_draft(
             await db.commit()
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.store_ai_draft_failed", error=str(exc)[:160])
-
-
-_PUBLIC_EMAIL_DOMAINS = frozenset({
-    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
-    "yahoo.com", "icloud.com", "me.com", "aol.com", "proton.me",
-    "protonmail.com", "gmx.com", "mail.com", "msn.com",
-})
 
 
 async def _llm_extract_reply_memories(
@@ -859,7 +906,7 @@ def _resolve_memory_scope(
     if scope == "SENDER":
         return ("SENDER", sender_email) if sender_email else ("GLOBAL", "")
     if scope == "DOMAIN":
-        if domain and domain not in _PUBLIC_EMAIL_DOMAINS:
+        if domain and domain not in CONSUMER_DOMAINS:
             return ("DOMAIN", domain)
         return ("SENDER", sender_email) if sender_email else ("GLOBAL", "")
     if scope == "TOPIC":
@@ -898,11 +945,13 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
             # never leaks into learned prefs.
             # SG-5a: each side drops the form that it holds.
             forms = await _account_forms(db, account_id)
+            # Task 6661: the text before the strip, for the second compare.
+            sent_new = sent_text
             # Task 6457: a sent text can be a live read of a draft, with the
             # signature in the spacing of such a read.
             spaced = draft_stale_body_on()
             sent_text = strip_signature_text(
-                draft_form(forms, sent_text, spaced=spaced), sent_text, spaced=spaced)
+                held_form(forms, sent_text, spaced=spaced), sent_text, spaced=spaced)
             row = (await db.execute(text(
                 "SELECT draft_text FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
@@ -911,13 +960,20 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 return
             drafted = row.draft_text or ""
             original = strip_signature_text(
-                draft_form(forms, drafted, spaced=spaced), drafted, spaced=spaced)
+                held_form(forms, drafted, spaced=spaced), drafted, spaced=spaced)
             await db.execute(text(
                 "DELETE FROM email_ai_drafts "
                 "WHERE account_id = :aid AND thread_id = :tid"
             ), {"aid": account_id, "tid": thread_id})
+        # Task 6661: a line end at the signature name makes it read as a
+        # signature in one text only, so the two strips differ. `_fold_own`
+        # folds the white space BEFORE its strip, for a form of ONE line only,
+        # and it takes no `spaced`. So the first compare stays: its `spaced`
+        # strips cover a form of two or more lines in a live read. The model
+        # never gets the folded text.
         if not original.strip() or \
-                _normalize_text(original) == _normalize_text(sent_text):
+                _normalize_text(original) == _normalize_text(sent_text) or \
+                _fold_own(forms, drafted) == _fold_own(forms, sent_new):
             return  # unchanged → nothing to learn
 
         async with _tenant_session() as db:
@@ -940,7 +996,7 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 incoming, original, sent_text)
             if not memories:
                 return
-            stored: list[str] = []
+            shared = ""  # the first memory that holds for each correspondent
             for m in memories:
                 scope_type, scope_value = _resolve_memory_scope(
                     m["scope"], m["topic"], sender_email, domain)
@@ -955,36 +1011,42 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 ), {"aid": account_id, "p": m["content"], "k": m["kind"],
                     "st": scope_type, "sv": scope_value,
                     "ev": m["kind"] == "PREFERENCE"})
-                stored.append(m["content"])
-            # Also remember the strongest memory in Mem0 — scoped to THIS
-            # account (email_memory_scope) so future drafting retrieval on this
-            # inbox sees it and other inboxes don't. Surfaces during the
-            # drafter's remember() pass.
-            try:
-                async with _savepoint(db):
-                    urow = (await db.execute(text(
-                        "SELECT user_id FROM email_accounts WHERE id = :aid"
-                    ), {"aid": account_id})).fetchone()
-                # EM-G11f2 item 2: no owner means the mailbox is gone, and a
-                # "default" key is one that no purge finds. So skip the write.
-                scope = writable_memory_scope(
-                    (urow.user_id if urow else None) or "", account_id,
-                    "reply_preference")
-                if scope is not None:
-                    from acb_memory import add_memories_background  # noqa: PLC0415
-                    await add_memories_background(
-                        scope,
-                        [{"role": "assistant",
-                          "content": f"Email reply preference: {stored[0]}"}],
-                        agent_id="email",
-                    )
-            except Exception:  # noqa: BLE001
-                pass
+                if scope_type == "GLOBAL":
+                    shared = shared or m["content"]
+            # Also remember one GLOBAL memory in Mem0 — scoped to THIS account
+            # (email_memory_scope) so future drafting retrieval on this inbox
+            # sees it and other inboxes don't. Surfaces during the drafter's
+            # remember() pass. Task 6903: no other scope goes there. The text
+            # in Mem0 names no scope, and the drafter finds it by meaning for
+            # ANY sender. `_fetch_reply_memories` reads the SENDER, DOMAIN and
+            # TOPIC rows from the table by their scope.
+            if shared:
+                try:
+                    async with _savepoint(db):
+                        urow = (await db.execute(text(
+                            "SELECT user_id FROM email_accounts WHERE id = :aid"
+                        ), {"aid": account_id})).fetchone()
+                    # EM-G11f2 item 2: no owner means the mailbox is gone, and
+                    # a "default" key is one that no purge finds. So skip the
+                    # write.
+                    scope = writable_memory_scope(
+                        (urow.user_id if urow else None) or "", account_id,
+                        "reply_preference")
+                    if scope is not None:
+                        from acb_memory import add_memories_background  # noqa: PLC0415
+                        await add_memories_background(
+                            scope,
+                            [{"role": "assistant",
+                              "content": f"Email reply preference: {shared}"}],
+                            agent_id="email",
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
             # Regenerate the learned writing style once enough new evidence
             # accrued.
             await _maybe_refresh_learned_style(db, account_id)
         _log.info("email.learned_memories", account_id=account_id,
-                  count=len(stored))
+                  count=len(memories))
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.learn_from_sent_failed", error=str(exc)[:160])
 
@@ -2277,6 +2339,48 @@ def _consult_no_egress(user_email: str) -> Iterator[None]:
         yield
 
 
+#: RSA-3 row A: the pack that answers for each agent of :data:`_CONSULT_AGENTS`.
+_CONSULT_PACK_OF: dict[str, str] = {
+    "crm-assistant": "crm-records", "projects-assistant": "projects",
+}
+
+
+async def _run_consult(agent: str, question: str, user_email: str) -> str:
+    """The answer of one consult, or "" (RSA-3 row A, task 4551).
+
+    For an organization on ``SPECIALISTS_RETIRED_ORGS`` the one assistant answers,
+    with the read tools of one pack (``orchestrator.consult``). When that run cannot
+    start, such as in a covered organization, the specialist answers as before. The
+    tenant is the bound one. The member is *user_email*: the member who drafts, or the
+    owner of the mailbox in a background job (R5). EM-G11d (UMCC): the question comes from mail text, so each path runs with
+    H-236's no_egress."""
+    from acb_common.db import current_tenant
+    from acb_skills import tool_packs
+    from orchestrator.executor import run_agent  # noqa: PLC0415
+
+    # R5: the org of the request or of the rule run, bound by the server
+    # (task 6833). Read here: a slot holds the leaf call only.
+    org = current_tenant()
+    if tool_packs.specialists_retired_on(org):
+        from orchestrator import consult  # noqa: PLC0415
+
+        try:
+            async with llm_slot():
+                return await consult.run_consult(
+                    (_CONSULT_PACK_OF[agent],), question, member=user_email)
+        except consult.ConsultUnavailable as exc:
+            _log.info("email.draft_consult_kept_specialist", agent=agent,
+                      reason=str(exc)[:160])
+    with _consult_no_egress(user_email):
+        async with llm_slot():
+            res = await run_agent(
+                agent, {"message": question, "user_email": user_email},
+                organization_id=org)
+    if not isinstance(res, dict):
+        return ""
+    return str(res.get("answer") or res.get("result") or "")
+
+
 async def _orchestrate_draft(
     email: dict[str, str], about: str, signature: str, user_email: str,
     *, max_agents: int = 2, agent_timeout: float = 90.0, instructions: str = "",
@@ -2363,27 +2467,19 @@ async def _orchestrate_draft(
     # _draft_consult_plan; most emails come back with an empty plan).
     if plan:
         try:
-            from orchestrator.executor import run_agent  # noqa: PLC0415
+            import orchestrator.executor  # noqa: F401, PLC0415
             for item in plan[:max_agents]:
                 await _emit_activity(
                     on_activity, kind="consult", status="start",
                     agent=item["agent"], question=item["question"])
                 try:
-                    # EM-T4b: one permit for the consult, the leaf call. The
-                    # bound sits outside the slot, so the slot holds the leaf
-                    # and nothing else, and the wait for a permit counts
-                    # inside the bound (review round 1, finding A).
-                    # EM-G11d (UMCC): the question comes from mail text, so
-                    # the consult runs with H-236's no_egress.
-                    with _consult_no_egress(user_email):
-                        async with asyncio.timeout(agent_timeout), llm_slot():
-                            res = await run_agent(
-                                item["agent"],
-                                {"message": item["question"], "user_email": user_email},
-                            )
-                    ans = ""
-                    if isinstance(res, dict):
-                        ans = str(res.get("answer") or res.get("result") or "")
+                    # EM-T4b: one permit for the consult, the leaf call, which
+                    # `_run_consult` takes. The bound sits outside the slot, so
+                    # the slot holds the leaf and nothing else, and the wait for
+                    # a permit counts inside the bound (review round 1, finding A).
+                    async with asyncio.timeout(agent_timeout):
+                        ans = await _run_consult(
+                            item["agent"], item["question"], user_email)
                     if ans.strip():
                         context_parts.append(
                             f"From the {item['agent']} agent "
@@ -2509,7 +2605,8 @@ async def _fill_reply_side(
 class _PhasedReply:
     """The reply context of ``_compose_assist_run`` in phases, so no session
     is open across the provider, the embed or the model (WS-17 EM-T17 PR-A1,
-    ``email_app_master_plan.md`` §17.3.7).
+    ``email_app_master_plan.md`` §17.3.7). The reply draft of the rules job
+    uses it too (``rule_draft.SplitDraft``, §10.4.6).
 
     1. Block 1: ``_build_reply_context(..., phased=self)`` reads the target
        row, self, the domains, the files, the thread and the sender examples.
@@ -2535,13 +2632,14 @@ class _PhasedReply:
         return ((fetched or getattr(self.row, "body_text", None) or "").strip()
                 or getattr(self.row, "snippet", None) or "")
 
-    async def fetch_and_embed(self) -> None:
+    async def fetch_and_embed(self, *, bound_s: float | None = None) -> None:
         """Step 2, with NO session open. Each part ends at SIDE_STEP_BOUND_S
-        and then gives nothing, so the draft goes on with the stored body."""
+        and then gives nothing, so the draft goes on with the stored body. A
+        rule draft gives the fetch its own ``bound_s``: no member waits."""
         if self.row is None:
             return
         if self.fetch is not None:
-            await self.fetch.fetch(bound_s=SIDE_STEP_BOUND_S)
+            await self.fetch.fetch(bound_s=bound_s or SIDE_STEP_BOUND_S)
         self.email["body"] = self.body()
         self.qvec = await _side_step(
             _embed_for_fewshot(self.row.subject, self.email["body"]),
@@ -2592,7 +2690,7 @@ async def _build_reply_context(
     memories and the few-shot examples here, and the voice profile and the
     signature that the caller loads for ``account_id``.
 
-    ``phased`` is for compose-assist only (EM-T17 PR-A1). The call is then
+    ``phased`` is for compose-assist and the rules job (EM-T17 PR-A1). The call is then
     block 1 of :class:`_PhasedReply`: it loads the provider in place of the
     hydrate, and it returns before the reads that need the body. With no
     ``phased``, one session runs each step, as before."""
@@ -2729,7 +2827,7 @@ async def draft_reply_smart(
         files = await load_draft_files(db, req.message_id, user)
         email["_files"] = files
         # Rank the KB by relevance to THIS message, not recency (3.5).
-        about, signature = await _load_assistant_about(
+        about, forms = await _load_assistant_about(
             db, req.account_id,
             query=f"{email.get('subject', '')} {email.get('body', '')}")
         # Synchronous request → keep the orchestration budget under the proxy
@@ -2738,7 +2836,7 @@ async def draft_reply_smart(
         # stored choice changes it (D-EM-61).
         try:
             draft = await _agent_draft_reply(
-                email, about, signature, user.email or "",
+                email, about, forms.of("reply"), user.email or "",
                 max_agents=1, agent_timeout=18.0, follow_up=req.follow_up,
                 model=EMAIL_TASK_TIERS["compose"], account_id=req.account_id,
                 interactive_fallback=True, extra_instructions=req.instruction,
@@ -2763,8 +2861,8 @@ async def draft_reply_smart(
         # The signature lives IN the draft body, so the provider draft shows it
         # upstream (Gmail/Outlook) too — it used to be added only at send time,
         # leaving synced drafts looking unsigned. Idempotent; send re-signing
-        # dedups against this same text.
-        draft = append_signature_text(signature, draft)
+        # dedups against this same text. SG-5b: the form of a reply.
+        draft = _signed_draft(forms, draft, "reply")
 
         created = False
         kept_draft = False
@@ -2850,6 +2948,11 @@ class ComposeAssistRequest(BaseModel):
     to: list[str] | None = None
     cc: list[str] | None = None     # forward: the people who are copied
     subject: str = ""
+    # SG-5c (``email_app_master_plan.md`` §23.3.6 answer e): the signature of
+    # the result. It is not ``mode``, because a reply from another mailbox is
+    # new mail to the server (decision 8). None reads as ``new``: a browser tab
+    # from before the release, and ``edit_draft`` of the chat.
+    kind: Literal["new", "reply", "forward"] | None = None
 
 
 #: The prompt text around the parts that ``plan_draft`` fits: the lines that
@@ -2890,9 +2993,13 @@ class _ComposeStep:
         await _emit_activity(
             on_activity, kind="stage", id="context", status="start")
         # Rank the KB by what's being composed, not recency (3.5).
-        self.about, self.signature = await _load_assistant_about(
+        self.about, forms = await _load_assistant_about(
             db, req.account_id,
             query=f"{req.subject or ''} {req.body or ''}")
+        # The form that the text in the composer holds, so the strips below
+        # find it and the result carries it again, once. A text with none gets
+        # the form of the kind, and "" in ``none`` mode (SG-5c).
+        self.signature = draft_form(forms, req.body, req.kind)
         # Reply/forward: load the FULL reply context (the message being replied
         # to + thread + direction/recipients) via the ONE shared builder — the
         # same one /draft-reply uses — in its phased form. This is what was
@@ -3341,6 +3448,25 @@ async def compose_assist_stream(
     )
 
 
+async def _put_sign_kind(
+    db: Any, req: DraftUpsertRequest, forms: SignatureForms,
+) -> str | None:
+    """The kind that the backstop of ``PUT /email/drafts`` signs with: the
+    kind of the request, else the ``draft_kind`` of the row (SG-5b part 2,
+    §23.3.6 answer a). The caller has checked the mailbox.
+
+    While each kind has the full form, the kind changes nothing, so no read
+    runs. That holds with the flag off and with no row, as on main."""
+    kind = _put_draft_kind(req)
+    if kind is not None or forms.reply_mode == "full":
+        return kind
+    row = (await db.execute(text(
+        "SELECT draft_kind FROM email_messages WHERE id = :id AND account_id = :aid"
+        " AND LOWER(folder) IN ('drafts', 'draft')"
+    ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
+    return row.draft_kind if row else None
+
+
 def _put_draft_kind(req: DraftUpsertRequest) -> str | None:
     """The ``draft_kind`` that one ``PUT /email/drafts`` writes (SG-5b).
 
@@ -3386,7 +3512,7 @@ async def _upsert_local_draft(
 
     ``kind`` is ``new``, ``reply`` or ``forward``, and it has no default, so
     each caller names it (SG-5b, §23.3.6 decision 4). None keeps the stored
-    kind. No code reads the column yet. Fences:
+    kind. The backstop of the PUT and ``/drafts/send`` read it. Fences:
     ``tests/unit/test_email_draft_kind_r8.py`` and
     ``tests/unit/test_email_draft_kind_calls.py``."""
     if kind is not None and kind not in SIGNATURE_KINDS:
@@ -3700,14 +3826,17 @@ _CHAT_RECORD_SQL = (
     " WHERE account_id = :aid AND thread_id = :tid")
 
 
-def _fold_draft(sig: str, body: str) -> str:
-    """A draft body, less the signature, with its whitespace folded."""
-    return _normalize_text(strip_signature_text(sig, body or ""))
+def _fold_draft(sig: str, body: str, *, seal: bool = False) -> str:
+    """A draft body, less the signature, with its whitespace folded.
+    ``seal`` is the keyword of :func:`held_form`. A compare of drafts folds the
+    white space before the strip too (``folded``), and a seal never does."""
+    return _normalize_text(
+        strip_signature_text(sig, body or "", in_sentence=seal, folded=not seal))
 
 
 def _fold_own(forms: SignatureForms, body: str | None) -> str:
     """:func:`_fold_draft` of a text, less the form that it holds (SG-5a)."""
-    return _fold_draft(draft_form(forms, body), body or "")
+    return _fold_draft(held_form(forms, body), body or "")
 
 
 async def chat_draft_record(db: Any, account_id: str, thread_id: str | None) -> list[str]:
@@ -4029,8 +4158,8 @@ class DraftUpsertRequest(BaseModel):
     # the save of before, so the Email app's composer does not change.
     expect_digest: str | None = Field(default=None, max_length=64)
     # SG-5b (``email_app_master_plan.md`` §23.3.6 decision 6): what the draft
-    # is. ``_put_draft_kind`` gives the kind of a save that names none. It
-    # changes the stored ``draft_kind`` only, never the signature.
+    # is. ``_put_draft_kind`` gives the kind of a save that names none. The
+    # backstop signs with it (``_put_sign_kind``).
     kind: Literal["new", "reply", "forward"] | None = None
 
 
@@ -4219,6 +4348,24 @@ def _markdown_draft_text(req: DraftUpsertRequest) -> tuple[DraftUpsertRequest, d
     return req, ({"formatting": FORMATTING_TEXT_ONLY} if lost else {})
 
 
+async def _pasted_files(
+    req: DraftUpsertRequest, user: UserContext, mail_ids: list[str],
+) -> list[dict[str, Any]]:
+    """The pasted files of a draft save, read with NO session open (EM-T4a-4).
+
+    The two checks of the save run first, in a short block, so a refused save
+    reads no file. :func:`upsert_draft` runs both again in its main block,
+    because the draft can change during the read."""
+    from gateway.routes.email.transport.attachments import owned_attachment_files
+
+    async with _tenant_session() as db:
+        await _assert_account_owner(
+            db, req.account_id, user.email or "anonymous", level="send")
+        if req.draft_id and req.expect_digest:
+            await _refuse_changed_draft(db, req)
+    return await owned_attachment_files(user, mail_ids)
+
+
 @router.put("/drafts")
 async def upsert_draft(
     req: DraftUpsertRequest,
@@ -4235,6 +4382,12 @@ async def upsert_draft(
     if req.from_chat:
         req = _chat_draft_text(req)
     req, formatting = _markdown_draft_text(req)
+    # Task 5785: `email-attachment:<id>` entries are pasted references to
+    # attachments of the member's own mail (the owned fetch of the download).
+    from gateway.routes.email.transport.attachments import split_email_attachment_refs
+
+    mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
+    pasted = await _pasted_files(req, user, mail_ids) if mail_ids else []
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
         if req.draft_id and req.expect_digest:
@@ -4247,15 +4400,13 @@ async def upsert_draft(
         # Task 6416 fix round 7: a save that keeps the body is the narrowed
         # held send, whose text is a live read. Under the flag its dedupe
         # reads the signature in the forms of such a read.
-        # The keyword goes only when it is True, so a flag-off call is
-        # main's two-argument call (test fakes of _signed_draft take two).
         spaced = bool(
             req.keep_body
             and draft_stale_body_on(getattr(user, "organization_id", None)))
         forms = await _account_forms(db, req.account_id)
-        body = (
-            _signed_draft(forms, req.body, spaced=True) if spaced
-            else _signed_draft(forms, req.body))
+        # SG-5b: the kind of the draft picks the form.
+        body = _signed_draft(
+            forms, req.body, await _put_sign_kind(db, req, forms), spaced=spaced)
         if req.from_chat:
             # §21 fix round 3: the signature can carry NBSP or a line-end
             # space ("-- "). A chat draft keeps none, so its send is clean.
@@ -4271,16 +4422,8 @@ async def upsert_draft(
             cc = [c for c in (req.cc or []) if c]
             bcc = [b for b in (req.bcc or []) if b]
             subject = req.subject or ""
-            # Task 5785: `email-attachment:<id>` entries are pasted references to
-            # attachments of the member's own mail (the owned fetch of the download).
-            from gateway.routes.email.transport.attachments import (
-                owned_attachment_files,
-                split_email_attachment_refs,
-            )
-
-            mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
             atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
-            atts = atts + await owned_attachment_files(db, user, mail_ids)
+            atts = atts + pasted
             _refuse_files_no_draft_holds(provider, atts)
             thread_id: str | None = None
             # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
@@ -4571,7 +4714,7 @@ async def draft_text_seal(
     """The seal of a draft's text: its subject, its stored text, and its live
     text at the provider. THE one rule (§21 fix round 1, P1-b).
 
-    Each part is folded as ``_fold_draft`` folds it (the signature out, the
+    Each part is folded as ``_fold_draft`` folds it for a seal (the signature out, the
     whitespace and the case folded), so a sync that only reflows text keeps
     the seal. Any edit of a word changes it. A failed or slow read of the
     provider raises, and the caller sends nothing.
@@ -4589,8 +4732,9 @@ async def draft_text_seal(
         live = await asyncio.wait_for(
             provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
     check_draft_text(_live_draft_text(live))
-    parts = (_normalize_text(str(subject or "")), _fold_draft(signature, str(body_text or "")),
-             _fold_draft(signature, _live_draft_text(live)))
+    parts = (_normalize_text(str(subject or "")),
+             _fold_draft(signature, str(body_text or ""), seal=True),
+             _fold_draft(signature, _live_draft_text(live), seal=True))
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -4748,7 +4892,7 @@ async def draft_seal(
         ), {"id": draft_id, "aid": account_id})).fetchone()
         if not drow:
             raise HTTPException(status_code=404, detail="Draft not found")
-        # SG-5a decision 9: the form of the send, from the one helper.
+        # SG-5a decision 9: the seal of the send, from the one helper.
         forms = await _account_forms(db, account_id)
         async with provider_session(
             db, user.email or "anonymous", account_id=account_id,
@@ -4760,7 +4904,7 @@ async def draft_seal(
                 detail=DRAFT_TEXT_READ_FAILED_DETAIL)
             # Task 6457: by the flag, as at the send. An IMAP draft makes no
             # live read, and its chat save changed the spacing too.
-            signature = draft_form(forms, drow.body_text, spaced=draft_stale_body_on(
+            signature = held_form(forms, drow.body_text, seal=True, spaced=draft_stale_body_on(
                 getattr(user, "organization_id", None)))
             try:
                 seal = await draft_text_seal(sess.provider, drow.provider_message_id,
@@ -4816,7 +4960,21 @@ async def _note_draft_send(user: UserContext, drow: Any) -> None:
     await sent_mark.note_send(org, user.email or "", subject=drow.subject or "", **people)
 
 
+#: The delete of the local row of a draft that went out.
+DROP_DRAFT_SQL = "DELETE FROM email_messages WHERE id = :id"
+
+
+async def _drop_sent_draft(req: DraftSendRequest) -> None:
+    """The same delete in its own session, after the first one was lost. The
+    route proved the owner of the mailbox before the send."""
+    async with _tenant_session() as db:
+        await db.execute(
+            text(DROP_DRAFT_SQL + " AND account_id = :aid"),
+            {"id": req.draft_id, "aid": req.account_id})
+
+
 @router.post("/drafts/send")
+@keeps_the_send
 async def send_draft_endpoint(
     req: DraftSendRequest,
     background: BackgroundTasks,
@@ -4832,7 +4990,7 @@ async def send_draft_endpoint(
         drow = (await db.execute(text(
             "SELECT provider_message_id, subject, to_addresses, cc_addresses,"
             " bcc_addresses, body_text, thread_id, internet_message_id,"
-            " thread_refs"
+            " thread_refs, draft_kind"
             " FROM email_messages WHERE id = :id AND account_id = :aid"
             " AND LOWER(folder) IN ('drafts', 'draft')"
         ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
@@ -4864,26 +5022,34 @@ async def send_draft_endpoint(
             # without an update/send-draft primitive (IMAP) fall back to a
             # thread-aware fresh send.
             from gateway.routes.email.signature import build_signed_bodies  # noqa: PLC0415
-            # WS-17 SG-2 (D-EM-66): the resolver gives the signature. The
-            # send does not read the ``draft_kind`` of the row until SG-5b
-            # part 2, so it asks for ``new``, as each draft path does. SG-5a:
-            # the send keeps the form that the text holds above the quote, and
-            # the seal check, the two seal routes and the signing all use this
-            # one form (``draft_form``, decision 9).
+            # WS-17 SG-2 (D-EM-66): the resolver gives the signature. SG-5b:
+            # the ``draft_kind`` of the row picks the form, and NULL reads as
+            # ``new``. A form that the text holds above the quote stays
+            # (``draft_form``). In ``none`` mode a reply gets no signature, so
+            # it goes as it is. The seal check takes no kind (``held_form``,
+            # decision 9), as the two seal routes.
             forms = await signature_forms(db, req.account_id)
+            kind = getattr(drow, "draft_kind", None)
             # Task 6416: a signed send writes the text of the row over the
             # provider draft, and a chat card checks it. So the text is read
             # live first. An unsigned send with no card writes no body.
+            # Task 6457: ``spaced`` is by the flag and not by ``live``. An IMAP
+            # draft makes no live read, and its chat save changed the spacing
+            # too. The skip asks with the same ``spaced`` as the signature
+            # below. Else it skips the read of a draft that the send rewrites,
+            # and the stored text goes over an edit of the mail app.
+            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
             drow, live = await _live_draft_row(
                 provider, drow, getattr(user, "organization_id", None),
                 detail=DRAFT_BODY_UNREAD_DETAIL,
-                skip=req.expect is None and not draft_form(forms, drow.body_text).strip())
-            # Task 6457: by the flag and not by ``live``. An IMAP draft makes
-            # no live read, and its chat save changed the spacing too.
-            spaced = draft_stale_body_on(getattr(user, "organization_id", None))
-            signature = draft_form(forms, drow.body_text, spaced=spaced)
+                skip=(req.expect is None
+                      and not draft_form(
+                          forms, drow.body_text, kind, spaced=spaced).strip()))
+            signature = draft_form(forms, drow.body_text, kind, spaced=spaced)
             if req.expect is not None:
-                await _check_chat_send(provider, drow, req.expect, signature, live=live)
+                await _check_chat_send(
+                    provider, drow, req.expect,
+                    held_form(forms, drow.body_text, spaced=spaced, seal=True), live=live)
             # Each To, Cc and Bcc address of the row (EM-G3a review round 1,
             # F1 and F2). Gmail rebuilds the whole draft on the signing
             # update, and Outlook PATCHes each list that it gets.
@@ -4974,11 +5140,28 @@ async def send_draft_endpoint(
                         await provider.send_draft(drow.provider_message_id)
                 except NotImplementedError:
                     await _send_new_and_trash()
+            # Task 6754: from here the mail has gone. The delete of the row can
+            # run again, because a draft that stays invites a second send.
+            took({"sent": True}, functools.partial(_drop_sent_draft, req))
+            # Reply complete: learn from the sent body and move the thread out of
+            # "Reply" → Awaiting Reply (same hooks as the full /send path).
+            if drow.thread_id:
+                from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
+                    _mark_thread_replied,
+                )
+                # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
+                # `_learn_from_sent` deletes the `email_ai_drafts` row.
+                background.add_task(
+                    _cleanup_thread_drafts, req.account_id, drow.thread_id,
+                    req.draft_id)
+                background.add_task(
+                    _learn_from_sent, req.account_id, drow.thread_id,
+                    drow.body_text or "")
+                background.add_task(
+                    _mark_thread_replied, req.account_id, drow.thread_id,
+                    drow.body_text or "", drow.subject or "")
             # The draft has left the mailbox — remove the local row.
-            await db.execute(
-                text("DELETE FROM email_messages WHERE id = :id"),
-                {"id": req.draft_id},
-            )
+            await db.execute(text(DROP_DRAFT_SQL), {"id": req.draft_id})
         # WS-PZ MM-1: the member's own send of a draft, after the provider took
         # it. The composer, the inline reply and a yes on a chat card send here.
         # The send-later sweep sends inside ``member_actions.job_acts``, so it
@@ -4993,22 +5176,6 @@ async def send_draft_endpoint(
                       "new_thread": not drow.thread_id},
             targets=member_actions.sent_to(
                 to, getattr(provider, "last_refused", None) or ()))
-        # Reply complete: learn from the sent body and move the thread out of
-        # "Reply" → Awaiting Reply (same hooks as the full /send path).
-        if drow.thread_id:
-            from gateway.routes.email.automation.replyzero import (  # noqa: PLC0415
-                _mark_thread_replied,
-            )
-            # Trash the AI draft left in the thread (EM-G11c2, G7). FIRST:
-            # `_learn_from_sent` deletes the `email_ai_drafts` row.
-            background.add_task(
-                _cleanup_thread_drafts, req.account_id, drow.thread_id)
-            background.add_task(
-                _learn_from_sent, req.account_id, drow.thread_id,
-                drow.body_text or "")
-            background.add_task(
-                _mark_thread_replied, req.account_id, drow.thread_id,
-                drow.body_text or "", drow.subject or "")
         return {"sent": True}
 
 
@@ -5041,7 +5208,8 @@ async def save_draft(
         reply_to = await _reply_to_list(
             req.message_id, user.email or "anonymous", frm.get("email", ""))
         # Signature-in-body (idempotent): the saved draft shows it upstream too.
-        body = _signed_draft(await _account_forms(db, req.account_id), req.body)
+        # SG-5b: ``message_id`` names the mail it answers, so it is a reply.
+        body = _signed_draft(await _account_forms(db, req.account_id), req.body, "reply")
         async with provider_session(
             db, user.email or "anonymous",
             message_id=req.message_id, require_auth=False,

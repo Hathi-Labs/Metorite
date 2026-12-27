@@ -80,7 +80,10 @@ export function RequestView(props: ViewProps) {
         </CardContent>
       </Card>
 
-      <Decision key={form.id ?? "new"} {...props} />
+      {/* The decision is off while a write waits for its card, because the card already holds the values that it writes. */}
+      <fieldset disabled={props.busy} className="m-0 min-w-0 border-0 p-0">
+        <Decision key={form.id ?? "new"} {...props} />
+      </fieldset>
 
       <Card>
         <CardHeader>
@@ -136,7 +139,7 @@ export function RequestView(props: ViewProps) {
 }
 
 /** The quotes as cards side by side: one column on a phone, two or three on a wide page. */
-function Compare({ form, today, choice, onChoose }: ViewProps) {
+function Compare({ form, today, choice, busy, onChoose }: ViewProps) {
   const compared = comparisonOf(form, today);
   const choosing = form.status === "submitted";
   return (
@@ -171,7 +174,7 @@ function Compare({ form, today, choice, onChoose }: ViewProps) {
             {q.note ? <p className="break-words text-xs text-muted-foreground">{q.note}</p> : null}
             {choosing ? (
               <Button className="mt-auto" variant={picked ? "primary" : "secondary"} size="sm" icon={picked ? "Check" : undefined}
-                aria-pressed={picked} onClick={() => onChoose(q.key)}>
+                aria-pressed={picked} disabled={busy} onClick={() => onChoose(q.key)}>
                 {picked ? "Chosen for approval" : "Choose this quote"}
               </Button>
             ) : null}

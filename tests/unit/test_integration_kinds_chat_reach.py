@@ -4,7 +4,7 @@ R7 fence, second half of ``test_connector_chat_reach.py`` (task 3440). That
 test covers each id of ``connector_list.json``. This test covers the kinds
 that the list does not name:
 
-- each view of the screen (``INTEGRATION_VIEWS`` in ``lib/views.ts``);
+- each view of the screen (``ViewId`` in ``lib/views.ts``, which types each rail);
 - each connection kind (``ConnectionKind`` in ``lib/connections.ts``).
 
 A new view or kind with no decision here fails the test. A decision for a
@@ -28,9 +28,10 @@ PATHS = {"covered_below", "pack", "retrieval", "mcp", "tool", "by_design", "gap"
 
 #: view id -> (path, evidence or reason).
 VIEWS: dict[str, tuple[str, str]] = {
+    "browse": ("covered_below", "it connects a tool, and the tool is then a kind of KINDS"),
     "connections": ("covered_below", "each kind of a connection has a row of KINDS"),
+    "onprem": ("mcp", "a linked office computer is a server of _inject_mcp_servers"),
     "keys": ("gap", "task 3562: a stored key feeds scripts only, no chat tool"),
-    "plugins": ("gap", "task 3562: no reader of a plugin in the orchestrator"),
     "skills": ("tool", "the built-in skills are the SKILL_FAMILIES of acb_skills"),
     "agents": (
         "by_design",
@@ -54,8 +55,9 @@ def _read(path: Path) -> str:
 
 def _view_ids() -> set[str]:
     src = _read(CP / "views.ts")
-    block = src.split("export const INTEGRATION_VIEWS", 1)[1].split("];", 1)[0]
-    return set(re.findall(r'\{\s*id:\s*"([a-z_]+)"', block))
+    line = re.search(r"export type ViewId\s*=\s*([^;]+);", src)
+    assert line, "ViewId moved: update this test"
+    return set(re.findall(r'"([a-z_]+)"', line.group(1)))
 
 
 def _kinds() -> set[str]:

@@ -23,12 +23,17 @@
  * and the button says Start. `lib/quickAsk.ts` holds those rules. Off, with
  * two tasks, or while the member may have an open run on the task, this dialog
  * does what it did before: a prompt on an open run answers its question.
+ *
+ * **Claude cloud (CLD-3b, §19.4).** Only the short dialog offers it. Start then
+ * copies a prompt, opens claude.ai and starts no run here. Two or more tasks,
+ * and the long dialog, never offer it.
  */
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
-import { listMyAgents, type AgentConnection } from "@/app/integrations/lib/agents";
+import { listMyAgents, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
+import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
@@ -37,8 +42,9 @@ import SelectButton from "@/components/ui/SelectButton";
 
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
-import { placesOf } from "../lib/agentBlock";
+import { isCloudPlace, pickerPlaces } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
 import { placeLine, placeOf } from "../lib/agentPlaces";
 import {
   ASK_COPY,
@@ -67,6 +73,7 @@ import {
   quickPlace,
   startQuick,
 } from "../lib/quickAsk";
+import { CloudHandoff } from "./CloudHandoff";
 import { QuickAskFields } from "./QuickAskFields";
 
 interface Props {
@@ -92,6 +99,10 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   /** `null` while the list loads. */
   const [rows, setRows] = useState<AgentConnection[] | null>(null);
   const [listFailed, setListFailed] = useState(false);
+  /** CLD-3b: the cloud places, or `undefined` while the server sends no such key. */
+  const [cloud, setCloud] = useState<CloudPlaceRow[] | undefined>(undefined);
+  const [handoff, setHandoff] = useState<Handoff | null>(null);
+  const org = useAccess().access.organization?.id ?? null;
   const [connectionId, setConnectionId] = useState("");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -135,6 +146,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setError(null);
     setNotice(null);
     setOutcomes(null);
+    setHandoff(null);
     void listMyAgents()
       .then(async (found) => {
         const on = found?.quickStart === true;
@@ -149,6 +161,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         const usable = askableConnections(found?.connections);
         setQuickStart(short);
         setRows(usable);
+        setCloud(found?.cloudPlaces);
         setConnectionId((current) =>
           usable.some((row) => row.id === current) ? current : (usable[0]?.id ?? ""),
         );
@@ -167,7 +180,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
 
   const payload = startPayload(connectionId, text);
   const quick = isQuickAsk(quickStart, targets.length);
-  const places = quick ? placesOf(rows) : [];
+  const places = quick ? pickerPlaces(rows, cloud) : [];
   const place = quick ? quickPlace(places, picked, () => lastPlaceOf(email, projectId)) : null;
   const ready = canSend({ quick, place, payload, overLimit });
 
@@ -176,6 +189,12 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setBusy(true);
     setError(null);
     setNotice(null);
+    if (place && isCloudPlace(place)) {
+      const { id, number } = targets[0];
+      setHandoff(await handOff(cloudPrompt({ id, number, org }, text, window.location.origin)));
+      setBusy(false);
+      return;
+    }
     if (place) {
       const target = targets[0];
       const done = await startQuick({
@@ -241,19 +260,21 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   }
 
   const loading = rows === null;
-  const none = !loading && rows.length === 0;
+  const none = !loading && rows.length === 0 && places.length === 0;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={ASK_COPY.title}
+      title={handoff ? BLOCK_COPY.handoffTitle : ASK_COPY.title}
       icon="Bot"
       size="md"
       description={quick ? undefined : tasks ? bulkDescription(targets.length) : ASK_COPY.description}
     >
       <div className="space-y-3 p-3 text-xs" data-ask-agent-dialog="">
-        {loading ? (
+        {handoff ? (
+          <CloudHandoff handoff={handoff} />
+        ) : loading ? (
           <p className="text-muted-foreground">{ASK_COPY.loading}</p>
         ) : listFailed ? (
           <p role="alert" className="text-destructive">
@@ -279,6 +300,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
               picking={picking}
               onPicking={setPicking}
               onPick={setPicked}
+              addPlace={cloud !== undefined}
               busy={busy}
             />
           )
@@ -374,9 +396,9 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
 
         <div className="flex justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
-            {outcomes ? ASK_COPY.done : "Cancel"}
+            {outcomes || handoff ? ASK_COPY.done : "Cancel"}
           </Button>
-          {none || listFailed || outcomes ? null : (
+          {none || listFailed || outcomes || handoff ? null : (
             <Button
               size="sm"
               icon={quick ? "Play" : "Send"}

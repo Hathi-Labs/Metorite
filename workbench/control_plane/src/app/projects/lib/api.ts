@@ -1,4 +1,7 @@
+import { type StartAgainResult, type StoppedAgent, parseStartAgain, parseStopped } from "./stoppedAgents";
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { MemberRole, MembersRead } from "./projectMembers";
+import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
@@ -140,8 +143,11 @@ export interface MoveMapRow<T> {
 export interface MovePlan {
   source_project_id: string;
   destination_project_id: string;
-  source_root_id: string;
-  destination_root_id: string;
+  /** Null with the flag true: a space that this member cannot see (task 6656). */
+  source_root_id: string | null;
+  source_root_hidden?: boolean;
+  destination_root_id: string | null;
+  destination_root_hidden?: boolean;
   crosses_status_set: boolean;
   crosses_root: boolean;
   task_count: number;
@@ -184,6 +190,8 @@ export interface MoveResult extends CascadeReport {
   task_ids: string[];
   destination_project_id: string;
   dropped_fields: string[];
+  /** A task went to another space. The ids of a hidden root cannot tell (task 6656). */
+  crosses_root?: boolean;
 }
 
 /** SF-7a: the repository that links to one project (`ProjectRepoOut`). */
@@ -215,6 +223,13 @@ export interface ProjectRow {
    * menu offers them no access item. Absent on a team node.
    */
   personal?: boolean;
+  /**
+   * WS-64 PJM-3 (D-OP-18). My role in the project, by a grant on it or above
+   * it, or null. Absent with the flag off. The sidebar draws the ones with a role.
+   */
+  my_role?: "member" | "admin" | null;
+  /** PJM-3 — everyone in the company can open it, so I can join it. */
+  open_to_all?: boolean;
   /** OP-3 — always false on a personal node, with the server's reason beside it. */
   can_write_grants?: boolean;
   grant_refusal?: string | null;
@@ -280,9 +295,14 @@ export interface ProjectRow {
    * filed out of the default surfaces; `archived_root_id` names which project's
    * archive filed it, so a subproject archived on its own survives its parent's
    * restore.
+   *
+   * Task 6484: when the member cannot see that project, the id is null and
+   * `archived_root_hidden` is true. The server then refuses a restore, so no
+   * surface offers one (`archiveBar.ts`, `projectMenu.ts`).
    */
   archived_at?: string | null;
   archived_root_id?: string | null;
+  archived_root_hidden?: boolean | null;
   children?: ProjectRow[];
 }
 
@@ -1837,6 +1857,8 @@ export interface TaskTypeRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id?: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   name: string;
   icon?: string | null;
   color?: string | null;
@@ -1876,7 +1898,13 @@ export interface TaskCheck {
 export interface TaskRow {
   id: string;
   project_id: string;
-  root_project_id: string;
+  /**
+   * The space of the task. Null when this member cannot see that space, and
+   * then `root_hidden` is true (task 6656). Read lanes, fields and tags with
+   * `useTaskById.rootOf`, which falls back to `project_id`.
+   */
+  root_project_id: string | null;
+  root_hidden?: boolean;
   /**
    * WS-64 OP-8 (D-OP-12). False when the server will refuse this member's
    * delete. The list, the delta feed and the task read carry it, from
@@ -2171,8 +2199,14 @@ export interface StatusSetInfo {
   can_inherit: boolean;
   /** A set it owned before, kept so switching back restores those lanes. */
   has_dormant_set: boolean;
-  /** Does the caller hold `projects:settings:write`? */
+  /** May the caller change these lanes? The server's own rule. */
   may_edit: boolean;
+  /**
+   * WS-64 PJM-2 — may the caller give THIS project its own set, or take the
+   * parent's? A member of a sub-project may, also when the lanes belong to a
+   * space above. Absent while projects have no members: then `may_edit` rules.
+   */
+  may_switch?: boolean;
 }
 
 export interface StatusSetChange {
@@ -2281,6 +2315,12 @@ export interface TagRow {
    * re-exports this type, so both import paths still resolve here.
    */
   project_id: string | null;
+  /**
+   * Task 6484. True for a row of a root that the member cannot see. Then
+   * `project_id` is null too, and the row is NOT org-wide. Read both through
+   * `lib/vocabOwner.ts`, never `project_id === null` alone.
+   */
+  owner_hidden?: boolean;
   name: string;
   color: string;
   description?: string | null;
@@ -2294,6 +2334,8 @@ export interface FieldRow {
   id: string;
   /** `null` means ORG-WIDE — see `TagRow.project_id` (WS-27bj / D-PM-16). */
   project_id: string | null;
+  /** See `TagRow.owner_hidden` (task 6484). */
+  owner_hidden?: boolean;
   field_key: string;
   name: string;
   description?: string | null;
@@ -2544,7 +2586,18 @@ export const projectsApi = {
       total: number;
       /** OP-3 — the caller's own personal tree, nested at every depth. Absent from an older gateway. */
       personal?: ProjectRow[];
+      /** WS-64 PJM-2 — projects have members here (`PROJECT_MEMBERS_ORGS`). */
+      members_on?: boolean;
+      /** WS-64 PJM-3 — "My projects" or "All projects". Only a person who sees each project gets it. */
+      scope?: "mine" | "all";
     }>("tree"),
+
+  /** WS-64 PJM-3 — keep "My projects" or "All projects" for me, on each device. */
+  setScope: (scope: "mine" | "all") =>
+    call<{ scope: "mine" | "all" }>("my/scope", {
+      method: "PUT",
+      body: JSON.stringify({ scope }),
+    }),
 
   /** The subtree roll-up behind every dashboard and every aggregate view. */
   summary: (nodeId: string) =>
@@ -2674,6 +2727,28 @@ export const projectsApi = {
 
   grants: (projectId: string) =>
     call<{ rows: GrantRow[]; total: number }>(`nodes/${projectId}/grants`),
+
+  /** WS-64 PJM-2 (D-OP-18) — who is a member, and who may change that. */
+  members: (projectId: string) => call<MembersRead>(`nodes/${projectId}/members`),
+
+  /**
+   * WS-64 PJM-2 — add a person, a `group:` or `org`, or change a role. No role
+   * keeps the stored one. The server decides who may (`authority.py`).
+   */
+  grantAccess: (projectId: string, subject: string, role?: MemberRole) =>
+    call<GrantRow>(`nodes/${projectId}/grants`, {
+      method: "POST",
+      body: JSON.stringify(role ? { subject, role } : { subject }),
+    }),
+
+  /** WS-64 PJM-2 — remove one grant. */
+  revokeAccess: (projectId: string, grantId: string, opts?: { onlyIfUnused?: boolean }) =>
+    // `only_if_unused` is for the Undo of an assign (PJM-4): 409 when the
+    // person got another task or the admin role since.
+    call<{ deleted: string; subject: string }>(`nodes/${projectId}/grants/${grantId}` +
+      (opts?.onlyIfUnused ? "?only_if_unused=true" : ""), {
+      method: "DELETE",
+    }),
 
   /**
    * WS-39 SP-3a — the cycles of one node, newest first (`cycles.py`, SP-1).
@@ -3013,9 +3088,10 @@ export const projectsApi = {
    * field is. Warnings are shown, never enforced — the picker warns and still
    * lets you assign.
    */
-  suggestAssignees: (q: string, due?: string | null) =>
+  suggestAssignees: (q: string, due?: string | null, projectId?: string | null) =>
     call<import("./assignees").PickerResponse>(
-      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}`
+      `assignees?q=${encodeURIComponent(q)}${due ? `&due=${due}` : ""}${
+        projectId ? `&project_id=${encodeURIComponent(projectId)}` : ""}`
     ),
 
   /**
@@ -3138,7 +3214,12 @@ export const projectsApi = {
    * means the old request exactly. UNDO-1 sends it on an undo.
    */
   setAssignees: (taskId: string, assignees: string[], opts?: { ifMatch?: string | null }) =>
-    call<{ task_id: string; assignees: string[] }>(`tasks/${taskId}/assignees`, {
+    call<{
+      task_id: string;
+      assignees: string[];
+      /** PJM-4: the people whom this assign made members, for Undo. */
+      members_added?: import("./assignees").MemberAdded[];
+    }>(`tasks/${taskId}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees }),
       ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
@@ -3229,7 +3310,12 @@ export const projectsApi = {
       {
         requested: number;
         applied: number;
-        results: Array<{ task_id: string; changed: string[]; status?: string | null }>;
+        results: Array<{
+          task_id: string;
+          changed: string[];
+          status?: string | null;
+          members_added?: import("./assignees").MemberAdded[];
+        }>;
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
@@ -3605,6 +3691,13 @@ export const agentRunsApi = {
     return normalizeRunDetail(raw);
   },
 
+  /** FORGE-STEER: a member steers the running agent (SW-64b). */
+  steer: (runId: string, body: AgentSteerBody) =>
+    call<unknown>(`agent-runs/${encodeURIComponent(runId)}/notices`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   /** A member writes one `prompt`: an answer, a reply or a Stop. */
   post: (runId: string, body: AgentPromptBody) =>
     call<unknown>(`agent-runs/${encodeURIComponent(runId)}/activities`, {
@@ -3622,6 +3715,29 @@ export const agentRunsApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  /**
+   * FORGE-10b. The agents of ONE own machine that stopped before they
+   * finished. `null` means that the notice draws nothing: 404 while
+   * `FORGE_ORGS` is off, and 403 for a machine that takes no start.
+   */
+  stoppedAgents: async (connectionId: string): Promise<StoppedAgent[] | null> => {
+    try {
+      return parseStopped(await call<unknown>(`agent-seats/${encodeURIComponent(connectionId)}/lost-jobs`));
+    } catch (err) {
+      if (err instanceof ProjectsApiError && (err.status === 404 || err.status === 403)) return null;
+      throw err;
+    }
+  },
+
+  /** FORGE-10b. Start the agents that the member saw again, and no other one. */
+  startAgain: async (connectionId: string, runIds: string[]): Promise<StartAgainResult> =>
+    parseStartAgain(
+      await call<unknown>(`agent-seats/${encodeURIComponent(connectionId)}/lost-jobs`, {
+        method: "POST",
+        body: JSON.stringify({ run_ids: runIds }),
+      }),
+    ),
 
   /**
    * EA-14a. Give a task up: the run becomes `released`. The task keeps its

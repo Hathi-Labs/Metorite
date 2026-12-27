@@ -1288,7 +1288,7 @@ class TestTheWrite:
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
                               "chat_files_stay": False, "studio_maps": False,
-                              "studio_maps_route": False, "studio_maps_place": False}
+                              "studio_maps_route": False, "studio_maps_place": False, "studio_art": False}
         [(sql, params)] = _writes(fake)
         assert sql.startswith("UPDATE user_settings SET shell_prefs = NULL")
         assert params == {"uid": "ana@alpha.example"}
@@ -1359,7 +1359,7 @@ class TestTheRead:
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
                               "chat_files_stay": False, "studio_maps": False,
-                              "studio_maps_route": False, "studio_maps_place": False}
+                              "studio_maps_route": False, "studio_maps_place": False, "studio_art": False}
 
     def test_a_failed_read_is_503_never_the_empty_layout(self, fake: _FakeDB) -> None:
         fake.fail = True
@@ -1385,7 +1385,7 @@ class TestTheRead:
                               "studio_logo": False, "studio_file_upload": False,
                               "studio_screen_click_writes": False,
                               "chat_files_stay": False, "studio_maps": False,
-                              "studio_maps_route": False, "studio_maps_place": False}
+                              "studio_maps_route": False, "studio_maps_place": False, "studio_art": False}
 
     def test_a_stale_known_entry_is_dropped_not_refused(self, fake: _FakeDB) -> None:
         fake.stored = json.dumps({"answered": "answered", "preset": "engineer",

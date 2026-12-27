@@ -486,7 +486,7 @@ def test_the_image_bound_outlasts_the_console_worst_case() -> None:
     assert worst < console_resolve.IMAGES_TIMEOUT_SECONDS
     bff = (_ROOT / "workbench" / "control_plane" / "src" / "app" / "api" / "studio" / "[[...path]]"
            / "route.ts").read_text(encoding="utf-8")
-    wait = int(re.search(r'isLogoPath\(path\) \? ([\d_]+) :', bff).group(1).replace("_", ""))
+    wait = int(re.search(r'isPicturePost\(path\) \? ([\d_]+) :', bff).group(1).replace("_", ""))
     assert wait / 1000 > console_resolve.IMAGES_TIMEOUT_SECONDS, "the BFF waits longer than the gateway"
 
 

@@ -175,6 +175,12 @@ class _FakeDB:
     async def commit(self):
         self.committed += 1
 
+    async def execute(self, statement, params=None):
+        """The one read of the connect: does the member hold a number that
+        Meta refused (WS-20 WA-C4a)? No, so the insert runs."""
+        assert "reauth_needed" in str(statement) and "FOR UPDATE" in str(statement)
+        return _Result()
+
 
 async def test_embedded_signup_happy_path(monkeypatch) -> None:
     """A plain FINISH: the browser sends the number, and the backend still

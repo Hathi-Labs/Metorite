@@ -12,7 +12,9 @@ export type NodeType =
   // WFC-4a-1: each node type of the engine (`graph.NODE_TYPES`), so a graph
   // from the API or the Copilot draws. Only `human_step` has a palette item.
   // `channel_post` (CH-TEAM-2b) draws only. The palette does not drop it.
-  | "human_step" | "studio_write" | "pm_task" | "pm_lifecycle" | "channel_post";
+  | "human_step" | "studio_write" | "pm_task" | "pm_lifecycle" | "channel_post"
+  // WB-46b-1: a pause until the next WhatsApp message of the same person.
+  | "wait_for_message";
 
 export type WorkflowNodeData = {
   label: string;
@@ -41,8 +43,12 @@ export type WorkflowGraph = {
   edges: WorkflowGraphEdge[];
 };
 
+/** The key of a new event row on the screen. A symbol survives a spread, and JSON leaves it out, so no save sends it. */
+export const ROW_KEY = Symbol("workflow trigger row");
+
 export type TriggerSpec = {
   id?: string;
+  [ROW_KEY]?: string;
   kind: TriggerKind;
   config: Record<string, unknown>;
   enabled: boolean;
@@ -98,6 +104,8 @@ export type RunSummary = {
   id: string;
   version: number;
   trigger_kind: string;
+  /** "safe" for a safe test, which sent nothing (FO-61a). */
+  run_mode?: "safe" | null;
   status: RunStatus;
   error: string | null;
   started_by: string;
@@ -110,6 +118,8 @@ export type NodeResult = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  /** In a safe test: the steps that gave this step no data to read. */
+  no_data_from?: string[];
 };
 
 export type RunDetail = RunSummary & {
@@ -127,6 +137,7 @@ export type RunEvent = {
   output?: unknown;
   error?: string;
   duration_ms?: number;
+  no_data_from?: string[];
   ts?: number;
 };
 
@@ -221,13 +232,39 @@ export type ModuleDetail = ModuleSummary & {
 export type Catalog = {
   node_types: { type: NodeType; category: string; label: string; description: string }[];
   condition_ops: string[];
+  /** The longest time of a step, in seconds, for each type that offers a limit (FO-W3). */
+  step_timeouts?: Partial<Record<NodeType, number>>;
   /** The event topics of the org. WhatsApp `channel.message` shows only on the flag. */
   event_topics?: { source: string; event_type: string; label: string }[];
   agents: CatalogAgent[];
   integrations: CatalogIntegration[];
   tools: CatalogTool[];
   modules: ModuleSummary[];
+  /**
+   * BRAIN-5c. Absent: only a schedule starts a Studio write in this org.
+   * Present: a record change can start it too. `blocked` is the plain sentence
+   * of the gateway when the step cannot run yet, and `null` when it can.
+   */
+  record_write?: RecordWrite | null;
 };
+
+/** What the gateway says about a Studio write that a record change starts. */
+export type RecordWrite = {
+  open_cards_max: number;
+  blocked: string | null;
+  /** The words that make a field key a secret: a whole part, or a pair anywhere. The gateway owns them. */
+  secret_names?: { parts: string[]; pairs: string[] };
+  /** BRAIN-5d-2. Which fields of the record a step can take. Absent: the form takes fixed values only. */
+  values?: RecordValueRules;
+  /** BRAIN-5f-2. Which field a record trigger can test. Absent: the trigger form offers no condition. */
+  condition?: RecordConditionRules;
+};
+
+/** The rules of `record_values.py`: the types that copy, the events with values, the rule kinds that compute a field. */
+export type RecordValueRules = { types: string[]; events: string[]; computing: string[] };
+
+/** The rules of `record_condition.py`: the types that a condition can test, and the events that can meet one. */
+export type RecordConditionRules = { types: string[]; events: string[] };
 
 export type GeneratedModule = {
   name: string;
@@ -313,7 +350,8 @@ export function categoryForType(type: NodeType): string {
     type === "set" ||
     type === "approval" ||
     type === "wait" ||
-    type === "human_step"
+    type === "human_step" ||
+    type === "wait_for_message"
   )
     return "logic";
   // A write to an app of Metorite, or a post to a team channel, draws as an

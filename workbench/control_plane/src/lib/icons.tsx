@@ -299,6 +299,7 @@ import { MinusCircleIcon } from "@phosphor-icons/react/dist/ssr/MinusCircle";
 import { MonitorIcon } from "@phosphor-icons/react/dist/ssr/Monitor";
 import { MoonIcon } from "@phosphor-icons/react/dist/ssr/Moon";
 import { MoonStarsIcon } from "@phosphor-icons/react/dist/ssr/MoonStars";
+import { MusicNoteIcon } from "@phosphor-icons/react/dist/ssr/MusicNote";
 import { MountainsIcon } from "@phosphor-icons/react/dist/ssr/Mountains";
 import { NetworkIcon } from "@phosphor-icons/react/dist/ssr/Network";
 import { NewspaperIcon } from "@phosphor-icons/react/dist/ssr/Newspaper";
@@ -619,7 +620,7 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Compass: CompassIcon, Computer: DesktopIcon, Contact: IdentificationCardIcon, Copy: CopyIcon,
     CopyX: CopySimpleIcon, CornerDownLeft: ArrowElbowDownLeftIcon,
     CornerDownRight: ArrowElbowDownRightIcon, Cpu: CpuIcon, CreditCard: CreditCardIcon,
-    Crosshair: CrosshairIcon, Currency: CurrencyCircleDollarIcon, Database: DatabaseIcon,
+    Crosshair: CrosshairIcon, Currency: CurrencyCircleDollarIcon, Database: DatabaseIcon, DatabaseBackup: DatabaseIcon,
     Delete: BackspaceIcon, Diff: PlusMinusIcon, Donut: ChartDonutIcon, DoorOpen: DoorOpenIcon, Droplets: DropIcon, Dot: DotIcon,
     Download: DownloadSimpleIcon, Edit: NotePencilIcon, Ellipsis: DotsThreeIcon,
     Eraser: EraserIcon, Expand: ArrowsOutIcon, ExternalLink: ArrowSquareOutIcon, Eye: EyeIcon,
@@ -666,7 +667,8 @@ if (process.env.NEXT_PUBLIC_BRAND === "aroh") {
     Minus: MinusIcon, MinusCircle: MinusCircleIcon, Monitor: MonitorIcon, Moon: MoonIcon,
     MoonStar: MoonStarsIcon, MoreHorizontal: DotsThreeIcon, MoreVertical: DotsThreeVerticalIcon,
     Mountain: MountainsIcon, MousePointerClick: CursorClickIcon, Move: ArrowsOutCardinalIcon,
-    MoveHorizontal: ArrowsHorizontalIcon, MoveRight: ArrowRightIcon, Network: NetworkIcon,
+    MoveHorizontal: ArrowsHorizontalIcon, MoveRight: ArrowRightIcon, Music: MusicNoteIcon,
+    Network: NetworkIcon,
     Newspaper: NewspaperIcon, OctagonAlert: WarningOctagonIcon, Package: PackageIcon,
     PackageOpen: PackageIcon, PaintBucket: PaintBucketIcon, Palette: PaletteIcon,
     PanelLeft: SidebarSimpleIcon, PanelLeftClose: SidebarIcon,

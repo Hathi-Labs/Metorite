@@ -745,6 +745,15 @@ def test_a_studio_folder_flip_goes_on_when_both_envs_hold_studio_orgs(box):
     assert f"STUDIO_FOLDER_ORGS={ORG1}\n" in (box.app / EDGE).read_text()
 
 
+def test_a_studio_publish_flip_needs_the_folder_flag_in_the_edge_env(box, capsys):
+    """STU-MCP S1. The edge shows ``studio_publish`` only for an org of
+    STUDIO_FOLDER_ORGS too, and it reads only its own env."""
+    box.root.write_text(box.root.read_text() + f"STUDIO_FOLDER_ORGS={ORG1}\n")
+    assert flip("STUDIO_MCP_PUBLISH_ORGS", "--add", ORG1, "--task", "1", "--no-smoke",
+                "--owner-approved", ORG2) == 2
+    assert f"flag_flip.py STUDIO_FOLDER_ORGS --set {ORG1}" in capsys.readouterr().err
+
+
 def test_a_studio_folder_flip_that_closes_the_flag_always_runs(box):
     """A close is fail-safe, so the missing edge STUDIO_ORGS does not stop it."""
     box.root.write_text(box.root.read_text() + f"STUDIO_ORGS={ORG1}\nSTUDIO_FOLDER_ORGS={ORG1}\n")

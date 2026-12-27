@@ -705,7 +705,7 @@ class TestTheDigestOnARealDatabase:
         from acb_common.db import tenant_session
 
         async def _all(db) -> list[dict]:
-            return [await digest._generate_digest(db, seeded["box"], days, None, full=full)
+            return [await digest._digest_facts(db, seeded["box"], days, None, full=full)
                     for days, full in ((1, False), (7, False), (1, True))]
 
         async with _as_member(promoted, promoted.org_b), tenant_session() as db:

@@ -31,7 +31,7 @@ different digest, or none, answers 409 ``approval_required`` with the digest
 and writes nothing.
 
 **Row rules.** Each row is a create write through ``batch_store.run_chunk``,
-which passes ``Viewer(member)`` to ``apply_writes``. So the row rules and the
+which passes the ``Viewer`` of the member, on the surface ``app``, to ``apply_writes``. So the row rules and the
 caps bind a row as they bind a write of the door. A refused row fails ONE item
 and the import goes on. A chunk is :data:`~gateway.studio.batch_store.CHUNK_WRITES`
 writes, and each chunk is its own transaction, so the org lock is free
@@ -70,7 +70,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
-from acb_common.studio_access import Viewer
+from acb_common.studio_access import SURFACE_APP, Viewer
 from acb_common.studio_fields import NAME_PATTERN
 from acb_common.studio_manifest import parse_uses
 from fastapi import Depends, HTTPException, Request
@@ -291,8 +291,9 @@ async def _run_chunk(
     for attempt in range(CHUNK_TRIES):
         try:
             async with _tenant_session() as db:
+                # SHARE-2c: ``run_import`` checked the direct proof, so this is the app.
                 return await batch_store.run_chunk(
-                    db, user.email, bid, writes, viewer=Viewer(user.email)
+                    db, user.email, bid, writes, viewer=Viewer(user.email, surface=SURFACE_APP)
                 )
         except objects_store.StoreBusy:
             if attempt == CHUNK_TRIES - 1:

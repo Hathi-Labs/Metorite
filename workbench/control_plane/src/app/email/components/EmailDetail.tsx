@@ -11,7 +11,7 @@ import { Email } from "../lib/types";
 import { NO_DATE, fullDateLabel, initials, buildOptimisticSent, bodyMatchKey } from "../lib/utils";
 import { useEmailStore, isRealFolder, foldersInScope } from "../lib/emailStore";
 import {
-  fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked, swapSignature,
+  fromWarning, mailboxOf, ownAddresses, replyRecipients, sendBlocked,
 } from "../lib/mailbox";
 import { getSentFrom } from "../lib/api";
 import { withFailedFiles } from "../lib/attachmentRow";
@@ -40,7 +40,7 @@ import { ComposerBody, ComposerExpandButton, useComposerSize } from "./ComposerS
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureText, seededBody, stripSignature } from "../lib/signature";
+import { createSignatureTurns, getSignatureForms, kindFrom, NO_FORMS, seedReply, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { ConversationView, DraftCard, isDraftEmail } from "./ConversationView";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
@@ -141,11 +141,17 @@ export function EmailDetail({ email }: EmailDetailProps) {
   // The account signature's plain text — it lives IN the reply body (seeded on
   // open, no separate card); kept here to judge whether the user has typed
   // anything beyond it (the AI bar's Draft-vs-Improve).
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
+  // The seed of each reply, and each change of From (WS-17 SG-5c).
+  const [signature] = useState(() => createSignatureTurns(seedReply, setReplyBody));
+  // A read that waits must not change a reply that closed.
+  useEffect(() => {
+    if (!replyMode) signature.end();
+  }, [replyMode, signature]);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(fromId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(fromId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -528,6 +534,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
           bcc: bccArr,
           subject,
           body,
+          // The gateway cannot tell a forward from new mail (WS-17 SG-5c).
+          kind: isForward && sameConversation ? "forward" : undefined,
         });
         // The reply or the mail changed while this save ran. The save holds
         // the message, so the drafts that its reply left can go, unless the
@@ -790,10 +798,9 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // chain is kept separate in `replyQuote`, shown collapsed below the box and
     // reattached on send — so it can never be edited or AI-rewritten by mistake.
     setReplyBody("");
-    void getSignatureText(mailboxId).then((sig) => {
-      // Seed only while the box is still untouched — never clobber typing.
-      if (sig) setReplyBody((prev) => (prev.trim() ? prev : seededBody(sig)));
-    });
+    // The form of its kind (WS-17 SG-5c), and only while the box is still
+    // untouched: never clobber typing (`seedReply`).
+    void signature.open(mailboxId ?? "", mode === "forward" ? "forward" : "reply");
     // Reveal Cc/Bcc for Reply All / Forward; hide them for a sender-only Reply.
     setShowReplyCc(mode !== "reply");
     if (mode === "forward") {
@@ -945,6 +952,8 @@ export function EmailDetail({ email }: EmailDetailProps) {
         body: replyBody, // NEW text only — the quote is excluded by design
         instruction,
         mode: replyMode === "forward" ? "forward" : "reply",
+        // The signature of the result (WS-17 SG-5c).
+        kind: kindFrom(replyMode === "forward" ? "forward" : "reply", mailboxId ?? "", fromId),
         // The drafter reads the thread only inside the mailbox of the mail.
         messageId: sameConversation ? target.id : undefined,
         to: toArr,
@@ -1228,10 +1237,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
   /** Change the sending mailbox of the inline reply. The signature follows
    *  it, and a saved draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
-    if (!email || !next || next === fromId) return;
-    const [oldSig, newSig] = await Promise.all([
-      getSignatureText(fromId), getSignatureText(next),
-    ]);
+    if (!email || !(await signature.change(next))) return;
     if (draftIdRef.current) {
       staleDraftsRef.current.push(draftIdRef.current);
       draftIdRef.current = null;
@@ -1239,7 +1245,6 @@ export function EmailDetail({ email }: EmailDetailProps) {
     // The next save makes a new draft in the new mailbox, with no file.
     replyHasFileRef.current = false;
     replyDirty.current = true;
-    setReplyBody((prev) => swapSignature(prev, oldSig, newSig));
     setFromPick({ mail: email.id, id: next });
   };
 
@@ -1301,6 +1306,11 @@ export function EmailDetail({ email }: EmailDetailProps) {
       cc: replyCc,
       subject: replySubject(),
       replyToBody: replyBody,   // the typed new text
+      // The server signs by the kind, so the composer shows that form. From
+      // another mailbox, the composer reads each kind as new mail (SG-5c).
+      kind: replyMode === "forward" ? "forward" : "reply",
+      // The server holds this text, so the composer reads the forms again.
+      keptBody: draftIdRef.current !== null,
       // The composer opens dirty in each case, so its first save writes the
       // text that the member sees, at the cost of one save. The drain cannot
       // tell a save that failed, and this closure cannot see `draftStatus`
@@ -1995,7 +2005,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
                 instruction={aiInstruction}
                 onInstruction={setAiInstruction}
                 busy={ai.busy}
-                hasText={stripSignature(replyBody, sigText).trim().length > 0}
+                hasText={stripSignature(replyBody, sigForms).trim().length > 0}
                 hasDraft={ai.hasDraft}
                 steps={ai.steps}
                 thinking={ai.thinking}

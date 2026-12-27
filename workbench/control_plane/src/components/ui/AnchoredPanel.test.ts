@@ -219,7 +219,7 @@ describe("containFocus (task 4909)", () => {
   it("only the callers that were checked by keyboard set it", () => {
     const root = resolve(__dirname, "../..");
     const users = (readdirSync(root, { recursive: true }) as string[])
-      .filter((f) => /\.tsx$/.test(f) && !f.includes("components/ui/AnchoredPanel"))
+      .filter((f) => /\.tsx$/.test(f) && !/\.test\.tsx$/.test(f) && !f.includes("components/ui/AnchoredPanel"))
       .filter((f) => /\bcontainFocus\b/.test(readFileSync(resolve(root, f), "utf-8")))
       .map((f) => f.split(sep).join("/"));
     // WF-2d (task 5897): the list of the places of a form ends in "New module". `SelectButton` passes the prop on.
@@ -228,6 +228,15 @@ describe("containFocus (task 4909)", () => {
       // CRX-HELP (task 6300): the help popover has text and one button, and focus goes in and back.
       "app/crm/components/ModuleHelpLine.tsx",
       "app/crm/components/forms/PlacePicker.tsx",
+      // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
+      "app/projects/components/AgentOpenSession.tsx",
+      "app/projects/components/SheetButton.tsx",
+      // PLN-5a (task 1284): the tier list of a seat row. Focus goes in, and Escape gives it back.
+      "app/settings/organization/SeatsTab.tsx",
+      // BRAIN-5d-2 (task 6774): "Fixed value" of the list is the one way back, so Tab must reach it.
+      "app/workflows/components/RecordValues.tsx",
+      // BRAIN-5f-2 (task 6847): the field and the value of a trigger condition, in the same way.
+      "app/workflows/components/StudioCondition.tsx",
       "components/ui/SelectButton.tsx",
     ]);
   });

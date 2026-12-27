@@ -386,7 +386,7 @@ describe("the wiring of the dialog", () => {
     expect(src).toContain("setQuickStart(short);");
     expect(src).toMatch(/setRows\(\[\]\);\s+setQuickStart\(false\);\s+setListFailed\(true\);/);
     // No list yet means no place, so the button stays disabled.
-    expect(src).toContain("const places = quick ? placesOf(rows) : [];");
+    expect(src).toContain("const places = quick ? pickerPlaces(rows, cloud) : [];");
     expect(src).toContain("const quick = isQuickAsk(quickStart, targets.length);");
     expect(src).toContain("const ready = canSend({ quick, place, payload, overLimit });");
     expect(src).toContain("disabled={!ready || busy}");
@@ -411,7 +411,7 @@ describe("the wiring of the dialog", () => {
   });
 
   it("holds the project from the open, and uses it for the last machine", () => {
-    expect(page).toContain("return { id, title: row?.title, projectId: row?.project_id };");
+    expect(page).toContain("return { id, title: row?.title, number: row?.task_number, projectId: row?.project_id };");
     expect(page).toMatch(/<AskAgentDialog[\s\S]{0,500}email=\{me\}/);
     expect(src).toContain('const [projectId] = useState(() => targets[0]?.projectId ?? "");');
     expect(src).toContain("() => lastPlaceOf(email, projectId)");

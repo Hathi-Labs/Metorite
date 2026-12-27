@@ -365,6 +365,56 @@ async def test_a_record_in_an_approval_process_keeps_its_row_and_its_activities(
     assert _ids(p, p.org_a) == {"p3", "p5"}
 
 
+# ── 3c. Task 6467 ───────────────────────────────────────────────────────────
+
+
+async def test_records_that_zoho_holds_do_not_keep_a_deleted_one(walk) -> None:
+    """p1, p2 and p3 of 12 are in an approval process, and Zoho deleted p4. The
+    4 stale rows are over 20 %, and the 1 that is gone is not. An answer with
+    no record deletes nothing."""
+    p, a, _b = walk
+    await _import_and_lose(p, p.org_a, a, "p4", products=12)
+    for record in a.data["Products"]:
+        if record["id"] in {"p1", "p2", "p3"}:
+            record["$approved"] = False
+    everything = {f"p{n}" for n in range(1, 13)}
+    await _walk(p, p.org_a)  # strike one
+    a.ids_missing = set(everything)
+    refused = await _walk(p, p.org_a)
+    assert _ids(p, p.org_a) == everything
+    assert refused.counts[PRODUCTS]["delete_kept"] == 1
+    a.ids_missing = set()
+    done = await _walk(p, p.org_a)
+    assert _ids(p, p.org_a) == everything - {"p4"}
+    assert done.counts[PRODUCTS]["deleted"] == 1
+
+
+async def test_a_walk_with_no_credit_for_the_check_keeps_its_place(
+    walk, monkeypatch,
+) -> None:
+    """The reserve is reached with the page of the walk. The cursor row keeps
+    the count of the pauses, and the next run deletes, with no wait of a week."""
+    from gateway.crm_sync import engine
+
+    p, a, _b = walk
+    monkeypatch.setattr(engine, "MODULES_RESERVE", 20)
+    await _import_and_lose(p, p.org_a, a, "p2")
+    await _walk(p, p.org_a)  # strike one
+
+    def low(_reads: int) -> None:
+        monkeypatch.setattr(engine, "MODULES_RESERVE", 10**9)
+        a.on_read.pop("Products", None)
+
+    a.on_read["Products"] = low
+    await _walk(p, p.org_a)
+    state = _state(p, p.org_a)
+    assert state["seen_pauses"] == 1 and "p2" in _ids(p, p.org_a)
+    monkeypatch.setattr(engine, "MODULES_RESERVE", 20)
+    await _run(p.org_a)  # the read is still due
+    assert _ids(p, p.org_a) == {"p1", "p3"}
+    assert "seen_pauses" not in _state(p, p.org_a)
+
+
 # ── 4. Tenancy ───────────────────────────────────────────────────────────────
 
 

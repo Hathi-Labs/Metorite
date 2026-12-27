@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -153,11 +152,8 @@ async def test_the_bulk_reconcile_reads_each_stored_id(
         d_row = _seed(m, "2", thread_id="<D@test>", folder="trash")  # stale UID
         provider = _imap(server)
 
-        @asynccontextmanager
-        async def _session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=provider, authed=True)
-
-        monkeypatch.setattr(senders, "provider_session", _session)
+        monkeypatch.setattr(senders, "_provider_for_account_any",
+                            AsyncMock(return_value=(provider, object(), "b@x.test")))
         monkeypatch.setattr(senders, "_RECONCILE_ATTEMPTS", 1)
         async with _as_member(m):
             await senders._bulk_reconcile_provider(m.aid, ["3", "2"], "trash")

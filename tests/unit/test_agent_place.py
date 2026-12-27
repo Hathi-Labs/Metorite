@@ -7,9 +7,11 @@ holds the label of a session that a member starts.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -176,6 +178,131 @@ class TestTheSessionNameIsWorkedOutOnTheRead:
         assert "session_name" not in src and "task_session_label" not in src
 
 
+RUNNER = ("box:runner",)
+
+
+def seated(rows, seats, **kw):
+    return ap.make_places(rows, {}, NOW, seats=seats, **kw)
+
+
+def shown(got) -> list[str]:
+    """The ids that a start screen shows, in the order of the server."""
+    return sorted((i for i, p in got.items() if p["offer"]), key=lambda i: got[i]["order"])
+
+
+class TestAMachineWithAForeman:
+    """FORGE-8c (§11.4): a machine that runs the Foreman is one offered row."""
+
+    def test_a_runner_token_with_a_foreman_is_offered(self) -> None:
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+        assert places(rows)["s"]["offer"] is False, "with no seats, as before"
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]
+        assert got["offer"] is True and got["name"] == "vj-pc"
+        assert (got["starts"], got["starts_text"]) == ("now", "Starts right away")
+
+    def test_a_reporter_with_no_foreman_is_never_offered(self) -> None:
+        rows = [box("r", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+        assert shown(seated(rows, {})) == []
+
+    def test_only_a_box_with_the_runner_scope_is_a_seat(self) -> None:
+        """A seat map that names another row opens nothing."""
+        rows = [Row("e", scopes=RUNNER, last_used_at=ago(minutes=1)),
+                box("b", "vj-pc", ago(minutes=1), scopes=("projects:read",))]
+        seats = {"e": ap.SeatUse(ago(minutes=1)), "b": ap.SeatUse(ago(minutes=1))}
+        assert shown(seated(rows, seats)) == []
+
+    def test_the_foreman_decides_the_start_and_not_the_stamp(self) -> None:
+        """The health reporter calls with the same token. It starts nothing."""
+        rows = [box("s", "vj-pc", ago(seconds=10), scopes=RUNNER)]
+        got = seated(rows, {"s": ap.SeatUse(ago(hours=3))})["s"]
+        assert (got["starts"], got["starts_text"]) == ("offline", "Not connected since 10 Dec")
+        assert got["offer"] is True
+
+    @pytest.mark.parametrize("agent_name,agents", [
+        ("VJ-PC", frozenset()),          # the member gave both one name
+        ("my laptop", frozenset("a")),   # the token claimed an order of the seat
+    ])
+    def test_the_two_tokens_of_a_machine_are_one_row(self, agent_name, agents) -> None:
+        """The seat stays, also when the agent token is the newer one, because a
+        start on the agent token writes no start order."""
+        rows = [box("a", agent_name, ago(seconds=5)),
+                box("s", "vj-pc", ago(minutes=2), scopes=RUNNER),
+                box("x", "other-box", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=2), agents)})
+        assert shown(got) == ["x", "s"]
+        assert shown(places(rows)) == ["a", "x"], "with no seats, as before"
+
+    def test_a_foreman_that_is_off_for_a_moment_keeps_its_row(self) -> None:
+        rows = [box("a", "vj-pc", ago(seconds=5)), box("s", "vj-pc", ago(hours=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(hours=2))})) == ["s"]
+
+    def test_a_foreman_that_is_gone_gives_the_machine_back(self) -> None:
+        """`foreman disconnect`, then `foreman connect` with no runner token."""
+        rows = [box("a", "vj-pc", ago(seconds=5)), box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["a"]
+        rows[0].last_used_at = ago(days=3)
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["s"], "one row, always"
+
+    @pytest.mark.parametrize("later", [timedelta(seconds=50), timedelta(hours=23)])
+    def test_a_stamp_a_little_later_proves_no_use_after_the_foreman(self, later) -> None:
+        """A PC that goes off stops both tokens at about one time. Each stamp
+        moves about once a minute, so either one can be the later one."""
+        rows = [box("a", "vj-pc", ago(days=2) + later),
+                box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        assert shown(seated(rows, {"s": ap.SeatUse(ago(days=2))})) == ["s"]
+
+    def test_each_agent_token_of_a_machine_goes(self) -> None:
+        """An old agent token that nobody revoked is of the machine too. The one
+        row also holds when the agent token stands for a gone Foreman."""
+        rows = [box("a", "new agents", ago(seconds=5)), box("b", "old agents", ago(days=5)),
+                box("s", "vj-pc", ago(days=2), scopes=RUNNER)]
+        both = frozenset({"a", "b"})
+        live = seated(rows, {"s": ap.SeatUse(ago(minutes=1), both)})
+        assert shown(live) == ["s"]
+        assert (live["a"]["same_as"], live["b"]["same_as"]) == ("s", "s")
+        gone = seated(rows, {"s": ap.SeatUse(ago(days=2), both)})
+        assert shown(gone) == ["a"]
+        assert (gone["s"]["same_as"], gone["b"]["same_as"]) == ("a", "a")
+
+    def test_only_a_hidden_token_of_a_known_machine_names_its_row(self) -> None:
+        rows = [box("a", "vj-pc", ago(minutes=1)), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER),
+                box("x", "vps", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1))})
+        assert {i for i, p in got.items() if "same_as" in p} == {"a"}
+        assert not any("same_as" in p for p in places(rows).values()), "with no seats, as before"
+
+    def test_an_old_seat_of_a_machine_goes_when_a_new_one_works(self) -> None:
+        """A new runner token under another name, with the old one not revoked."""
+        rows = [box("a", "my laptop", ago(days=9)),
+                box("old", "vj-pc", ago(days=2), scopes=RUNNER),
+                box("new", "vj-pc 2", ago(minutes=1), scopes=RUNNER)]
+        both = frozenset("a")
+        got = seated(rows, {"old": ap.SeatUse(ago(days=2), both),
+                            "new": ap.SeatUse(ago(minutes=1), both)})
+        assert shown(got) == ["new"]
+        assert (got["old"]["same_as"], got["a"]["same_as"]) == ("new", "new")
+
+    def test_two_live_machines_with_one_agent_token_both_stay(self) -> None:
+        rows = [box("a", "agents", ago(minutes=1)),
+                box("p", "vj-pc", ago(minutes=1), scopes=RUNNER),
+                box("q", "vps", ago(minutes=2), scopes=RUNNER)]
+        got = seated(rows, {"p": ap.SeatUse(ago(minutes=1), frozenset("a")),
+                            "q": ap.SeatUse(ago(minutes=2), frozenset("a"))})
+        assert shown(got) == ["p", "q"]
+        assert "same_as" not in got["a"], "it is of two machines, so it names none"
+
+    def test_the_chat_takes_the_machine(self) -> None:
+        """The chat reads ``offer`` alone (``skill_projects.agent_starts``)."""
+        chat = pytest.importorskip("skill_projects.agent_starts")
+        rows = [box("a", "vj-pc", ago(minutes=1)), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+
+        def picked(got):
+            return [p.id for r in rows if (p := chat._place_of({"id": r.id, "place": got[r.id]}))]
+
+        assert picked(seated(rows, {"s": ap.SeatUse(ago(minutes=1))})) == ["s"]
+        assert picked(places(rows)) == ["a"]
+
+
 class TestTheGroups:
     """CLD-1 (§19.1): the group, the kind and the state of each place."""
 
@@ -207,6 +334,11 @@ class TestTheGroups:
             "e2": ("machines", "server", "waits"),
             "e3": ("cloud", "claude_cloud", "waits"),
         }
+
+    def test_a_kind_with_no_host_still_picks_the_group(self) -> None:
+        uses = {"e1": [ap.RunUse(host=None, kind="cloud", newest=ago(hours=1))]}
+        got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], uses, NOW, grouped=True)
+        assert (got["e1"]["group"], got["e1"]["kind"]) == ("cloud", "claude_cloud")
 
     def test_an_editor_with_no_claim_is_a_computer(self) -> None:
         got = ap.make_places([Row("e1", last_used_at=ago(hours=1))], {}, NOW, grouped=True)
@@ -300,5 +432,39 @@ class TestTheRoutes:
     async def test_the_change(self, monkeypatch, on: bool) -> None:
         user = self.stub(monkeypatch, on)
         answer = await agent_access.change_my_connection(uuid.uuid4(), None, user)
-        self.check(json.loads(answer.body)["place"], on)
+        place = json.loads(answer.body)["place"]
+        self.check(place, on)
+        assert place.get("group") == ("machines" if on else None)
+
+
+class TestTheCloudPlace:
+    """CLD-3a (§19.1): the row of a cloud place that has no connection."""
+
+    def test_the_claude_cloud_row(self) -> None:
+        assert ap.make_cloud_place("p-1", "claude_cloud") == {
+            "cloud_place_id": "p-1", "name": "Claude cloud",
+            "detail": "Your Claude plan, opens on claude.ai", "group": "cloud",
+            "kind": "claude_cloud", "state": "hand_off", "starts": "when_open",
+            "starts_text": "You press send", "price": None,
+        }
+
+    def test_a_kind_that_no_slice_draws_gives_no_row(self) -> None:
+        """CLD-6 draws a codespace. Until then a row of that kind is left out."""
+        assert ap.make_cloud_place("p-1", "codespace") is None
+
+    def test_its_group_is_the_one_of_a_cloud_claim(self) -> None:
+        row = ap.make_cloud_place("p-1", "claude_cloud")
+        assert (row["group"], row["kind"]) == ap._GROUPS["cloud"]
+
+
+def test_only_the_one_module_writes_the_cloud_place_table() -> None:
+    """CLD-3a. The member purge builds its DELETE from ``_PersonRows``, so no
+    statement text of it names the table. It sits here and not in the R8 suite,
+    because a test that lists Python files is a scanner (``affected_tests.py``)."""
+    write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+agent_cloud_places\b", re.I)
+    root = Path(__file__).resolve().parents[2]
+    found = [p.name for base in ("apps", "packages") for p in (root / base).rglob("*.py")
+             if "node_modules" not in p.parts
+             and write.search(p.read_text(encoding="utf-8", errors="replace"))]
+    assert found == ["agent_cloud_places.py"]
 

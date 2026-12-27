@@ -52,6 +52,10 @@ export interface PageHeaderProps {
   className?: string;
   /** Wrap a long title, and do not cut it. For a title that the reader must see whole. */
   wrapTitle?: boolean;
+  /** Marks on the outer element, for a reader of the page such as the author check of the Studio kit. */
+  marks?: Readonly<Record<`data-${string}`, string>>;
+  /** Marks on the heading element itself. A mark on a child of it would count as a second heading. */
+  titleMarks?: Readonly<Record<`data-${string}`, string>>;
 }
 
 export function PageHeader({
@@ -61,16 +65,19 @@ export function PageHeader({
   meta,
   className = "",
   wrapTitle = false,
+  marks,
+  titleMarks,
 }: PageHeaderProps) {
   return (
     <header
+      {...marks}
       // `flex-wrap` and `items-start`: at 390px the actions drop under the
       // title instead of compressing each label onto two lines. Measured.
       className={`mb-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-2 ${className}`}
     >
       <div className="min-w-0">
         <div className="flex items-baseline gap-2">
-          <h2 className={`${wrapTitle ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate"} ${HEADING_TITLE}`}>{title}</h2>
+          <h2 {...titleMarks} className={`${wrapTitle ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate"} ${HEADING_TITLE}`}>{title}</h2>
           {meta ? (
             <span className="shrink-0 text-xs text-muted-foreground">{meta}</span>
           ) : null}

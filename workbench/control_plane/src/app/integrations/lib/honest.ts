@@ -9,7 +9,6 @@ import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 
 /** The one line a member who cannot write reads, in place of each form. */
 export const ONLY_A_MANAGER = "Only an admin who manages integrations can add or change keys.";
-export const ONLY_A_MANAGER_PLUGINS = "Only an admin who manages integrations can install or remove a plugin.";
 
 export interface KeysGate {
   /** Add, configure, update and test. The gateway needs `integrations:manage`. */
@@ -47,11 +46,19 @@ export function autoPick(
 
 export const SAVED_NOT_IN_CHAT = "Saved, not in chat";
 
+/** No Test ran, so a stored key never reads "Connected". Connected says the same word. */
+export const KEY_SAVED = "Key saved";
+
+/** A public API that the company added. Nothing is stored for it. */
+export const NO_KEY_NEEDED = "No key needed";
+
+const ACCOUNT_SERVICES: ReadonlySet<string> = new Set(["github", "whatsapp", "zoho-crm"]);
+
 export interface KeyRowState {
   /** True only for a row that is set up and that the product can use. */
   connected: boolean;
-  tile: string;
-  panel: string;
+  /** The one word of the state: on a card, on a tile and in the panel. */
+  word: string;
 }
 
 /**
@@ -59,12 +66,25 @@ export interface KeyRowState {
  * chat cannot use (`chat_use.usable` false) never reads Connected, also when
  * its keys are saved. The panel shows the gateway's note under the word.
  */
-export function keyRowState(api: { configured: boolean; chat_use?: { usable: boolean } }): KeyRowState {
-  if (!api.configured) return { connected: false, tile: "Not set up", panel: "Not configured" };
+export function keyRowState(api: {
+  service?: string;
+  configured: boolean;
+  chat_use?: { usable: boolean };
+  is_custom?: boolean;
+  env_vars?: readonly unknown[];
+  read_failed?: boolean;
+  reconnect?: boolean;
+}): KeyRowState {
+  if (api.read_failed) return { connected: false, word: "Could not check" };
+  // The same word as the row in Connected (`STATUS_LABEL`).
+  if (api.reconnect) return { connected: false, word: "Needs reconnect" };
+  if (!api.configured) return { connected: false, word: "Not set up" };
   if (api.chat_use && !api.chat_use.usable) {
-    return { connected: false, tile: SAVED_NOT_IN_CHAT, panel: SAVED_NOT_IN_CHAT };
+    return { connected: false, word: SAVED_NOT_IN_CHAT };
   }
-  return { connected: true, tile: "Connected", panel: "Connected" };
+  if (needsNoKey(api)) return { connected: true, word: NO_KEY_NEEDED };
+  // The service of an app or of an account is connected. A stored key is only saved.
+  return { connected: true, word: ACCOUNT_SERVICES.has(api.service ?? "") ? "Connected" : KEY_SAVED };
 }
 
 /**
@@ -107,7 +127,7 @@ export function withTakenName(existing: readonly string[] | null, taken: string 
 export function replaceWarning(name: string): string {
   return (
     `A server named ${name} exists. Adding it again replaces its address, ` +
-    "its saved header, its label, its description and its agent scope. It also " +
+    "its saved header, its label, its description and any limit on the AI agents that use it. It also " +
     "sets the read-only switch as in this form, and turns a disabled server on."
   );
 }

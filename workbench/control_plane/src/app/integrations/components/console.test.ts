@@ -143,10 +143,10 @@ describe("the MCP form", () => {
 });
 
 describe("the rail", () => {
-  it("has Connections, API keys, Plugins and Skills, and no Email", () => {
+  it("has Connections, API keys and AI agents, and no retired view", () => {
     const html = renderToStaticMarkup(createElement(IntegrationsRail, { view: "connections", onSelect: noop }));
-    for (const label of ["Connections", "API keys", "Plugins", "Built-in skills"]) expect(html).toContain(label);
-    expect(html).not.toContain("Email");
+    for (const label of ["Connections", "API keys", "AI agents"]) expect(html).toContain(label);
+    for (const gone of ["Email", "Plugins", "skills", "MCP"]) expect(html).not.toContain(gone);
     expect(html).toContain('aria-current="page"');
   });
 });
@@ -221,63 +221,12 @@ describe("the API keys view", () => {
     expect(keys).not.toMatch(/line-clamp-1">\{api\.label\}/);
   });
   it("uses the muted-foreground token for section labels", () => {
-    for (const f of ["ApiKeysView", "PluginsView", "SkillsView"]) {
+    for (const f of ["ApiKeysView", "AssistantView"]) {
       const src = readFileSync(join(DIR, `components/${f}.tsx`), { encoding: "utf-8" });
       expect(src, f).not.toMatch(/text-muted(?![-\w])/);
     }
   });
   it("adds Mailbox to the Add menu", () => {
     expect(readFileSync(join(DIR, "page.tsx"), { encoding: "utf-8" })).toContain('label: "Mailbox"');
-  });
-});
-
-describe("an API row whose template gained ops (API-10a)", () => {
-  const line = "Zoho Books has new reads. Connect again to approve them.";
-
-  it("draws the one muted line in the list and the sheet, and no error", () => {
-    for (const out of [list({ rows: [row(apiRow)], total: 1 }), sheet(row(apiRow))]) {
-      expect(out).toContain("data-approve-again");
-      expect(out).toContain(line);
-      expect(out).toContain("Needs reconnect");
-      expect(out).not.toContain("The last sync failed");
-      expect(out).not.toContain("text-destructive\">The");
-    }
-    expect(sheet(row(apiRow))).toContain("Connect again</");
-  });
-});
-
-describe("Connect again on a T1 API row (INT-RECON, task 5232)", () => {
-  const states = ["disconnected", "needs_reconnect"] as const;
-  const dead = (status: (typeof states)[number], provider = "api:zoho_books") =>
-    row({ ...apiRow, provider, status, last_error: null });
-
-  it("gives a manager the button on the row and in the sheet", () => {
-    for (const provider of ["api:zoho_books", "api:salesforce"]) {
-      for (const status of states) {
-        const r = dead(status, provider);
-        for (const out of [list({ rows: [r], total: 1, canManage: true }), sheet(r)]) {
-          expect(out).toContain('data-api-reconnect="button"');
-          expect(out.match(/Connect again<\//g)).toHaveLength(1);
-          expect(out).not.toContain("Ask an admin");
-        }
-      }
-    }
-  });
-
-  it("tells each other member to ask, with no button", () => {
-    for (const status of states) {
-      const r = dead(status);
-      for (const out of [list({ rows: [r], total: 1 }), sheet(r, { canManage: false })]) {
-        expect(out).toContain("Ask an admin to connect it again.");
-        expect(out).not.toContain("Connect again</");
-      }
-    }
-  });
-
-  it("offers nothing on a connected row, or on another provider", () => {
-    for (const r of [row({ ...apiRow, status: "connected", last_error: null }), row({ status: "disconnected" })]) {
-      expect(list({ rows: [r], total: 1, canManage: true })).not.toContain("data-api-reconnect");
-      expect(sheet(r)).not.toContain("data-api-reconnect");
-    }
   });
 });

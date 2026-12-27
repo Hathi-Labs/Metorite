@@ -119,7 +119,12 @@ _SYNCED_COLUMNS: tuple[tuple[str, str], ...] = (
                   "ELSE EXCLUDED.thread_id END"),
     ("thread_refs", "COALESCE(EXCLUDED.thread_refs, email_messages.thread_refs)"),
     ("folder", "EXCLUDED.folder"),
-    ("labels", "EXCLUDED.labels"),
+    # Task 6640: the label set of the PROVIDER, from the same honest read as
+    # ``categories``. Metorite never writes it, and the label learner compares
+    # each new read with it (``scheduler._judge_label_moves``).
+    ("labels", "CASE WHEN :categories_authoritative "
+               "THEN EXCLUDED.labels "
+               "ELSE email_messages.labels END"),
     ("categories", "CASE WHEN :categories_authoritative "
                    "THEN EXCLUDED.categories "
                    "ELSE email_messages.categories END"),
@@ -216,14 +221,24 @@ _ON_CONFLICT_UPDATE = "".join((
 #: Only two ids of this form say that two mails differ. Python cuts an odd id.
 _USABLE_MESSAGE_ID = re.compile(r"<[^<>]+>")
 
-_EMPTY_OTHER_MAIL = """UPDATE email_messages
+#: True when the stored row holds another mail than the one with the Message-ID
+#: ``:imid``. The one text of this rule. The facts job
+#: (``insights_job``, MIQ-9m) uses it too, because this module can put another
+#: mail on a row while a model reads the old one. ⚠️ It is NULL when one of the
+#: two is NULL, and false for an id of another form. So a caller that needs "the
+#: same mail" asks ``IS NOT TRUE``.
+OTHER_MAIL_SQL = (
+    "(internet_message_id ~ '<[^<>]+>' AND CAST(:imid AS text) ~ '<[^<>]+>' "
+    "AND internet_message_id <> CAST(:imid AS text))")
+
+_EMPTY_OTHER_MAIL = f"""UPDATE email_messages
    SET internet_message_id = NULL, body_text = NULL, body_html = NULL,
        snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
-       categories = '{}', snoozed_until = NULL, invite_tries = NULL,
+       categories = '{{}}', snoozed_until = NULL, invite_tries = NULL,
        insights_at = NULL, insights_tries = 0, insights_busy_since = NULL,
        draft_kind = NULL
  WHERE account_id = :account_id AND provider_message_id = :provider_id
-   AND internet_message_id ~ '<[^<>]+>' AND internet_message_id <> :imid
+   AND {OTHER_MAIL_SQL}
  RETURNING id"""
 
 #: What the old mail left on the id of the row. The approve and the undo of a

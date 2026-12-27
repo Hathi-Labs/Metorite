@@ -244,12 +244,17 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   // ⚠️ S6g. A board row is never deleted from here: the delete path purges
   // when its undo window closes, and on a board task that is the TEAM's task.
   // The board rows in a selection take "Not mine" (TRASH on my overlay).
+  //
+  // ⚠️ Task 6712. ONE press is ONE act. A second act closes the Undo of the
+  // first one, and it purges the rows that the first one soft-deleted. So a
+  // mixed selection goes to `requestDelete` whole, and `deleteItems` splits it
+  // by the same rule (`canPurge`). Fence: `inboxBulkRemove.test.ts`.
   const selectedRows = visible.filter((i) => selectedIds.has(i.id));
   const selectedBoard = selectedRows.filter((i) => kindOf(i) === "board").map((i) => i.id);
   const selectedMine = selectedRows.filter((i) => kindOf(i) === "personal").map((i) => i.id);
   const bulkRemove = () => {
-    if (selectedMine.length) requestDelete(selectedMine);
-    if (selectedBoard.length) bulkDispose(selectedBoard, "TRASH");
+    if (selectedMine.length) requestDelete([...selectedMine, ...selectedBoard]);
+    else if (selectedBoard.length) bulkDispose(selectedBoard, "TRASH");
     clearSelection();
   };
   // One name per act (`removal.ts`): "Delete" for my own task, "Remove from

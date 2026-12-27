@@ -193,7 +193,8 @@ def test_the_schema_keeps_the_new_key_optional() -> None:
     assert "connection_name" in schema["properties"]
     assert "connection_name" not in schema["required"]
     assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == set(tools.WHOAMI_KEYS) - {"connection_name"}
+    assert set(schema["required"]) == set(tools.WHOAMI_KEYS) - {
+        "connection_name", "studio_access"}
 
 
 # ── 2. The script: scripts/box_connect.sh ──────────────────────────────────

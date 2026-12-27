@@ -340,7 +340,7 @@ test('the page of the screen holds no way to run a value as HTML, and no address
 // ---- The four fixes of task 6153 ----
 
 test('fix a: --help and -h print the help, also on a PC with a screen, and start nothing', { timeout: 60000 }, () => {
-  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN: '1', FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(49100 + (process.pid % 500)) } });
+  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN: '1', FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(29100 + (process.pid % 500)) } });
   try {
     for (const flag of ['--help', '-h', 'help']) {
       const r = sb.run([flag]);
@@ -417,7 +417,7 @@ test('fix c: the offer asks once, the sign-in start is a separate yes, and a no 
 });
 
 test('fix c: foreman open with --json or with no terminal never asks', { timeout: 60000 }, () => {
-  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN: '1', FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(49700 + (process.pid % 200)) } });
+  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN: '1', FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(29700 + (process.pid % 200)) } });
   try {
     const r = sb.run(['open', '--json'], { input: 'y\n' });
     assert.equal(r.code, 0, r.out + r.err);

@@ -85,6 +85,17 @@ WS-STU STU-LOGO (task 5588) added the dark pack ``studio-logo`` of one tool, wit
 no surface and the Studio owner. It is not in FOLLOWS, so :func:`_allowed` leaves
 it out for the same reason, and no row of the golden file changed.
 
+WS-STU BRAIN-4a (task 6662) added the dark pack ``studio-history`` of one tool, with
+no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
+and no row of the golden file changed.
+
+STU-MCP S5 (task 6734) added ``studio_backups`` to ``studio-history``, which stays dark,
+so no row of the golden file changed.
+
+WS-STU SHARE-3a-3b (task 6701) added the dark pack ``studio-people`` of one tool, with
+no surface and the Studio owner. :func:`_allowed` leaves it out for the same reason,
+and no row of the golden file changed.
+
 AP-10a (task 4371) added the pack ``projects-waiting`` of two tools. It follows
 ``projects``, so :func:`_allowed` holds it. It has only its own narrow words,
 and no case of the matrix says them, so no case loads it. Each row whose
@@ -303,8 +314,11 @@ def _allowed(workflows: bool) -> frozenset[str]:
                                           "people", "studio-apps", "calendar-connections",
                                           "notes", "chat-threads", "chat-files",
                                           "studio-approvals", "studio-views", "studio-code",
-                                          "studio-look", "studio-logo", "agent-registry",
-                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices"}
+                                          "studio-look", "studio-logo", "studio-art", "studio-history",
+                                          "studio-people",
+                                          "agent-registry",
+                                          "settings", "crm-modules", "crm-funnel", "crm-form-drafts", "crm-prices",
+                                          *tp.CRM_SETUP_PACKS}
     if workflows:
         return every
     named = every - frozenset(tp.FOLLOWS) - {"studio-workflows"}

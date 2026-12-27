@@ -151,14 +151,18 @@ def _trivial() -> dict:
     return compile_graph({"nodes": nodes, "edges": edges})
 
 
-def _echo() -> dict:
+def _echo_draft() -> dict:
     """A trigger and two output steps. ``copy`` answers the whole payload, and
     ``done`` holds a copy deep in its value, beside a text."""
     nodes = [_node("start", "trigger", {"kind": "manual"}),
              _node("copy", "output", {"value": "{{trigger}}"}),
              _node("done", "output", {"value": {"text": "end", "deep": ["{{trigger}}"]}})]
     edges = [{"id": f"start->{n}", "source": "start", "target": n} for n in ("copy", "done")]
-    return compile_graph({"nodes": nodes, "edges": edges})
+    return {"nodes": nodes, "edges": edges}
+
+
+def _echo() -> dict:
+    return compile_graph(_echo_draft())
 
 
 def _manifest() -> dict[str, Any]:
@@ -978,8 +982,58 @@ def test_r8_a_fault_of_the_owner_check_shows_the_short_payload(w, monkeypatch) -
             assert "record_id" not in _read_run(w, run_id, OWNER_A), name
 
 
+def _run_again(w: Any, run_id: str, email: str) -> str:
+    """"Run again" of the Workflows app: *email* starts a safe test with the stored
+    input of *run_id*, on the draft of the workflow."""
+    from gateway.routes.workflows import safe_test, service
+
+    with w.admin_engine.begin() as conn:
+        conn.execute(text("UPDATE workflows SET graph = CAST(:g AS jsonb) WHERE id = :w"),
+                     {"g": json.dumps(_echo_draft()), "w": w.wf["Echo"]})
+
+    async def body() -> str:
+        got = await safe_test.safe_test_workflow(
+            w.wf["Echo"], safe_test.SafeTestRequest(from_run_id=run_id),
+            user=_user(w.org["A"], email))
+        return str(got["run_id"])
+
+    again: str = _on_app_role(w, body, ambient=w.org["A"])
+    _HUB_EVENTS[again] = service._HUBS.pop(again).events
+    return again
+
+
+def test_r8_a_run_again_copies_no_more_than_the_member_may_read(w) -> None:
+    """Without the cut, a member who does not own the app reads the whole event from a
+    run of their own. The copy of the owner is as private as the first run."""
+    payload = {**_FULL, "package_id": w.pkg.id}
+    short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
+    first = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
+    mine = _run_again(w, first, E1)
+    assert _read_run(w, mine, E1) == _read_run(w, mine, OWNER_A) == short
+    owners = _run_again(w, first, OWNER_A)
+    assert _outputs(_read_all(w, owners, OWNER_A)) == (_steps(payload), _steps(payload))
+    for live in (False, True):
+        found = _read_all(w, owners, E1, live=live)
+        assert found[0]["trigger_payload"] == short and found[0]["run_mode"] == "safe"
+        assert _is_short(payload, found)
+    assert _is_short(payload, _by_chat(w, owners, E1))
+    # A copy of the copy takes the cut too.
+    assert _read_run(w, _run_again(w, owners, E1), OWNER_A) == short
+
+
+def test_r8_the_row_of_a_lost_change_names_the_record_to_the_owner_only(w) -> None:
+    """``triggers._record_skip`` names the record of a change that got no run."""
+    payload = {"source": "studio", "event_type": "studio.record.updated",
+               "package_id": w.pkg.id, "record_id": _FULL["record_id"], "change_id": 7}
+    run_id = _stored_run(w, payload, by="scheduler")
+    assert _read_run(w, run_id, OWNER_A) == payload
+    assert _read_run(w, run_id, E1) == {
+        k: v for k, v in payload.items() if k not in ("record_id", "change_id")}
+
+
 @pytest.mark.parametrize(("kind", "by"), [
     ("manual", OWNER_A), ("webhook", "webhook"), ("event", "event:crm"),
+    ("schedule", "scheduler"),
 ])
 def test_r8_a_run_that_is_no_studio_event_keeps_its_payload(w, kind, by) -> None:
     payload = {**_FULL, "package_id": w.pkg.id}

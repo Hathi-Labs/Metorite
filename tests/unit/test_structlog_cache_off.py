@@ -8,6 +8,7 @@ for every configure. This file proves it with no xdist.
 """
 from __future__ import annotations
 
+import pytest
 import structlog
 from acb_common import configure_logging
 
@@ -38,6 +39,35 @@ def test_a_logger_used_before_a_second_configure_still_reaches_the_capture() -> 
         with structlog.testing.capture_logs() as logs:
             log.warning("civ4e2.seen", name="x")
         assert [e["event"] for e in logs] == ["civ4e2.seen"]
+    finally:
+        _restore(saved)
+
+
+def test_the_undo_of_a_patched_log_method_leaves_nothing_on_the_logger() -> None:
+    """Task 6646: patch ``info``, undo, configure again, capture.
+
+    The undo of monkeypatch wrote the method of the old setup on the logger,
+    and a later capture in another file read []. test_mcp_servers_org_scope.py
+    failed that way after test_specialists_retired.py. Mutation: remove
+    ``_undo_of_a_logger_patch_leaves_nothing`` from tests/conftest.py."""
+    saved = structlog.get_config()
+    log = structlog.get_logger("civ8n.probe")
+    seen: list[str] = []
+    try:
+        configure_logging("INFO", json_logs=True)
+        with pytest.MonkeyPatch.context() as outer:
+            outer.setattr(log, "info", lambda event, **_k: seen.append("outer " + event))
+            with pytest.MonkeyPatch.context() as inner:
+                inner.setattr(log, "info", lambda event, **_k: seen.append("inner " + event))
+                log.info("one")
+            log.info("two")  # the undo of the inner patch keeps the outer one
+        assert seen == ["inner one", "outer two"]
+        assert "info" not in vars(log)
+        configure_logging("INFO", json_logs=True)
+        with structlog.testing.capture_logs() as logs:
+            log.info("civ8n.seen")
+        assert [e["event"] for e in logs] == ["civ8n.seen"]
+        assert len(seen) == 2
     finally:
         _restore(saved)
 

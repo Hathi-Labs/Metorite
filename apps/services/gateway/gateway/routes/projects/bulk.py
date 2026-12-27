@@ -34,7 +34,12 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
-from gateway.routes.projects.authority import TASK_DELETE_REFUSED, led_projects, may_delete_task
+from gateway.routes.projects.authority import (
+    admit_assignees,
+    may_delete_task,
+    project_reach,
+    task_delete_refusal,
+)
 from gateway.routes.projects.automation import (
     PATCHABLE_FIELDS,
     TaskPatchError,
@@ -283,11 +288,8 @@ def moved_people(
     return added, removed
 
 
-async def _apply_people(
-    db: Any, task_id: str, add: list[str], drop: list[str], *, by: str,
-) -> tuple[list[str], list[str]]:
-    """Add and remove assignees on one task. Returns what actually moved."""
-    current = {
+async def _current_people(db: Any, task_id: str) -> set[str]:
+    return {
         r.assignee for r in (await db.execute(
             text(
                 "SELECT assignee FROM pm_task_assignees "
@@ -296,7 +298,13 @@ async def _apply_people(
             {"tid": task_id},
         )).fetchall()
     }
-    added, removed = moved_people(current, add, drop)
+
+
+async def _apply_people(
+    db: Any, task_id: str, add: list[str], drop: list[str], *, by: str,
+) -> tuple[list[str], list[str]]:
+    """Add and remove assignees on one task. Returns what actually moved."""
+    added, removed = moved_people(await _current_people(db, task_id), add, drop)
 
     for who in removed:
         await db.execute(
@@ -354,6 +362,7 @@ async def _apply_to_one(
     add_tags: list[str],
     drop_tags: list[str],
     by: str,
+    user: Any,
 ) -> tuple[dict[str, Any], list[str]]:
     """Everything one task gets, and who was newly put on it.
 
@@ -365,6 +374,7 @@ async def _apply_to_one(
     task_id = str(task.id)
     outcome: dict[str, Any] = {"task_id": task_id, "changed": []}
     notify_these: list[str] = []
+    new_people: list[str] = []
 
     if add_people:
         # S6g repair (P2-a). The single-task routes refuse a colleague on a
@@ -376,6 +386,10 @@ async def _apply_to_one(
             await assert_assignable_here(
                 db, str(task.project_id), {p.lower() for p in add_people},
             )
+            # PJM-4 (rule 10). A person who holds the task already is not new.
+            held = await _current_people(db, task_id)
+            new_people = [p for p in add_people if p not in held]
+            await admit_assignees(db, user, task.project_id, new_people, write=False)
         except HTTPException as exc:
             raise TaskPatchError(str(exc.detail)) from exc
 
@@ -385,6 +399,9 @@ async def _apply_to_one(
         outcome["status"] = result.get("status")
 
     if add_people or drop_people:
+        # The member and the assign together, after the edit that can still fail.
+        if grants := await admit_assignees(db, user, task.project_id, new_people):
+            outcome["members_added"] = grants
         added, removed = await _apply_people(
             db, task_id, add_people, drop_people, by=by,
         )
@@ -603,10 +620,10 @@ async def bulk_edit(
 
             patch["due_at"] = await stored_due(db, who.lower(), patch["due_at"])
         vis = await resolve_visibility(db, user)
-        # WS-64 OP-8 (D-OP-12). The lead set is read once for the selection,
+        # WS-64 OP-8 (D-OP-12). The reach is read once for the selection,
         # and not at all for an admin, who may delete each task.
-        led = (
-            await led_projects(db, user)
+        reach = (
+            await project_reach(db, user)
             if action == "delete" and not can_manage_settings(user) else None
         )
         for task_id in ids:
@@ -631,10 +648,10 @@ async def bulk_edit(
                     )
                     continue
 
-            if action == "delete" and not await may_delete_task(db, user, task, led=led):
+            if action == "delete" and not await may_delete_task(db, user, task, reach=reach):
                 # A task the member sees and may not delete is a per-task
                 # failure with the 403's sentence, and the rest go on.
-                failed.append({"task_id": task_id, "reason": TASK_DELETE_REFUSED})
+                failed.append({"task_id": task_id, "reason": task_delete_refusal(user)})
                 continue
 
             if action is not None:
@@ -671,7 +688,7 @@ async def bulk_edit(
                 outcome, newly = await _apply_to_one(
                     db, task,
                     patch=patch, add_people=add_people, drop_people=drop_people,
-                    add_tags=add_tags, drop_tags=drop_tags, by=who,
+                    add_tags=add_tags, drop_tags=drop_tags, by=who, user=user,
                 )
             except TaskPatchError as exc:
                 # Per task, because a status name can exist in one project and

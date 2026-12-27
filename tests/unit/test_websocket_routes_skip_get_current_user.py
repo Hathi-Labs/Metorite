@@ -10,7 +10,7 @@ branch 1a would lose its run narrowing.
 This fence walks every route of the gateway app, each router it includes and
 each app it mounts. It fails when the dependency tree of an
 ``APIWebSocketRoute`` holds ``get_current_user``. A WebSocket route
-authenticates by its own token (``calls_audio.py`` uses an audio token).
+authenticates by its own token.
 
 ONE exemption, and its own fence. The app-wide gate
 ``require_authenticated`` sits in the tree of every route, the WebSocket
@@ -92,11 +92,12 @@ def websocket_routes_with_get_current_user(app: Any) -> list[str]:
 
 
 def test_no_websocket_route_of_the_gateway_depends_on_get_current_user():
-    from fastapi.routing import APIWebSocketRoute
+    """The gateway serves no WebSocket today (FO-70d deleted the one of the
+    WhatsApp calls). A known HTTP route shows that the walk reads the app, and
+    the next test shows that it finds a WebSocket route."""
     from gateway.main import app
 
-    sockets = [r for r in _routes(app) if isinstance(r, APIWebSocketRoute)]
-    assert sockets, "the walk found no WebSocket route, so it reads nothing"
+    assert "/whatsapp/webhook" in {getattr(r, "path", None) for r in _routes(app)}
     assert websocket_routes_with_get_current_user(app) == []
 
 
@@ -162,5 +163,28 @@ def test_the_gate_still_refuses_every_websocket(monkeypatch):
     refused = pytest.raises(TypeError, match="missing 1 required positional argument: 'request'")
     call = {"Authorization": "Bearer tok", "X-Run-Agent": "planner"}
     with refused, client.websocket_connect("/ws", headers=call):
+        pass
+    assert reached == []
+
+
+def test_a_feature_gated_router_cannot_serve_a_websocket() -> None:
+    """``require_feature_router`` takes an HTTP ``Request``, and FastAPI gives
+    none to a WebSocket route. So the handshake dies before any handler, and an
+    exemption of the path does not help. A WebSocket route needs a router with
+    no feature gate, and its own token check. When this test fails, a gated
+    router serves a WebSocket, and then that rule can go."""
+    gated = APIRouter(prefix="/x", dependencies=[
+        deps.require_feature_router("whatsapp", exempt=["/x/ws"])])
+    reached: list[str] = []
+
+    @gated.websocket("/ws")
+    async def socket(ws: WebSocket) -> None:
+        reached.append("endpoint")
+        await ws.accept()
+
+    app = FastAPI()
+    app.include_router(gated)
+    with (pytest.raises(TypeError, match="request"),
+          TestClient(app).websocket_connect("/x/ws")):
         pass
     assert reached == []

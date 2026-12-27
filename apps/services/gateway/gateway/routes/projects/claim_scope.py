@@ -60,13 +60,12 @@ from gateway.routes.projects.authority import (
 )
 from gateway.routes.projects.core import (
     PRIORITY_RANK_SQL,
-    TaskModel,
     _tenant_session,
     actor,
     record_activity,
     resolve_visibility,
     router,
-    row_to_dict,
+    task_rows,
     task_visibility_clause,
 )
 from gateway.routes.projects.filters import (
@@ -129,7 +128,7 @@ async def free_rows(db: Any, user: Any, vis: Any, *,
         text(_free_sql(vis)),
         {"own": list(apps), "n": _CANDIDATES, **vis.params},
     )).fetchall()
-    rows = [row_to_dict(r, TaskModel) for r in found]
+    rows = await task_rows(db, vis, found)
     await attach_relation_counts(db, rows, vis)
     rows = [r for r in rows if not r.get("blocked_by_count")][:limit]
     names = await _app_names(db, vis, {apps[str(r["project_id"])] for r in rows})

@@ -789,7 +789,9 @@ def _msg(pid: str, at: datetime | None) -> EmailMessage:
     return EmailMessage(provider_message_id=pid, thread_id=f"t-{pid}",
                         folder="inbox", subject=f"s {pid}", body_text="body",
                         from_address=EmailAddress(name="S", email="s@x.test"),
-                        received_at=at)
+                        received_at=at,
+                        # The rows here are Outlook, which reports its labels.
+                        categories_authoritative=True)
 
 
 class _Batches:
@@ -962,7 +964,7 @@ async def test_no_import_batch_reaches_the_reconcile_or_the_label_learner(
         reconciled.append([m.provider_message_id for m in sync_result.messages])
         return 0
 
-    async def _learn(hook, account_id, changes):
+    async def _learn(hook, account_id, changes, _started_at):
         learned.append([m.provider_message_id for m, _ in changes])
 
     async def _hook(*_a, **_k):
@@ -1077,7 +1079,7 @@ async def test_a_count_that_answers_503_still_writes_every_message(core) -> None
     every = {i for f in _THREE for i in graph.ids(f)}
     assert every <= {pid for _, pid in core.upserts}
     [(_, done)] = _stmts(core.log, "import_phase = 'done'")
-    assert done == {"id": "acc-1"}
+    assert set(done) == {"id", "floor"} and done["id"] == "acc-1"
 
 
 # ── 3. The catch-up after a pause (hermetic, real Outlook) ─────────────────

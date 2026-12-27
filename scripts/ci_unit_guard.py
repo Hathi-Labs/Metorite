@@ -68,19 +68,26 @@ import textwrap
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# The reason must START with the variable. A test elsewhere skips with
-# "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset" when CI has no
-# Redis, and that skip is expected. The workflow passes these with --disarmed.
+# The reason must START with one of these texts. A variable later in a reason
+# does not count.
 # A job output has a 1 MB limit. A selection longer than this runs the full
 # suite instead, and a path outside this shape does the same.
 MAX_SELECTION_CHARS = 200_000
 _SAFE_PATH = re.compile(r"^tests/[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$")
 
 # Task 5796: pr-check, deploy.yml and the local lane start a Redis 7 for the
-# link suites, so "LINK_R8_REDIS_URL unset" is a disarmed gate too.
+# link suites, so "LINK_R8_REDIS_URL unset" is a disarmed gate too. Task 1856:
+# the same server now serves each suite that needs a real Redis.
 DISARMED = (
+    "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset",
+    "AGENT_WRITES_REDIS_URL unset",
     "CUSTOMER_CONSOLE_DATABASE_URL unset",
+    "DOOR_R8_REDIS_URL unset",
+    "GITHUB_R8_REDIS_URL unset",
+    "HELD_R8_REDIS_URL unset",
     "LINK_R8_REDIS_URL unset",
+    "SEND_ONCE_REDIS_URL unset",
+    "TENANT_KEYS_REDIS_URL unset",
     "TENANT_LADDER_DATABASE_URL unset",
 )
 
@@ -366,17 +373,28 @@ def list_drift(ours: dict[str, list[str]], theirs: dict[str, list[str]]) -> list
 # deploy.yml's `test` job has no database, so each R8 suite skips there. The
 # release gate runs only the files that `affected_tests.py --r8` lists. A file
 # that skips for an R8 reason and is not in that list runs nowhere.
-R8_VARS = ("CUSTOMER_CONSOLE_DATABASE_URL", "TENANT_LADDER_DATABASE_URL")
+# The names are affected_tests.py's R8_VARS and R8_REDIS_VARS (task 1856).
+R8_VARS = (
+    "CUSTOMER_CONSOLE_DATABASE_URL",
+    "TENANT_LADDER_DATABASE_URL",
+    "AGENT_WRITES_REDIS_URL",
+    "DOOR_R8_REDIS_URL",
+    "GITHUB_R8_REDIS_URL",
+    "HELD_R8_REDIS_URL",
+    "LINK_R8_REDIS_URL",
+    "SEND_ONCE_REDIS_URL",
+    "TENANT_KEYS_REDIS_URL",
+)
 _R8_WORD = re.compile(r"(?<![A-Za-z0-9_])R8(?![A-Za-z0-9_])")
 _REAL_POSTGRES = re.compile(r"real postgres", re.IGNORECASE)
 
 
 def is_r8_reason(reason: str) -> bool:
-    """True when a skip reason says that an R8 database was not set.
+    """True when a skip reason says that an R8 database or Redis was not set.
 
     The reason starts with an R8 variable, or it names "R8" and also names a
-    variable or "real Postgres". A Redis skip that names a variable later,
-    with no "R8", is not an R8 reason. The collection text carries a path and
+    variable or "real Postgres". A skip that names a variable later, with no
+    "R8", is not an R8 reason. The collection text carries a path and
     a "Skipped:" prefix, which this drops first."""
     text = reason.split("Skipped: ", 1)[1] if "Skipped: " in reason else reason
     text = text.strip()

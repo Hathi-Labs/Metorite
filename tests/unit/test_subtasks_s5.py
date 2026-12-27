@@ -24,7 +24,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.projects import agent_review, bulk, cascade, core, move, personal, tasks
 
 
@@ -43,6 +43,12 @@ def _project_is_open(monkeypatch):
         monkeypatch.setattr(module, "assert_task_project_open", open_)
     for module in (bulk, cascade):
         monkeypatch.setattr(module, "project_is_archived", not_archived)
+
+
+async def _wire(db, vis, row):
+    """`core.task_row`, on a row that holds no more than an id. The mask of a
+    hidden root is `test_hidden_task_root_r8.py`."""
+    return {"id": row.id}
 
 
 # ── A tree, three levels deep, over two projects ───────────────────────────
@@ -257,7 +263,7 @@ def complete_door(monkeypatch):
         return PARENT
 
     async def complete_for_member(db, task, email):
-        return {"row": task}
+        return {"row": task}, None
 
     async def complete_subtree(db, vis, task_id, *, by):
         seen["cascade"].append(task_id)
@@ -276,12 +282,12 @@ def complete_door(monkeypatch):
     monkeypatch.setattr(personal, "complete_for_member", complete_for_member)
     monkeypatch.setattr(personal, "complete_subtree", complete_subtree)
     monkeypatch.setattr(personal, "emit_all", emit_all)
-    monkeypatch.setattr(personal, "row_to_dict", lambda row, model: {"id": row.id})
+    monkeypatch.setattr(personal, "task_row", _wire)
     return seen
 
 
 async def test_complete_without_the_flag_leaves_the_children_open(complete_door):
-    got = await personal.complete_task("parent", user=_user())
+    got = await personal.complete_task("parent", BackgroundTasks(), user=_user())
     assert complete_door["cascade"] == []
     assert "subtasks_completed" not in got
 
@@ -307,18 +313,19 @@ async def test_a_refused_cascade_never_completes_the_parent(
 
     async def complete_for_member(db, task, email):
         completed.append(task.id)
-        return {"row": task}
+        return {"row": task}, None
 
     monkeypatch.setattr(personal, "complete_subtree", refuse)
     monkeypatch.setattr(personal, "complete_for_member", complete_for_member)
     with pytest.raises(HTTPException):
-        await personal.complete_task("parent", user=_user(), include_subtasks=True)
+        await personal.complete_task(
+            "parent", BackgroundTasks(), user=_user(), include_subtasks=True)
     assert completed == []
 
 
 async def test_complete_with_the_flag_cascades_and_reports(complete_door):
     got = await personal.complete_task(
-        "parent", user=_user(), include_subtasks=True)
+        "parent", BackgroundTasks(), user=_user(), include_subtasks=True)
     assert complete_door["cascade"] == ["parent"]
     assert got["subtasks_completed"] == 2
     assert got["subtask_changes"] == [{"task_id": "child-1"}, {"task_id": "grand-1"}]
@@ -360,13 +367,13 @@ def patch_door(monkeypatch):
     monkeypatch.setattr(tasks, "_tenant_session", _Session)
     monkeypatch.setattr(tasks, "resolve_visibility", resolve_visibility)
     monkeypatch.setattr(tasks, "load_visible_task", load_visible_task)
-    monkeypatch.setattr(tasks, "require_precondition", lambda *a: None)
+    monkeypatch.setattr(tasks, "require_task_precondition", noop)
     monkeypatch.setattr(tasks, "apply_status_transition", apply_status_transition)
     monkeypatch.setattr(tasks, "complete_subtree", complete_subtree)
     monkeypatch.setattr(tasks, "ensure_watchers", noop)
     monkeypatch.setattr(tasks, "emit", noop)
     monkeypatch.setattr(tasks, "emit_all", noop)
-    monkeypatch.setattr(tasks, "row_to_dict", lambda row, model: {"id": row.id})
+    monkeypatch.setattr(tasks, "task_row", _wire)
     return seen, state
 
 
@@ -514,7 +521,7 @@ def archive_door(monkeypatch):
     monkeypatch.setattr(tasks, "archive_subtree", archive_subtree)
     monkeypatch.setattr(tasks, "emit", noop)
     monkeypatch.setattr(tasks, "emit_all", noop)
-    monkeypatch.setattr(tasks, "row_to_dict", lambda row, model: {"id": row.id})
+    monkeypatch.setattr(tasks, "task_row", _wire)
 
     async def close_review_bells_many(db, task_ids):
         seen.setdefault("bells", []).append(list(task_ids))
@@ -579,7 +586,7 @@ def mover(monkeypatch, subtree):
     async def lane_category(db, status_id):
         return "todo"
 
-    async def cross_root(db, task, new_root, answers, field_map=None):
+    async def cross_root(db, vis, task, new_root, answers, field_map=None):
         return {"root_project_id": new_root}, {}
 
     async def update_row(db, table, rid, values):
@@ -600,7 +607,6 @@ def mover(monkeypatch, subtree):
     monkeypatch.setattr(tasks, "record_drops", noop)
     # WS-39 SP-1: the cycle rule of a move. Its SQL runs in test_sprint_store_r8.py.
     monkeypatch.setattr(tasks, "detach_moved_tasks", noop)
-    monkeypatch.setattr(tasks, "row_to_dict", lambda row, model: {"id": row.id})
     return written
 
 
@@ -739,7 +745,7 @@ async def test_the_bulk_move_carries_each_descendant_through_the_seam(
     async def move_task_in(db, vis, task, payload, *, by, user, field_map=None):
         carried.append((task.id, payload.project_id, payload.include_subtasks,
                         field_map))
-        return {}
+        return {"crosses_root": False}
 
     async def noop(*args, **kwargs):
         return None

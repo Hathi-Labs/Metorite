@@ -394,6 +394,9 @@ _BASE: dict[str, dict[str, Any]] = {
     "start_agent": {"instruction": "Find the cause", "task": tw.FREE_TASK_ID},
     "agent_places": {},
     "agent_sessions": {},
+    # FORGE-10b: the agents that stopped, and the card that starts them again.
+    "stopped_agents": {},
+    "restart_agents": {},
     # SW-121c: the member names one admin of the fake org, with an end date.
     "add_answer_stand_in": {"stand_in": "Ravi", "until": "2099-12-31"},
     "set_reminder": {"title": "Call the bank", "at": "2099-10-31 09:00"},
@@ -629,6 +632,9 @@ _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
     ("GET", "/projects/needs-attention", "mine"): {"mine": True},
     ("GET", "/projects/my/inbox", "page"): {"view": "inbox", "page": 2},
     ("GET", "/projects/my/inbox", "page_size"): {"view": "inbox"},
+    # RSA-2e: the four lists of My tasks, and the filter by context.
+    ("GET", "/projects/my/inbox", "disposition"): {"view": "waiting"},
+    ("GET", "/projects/my/inbox", "context"): {"view": "next", "context": "@calls"},
     ("GET", "/projects/my/calendar", "start"): {
         "start": "2026-09-22",
         "end": "2026-09-29",
@@ -714,6 +720,11 @@ _CALL: dict[tuple[str, str, str], dict[str, Any]] = {
         "view_id": tw.VIEW_ID,
         "filters": '{"overdue": true}',
     },
+    # WS-64 PJM-2: a role needs an organization with project members, and
+    # `_responder` gives that answer for the project OTHER.
+    ("POST", "/projects/nodes/{project_id}/grants", "role"): {
+        "project_id": OTHER, "subject": "priya@x.io", "role": "admin",
+    },
     # WS-46 P7 (G16): the overlay goes on its own, with no status.
     ("POST", "/projects/tasks/bulk", "personal"): {
         "task_ids": f"{UUID},{OTHER}",
@@ -773,6 +784,8 @@ def _responder(call: dict) -> Any:
         }
     if call["path"] == "/projects/reports/preview":
         return {"name": "Team pulse", "sections": {}}
+    if call["path"] == f"/projects/nodes/{OTHER}/grants" and call["method"] == "GET":
+        return {"rows": [], "admins": []}
     return tw.responder(call)
 
 

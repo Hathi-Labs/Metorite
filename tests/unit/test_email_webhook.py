@@ -343,7 +343,8 @@ async def test_a_bound_create_signs_the_notification_url(graph_env, monkeypatch)
         await sync_mod._ensure_subscription("acc-1")
     finally:
         release_tenant(token)
-    assert graph_env.opened == [ORG]
+    # One block reads, and one block writes after the Graph calls (EM-T4a-3).
+    assert graph_env.opened == [ORG, ORG]
     assert len(graph.created) == 1
     _assert_signed_url(graph.created[0][0], ORG)
     assert graph.created[0][1], "a new subscription always gets a clientState"

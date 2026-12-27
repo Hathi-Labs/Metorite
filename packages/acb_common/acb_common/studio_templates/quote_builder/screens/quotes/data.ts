@@ -283,6 +283,12 @@ export function savePlan(form: QuoteForm, before?: QuoteForm): SavePlan {
   return { action: "object:quote.update", args: { id: form.id, data: lines.length ? { ...data, lines } : data } };
 }
 
+/** True when two reads of one quote hold the same values. Each read gives a line a new `key`, so the key does not count. */
+export function sameStored(a: QuoteForm, b: QuoteForm): boolean {
+  const text = (f: QuoteForm) => JSON.stringify(f, (k, v: unknown) => (k === "key" ? undefined : v));
+  return text(a) === text(b);
+}
+
 /** The id of a record that a create answered: `{ id }` or `{ record: { id } }`. */
 export function createdId(answer: unknown): string | null {
   const a = answer as { id?: unknown; record?: { id?: unknown } } | null;

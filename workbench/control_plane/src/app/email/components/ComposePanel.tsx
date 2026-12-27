@@ -13,13 +13,14 @@ import {
   fileToSendAttachment, getSentFrom,
   type SendAttachment, type ArtifactAttachmentRef,
 } from "../lib/api";
-import { fromWarning, sendBlocked, swapSignature } from "../lib/mailbox";
+import type { MailKind } from "../lib/types";
+import { fromWarning, sendBlocked } from "../lib/mailbox";
 import { FromRow } from "./FromRow";
 import { mailboxLabel } from "./MailboxChip";
 import { useDraftSession } from "../lib/useDraftSession";
 import { DraftAssistant } from "./DraftAssistant";
 import { splitQuotedText } from "../lib/quoting";
-import { appendSignature, getSignatureText, stripSignature } from "../lib/signature";
+import { createSignatureTurns, getSignatureForms, kindFrom, NO_FORMS, openingBody, stripSignature } from "../lib/signature";
 import { ArtifactAttachPicker } from "./ArtifactAttachPicker";
 import { RecipientInput } from "./RecipientInput";
 import { ComposerQuote, AiButton } from "./ComposerAI";
@@ -50,6 +51,7 @@ interface ComposePanelProps {
     subject: string;
     bodyText: string;
     replyToMessageId?: string;
+    kind?: MailKind;
     attachments?: SendAttachment[];
     artifacts?: ArtifactAttachmentRef[];
   }) => Promise<void>;
@@ -59,6 +61,13 @@ interface ComposePanelProps {
   defaultCc?: string;
   /** Seeds the editable body (e.g. text carried over from a popped-out reply). */
   replyToBody?: string;
+  /** What the mail is while the From is `accountId`. It picks the form of the
+   *  signature (WS-17 SG-5c). Absent, a mail with `replyToMessageId` is a
+   *  reply, and any other one is new. */
+  kind?: MailKind;
+  /** `replyToBody` is a text that the server holds, or a sent reply that came
+   *  back. The composer reads the forms of the signature again (SG-5b). */
+  keptBody?: boolean;
   /** A pop-out hands over an edit that the inline reply did not save. The
    *  composer opens dirty, so its own save keeps it (EM-G3c-2 review round 1). */
   unsavedEdit?: boolean;
@@ -95,6 +104,8 @@ export function ComposePanel({
   defaultSubject = "",
   defaultCc = "",
   replyToBody,
+  kind,
+  keptBody,
   unsavedEdit,
   aiFilled,
   handOver,
@@ -128,6 +139,11 @@ export function ComposePanel({
   const sameConversation = fromId === accountId;
   const replyTarget = sameConversation ? replyToMessageId : undefined;
   const replyContextId = sameConversation ? messageId : undefined;
+  const openedKind = kind ?? (replyToMessageId ? "reply" : "new");
+  const mailKind = kindFrom(openedKind, accountId, fromId);
+  // The gateway reads a reply from its target and from the row of its draft.
+  // It cannot tell a forward from new mail (WS-17 SG-5c).
+  const namedKind = mailKind === "forward" ? mailKind : undefined;
   // Drafts of an old mailbox, deleted once the new mailbox has its own copy.
   const staleDraftsRef = useRef<string[]>([]);
   // The From of NOW, for a save that started before a change of From.
@@ -174,13 +190,15 @@ export function ComposePanel({
     onError: setSendError,
   });
 
-  // The signature's plain text — it lives IN the editable body (seeded below),
+  // Each form of the signature's plain text — it lives IN the editable body (seeded below),
   // not a separate card, so the auto-saved draft carries it upstream too.
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
+  // The seed of each open, and each change of From (WS-17 SG-5c).
+  const [signature] = useState(() => createSignatureTurns(openingBody, setBody));
   useEffect(() => {
     let alive = true;
-    void getSignatureText(fromId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(fromId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -194,18 +212,24 @@ export function ComposePanel({
       // The panel stays mounted when it closes, so its AI round ends here.
       // Else a late draft writes into a closed composer (EM-T17).
       ai.reset();
+      signature.end();
       return;
     }
     setTo(defaultTo);
     setCc(defaultCc);
     setSubject(defaultSubject);
     setBody(replyToBody || "");
-    // Seed the signature into the body (idempotent — a popped-out reply or an
-    // undo-send reopen may already carry it). Async: never clobber typing.
-    void getSignatureText(defaultFromId || accountId).then((sig) => {
-      if (sig) setBody((prev) => appendSignature(prev, sig));
-    });
     sessionRef.current += 1;
+    const opened = sessionRef.current;
+    const from = defaultFromId || accountId;
+    // The From of this open. The effect that follows `fromId` runs only after
+    // the next render, and the read or the hand-over can settle before it.
+    liveFromRef.current = from;
+    // Seed the signature of the kind (idempotent — a popped-out reply or an
+    // undo-send reopen may already carry it, in any form). Async: never
+    // clobber typing. A stored text reads the forms again, because the
+    // signature can change during a session.
+    void signature.open(accountId, openedKind, from, Boolean(keptBody));
     draftIdRef.current = null;
     draftHasFileRef.current = false;
     // A pop-out opens the composer at once, and it hands over the draft of
@@ -213,11 +237,6 @@ export function ComposePanel({
     // The hand-over goes at the head of the chain, so each save, send and
     // discard waits for it, and then updates that draft.
     if (handOver) {
-      const opened = sessionRef.current;
-      const from = defaultFromId || accountId;
-      // The From of this open. The effect that follows `fromId` runs only
-      // after the next render, and the hand-over can settle before it.
-      liveFromRef.current = from;
       // The chain applies the hand-over in its order, so each save before it
       // settled first, and no older save writes over the record of this one.
       autosave.after(handOver, ({ draftId, draftHasFile }) => {
@@ -281,6 +300,8 @@ export function ComposePanel({
         body: main,
         instruction,
         mode: replyTarget ? "reply" : "new",
+        // The signature of the result (WS-17 SG-5c).
+        kind: mailKind,
         // The local message id lets the drafter load the replied-to thread +
         // direction context (parity with the inline reply's "Draft with AI").
         messageId: replyContextId,
@@ -363,6 +384,7 @@ export function ComposePanel({
           cc: cc ? cc.split(",").map((s) => s.trim()).filter(Boolean) : [],
           subject,
           body: combinedBody(),
+          kind: namedKind,
         });
         // The window closed and opened again while this save ran. The save
         // holds the message, so the drafts that its session left can go,
@@ -452,14 +474,17 @@ export function ComposePanel({
   /** Change the sending mailbox. The signature follows it, and a saved
    *  draft moves to the new mailbox on the next save. */
   const changeFrom = async (next: string) => {
-    if (!next || next === fromId) return;
+    if (!next || next === liveFromRef.current) return;
     // The From of now changes at once, before the wait for the signatures. A
     // save or a hand-over that settles in that wait then counts its draft as
     // stale (EM-G3c-3 review round 1).
     liveFromRef.current = next;
-    const [oldSig, newSig] = await Promise.all([
-      getSignatureText(fromId), getSignatureText(next),
-    ]);
+    // Back on the mailbox of the open draft: a save that settled in the wait
+    // put it on the stale list, and the next save would delete it.
+    const live = next === fromId ? staleDraftsRef.current.indexOf(draftIdRef.current ?? "") : -1;
+    if (live >= 0) staleDraftsRef.current.splice(live, 1);
+    // False: the composer opened again or closed, or the From changed again.
+    if (!(await signature.change(next))) return;
     if (draftIdRef.current) {
       // A save that settled in the wait can have put this draft on the list.
       if (!staleDraftsRef.current.includes(draftIdRef.current)) staleDraftsRef.current.push(draftIdRef.current);
@@ -468,7 +493,6 @@ export function ComposePanel({
     // The next save makes a new draft in the new mailbox, with no file.
     draftHasFileRef.current = false;
     dirty.current = true;
-    setBody((prev) => swapSignature(prev, oldSig, newSig));
     setFromPick({ base: accountId, id: next });
   };
 
@@ -550,6 +574,7 @@ export function ComposePanel({
             subject,
             bodyText: combinedBody(),
             replyToMessageId: replyTarget,
+            kind: namedKind,
             attachments: attachments.length ? attachments : undefined,
             artifacts: artifacts.length ? artifacts : undefined,
           },
@@ -574,6 +599,7 @@ export function ComposePanel({
           cc: ccArr,
           subject,
           body: combinedBody(),
+          kind: namedKind,
           attachments: freshAtt.length ? freshAtt : undefined,
           artifacts: freshArt.length ? freshArt : undefined,
         });
@@ -599,6 +625,7 @@ export function ComposePanel({
           subject,
           bodyText: combinedBody(),
           replyToMessageId: replyTarget,
+          kind: namedKind,
           attachments: attachments.length ? attachments : undefined,
           artifacts: artifacts.length ? artifacts : undefined,
         });
@@ -752,7 +779,7 @@ export function ComposePanel({
             instruction={aiInstruction}
             onInstruction={setAiInstruction}
             busy={ai.busy}
-            hasText={stripSignature(body, sigText).trim().length > 0}
+            hasText={stripSignature(body, sigForms).trim().length > 0}
             hasDraft={ai.hasDraft}
             steps={ai.steps}
             thinking={ai.thinking}

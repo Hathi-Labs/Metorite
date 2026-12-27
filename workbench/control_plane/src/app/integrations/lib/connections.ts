@@ -16,7 +16,8 @@ import { hasCapability } from "@/lib/access";
 import { safeStudioReturn } from "@/lib/studio/returnPath";
 import { relativeTime } from "@/lib/taskCard";
 
-import { OPS_CHANGED_CODE, apiDisconnectCopy, newReadsLine } from "./apiConnect";
+import { apiDisconnectCopy } from "./apiConnect";
+import { actBucket, plainLabel, sourceName, type AttentionKeys } from "./connectionActs";
 import { KIND_FACT_LABEL, kindLabel } from "./connectorPairing";
 import { ROLE_REFUSAL } from "./honest";
 import {
@@ -40,7 +41,8 @@ export type ConnectionStatus =
   | "error"
   | "configured";
 
-export interface Connection {
+/** `attention`, `reasons` and `missing` are on an `api:` row only (FLOW-3, `connectionActs.ts`). */
+export interface Connection extends AttentionKeys {
   id: string;
   kind: ConnectionKind;
   provider: string;
@@ -124,7 +126,7 @@ export const STATUS_LABEL: Record<ConnectionStatus, string> = {
   needs_reconnect: "Needs reconnect",
   disconnected: "Disconnected",
   error: "Error",
-  configured: "Configured",
+  configured: "Key saved",
 };
 
 /** The colour NAME of each status. `statusAccent` turns it into classes. */
@@ -146,6 +148,7 @@ const ERROR_TEXT: Record<string, string> = {
   unreachable: "The server did not answer.",
   timeout: "The server took too long to answer.",
   sync_failed: "The last sync failed.",
+  number_retired: "This personal number is no longer connected. Connect a WhatsApp Business number.",
   template_unavailable: "This connection has no setup that can run. Nothing reads it.",
   // LNK-4b part (d): the codes of a local connector row (LNK-4c).
   link_source_down: `TallyPrime is closed on the computer of the ${programName()}.`,
@@ -250,19 +253,9 @@ export function errorMessage(code: string | null | undefined): string {
   return ERROR_TEXT[code] ?? `The last sync failed (${code}).`;
 }
 
-/**
- * The muted line of an API row whose template gained ops, or "" (API-10a). It
- * takes the place of the error line, because nothing failed.
- */
-export function approvalLine(row: Pick<Connection, "provider" | "label" | "last_error">): string {
-  return row.provider.startsWith("api:") && row.last_error === OPS_CHANGED_CODE
-    ? newReadsLine(row.label)
-    : "";
-}
-
-/** "Org" or the member's address. */
+/** "Company" for a shared connection, or the member's address. */
 export function scopeLabel(row: Pick<Connection, "scope" | "owner">): string {
-  if (row.scope === "org") return "Org";
+  if (row.scope === "org") return "Company";
   return row.owner || "Member";
 }
 
@@ -294,7 +287,7 @@ export const STATUS_ORDER: ConnectionStatus[] = [
 
 /** The status bucket of a row: its status, or `not_answering` (CSY-12). */
 export function statusBucket(row: Connection): Exclude<StatusFilter, "all"> {
-  return mcpDown(row) ? NOT_ANSWERING_FILTER : row.status;
+  return mcpDown(row) ? NOT_ANSWERING_FILTER : (actBucket(row) ?? row.status);
 }
 
 export function filterConnections(
@@ -337,6 +330,15 @@ export function statusPills(rows: readonly Connection[], app: AppFilter): PillIt
   return pills;
 }
 
+/**
+ * INT-SHAPE rung 2: the service whose key panel a row of Connected opens, or
+ * null. The old Zoho key row keeps its own sheet, because its service is now
+ * the CRM's own connection.
+ */
+export function keyPanelService(row: Pick<Connection, "id" | "kind" | "provider">): string | null {
+  return row.kind === "api_key" && row.id === `key:${row.provider}` && row.provider !== "zoho-crm" ? row.provider : null;
+}
+
 /** Rows that need an admin: the shell's "needs" signal (spec §5). */
 export function needsAttention(rows: readonly Connection[]): number {
   return rows.filter((r) => r.status === "needs_reconnect" || r.status === "error").length;
@@ -359,15 +361,111 @@ export function consoleAccess(access: Access): ConsoleAccess {
   };
 }
 
+// ── A company WhatsApp number that needs a new sign-in (WS-20 WA-C4b) ─────
+//
+// Spec: whatsapp_message_manager.md §12.4.2. The gateway asks for
+// `feature:whatsapp` and `integrations:manage` on the reconnect route, so the
+// button shows only to a person who holds both. A member row has no button
+// here: its owner connects it in WhatsApp, Numbers. `numberAgainNote` says so.
+
+/** The account id of the company number that this person may connect again, or null. */
+export function companyNumberToReconnect(
+  row: Pick<Connection, "id" | "kind" | "scope" | "status">,
+  access: Access,
+): string | null {
+  const prefix = "whatsapp:";
+  if (row.kind !== "whatsapp" || row.scope !== "org" || row.status !== "needs_reconnect") return null;
+  if (!hasCapability(access, "integrations:manage") || !access.features.includes("whatsapp")) return null;
+  return row.id.startsWith(prefix) ? row.id.slice(prefix.length) || null : null;
+}
+
+/** One line of the panel. `link` is a part of the line that the viewer may open. */
+export interface NumberNote {
+  before: string;
+  link: { label: string; href: string | null };
+  after: string;
+}
+
+/**
+ * The way back of a marked number that has no button for this viewer. Without
+ * it, the owner sees only "Disconnect in API keys", and that deletes the chats.
+ * It takes the place of `memberNote`. Null for each other row.
+ */
+export function numberAgainNote(
+  row: Pick<Connection, "id" | "kind" | "scope" | "status" | "owner" | "owning_app">,
+  access: Access,
+): NumberNote | null {
+  if (row.kind !== "whatsapp" || row.status !== "needs_reconnect") return null;
+  if (row.scope === "org") {
+    if (companyNumberToReconnect(row, access)) return null;
+    return {
+      before: "An admin with the WhatsApp app can connect this number again.",
+      link: { label: "", href: null },
+      after: "",
+    };
+  }
+  const label = "WhatsApp, Numbers";
+  if (row.owner && row.owner.toLowerCase() === access.email.toLowerCase()) {
+    return {
+      before: `${managesLine(row, access.email)} Connect it again in `,
+      link: { label, href: access.features.includes("whatsapp") ? "/whatsapp/numbers" : null },
+      after: ". Your chats stay.",
+    };
+  }
+  return { before: `${row.owner || "The owner"} connects it again in `, link: { label, href: null }, after: "." };
+}
+
+/** The words of the dialog and of its toast. */
+export function companyNumberCopy(name: string) {
+  return {
+    title: `Connect ${name} again`,
+    body: "Paste a new access token from Meta for this number. Chats and settings stay.",
+    field: "Access token",
+    cancel: "Cancel",
+    confirm: "Connect again",
+    done: `${name} is connected again.`,
+  };
+}
+
+/** The token field of that dialog. The token lives here only: no URL, no storage, no cache. */
+export interface TokenField {
+  token: string;
+  busy: boolean;
+  error: string | null;
+}
+export type TokenEvent =
+  | { type: "typed"; token: string }
+  | { type: "sent" }
+  | { type: "refused"; error: string }
+  | { type: "saved" }
+  | { type: "closed" };
+
+export const EMPTY_TOKEN: TokenField = { token: "", busy: false, error: null };
+
+/** A save and a close each empty the field. A refusal keeps the text, so the person can correct it. */
+export function tokenStep(state: TokenField, event: TokenEvent): TokenField {
+  switch (event.type) {
+    case "typed":
+      return { ...state, token: event.token, error: null };
+    case "sent":
+      return { ...state, busy: true, error: null };
+    case "refused":
+      return { ...state, busy: false, error: event.error };
+    case "saved":
+    case "closed":
+      return EMPTY_TOKEN;
+  }
+}
+
 // ── The side panel ────────────────────────────────────────────────────────
 
 /**
  * The words of the button that opens a row's `setup_href`. No page sends a
  * member into the WhatsApp app (D241.18, QW-4). The gateway sends the owner of
- * a number to the API keys view, so the button names that act.
+ * a number to the panel of the numbers, so the button names that act.
  */
 export function openAppLabel(app: OwningApp): string {
-  return app === "whatsapp" ? "Disconnect in API keys" : `Open in ${APP_LABEL[app]}`;
+  return app === "whatsapp" ? "Manage this number" : `Open in ${APP_LABEL[app]}`;
 }
 
 /**
@@ -444,11 +542,13 @@ export function panelPlan(row: Connection, canManage: boolean, viewer = ""): Pan
     openLabel: row.setup_href && row.owning_app !== "integrations" ? openAppLabel(row.owning_app) : null,
     href: row.setup_href,
     // An MCP consent replaces the link: it would only open this page again.
-    // A WhatsApp row offers no "Connect again": no page connects one (D241.18).
-    // API-10a: only a manager can connect an API again.
+    // A WhatsApp row offers no "Connect again" here (D241.18). Its link opens the
+    // API keys view, which only disconnects. `companyNumberToReconnect` holds the
+    // button of a company number, and `numberAgainNote` says the way back.
+    // An API row takes its act from `connectionActs.ts` (FLOW-3). This link would only open this page again.
     reconnect:
       !link && Boolean(row.setup_href) && row.status === "needs_reconnect" && connect === null && row.owning_app !== "whatsapp" &&
-      (canManage || !row.provider.startsWith("api:")),
+      !row.provider.startsWith("api:"),
     reconnectHref: reconnectHref(row),
     disconnect: canManage && row.can_disconnect,
     test: canManage && row.kind === "mcp" && mcpName(row) !== null,
@@ -540,12 +640,12 @@ export function connectDialogCopy(
       // the words do not name a host for it.
       `${productName()} opens the provider's sign-in page for ${host}. Sign in there with your own account.\n\n` +
       `Then this connection acts as ${who} at ${host}. ` +
-      `The agents of every member in your organization use it as ${who}.${change}`,
+      `The assistant uses it as ${who} for every member in your organization.${change}`,
     note: alwaysConfirm
       ? "This server is set to always confirm, so each tool waits for a member to approve it. " +
         "If you turn that switch off, each tool runs with no approval."
       : keyStops +
-        "Each tool runs with no approval. So every member can read and change, through an agent, " +
+        "Each tool runs with no approval. So every member can read and change, through the assistant, " +
         `what ${who} can read and change at ${host}.`,
     confirmLabel: "Open the sign-in",
   };
@@ -732,7 +832,11 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
   // switches, not as lines of text.
   return Object.entries(row.detail ?? {})
     .filter(
-      ([key]) =>
+      ([key, value]) =>
+        // INT-SHAPE: one assistant uses each server (D99), so the full scope says nothing.
+        // A narrow scope of an older server still shows.
+        !(key === "agent_scope" && String(value) === "*") &&
+        key !== "transport" &&
         key !== "key_names" && key !== "always_confirm" && key !== "read_only_key" && key !== "description" && key !== "copy_at",
     )
     .map(([key, value]) =>
@@ -740,7 +844,7 @@ export function detailRows(row: Connection): { label: string; value: string }[] 
       key === "connector_kind"
         ? { label: KIND_FACT_LABEL, value: kindLabel(String(value)) }
         : {
-            label: key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
+            label: key === "agent_scope" ? "Limited to" : key.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
             value: String(value),
           },
     );
@@ -817,7 +921,7 @@ function baseDisconnectCopy(row: Connection, known?: RuleKnown): ConfirmCopy {
     const names = (row.detail?.key_names ?? "").trim();
     return {
       title: "Remove this key?",
-      body: names ? `These settings go: ${names}.` : "Agents lose this key.",
+      body: names ? `These settings go: ${names}.` : "The assistant loses this key.",
       confirmLabel: "Remove",
     };
   }
@@ -1210,7 +1314,9 @@ export function rowLabel(row: Pick<Connection, "id" | "kind" | "provider" | "lab
   if (row.kind === "api_key" && (row.provider === "zoho-crm" || row.id === "key:zoho-crm")) {
     return "Zoho CRM (old settings)";
   }
-  return row.label;
+  // The gateway capitalises an unnamed provider ("Github"). The brand spelling wins.
+  if (row.label.toLowerCase() === row.provider.toLowerCase()) return sourceName(row.provider);
+  return plainLabel(row);
 }
 
 const TEST_TEXT: Record<string, string> = {
@@ -1313,11 +1419,18 @@ export function orgKeyConfigured(
   fallback: boolean,
 ): boolean {
   if (rows === null) return fallback;
+  return rows.some((r) => ofTile(r, service) && LIVE.has(r.status));
+}
+
+/** Whether `row` is the row of a tile. The GitHub App gives an `oauth` row, and an old token a key row. */
+function ofTile(row: Connection, service: string): boolean {
   const owned = appOwnedTile(service);
-  if (owned) {
-    return rows.some(
-      (r) => r.provider === owned.provider && r.owning_app === owned.owningApp && LIVE.has(r.status),
-    );
-  }
-  return rows.some((r) => r.kind === "api_key" && r.provider === service && LIVE.has(r.status));
+  if (owned) return row.provider === owned.provider && row.owning_app === owned.owningApp;
+  if (row.provider !== service) return false;
+  return row.kind === "api_key" || (service === "github" && row.kind === "oauth");
+}
+
+/** Whether the account of an app tile or of GitHub needs a new sign-in. */
+export function accountNeedsReconnect(rows: readonly Connection[] | null, service: string): boolean {
+  return rows !== null && rows.some((r) => ofTile(r, service) && r.status === "needs_reconnect");
 }

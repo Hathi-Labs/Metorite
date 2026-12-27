@@ -378,6 +378,7 @@ def test_the_direct_set_is_create_update_delete_only() -> None:
     # C4a-2 the history and D22c-1 the runs, to the open set.
     assert {("object", "get"), ("object", "list"), ("object", "aggregate"),
             ("object", "tree"), ("object", "history"), ("object", "runs"),
+            ("app_export", "list"), ("app_export", "get"),  # BRAIN-9a: an export of another app
             invoke.DOOR_OP} == invoke.OPEN_EXECUTORS
     assert not invoke.DIRECT_EXECUTORS & invoke.OPEN_EXECUTORS
 
@@ -426,7 +427,8 @@ def test_the_direct_path_is_the_only_door_write() -> None:
     # (B2c-2d) and the render (D13c). The second runs only after the spend.
     # The third runs in a SAVEPOINT that always rolls back. The fourth checks
     # the digest first. The fifth runs after `put_file`, in ONE SAVEPOINT with
-    # it, and only for a direct call (`_render_store`).
+    # it (`_render_store`): for a direct call, or after the spend of an
+    # approved render of the chat (BRAIN-3).
     assert whole.count("await _do_object_write(") == 5
     assert "await _do_object_write(" in inspect.getsource(invoke._run_object_write)
     render = inspect.getsource(invoke._render_store)

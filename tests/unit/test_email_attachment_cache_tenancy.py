@@ -28,6 +28,8 @@ from acb_common import tenant_redis as tr
 from acb_common.tenant_redis import TenantRedis
 from gateway.routes.email.transport import attachments as m
 
+from tests.unit._attachment_provider import put_provider
+
 ORG_A = "11111111-1111-4111-8111-111111111111"
 ORG_B = "22222222-2222-4222-8222-222222222222"
 ATT_ID = "33333333-3333-4333-8333-333333333333"
@@ -96,16 +98,12 @@ class _Harness:
                 harness.provider_calls += 1
                 return harness.payload
 
-        @asynccontextmanager
-        async def _provider_session(*_a: Any, **_k: Any):
-            yield SimpleNamespace(provider=_Provider())
-
         def _get_tenant_redis(*, binary: bool = False) -> TenantRedis:
             harness.binary_flags.append(binary)
             return TenantRedis(harness.redis)
 
         monkeypatch.setattr(m, "_tenant_session", _tenant_session)
-        monkeypatch.setattr(m, "provider_session", _provider_session)
+        put_provider(monkeypatch, _Provider())
         monkeypatch.setattr(m, "get_tenant_redis", _get_tenant_redis)
 
 
@@ -204,30 +202,29 @@ def test_the_handler_no_longer_reaches_redis_by_hand() -> None:
     handler = inspect.getsource(m._bytes_of_row)
     for caller in (m._fetch_owned_attachment, m.fetch_attachment_for_account):
         assert "_bytes_of_row(" in inspect.getsource(caller)
+    # EM-T4a-4: the cache write comes after the download, in ``_read_file``.
+    write = inspect.getsource(m._read_file)
     assert "organization_scope(org_id)" in handler
-    assert 'key("email-att", str(row.id))' in handler
-    assert 'key("email-att", attachment_id)' not in handler
+    assert "organization_scope(due.cache_org)" in write
+    for src in (handler, write):
+        assert 'key("email-att", str(row.id))' in src
+        assert 'key("email-att", attachment_id)' not in src
     for route in (m.download_attachment, m.attachment_text):
         assert "_fetch_owned_attachment(" in inspect.getsource(route)
 
 
 # ---------------------------------------------------------------------------
-# A real Redis, when one answers. The fake above stores what it is handed, so
+# A real Redis, when HELD_R8_REDIS_URL names one, as CI does. The fake above stores what it is handed, so
 # only a real server proves that the binary pool does not decode the reply.
 # ---------------------------------------------------------------------------
 
+_REDIS_URL = os.environ.get("HELD_R8_REDIS_URL", "").strip()
+
+
+@pytest.mark.skipif(not _REDIS_URL, reason="HELD_R8_REDIS_URL unset: this test needs a real Redis. "
+                                           "A skip is not a pass.")
 async def test_binary_pool_round_trips_non_utf8_on_a_real_redis(monkeypatch) -> None:
-    import redis.asyncio as aioredis
-
-    url = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
-    probe = aioredis.from_url(url, socket_connect_timeout=0.5)
-    try:
-        await probe.ping()
-    except Exception:
-        pytest.skip(f"no Redis answers on {url}")
-    finally:
-        await probe.aclose()
-
+    url = _REDIS_URL
     monkeypatch.setattr(tr.get_settings(), "redis_url", url, raising=False)
     tr.reset_pool_for_tests()
     org = f"t2b-{uuid.uuid4().hex[:12]}"

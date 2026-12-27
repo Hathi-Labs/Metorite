@@ -55,6 +55,14 @@ describe("the preview", () => {
     expect(c.note).toBe("Its entry in your sidebar goes too. 1 install reaches another member, who loses the app.");
   });
 
+  it("counts the backups of the data, and says nothing of them when there is none (STU-MCP S3a)", () => {
+    const body = (n?: number) => previewCopy(parsePreview({ ...wire(), totals: { ...wire().totals, data_backups: n } })!).body;
+    expect(body(2)).toContain("3 versions, 2 backups.");
+    expect(body(1)).toContain("3 versions, 1 backup.");
+    expect(body(0)).toContain("3 versions.");
+    expect(body(undefined)).not.toMatch(/backup/);
+  });
+
   it("names the owner's own entry once, and makes each verb agree with its count (PKG-8a fix round 1)", () => {
     const note = (installs: number, other: number, own: number) =>
       previewCopy({ ...parsePreview(wire())!, installs, otherMemberInstalls: other, ownEntries: own }).note;

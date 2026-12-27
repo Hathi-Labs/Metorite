@@ -26,12 +26,13 @@ import {
 } from "@/lib/accessTree";
 
 import { AgentsError, agentHost, type AgentConnection } from "./agents";
+import { SCOPE_NEEDS } from "@/app/connect/authorize/consent";
 import { productName } from "@/lib/brand";
 
 export const OFFLINE_ACCESS = "offline_access";
 
 /** The order of the switches. A scope the server adds later joins at the end. */
-const SCOPE_ORDER = ["projects:read", "projects:write", "context:read"];
+const SCOPE_ORDER = ["projects:read", "projects:write", "studio:write", "studio:release", "context:read"];
 
 // ── The three switch states (spec §10.8) ───────────────────────────────────
 
@@ -99,10 +100,13 @@ export function toggleDraftScope(
   if (next.has(scope)) {
     next.delete(scope);
     if (scope === "projects:read") next.clear();
+    for (const [s, need] of Object.entries(SCOPE_NEEDS)) if (need === scope) next.delete(s);
     return next;
   }
   next.add(scope);
   if (scopeState(row, "projects:read") === "toggle") next.add("projects:read");
+  const need = SCOPE_NEEDS[scope];
+  if (need && scopeState(row, need) === "toggle") next.add(need);
   return next;
 }
 

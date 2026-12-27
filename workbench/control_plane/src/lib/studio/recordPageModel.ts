@@ -22,6 +22,7 @@
  * The door and the store hold the row rules, so the table shows what the viewer reads.
  */
 import type { StudioDataDoor } from "./dataDoor";
+import { isWithheld } from "./fieldLevel";
 import type { PageState } from "./pageState";
 
 export type RecordTabId = "details" | "lines" | "related" | "files" | "activity";
@@ -290,12 +291,16 @@ export function parseRecordLink(href: string | null | undefined): { object: stri
  * A door that fills the link of a new child. "New" on a related table makes a child of the
  * record, so the relation field of the create holds `{ id: <record id> }`. The write still goes
  * through `door.run`, the one write path. The caller takes the field out of the form, so the member
- * never types the id, and a second value for the key cannot reach the door.
+ * never types the id, and a second value for the key cannot reach the door. Task 6781: the ways of a file go along, so
+ * the form of the child takes a file too. No other way of the door goes along, because each write needs the link.
  */
 export function linkedDoor(door: StudioDataDoor, field: string, recordId: string): StudioDataDoor {
   return {
     scope: door.scope,
     read: (source) => door.read(source),
+    ...(door.sample ? { sample: true } : {}),
+    ...(door.upload ? { upload: (object, key, file) => door.upload!(object, key, file) } : {}),
+    ...(door.pickFile ? { pickFile: (req) => door.pickFile!(req) } : {}),
     run: (action, args) => {
       const data = args && typeof args.data === "object" && args.data !== null && !Array.isArray(args.data)
         ? (args.data as Record<string, unknown>) : {};
@@ -306,20 +311,11 @@ export function linkedDoor(door: StudioDataDoor, field: string, recordId: string
 
 // --- file values and the New button -----------------------------------------
 
-/**
- * The words for a file value. The value is `{ id }` of an attachment, or a list of them. No Studio
- * route turns an id into a name or a download yet, so the member reads a count and never an id.
- * Empty when there is no file.
- */
-export function fileLabel(value: unknown): string {
-  const items = Array.isArray(value) ? value : value === null || value === undefined ? [] : [value];
-  const n = items.filter((v) => typeof v === "object" && v !== null && typeof (v as { id?: unknown }).id === "string").length;
-  return n === 0 ? "" : n === 1 ? "File attached" : `${n} files`;
-}
+export { fileLabel } from "./blocks";
 
-/** What "New" on a related table does: `hidden` for a viewer, `off` with no declared create, else `on`. */
-export function newButtonState(owner: boolean, createDeclared: boolean): "hidden" | "off" | "on" {
-  return !owner ? "hidden" : createDeclared ? "on" : "off";
+/** What "New" on a related table does: `hidden` for a member who may not create, `off` with no declared create, else `on`. */
+export function newButtonState(mayCreate: boolean, createDeclared: boolean): "hidden" | "off" | "on" {
+  return !mayCreate ? "hidden" : createDeclared ? "on" : "off";
 }
 
 /** The most facts in the header of a record (spec `studio_layouts.md` L6: 3 to 5). */
@@ -329,7 +325,7 @@ export interface RecordFact {
   key: string;
   label: string;
   /** The field, so the header draws the value as the Detail sheet does. */
-  field: { key: string; type: string; label?: string; many?: boolean; options?: readonly string[] };
+  field: { key: string; type: string; label?: string; many?: boolean; options?: readonly string[]; sensitivity?: string };
   value: unknown;
 }
 
@@ -349,6 +345,7 @@ export function recordFacts(
   const held = fields.filter((f) => {
     if (f.key === titleKey || long.has(f.type) || typeof (f as { lines?: unknown }).lines === "string") return false;
     const v = record[f.key];
+    if (isWithheld(f, v)) return false;
     return !(v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0));
   });
   const ordered = [...held.filter((f) => f.type === "select"), ...held.filter((f) => f.type !== "select")];

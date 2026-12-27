@@ -195,6 +195,18 @@ def world(promoted, monkeypatch):  # noqa: F811
         return None
 
     monkeypatch.setattr(personal, "emit", emit)
+
+    # Task 6633. The push has no set order, because its query has no ORDER BY.
+    # The provider ids `ev1`, `ev2` below mean "first block", "second block",
+    # so the tests give the push one order: by the start of the block.
+    real_plan = task_out.plan
+
+    async def plan_by_start(*args: Any, **kw: Any) -> dict[str, list]:
+        work = await real_plan(*args, **kw)
+        work["push"].sort(key=lambda pair: pair[0].scheduled_start)
+        return work
+
+    monkeypatch.setattr(task_out, "plan", plan_by_start)
     yield SimpleNamespace(p=promoted, org_a=org_a, org_b=org_b, conn=ids, flag=flag)
     with promoted.admin_engine.begin() as c:
         for tbl in ("calendar_task_links",):

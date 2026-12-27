@@ -30,6 +30,7 @@ import { ReclarifyModal } from "@/app/tasks/components/ReclarifyModal";
 import { SchedulePopup } from "@/app/tasks/components/SchedulePopup";
 import { StagePromptHost } from "@/app/tasks/components/StagePromptHost";
 import { SyncFailureToast } from "@/app/tasks/components/SyncFailureToast";
+import { JoinedToast } from "@/app/tasks/components/JoinedToast";
 import { UndoToast } from "@/app/tasks/components/UndoToast";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
 
@@ -139,6 +140,7 @@ export default function MyWorkHost({
       <UndoToast />
       <StagePromptHost />
       <SyncFailureToast />
+      <JoinedToast />
       <PromoteToast />
       <PromoteHost />
       <DeleteConfirmModal />

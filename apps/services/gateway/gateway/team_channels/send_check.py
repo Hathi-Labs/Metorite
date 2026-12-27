@@ -65,6 +65,9 @@ _CRM_URL = re.compile(
 #: The link of a task: ``/projects?task=<id>``.
 _TASK_URL = re.compile(r"/projects\?task=(?P<id>" + _UUID + ")")
 
+#: A guest came after the run opened, so the whole post stops.
+GUEST_JOINED = "guest_joined"
+
 #: Only this module holds the seal. ``CheckedMessage`` refuses any other.
 _SEAL = object()
 
@@ -161,6 +164,10 @@ async def send_check(db: Any, run: Any, text: str) -> SendVerdict:
         # Fail closed: a pause, no channel, no policy, no group and a reader
         # who left the org each stop the whole post (CH-TEAM-1b fix round).
         return SendVerdict(None, scope.reason, (), version, changed)
+    if scope.guest and not run.scope.guest:
+        # The run could read records before the guest came, and a sentence of
+        # Mira can hold one with no reference. So nothing goes (FO-77).
+        return SendVerdict(None, GUEST_JOINED, (), version, changed)
     refs = typed_references(text, run.pin.returned)
     failed: set[TypedRef] = set()
     seen: dict[TypedRef, bool] = {}

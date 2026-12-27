@@ -663,7 +663,8 @@ async def test_the_restore_finds_a_gmail_label_move(fake: _Gmail) -> None:
 
     assert fake.modifies() == [("g-2", {"addLabelIds": ["INBOX"],
                                         "removeLabelIds": ["TRASH", "SPAM"]})]
-    assert db.params_of("SET folder = 'inbox'") == [{"id": "r-2", "pid": None}]
+    assert db.params_of("SET folder = 'inbox'") == [{"id": "r-2", "was": "archive"}]
+    assert db.params_of("SET provider_message_id = :pid") == []
 
 
 async def test_the_noop_log_still_fires_for_imap(

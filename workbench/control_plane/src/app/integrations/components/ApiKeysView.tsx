@@ -1,20 +1,22 @@
 "use client";
 
-/** The API keys view: the per-org service-key catalog (moved from the old APIs tab, no behaviour change). */
+/**
+ * The API keys view of the old rail, while the catalog is off. INT-SHAPE rung 2:
+ * with the catalog on, `KeyDrawer` shows `ApiSidePanel` over Browse and Connected.
+ */
 
 import { useCloseOnBarTap } from "@/lib/phoneBarTap";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Icon, { themedIcon } from "@/components/Icon";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { IntegrationStatus } from "@/app/api/integrations/status/route";
-import type { AgentEntry } from "@/app/api/agent/list/route";
 import GitHubAccountBadge from "@/components/GitHubAccountBadge";
 import GitHubRepoList from "@/components/GitHubRepoList";
 import type { GitHubAccount } from "@/lib/githubConnect";
 import { repoListReads } from "@/lib/githubRepos";
 import FilterPills from "@/components/FilterPills";
 import { Input } from "@/components/ui/Input";
-import { appConnection, orgKeyConfigured, rowsForTile, tileDrawn, type Connection } from "../lib/connections";
+import { getKeyServices, groupLabel, readWhatsAppNumbers, type KeyService } from "../lib/keyServices";
 import { productName } from "@/lib/brand";
 import ZohoInCrm, { ZOHO_SERVICE } from "@/components/ZohoInCrm";
 import OperatorEnvVars from "../OperatorEnvVars";
@@ -26,7 +28,7 @@ import { useSearchParams } from "next/navigation";
 import { ConnectApiModal } from "./ApiConnect";
 import ServiceLogo from "./ServiceLogo";
 import Modal from "@/components/ui/Modal";
-import { ONLY_A_MANAGER, autoPick, keyRowState, keysGate, needsNoKey, writeFailureText, type KeysGate } from "../lib/honest";
+import { ONLY_A_MANAGER, autoPick, keyRowState, keysGate, writeFailureText, type KeysGate } from "../lib/honest";
 import { emptyFieldNote } from "../lib/credentialForm";
 
 /**
@@ -39,13 +41,7 @@ export const BOOKS_STATUS_KEY = "integrations:api-zoho-books";
 // APIS TAB — full existing implementation
 // ===========================================================================
 
-type ApiEntry = IntegrationStatus & {
-  category: string;
-  is_custom?: boolean;
-  domain?: string;
-  /** The app's registry row of an app-owned tile (`APP_OWNED_TILES`), or null. */
-  appConnection?: Connection | null;
-};
+type ApiEntry = KeyService;
 
 interface DiscoveredDef {
   service_id: string;
@@ -134,14 +130,22 @@ export function ApiTile({ api, selected, showStatus, onClick }: { api: ApiEntry;
         {showStatus ? <span className={`w-2 h-2 mt-1 rounded-full shrink-0 ${state.connected ? "bg-success" : "bg-muted"}`} /> : null}
       </div>
       <div className="font-medium text-sm text-foreground leading-tight break-words">{api.label}</div>
-      <div className="text-[10px] text-muted-foreground mt-0.5 capitalize">{api.category}</div>
+      <div className="text-[10px] text-muted-foreground mt-0.5">{groupLabel(api.category)}</div>
       {showStatus ? (
         <div className={`mt-2 text-[10px] font-medium ${state.connected ? "text-success" : "text-muted-foreground"}`}>
-          {state.connected ? "●" : "○"} {state.tile}
+          {state.connected ? "●" : "○"} {state.word}
         </div>
       ) : null}
     </button>
   );
+}
+
+/**
+ * The `key` of the form. A second read of the same service gives a new list
+ * with the same fields, and it must never empty a half-typed key.
+ */
+export function fieldsKey(fields: readonly { key: string }[]): string {
+  return fields.map((f) => f.key).join(" ");
 }
 
 function CredentialForm({ api, onSaved }: {
@@ -158,11 +162,6 @@ function CredentialForm({ api, onSaved }: {
   const [saving, setSaving] = useState(false);
   const [done, setDone]     = useState(false);
   const [err, setErr]       = useState<string | null>(null);
-
-  useEffect(() => {
-    setValues(Object.fromEntries(api.env_vars.map((v) => [v.key, ""])));
-    setErr(null); setDone(false);
-  }, [api.env_vars]);
 
   const save = async () => {
     const empty = emptyFieldNote(api.env_vars, values);
@@ -235,15 +234,14 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await fetch("/api/whatsapp/accounts");
-      const d = r.ok ? await r.json() : [];
-      setAccounts(Array.isArray(d) ? d : []);
-    } catch {
-      /* non-fatal */
+      const d = await readWhatsAppNumbers<WaAccountLite>();
+      setFailed(d === null);
+      if (d !== null) setAccounts(d);
     } finally {
       setLoading(false);
     }
@@ -285,6 +283,21 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
         {loading ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin" /> Loading…
+          </div>
+        ) : failed ? (
+          <div className="space-y-2 rounded-lg border border-border p-3 text-xs text-muted-foreground">
+            <p>Your WhatsApp numbers did not load.</p>
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="RefreshCw"
+              onClick={() => {
+                void load();
+                onChange?.();
+              }}
+            >
+              Try again
+            </Button>
           </div>
         ) : accounts.length === 0 ? (
           <div className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
@@ -335,9 +348,15 @@ function WhatsAppConnector({ onChange }: { onChange?: () => void }) {
   );
 }
 
-export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
-  api: ApiEntry; agents: AgentEntry[]; gate: KeysGate; onClose: () => void; onRefresh: () => void;
+export function ApiSidePanel({ api, gate, framed = false, onClose, onRefresh }: {
+  api: ApiEntry; gate: KeysGate;
+  /** INT-SHAPE rung 2: `KeyDrawer` draws the name and the close button. */
+  framed?: boolean;
+  onClose: () => void; onRefresh: () => void;
 }) {
+  const state = keyRowState(api);
+  // With no field to fill, no form and no "Update" show.
+  const hasFields = (api.env_vars?.length ?? 0) > 0;
   const [mode, setMode]         = useState<"info" | "edit">(api.configured ? "info" : "edit");
   const [testing, setTesting]   = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null);
@@ -348,10 +367,6 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
   const [githubAccount, setGithubAccount] = useState<GitHubAccount | null>(null);
 
   useEffect(() => { setMode(api.configured ? "info" : "edit"); setTestResult(null); }, [api.service, api.configured]);
-
-  const usedBy = agents.filter(
-    (a) => a.integrations?.includes(api.service) || a.optional_integrations?.includes(api.service)
-  );
 
   const runTest = async () => {
     setTesting(true); setTestResult(null);
@@ -364,52 +379,44 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
     } finally { setTesting(false); }
   };
 
+  const stateLine = (
+    <div className="flex items-center gap-1.5 flex-wrap">
+      {gate.showStatus ? (
+        <>
+          <span className={`w-1.5 h-1.5 rounded-full ${state.connected ? "bg-success" : "bg-muted"}`} />
+          <span className={`text-xs ${state.connected ? "text-success" : "text-muted-foreground"}`}>{state.word}</span>
+        </>
+      ) : null}
+      {gate.showStatus && api.storage === "encrypted-db" ? (
+        <Badge size="sm">
+          <Icon name="Lock" className="w-2.5 h-2.5" /> Encrypted
+        </Badge>
+      ) : null}
+    </div>
+  );
+
   return (
-    <div className="flex flex-col h-full">
-      <div className="flex items-start justify-between p-5 border-b border-border shrink-0">
+    <div className={framed ? "flex flex-col" : "flex flex-col h-full"}>
+      {framed ? null : <div className="flex items-start justify-between p-5 border-b border-border shrink-0">
         <div className="flex items-start gap-3">
           <CategoryLogo service={api.service} label={api.label} domain={api.domain} category={api.category} size="lg" />
           <div>
             <div className="font-semibold text-foreground">{api.label}</div>
-            <div className="text-xs text-muted-foreground capitalize mt-0.5">{api.category}</div>
-            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-              {gate.showStatus ? (
-                <>
-                  <span className={`w-1.5 h-1.5 rounded-full ${keyRowState(api).connected ? "bg-success" : "bg-muted"}`} />
-                  <span className={`text-xs ${keyRowState(api).connected ? "text-success" : "text-muted-foreground"}`}>
-                    {keyRowState(api).panel}
-                  </span>
-                </>
-              ) : null}
-              {gate.showStatus && api.storage === "encrypted-db" && (
-                <span className="text-[9px] flex items-center gap-0.5 text-violet-400 bg-violet-500/10 border border-violet-500/20 px-1.5 py-0.5 rounded-full">
-                  <Icon name="Lock" className="w-2 h-2" /> Encrypted
-                </span>
-              )}
-            </div>
+            <div className="text-xs text-muted-foreground mt-0.5">{groupLabel(api.category)}</div>
+            <div className="mt-1.5">{stateLine}</div>
           </div>
         </div>
         <Button variant="text" size="icon-xs" radius="keep" layout="" aria-label="Close" onClick={onClose} className="rounded mt-0.5">
           <Icon name="X" className="w-4 h-4" />
         </Button>
-      </div>
+      </div>}
 
-      <div className="flex-1 overflow-y-auto p-5 space-y-5">
+      <div className={framed ? "p-5 space-y-5" : "flex-1 overflow-y-auto p-5 space-y-5"}>
+        {framed && gate.showStatus ? stateLine : null}
         {api.description && <p className="text-sm text-muted-foreground leading-relaxed">{api.description}</p>}
 
         {api.chat_use && !api.chat_use.usable && (
           <p className="text-xs text-muted-foreground leading-relaxed" data-testid="custom-api-chat-note">{api.chat_use.note}</p>
-        )}
-
-        {usedBy.length > 0 && (
-          <div>
-            <div className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1.5">Used by agents</div>
-            <div className="flex flex-wrap gap-1">
-              {usedBy.map((a) => (
-                <span key={a.name} className="text-[10px] px-1.5 py-0.5 rounded bg-secondary text-foreground border border-border">{a.name}</span>
-              ))}
-            </div>
-          </div>
         )}
 
         {(api.setup_url || api.docs_url) && api.service !== ZOHO_SERVICE && (
@@ -454,6 +461,8 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
           // WhatsApp is multi-account too (wa_accounts); connecting is a guided
           // wizard in the app, so the panel just lists + disconnects numbers.
           <WhatsAppConnector onChange={onRefresh} />
+        ) : !hasFields && !api.configured ? (
+          <OperatorEnvVars api={api} />
         ) : mode === "info" ? (
           <div className="space-y-4">
             {api.instructions && (
@@ -470,9 +479,11 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
                 {testing ? <Icon name="Loader2" className="w-3 h-3 animate-spin" /> : <Icon name="RefreshCw" className="w-3 h-3" />}
                 {testing ? "Testing…" : "Test"}
               </button>
-              <Button size="none" layout="" onClick={() => setMode("edit")} className="flex-1 py-2 text-xs">
-                {api.configured ? "Update" : "Configure"}
-              </Button>
+              {!hasFields ? null : (
+                <Button size="none" layout="" onClick={() => setMode("edit")} className="flex-1 py-2 text-xs">
+                  {api.configured ? "Update" : "Configure"}
+                </Button>
+              )}
             </div>
             {testResult && (
               <div className={`text-xs rounded-lg px-3 py-2 flex items-start gap-2 ${testResult.ok ? "text-success bg-success/10 border border-success/20" : "text-destructive bg-destructive/10 border border-destructive/20"}`}>
@@ -491,7 +502,7 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
                 <pre className="mt-2 text-xs text-muted-foreground bg-secondary/60 rounded-lg p-3 whitespace-pre-wrap leading-relaxed">{api.instructions}</pre>
               </details>
             )}
-            <CredentialForm api={api} onSaved={() => { setMode("info"); onRefresh(); }} />
+            <CredentialForm key={fieldsKey(api.env_vars)} api={api} onSaved={() => { setMode("info"); onRefresh(); }} />
             {api.configured && (
               <button onClick={() => setMode("info")} className="w-full py-2 rounded-lg border border-border text-xs text-muted-foreground hover:bg-secondary transition-colors">Cancel</button>
             )}
@@ -504,7 +515,7 @@ export function ApiSidePanel({ api, agents, gate, onClose, onRefresh }: {
 
 type DiscoverStep = "search" | "select" | "configure";
 
-function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+export function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [q, setQ]               = useState("");
   const [step, setStep]         = useState<DiscoverStep>("search");
   const [discovering, setDisc]  = useState(false);
@@ -602,7 +613,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
       className="max-h-[90vh]"
       title={
         <>
-          {step === "search" && "Add API — AI Discovery"}
+          {step === "search" && "Add another API"}
           {step === "select" && `${results.length} API${results.length !== 1 ? "s" : ""} found — select to add`}
           {step === "configure" && current && (
             <>Configure{configQueue.length > 1 ? ` (${configIdx + 1}/${configQueue.length})` : ""}: {current.label}</>
@@ -665,7 +676,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                             <span className="font-medium text-sm text-foreground">{r.label}</span>
                             {isSel && <Icon name="Check" className="w-3 h-3 text-primary shrink-0" />}
                           </div>
-                          <div className="text-[10px] text-muted-foreground capitalize mb-1">{r.category}</div>
+                          <div className="text-[10px] text-muted-foreground mb-1">{groupLabel(r.category)}</div>
                           <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{r.description}</p>
                           <div className="flex flex-wrap gap-1 mt-1.5">
                             {r.env_vars.slice(0, 3).map((v) => (
@@ -711,7 +722,7 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
                 <CategoryLogo service={current.service_id} label={current.label} domain={current.domain} category={current.category} size="lg" />
                 <div className="flex-1 min-w-0">
                   <div className="font-semibold text-foreground">{current.label}</div>
-                  <div className="text-xs text-muted-foreground capitalize">{current.category}</div>
+                  <div className="text-xs text-muted-foreground">{groupLabel(current.category)}</div>
                   {current.description && <p className="text-xs text-muted-foreground mt-1 leading-relaxed">{current.description}</p>}
                 </div>
               </div>
@@ -777,7 +788,6 @@ function DiscoverModal({ onClose, onSaved }: { onClose: () => void; onSaved: () 
 export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; canManage: boolean }) {
   const gate = keysGate(canRead, canManage);
   const [apis, setApis]       = useState<ApiEntry[]>([]);
-  const [agents, setAgents]   = useState<AgentEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [cat, setCat]         = useState<CatId>("all");
   const [search, setSearch]   = useState("");
@@ -803,45 +813,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
   const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
-      // WhatsApp is multi-account (its "connected" state comes from
-      // wa_accounts, NOT provider_keys) — override it from the real count.
-      const [sRes, aRes, waRes, cRes] = await Promise.all([
-        fetch("/api/integrations/status"),
-        fetch("/api/agent/list"),
-        fetch("/api/whatsapp/accounts").catch(() => null),
-        fetch("/api/integrations/connections").catch(() => null),
-      ]);
-      const [sData, aData] = await Promise.all([sRes.json(), aRes.json()]);
-      let whatsappCount = 0;
-      if (waRes && waRes.ok) {
-        const accts = await waRes.json().catch(() => []);
-        whatsappCount = Array.isArray(accts) ? accts.length : 0;
-      }
-      // The card reads the org's own key rows. Only a 404 (the read model is
-      // not built yet) falls back to the deployment-wide status.
-      let orgRows: Connection[] | null = null;
-      let unavailable: string[] = [];
-      if (cRes && cRes.ok) {
-        const body = await cRes.json().catch(() => ({}));
-        orgRows = Array.isArray(body?.connections) ? body.connections : [];
-        unavailable = Array.isArray(body?.unavailable) ? body.unavailable : [];
-      }
-      setApis(
-        (Array.isArray(sData) ? sData : []).map((a: ApiEntry): ApiEntry => {
-          const base = { ...a, category: a.category ?? "custom" };
-          if (a.service === "whatsapp")
-            return { ...base, configured: whatsappCount > 0 };
-          // An app-owned tile (Zoho CRM) counts the app's registry row. When
-          // the registry source failed, the server's value stands.
-          const rows = rowsForTile(orgRows, unavailable, a.service);
-          return {
-            ...base,
-            configured: needsNoKey(a) ? a.configured : orgKeyConfigured(rows, a.service, a.configured),
-            appConnection: appConnection(rows, a.service),
-          };
-        }).filter((a) => tileDrawn(a.service, a.configured)),
-      );
-      setAgents(Array.isArray(aData) ? aData : []);
+      setApis(await getKeyServices());
     } catch { /* non-fatal */ }
     finally { setLoading(false); }
   }, []);
@@ -885,7 +857,7 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
           {loading
             ? "Loading…"
             : [
-                gate.showStatus ? `${connectedCount} of ${apis.length} connected` : null,
+                gate.showStatus ? `${connectedCount} of ${apis.length} set up` : null,
                 gate.canWrite ? null : ONLY_A_MANAGER,
               ]
                 .filter(Boolean)
@@ -950,12 +922,12 @@ export default function ApiKeysView({ canRead, canManage }: { canRead: boolean; 
               <div className="absolute inset-0 bg-black/50 pointer-events-auto" onClick={() => setSelected(null)} />
               <aside className="absolute inset-x-0 bottom-0 pointer-events-auto flex max-h-[55%] flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl chat-fade-in">
                 <div className="flex-1 min-h-0 overflow-y-auto">
-                  <ApiSidePanel api={selectedApi} agents={agents} gate={gate} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
+                  <ApiSidePanel api={selectedApi} gate={gate} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
                 </div>
               </aside>
             </div>
             <div className="hidden sm:flex w-[380px] border-l border-border bg-card shrink-0 flex-col overflow-hidden">
-              <ApiSidePanel api={selectedApi} agents={agents} gate={gate} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
+              <ApiSidePanel api={selectedApi} gate={gate} onClose={() => setSelected(null)} onRefresh={() => void fetchAll()} />
             </div>
           </>
         )}

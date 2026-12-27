@@ -13,18 +13,22 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_llm.voice import voice_prompt
+from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.automation.identity import (
     SELF_ADDRESSES_SQL,
     resolve_self_addresses,
 )
+from gateway.routes.email.automation.label_settle import Mailbox, once_more
 from gateway.routes.email.automation.senders import canonical_cleanup_category
 from gateway.routes.email.core import (
     _assert_account_owner,
     _bound_org,
     _llm_json,
     _log,
+    _provider_for_account_any,
+    _savepoint,
     _tenant_session,
     provider_session,
     router,
@@ -34,7 +38,7 @@ from sqlalchemy import text
 
 # The digest is a PROJECTION of the same windowed inbox aggregates the Analytics
 # screen reports — never a parallel re-derivation with its own (drifting) rules.
-# Each section below is one small aggregate helper so _generate_digest just
+# Each section below is one small aggregate helper so _digest_facts just
 # composes them, and each can be pinned by a test. The window is inbound inbox
 # mail only, and the account's OWN address is excluded everywhere: self-notes,
 # BCC-to-self, automation — and the digest email itself, which lands in the inbox
@@ -977,29 +981,35 @@ async def _remember_brief(account_id: str, user_prompt: str, brief: str) -> None
         pass
 
 
+async def _morning_brief_on(db: Any, account_id: str) -> bool:
+    """True when the member turned the morning brief on for this mailbox.
+
+    A failed read is off. It runs in a savepoint, so it does not end the block
+    of the caller, or the tenant of that block."""
+    try:
+        async with _savepoint(db):
+            row = (await db.execute(text(
+                "SELECT morning_brief_enabled FROM email_assistant_settings "
+                "WHERE account_id = :aid"
+            ), {"aid": account_id})).fetchone()
+    except Exception as exc:  # column absent pre-migration, etc.
+        _log.warning("email.digest_brief_flag_failed", error=str(exc)[:200])
+        return False
+    return bool(row and getattr(row, "morning_brief_enabled", False))
+
+
 async def _digest_brief(
-    db: Any, account_id: str, backlog: list[dict], commitments: list[dict],
+    account_id: str, backlog: list[dict], commitments: list[dict],
 ) -> str:
     """The opt-in "morning brief": ONE LLM sentence naming what actually needs
     attention today, from the top needs-reply threads + due commitments (the
     data already on the dashboard — no new query). Best-effort: any failure
-    (flag off, nothing pressing, model error) returns "" and the dashboard just
-    omits the line. Reads the per-account opt-in flag; costs a model call, so it
-    never runs unless the user turned it on."""
-    try:
-        row = (await db.execute(text(
-            "SELECT morning_brief_enabled FROM email_assistant_settings "
-            "WHERE account_id = :aid"
-        ), {"aid": account_id})).fetchone()
-    except Exception as exc:  # noqa: BLE001 — column absent pre-migration, etc.
-        try:
-            await db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        _log.warning("email.digest_brief_flag_failed", error=str(exc)[:200])
-        return ""
-    if not row or not getattr(row, "morning_brief_enabled", False):
-        return ""
+    (nothing pressing, model error) returns "" and the digest just omits the
+    line. It costs a model call, so :func:`_finish_digest` calls it only for a
+    member who turned it on.
+
+    ⚠️ Never call it inside an open transaction (EM-T4a-3 item 5). It takes no
+    session, so a slow model holds no database connection."""
     if not backlog and not commitments:
         return ""
     reply_lines = "\n".join(
@@ -1033,22 +1043,20 @@ async def _digest_brief(
             return brief
         return ""
     except Exception as exc:  # noqa: BLE001
-        try:
-            await db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
         _log.warning("email.digest_brief_failed", error=str(exc)[:200])
         return ""
 
 
-async def _generate_digest(
+async def _digest_facts(
     db: Any, account_id: str, period_days: int,
     categories: list[str] | None = None, *, full: bool = False,
-) -> dict:
-    """Build an inbox digest for the window by COMPOSING the shared aggregates
-    above (totals, category breakdown, top senders, needs-reply, awaiting,
-    commitments). Deterministic (no LLM). Returns both a Markdown and an HTML
-    body.
+) -> dict[str, Any]:
+    """Every read of an inbox digest for the window, by COMPOSING the shared
+    aggregates above (totals, category breakdown, top senders, needs-reply,
+    awaiting, commitments), plus the switch of the morning brief.
+
+    It runs in the block of its caller. It asks no model and renders nothing.
+    Close the block, then give the answer to :func:`_finish_digest`.
 
     `categories` (optional) restricts the category breakdown to the selected
     sender categories ("Cold Emails" maps to the "Cold Email" category); empty
@@ -1110,12 +1118,6 @@ async def _generate_digest(
         limit=50 if full else 8,
         include_undated=full)
 
-    # Opt-in one-liner (off by default → returns "" with no model call). Built
-    # from the sections above, so it costs one call and no extra query.
-    brief = await _digest_brief(db, account_id, backlog, commitments)
-
-    period = ("day" if period_days <= 1
-              else ("week" if period_days <= 7 else f"{period_days} days"))
     return {
         "period_days": period_days,
         "totals": totals,
@@ -1124,14 +1126,31 @@ async def _generate_digest(
         "backlog": backlog,
         "awaiting": awaiting,
         "commitments": commitments,
-        "brief": brief,
-        "markdown": _render_digest_markdown(
-            period, totals, needs, by_category, top_senders,
-            backlog, commitments, awaiting, brief),
-        "html": _render_digest_html(
-            period, totals, needs, by_category, top_senders,
-            backlog, commitments, awaiting, brief),
+        "brief_on": await _morning_brief_on(db, account_id),
     }
+
+
+async def _finish_digest(account_id: str, facts: dict[str, Any]) -> dict[str, Any]:
+    """The digest of *facts*: the opt-in brief, and a Markdown and an HTML body.
+
+    ⚠️ Never call it inside an open transaction. It can ask the model, and it
+    takes no session, so its caller must hold none (EM-T4a-3 item 5). Fence:
+    ``tests/unit/test_email_sync_tail_split.py``."""
+    digest = {k: v for k, v in facts.items() if k != "brief_on"}
+    # Opt-in one-liner (off by default → no model call). Built from the
+    # sections of the facts, so it costs one call and no extra query.
+    digest["brief"] = brief = (
+        await _digest_brief(account_id, facts["backlog"], facts["commitments"])
+        if facts["brief_on"] else "")
+    days = facts["period_days"]
+    period = "day" if days <= 1 else ("week" if days <= 7 else f"{days} days")
+    sections = (
+        period, facts["totals"], facts["totals"]["needs_reply"],
+        facts["by_category"], facts["top_senders"],
+        facts["backlog"], facts["commitments"], facts["awaiting"], brief)
+    digest["markdown"] = _render_digest_markdown(*sections)
+    digest["html"] = _render_digest_html(*sections)
+    return digest
 
 
 async def _configured_categories(db: Any, account_id: str) -> list[str]:
@@ -1160,7 +1179,8 @@ async def get_digest(
         cats = await _configured_categories(db, account_id)
         # The in-app view is the DASHBOARD projection: full lists + ids so
         # every row can open its thread. The scheduled email keeps small caps.
-        return await _generate_digest(db, account_id, days, cats, full=True)
+        facts = await _digest_facts(db, account_id, days, cats, full=True)
+    return await _finish_digest(account_id, facts)
 
 
 class DigestSendRequest(BaseModel):
@@ -1173,12 +1193,19 @@ async def send_digest(
     req: DigestSendRequest,
     user: UserContext = Depends(get_current_user),
 ):
-    """Generate the digest and email it to the account's own address."""
+    """Generate the digest and email it to the account's own address.
+
+    The model ask runs between the two blocks, with no session open (EM-T4a-3
+    item 5). The sign-in and the send stay in the second block, and EM-T4a-4
+    owns that I/O. The second block asks the ownership again, through
+    ``provider_session``."""
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
         days = 7 if req.period == "week" else 1
         cats = await _configured_categories(db, req.account_id)
-        digest = await _generate_digest(db, req.account_id, days, cats)
+        facts = await _digest_facts(db, req.account_id, days, cats)
+    digest = await _finish_digest(req.account_id, facts)
+    async with _tenant_session() as db:
         async with provider_session(
             db, user.email or "anonymous",
             account_id=req.account_id, require_auth=False,
@@ -1198,6 +1225,44 @@ async def send_digest(
         return {"sent": True, "to": sess.owner_email}
 
 
+async def _claim_digest(account_id: str, settings: Any) -> datetime | None:
+    """Claim the scheduled digest of *settings*, the row that the run read.
+    Returns the stamp of the claim, or None when the digest is not this run's:
+    another send stamped it, or the member changed the schedule or turned the
+    email off."""
+    async with _tenant_session() as db:
+        row = (await db.execute(text(
+            """UPDATE email_assistant_settings SET last_digest_at = now()
+               WHERE account_id = :aid
+                 AND last_digest_at IS NOT DISTINCT FROM CAST(:was AS timestamptz)
+                 AND digest_frequency = :freq AND digest_send_to_email
+               RETURNING last_digest_at"""
+        ), {"aid": account_id, "was": settings.last_digest_at,
+            "freq": settings.digest_frequency})).fetchone()
+    return row.last_digest_at if row else None
+
+
+async def _release_digest(account_id: str, claim: datetime, was: Any) -> None:
+    """Give the claim of a failed send back, so the next cycle sends. A newer
+    stamp, from "send now", stays. It never raises, because the caller has the
+    error of the send to report. A claim that is not given back costs the
+    member one digest, so the log is an error."""
+    async def _write() -> None:
+        async with _tenant_session() as db:
+            await db.execute(text(
+                """UPDATE email_assistant_settings
+                   SET last_digest_at = CAST(:was AS timestamptz)
+                   WHERE account_id = :aid
+                     AND last_digest_at = CAST(:claim AS timestamptz)"""
+            ), {"aid": account_id, "was": was, "claim": claim})
+
+    try:
+        await once_more(_write)
+    except Exception as exc:
+        _log.error("email.digest_claim_kept", account_id=account_id,
+                   error_type=type(exc).__name__)
+
+
 async def _maybe_send_digest(account_id: str) -> None:
     """Background: send a digest if one is due per the account's schedule.
 
@@ -1205,11 +1270,12 @@ async def _maybe_send_digest(account_id: str) -> None:
     before that UTC time), digest_day_of_week (WEEKLY only; 0=Sun…6=Sat),
     digest_categories (which categories to include) and digest_send_to_email.
 
-    EM-T1b-2 (``email_app_master_plan.md`` §10.4.2): ONE ``_tenant_session()``
-    with the ambient tenant, which the sync loop binds, and no ``commit()``.
-    The send and the ``last_digest_at`` stamp stay in the one block, so the
-    stamp lands only when the send returned. EM-T4 owns the provider I/O that
-    stays inside the block.
+    EM-T4a-3 item 5 (``email_app_master_plan.md`` §10.4.6): no session is open
+    across the model call, the sign-in or the send. One block reads. A second
+    block reads the mailbox again after the model call. Then the claim sets ``last_digest_at`` in a block of its own BEFORE the send, so two
+    runs send one mail, and a full pool after the send cannot cause a second
+    one. A send that raises gives the claim back. Each block is a
+    ``_tenant_session()`` with the ambient tenant, which the sync loop binds.
     """
     try:
         async with _tenant_session() as db:
@@ -1249,34 +1315,50 @@ async def _maybe_send_digest(account_id: str) -> None:
             if last is not None and (last > now - min_gap or last >= send_at):
                 return  # already sent recently / already sent today after send time
 
+            # Unscoped loader: this is a scheduler tick, no request user to
+            # scope by. Missing account raises 404 → caught by the broad handler
+            # below, before the run pays for a model call. It comes before the
+            # facts, because a failed commitments read rolls back and so ends
+            # the tenant of the block. The sign-in uses the later read below.
+            await _provider_for_account_any(db, account_id)
             categories = list(getattr(row, "digest_categories", None) or [])
-            digest = await _generate_digest(db, account_id, period_days, categories)
+            facts = await _digest_facts(db, account_id, period_days, categories)
             # Empty-digest suppression: a scheduled digest with no new mail and
             # nothing awaiting a reply is noise. Skip the send WITHOUT stamping
             # last_digest_at, so the moment real mail arrives (still past the
             # send time) the next cycle delivers one.
-            if _digest_is_empty(digest):
+            if _digest_is_empty(facts):
                 _log.info("email.digest_suppressed_empty", account_id=account_id)
                 return
-            # Unscoped session: this is a scheduler tick, no request user to
-            # scope by. Missing account raises 404 → caught by the broad handler
-            # below.
-            async with provider_session(
-                db, None, account_id=account_id, require_auth=False,
-            ) as sess:
-                if not sess.authed:
-                    return
-                await sess.provider.send_message(
-                    to=[sess.owner_email],
-                    subject=f"📥 Your inbox digest — last "
-                            f"{'week' if period_days > 1 else 'day'}",
-                    body_text=digest["markdown"],
-                    body_html=digest["html"],
-                )
-                await db.execute(text(
-                    "UPDATE email_assistant_settings SET last_digest_at = now() "
-                    "WHERE account_id = :aid"
-                ), {"aid": account_id})
+
+        digest = await _finish_digest(account_id, facts)
+        # Read the mailbox again: another job can rotate the token during the
+        # model call, and the credentials of the first block are then old.
+        async with _tenant_session() as db:
+            provider, store, owner = await _provider_for_account_any(db, account_id)
+        mailbox = Mailbox(account_id, provider, store)
+        try:
+            if not await mailbox.sign_in():
+                return
+        except ProviderSignInUnchecked:  # task 4211: no answer, as a refusal
+            return
+        claim = await _claim_digest(account_id, row)
+        if claim is None:
+            _log.info("email.digest_not_claimed", account_id=account_id)
+            return
+        try:
+            await mailbox.provider.send_message(
+                to=[owner],
+                subject=f"📥 Your inbox digest — last "
+                        f"{'week' if period_days > 1 else 'day'}",
+                body_text=digest["markdown"],
+                body_html=digest["html"],
+            )
+        except Exception:
+            await _release_digest(account_id, claim, last)
+            raise
+        finally:
+            await mailbox.keep()
         _log.info("email.digest_sent", account_id=account_id)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.digest_send_failed", account_id=account_id,

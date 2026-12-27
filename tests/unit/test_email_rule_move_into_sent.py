@@ -30,6 +30,7 @@ from acb_auth.roles import UserContext, UserRole
 from email_ingestion.providers.base import MOVE_REFUSED_SENTENCE
 from fastapi import HTTPException
 from gateway.routes import email as m
+from gateway.routes.email.automation.drafting import _NO_FORMS
 
 _rules = m.automation.rules
 _actions = m.automation.actions
@@ -89,7 +90,7 @@ async def test_the_run_skips_the_move_with_a_plain_sentence() -> None:
     done = await _actions._apply_rule_actions(
         db, provider, "m1", "pm1",
         [{"type": "MOVE_FOLDER", "label": "Sent Items"}],
-        {"from": "x@y.com", "subject": "s", "body": "b"}, "", "", "a@b.com",
+        {"from": "x@y.com", "subject": "s", "body": "b"}, "", _NO_FORMS, "a@b.com",
         account_id="acc-1", errors_out=errors, rule_id="r1")
     assert done == []
     provider.move_to_folder.assert_not_called()

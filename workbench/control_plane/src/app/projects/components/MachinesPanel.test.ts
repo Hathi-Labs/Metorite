@@ -520,3 +520,24 @@ describe("the masked account name on a machine row (FORGE-W10b)", () => {
     expect(out).toMatch(/data-machine-account="not_reported"/);
   });
 });
+
+describe("the coding CLIs of a row (CLI-3a)", () => {
+  const clis = [
+    { agent: "claude", version: "2.1.357" },
+    { agent: "codex", version: null },
+    { agent: "custom:mine", version: "7.0" },
+  ];
+  it("names a known key, shows an unknown key as it is, and says when there is no version", () => {
+    const out = body(ready([row("a", { host_label: "X", clis })]));
+    expect(out).toContain("Coding CLIs");
+    expect(out).toContain("Claude Code 2.1.357");
+    expect(out).toContain("Codex CLI, version not reported");
+    expect(out).toContain("custom:mine 7.0");
+    expect(out).not.toMatch(/up to date|latest|Update now/i);
+  });
+  it("draws nothing with no key (the flag is off), a null or an empty list", () => {
+    for (const over of [{}, { clis: null }, { clis: [] }]) {
+      expect(body(ready([row("a", { host_label: "X", ...over })]))).not.toContain("data-machine-clis");
+    }
+  });
+});

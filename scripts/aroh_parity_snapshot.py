@@ -73,6 +73,14 @@ EXCLUDED: dict[str, str] = {
         "it closes: the metadata key aroh-team-chats-off-orgs holds the list of "
         "Aroh, and an overlay line would replace that list (task 6472)"
     ),
+    "BC_CONNECTOR_ORGS": (
+        "one yes for each org: the metadata key aroh-bc-connector-orgs holds the "
+        "list of Aroh, and an overlay line would replace that list (task 6632)"
+    ),
+    "GITHUB_APP_ORGS": (
+        "the metadata key aroh-github-app-orgs holds the list of Aroh, and an "
+        "overlay line would replace that list (task 6868)"
+    ),
     "EMAIL_INSIGHTS_ORGS": (
         "owner money: the email insights spend model credits, and a change from "
         "off needs a named approver (task 6305)"
@@ -114,6 +122,12 @@ BOX_SWITCHES: dict[str, str] = {
     "EMAIL_HELD_CARD_SEND": "true",
     "JOB_QUEUE": "true",
     "KNOWLEDGE_ENABLED": "true",
+    # The box switch of the MCP OAuth routes (IN-8c, D98). Without it, each
+    # route answers 404, and MCP_OAUTH_OWN_CLIENT_ORGS=* does nothing: an
+    # admin cannot connect Salesforce hosted MCP (docs/salesforce_connect.md).
+    # Metorite production has it on: its gateway log shows
+    # `mcp.oauth_refreshed`. Ishaan, 2026-12-26, task 6873.
+    "MCP_OAUTH_ENABLED": "true",
     "MY_DAY_LOOP_ENABLED": "true",
     # The chat switches of Metorite production (task 6410). The values are
     # those of evals/one_assistant_measure/prod_flags.json, which the nightly

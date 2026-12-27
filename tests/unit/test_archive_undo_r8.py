@@ -30,7 +30,7 @@ Run::
 
 Mutations (each must turn a named test red):
 
-* U1. ``tasks.unarchive_task``: drop ``_check_version``.
+* U1. ``tasks.unarchive_task``: drop ``require_task_precondition``.
   ``test_a_field_change_after_the_archive_gives_412``.
 * U2. ``tree.unarchive_node``: drop ``require_precondition``.
   ``test_a_project_change_after_the_archive_gives_412``.

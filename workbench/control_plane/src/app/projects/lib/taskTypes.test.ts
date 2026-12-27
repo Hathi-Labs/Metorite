@@ -36,6 +36,10 @@ describe("task types", () => {
     expect(typeOrgWide({ project_id: null })).toBe(true);
     expect(typeOrgWide({ project_id: "p" })).toBe(false);
   });
+  it("never calls a row of a hidden root organization-wide (task 6484, A7)", () => {
+    expect(typeOrgWide({ project_id: null, owner_hidden: true })).toBe(false);
+    expect(typeOrgWide({ project_id: null, owner_hidden: false })).toBe(true);
+  });
   it("reads a seeded kebab or lower-case icon as its choice (the real walk found it)", () => {
     expect(iconChoiceFor("bug")).toBe("Bug");
     expect(iconChoiceFor("check-square")).toBe("CheckSquare");

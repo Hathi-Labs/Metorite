@@ -123,6 +123,8 @@ onClear(() => {
   setStudioMapsRoute(false);
   // A new member: the place search of a Studio screen is off until their own read says so (STU-MAPS MAPS-3b).
   setStudioMapsPlace(false);
+  // A new member: the graphics of a Studio app are off until their own read says so (STU-ART).
+  setStudioArt(false);
 });
 
 /** Tests only: start a new page. */
@@ -783,6 +785,45 @@ export function __setStudioFileUploadForTests(on: boolean): void {
   setStudioFileUpload(on);
 }
 
+// ── The graphics of a Studio app (STU-ART, task 6545, `ai_studio.md` §14 Group ART) ──
+//
+// `studio_art` is a fact of the server, as `studio_file_upload` is: `STUDIO_ART_ORGS`
+// and `STUDIO_ORGS` on the gateway hold the member's org. Off, the frame of a screen
+// has no `cc.door.asset`, and each `AppImage` draws its fallback.
+
+let studioArtHere = false;
+const studioArtListeners = new Set<() => void>();
+
+function setStudioArt(on: boolean): void {
+  if (studioArtHere === on) return;
+  studioArtHere = on;
+  studioArtListeners.forEach((l) => l());
+}
+
+/** True only when the gateway says `studio_art: true`. A missing field is off. */
+export function studioArtOn(body: unknown): boolean {
+  return !!body && typeof body === "object" && (body as { studio_art?: unknown }).studio_art === true;
+}
+
+/** Live: whether a screen of a Studio app may read its graphics (STU-ART). */
+export function useStudioArtOn(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      studioArtListeners.add(l);
+      return () => {
+        studioArtListeners.delete(l);
+      };
+    },
+    () => studioArtHere,
+    () => false,
+  );
+}
+
+/** Tests only: set what the shell read said about the graphics. */
+export function __setStudioArtForTests(on: boolean): void {
+  setStudioArt(on);
+}
+
 // ── The click write of a Studio screen (STU-L1e, task 6191, `ai_studio_rows/L1.md`) ──
 //
 // `studio_screen_click_writes` is a fact of the server, as `studio_file_upload` is:
@@ -1015,6 +1056,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioMaps(false);
     setStudioMapsRoute(false);
     setStudioMapsPlace(false);
+    setStudioArt(false);
     throw new Error(`shell layout ${res.status}`);
   }
   const body: unknown = await res.json();
@@ -1028,6 +1070,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
     setStudioMaps(false);
     setStudioMapsRoute(false);
     setStudioMapsPlace(false);
+    setStudioArt(false);
     throw new Error("shell layout: not a layout");
   }
   confirmed = layout;
@@ -1062,6 +1105,7 @@ export async function readShellPrefs(): Promise<StoredShell> {
   setStudioLogo(studioLogoOn(body));
   // And it tells the frame of a Studio screen whether it may take a file (STU-FILE).
   setStudioFileUpload(studioFileUploadOn(body));
+  setStudioArt(studioArtOn(body));
   // And it tells a Studio screen whether a real click on Save stores at once (STU-L1e).
   setStudioScreenClickWrites(studioScreenClickWritesOn(body));
   // And it tells the frame of a Studio screen whether it may draw a map (STU-MAPS MAPS-1a).

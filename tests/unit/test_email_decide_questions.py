@@ -45,6 +45,8 @@ from gateway.routes.email.automation import replyzero as rz
 from gateway.routes.email.automation import rules as rules_mod
 from gateway.routes.email.automation import senders as snd
 
+from tests.unit._cold_gate import cold_gate
+
 ORG = "11111111-1111-1111-1111-111111111111"
 ACC = "acc-questions-1"
 MID = "msg-777"
@@ -259,10 +261,23 @@ async def _cold(monkeypatch, message_id: str | None = MID):
         EMAIL, blocker="LABEL", account_id=ACC, message_id=message_id)
 
 
+async def confirm_pin(db: Any, account_id: str, sender: str, rule: dict[str, Any],
+                      *, message_id: str | None = None) -> bool:
+    """The read and the ask of the sender pin in one call, for the suites that
+    judge the verdict. The product keeps the two apart, because no session may
+    be open during the ask (``test_email_sender_pin_split.py``)."""
+    samples = await lrn._read_pin_samples(db, account_id, sender)
+    if samples is None:
+        return False
+    rows, member = samples
+    return await lrn._ai_confirms_sender_pattern(
+        account_id, sender, rule, rows, message_id=message_id, member=member)
+
+
 async def _pin(monkeypatch, message_id: str | None = MID):
     _llm(monkeypatch, lrn, {"always": True, "why": "w"})
     rule = {"id": "1", "name": SECRET_RULE, "instructions": "newsletters"}
-    return await lrn._ai_confirms_sender_pattern(
+    return await confirm_pin(
         _pin_db(), ACC, SECRET_SENDER, rule, message_id=message_id)
 
 
@@ -1056,7 +1071,7 @@ async def test_the_cold_gate_passes_its_message_id(monkeypatch, tenant) -> None:
     db = AsyncMock()
     db.execute.return_value = MagicMock(fetchone=MagicMock(return_value=None))
     with structlog.testing.capture_logs() as caps:
-        await snd._maybe_block_cold(db, object(), ACC, "msg-5", "pm-5", EMAIL, "LABEL")
+        await cold_gate(db, object(), ACC, "msg-5", "pm-5", EMAIL, "LABEL")
     assert len(fake.calls) == 1
     assert _records(caps, "decide.shadow")[0]["message_id"] == "msg-5"
 
@@ -1258,7 +1273,7 @@ def test_one_set_of_moving_actions() -> None:
 _MESSAGE_ID_CALLS = (
     ("runner.py", "_match_email_to_rule"),
     ("runner.py", "_match_email_to_rules_multi"),
-    ("runner.py", "_ai_confirms_sender_pattern"),
+    ("learning.py", "_ai_confirms_sender_pattern"),
     ("engine.py", "_match_email_to_rule"),
     ("engine.py", "_match_email_to_rules_multi"),
     ("engine.py", "_llm_pick_rule"),

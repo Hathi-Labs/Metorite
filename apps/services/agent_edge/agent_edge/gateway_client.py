@@ -60,7 +60,7 @@ import contextlib
 import json
 import re
 import secrets
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -259,6 +259,39 @@ async def get(
                      error=type(exc).__name__)
         raise GatewayUnreachable(template) from None
     return await _send(_GET, url, headers, b"", template, timeout_s, max_bytes)
+
+
+@contextlib.asynccontextmanager
+async def stream(
+    key: str,
+    caller: TokenLookup,
+    template: str,
+    *,
+    path_params: Mapping[str, str],
+) -> AsyncIterator[httpx.Response]:
+    """One signed ``GET`` whose body the caller reads in chunks (STU-MCP S3a-2),
+    or raise :class:`GatewayUnreachable` or :class:`RouteRefused`.
+
+    The request leaves and its headers arrive before the block starts. The
+    connection closes when the block ends. :data:`REQUEST_TIMEOUT_S` limits the
+    headers and each read. The caller limits the whole transfer."""
+    path = _path(template, path_params)
+    headers = signed_request_headers(key, caller, path, [])
+    headers["Accept-Encoding"] = "identity"  # the raw bytes are the file
+    async with httpx.AsyncClient(transport=_TRANSPORT[0], timeout=REQUEST_TIMEOUT_S,
+                                 follow_redirects=False, trust_env=False) as client:
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT_S):
+                response = await client.send(
+                    client.build_request(_GET, _url(path, []), headers=headers), stream=True)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            _log.warning("agent_edge.gateway_unreachable", route=template,
+                         error=type(exc).__name__)
+            raise GatewayUnreachable(template) from None
+        try:
+            yield response
+        finally:
+            await response.aclose()
 
 
 async def write(

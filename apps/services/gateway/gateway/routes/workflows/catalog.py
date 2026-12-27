@@ -24,7 +24,14 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common.brand import branded
 from fastapi import Depends
-from gateway.routes.workflows.core import _log, _tenant_session, iso, router
+from gateway.routes.workflows.core import (
+    _log,
+    _tenant_session,
+    iso,
+    router,
+    studio_write_on,
+)
+from gateway.routes.workflows.engine.handlers import own_timeout_max
 from gateway.routes.workflows.tools import list_tools
 from sqlalchemy import text
 
@@ -40,6 +47,10 @@ ASK_MIRA_DESCRIPTION = branded(
 )
 #: The agent names that a member or the Copilot may put in a NEW node.
 OFFERED_AGENTS = frozenset({ASK_MIRA_AGENT})
+
+#: The step types whose form offers a time limit (FO-W3, ``workflows_app.md``
+#: §16.4). The other types that take one end in at most a few seconds.
+TIMED_STEP_TYPES = ("agent", "tool", "module")
 
 #: Static metadata for the non-capability node types (Logic / Output).
 NODE_TYPE_META = [
@@ -144,12 +155,14 @@ NODE_TYPE_META = [
 #: ``NODE_TYPE_META`` and in ``graph.NODE_TYPES``, so a stored graph still draws,
 #: validates and publishes as before. ``pm_task`` and ``pm_lifecycle`` cannot
 #: run (``service._MEMBER_BLIND_WRITE_TYPES``: every run door refuses them).
-#: ``studio_write`` has no form yet (WFC-4a-2). The Copilot prompt forbids the
+#: ``studio_write`` has a form for the owner of the workflow only. The palette
+#: search of that owner finds it through :func:`search_steps_for` (BRAIN-5c).
+#: The Copilot shortlist does not. The Copilot prompt forbids the
 #: two task types by name. Fence: ``tests/unit/test_workflows_node_offer.py``.
 #: CH-TEAM-2b: ``channel_post`` is never in the search or the Copilot
 #: shortlist. The catalog lists :data:`CHANNEL_POST_META` only for an org of
 #: ``channel_post.org_allowed`` (:func:`node_types_for`).
-UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write", "channel_post"})
+UNOFFERED_NODE_TYPES = frozenset({"pm_task", "pm_lifecycle", "studio_write", "channel_post", "wait_for_message"})
 
 #: The palette entry of the channel post (CH-TEAM-2b decision 7). It is not in
 #: :data:`NODE_TYPE_META`, so the search never offers it. Only
@@ -166,17 +179,91 @@ CHANNEL_POST_META: dict[str, str] = {
 }
 
 
+#: The palette entry of the node that waits for a WhatsApp message (WB-46b-1).
+#: It follows the pattern of :data:`CHANNEL_POST_META`: only an org on
+#: ``WHATSAPP_CHANNEL_EVENTS_ORGS`` gets it, as it gets the topic
+#: :data:`CHANNEL_EVENT_TOPIC`. The search and the Copilot never offer it.
+WAIT_FOR_MESSAGE_META: dict[str, str] = {
+    "type": "wait_for_message",
+    "category": "logic",
+    "label": "Wait for a message",
+    "description": (
+        "Pause the run until the same person sends the next WhatsApp message. "
+        "The run ends when no message comes in the idle time of the trigger."
+    ),
+}
+
+
 def node_types_for(organization_id: str | None) -> list[dict[str, str]]:
     """The node types of the palette of one org (CH-TEAM-2b decision 7).
 
     :data:`NODE_TYPE_META`, plus :data:`CHANNEL_POST_META` only when
-    ``channel_post.org_allowed`` opens the org. The org is the session's,
-    never request input."""
+    ``channel_post.org_allowed`` opens the org, and
+    :data:`WAIT_FOR_MESSAGE_META` only for an org with the channel events. The
+    org is the session's, never request input."""
+    from gateway.routes.whatsapp.org_events import channel_events_enabled
     from gateway.routes.workflows.channel_post import org_allowed
 
+    types = list(NODE_TYPE_META)
     if org_allowed(organization_id):
-        return [*NODE_TYPE_META, CHANNEL_POST_META]
-    return list(NODE_TYPE_META)
+        types.append(CHANNEL_POST_META)
+    if channel_events_enabled(organization_id):
+        types.append(WAIT_FOR_MESSAGE_META)
+    return types
+
+#: The palette search rows of the pair "approval, then a Studio write" (BRAIN-5c).
+#: ``studio_write`` stays in :data:`UNOFFERED_NODE_TYPES`, so the Copilot never
+#: gets it. Only :func:`search_steps_for` gives these rows, and only to the editor.
+#: The keys are the drops of ``NodePalette.tsx``, and no key is a node type.
+RECORD_WRITE_STEPS: list[dict[str, str]] = [
+    {
+        "type": "studio_write.create",
+        "category": "tool",
+        "label": "Add a record",
+        "description": "Write a new record in a Studio app, after you approve it.",
+    },
+    {
+        "type": "studio_write.update",
+        "category": "tool",
+        "label": "Change a record",
+        "description": "Write a change to a record in a Studio app, after you approve it.",
+    },
+]
+
+
+def search_steps_for(organization_id: str | None) -> list[dict[str, str]]:
+    """The extra steps of the palette search of one org (BRAIN-5c). Empty with
+    ``WORKFLOW_STUDIO_WRITE_ORGS`` off. The org is the session's (R5)."""
+    return list(RECORD_WRITE_STEPS) if studio_write_on(organization_id) else []
+
+
+def record_write_for(organization_id: str | None) -> dict[str, Any] | None:
+    """What the editor says about a Studio write of a record change, or None
+    with ``WORKFLOW_STUDIO_WRITE_ORGS`` off (BRAIN-5c).
+
+    ``open_cards_max`` is the cap of open cards. ``blocked`` is the plain
+    sentence of the first other switch that is off, or None when the step can
+    run. ``secret_names`` holds the words that make a field key a secret, whole
+    parts and pairs: a card never shows such a value, so the run stops there.
+    ``values`` says which fields of the record a step can take (BRAIN-5d-2,
+    ``record_values.offer``), and ``condition`` which field a trigger can test
+    (BRAIN-5f-2, ``record_condition.offer``). Those modules own each word, so the editor says
+    what a run says. This is the offer and no check: each run and each write asks again."""
+    # Late: they import service seams.
+    from gateway.routes.workflows import record_condition, record_values, record_write
+
+    if not studio_write_on(organization_id):
+        return None
+    code = record_write.flag_refusal(str(organization_id))
+    return {
+        "open_cards_max": record_write.OPEN_CARDS_MAX,
+        "blocked": None if code is None else record_write.WORDS[code],
+        "secret_names": {"parts": sorted(record_write._SECRET_PARTS),
+                         "pairs": list(record_write._SECRET_PAIRS)},
+        "values": record_values.offer(),
+        "condition": record_condition.offer(),
+    }
+
 
 #: The topics a workflow can bind an event trigger to: the `pm.*` events
 #: (WS-27f) and the core app events (STU-E12a, `people.person.updated`, and
@@ -422,10 +509,15 @@ async def get_catalog(
         ).fetchall()
     from gateway.routes.workflows.core import parse_jsonb
 
+    org = getattr(user, "organization_id", None)
+    # BRAIN-5c: off the flag, the key is absent, so the answer is as before. It
+    # is no entry of `node_types`, because the chat tool of Mira lists those.
+    record_write = record_write_for(org)
     return {
-        "node_types": node_types_for(getattr(user, "organization_id", None)),
+        "node_types": node_types_for(org),
         "condition_ops": CONDITION_OPS,
-        "event_topics": event_topics(getattr(user, "organization_id", None)),
+        "step_timeouts": {t: int(own_timeout_max(t)) for t in TIMED_STEP_TYPES},
+        "event_topics": event_topics(org),
         "agents": _agent_entries(),
         "integrations": _offered_integrations(),
         "tools": [_tool_entry(s) for s in list_tools()],
@@ -441,4 +533,5 @@ async def get_catalog(
             }
             for m in modules
         ],
+        **({} if record_write is None else {"record_write": record_write}),
     }

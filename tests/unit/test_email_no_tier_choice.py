@@ -110,7 +110,7 @@ async def test_draft_reply_ignores_a_stored_tier(monkeypatch) -> None:
     monkeypatch.setattr(drafting_mod, "_tenant_session", bind_db(db))
     monkeypatch.setattr(drafting_mod, "_assert_account_owner", AsyncMock())
     monkeypatch.setattr(drafting_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", drafting_mod._NO_FORMS)))
     monkeypatch.setattr(drafting_mod, "_build_reply_context", AsyncMock(
         return_value={"subject": "s", "body": "b", "thread_id": "t1"}))
     monkeypatch.setattr(drafting_mod, "_agent_draft_reply", _draft)
@@ -134,7 +134,7 @@ async def test_compose_assist_ignores_a_stored_tier(monkeypatch, mode) -> None:
     monkeypatch.setattr(drafting_mod, "_tenant_session", bind_db(db))
     monkeypatch.setattr(drafting_mod, "_assert_account_owner", AsyncMock())
     monkeypatch.setattr(drafting_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", drafting_mod._NO_FORMS)))
     monkeypatch.setattr(drafting_mod, "_build_reply_context", AsyncMock(
         return_value={"subject": "s", "body": "b", "thread_id": "t1"}))
     monkeypatch.setattr(drafting_mod, "resolve_self", AsyncMock(

@@ -436,6 +436,44 @@ async def test_each_answer_of_the_gateway(door, answer, status, body, wait) -> N
     assert r.headers.get("retry-after") == wait and len(door.sent) == 1
 
 
+_UPDATE = {"order_id": "0a1b2c3d-0000-4000-8000-0123456789ab", "agent": "claude"}
+
+
+async def test_a_good_update_order_goes_down(door) -> None:
+    """CLI-3b (``metorite_forge.md`` §20.6)."""
+    door.answer = httpx.Response(200, json={**GOOD, "update": [_UPDATE]})
+    r = await call()
+    assert (r.status_code, r.json()) == (200, {**GOOD, "update": [_UPDATE]})
+
+
+@pytest.mark.parametrize("bad", [
+    {}, "claude", 7, [None], ["claude"], [[]], [_UPDATE, _UPDATE], _UPDATE,
+    [{"order_id": _UPDATE["order_id"]}], [{**_UPDATE, "version": "2.1.0"}],
+    [{**_UPDATE, "command": "rm"}], [{**_UPDATE, "agent": "codex"}],
+    [{**_UPDATE, "agent": ["claude"]}], [{**_UPDATE, "agent": None}],
+    [{**_UPDATE, "order_id": "../x"}], [{**_UPDATE, "order_id": 5}],
+    [{**_UPDATE, "order_id": _UPDATE["order_id"] + "\n"}],
+])
+async def test_a_bad_update_order_drops_and_the_start_orders_go(door, bad) -> None:
+    """CLI-3b. Never a 503: the gateway already took the start orders. The
+    log names the fault and holds no value."""
+    door.answer = httpx.Response(200, json={**GOOD, "update": bad})
+    with structlog.testing.capture_logs() as logs:
+        r = await call()
+    assert (r.status_code, r.json()) == (200, GOOD)
+    lines = [x for x in logs if x["event"] == "agent_edge.foreman_update_shape"]
+    assert lines == [{"event": "agent_edge.foreman_update_shape", "log_level": "warning"}]
+
+
+@pytest.mark.parametrize("none", [None, []])
+async def test_no_update_order_gives_no_key_and_no_log_line(door, none) -> None:
+    door.answer = httpx.Response(200, json={**GOOD, "update": none})
+    with structlog.testing.capture_logs() as logs:
+        r = await call()
+    assert r.json() == GOOD
+    assert "agent_edge.foreman_update_shape" not in [x["event"] for x in logs]
+
+
 # ── C9: dark ────────────────────────────────────────────────────────────────
 
 

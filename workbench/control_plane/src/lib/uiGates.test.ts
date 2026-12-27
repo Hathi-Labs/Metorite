@@ -55,7 +55,6 @@ const OUTLINE_DEBT: Record<string, number> = {
   "app/email/components/automation/ai-settings/RulesTab.tsx": 1,
   "app/email/components/automation/ai-settings/common.tsx": 1,
   "app/integrations/components/ApiKeysView.tsx": 3,
-  "app/integrations/components/PluginsView.tsx": 1,
   "app/memory/page.tsx": 1,
   "app/notes/components/MeetingPrep.tsx": 7,
   "app/notes/components/NotesSettingsModal.tsx": 4,

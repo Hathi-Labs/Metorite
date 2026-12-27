@@ -86,6 +86,15 @@ the same email thread first, then a title overlap (:func:`title_overlap`).
 It has no flag, no layer of :func:`find_similar_tasks` and no embed call.
 Fence: ``tests/unit/test_capture_email_similar_parity.py``.
 
+**The projects of like tasks (WS-64 PF-2, task 6577).**
+:func:`tasks_that_share_words` is the third read of this module. The guess
+(``guess.py``) reads it to find where work like a typed text already sits. It
+reads tasks of ALL types, by their titles only, and it answers ids and shared
+words, never a title. It has no vector and no embed call. ⚠️ It ANDs
+``core.company_home_clause`` on the project of the task too, because an
+assignee sees a task in a project that is closed to them. Fence, R8:
+``tests/unit/test_projects_guess_r8.py``.
+
 Fences: ``tests/unit/test_similar_tasks.py`` and, R8 on a real database,
 ``tests/unit/test_similar_tasks_r8.py``.
 """
@@ -95,19 +104,26 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import unicodedata
 import uuid
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Collection, Sequence
+from typing import Any, NamedTuple
 
 from acb_common import get_logger
 from gateway.kb_index import embed as embed_door
 from gateway.routes.projects import task_vectors
 from gateway.routes.projects.core import (
+    company_home_clause,
     load_visible_task,
     task_visibility_clause,
     triage_exclusion_clause,
 )
-from gateway.routes.projects.filters import MAX_QUERY_WORDS, MIN_QUERY, text_match_clause
+from gateway.routes.projects.filters import (
+    MAX_QUERY_WORDS,
+    MIN_QUERY,
+    like_escape,
+    text_match_clause,
+)
 from gateway.routes.projects.flags import task_vectors_allowed
 from gateway.routes.projects.relations import POINTER_EDGES_SQL, report_counts
 
@@ -623,6 +639,113 @@ async def find_my_similar_tasks(
     return out
 
 
+# ── The projects of like tasks (WS-64 PF-2, task 6577) ──────────────────────
+
+#: The most like tasks that one guess reads, the most shared words first.
+SHARED_MAX = 20
+
+
+class SharedTask(NamedTuple):
+    """One like task: its project, and the words of the text that its title
+    holds, as places in the word list of the caller."""
+
+    project_id: str
+    held: tuple[int, ...]
+
+
+#: The two marks that join letters inside a word of Hindi or Persian.
+_JOINERS = "\u200c\u200d"
+
+
+def word_spans(raw: str) -> list[tuple[int, int]]:
+    """The start and the end of each word of *raw*, in any script.
+
+    ``_WORD`` ends a word at a vowel sign, because a combining mark is no
+    letter. It cuts the Hindi word for "work" into two single letters. Here a
+    mark after a letter stays in the word. ``lexical_words`` keeps ``_WORD``,
+    so ``find_similar_tasks`` gives the answers of before."""
+    if raw.isascii():
+        return [found.span() for found in _WORD.finditer(raw)]  # no mark is ASCII
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for i, ch in enumerate(raw):
+        if ch.isalnum():
+            start = i if start is None else start
+        elif start is not None and not (
+                unicodedata.category(ch).startswith("M") or ch in _JOINERS):
+            spans.append((start, i))
+            start = None
+    if start is not None:
+        spans.append((start, len(raw)))
+    return spans
+
+
+def telling_words(raw: str | None) -> list[str]:
+    """The words of a guess: the first :data:`MAX_WORDS` distinct words of
+    :data:`MIN_WORD` characters or more, with no filler word of a title."""
+    seen: dict[str, str] = {}
+    for start, end in word_spans(raw or ""):
+        word = (raw or "")[start:end]
+        if len(word) >= MIN_WORD and word.lower() not in _TITLE_STOPWORDS:
+            seen.setdefault(word.lower(), word)
+        if len(seen) >= MAX_WORDS:
+            break
+    return list(seen.values())
+
+
+def shared_words_sql(vis: Any, count: int) -> str:
+    """The tasks whose title holds most of *count* words, best first.
+
+    The title only: a long description holds nearly any word, and a scan of
+    each description took ten times as long. Row level security keeps the
+    trigram index out of the plan, so the read scans each title that the member
+    can reach. ``titles`` therefore folds a title once, and not once for each
+    word.
+
+    The clause of the PROJECT is in the WHERE, so a task of a closed project
+    takes no place of the ``LIMIT``."""
+    holds = ", ".join(f"title LIKE lower(CAST(:g_w{i} AS text))" for i in range(count))
+    held = "cardinality(array_positions(holds, true))"
+    return (
+        "WITH titles AS MATERIALIZED ("
+        "SELECT t.id, t.project_id, t.updated_at, lower(t.title) AS title "
+        "FROM pm_tasks t "
+        f"WHERE {task_visibility_clause(vis, 't')} "
+        f"AND {company_home_clause(vis, 't.project_id')} "
+        f"{_agent_triage(vis, 't')}"
+        "AND t.archived_at IS NULL "
+        "AND NOT (t.id = ANY(CAST(:excluded AS uuid[])))"
+        "), hits AS MATERIALIZED ("
+        f"SELECT id, project_id, updated_at, ARRAY[{holds}] AS holds FROM titles"
+        ") "
+        "SELECT project_id::text AS project_id, holds FROM hits "
+        f"WHERE {held} >= :min_held "
+        f"ORDER BY {held} DESC, updated_at DESC, id "
+        "LIMIT :n"
+    )
+
+
+async def tasks_that_share_words(
+    db: Any, vis: Any, words: Sequence[str], *, exclude_task_ids: Collection[str] = (),
+) -> list[SharedTask]:
+    """The tasks of any type that hold at least half of *words* in the title,
+    each in a company project that the member may add a task to.
+
+    *words* is :func:`telling_words` of the text. *exclude_task_ids* leaves
+    out tasks, so the eval never finds the task that it asks about. A closed
+    task counts, and an archived one does not."""
+    if not words:
+        return []
+    rows = (await db.execute(sql(shared_words_sql(vis, len(words))), {
+        **vis.params,
+        **{f"g_w{i}": f"%{like_escape(word)}%" for i, word in enumerate(words)},
+        "excluded": [str(t) for t in exclude_task_ids],
+        "min_held": min_held(words), "n": SHARED_MAX,
+    })).fetchall()
+    return [SharedTask(str(r.project_id), tuple(i for i, on in enumerate(r.holds) if on))
+            for r in rows]
+
+
 __all__ = [
     "DEFAULT_LIMIT",
     "EMBED_TIMEOUT_S",
@@ -639,8 +762,10 @@ __all__ = [
     "OVERFETCH",
     "QUERY_CHARS",
     "ROW_KEYS",
+    "SHARED_MAX",
     "SOURCE_CHARS",
     "SOURCE_REF_CHARS",
+    "SharedTask",
     "exact_sql",
     "find_my_similar_tasks",
     "find_similar_tasks",
@@ -650,7 +775,11 @@ __all__ = [
     "lexical_words",
     "min_held",
     "query_vector",
+    "shared_words_sql",
+    "tasks_that_share_words",
+    "telling_words",
     "title_overlap",
     "title_words",
     "vector_score",
+    "word_spans",
 ]

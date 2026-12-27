@@ -129,6 +129,11 @@ describe("the three switch states", () => {
     const w = row({ scopes: ["projects:read", "projects:write"], ceiling_scopes: ["projects:read", "projects:write"] });
     expect([...toggleDraftScope(w, new Set(["projects:read", "projects:write"]), "projects:read")]).toEqual([]);
     expect([...toggleDraftScope(w, new Set(), "projects:write")].sort()).toEqual(["projects:read", "projects:write"]);
+    // STU-MCP S1: publish needs build, and build off clears publish.
+    const studio = { ...w, scopes: ["projects:read", "studio:write", "studio:release"], ceiling_scopes: ["projects:read", "studio:write", "studio:release"] };
+    const both = toggleDraftScope(studio, new Set(["projects:read"]), "studio:release");
+    expect([...both].sort()).toEqual(["projects:read", "studio:release", "studio:write"]);
+    expect([...toggleDraftScope(studio, both, "studio:write")]).toEqual(["projects:read"]);
   });
 });
 

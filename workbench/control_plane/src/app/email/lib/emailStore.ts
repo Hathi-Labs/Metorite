@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { Email, EmailAccount, EmailFolder, EMAIL_CATEGORIES, RunMessageResult } from "./types";
+import { Email, EmailAccount, EmailFolder, EMAIL_CATEGORIES, type MailKind, RunMessageResult } from "./types";
 import * as api from "./api";
 import {
   doneCategories, inThread, leavesView, movedOn, nextSelection, requiredLabels, restoredCategories,
@@ -13,7 +13,7 @@ import {
   toSearchParams,
 } from "./searchFilters";
 import { QUICK_ACTIONS, MOCK_ACCOUNTS, MOCK_EMAILS, MOCK_FOLDERS } from "./mockData";
-import { splitQuotedText } from "./quoting";
+import { splitTrailingQuote } from "./quoting";
 import type { DraftHandOver } from "./draftAutosave";
 import { disconnectFailureText, type DisconnectOutcome, type ProviderAvailability } from "./connect";
 import { nextDefaultAfter } from "./mailboxSettings";
@@ -558,6 +558,11 @@ interface EmailState {
     to: string;
     subject: string;
     replyToBody?: string;
+    /** What the mail is, for its signature (WS-17 SG-5c, `ComposePanel`). */
+    kind?: MailKind;
+    /** `replyToBody` is a text that the server holds, or a sent reply that
+     *  came back. The composer reads the signature again (WS-17 SG-5b). */
+    keptBody?: boolean;
     /** A pop-out hands over an edit that the inline reply did not save yet.
      *  The composer opens dirty, so it saves that edit (EM-G3c-2). */
     unsavedEdit?: boolean;
@@ -591,6 +596,9 @@ interface EmailState {
    *  consumes it into its input on the next render then clears it. */
   pendingChatPrompt: string | null;
   error: string | null;
+  /** Task 6754: a sent draft that Drafts still shows. It stays until the
+   *  member closes it, because each read of the list clears `error`. */
+  sentDraftNotice: string | null;
 
   // ── Assistant "Test/Apply on all" run (lifted here so it survives the
   //    Assistant overlay/TestTab unmounting when the user navigates away) ──
@@ -668,7 +676,7 @@ interface EmailState {
   setSearchFilters: (filters: SearchFilter[]) => void;
   /** Drop the text AND the pills, returning to the plain folder list. */
   clearSearch: () => void;
-  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
+  openCompose: (defaults?: { accountId?: string; fromAccountId?: string; to: string; cc?: string; subject: string; replyToBody?: string; kind?: MailKind; keptBody?: boolean; unsavedEdit?: boolean; aiFilled?: string[]; handOver?: Promise<DraftHandOver>; quote?: string; replyToMessageId?: string; messageId?: string }) => void;
   closeCompose: () => void;
   hydrateEmail: (email: Email) => void;
   /** "Captured to Tasks" toast state (email → My Tasks inbox). */
@@ -876,16 +884,23 @@ let _listGen = 0;
 /** How long the user has to undo a send. */
 const UNDO_SEND_MS = 5000;
 
+/** The kind that `POST /email/send` read from a message. */
+const sentKind = (p: api.SendEmailParams): MailKind =>
+  p.kind ?? (p.replyToMessageId ? "reply" : "new");
+
 /** The composer fields that give a queued message back in full: Undo and a
  *  failed send both use it (UXD-2). The body splits back into the text that
  *  the member wrote and the quoted chain, as the composer keeps them. */
 function reopenDefaults(p: api.SendEmailParams) {
-  const { main, quoted } = splitQuotedText(p.bodyText || "");
+  const { main, quoted } = splitTrailingQuote(p.bodyText || "");
   return {
     accountId: p.accountId,
     to: p.to.join(", "),
     subject: p.subject,
     replyToBody: main,
+    // A mail that comes back takes the form of its kind, as its send did.
+    kind: sentKind(p),
+    keptBody: Boolean(p.replyToMessageId),
     quote: quoted || undefined,
     replyToMessageId: p.replyToMessageId,
     cc: p.cc?.length ? p.cc.join(", ") : undefined,
@@ -1224,6 +1239,7 @@ export const useEmailStore = create<EmailState>((set, get) => ({
   pendingSend: null,
   pendingChatPrompt: null,
   error: null,
+  sentDraftNotice: null,
 
   testResults: {},
   testRunningIds: [],
@@ -2307,6 +2323,8 @@ export const useEmailStore = create<EmailState>((set, get) => ({
             bcc: p.bcc ?? [],
             subject: p.subject,
             body: p.bodyText,
+            // No reply id, so the save names what the mail is.
+            kind: sentKind(p),
             attachments: p.attachments,
             artifacts: p.artifacts,
           });
@@ -2665,7 +2683,12 @@ export const useEmailStore = create<EmailState>((set, get) => ({
 
   clearTestResults: () => set({ testResults: {} }),
 
-  clearError: () => set({ error: null }),
+  // The banner shows the notice first. Each press closes the words that show, so
+  // an error with other words shows next.
+  clearError: () => set((s) => ({
+    error: s.sentDraftNotice && s.error !== s.sentDraftNotice ? s.error : null,
+    sentDraftNotice: null,
+  })),
 }));
 
 // A list that holds a row drops that row's patch: the row is the server's

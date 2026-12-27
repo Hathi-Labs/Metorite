@@ -52,12 +52,11 @@ Authority/execution split (the real safety design here):
 * readonly                       → executes for any viewer (person or agent),
                                     no gate.
 * ``storage.set`` (not readonly) → auto-applies for any viewer too — it only
-                                    touches the app's OWN sandboxed storage
-                                    (``open_world=False``), and declaring the
-                                    action in a reviewed, published manifest
-                                    is already the owner's up-front approval
-                                    (the same publish-time review that gates
-                                    org+write-scope apps, ``app.publish_review``).
+                                    touches the app's OWN sandboxed
+                                    storage, and a viewer may
+                                    write the same rows with ``PUT /data``.
+                                    No admin reviews it: only a write TOOL
+                                    scope starts ``app.publish_review``.
 * ``tool.call`` (not readonly)   → reaches an EXTERNAL system
                                     (``open_world=True``). There is no
                                     synchronous confirm-toast possible for a
@@ -89,36 +88,29 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_auth import UserContext, UserRole
+from acb_common.db import current_tenant
 from action_broker import AuthorityTier, propose, submit
 from fastapi import Depends, HTTPException
 
-# ⚠️ H4, DELIBERATELY NOT H2 (`saas_multitenancy_handover.md`): this module's
-# four `_get_db()` sites (`execute_app_action` + the `_run_storage_*` helpers
-# it dispatches to) stay on the UNBOUND seam on purpose. `execute_app_action`
-# is the package's one dual-audience entry point: the HTTP route below calls
-# it with a member's request identity (tenant bound by `_with_resolved_access`),
-# but the orchestrator's agent tools call the SAME function in-process during
-# an agent run (`orchestrator/app_tools.py::_make_action_tool`) with
-# `UserContext(email=<agent>, role=AGENT)` — no request, no bound tenant.
-# Converting these sites to the ambient `tenant_session()` would raise
-# `TenantUnbound` for every agent-invoked app action, and letting the agent
-# path inherit an ambient tenant is exactly what the H2 runbook forbids for
-# non-request callers. H4 threads the EXPLICIT tenant (the app row's
-# organization) through the dispatch — `tenant_session(org_id)` — for both
-# audiences. The H2 ratchet in `test_db_engine_seam.py` carries these sites
-# as named, counted exemptions.
+# 🔒 Task 566: every session here is ``_tenant_session(org)``. The org is the
+# tenant that is bound when ``execute_app_action`` starts: the request binds it
+# for a person, and the run binds it for an agent (``orchestrator/app_tools.py``
+# calls the same function in process). It never comes from the arguments. With no
+# bound tenant the call answers 404 and opens no session. These tables have FORCE
+# RLS, so an unbound session reads nothing: until 2026-12-24 every action was a
+# 404. Fence: ``tests/unit/test_app_actions_bound_r8.py``.
 from gateway.routes.apps._common import (
+    MAX_STORAGE_KEY_CHARS,
     MAX_STORAGE_ROWS_PER_APP,
     MAX_STORAGE_VALUE_BYTES,
     TABLE_NAME_RE,
-    _get_db,
     _log,
     _tenant_session,
     _uid,
     can_edit,
     get_app_or_404,
     record_app_audit_in,
-    require_app_user,
+    require_app_viewer,
     router,
 )
 from gateway.routes.apps.tools import (
@@ -165,14 +157,20 @@ def _require_key(args: dict[str, Any]) -> str:
             status_code=422,
             detail={"error": "invalid_args", "message": "key (string) required"},
         )
+    if len(key) > MAX_STORAGE_KEY_CHARS:  # the cap of ``put_storage_row``
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "invalid_args", "message": "key is too long"},
+        )
     return key
 
 
 # ── storage.* execution (DB-touching, own session per call) ────────────────
 
-async def _run_storage_list(app_id: str, table: str) -> list[dict[str, Any]]:
-    db = await _get_db()
-    try:
+async def _run_storage_list(
+    org: str, app_id: str, table: str,
+) -> list[dict[str, Any]]:
+    async with _tenant_session(org) as db:
         rows = (await db.execute(
             text(
                 """SELECT key, value FROM app_data
@@ -182,16 +180,13 @@ async def _run_storage_list(app_id: str, table: str) -> list[dict[str, Any]]:
             ),
             {"app_id": app_id, "table": table},
         )).fetchall()
-    finally:
-        await db.close()
     return [{"key": r.key, "value": _decode_value(r.value)} for r in rows]
 
 
 async def _run_storage_get(
-    app_id: str, table: str, key: str,
+    org: str, app_id: str, table: str, key: str,
 ) -> dict[str, Any] | None:
-    db = await _get_db()
-    try:
+    async with _tenant_session(org) as db:
         rec = (await db.execute(
             text(
                 """SELECT key, value FROM app_data
@@ -200,15 +195,13 @@ async def _run_storage_get(
             ),
             {"app_id": app_id, "table": table, "key": key},
         )).fetchone()
-    finally:
-        await db.close()
     if rec is None:
         return None
     return {"key": rec.key, "value": _decode_value(rec.value)}
 
 
 async def _run_storage_set(
-    app_id: str, table: str, key: str, value: Any, updated_by: str,
+    org: str, app_id: str, table: str, key: str, value: Any, updated_by: str,
 ) -> dict[str, Any]:
     """Shared-partition write, quota + size clamped the same as
     ``runtime.py``'s ``put_storage_row`` (this bypasses that HTTP endpoint —
@@ -220,8 +213,7 @@ async def _run_storage_set(
             status_code=413,
             detail=f"Value too large. Maximum is {MAX_STORAGE_VALUE_BYTES} bytes.",
         )
-    db = await _get_db()
-    try:
+    async with _tenant_session(org) as db:
         exists = (await db.execute(
             text(
                 """SELECT 1 FROM app_data
@@ -257,9 +249,6 @@ async def _run_storage_set(
             {"app_id": app_id, "table": table, "key": key,
              "value": encoded, "by": updated_by},
         )).fetchone()
-        await db.commit()
-    finally:
-        await db.close()
     return {"key": rec.key, "value": _decode_value(rec.value)}
 
 
@@ -325,12 +314,12 @@ def _resolve_action(
 # ── Immediate execution: readonly (any kind) + storage.set (own data) ──────
 
 async def _run_immediate(
-    resolved: _ResolvedAction, args: dict[str, Any], app_id: str, email: str,
+    resolved: _ResolvedAction, args: dict[str, Any], org: str, app_id: str, email: str,
 ) -> Any:
     if resolved.kind == "storage.list":
-        return await _run_storage_list(app_id, resolved.table)
+        return await _run_storage_list(org, app_id, resolved.table)
     if resolved.kind == "storage.get":
-        return await _run_storage_get(app_id, resolved.table, _require_key(args))
+        return await _run_storage_get(org, app_id, resolved.table, _require_key(args))
     if resolved.kind == "storage.set":
         key = _require_key(args)
         if not isinstance(args, dict) or "value" not in args:
@@ -338,7 +327,8 @@ async def _run_immediate(
                 status_code=422,
                 detail={"error": "invalid_args", "message": "value required"},
             )
-        return await _run_storage_set(app_id, resolved.table, key, args["value"], email)
+        return await _run_storage_set(
+            org, app_id, resolved.table, key, args["value"], email)
     return await _TOOL_REGISTRY[resolved.tool_name].handler(resolved.merged_args)
 
 
@@ -385,23 +375,22 @@ async def execute_app_action(
     agent principal (``UserContext(email=<agent_name>, role=UserRole.AGENT)``
     — the AGENT-role convention ``can_view``/``can_edit`` already consume).
     """
-    db = await _get_db()
-    try:
+    org = current_tenant()
+    if not org:
+        _log.warning("apps.action_no_tenant", action=action_name)
+        raise HTTPException(status_code=404, detail="App not found")
+    async with _tenant_session(org) as db:
         row, grants = await get_app_or_404(db, slug, user)
         manifest = await _load_live_manifest(db, row)
-    finally:
-        await db.close()
 
     resolved = _resolve_action(manifest, action_name, args)
     app_id = str(row.id)
     email = _uid(user)
-    # The audit row goes to the org of the app row (H4 shape, task 1317),
-    # never to request input. An agent run binds no tenant, so the ambient
-    # `tenant_session()` would raise there. `app_audit` has FORCE RLS, so an
-    # unbound insert writes no row as a role without BYPASSRLS.
+    # The audit row goes to the same org (task 1317). `app_audit` has FORCE
+    # RLS, so an unbound insert writes no row as a role without BYPASSRLS.
     async def _audit(detail: dict[str, Any]) -> None:
         try:
-            async with _tenant_session(str(row.organization_id)) as adb:
+            async with _tenant_session(org) as adb:
                 await record_app_audit_in(
                     adb, app_id=app_id, user_email=email, kind="action",
                     app_version=row.live_version,
@@ -412,12 +401,16 @@ async def execute_app_action(
 
     if resolved.readonly or resolved.kind == "storage.set":
         try:
-            result = await _run_immediate(resolved, args, app_id, email)
+            result = await _run_immediate(resolved, args, org, app_id, email)
         except HTTPException:
             raise
         except Exception as exc:
-            await _audit({"ok": False, "error": str(exc)[:500]})
-            raise HTTPException(status_code=502, detail={"error": str(exc)[:500]}) from exc
+            # The class only: a database error can hold SQL and a value.
+            _log.warning("apps.action_failed", action=action_name, error=type(exc).__name__)
+            await _audit({"ok": False, "error": type(exc).__name__})
+            raise HTTPException(
+                status_code=502, detail={"error": "The app action did not run."},
+            ) from exc
         await _audit({"ok": True})
         return {"result": result}
 
@@ -449,7 +442,7 @@ async def call_app_action(
     slug: str,
     action_name: str,
     body: ActionCallRequest,
-    user: UserContext = Depends(require_app_user),
+    user: UserContext = Depends(require_app_viewer),
 ) -> Any:
     """Thin HTTP wrapper — all the logic lives in ``execute_app_action`` so
     the orchestrator-side caller (a parallel effort) gets identical behavior

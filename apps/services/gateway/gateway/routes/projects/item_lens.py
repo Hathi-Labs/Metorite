@@ -44,6 +44,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+from acb_common import get_logger
 from fastapi import HTTPException
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
@@ -54,6 +55,7 @@ from gateway.routes.projects.core import (
     require_organization_of,
     resolve_organization_id,
     resolve_visibility_for,
+    seed_order_board,
     status_owner_id,
 )
 from gateway.routes.projects.personal import (
@@ -76,6 +78,8 @@ from gateway.routes.tasks.core import DEFAULT_CONTEXTS
 from gateway.routes.tasks.item_source import ItemSource, origin_key_sql
 from gateway.routes.tasks.priority import important_from_importance
 from sqlalchemy import text
+
+_log = get_logger("gateway.projects.item_lens")
 
 # ── Row shape ────────────────────────────────────────────────────────────────
 
@@ -528,7 +532,14 @@ class _PmLens(ItemSource):
         extra = {} if account_id is None else {"account_id": account_id}
         for item in await self.items_by_origin(
                 db, uid, "thread_id", thread_id, **extra):
-            await complete_for_member(db, item, who)
+            # Task 6520: the caller wrote DONE on the thread before this, so the
+            # hop finds nothing and hands back None. A caller that writes DONE
+            # after this gets a value here. It starts its own label job for
+            # the thread after its commit, so this one is dropped with a line.
+            _moved, marked = await complete_for_member(db, item, who)
+            if marked is not None:
+                _log.warning("projects.thread_label_step_left_to_caller",
+                             account_id=marked.account_id)
             closed.append(item.id)
         return closed
 
@@ -554,6 +565,7 @@ class _PmLens(ItemSource):
             "organization_id": await require_organization_of(db, who),
         })
         project_id = str(project.id)
+        await seed_order_board(db, project_id, who)
         await db.execute(
             text(
                 "INSERT INTO pm_project_grants (project_id, subject, created_by) "

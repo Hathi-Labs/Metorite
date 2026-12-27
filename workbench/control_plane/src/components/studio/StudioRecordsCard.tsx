@@ -23,7 +23,7 @@
  * Fences: `StudioRecordsCard.test.ts` and `lib/chatCardConformance.test.ts`.
  */
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import GenerativeUINode, { BoundStatus } from "@/components/GenerativeUINode";
@@ -33,6 +33,7 @@ import { CARD_FRAME_CLASS } from "@/components/ui/Collapsible";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { StudioDataContext } from "@/lib/studio/dataContext";
 import { type BoundView, type Row, type StudioDataDoor, boundView, moreLine, sourceKey } from "@/lib/studio/dataDoor";
+import { readableDetail } from "@/lib/studio/packagePreview";
 import { createDoorKeeper } from "@/lib/studio/realDoor";
 import {
   cardDoor, emptyLine, packageFailure, packageKey, readCardPackage, recordsNode, recordsTitle, shownObject,
@@ -104,7 +105,9 @@ export function StudioRecordsCard({ call }: { call: RecordsCall }) {
   // One door while the actions stay the same: a focus read of the package
   // gives a new object, and the door keys the cache of the rows.
   const [keeper] = useState(() => createDoorKeeper((o) => cardDoor({ id: o.packageId, actions: o.actions })));
-  const detail = pkg.data ?? null;
+  // SHARE-2c-2: the rows come through `cardDoor`, and the BFF signs the direct proof for that read. So the answer has the
+  // `app` surface, as on the page of the app: an absent key is an empty field for the owner.
+  const detail = useMemo(() => (pkg.data ? readableDetail(pkg.data) : null), [pkg.data]);
   const object = shownObject(detail, call.object);
   const door: StudioDataDoor | null = detail && object ? keeper(detail.id, detail.actions) : null;
   const rows = useCachedResource<Row[]>(

@@ -77,7 +77,7 @@ describe("the dialog", () => {
   it("lets an admin unlink", () => {
     const html = draw({ kind: "linked", fullName: "acme/api", issuesOn: false, canUnlink: true });
     expect(html).toContain("Unlink repository");
-    expect(html).toContain('href="/integrations?view=keys"');
+    expect(html).toContain('href="/integrations?view=keys&amp;service=github"');
   });
 
   it("offers a retry for a failed read", () => {

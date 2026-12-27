@@ -18,8 +18,10 @@
  *    rule of a sum would refuse each chunk. A paste of more rows waits on the batch of E8.
  */
 import { labelOf } from "./blocks";
+import type { FieldSpec } from "./fieldCheck";
+import { MARK, idName, isSensitive, withheldWord } from "./fieldLevel";
 import {
-  MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, addRow, cellValue, saveCount, withValue,
+  MAX_SHEET_LINES, type SheetBuffer, type SheetColumn, type SheetRow, addRow, cellValue, saveCount, withValue,
 } from "./sheetModel";
 
 /** Read tab-separated text into rows of cells. A trailing line break adds no row. */
@@ -72,6 +74,9 @@ export type PasteResult =
   | { ok: true; buf: SheetBuffer; rows: number; headerSkipped: boolean }
   | { ok: false; message: string };
 
+/** SHARE-1f-2. The refusal of a paste that would make a line, for a member whose role adds none. */
+export const NO_NEW_LINES = "Your role cannot add a line here. Click a cell of a line first, and paste no more rows than there are lines from it down.";
+
 const norm = (s: string) => s.trim().toLowerCase();
 
 const TRUE_WORDS = new Set(["true", "yes", "y", "1", "x", "✓"]);
@@ -89,11 +94,24 @@ function isHeader(cells: readonly string[], cols: readonly SheetColumn[]): boole
 }
 
 /**
+ * SHARE-2c-2. Does this pasted cell keep the stored value? Yes over a sensitive cell that shows no value, when the text
+ * is blank or holds the words that the sheet itself shows there. It runs before the parse, so each type obeys it.
+ */
+function keepsStored(row: SheetRow, field: FieldSpec, raw: string): boolean {
+  if (row.id === null || !isSensitive(field)) return false;
+  const word = withheldWord(field, row.base[field.key]);
+  if (word === null && row.base[field.key] != null) return false;
+  return ["", MARK, word ?? "", idName(field, row.id)].map(norm).includes(norm(raw));
+}
+
+/**
  * Paste `text` into the buffer. The result is a new buffer, or a refusal that changes nothing.
  * The check of each cell is a field check only: the door judges the rules.
  */
 export function pasteInto(
   buf: SheetBuffer, columns: readonly SheetColumn[], text: string, focus: PasteFocus,
+  /** SHARE-1f-2. False when the server takes no new line from this member (`mayAddLine`). */
+  canAdd = true,
 ): PasteResult {
   const editable = columns.filter((c) => c.editable);
   if (editable.length === 0) return { ok: false, message: "No column of this sheet takes a paste." };
@@ -131,11 +149,17 @@ export function pasteInto(
   for (const [r, cells] of parsed.entries()) {
     const pos = first + r;
     if (cells.every((c) => c.trim() === "")) continue;
+    if (!canAdd && (next.rows[pos]?.id ?? null) === null) return { ok: false, message: NO_NEW_LINES };
     while (next.rows.length <= pos) next = addRow(next);
     const uid = next.rows[pos].uid;
     for (const [c, raw] of cells.entries()) {
       const field = span[c].field;
       const label = labelOf(field);
+      const row = next.rows[pos];
+      if (keepsStored(row, field, raw)) {
+        next = withValue(next, uid, field.key, row.base[field.key]);
+        continue;
+      }
       const draft = field.type === "checkbox"
         ? (TRUE_WORDS.has(norm(raw)) ? true : FALSE_WORDS.has(norm(raw)) ? false : null)
         : raw;

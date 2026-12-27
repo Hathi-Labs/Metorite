@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import { NO_ACCESS, type Access } from "@/lib/access";
 import {
   appPills,
-  approvalLine,
   consoleAccess,
   detailRows,
   orgKeyConfigured,
@@ -74,7 +73,7 @@ describe("words", () => {
   });
 
   it("names the scope and the last sync", () => {
-    expect(scopeLabel(row())).toBe("Org");
+    expect(scopeLabel(row())).toBe("Company");
     expect(scopeLabel(ROWS[1])).toBe("dana@x.test");
     const now = Date.parse("2026-10-11T12:00:00Z");
     expect(lastSyncLabel("2026-10-11T11:56:00Z", now)).toBe("4m ago");
@@ -139,7 +138,7 @@ describe("the panel", () => {
     expect(parseView(query.get("view"))).toBe("keys");
     expect(query.get(SERVICE_PARAM)).toBe("whatsapp");
     const mine = panelPlan({ ...base, setup_href: sent }, true, "Dana@x.test");
-    expect(mine.openLabel).toBe("Disconnect in API keys");
+    expect(mine.openLabel).toBe("Manage this number");
     expect(mine.href).toBe(sent);
     expect(mine.memberNote).toBe("You manage this connection.");
     expect(mine.disconnect).toBe(false);
@@ -164,7 +163,7 @@ describe("the panel", () => {
     );
     // A row with no owner and a viewer with no address never reads "You".
     expect(managesLine({ ...row, owner: null }, "")).toBe("The owner manages this connection.");
-    expect(openAppLabel("whatsapp")).toBe("Disconnect in API keys");
+    expect(openAppLabel("whatsapp")).toBe("Manage this number");
     expect(openAppLabel("email")).toBe("Open in Email");
   });
 
@@ -270,7 +269,7 @@ describe("the views", () => {
   it("opens Connections for a missing or unknown view", () => {
     expect(parseView(null)).toBe("connections");
     expect(parseView("email")).toBe("connections");
-    expect(parseView("plugins")).toBe("plugins");
+    expect(parseView("plugins")).toBe("connections");
   });
   it("builds the link of a view", () => {
     expect(viewHref("connections")).toBe("/integrations");
@@ -336,22 +335,10 @@ describe("IN-2 visual fixes", () => {
   });
 });
 
-describe("an API row whose template gained ops (API-10a)", () => {
-  const row: Connection = {
-    id: "api:zoho_books:1", kind: "oauth", provider: "api:zoho_books", label: "Zoho Books",
-    owning_app: "integrations", scope: "org", owner: null, status: "needs_reconnect",
-    last_sync_at: null, last_error: "operations_changed", setup_href: "/integrations",
-    can_disconnect: true, detail: {},
-  };
-
-  it("takes the one muted line, and a manager may connect again", () => {
-    expect(approvalLine(row)).toBe("Zoho Books has new reads. Connect again to approve them.");
-    expect(panelPlan(row, true).reconnect).toBe(true);
-    expect(panelPlan(row, false).reconnect).toBe(false);
-  });
-
-  it("says nothing for another code, or a row that is not an API", () => {
-    expect(approvalLine({ ...row, last_error: "invalid_grant" })).toBe("");
-    expect(approvalLine({ ...row, provider: "zoho" })).toBe("");
+describe("the panel of an MCP server (INT-SHAPE)", () => {
+  it("hides the scope that means every agent, and shows a narrow one", () => {
+    const mcp = (scope: string) => row({ kind: "mcp", detail: { name: "x", transport: "http-sse", agent_scope: scope } });
+    expect(detailRows(mcp("*")).map((f) => f.label)).toEqual(["Name"]);
+    expect(detailRows(mcp("planner")).map((f) => f.label)).toEqual(["Name", "Limited to"]);
   });
 });

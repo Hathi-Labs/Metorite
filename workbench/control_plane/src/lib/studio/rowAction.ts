@@ -6,7 +6,7 @@
  * (`row.<field>`). A2 (`_check_row_actions` in `studio_manifest.py`) holds the grammar. This file
  * reads it again and fails closed: a row action it cannot read draws no button.
  *
- * - A viewer who may not write sees no button. The door still checks each run.
+ * - A member who may not run the write sees no button (`mayRun`). The door still checks each run.
  * - An action that can write asks first, also when a manifest forgot `confirm`.
  * - The args come from the row that the member sees. A run never comes from a read.
  * - OPM-1e-4: `subject` names the row in the question by a chosen field, and a relation by its
@@ -14,7 +14,9 @@
  */
 import { type RelationNames, displayValue, parseFields } from "./blocks";
 import type { FieldSpec } from "./fieldCheck";
+import { isSensitive, isWithheld } from "./fieldLevel";
 import { MAX_CONFIRM_TEXT_CHARS, MAX_FIXED_CHARS, MAX_ROW_FIXED, ROW_RESERVED_NAMES, type ViewDef } from "./manifest";
+import { type Rights, mayRun } from "./memberCan";
 import type { DeclaredAction } from "./realDoor";
 import type { Row } from "./dataDoor";
 
@@ -32,6 +34,8 @@ export interface RowAction {
   subject?: FieldSpec;
   /** OPM-1e-4. The question text in place of the default sentence. */
   confirmText?: string;
+  /** SHARE-2c-2. The bound fields that are sensitive. The run leaves out an arg whose value the server kept back. */
+  sensitive?: string[];
 }
 
 type Fixed = string | number | boolean;
@@ -97,17 +101,17 @@ function bindings(raw: unknown, fields: ReadonlySet<string>): Record<string, str
 }
 
 /**
- * The row actions that this member may run on a table view. A viewer gets none, and so does an
- * action that the door of the page does not hold. `fields` are the keys of the object of the table.
+ * The row actions that this member may run on a table view. A viewer gets only a write that `mayRun` opens
+ * (SHARE-1f-2), and no action shows that the door of the page does not hold. `fields` are the keys of the object of the table.
  */
 export function rowActionsFor(
   view: Pick<ViewDef, "row_actions">,
-  ctx: { actions: readonly DeclaredAction[]; owner: boolean },
+  ctx: Rights & { actions: readonly DeclaredAction[] },
   fields: readonly string[],
   /** OPM-1e-4. The field specs of the object, so `subject` knows the type of its field. */
   specs?: readonly FieldSpec[],
 ): RowAction[] {
-  if (!ctx.owner || !Array.isArray(view.row_actions)) return [];
+  if (!Array.isArray(view.row_actions)) return [];
   const keys = new Set(fields);
   const out: RowAction[] = [];
   for (const def of view.row_actions) {
@@ -119,9 +123,15 @@ export function rowActionsFor(
     const subject = subjectField(def.subject, keys, specs);
     const text = questionText(def.confirm_text);
     if (!declared || !label || !args || !fixed || subject === null || text === null) continue;
+    if (!mayRun(ctx, declared, [...Object.keys(args), ...Object.keys(fixed)])) continue;
+    const sensitive = Object.values(args).filter((k) => {
+      const s = specs?.find((f) => f.key === k);
+      return isSensitive(s) || s?.reads === false;
+    });
     out.push({
       action: declared.id, label, args, fixed, confirm: def.confirm === true || rowActionWrites(declared.uses),
       ...(subject ? { subject } : {}), ...(text ? { confirmText: text } : {}),
+      ...(sensitive.length ? { sensitive } : {}),
     });
   }
   return out;
@@ -147,17 +157,22 @@ export function parseRowActions(raw: unknown): RowAction[] {
     return [{
       action: o.action, label: o.label, args: bound, fixed, confirm: o.confirm !== false,
       ...(subject ? { subject } : {}), ...(text ? { confirmText: text } : {}),
+      ...(Array.isArray(o.sensitive) ? { sensitive: o.sensitive.filter((k): k is string => typeof k === "string") } : {}),
     }];
   });
 }
 
 /**
  * The body of one run: the constants, then each arg with the value of its field in `row`. A
- * missing value is null.
+ * missing value is null. SHARE-2c-2: an arg of a sensitive field whose value the server kept back is
+ * left out, because null would say that the field is empty.
  */
 export function rowArgs(spec: RowAction, row: Row): Record<string, unknown> {
   const out: Record<string, unknown> = { ...(spec.fixed ?? {}) };
-  for (const [arg, field] of Object.entries(spec.args)) out[arg] = row[field] ?? null;
+  for (const [arg, field] of Object.entries(spec.args)) {
+    if (spec.sensitive?.includes(field) && isWithheld({ sensitivity: "restricted" }, row[field])) continue;
+    out[arg] = row[field] ?? null;
+  }
   return out;
 }
 
@@ -166,7 +181,8 @@ export function rowArgs(spec: RowAction, row: Row): Record<string, unknown> {
  * or the value is empty. A relation reads its title from `names`, never its id (`displayValue`).
  */
 export function rowActionSubject(spec: RowAction, row: Row, names?: RelationNames): string | null {
-  if (!spec.subject) return null;
+  // SHARE-2c-2: a sensitive subject names no row, as a sensitive title does not.
+  if (!spec.subject || isSensitive(spec.subject) || isWithheld(spec.subject, row[spec.subject.key])) return null;
   const text = displayValue(spec.subject, row[spec.subject.key], names).trim();
   return text || null;
 }

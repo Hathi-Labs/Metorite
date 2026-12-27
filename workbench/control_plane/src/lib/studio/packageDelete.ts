@@ -33,6 +33,8 @@ export interface DeletePreview {
   otherMemberInstalls: number;
   /** The sidebar entry of the owner: an active private install of the owner (`own_entries`). */
   ownEntries: number;
+  /** The backups of the app's data (`data_backups`, STU-MCP S3a). The delete removes them too. */
+  dataBackups: number;
   confirm: string;
 }
 
@@ -59,6 +61,7 @@ export function parsePreview(body: unknown): DeletePreview | null {
     installs: num(totals.installs),
     otherMemberInstalls: num(totals.other_member_installs),
     ownEntries: num(totals.own_entries),
+    dataBackups: num(totals.data_backups),
     confirm: body.confirm,
   };
 }
@@ -68,8 +71,9 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n.toLoca
 /** The words of the dialog. The body says what the delete removes and that it cannot be undone. */
 export function previewCopy(p: DeletePreview): { heading: string; subject: string; body: string; note: string | null } {
   const records = `${plural(p.records, "record")}${p.recordsCapped ? " or more" : ""}`;
+  const backups = p.dataBackups > 0 ? `, ${plural(p.dataBackups, "backup")}` : "";
   const lines = [
-    `This deletes the app and all its data for good: ${plural(p.objects.length, "object")}, ${records}, ${plural(p.versions, "version")}.`,
+    `This deletes the app and all its data for good: ${plural(p.objects.length, "object")}, ${records}, ${plural(p.versions, "version")}${backups}.`,
     "You cannot undo this.",
   ];
   // The server counts the owner's sidebar entry itself (`own_entries`, an active private

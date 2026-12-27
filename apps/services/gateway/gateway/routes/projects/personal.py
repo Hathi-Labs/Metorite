@@ -40,13 +40,13 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from acb_common.db import current_tenant
-from fastapi import Depends, HTTPException
+from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp_allowed
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
@@ -67,12 +67,14 @@ from gateway.routes.projects.core import (
     clean_payload,
     coerce_write_values,
     diff_changes,
+    drop_task_roots,
     emit,
     from_jsonb,
     grant_personal_owner,
     insert_row,
     load_default_status,
     load_visible_task,
+    mask_task_roots,
     mine_binds,
     mine_clause,
     next_task_number,
@@ -87,8 +89,10 @@ from gateway.routes.projects.core import (
     row_to_dict,
     run_reach,
     run_visibility,
+    seed_order_board,
     status_order_sql,
     status_owner_id,
+    task_row,
     task_visibility_clause,
     touch_task,
     transient_as_409,
@@ -126,6 +130,9 @@ from gateway.routes.tasks.entries import events_enabled, read_my_entries
 from gateway.routes.tasks.priority import important_from_importance
 from pydantic import BaseModel
 from sqlalchemy import text
+
+if TYPE_CHECKING:
+    from gateway.routes.tasks.email_link import ThreadMarkedDone
 
 _log = get_logger("gateway.projects.personal")
 
@@ -510,12 +517,26 @@ PERSONAL_SEED_STATUSES: tuple[tuple[str, str], ...] = (
 )
 
 
+#: The key and the predicate of ``uq_pm_projects_personal_root`` (migration
+#: 191), as an ``ON CONFLICT`` target. Postgres refuses the insert when no
+#: unique index matches, so a new index there must change this too.
+PERSONAL_ROOT_KEY = (
+    "(lower(personal_owner)) "
+    "WHERE personal_owner IS NOT NULL AND parent_project_id IS NULL"
+)
+
+
 async def ensure_personal_project(db: Any, email: str) -> Any:
     """This member's personal project, created on first use.
 
-    Idempotent by the partial unique index on ``lower(personal_owner)``: two
-    concurrent captures cannot mint two personal projects, and the loser of that
-    race re-reads the winner's rather than failing the capture.
+    Two concurrent first captures make ONE project (task 6850). The unique
+    index of :data:`PERSONAL_ROOT_KEY` decides the race. The loser waits in its
+    insert until the winner ends. If the winner commits, the loser inserts
+    nothing and reads the project again. The grant, the board and the lanes are
+    there, because the winner commits them with the project. If the winner
+    rolls back, the loser makes the project itself. No statement fails, so the
+    transaction of the caller stays usable. The second read needs READ
+    COMMITTED, the level of each caller. Fence: ``test_personal_project_race_r8.py``.
 
     It is an ordinary project — it gets statuses, a counter and a grant like any
     other. That is what makes a private todo a first-class task: the board, the
@@ -532,7 +553,7 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
     # signature change would push the decision back out to them.
     organization_id = await require_organization_of(db, email)
 
-    project = await insert_row(db, "pm_projects", {
+    values = {
         "name": PERSONAL_PROJECT_NAME,
         "description": "Work only you can see. Tasks assigned to you from team "
                        "projects appear in your inbox without living here.",
@@ -544,9 +565,18 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
         # seeded below. Migration 196's CHECK refuses a root that owns nothing,
         # because a root has nothing above it to inherit from.
         "owns_statuses": True,
-    })
+    }
+    project = await insert_row(db, "pm_projects", values, unless=PERSONAL_ROOT_KEY)
+    if project is None:
+        winner = await _load_personal_project(db, email)
+        if winner is not None:
+            return winner
+        # A row holds the key and this session cannot see it, such as a row of
+        # another organization. The plain insert raises the true error.
+        project = await insert_row(db, "pm_projects", values)
     project_id = str(project.id)
     await grant_personal_owner(db, project_id, email)
+    await seed_order_board(db, project_id, email)
     # Ordered, and the order is the whole answer: a capture lands in the FIRST
     # lane. There is no `is_default` on a status any more (2026-09-06) — see
     # `core.load_default_status` — and "Inbox" leads because it is first.
@@ -620,6 +650,7 @@ async def mint_personal_child(db: Any, email: str, root: Any, name: str) -> Any:
         "owns_statuses": False,
     })
     await grant_personal_owner(db, str(child.id), email)
+    await seed_order_board(db, str(child.id), email)
     return child
 
 
@@ -693,7 +724,7 @@ async def capture(
                 # Task 6270: a dispatched run or a sandbox call stamps `agent`.
                 "source": acting_task_source(user, "manual"),
             }, overlay)
-        result = row_to_dict(task, TaskModel)
+        result = await task_row(db, await resolve_visibility(db, user), task)
     # WS-57 TR-5 — the captured title and notes, after the commit.
     await link_from_text(user, [(str(task.id), [(title, False, None), (payload.notes, True, None)])])
     return result
@@ -881,6 +912,11 @@ async def capture_batch(
                 }, overlay)
             rows.append(await _read_my_task(db, email, str(task.id)))
             saved.append((str(task.id), [(_clean_title(item), False, None), (item.notes, True, None)]))
+        # Task 6656. Each task is in one root, the member's own project. So the
+        # page is masked with one read, and not one for each task.
+        for row in rows:
+            row["root_project_id"], row["root_hidden"] = project_id, False
+        await mask_task_roots(db, await resolve_visibility(db, user), rows)
     # WS-57 TR-5 — each captured title and its notes, after the commit.
     await link_from_text(user, saved)
     return ListResponse(rows=rows, total=len(rows))
@@ -1621,6 +1657,11 @@ def _project_task(row: Any) -> tuple[dict[str, Any], str]:
 
     ``is_triaged`` was already on the inbox's wire and is now on all three, for
     the one-shape reason above.
+
+    ⚠️ It holds the REAL root, because it has no session to read with. Each
+    caller passes its rows to ``core.mask_task_roots``, or to
+    ``core.drop_task_roots`` for a feed (task 6656). Fence:
+    ``test_task_root_mask_coverage.py``.
     """
     effective = effective_disposition(
         getattr(row, "p_disposition", None),
@@ -1931,6 +1972,10 @@ async def my_inbox(
             if disposition is not None and effective != disposition:
                 continue
             items.append(task)
+        # Task 6656. The member's request visibility, not the binds of the
+        # lens: a holder of `data:org:read` sees the root, and the lens binds
+        # say no.
+        await mask_task_roots(db, run_vis or await resolve_visibility(db, user), items)
         # After the filters, not before: the board draws a face on every card,
         # so this is one extra query for the page rather than N for the rows —
         # and paying it for rows the filters just dropped is waste.
@@ -2044,7 +2089,7 @@ async def my_due_rows(db: Any, email: str, *, limit: int,
         if effective in NOT_DUE_WORK:
             continue
         items.append(task)
-    return {"rows": items, "today": today.isoformat(), "timezone": zone}
+    return {"rows": drop_task_roots(items), "today": today.isoformat(), "timezone": zone}
 
 
 async def my_due_tasks(user: UserContext, *, limit: int) -> dict[str, Any]:
@@ -2259,7 +2304,7 @@ async def my_quiet_tasks(
                 continue
             task["last_change_at"] = changed.isoformat() if changed is not None else None
             items.append(task)
-    return {"rows": items, "today": today.isoformat(), "timezone": zone,
+    return {"rows": drop_task_roots(items), "today": today.isoformat(), "timezone": zone,
             "day_start_hour": hour}
 
 
@@ -2348,7 +2393,7 @@ async def my_unblocked_since(
                 "closed_at": blocker.get("closed_at"),
             }
             items.append(task)
-    return {"rows": items}
+    return {"rows": drop_task_roots(items)}
 
 
 #: The lens tasks due in a window, the soonest first. ``t.completed_at IS
@@ -2394,7 +2439,7 @@ async def my_due_ahead(
             if effective in NOT_DUE_WORK:
                 continue
             items.append(task)
-    return {"rows": items}
+    return {"rows": drop_task_roots(items)}
 
 
 # ── The projects I lead (WS-39 S6e, §4.8 point 1) ───────────────────────────
@@ -2449,13 +2494,17 @@ async def my_led_projects(
     async with _tenant_session() as db:
         # H-444 gap 4: a dispatched run sees only the projects and the rows
         # of its own reach.
-        rows = await led_projects_for(db, email, vis=await run_visibility(db, user))
+        reader = await resolve_visibility(db, user)
+        rows = await led_projects_for(
+            db, email, vis=reader if getattr(user, "run_agent", None) else None,
+            reader=reader,
+        )
     return {"rows": rows, "total": len(rows)}
 
 
 async def led_projects_for(
     db: Any, email: str, org: Any | None = None, *,
-    vis: Visibility | None = None,
+    vis: Visibility | None = None, reader: Visibility | None = None,
 ) -> list[dict[str, Any]]:
     """The route's body, on a session — so the live check (R8) can ask the
     question from another tenant's side by overriding ``org``, the way
@@ -2463,7 +2512,10 @@ async def led_projects_for(
 
     *vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
     dispatched run, each project and each task row must be in the run's
-    reach. ``None`` changes nothing."""
+    reach. ``None`` changes nothing.
+
+    *reader* is ``core.resolve_visibility`` of the caller. It masks a hidden
+    root of a task (task 6656). Without it, no task carries its root."""
     who = (email or "").strip().lower()
     org = org if org is not None else await resolve_organization_id(db, who)
     # A member the directory does not know has no tenant. Bound through as
@@ -2507,11 +2559,15 @@ async def led_projects_for(
         **reach_binds,
         "vis_org": org_bind,
     }
-    for task_row in (await db.execute(text(sql), params)).fetchall():
-        task, effective = _project_task(task_row)
+    for lens_row in (await db.execute(text(sql), params)).fetchall():
+        task, effective = _project_task(lens_row)
         if effective in ("DONE", "TRASH") or not task["is_mine"]:
             continue
         mine.append(task)
+    if reader is None:
+        drop_task_roots(mine)
+    else:
+        await mask_task_roots(db, reader, mine)
     await attach_assignees(db, mine)
     await attach_my_parents(db, params, mine, vis=vis)
     await reveal_owned_origins(db, who, mine)  # task 5134
@@ -2625,8 +2681,10 @@ async def my_task(
     email = actor(user).lower()
     async with _tenant_session() as db:
         # H-444 gap 4: a dispatched run reads only a task of its own reach.
+        reader = await resolve_visibility(db, user)
         return await _read_my_task(
-            db, email, task_id, run_vis=await run_visibility(db, user),
+            db, email, task_id, reader=reader,
+            run_vis=reader if getattr(user, "run_agent", None) else None,
         )
 
 
@@ -2689,10 +2747,14 @@ async def my_task_lanes(
 
 async def _read_my_task(
     db: Any, email: str, task_id: str, run_vis: Visibility | None = None,
+    *, reader: Visibility | None = None,
 ) -> dict[str, Any]:
     """One task in ``/my/inbox``'s shape, or 404 — the read every personal
     write answers with (WS-39 S6a: batch and organize read back through here,
     for the reason ``my_task``'s docstring gives).
+
+    *reader* is ``core.resolve_visibility`` of the caller, for the mask of a
+    hidden root (task 6656). Without it, the task carries no root.
 
     *run_vis* is ``core.run_visibility`` of the caller (H-444 gap 4). For a
     dispatched run it holds the task, and its parent's title, to the run's
@@ -2707,6 +2769,10 @@ async def _read_my_task(
     if row is None:
         raise HTTPException(status_code=404, detail="No such task")
     task, _ = _project_task(row)
+    if reader is None:
+        drop_task_roots([task])
+    else:
+        await mask_task_roots(db, reader, [task])
     await attach_assignees(db, [task])
     await attach_my_parents(db, binds, [task], vis=run_vis)
     await reveal_owned_origins(db, email, [task])  # task 5134
@@ -2853,6 +2919,8 @@ async def my_calendar(
             if not include_done and effective in ("DONE", "TRASH"):
                 continue
             items.append(task)
+        # Task 6656. A hidden root goes out as null, with its flag.
+        await mask_task_roots(db, run_vis or await resolve_visibility(db, user), items)
         await attach_assignees(db, items)
         await attach_my_parents(db, params, items, vis=run_vis)
         await reveal_owned_origins(db, email, items)  # task 5134
@@ -2938,9 +3006,8 @@ async def _record_thread_done(db: Any, task: Any, email: str) -> None:
     sees the task, and only the mailbox owner may read the ids (D-EM-4). No
     subject and no text of the mail goes in either.
 
-    The hop already told the provider Done, so a failed line must not roll the
-    tick back. The write runs in a savepoint, and an error is logged and
-    dropped. The one timeline writer is ``record_activity``."""
+    A failed line must not roll the tick back. The write runs in a savepoint,
+    and an error is logged and dropped. The one timeline writer is ``record_activity``."""
     via = ACTOR_VIA.get("")
     body = "Marked the linked email thread Done" + (f" (client {via})" if via else "")
     try:
@@ -2966,8 +3033,17 @@ async def _savepoint(db: Any) -> AsyncIterator[None]:
         yield
 
 
-async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
+async def complete_for_member(
+    db: Any, task: Any, email: str,
+) -> tuple[dict[str, Any], ThreadMarkedDone | None]:
     """Move a task into its done lane, and mark it DONE on MY overlay.
+
+    Returns the move and the email thread that it marked Done, or None for no
+    thread. ⚠️ The caller hands the second value to
+    ``email_link.queue_label_step`` AFTER its transaction commits (task 6520).
+    That step puts the label "Done" on the thread, here and at the provider.
+    Fence: ``test_task_linked_email.py``
+    ``test_each_caller_hands_on_the_marked_thread``.
 
     The one completion path. `POST /projects/tasks/{id}/complete` calls it,
     and so does the AI seam when an email thread closes
@@ -2983,11 +3059,12 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     function is the only caller of that hop. Three paths reach it: the tick
     (`POST /projects/tasks/{id}/complete`), organize do-now
     (`organize_my_task`, kind `do-now`), and `item_lens._PmLens.mark_done_by_thread`
-    when a thread is already Done. The hop is best-effort: the close stands
-    if the mailbox is unreachable. When the hop marks the thread Done, the
-    task timeline gets one `system` line (`_record_thread_done`, MCP task
-    1095). ⚠️ `PATCH /projects/tasks/{id}` does not call the hop, so a status
-    move leaves the thread alone (owner choice A, 2026-11-11). Fence:
+    when a thread is already Done. The hop writes the status row only, and it
+    runs in a savepoint. So the close stands when that write fails. When the
+    hop marks the thread Done, the task timeline gets one `system` line
+    (`_record_thread_done`, MCP task 1095). ⚠️ `PATCH /projects/tasks/{id}`
+    does not call the hop, so a status move leaves the thread alone (owner
+    choice A, 2026-11-11). Fence:
     `test_task_linked_email.py` `test_only_the_tick_modules_reach_the_done_hop`.
 
     `task` is any row carrying `id`, `project_id`, `status_id` and, when it
@@ -3011,27 +3088,35 @@ async def complete_for_member(db: Any, task: Any, email: str) -> dict[str, Any]:
     # And the member's own view of it follows, so a completed task does not
     # sit in their Next list contradicting the board.
     await _upsert_personal(db, str(task.id), email, {"disposition": "DONE"})
+    marked: ThreadMarkedDone | None = None
     if getattr(task, "origin", None):
         # projects -> tasks is the allowed import direction. Function-local so
         # the leaf this package imports at load gains no edge.
         from gateway.routes.tasks import email_link
 
-        marked = None
-        with contextlib.suppress(Exception):
-            marked = await email_link.propagate_task_done_to_thread(
-                db, task, closer_email=email)
+        # The savepoint: an SQL error that is only suppressed leaves the
+        # transaction aborted, and the tick is then lost.
+        try:
+            async with _savepoint(db):
+                marked = await email_link.propagate_task_done_to_thread(
+                    db, task, closer_email=email)
+        except Exception as exc:  # best effort: the tick stands
+            marked = None
+            _log.warning("projects.email_thread_done_failed",
+                         task_id=str(task.id), error_type=type(exc).__name__)
         if marked is not None:
             await _record_thread_done(db, task, email)
     await emit("pm.task.status_changed", {
         "task_id": str(task.id), "from": moved["from"].name,
         "to": moved["to"].name, "to_category": moved["to"].category,
     })
-    return moved
+    return moved, marked
 
 
 @router.post("/tasks/{task_id}/complete")
 async def complete_task(
-    task_id: str, user: UserContext = Depends(get_current_user),
+    task_id: str, background: BackgroundTasks,
+    user: UserContext = Depends(get_current_user),
     include_subtasks: bool = False,
 ) -> dict:
     """Tick a task off from my inbox.
@@ -3051,7 +3136,15 @@ async def complete_task(
     member's "yes", which it asks for first (WS-46 P6). The reply then carries
     ``subtasks_completed`` and ``subtask_changes`` (each child's status before
     and after), which is what the client's Undo puts back.
+
+    Task 6520: a task from an email marks its thread Done in this transaction.
+    The labels of the thread follow after the commit and after the answer
+    (``email_link.queue_label_step``), so the tick makes no provider call. With
+    ``EMAIL_MARK_DONE_ORGS`` off, a rules job can still hold the status row
+    during its own calls, and the tick then waits for that job (§10.4.6).
     """
+    from gateway.routes.tasks.email_link import queue_label_step
+
     email = actor(user).lower()
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -3065,13 +3158,14 @@ async def complete_task(
             await complete_subtree(db, vis, task_id, by=email)
             if include_subtasks else None
         )
-        moved = await complete_for_member(db, task, email)
-        result = row_to_dict(moved["row"], TaskModel)
+        moved, marked = await complete_for_member(db, task, email)
+        result = await task_row(db, vis, moved["row"])
         # WS-55 EA-12c — the agent pill survives a completion (EA12-10).
         await attach_agent_state(db, [result])
         if cascade is not None:
             result["subtasks_completed"] = len(cascade.ids)
             result["subtask_changes"] = cascade.changes
+    queue_label_step(background, marked)
     if cascade is not None:
         await emit_all(cascade.events)
     return result
@@ -3206,14 +3300,17 @@ async def _organize(
     db: Any, vis: Any, email: str, task: Any, payload: OrganizeIn,
     moved_subtasks: list[str] | None = None,
     created_steps: list[tuple[str, list[Saved]]] | None = None,
-    *, user: Any,
-) -> str:
+    *, user: Any, members_added: list[dict[str, str]] | None = None,
+) -> tuple[str, ThreadMarkedDone | None]:
     """Apply one decision to ``task`` inside the caller's transaction.
 
-    Returns the EFFECTIVE disposition written. The order below is the order
-    the guards must see things in: the move first, so the assign guard judges
-    the DESTINATION; then the shared deadline; then my overlay; then the
-    children, which inherit the project the move chose.
+    Returns the EFFECTIVE disposition written, and the email thread that a
+    do-now marked Done, or None. The caller hands that one on after its commit
+    (:func:`complete_for_member`).
+
+    The order below is the order the guards must see things in: the move first,
+    so the assign guard judges the DESTINATION; then the shared deadline; then
+    my overlay; then the children, which inherit the project the move chose.
     """
     task_id = str(task.id)
     disposition = _validate_decision(payload)
@@ -3263,6 +3360,9 @@ async def _organize(
         if moved_subtasks is not None:
             # D-PM-38 — the caller emits one "moved" event per subtask.
             moved_subtasks.extend(shifted.get("subtask_ids", []))
+        # PJM-4: the route tells the client who joined the project.
+        (members_added if members_added is not None else []).extend(
+            shifted.get("members_added", []))
         task = await load_visible_task(db, vis, task_id)
 
     # ── 2. The shared facts — one deadline, one estimate, on the task ───────
@@ -3299,6 +3399,7 @@ async def _organize(
         task = after
 
     # ── 3. My overlay ───────────────────────────────────────────────────────
+    marked: ThreadMarkedDone | None = None
     if payload.kind == "do-now":
         # Completed for the PROJECT, then the two-minute marker on my view.
         # Writing DONE onto the overlay alone would leave the board open
@@ -3306,7 +3407,7 @@ async def _organize(
         # archived project refuses it. `complete_for_member` is the one completion
         # path: it emits the status event and closes an email thread too.
         await assert_task_project_open(db, task)
-        await complete_for_member(db, task, email)
+        _moved, marked = await complete_for_member(db, task, email)
     values: dict[str, Any] = {
         "disposition": disposition,
         "next_action": (payload.next_action or "").strip() or None,
@@ -3342,12 +3443,12 @@ async def _organize(
                                    source=acting_task_source(user, "manual"))
         if created_steps is not None:
             created_steps.extend(step_texts(made, payload.subtasks))
-    return disposition
+    return disposition, marked
 
 
 @router.post("/my/tasks/{task_id}/organize")
 async def organize_my_task(
-    task_id: str, payload: OrganizeIn,
+    task_id: str, payload: OrganizeIn, background: BackgroundTasks,
     user: UserContext = Depends(get_current_user),
 ) -> dict:
     """Apply one clarify decision — ONE transaction (WS-39 S6a).
@@ -3360,8 +3461,11 @@ async def organize_my_task(
 
     ``kind == "project"`` mints a child of the personal root
     (:func:`ensure_personal_child`) named for the outcome. Answers in
-    ``/my/inbox``'s shape.
+    ``/my/inbox``'s shape. A do-now closes the task as the tick does, so the
+    labels of its email thread follow after the commit (task 6520).
     """
+    from gateway.routes.tasks.email_link import queue_label_step
+
     email = actor(user).lower()
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -3370,11 +3474,16 @@ async def organize_my_task(
         before = str(getattr(task, "project_id", "") or "")
         moved_subtasks: list[str] = []
         created_steps: list[tuple[str, list[Saved]]] = []
-        disposition = await _organize(
+        members_added: list[dict[str, str]] = []
+        disposition, marked = await _organize(
             db, vis, email, task, payload, moved_subtasks=moved_subtasks,
-            created_steps=created_steps, user=user,
+            created_steps=created_steps, user=user, members_added=members_added,
         )
-        result = await _read_my_task(db, email, task_id)
+        result = await _read_my_task(db, email, task_id, reader=vis)
+        if members_added:
+            # PJM-4 (rule 10): the client says who joined the project.
+            result["members_added"] = members_added
+    queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
     # way `POST /tasks/{id}/move` does. Automations bound to "Task moved"
     # (`workflows/catalog.py`) never heard a promote from Clarify before.

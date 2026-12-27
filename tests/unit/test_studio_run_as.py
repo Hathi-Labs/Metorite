@@ -244,9 +244,10 @@ def test_a_purge_clear_with_nothing_to_clear_still_takes_the_org_lock() -> None:
     sqls = [s for s, _ in db.calls]
     assert sqls[0].startswith("SELECT CAST(CAST(NULLIF")
     assert db.calls[1] == (host_store._LOCK_SQL, {"key": f"package_install:{ORG}"})
-    assert db.calls[2:] == [(host_store._RUN_AS_OF_SQL, {"member": MIA})]
-    assert host_store._BOUND_ORG in host_store._RUN_AS_OF_SQL
-    assert "FOR UPDATE" not in host_store._RUN_AS_OF_SQL
+    assert db.calls[2:] == [
+        (host_store._HOLDS_SUBJECT_SQL, {"subject": MIA, "install": None, "leaver": True})]
+    assert host_store._BOUND_ORG in host_store._HOLDS_SUBJECT_SQL
+    assert "FOR UPDATE" not in host_store._HOLDS_SUBJECT_SQL
     nothing = _NoRunAs()
     assert _run(host_store.clear_run_as_of(nothing, member="no-at-sign", set_by=OWEN)) == []
     assert nothing.calls == []
@@ -658,6 +659,8 @@ _PINNED = {
         {"id": "remove", "uses": "object:visit.delete"},
         {"id": "tasks", "uses": "projects.list_tasks"},
         {"id": "flow", "uses": "workflow:" + str(uuid.uuid4())},
+        # BRAIN-9a: a run with no viewer reads no export of another app.
+        {"id": "stock", "uses": f"app:{uuid.uuid4()}.item.list"},
     ],
 }
 
@@ -884,6 +887,7 @@ def test_the_consent_hash_holds_no_run_as() -> None:
     ("remove", invoke.RUN_AS_READS_ONLY, "C"),
     ("tasks", invoke.SOURCE_NOT_OPEN, None),
     ("flow", invoke.SOURCE_NOT_OPEN, None),
+    ("stock", invoke.SOURCE_NOT_OPEN, None),
     ("nope", invoke.NOT_DECLARED, None)])
 def test_only_the_object_get_and_list_run(run: _Run, action: str, code: str,
                                           cls: str | None) -> None:

@@ -5,8 +5,8 @@ Integrations routes (``gateway/routes/integrations.py``), the OAuth token
 writer (``gateway/routes/oauth.py``), the Models routes
 (``gateway/routes/settings.py::_write_env_key``), and the startup load of the
 credential store (``acb_llm/key_store.py``). On the box the env file is
-``/opt/acb/app/.env``. It is the ``EnvironmentFile`` of ``acb-gateway.service``
-and ``acb-whatsapp-bridge.service``. Since WS-49 BH-6 no root unit loads it:
+``/opt/acb/app/.env``. It is the ``EnvironmentFile`` of ``acb-gateway.service``.
+Since WS-49 BH-6 no root unit loads it:
 ``scripts/root_env.sh`` copies the names of
 ``deploy/hostinger/root_env_names.txt`` from it into ``/etc/acb/root.env``,
 which ``acb-backup.service`` and compose read. One process env and one file
@@ -257,6 +257,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # OB-15a (onboarding.md): the orgs whose Get started card has "Connect your
+    # work". The owner approves the flip, so only the operator writes it.
+    "CONNECT_SURFACES_ORGS",
+    # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
+    # approves the flip, so only the operator writes it.
+    "SETUP_CHAT_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",
@@ -391,6 +397,14 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # writes it. The `EMAIL_` prefix covers it too, and the exact name keeps
     # the fence if that prefix ever narrows.
     "EMAIL_MARK_DONE_ORGS",
+    # email_app_master_plan.md §6.6, task 6501: the orgs whose label learner
+    # ignores an old label that a late sync read. It changes which status a
+    # label of the mail client sets, so only the operator writes it.
+    "EMAIL_STALE_LABEL_ORGS",
+    # email_app_master_plan.md §6.6.1, task 6680: the orgs whose label learner
+    # ignores a label change of Metorite. It changes which rules the learner
+    # teaches, so only the operator writes it.
+    "EMAIL_OWN_LABEL_ORGS",
     # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
     # ON by default. It starts automatic writes in members' mailboxes, so
     # only the operator writes it.
@@ -398,11 +412,17 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
+    # OB-16a (onboarding.md): the orgs whose members get the Reconnect rows on
+    # My Day. The owner approves the flip, so only the operator writes it.
+    "OWN_RECONNECT_ORGS",
     # WS-17 SG-2: the orgs whose mailboxes may use a layout signature. It
     # changes the signature of each send, so only the operator writes it. The
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
     # prefix ever narrows.
     "EMAIL_SIGNATURE_TEMPLATES_ORGS",
+    # WS-17 SG-3e: the orgs whose mailboxes keep the last pasted signatures. It
+    # changes the signature of a send, so only the operator writes it.
+    "EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS",
     # WS-63 PZ-33: the orgs that get a summary of each private chat. The job
     # spends the org's AI credits with no request of the member, so only the
     # owner writes it (D-PZ-35). The `ASSISTANT_PROFILE_` prefix below does
@@ -420,6 +440,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 6214: the orgs whose vector read of a large mailbox reads the bits
+    # table and not the HNSW index. It moves a tenant read, so only the
+    # operator writes it.
+    "MAIL_SEARCH_BITS_ORGS",
     # FS-5b (task 5873, D264): the orgs whose keyword mail read takes its
     # candidates from the GIN index, through the one SECURITY DEFINER
     # function of migration 670. It moves a tenant read, so only the
@@ -554,6 +578,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # sweep for an org. A tenant must not open it for another org, so only the
     # operator writes it.
     "GRAPH_KEYS_ORGS",
+    # WS-STU BRAIN-7: GRAPH_STUDIO_ORGS writes the links of the Studio records
+    # of an org into the graph, and shows them in company search. A tenant must
+    # not open it for another org, so only the operator writes it.
+    "GRAPH_STUDIO_ORGS",
     # WS-KG KG-22a: GRAPH_NAME_MATCH_ORGS turns on the name scorer of the
     # graph sweep for an org. A tenant must not open it for another org, so
     # only the operator writes it.
@@ -562,6 +590,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # confirm and remove the links of an org. A tenant must not open it for
     # another org, so only the operator writes it.
     "GRAPH_REVIEW_ORGS",
+    # STU BRAIN-8a: STUDIO_CORE_READS_ORGS opens the CRM records and the project
+    # tasks of an org to its Studio apps. Only the operator writes it.
+    "STUDIO_CORE_READS_ORGS",
+    # STU BRAIN-8c: STUDIO_CORE_WRITES_ORGS lets the Studio apps of an org ask for
+    # a change of a CRM deal and for a new project task. Only the operator writes it.
+    "STUDIO_CORE_WRITES_ORGS",
     # WS-KG KG-4: GRAPH_SWEEP_ORGS opens the nightly sweep that writes graph
     # edges into kb_links for an org. A tenant must not open it for another
     # org, so only the operator writes it.
@@ -585,6 +619,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
+    # tenant must not open it for another org, so only the owner writes it.
+    "PLAIN_FLOW_ORGS",
+    # WS-64 PJM-1: PROJECT_MEMBERS_ORGS changes who may delete and administer
+    # a project in an org. A tenant must not set it, so only the owner writes it.
+    "PROJECT_MEMBERS_ORGS",
     # WS-39 T-1: TEAMS_ORGS opens the team scope of Projects for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "TEAMS_ORGS",
@@ -609,12 +649,25 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # TC-8b (task 6464): TEAM_CHATS_VOICE_ORGS sends the voice notes of a group
     # to a speech service, and the org pays. Only the owner writes it.
     "TEAM_CHATS_VOICE_ORGS",
+    # FILES-1a (task 6748): TEAM_CHATS_FILES_ORGS keeps the photos and the files
+    # of a group. A tenant must not open it, so only the owner writes it.
+    "TEAM_CHATS_FILES_ORGS",
+    # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
+    # group of real people. Only the owner writes it.
+    "TEAM_CHATS_REPLY_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
+    # FO-70d: the other three names of the link service. The env fence reads
+    # its Go code now.
+    "WA_GROUP_TRIAL_GATEWAY", "WA_GROUP_TRIAL_KEY_FILE", "WA_GROUP_TRIAL_MAX_DEVICES",
     # AROH-WA (task 6398): WA_BUILD, WA_APP_ENV and WA_UNIT_DROPINS steer the
     # root install of the link service. Only the Aroh deploy sets them, so
     # only the operator writes them.
     "WA_BUILD", "WA_APP_ENV", "WA_UNIT_DROPINS",
+    # WS-STU BRAIN-9a: STUDIO_APP_EXPORTS_ORGS lets a Studio app read the records
+    # that another Studio app of the org exports. A tenant must not open it for
+    # another org, so only the operator writes it.
+    "STUDIO_APP_EXPORTS_ORGS",
     # WS-MCP MCP-P1b-1: APP_REQUESTS_ORGS opens the approval store of the app
     # door for an org. A request waits for a member and can then run, so only
     # the owner writes it.
@@ -691,6 +744,13 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # agent on a machine. A tenant must not open it for another org, so only
     # the owner writes it.
     "FORGE_ORGS",
+    # CLI-3a: FORGE_CLI_ORGS shows the CLI versions of each machine of an org.
+    # A tenant must not open it for another org, so only the owner writes it.
+    "FORGE_CLI_ORGS",
+    # CLI-3b: FORGE_CLI_UPDATE_ORGS lets an org admin start the update of a
+    # coding CLI on a machine. A tenant must not open it, so only the owner
+    # writes it.
+    "FORGE_CLI_UPDATE_ORGS",
     # FORGE-12: FORGE_FIX_ORGS opens the fix of a bug for an org, and binds
     # the claim of a fix to a pinned box connection. A tenant must not change
     # it for another org, so only the owner writes it.
@@ -703,8 +763,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # opens the write of a seen mark. A tenant must not open it for another
     # org, so only the owner writes it.
     "AGENT_READY_ORGS",
-    # CLD-1: FORGE_PLACES_ORGS changes the place picker of an org. A tenant
-    # must not open it for another org, so only the owner writes it.
+    # CLD-1 and CLD-3a: FORGE_PLACES_ORGS changes the place picker of an org,
+    # and lets a member store a cloud place. A tenant must not open it for
+    # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
@@ -744,6 +805,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
     "STATUS_SET_GUARD_ORGS",
+    # Task 6836: STT_LIFECYCLE_ORGS makes the meetings of an org ask the Console
+    # before they spend on speech-to-text. A tenant must not switch the check
+    # off, so only the owner writes it.
+    "STT_LIFECYCLE_ORGS",
     # WS-48 N3 (D93): System 1 on the decision model. It sends chat content
     # to another sub-processor and moves spend, so only the operator writes it.
     "SYSTEM_ONE_ON_DECIDE",
@@ -933,8 +998,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # DEVX-LOCAL (task 5594): the local model router of dev_up.sh --model
     # (scripts/dev_up/run_model_router.py). It runs on a developer's machine,
     # never on a box. DEV_MODEL_KEY_FILE names the key file, and no tenant or
-    # tool may point it elsewhere.
+    # tool may point it elsewhere. Task 6522: DEV_MODEL_SPEND_LOG names the spend
+    # log of the router, and DEV_MODEL_MAX_BUDGET_USD caps its spend.
     "DEV_MODEL_CONFIG", "DEV_MODEL_KEY_FILE", "DEV_MODEL_PORT", "DEV_MODEL_REPO",
+    "DEV_MODEL_SPEND_LOG", "DEV_MODEL_MAX_BUDGET_USD",
     # Task 6404: the Go image that builds the WhatsApp link service. Root runs
     # it in deploy/hostinger/wa_group_trial.sh, so no tenant or tool may name it.
     "WA_GO_IMAGE",

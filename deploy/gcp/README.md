@@ -345,7 +345,7 @@ and `tests/unit/test_gcp_deploy.py`.
 ## 5e. The WhatsApp link service (AROH-WA, task 6398)
 
 The service is `apps/services/wa_group_trial`. It holds one linked device for
-each org, and it only listens. Each org connects its number on the page Team
+each org. It posts only the answer to a tag. Each org connects its number on the page Team
 chats, with Connect WhatsApp (`project-docs/specs/team_chats.md` §7.12). The
 parity overlay opens that button for every org (`TEAM_CHATS_CONNECT_ORGS=*`
 and `TEAM_CHATS_ORGS=*`).
@@ -599,7 +599,7 @@ Cloud SQL is on AROH-1. A stopped VM pays for its disk and nothing more.
 
 ## 10. What this box does not run
 
-The backup timer, the health watchdog, the WhatsApp bridge, the meeting bot,
+The backup timer, the health watchdog, the meeting bot,
 the smoke timer and the release timer. The WhatsApp link service runs only with
 `aroh-wa-link` set to `on` (§5e). The MCP edge runs, dark (§7a). Cloud SQL keeps its own
 backups. The release timer stays on the home server, and this box must never

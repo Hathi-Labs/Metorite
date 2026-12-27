@@ -298,6 +298,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    **An entity in chat text is one pill,** `src/components/ui/EntityPill.tsx`
    (WS-27bm S9). Do not draw a task, a project or a person as bold text or
    as a second chip. Fence: `src/components/ui/EntityPill.test.ts`.
+   **A Claude cloud place starts no run** (CLD-3b, `metorite_forge.md` §19.4).
+   `app/projects/lib/cloudHandoff.ts` makes the prompt and opens claude.ai. A
+   `CloudPlace` has no `id`, so its id never goes out as a `connection_id`. The
+   prompt never holds a title, a description or a comment. Fence:
+   `app/projects/lib/cloudHandoff.test.ts`.
    **The pull request chip is one descriptor** (WS-55 EA-13d).
    `pullRequestChip` in `src/lib/taskCard.ts` builds it from the `pr` of a
    task row. `prChipTone` and `PR_STATES` in `src/lib/statusAccent.ts` give

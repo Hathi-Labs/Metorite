@@ -299,6 +299,11 @@ export const RAW_TERMS: { term: string; re: RegExp }[] = [
   { term: "local connector", re: /\blocal connectors?\b/i },
   { term: "registry name", re: /\bregistry names?\b/i },
   { term: "pair", re: /\bpair(?:s|ed|ing)?\b(?!\s+of\b)/i },
+  // INT-SHAPE (task 6557): a member talks to one assistant (D99), so no screen compares agents.
+  { term: "which agent has what", re: /\bwhich agent has\b/i },
+  { term: "skill families", re: /\b(?:skill|tool) famil(?:y|ies)\b/i },
+  { term: "agent scope", re: /\bagent scope\b/i },
+  { term: "tool context", re: /\btool context\b/i },
 ];
 
 export function findRawTerm(text: string): string | null {

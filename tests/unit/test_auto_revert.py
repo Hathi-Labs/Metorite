@@ -3074,7 +3074,7 @@ def premerge(work: Path) -> subprocess.CompletedProcess[str]:
         encoding="utf-8",
         # PREMERGE_NOW: 10:00 UTC, outside each release freeze window (task 3415).
         # On the live clock, a run from 20:20 to 21:30 UTC exits 75 before this check.
-        env={**os.environ, **GIT_ENV, "PREMERGE_NOW": "1794736800"},
+        env={**os.environ, **GIT_ENV, "PREMERGE_NOW": "1794736800", "PREMERGE_HEAVY": "0"},
         timeout=120,
     )
 

@@ -317,12 +317,17 @@ async def run_module_code(
             proc.communicate(payload.encode()),
             timeout=timeout,
         )
-    except TimeoutError:
-        proc.kill()
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        # A cancel comes from the own timeout of the node (FO-W3) or from a
+        # stop. The child must not outlive the step in either case.
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
         # Reap before returning so the transport closes inside a live loop
         # (otherwise GC raises "Event loop is closed" after asyncio.run).
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(proc.wait(), timeout=5.0)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise ModuleExecutionError(f"module exceeded the {timeout:.0f}s execution limit") from None
     if len(stdout) > MAX_OUTPUT_BYTES:
         raise ModuleExecutionError("module output exceeds the size limit")

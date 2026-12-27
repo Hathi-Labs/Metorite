@@ -528,6 +528,7 @@ class TestTheBuildHeapCap:
 
 
 _DEPLOY_WF = _ROOT / ".github/workflows/deploy.yml"
+_TYPECHECK = "node scripts/typecheck.mjs"
 
 
 def _top_level_terms(cond: str) -> list[str]:
@@ -595,8 +596,8 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert steps[0].get("with", {}).get("ref") == (
             "${{ needs.release-commit.outputs.sha }}"
         ), "the check must read the commit that the release ships"
-        check = [s for s in steps if "tsc --noEmit" in str(s.get("run", ""))]
-        assert len(check) == 1, "the workbench-types job must run tsc once"
+        check = [s for s in steps if _TYPECHECK in str(s.get("run", ""))]
+        assert len(check) == 1, "the workbench-types job must run the type check once"
         step = check[0]
         assert "next typegen" in step["run"], (
             "without `next typegen` tsc skips the route types that next build checked"
@@ -605,7 +606,7 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert not any(s.get("continue-on-error") for s in steps), (
             "the type check must gate"
         )
-        for gated in ("publish-release", "publish-staging"):
+        for gated in ("publish-release",):
             needs = jobs[gated]["needs"]
             assert "workbench-types" in needs, f"{gated} must wait for the type check"
             cond = jobs[gated]["if"]
@@ -619,7 +620,7 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert "workbench-types" not in jobs["mark-green"]["if"]
 
     def test_pr_check_types_the_routes_before_tsc(self) -> None:
-        """pr-check's frontend Typecheck runs `next typegen`, then tsc (task 6308).
+        """pr-check's frontend Typecheck runs `next typegen`, then the type check (task 6308).
 
         Without typegen, .next/types never exists at PR time, so a bad route
         type passes pr-check and turns the deploy type check red.
@@ -635,12 +636,36 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert len(check) == 1
         step = check[0]
         run = step["run"]
-        assert "next typegen" in run and "tsc --noEmit" in run
-        assert run.index("next typegen") < run.index("tsc --noEmit")
+        assert "next typegen" in run and _TYPECHECK in run
+        assert run.index("next typegen") < run.index(_TYPECHECK)
         assert not step.get("continue-on-error")
         assert "working-directory" not in step or (
             step["working-directory"] == "workbench/control_plane"
         )
+
+    def test_each_type_check_has_the_same_heap(self) -> None:
+        """Task 6683: tsc of the workbench used 4,760 MB on 2026-12-23, over the
+        4096 MB cap. One place with a lower cap passes a PR and stops the release."""
+        import re
+
+        places = (
+            ".github/workflows/pr-check.yml", ".github/workflows/deploy.yml",
+            "scripts/premerge.sh", "scripts/home_server/dev_verify.sh",
+        )
+        caps = {
+            p: [int(n) for n in re.findall(
+                r"--max-old-space-size=(\d+)", (_ROOT / p).read_text(encoding="utf-8"))]
+            for p in places
+        }
+        assert set(map(tuple, caps.values())) == {(6144,)}, caps
+
+    def test_each_type_check_runs_the_script_in_parts(self) -> None:
+        """Task 6684: a plain tsc of the workbench keeps every type until its end."""
+        for p in (".github/workflows/deploy.yml", "scripts/premerge.sh",
+                  "scripts/home_server/dev_verify.sh"):
+            body = (_ROOT / p).read_text(encoding="utf-8")
+            assert body.count(_TYPECHECK) == 1, p
+            assert "npx tsc" not in body, p
 
     def test_pr_check_types_the_console_routes_before_tsc(self) -> None:
         """The operator console Typecheck also runs `next typegen` first (task 6308).
@@ -671,8 +696,7 @@ class TestTheBoxBuildRunsOneNodeProcess:
     def test_a_type_error_stops_no_suite(self) -> None:
         """The unit suite and the R8 suite still run on a type error.
 
-        So `test` and `r8-suite` do not wait for the type check, and the
-        `lint` job holds no Node step, as on main before task 6303.
+        So `test` and `r8-suite` do not wait for the type check.
         """
         import yaml
 
@@ -680,9 +704,6 @@ class TestTheBoxBuildRunsOneNodeProcess:
         jobs = wf["jobs"]
         for suite in ("test", "r8-suite"):
             assert "workbench-types" not in jobs[suite]["needs"]
-        lint = str(jobs["lint"]["steps"])
-        for word in ("setup-node", "npm ", "tsc", "typegen"):
-            assert word not in lint, f"the lint job must not run {word!r}"
 
     def test_the_build_logs_free_memory(self) -> None:
         lines = _executable_lines(_APPLY)

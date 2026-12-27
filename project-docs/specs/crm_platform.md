@@ -21,6 +21,7 @@
 > **Built 2026-11-22, task 3869 (not merged):** the mirror reads each generic module in full once in 7 days, and discovery queues one full read of a module whose stored pick-list values left the current options (§18.7, CRM-Q6a). It is dark behind `CRM_MODULE_REREAD_ORGS`, empty by default. No migration.
 > **Built 2026-11-22, task 3870 (not merged, round 3 on 2026-11-28):** the weekly read of a generic module is also its delete walk (§18.7, CRM-Q6a). A row that two complete weekly reads missed goes, by the rule and the guards of the core walk. Each walk counts Zoho at its start (owner choice, 2026-11-28). Migration 525 adds `crm_module_records.ext_seen_at`. The same flag gates it. Its R8 file ran on a real database on 2026-11-28: 7 passed, 0 skipped.
 > **Built 2026-12-22, task 4254 (not merged):** a delete walk asks Zoho about each record that two walks missed, before it deletes the row (§18.7, "The check before a delete"). So a record in an approval process stays. The 24-hour gap between two strikes now runs from the end of the last passing walk. The change only removes deletes. It has no new flag and no migration, so it is live for the core walk of each org when it merges.
+> **Built 2026-12-23, task 6467 (not merged):** the 20 % guard of a delete walk counts only the records that Zoho confirms gone (§18.7, "The 20 % guard and the check"). So records in an approval process no longer block the delete of a record that is gone. A generic walk with no credit left for the check waits for at most 3 runs, and not for a week. It has no new flag and no migration, so it is live when it ships.
 > **Built 2026-11-22, CRM-Q30c (task 3868), not merged:** the read tools say how old the Zoho mirror of a module is. `GET /crm/sync/mirror-age` gives the age of each module, and the note of the read tools adds one line when the module of the call is held, not available in Zoho, or read 2 hours ago or more. It is dark behind `CRM_MIRROR_AGE_ORGS`, empty by default. No migration. See §18.11.2.
 
 > **Board row:** WS-53 · **Created:** 2026-10-11 · **Owner directive:** 2026-10-11
@@ -1774,7 +1775,8 @@ each of these on a real database:
   - The guards of the core walk refuse each delete of a walk in four cases.
     The start count is unknown. The read listed nothing while rows exist.
     The read listed fewer records than the start count. The delete is more
-    than 20 % of more than 10 rows. That last guard refuses each delete that
+    than 20 % of more than 10 rows, and since task 6467 only a record that
+    Zoho confirms gone counts there. That last guard refuses each delete that
     the guard of the task refuses (more than 20 % and more than 25 rows),
     and more. A refusal deletes nothing, keeps `seen_prev`, sets
     `delete_kept` in the counts of the run and logs one line of counts. A
@@ -1815,11 +1817,37 @@ each of these on a real database:
       list of records is a refusal too, never an empty answer.
     - The check never spends `MODULES_RESERVE`. The walk then pauses before
       its last page, and the next run reads that page again. A run that read
-      no earlier page of the walk refuses and does not pause, so a walk never
-      waits for ever.
+      no earlier page of the walk made no progress, so its pause counts
+      (`seen_pauses` in the cursor, task 6467). After 3 of them
+      (`SEEN_MAX_PAUSES`) the walk refuses, so it never waits for ever. Before,
+      such a run refused at once and the walk waited a week. An org at the
+      reserve could lose it each week. The last page lands only when the walk
+      ends, so its changes wait too.
     - ⚠️ Not proved: no Zoho test org exists here. The tests use a fake Zoho
       that follows the documented default. If Zoho ignores `approved` on a
       read with `ids`, the walk deletes as it did before.
+  - **The 20 % guard and the check (task 6467, core walk and generic walk).**
+    Before, the guard counted each stale row and ran before the check. With 3
+    of 12 Quotes in an approval process, each walk refused, and a Quote that
+    Zoho deleted stayed for ever. Now Zoho answers first, and the guard counts
+    the rows that are gone. ⚠️ So a walk with more than 20 % stale rows can
+    now delete, but never more than 20 % of the rows. When more than 20 % of
+    the rows are stale, three more rules apply. Each one refuses with
+    `large_delete` and deletes nothing.
+    - The check takes at most 10 calls (`WALK_CHECK_MAX_CALLS`), so 990 stale
+      ids. A larger set makes no call. A set of 20 % or less keeps no cap, as
+      before. The budget and the reserve bound it.
+    - Each call also asks for one control record, which the last page of this
+      walk listed. An answer that lacks it proves nothing. So an empty or a
+      cut answer cannot let a part of the rows go under the 20 %.
+    - The calls stop when more than 20 % of the rows are gone.
+    - `list_by_ids(any_state=True)` also refuses an answer that lacks a record
+      and says `more_records`.
+    - Not proved: an answer that holds the control and leaves out a record
+      that Zoho still has. The guard then limits the loss to 20 % of the rows.
+    - The core walk has no reserve and no pause. A run that spends its budget
+      at the check refuses, and the next daily walk asks again. The walk of
+      Salesforce makes no check at its source, so nothing changed there.
   - The delete goes through `core.delete_module_records_from_source`, the
     door of the deleted list. So the activities of a record go by the same
     cascade (migration 275). The walk names the org in each statement, also

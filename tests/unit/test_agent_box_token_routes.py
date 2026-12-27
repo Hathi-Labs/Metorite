@@ -117,6 +117,7 @@ from tests.unit._tenant_ladder import (
     owner_parity,
     tenant_engine_scope,
 )
+from tests.unit._warm_gateway import warm
 
 _DB_GATE = w._DB_GATE
 KEY = w.KEY
@@ -220,6 +221,8 @@ class TestTheScopesBySource:
         """Spec §10.9 q. 2: each scope that the mint accepts is one that
         the consent validator accepts, less ``offline_access``."""
         monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "*")
         consent = tuple(s for s in agent_oauth.parse_scope(scope)
                         if s != agent_oauth.OFFLINE_ACCESS)
         if consent:
@@ -228,6 +231,18 @@ class TestTheScopesBySource:
             with pytest.raises(HTTPException) as caught:
                 agent_access._box_scopes([scope])
             assert caught.value.detail["error"] == "no_scope"
+
+    @pytest.mark.parametrize("scope", sorted(agent_oauth.OPT_IN_SCOPES))
+    def test_a_dark_opt_in_scope_is_refused(self, scope, monkeypatch):
+        """STU-MCP S1. While its flag names no organization, a box token cannot
+        hold an opt-in scope, so a flip opens nothing to an older token."""
+        monkeypatch.setattr(get_settings(), "agent_access_writes_enabled", True)
+        monkeypatch.setattr(get_settings(), "studio_folder_orgs", "")
+        monkeypatch.setattr(get_settings(), "studio_mcp_publish_orgs", "")
+        with pytest.raises(HTTPException) as caught:
+            agent_access._box_scopes(["projects:read", scope])
+        assert caught.value.status_code == 422
+        assert caught.value.detail["scopes"] == [scope]
 
     @pytest.mark.parametrize("asked", [["admin:all"], ["projects:read", "bogus"],
                                        ['bad"token'], []])
@@ -417,7 +432,7 @@ def live(monkeypatch, world, redis_fake, audits):
                        " AND revoked_at IS NULL"))
     world.redis = redis_fake
     world.audits = audits
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

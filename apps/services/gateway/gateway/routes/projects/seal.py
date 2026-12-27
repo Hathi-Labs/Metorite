@@ -61,7 +61,9 @@ from sqlalchemy import text
 #: The tenant predicate rides on the SEED only. Migration 161's trigger makes a
 #: cross-tenant parent impossible, and the recursion walks parent → child
 #: inside one tree.
-_TREE_SQL = """
+#: The ids of the personal tree of ``:who`` in ``:org``. ``authority.py`` reads it
+#: too, so a removal leaves the owner's own grants alone (PJM-6).
+PERSONAL_TREE_SQL = """
 WITH RECURSIVE tree AS (
     SELECT p.id
     FROM pm_projects p
@@ -99,7 +101,7 @@ async def seal_counts(db: Any, email: str, org_id: str) -> dict[str, int]:
     row = (await db.execute(
         text(
             f"""
-            WITH tree AS ({_TREE_SQL}),
+            WITH tree AS ({PERSONAL_TREE_SQL}),
             tasks AS (
                 SELECT t.id FROM pm_tasks t
                 JOIN tree ON tree.id = t.project_id
@@ -147,7 +149,7 @@ async def seal_personal_tree(db: Any, email: str, org_id: str) -> int:
             f"""
             UPDATE pm_projects
                SET sealed_at = now()
-             WHERE id IN ({_TREE_SQL})
+             WHERE id IN ({PERSONAL_TREE_SQL})
                AND sealed_at IS NULL
             """
         ),
@@ -173,7 +175,7 @@ async def unseal_personal_tree(db: Any, email: str, org_id: str) -> int:
             f"""
             UPDATE pm_projects
                SET sealed_at = NULL
-             WHERE id IN ({_TREE_SQL})
+             WHERE id IN ({PERSONAL_TREE_SQL})
                AND sealed_at IS NOT NULL
             """
         ),

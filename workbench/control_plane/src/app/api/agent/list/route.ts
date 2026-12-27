@@ -13,14 +13,10 @@ import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/li
 
 export const dynamic = "force-dynamic";
 
-// Shown when the gateway is down so the picker still renders.
+// Shown when the gateway is down so the picker still renders. The one assistant
+// only: this list cannot know which agents the member's organization still offers.
 const STATIC_FALLBACK: AgentEntry[] = [
-  { name: "task-manager",  description: "My work — capture, clarify, organise, plan your day",           tags: ["tasks"],    status: "live", agent_runtime: "maf" },
-  { name: "sales",         description: "Zoho CRM sales pipeline",              tags: ["sales"],    status: "live", agent_runtime: "maf" },
-  { name: "triage",        description: "Email / WhatsApp triage + routing",    tags: ["triage"],   status: "live", agent_runtime: "maf" },
-  { name: "delivery",      description: "Project delivery monitoring",          tags: ["delivery"], status: "live", agent_runtime: "maf" },
-  { name: "reconciler",    description: "Nightly source-of-truth diff",         tags: ["ops"],      status: "live", agent_runtime: "maf" },
-  { name: "strategy",      description: "Weekly digest + planning synthesis",   tags: ["strategy"], status: "live", agent_runtime: "maf" },
+  { name: "orchestrator",  description: "The assistant that does all the work", tags: ["core"], status: "live", agent_runtime: "maf" },
 ];
 
 /** Read agents.json from the repo root so dynamic/Copilot agents survive gateway downtime. */
@@ -60,6 +56,9 @@ export interface AgentEntry {
    *  The least window over every tier the AI Router serves. The gateway
    *  stamps it only on a covered entry (`_stamp_ring_window`). */
   context_window?: number;
+  /** RSA-3 row M: the member's organization retired this agent, so no picker
+   *  offers it (`lib/offeredAgents.ts`). Absent reads as offered. */
+  retired?: boolean;
   /** Number of commits the local clone is behind origin (0 = up-to-date) */
   behind_by?: number;
   /** Dependency-install health for this agent's clone. */

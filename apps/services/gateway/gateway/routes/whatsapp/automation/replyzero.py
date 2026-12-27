@@ -147,7 +147,6 @@ async def classify_chats(account_id: str) -> None:
     # WS-20 WA-C1: the caller binds the account's tenant. The Meta webhook
     # binds the org of the account row before it fires this hook. With no
     # binding, `_tenant_session()` raises `TenantUnbound` and writes nothing.
-    # The bridge routes bind nothing yet (§12.4, out of WA-C1), and
     # `fire_post_sync_hooks` logs that failure.
     async with _tenant_session() as db:
         acc = (await db.execute(

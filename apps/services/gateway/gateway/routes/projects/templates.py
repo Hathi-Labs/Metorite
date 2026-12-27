@@ -82,6 +82,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger, get_settings
 from fastapi import Depends, HTTPException, Query, Response
+from gateway.routes.projects.authority import may_edit_statuses
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
@@ -90,7 +91,6 @@ from gateway.routes.projects.core import (
     Visibility,
     _tenant_session,
     actor,
-    can_manage_settings,
     emit,
     from_jsonb,
     goals_allowed,
@@ -985,8 +985,8 @@ async def _apply_statuses(
     template's set is the same set (the names and the stages), it keeps it.
 
     When the sets differ, the caller's right decides (repair P2-c). A set of
-    its own is a settings write (``core.SETTINGS_WRITE``, the right of
-    ``admin.set_status_set``). With the right, the project owns a copy of the
+    its own is a write of a status set (``authority.may_edit_statuses``, the
+    right of ``admin.set_status_set``). With the right, the project owns a copy of the
     template's set, with no task to move, and D79 holds. Without it, the
     project keeps the parent's set, and each template status maps to a lane of
     that set: the lane of the same name and stage, else the first lane of the
@@ -1004,7 +1004,7 @@ async def _apply_statuses(
     want = {(s.name.strip().lower(), s.category) for s in payload.statuses}
     if have == want:
         return {str(r.name).strip().lower(): str(r.id) for r in lanes}, False, 0, str(owner)
-    if not can_manage_settings(user):
+    if not await may_edit_statuses(db, user, project_id):
         mapped: dict[str, str | None] = {}
         for spec in payload.statuses:
             name = spec.name.strip().lower()

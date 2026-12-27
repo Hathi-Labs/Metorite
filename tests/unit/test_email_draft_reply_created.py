@@ -45,7 +45,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, *, mirror: AsyncMock,
         "subject": "Quote", "body": "b", "thread_id": "t1",
         "from": "kim@contoso.test", "self": "jane@acme.test"}))
     monkeypatch.setattr(drafting_mod, "_load_assistant_about",
-                        AsyncMock(return_value=("", "")))
+                        AsyncMock(return_value=("", drafting_mod._NO_FORMS)))
     monkeypatch.setattr(drafting_mod, "_agent_draft_reply",
                         AsyncMock(return_value="Hi Kim"))
     monkeypatch.setattr(drafting_mod, "_store_ai_draft", AsyncMock())

@@ -49,6 +49,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Textarea } from "@/components/ui/Input";
 import { useAccess } from "@/components/AccessProvider";
+import { usePhone } from "@/hooks/usePhone";
 import { hasCapability } from "@/lib/access";
 import ElicitationCard from "@/components/ElicitationCard";
 import type { ElicitationAnswers } from "@/lib/elicitationAnswer";
@@ -101,8 +102,18 @@ import {
   withdrawShown,
   withdrawTarget,
   writeFailure,
+  newIdempotencyKey,
 } from "../lib/agentRuns";
 import { goneAddressee } from "../lib/agentQuestions";
+import {
+  canOpenSession,
+  canSteer,
+  reachOf,
+  sentSteer,
+  STEER_MAX,
+  steerPayload,
+} from "../lib/agentReach";
+import { AgentOpenSession } from "./AgentOpenSession";
 import { newestHandoff } from "../lib/agentHandoff";
 import { agentPlaceLine } from "../lib/agentCardLook";
 import { hostSourceWord } from "../lib/agentPlace";
@@ -118,6 +129,8 @@ import {
   tookText,
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { STOPPED_COPY, isStopped } from "../lib/stoppedAgents";
+import { stopNote } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
 import { AgentBlockDetails } from "./AgentBlockDetails";
 import { AgentBlockFrame } from "./AgentBlockFrame";
@@ -125,8 +138,10 @@ import { AgentBlockHead } from "./AgentBlockHead";
 import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
+import { StoppedAgentsView, useStoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
-import { useRunGone } from "./useRunGone";
+import { useHandoffWatch } from "./useHandoffWatch";
+import { useRunGone, useRunReport } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
 import { PausedLimitChip } from "./AgentSessionCard";
@@ -170,6 +185,8 @@ interface Props {
    * task panel keeps it in its own state, for its pill. Optional.
    */
   onRunGone?: (taskId: string, gone: boolean) => void;
+  /** FORGE-10c. The agent of the run stopped before it finished. It reports as `onRunGone` does. */
+  onRunStopped?: (taskId: string, stopped: boolean) => void;
   /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
@@ -193,7 +210,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onCloseTask = null, taskDone = false }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -207,6 +224,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   /** An answer sent from here, until the re-read carries it. */
   const [sent, setSent] = useState<AgentActivity | null>(null);
   const [reply, setReply] = useState("");
+  const replyInput = useRef<HTMLTextAreaElement | null>(null);
+  const steerKey = useRef<{ text: string; key: string } | null>(null);
+  const phone = usePhone();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -231,6 +251,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const [retryToken, setRetryToken] = useState(0);
   /** SW-24. The newest handoff note of a task that has no open run. */
   const [idleNote, setIdleNote] = useState<AgentActivity | null>(null);
+  /** CLD-3b: the member took the prompt to claude.ai, and no session claimed the task yet. */
+  // The task of the open hand-off card. A late copy cannot move it to another task.
+  const [handedOffFor, setHandedOffFor] = useState<string | null>(null);
 
   // The newest values, for the poll's closure.
   const runRef = useRef<AgentRun | null>(null);
@@ -271,6 +294,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setSeed(null);
     setEarlier(0);
     setIdleNote(null);
+    setHandedOffFor(null);
     void (async () => {
       try {
         const runs = await agentRunsApi.list(task.id);
@@ -368,6 +392,35 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
   const placesState = useAgentPlaces(enabled === true);
+  // FORGE-10b: the member's own agent on an own machine can stop before it
+  // finished, and the run still reads open. With the flag off, the block asks
+  // nothing. A question or a stop keeps the run, so only a run at work can be one.
+  const seat = run?.connection_id ? placesState.places?.find((p) => p.id === run.connection_id) : undefined;
+  const mayStop =
+    placesState.forgeOn && seat && seat.starts !== "when_open" && run !== null && isRunMember(run, me) &&
+    (run.status === "created" || run.status === "in_progress");
+  const stoppedAgents = useStoppedAgents({
+    connectionId: mayStop ? seat.id : null,
+    runId: run?.id ?? "",
+    actAt: run?.last_agent_activity_at,
+    onReread: placesState.reload,
+    onStarted: async (result) => {
+      const from = run?.id;
+      const next = result.newRunIds[0];
+      if (!from || !next) return;
+      try {
+        const detail = await agentRunsApi.get(next);
+        // The member can be on another task now.
+        if (runRef.current?.id === from) started({ run: detail.run, created: true });
+      } catch {
+        void refresh(from).catch(() => undefined);
+      }
+    },
+  });
+  /** The machine said that this agent is gone, so nothing here may say that it works. */
+  const lost = isStopped(stoppedAgents.read, run?.id);
+  // The pill of the task panel reads this same fact.
+  useRunReport(task.id, lost, onRunStopped);
   const startingNow = useStartingClock(run?.status === "created", run?.created_at);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -394,6 +447,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </AgentBlockFrame>
     </div>
   );
+  // CLD-3b. No run is here to poll, so the card looks for the one that the
+  // cloud session opens with its claim. A new task ends the wait.
+  useHandoffWatch(handedOffFor === task.id, task.id, run?.id ?? null, (found) => {
+    setHandedOffFor(null);
+    started({ run: found, created: false });
+  });
   if (enabled === null) return placeholder;
   if (!enabled) return null;
 
@@ -441,16 +500,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   if (!shownRun) {
     const askUi =
       canAsk && !placesState.none && !placesState.failed ? (
-        placesState.places === null ? (
+        placesState.picker === null ? (
           placeholder
         ) : (
           <AgentAskLine
-            key={seed?.n ?? 0}
+            key={`${task.id}:${seed?.n ?? 0}`}
             taskId={task.id}
             projectId={task.project_id}
             email={me}
-            places={placesState.places}
+            places={placesState.picker}
             onStarted={started}
+            taskNumber={task.task_number}
+            org={access.organization?.id}
+            addPlace={placesState.cloudOn}
+            onHandoff={(on) => setHandedOffFor(on ? task.id : null)}
             initialText={seed?.text}
             startOpen={Boolean(seed)}
             startPicking={seed?.picking}
@@ -676,6 +739,25 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     if (ok) setReply("");
   }
 
+  /** FORGE-STEER: the same box, but a message to the running agent. A retry
+   * of the same words sends the same key, so one message is one row. */
+  async function sendSteer() {
+    const text = reply.trim();
+    if (!text) return;
+    const held = steerKey.current;
+    const key = held && held.text === text ? held.key : newIdempotencyKey();
+    steerKey.current = { text, key };
+    const ok = await write(
+      () => agentRunsApi.steer(shownRunId, steerPayload(text, key)),
+      state ?? "working",
+      "Could not send the message.",
+    );
+    if (ok) {
+      steerKey.current = null;
+      setReply("");
+    }
+  }
+
   async function release() {
     const ok = await write(
       () => agentRunsApi.release(shownRunId),
@@ -725,6 +807,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     <AgentBlockDetails>
       {/* The plan waits here while the agent asks: the question comes first. */}
       {asking ? <AgentRunPlan plan={live.plan} /> : null}
+      {lost && !asking ? <AgentRunPlan plan={live.plan} /> : null}
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -798,6 +881,19 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       </div>
     ) : null;
 
+  const stoppedNode = mayStop ? (
+    <StoppedAgentsView
+      read={stoppedAgents.read}
+      runId={live.id}
+      machineOff={seat.starts === "offline"}
+      busy={stoppedAgents.busy}
+      said={stoppedAgents.said}
+      error={stoppedAgents.error}
+      onStart={(ids) => void stoppedAgents.start(ids)}
+      onReload={stoppedAgents.reload}
+    />
+  ) : null;
+
   const confirms = (
     <>
       <ConfirmDialog
@@ -814,6 +910,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         open={confirmStop}
         title={BLOCK_COPY.stopTitle}
         body={BLOCK_COPY.stopBody(client)}
+        note={stopNote(live, client, placesState.cloudOn, isRunMember(live, me))}
         confirmLabel={BLOCK_COPY.stopConfirm}
         confirmVariant="destructive"
         icon="CircleStop"
@@ -823,6 +920,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       />
     </>
   );
+
+  // FORGE-STEER: the two keys come to the run's own member only, with the flag
+  // on. A missing key draws nothing new.
+  const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
+  const steering = canReply && canSteer(live) && isRunMember(live, me);
+  const lastSteer = steering ? sentSteer(live.steers, live.steer_unread) : null;
+  const openControl = canOpen ? (
+    <AgentOpenSession
+      phone={phone}
+      reach={reachOf(live.reach)}
+      externalLink={live.external_link}
+      onMessage={canReply ? () => replyInput.current?.focus() : undefined}
+    />
+  ) : null;
 
   const stopControl = canStop ? (
     // In the docked panel the control is its icon, with its name as the label
@@ -847,7 +958,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </p>
   ) : null;
 
-  if (blk === "starting") {
+  if (blk === "starting" && !lost) {
     return (
       <>
         <AgentStarting
@@ -861,6 +972,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           strand={strandNode}
           details={details}
         />
+        {stoppedNode}
         {errorLine}
         {confirms}
       </>
@@ -908,66 +1020,93 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   return (
     <>
       <AgentBlockFrame
-        state={blk}
+        state={lost ? "stopped" : blk}
         status={live.status}
-        tone={asking ? "warn" : "plain"}
+        tone={asking || lost ? "warn" : "plain"}
         label={`Agent session of ${client}`}
         foot={
-          canReply ? (
+          canReply && !lost ? (
             <AgentReplyBox
               value={reply}
               onChange={setReply}
-              onSend={() => void sendReply()}
+              onSend={() => void (steering ? sendSteer() : sendReply())}
               busy={busy}
-              label={`Reply to ${client}`}
-              placeholder={BLOCK_COPY.tell}
+              inputRef={replyInput}
+              label={steering ? BLOCK_COPY.message : `Reply to ${client}`}
+              placeholder={steering ? `${BLOCK_COPY.message}\u2026` : BLOCK_COPY.tell}
               sendLabel={BLOCK_COPY.send}
+              maxLength={steering ? STEER_MAX : undefined}
             />
           ) : null
         }
       >
-        <AgentBlockHead
-          icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
-          iconClass={asking ? "text-warning" : "text-primary"}
-          title={
-            asking
-              ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
-              : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
-          }
-          wrap={asking && gone !== null}
-          time={elapsed}
-          end={stopControl}
-          sub={
-            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-              {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
-              {state && state !== "working" && state !== "answered" && !asking ? (
-                <AgentPill
-                  state={state}
-                  size="sm"
-                  clientVia={live.client_via}
-                  memberEmail={live.member_email}
-                  thought={ephemeral}
-                  labels={personLabels}
-                />
-              ) : null}
-            </span>
-          }
-        />
+        {lost ? (
+          // No time, no Stop and no Open: no agent is there.
+          <AgentBlockHead
+            icon="CircleAlert"
+            iconClass="text-warning"
+            title={STOPPED_COPY.one(who)}
+            wrap
+            sub={machine ? BLOCK_COPY.onMachine(machine) : undefined}
+          />
+        ) : (
+          <AgentBlockHead
+            icon={asking ? "CircleHelp" : state === "stopping" ? "CircleStop" : "Bot"}
+            iconClass={asking ? "text-warning" : "text-primary"}
+            title={
+              asking
+                ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
+                : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+            }
+            wrap={asking && gone !== null}
+            time={elapsed}
+            end={
+              openControl || stopControl ? (
+                <>
+                  {openControl}
+                  {stopControl}
+                </>
+              ) : undefined
+            }
+            sub={
+              <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
+                {state && state !== "working" && state !== "answered" && !asking ? (
+                  <AgentPill
+                    state={state}
+                    size="sm"
+                    clientVia={live.client_via}
+                    memberEmail={live.member_email}
+                    thought={ephemeral}
+                    labels={personLabels}
+                  />
+                ) : null}
+              </span>
+            }
+          />
+        )}
 
         {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
-        {pausedLimitOf(live.paused_limit) ? (
+        {pausedLimitOf(live.paused_limit) && !lost ? (
           <div className="flex" data-agent-run-paused="">
             <PausedLimitChip limit={pausedLimitOf(live.paused_limit)} onTask resetsAt={live.paused_resets_at} />
           </div>
         ) : null}
 
         {strandNode}
+        {stoppedNode}
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
-        <SteerNotReadLine value={live.steer_unread} />
+        {lost ? null : <SteerNotReadLine value={live.steer_unread} />}
+
+        {lastSteer && !lost ? (
+          <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
+            {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
+          </p>
+        ) : null}
 
         {/* The newest thought, and the images that the agent put on it. */}
-        {!asking && ephemeral && live.status !== "failed" ? (
+        {!asking && !lost && ephemeral && live.status !== "failed" ? (
           <p
             className="min-w-0 truncate text-xs text-muted-foreground"
             title={ephemeral}
@@ -976,13 +1115,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             <MarkdownBody content={ephemeral} inline />
           </p>
         ) : null}
-        {!asking && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
+        {!asking && !lost && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
           <div data-agent-ephemeral-images="">
             <AgentImageStrip images={lineImages} agentLabel={client} />
           </div>
         ) : null}
 
-        {asking ? null : <AgentRunPlan plan={live.plan} />}
+        {asking || lost ? null : <AgentRunPlan plan={live.plan} />}
 
         {elicitation ? (
           // EA-18b: the answer part is ONE component, shared with the Questions list.

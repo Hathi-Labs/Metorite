@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { blockStateCopy, blockStateKind, pluralOf, type BlockStateInput } from "@/lib/studio/blockState";
+import { blockLoadingLabel, blockStateCopy, blockStateKind, nounOf, pluralOf, type BlockStateInput } from "@/lib/studio/blockState";
 
 const base: BlockStateInput = { loading: false, error: null, forbidden: false, rows: 3, filtersActive: false };
 
@@ -116,5 +116,18 @@ describe("blockStateCopy with the words of one error (L1d D2)", () => {
 
   it("an ended session keeps its own words over the words of the error", () => {
     expect(blockStateCopy("error", { noun: "screen", signedOut: true, errorWords: { message: "M." } }).message).toBe("Your session ended.");
+  });
+});
+
+describe("a block with no noun (task 6603)", () => {
+  it("says items, never undefined", () => {
+    for (const kind of ["empty", "filtered", "error", "not-found", "no-permission"] as const) {
+      const copy = blockStateCopy(kind, {});
+      expect(`${copy.message} ${copy.hint ?? ""}`, kind).not.toContain("undefined");
+    }
+    expect(blockStateCopy("empty", {}).message).toBe("No items yet.");
+    expect(blockLoadingLabel(undefined)).toBe("Loading items");
+    expect(nounOf("  ")).toBe("items");
+    expect(nounOf("claims")).toBe("claims");
   });
 });

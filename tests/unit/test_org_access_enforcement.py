@@ -114,18 +114,6 @@ GATED_ROUTERS: dict[str, set[str]] = {
     # module → route templates deliberately exempt from the feature gate.
     "gateway.routes.whatsapp": {
         "/whatsapp/webhook",
-        "/whatsapp/bridge/ingest",
-        "/whatsapp/bridge/reclassify",
-        "/whatsapp/bridge/labels",
-        "/whatsapp/bridge/avatars",
-        "/whatsapp/bridge/paired",
-        # The bridge posts freshly-fetched profile-picture URLs (W17). Same
-        # X-Bridge-Secret scheme as its siblings; gating it would silently
-        # stop avatar sync, not restrict any member.
-        # The bridge reports voice-call state transitions. Same secret scheme;
-        # it arrives from the Go service with no user session, so gating it
-        # would drop call events rather than restrict anyone.
-        "/whatsapp/bridge/call-event",
     },
     "gateway.routes.email": {
         # The OAuth callback left this set in EM-T1a: it runs behind the
@@ -408,6 +396,15 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "caller only, in the bound tenant, and a signed agent gets 404. The "
             "route takes no member and no org from the request "
             "(`test_setup_status_r8.py`, `test_setup_status_source.py`)."
+        ),
+        "/shell/connect": (
+            "OB-15a. `CONNECT_SURFACES_ORGS` off gives 404, and so does a signed "
+            "agent. Each surface checks its own features through "
+            "`user.can_use_feature`, so a member never sees a row of an app they "
+            "lack, and an org act needs `admin:access:manage`. The answer holds "
+            "states of the caller's own connections and of the org's, never an "
+            "owner or an address. The route takes no member and no org from the "
+            "request (`test_connect_surfaces.py`, `test_connect_surfaces_r8.py`)."
         ),
         "/shell/waiting": (
             "WS-AP AP-1a. `WAITING_ORGS` answers 404 first, and a signed agent "

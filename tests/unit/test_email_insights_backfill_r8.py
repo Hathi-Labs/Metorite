@@ -12,6 +12,8 @@ R7 fences named here:
   run, across mailboxes and batches.
 * ``email-insights-backfill-gate``: a run with the flag off refuses with
   exit 2 and calls nothing. A run with no ``--max-calls`` refuses too.
+* ``email-insights-backfill-text-wait`` (R8, WS-MIQ MIQ-9h): the mail with no
+  text yet is reported, the script ends, and its last line says to run again.
 * ``email-insights-backfill-history`` (R8): the run reads history mail that
   the throttle of the hook leaves out.
 
@@ -31,6 +33,7 @@ import sys
 import uuid
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,6 +42,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from email_ingestion import llm_cap
 from gateway.routes.email import core as email_core
+from sqlalchemy import text
 
 from tests.unit.test_email_insights_job import (  # noqa: F401
     _DB_GATE,
@@ -46,6 +50,7 @@ from tests.unit.test_email_insights_job import (  # noqa: F401
     Model,
     _as_app,
     _box,
+    _choose,
     _facts,
     _message,
     _purge,
@@ -69,6 +74,13 @@ def _load():
 bf = _load()
 
 
+def _only(*aids: str):
+    """The mailboxes of the test, and none of another test."""
+    async def _ids(_org: str) -> list[str]:
+        return list(aids)
+    return _ids
+
+
 class TestTheGate:
     """``email-insights-backfill-gate``."""
 
@@ -89,6 +101,8 @@ class TestTheGate:
         got = bf._cost(1000, 400)
         assert got["screen_calls"] == 1000
         assert got["extraction_calls"] == round(1000 * bf.PASS_RATE + 400 * bf.PASS_RATE)
+        # The body of a mail with a late file is not read again (MIQ-9i).
+        assert bf._cost(1000, 400, 400)["extraction_calls"] == round(1000 * bf.PASS_RATE)
 
 
 @_DB_GATE
@@ -116,6 +130,159 @@ class TestTheEstimate:
             assert "billing@acme.test" not in out
         finally:
             _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+class TestTheMailWithNoText:
+    """``email-insights-backfill-text-wait`` (WS-MIQ MIQ-9h, task 6692)."""
+
+    async def test_it_is_reported_and_the_script_ends(
+        self, promoted, app_engine, ready, monkeypatch, capsys,  # noqa: F811
+    ):
+        import asyncio
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        model = Model(monkeypatch)
+        box, off = _box(p, p.org_b, tag), _box(p, p.org_b, tag)
+        _choose(p.admin_engine, org=p.org_b, aid=off.aid, on=False)
+        for aid in (box.aid, off.aid):
+            _message(p.admin_engine, org=p.org_b, aid=aid, body="", age=timedelta(days=9))
+        # Mail whose text did not come in 14 days has its own number.
+        old = [_message(p.admin_engine, org=p.org_b, aid=a, body="", age=timedelta(days=30))
+               for a in (box.aid, box.aid, off.aid)]
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET synced_at = now() - interval '15 days' "
+                           "WHERE id = ANY(CAST(:ids AS uuid[]))"), {"ids": old})
+        # A skipped mail with no text never gets a read, so it does not wait.
+        _message(p.admin_engine, org=p.org_b, aid=box.aid, body="", folder="sent")
+        ready_mail = _message(p.admin_engine, org=p.org_b, aid=box.aid, age=timedelta(days=9))
+        monkeypatch.setattr(bf, "_account_ids", _only(box.aid, off.aid))
+        monkeypatch.setattr(bf, "_ready", lambda _org: True)
+        again = ("mail(s) wait for their text, and nothing read them. "
+                 "Run this script again when the sync has fetched the text.")
+        lost = ("mail(s) have no text and no file to read after 14 days, "
+                "so Insights could not read them.")
+
+        try:
+            async with _as_app(p, p.org_b):
+                got = await bf._estimate([p.org_b])
+                assert (got["rows"], got["waiting_text"], got["no_text"], got["candidates"],
+                        got["skipped"]) == (7, 2, 3, 1, 1)
+                # The part of the mailbox with Insights off, which no run reads.
+                assert {k: v for k, v in got.items() if k.startswith("off_")} == {
+                    "off_mailboxes": 1, "off_waiting_text": 1, "off_no_text": 1,
+                    "off_candidates": 0}
+                assert model.screens == []
+                capsys.readouterr()
+                async with asyncio.timeout(60):
+                    total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=50)
+            assert total["read"] == total["facts"] == 1
+            assert (total["waiting_text"], total["no_text"]) == (1, 2)
+            assert [str(f["message_id"]) for f in _facts(p.admin_engine, box.aid)] == [ready_mail]
+        finally:
+            _purge(p.admin_engine, tag)
+        for args in (["--estimate"], ["--max-calls", "5"]):
+            for waiting in (0, 3):
+                async def _total(*_a, n=waiting):
+                    return {"rows": 9, "waiting_text": n, "no_text": n}
+                monkeypatch.setattr(bf, "_estimate", _total)
+                monkeypatch.setattr(bf, "_run", _total)
+                capsys.readouterr()
+                assert await asyncio.to_thread(bf.main, ["--org", p.org_b, *args]) == 0
+                lines = capsys.readouterr().out.splitlines()
+                assert lines[0] == f"total: rows=9 waiting_text={waiting} no_text={waiting}"
+                assert lines[1:] == ([f"3 {lost}", f"3 {again}"] if waiting else [])
+
+    async def test_the_estimate_counts_the_late_files(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """MIQ-9i: a mail that the job read, whose file came after that. The
+        estimate counts it, and the run reads it and ends."""
+        from tests.unit.test_email_insights_job import TestTheFiles, att_mod
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        model = Model(monkeypatch)
+        box = _box(p, p.org_b, tag)
+        mid = _message(p.admin_engine, org=p.org_b, aid=box.aid, body="See attached.",
+                       age=timedelta(days=9))
+        with p.admin_engine.begin() as c:
+            c.execute(text("UPDATE email_messages SET insights_at = now() - interval '1 day' "
+                           "WHERE id = CAST(:m AS uuid)"), {"m": mid})
+        fid = TestTheFiles()._file(p.admin_engine, org=p.org_b, mid=mid)
+
+        async def _bytes(db, row, **_kw):
+            return SimpleNamespace(row=row, content=_INVOICE.encode(), stopped=None)
+        monkeypatch.setattr(att_mod, "_bytes_of_row", _bytes)
+        monkeypatch.setattr(bf, "_account_ids", _only(box.aid))
+        try:
+            async with _as_app(p, p.org_b):
+                got = await bf._estimate([p.org_b])
+                assert (got["rows"], got["candidates"], got["files"], got["late"],
+                        got["screen_calls"]) == (1, 1, 1, 1, 1)
+                assert model.screens == []
+                total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=2)
+                assert (await bf._estimate([p.org_b]))["rows"] == 0
+            assert (total["read"], total["calls"], total["facts"]) == (1, 2, 1)
+            [fact] = _facts(p.admin_engine, box.aid)
+            assert str(fact["attachment_id"]) == fid
+        finally:
+            _purge(p.admin_engine, tag)
+
+    async def test_an_estimate_asks_for_no_run_that_reads_nothing(
+        self, promoted, app_engine, ready, monkeypatch, capsys,  # noqa: F811
+    ):
+        """Each mailbox has Insights off. The estimate counts the mail, for the
+        choice of the owner, and it never says to run the script again."""
+        import asyncio
+
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        off = _box(p, p.org_b, tag)
+        _choose(p.admin_engine, org=p.org_b, aid=off.aid, on=False)
+        _message(p.admin_engine, org=p.org_b, aid=off.aid, body="", age=timedelta(days=9))
+        _message(p.admin_engine, org=p.org_b, aid=off.aid, age=timedelta(days=9))
+        monkeypatch.setattr(bf, "_account_ids", _only(off.aid))
+        try:
+            async with _as_app(p, p.org_b):
+                got = await bf._estimate([p.org_b])
+        finally:
+            _purge(p.admin_engine, tag)
+        assert (got["waiting_text"], got["candidates"]) == (1, 1)
+
+        async def _total(*_a):
+            return got
+        monkeypatch.setattr(bf, "_estimate", _total)
+        capsys.readouterr()
+        assert await asyncio.to_thread(bf.main, ["--org", p.org_b, "--estimate"]) == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert lines[1:] == ["Of these, 1 mailbox(es) have Insights off, with 1 "
+                             "candidate(s). No run reads them."]
+
+    async def test_a_run_at_its_cap_counts_no_mailbox_that_is_off(
+        self, promoted, app_engine, ready, monkeypatch,  # noqa: F811
+    ):
+        """The first mailbox uses the calls, so the run opens no other. The
+        mailbox with Insights off adds nothing, because no later run reads it."""
+        p, tag = promoted, uuid.uuid4().hex[:8]
+        Model(monkeypatch)
+        first, on, off = (_box(p, p.org_b, tag) for _ in range(3))
+        _choose(p.admin_engine, org=p.org_b, aid=off.aid, on=False)
+        _message(p.admin_engine, org=p.org_b, aid=first.aid, age=timedelta(days=9))
+        for box in (on, off):
+            _message(p.admin_engine, org=p.org_b, aid=box.aid, body="", age=timedelta(days=9))
+        monkeypatch.setattr(bf, "_account_ids", _only(first.aid, on.aid, off.aid))
+        opened: list[str] = []
+        real = bf._run_mailbox
+
+        async def _spy(acct, **kw):
+            opened.append(acct)
+            return await real(acct, **kw)
+        monkeypatch.setattr(bf, "_run_mailbox", _spy)
+        try:
+            async with _as_app(p, p.org_b):
+                total = await bf._run([p.org_b], batch=10, pause_s=0, max_calls=2)
+        finally:
+            _purge(p.admin_engine, tag)
+        assert (opened, total["calls"], total["waiting_text"]) == ([first.aid], 2, 1)
 
 
 @_DB_GATE

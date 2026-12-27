@@ -295,15 +295,6 @@ export function fromWarning(args: {
   return null;
 }
 
-/** The body after a change of From: the signature of the old mailbox becomes
- *  the signature of the new one, only while the old one is still in the body
- *  unchanged. A body the member edited around it keeps the old text. */
-export function swapSignature(body: string, oldSig: string, newSig: string): string {
-  if (!oldSig || !body.includes(oldSig)) return body;
-  if (!newSig) return body.replace(oldSig, "").replace(/\s+$/, "");
-  return body.replace(oldSig, newSig);
-}
-
 // ── Keep separate (EM-T8g-2, D-EM-28 and D-EM-30) ──────────────────────────
 
 /** A mailbox with the flag of "Keep separate". Absent means "in All inboxes",

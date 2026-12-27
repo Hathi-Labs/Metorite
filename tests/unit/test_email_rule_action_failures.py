@@ -62,19 +62,13 @@ async def _run(db: AsyncMock, taken: list[str], errors: list[dict],
         kw["errors_out"].extend(errors)
         return list(taken)
     fake_apply.seen_pmid = None
-    with patch.object(m, "_apply_rule_actions", fake_apply), \
-         patch.object(m, "_sender_is_a_correspondent",
-                      AsyncMock(return_value=False)), \
-         patch.object(m, "_sender_consistent_for_rule",
-                      AsyncMock(return_value=True)), \
-         patch.object(m, "_ai_confirms_sender_pattern",
-                      AsyncMock(return_value=True)), \
-         patch.object(m, "_upsert_rule_pattern", AsyncMock()) as upsert:
-        await m._apply_and_log_match(
+    with patch.object(m, "_apply_rule_actions", fake_apply):
+        # The match that may teach (EM-T4a-3 item 8). The history, the model
+        # and the write run after the commit, in `learning.learn_sender_pin`.
+        _run.pin = await m._apply_and_log_match(
             db, object(), _row(), {"email": "n@x.com"}, {}, _MATCH, apply,
             "", "", "me@x.com", _ACC, sole_match=True)
     _run.pmid = fake_apply.seen_pmid
-    _run.upsert = upsert
 
 
 def _logged(db: AsyncMock) -> dict:
@@ -107,12 +101,26 @@ async def test_a_missing_current_id_falls_back_to_the_row() -> None:
     assert _run.pmid == "OLD-ID"
 
 
-async def test_the_log_records_the_id_actually_called() -> None:
-    """When the two differ the row was re-keyed mid-run; the history should show
-    what we called, or the next person debugging this chases the wrong id."""
+async def test_the_log_records_the_id_of_the_mail_when_the_rule_ended() -> None:
+    """With no move, that is the id that the run called. Undo calls the
+    provider with it when we no longer hold the mail (EM-T4a-3 PR 4a)."""
     db = _db(current_pmid="NEW-ID")
     await _run(db, taken=["LABEL"], errors=[])
     assert _logged(db)["pmid"] == "NEW-ID"
+
+
+async def test_the_log_records_the_new_id_after_a_move() -> None:
+    """Outlook gives a moved mail a new id, and the old one answers 404. So
+    the id that the run called would be a dead one."""
+    db = _db(current_pmid="NEW-ID")
+    provider = AsyncMock()
+    provider.move_to_folder.return_value = "ID-AFTER-THE-MOVE"
+    match = {"rule": {**_RULE, "actions": [{"type": "ARCHIVE"}]}, "reason": "x"}
+    await m._apply_and_log_match(
+        db, provider, _row(), {"email": "n@x.com"}, {}, match, True,
+        "", "", "me@x.com", _ACC, sole_match=True)
+    provider.move_to_folder.assert_awaited_once_with("NEW-ID", "archive")
+    assert _logged(db)["pmid"] == "ID-AFTER-THE-MOVE"
 
 
 def test_the_id_is_reread_inside_the_apply_branch() -> None:
@@ -165,14 +173,14 @@ async def test_a_failed_run_never_teaches_a_pattern() -> None:
     rule forever, off a mailbox that was never touched."""
     db = _db()
     await _run(db, taken=[], errors=[{"type": "LABEL", "error": "404"}])
-    _run.upsert.assert_not_called()
+    assert _run.pin is None
 
 
 async def test_a_successful_run_still_teaches() -> None:
     """The tightening must not switch auto-learning off."""
     db = _db()
     await _run(db, taken=["LABEL"], errors=[])
-    _run.upsert.assert_called_once()
+    assert _run.pin is not None and _run.pin.message_id == "msg-1"
 
 
 def test_the_learn_gate_reads_the_status_it_just_computed() -> None:
@@ -302,7 +310,7 @@ async def test_a_gone_mail_logs_SKIPPED_and_teaches_nothing() -> None:
     assert row["status"] == "SKIPPED"
     assert row["reason"] == m.GONE_RUN_REASON
     assert "no longer in the mailbox" in row["aerr"]
-    _run.upsert.assert_not_called()
+    assert _run.pin is None
 
 
 def test_the_retry_path_uses_run_status() -> None:

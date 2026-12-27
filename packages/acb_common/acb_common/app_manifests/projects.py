@@ -34,10 +34,10 @@ or C op asks the member for each call (§19.5). No op is a proposal, and no
 op sends.
 
 * Status editing stays off the door. The chat client holds guards that the
-  routes lack: the PST-4 guard of a shared status set, the counts of the
-  preview, and the visibility check of ``copy_from``. The read
-  ``GET .../status-set`` names projects with no visibility check. The
-  registration slice (MCP-G24b) moves each guard to the route first.
+  routes lack: the PST-4 guard of a shared status set, and the counts of the
+  preview. The route itself checks that the member can see ``copy_from``
+  (task 6484), and ``GET .../status-set`` masks a hidden project (task 3885).
+  The registration slice (MCP-G24b) moves each guard to the route first.
 * Template apply stays off the door (EA3-53). An MCP write of a template
   needs a preview and a confirm step, and the apply adds vocabulary to the
   whole space.
@@ -130,12 +130,12 @@ STATUS_GUARD = (
     "door opens it."
 )
 
-#: The chat client shows the preview counts and checks the copy_from project.
+#: The chat client shows the preview counts.
 STATUS_SET_GUARDS = (
-    "The chat client shows the counts of the preview on its card, and it checks "
-    "that the member can see the copy_from project (skill_projects/guarded.py). "
-    "This route does neither. The registration slice (MCP-G24b) adds both before "
-    "the door opens it."
+    "The chat client shows the counts of the preview on its card "
+    "(skill_projects/guarded.py), and this route does not. The route checks that "
+    "the member can see the copy_from project. The registration slice (MCP-G24b) "
+    "adds the counts before the door opens it."
 )
 
 #: SF-7a (task 4380): the GitHub repository of a project.
@@ -144,12 +144,12 @@ REPO_LINK = (
     "integrations:manage. The chat sets it behind one card. No MCP tool does."
 )
 
-#: The status-set read names projects with no visibility check.
+#: The status-set read waits with the rest of status editing.
 STATUS_SET_NAMES = (
-    "The answer names the owner project and the project to inherit from, and "
-    "the route reads them with no visibility check (admin.py, _inherit_target). "
-    "A pinned connection could learn a name outside its pin (D-EA-12). The "
-    "registration slice (MCP-G24b) fixes the read before the door opens it."
+    "The answer names the owner project and the project to inherit from. The "
+    "route masks each one that the caller cannot see (task 3885), so a pinned "
+    "connection learns no name outside its pin (D-EA-12). The registration "
+    "slice (MCP-G24b) decides the door op of status editing."
 )
 
 #: EA3-53: a template write needs a preview and a confirm step.
@@ -343,6 +343,13 @@ _FOCUS_LOG = (
     "(my_day_command_centre.md §9.3). No chat tool reaches it yet. CC-10 adds "
     "the tools, and the door adds nothing before then."
 )
+#: WS-64 PF-2 (task 6577). The guess under the capture box.
+_GUESS = (
+    "WS-64 PF-2: the guess that the capture box shows while a member types "
+    "(one_projects_app.md §9f.5). The chat finds the project itself, through "
+    "projects_tree and find_tasks, and then files the task. An agent names the "
+    "project of its task."
+)
 #: SW-121a: the stand-in record. SW-121c (task 5039) gives the chat its three
 #: tools (one read, and two class C writes with one card each: a stand-in is a
 #: grant, so D169 keeps each write off a held chat). Q24f keeps each route off
@@ -374,6 +381,7 @@ _FORGE_START = (
     "seat, dark behind FORGE_ORGS. FORGE-9 (task 5962) builds the chat twin "
     "and the MCP tools start_job and stop_job. The route refuses an agent caller."
 )
+#: FORGE-10a (task 5963). The recover step of a restarted machine.
 #: FORGE-W8 (task 6065). The seen mark of the board card.
 _RUN_SEEN = (
     "FORGE-W8 (task 6065): a member marks the end of an agent run as seen, so "
@@ -458,6 +466,9 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/nodes/{project_id}/unarchive", "unarchive_project", "C",
               off_door=LATER),
         Route("GET", "/projects/nodes/{project_id}/grants", "project_access", "A", off_door=GRANT),
+        # WS-64 PJM-2: the members and their roles, with the projects above.
+        Route("GET", "/projects/nodes/{project_id}/members", "project_access", "A",
+              off_door=GRANT),
         # RX-1: who can see a project, for the card of a held chat.
         Route("GET", "/projects/nodes/{project_id}/audience", "project_access", "A",
               off_door=GRANT),
@@ -529,16 +540,30 @@ PROJECTS_DOOR = App(
               title="Close an active cycle, with a choice for each task that is not done.",
               plain=PLAIN),
         # ── tasks.py ─────────────────────────────────────────────────────────
-        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True,
+              studio_op="list_tasks", studio_title="List the project tasks that you can see"),
         # MCP-G19a (task 1957): the count read. The chat tool is task 2223.
         Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED, sandbox=True),
         # MCP-G21 (task 2216): the members a task can go to. The chat tool waits.
         Route("GET", "/projects/assignable-members", "assignable_members", "A", off_door=TYPED,
               sandbox=True),
-        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True),
+        Route("GET", "/projects/tasks/{task_id}", "task_detail", "A", off_door=TYPED, sandbox=True,
+              studio_op="get_task", studio_title="Read one project task"),
         # D-OP-10 (OP-7): the subtasks a delete card offers, hidden ones counted.
         Route("GET", "/projects/tasks/{task_id}/subtree", "delete_task", "C", off_door=TASK_DELETE),
-        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True),
+        # BRAIN-8c: no assignee (an `agent:` one starts a run) and no Check from a Studio app.
+        Route("POST", "/projects/tasks", "create_task", "B", off_door=TYPED, sandbox_write=True,
+              studio_write="create_task", studio_write_title="Add a project task",
+              studio_write_keys=("project_id", "title", "description", "importance",
+                                 "estimate_mins", "start_date", "due_at"),
+              studio_write_notes=(
+                  ("project_id", "A project. A space and a folder hold no tasks."),
+                  ("importance", "A whole number from 0 to 3. From 2 up, the task is Important."),
+                  ("estimate_mins", "Minutes, as a whole number from 0."),
+                  ("start_date", "A date as YYYY-MM-DD."),
+                  ("due_at", "A date as YYYY-MM-DD, or a date and a time WITH a zone, for "
+                             "example 2027-01-05T10:00:00+05:30 or the toISOString() of a Date. "
+                             "A time with no zone is refused."))),
         Route("PATCH", "/projects/tasks/{task_id}", "update_task", "B", off_door=TYPED,
               sandbox_write=True),
         Route("POST", "/projects/tasks/{task_id}/move", "move_task", "B", off_door=TYPED,
@@ -667,6 +692,8 @@ PROJECTS_DOOR = App(
         # `my_work` never reads it, and the route answers no row for a person.
         Route("GET", "/projects/agent-work/landing", "land_your_pr", "A", off_door=TYPED),
         Route("GET", "/projects/my/project", "my_work", "A", off_door=LATER, sandbox=True),
+        # WS-64 PJM-3: "My projects | All projects" of the sidebar. A view state.
+        Route("PUT", "/projects/my/scope", "", "X", reason=_SCREEN),
         Route("POST", "/projects/my/project", "", "X", reason=_MY_PROJECT),
         Route("POST", "/projects/my/tasks", "create_personal_task", "B", off_door=LATER,
               sandbox_write=True),
@@ -682,6 +709,8 @@ PROJECTS_DOOR = App(
         Route("GET", "/projects/my/tasks/{task_id}", "my_task", "A", off_door=LATER),
         # WS-64 OP-11 — the Overview of My tasks: counts over the one "mine".
         Route("GET", "/projects/my/summary", "", "X", reason=_MY_SUMMARY),
+        # RSA-2e: the counts, the oldest capture and the old waiting tasks.
+        Route("GET", "/projects/my/health", "my_work", "A", off_door=LATER),
         # WS-39 S6g — My Tasks' purge: the hard delete that finalises a soft
         # delete, and only for a task in the caller's personal tree. A delete is
         # never a chat act, for the reason `DELETE /projects/tasks/{id}` gives.
@@ -750,6 +779,8 @@ PROJECTS_DOOR = App(
         Route("POST", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
         Route("PATCH", "/projects/my/focus-sessions/{session_id}", "", "X", reason=_FOCUS_LOG),
         Route("GET", "/projects/my/focus-sessions", "", "X", reason=_FOCUS_LOG),
+        # ── guess.py (WS-64 PF-2) ────────────────────────────────────────────
+        Route("POST", "/projects/my/guess", "", "X", reason=_GUESS),
         # ── calendar.py · search.py · export.py · delta.py ───────────────────
         Route("GET", "/projects/calendar", "calendar", "A", off_door=LATER, sandbox=True),
         Route("GET", "/projects/search", "find_tasks", "A", off_door=TYPED, sandbox=True),
@@ -989,6 +1020,13 @@ PROJECTS_DOOR = App(
         # the chat tools.
         Route("POST", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
         Route("GET", "/projects/tasks/{task_id}/starts", "", "X", reason=_FORGE_START),
+        # FORGE-10 (task 5963): the agents of an own machine that stopped before
+        # they finished, and the press that starts them again. Dark behind
+        # FORGE_ORGS. The route refuses an agent caller.
+        Route("GET", "/projects/agent-seats/{connection_id}/lost-jobs", "stopped_agents", "A",
+              off_door=LATER),
+        Route("POST", "/projects/agent-seats/{connection_id}/lost-jobs", "restart_agents", "B",
+              off_door=LATER),
         # FORGE-W8 (task 6065): a member marks the end of a run as seen.
         Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It

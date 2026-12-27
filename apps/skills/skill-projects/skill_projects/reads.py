@@ -181,9 +181,17 @@ def _project_line(node: dict[str, Any], level: str = "") -> list[str]:
     return [head, f"  full_id: {node.get('id')}"]
 
 
+def lane_nodes(rows: list[dict[str, Any]]) -> set[str]:
+    """The node to read the lanes of each task from: its root, or its own
+    project when the member cannot see the root (task 6656, B8). The gateway
+    then sends no root id, and the project answers with the same lanes."""
+    nodes = {r.get("root_project_id") or r.get("project_id") for r in rows}
+    return {str(n) for n in nodes if n}
+
+
 async def _status_names(root_ids: set[str]) -> dict[str, str]:
-    """``status_id → name`` for every root on the page. A list read carries
-    ids only, and a member asks for names.
+    """``status_id → name`` for every node of :func:`lane_nodes` on the page. A
+    list read carries ids only, and a member asks for names.
 
     Every root, not the first five (2026-10-14). A page of 50 rows can span
     more roots than that, and a row from a sixth root printed with no status.
@@ -631,9 +639,7 @@ async def list_tasks(  # noqa: C901 - one branch per filter, and one for a chann
     total = int((payload or {}).get("total") or 0)
     if not rows:
         return "No task matches those filters."
-    names = await _status_names(
-        {str(r.get("root_project_id")) for r in rows if r.get("root_project_id")}
-    )
+    names = await _status_names(lane_nodes(rows))
     out = [legend(), f"Tasks ({total} total, showing {len(rows)}, page {params['page']}):"]
     for row in rows:
         out.extend(_task_line(row, names.get(str(row.get("status_id")), "")))
@@ -729,9 +735,7 @@ async def _channel_tasks(pin: Any, params: dict[str, Any]) -> str:
     kept = await _channel_page(pin, base, projects, (page - 1) * size, size)
     if not kept:
         return empty
-    names = await _status_names(
-        {str(r.get("root_project_id")) for r in kept if r.get("root_project_id")}
-    )
+    names = await _status_names(lane_nodes(kept))
     out = [legend(), f"Tasks that this team channel shares, page {page}:"]
     for row in kept:
         out.extend(_task_line(row, names.get(str(row.get("status_id")), "")))
@@ -911,9 +915,7 @@ async def task_detail(task_id: str) -> str:
     change to it. task_id is the `full_id` from a list or a search."""
     tid = uuid_of(task_id, "task_id")
     task = await get(f"/projects/tasks/{tid}")
-    names = await _status_names(
-        {str(task.get("root_project_id"))} if task.get("root_project_id") else set()
-    )
+    names = await _status_names(lane_nodes([task]))
     out = [legend(), f"Task {_number(task)} {data(task.get('title'))}"]
     out.append(f"  full_id: {task.get('id')}")
     out.append(f"  project_id: {task.get('project_id')}")
@@ -1086,21 +1088,75 @@ async def _personal_home(home: list[str]) -> None:
         home.append(f"Personal project {data(mine.get('name'))} · project_id {mine.get('id')}")
 
 
+#: RSA-2e: the lists of My tasks that ``my_work`` reads by disposition, over the
+#: route of the screen, each with its title in the answer.
+_MY_LISTS: dict[str, tuple[str, str]] = {
+    "next": ("NEXT", "My Next list"),
+    "waiting": ("WAITING", "Waiting on other people"),
+    "someday": ("SOMEDAY", "My Someday list"),
+    "reference": ("REFERENCE", "My Reference list"),
+}
+_MY_VIEWS = ("assigned", "inbox", *_MY_LISTS, "archived", "health")
+
+
+async def _my_health() -> str:
+    """RSA-2e: the health of the member's lists (``GET /projects/my/health``)."""
+    facts = (await get("/projects/my/health")) or {}
+    counts = facts.get("counts") or {}
+    # The route counts each task of mine, finished and binned ones too.
+    listed = ", ".join(f"{str(k).lower()} {int(v)}" for k, v in sorted(counts.items())
+                       if str(k).upper() not in ("DONE", "TRASH"))
+    return "\n".join([
+        "The health of my lists:",
+        f"- Open tasks in each list: {listed or 'none'}",
+        f"- Oldest capture in the inbox: {_day(facts.get('oldest_inbox_at')) or 'none'}",
+        f"- Waiting on another person for more than 5 days: {int(facts.get('stale_waiting') or 0)}",
+        "- My projects with no next action: "
+        f"{int(facts.get('projects_without_next_action') or 0)}",
+    ])
+
+
+def _waiting_facts(row: dict[str, Any]) -> list[str]:
+    """RSA-2e: who a waiting task waits on, since when, and the expected day."""
+    who = row.get("waiting_on") or {}
+    name = (who.get("name") or who.get("email")) if isinstance(who, dict) else None
+    out = [f"waiting on {data(name)}"] if name else []
+    for key, label in (("delegated_at", "since"), ("expected_by", "expected by")):
+        day = _day(row.get(key))
+        if day:
+            out.append(f"{label} {day}")
+    return out
+
+
 @_annotate(read_only=True, idempotent=True, open_world=False)
 async def my_work(
-    view: str = "assigned", include_done: bool = False, page: int = 1, untriaged: bool = False
+    view: str = "assigned", include_done: bool = False, page: int = 1, untriaged: bool = False,
+    context: str = "",
 ) -> str:
     """The member's own work. view="assigned" lists tasks assigned to them
     across every project. view="inbox" lists the member's task inbox: only
     what they captured, as the app's inbox shows it. view="archived" lists the
     tasks they archived, across projects (ARC-1), as the Archive chip of My
-    tasks shows them. To bring one back, use unarchive_task. untriaged=true reads the
+    tasks shows them. To bring one back, use unarchive_task. view="next", "waiting",
+    "someday" or "reference" lists that list of My tasks. "waiting" says who each task
+    waits on, and since when: "what am I waiting on?". context="@calls" narrows one of
+    these four or the inbox. view="health" counts each list, and gives the oldest
+    capture, the old waiting tasks and the projects with no next action. untriaged=true reads the
     work assigned to them that they have not planned, with who
     assigned each one. My tasks shows it as New: "what landed on my plate". A ready agent
     task (D170 amendment) is not here. It shows under Next or Someday. The first line is the member's own date and
     zone. Use this for "what is mine?" and for triage. Never for another
     person's work — use list_tasks with assignee for that."""
     which = "inbox" if untriaged else (view or "assigned").strip().lower()
+    if which not in _MY_VIEWS:
+        return f"Unknown view {data(view)}. Use one of: {', '.join(_MY_VIEWS)}."
+    context = context.strip()
+    if context and which not in ("inbox", *_MY_LISTS):
+        # Never a wider list with no word about the filter.
+        return ("context narrows these views only: inbox, "
+                f"{', '.join(_MY_LISTS)}. Call my_work again with one of them.")
+    if which == "health":
+        return await _my_health()
     params: dict[str, Any] = {"page": max(1, int(page or 1)), "page_size": MAX_PAGE}
     home: list[str] = []
     clock = await _clock_line()
@@ -1119,6 +1175,8 @@ async def my_work(
             # D170 (INB-1, 2026-11-03): the inbox is the captures, the rows
             # of INBOX disposition. The app's list reads the same filter.
             params["disposition"] = "INBOX"
+        if context:
+            params["context"] = context
         payload = await get("/projects/my/inbox", params)
         title = "New in My tasks: assigned to me, not planned yet. A ready agent task (D170 amendment) is not here. It shows under Next or Someday." if untriaged else "My task inbox"
         # The personal project is where a private task lives (D53). Named
@@ -1127,6 +1185,14 @@ async def my_work(
         # an empty state, not a failure: the trial showed the model telling
         # the member their inbox "failed to load".
         await _personal_home(home)
+    elif which in _MY_LISTS:
+        # RSA-2e: the four lists of My tasks. The screen asks for deferred rows
+        # too (`VIEW_FLAGS.all`), so a task that waits for its day is listed.
+        params["disposition"], title = _MY_LISTS[which]
+        params["include_deferred"] = True
+        if context:
+            params["context"] = context
+        payload = await get("/projects/my/inbox", params)
     elif which == "archived":
         # ARC-1: the one list route over mine, filed tasks only. The app's
         # Archive chip reads the same two words (`scope`, `archived_only`).
@@ -1141,22 +1207,32 @@ async def my_work(
         title = "Assigned to me"
     rows = (payload or {}).get("rows") or []
     total = int((payload or {}).get("total") or 0)
+    if not rows and context:
+        return "\n".join([*home, f"{title}: nothing with the context {data(context)}. "
+                          "A context holds its @, such as @calls."])
     if not rows:
         return "\n".join([*home, f"{title}: nothing."])
     plans: dict[str, Any] = {}
     labels: dict[str, Any] = {}
-    if which not in ("inbox", "archived"):
+    if which == "assigned":
         rows, plans, labels = await _plan_ordered(rows)
-    names = await _status_names(
-        {str(r.get("root_project_id")) for r in rows if r.get("root_project_id")}
-    )
+    names = await _status_names(lane_nodes(rows))
     out = [legend(), *home, f"{title} ({total} total, showing {len(rows)}):"]
     for row in rows:
         head, ident = _task_line(row, names.get(str(row.get("status_id")), ""))
         overlay: list[str] = []
-        for key in ("disposition", "context", "energy", "deferred_until", "assigned_by"):
+        for key in ("disposition", "context", "energy", "assigned_by"):
+            if key == "disposition" and which in _MY_LISTS:
+                continue  # The title of the list says it.
             if row.get(key):
                 overlay.append(f"{key} {data(row[key])}")
+        if _day(row.get("defer_until")):
+            overlay.append(f"deferred until {_day(row['defer_until'])}")
+        if which == "waiting":
+            overlay += _waiting_facts(row)
+        if which == "next" and row.get("is_mine") is False:
+            # The Next list of the screen holds only tasks assigned to me.
+            overlay.append("not assigned to me, so the Next list of the app leaves it out")
         if overlay:
             head += " · " + " · ".join(overlay)
         out.append(head)
@@ -1409,6 +1485,13 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
         out.append(f"Status set owned by {owner}{verdict}")
         if may is False and status_set.get("edit_refusal"):
             out.append(f"  Gateway said: {data(status_set.get('edit_refusal'))}")
+        if may is False and status_set.get("may_switch") is True:
+            # WS-64 PJM-2: the lanes belong to a space above, and this member
+            # may still give the project a set of its own.
+            out.append(
+                "  The server says you may give this project its own set "
+                "(set_status_set mode=own)."
+            )
     # The server checks a type, tag or field write when the tool runs. No
     # read answers it before, so this read claims nothing either way.
     out.append(
@@ -1423,7 +1506,12 @@ async def vocabulary(project_id: str, task_id: str = "") -> str:
     types = ((await get(f"/projects/nodes/{pid}/types")) or {}).get("rows") or []
     out.append(f"Types ({len(types)}):")
     for t in types:
-        scope = "org-wide" if t.get("project_id") is None else "this project"
+        # Task 6484: a row of a hidden root has no `project_id` either, and
+        # the flag tells it from an org-wide row.
+        if t.get("owner_hidden") is True:
+            scope = "a space or project that is not visible to you"
+        else:
+            scope = "org-wide" if t.get("project_id") is None else "this project"
         epic = " · epic" if t.get("is_epic") else ""
         out.append(f"- {data(t.get('name'))} · {scope}{epic} · id {t.get('id')}")
     tags = ((await get(f"/projects/nodes/{pid}/tags")) or {}).get("rows") or []

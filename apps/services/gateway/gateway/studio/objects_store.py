@@ -76,7 +76,8 @@ them, and the count and the page read it. The statement also checks that
 each field it reads as hot is still hot. If not, the store reads the fields
 again and runs the query once more. The whole call has one deadline. Its
 statements run in a SAVEPOINT, and each gets the time that is left as a LOCAL
-``statement_timeout``. A timeout rolls back the SAVEPOINT only, so the
+``statement_timeout``, never less than :data:`MIN_STATEMENT_MS`. A timeout
+rolls back the SAVEPOINT only, so the
 caller's transaction stays usable, and the old timeout comes back.
 ⚠️ ``v_num`` takes no index condition as the app role, because no ``numeric``
 comparison is LEAKPROOF (``docs/rls_and_indexes.md``). So a number filter
@@ -309,6 +310,14 @@ that the viewer can read. ``test_studio_row_rules.py`` fails each call of
 these eight that passes no viewer. C2d-a: :func:`aggregate_records` takes a REQUIRED
 ``viewer`` too, and it reads what :func:`query_records` reads.
 
+**The sensitive fields (SHARE-2b).** :func:`_build_view` builds each view, from
+the stored levels. ``studio_access.scope_for`` puts a sensitive key that a role
+does not reveal beside its ``hide`` keys, so the rules above bind it too.
+``studio_access.withheld_keys`` names the keys that leave the answer of a viewer
+who has the right, by the surface of the viewer (SHARE-2c). A chat reads
+``[restricted]`` for a restricted value, and a write that sends it is refused. A restricted key takes no filter, sort, group or measure.
+``test_studio_sensitivity_r8.py`` runs each reader on a real Postgres.
+
 **The object options (OPM-1a).** Migration ``studio_append_only`` (562 at
 build) adds ``studio_objects.append_only`` and ``studio_objects.writer``, and
 only the sync of a publish writes them (:func:`_sync_options`).
@@ -342,7 +351,10 @@ comes from the session too.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -367,6 +379,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from acb_common import jsonb_casts, studio_query
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
+    MARK,
+    MAX_ROLES,
+    SURFACE_APP,
+    SURFACE_CHAT,
+    SURFACE_EXPORT,
     AccessChanged,
     AccessError,
     Grant,
@@ -376,15 +393,23 @@ from acb_common.studio_access import (
     blocked_keys,
     check_access_fit,
     close_inputs,
+    holds_mark,
+    marked_keys,
     parse_access,
+    quiet_keys,
     rollup_hidden,
+    rollup_withheld,
     scope_for,
     source_scope,
     stored_access,
     tainted_rules,
     with_formulas,
+    withheld_keys,
 )
 from acb_common.studio_fields import (
+    CORE_BARE_TARGETS,
+    CORE_CRM_TARGETS,
+    CORE_TARGET_ALIASES,
     HISTORY_DECISION,
     HISTORY_VALUES,
     HOT_TEXT_CHARS,
@@ -399,6 +424,8 @@ from acb_common.studio_fields import (
     MAX_RECORD_BYTES_PER_ORG,
     MAX_RECORDS_PER_ORG,
     NAME_PATTERN,
+    NORMAL,
+    RESTRICTED,
     FieldError,
     FieldSpec,
     RecordError,
@@ -407,6 +434,8 @@ from acb_common.studio_fields import (
     autonumber_reset,
     autonumber_text,
     check_can_be_hot,
+    drop_blank_texts,
+    drop_unsaveable_blanks,
     entry_bytes,
     filled_fields,
     hot_value,
@@ -421,10 +450,11 @@ from acb_common.studio_fields import (
     relation_key,
     storable_text,
     stored_field,
+    stored_level,
     title_key_of,
     validate_record,
 )
-from acb_common.studio_flags import num_f8_org
+from acb_common.studio_flags import field_sensitivity_on, num_f8_org, search_meaning_on
 from acb_common.studio_manifest import LOGIC_NAME
 from acb_common.studio_query import Condition, Query, QueryError, parse_query
 from acb_common.studio_rules import (
@@ -481,6 +511,8 @@ from acb_common.studio_rules import (
     rollup_result,
     rule_reads,
     run_formulas,
+    source_reads,
+    states_of,
     stored_rules,
     touched_keys,
     tree_moves,
@@ -488,6 +520,19 @@ from acb_common.studio_rules import (
     with_initial,
     with_rollup_zero,
     without_targets,
+)
+from acb_common.studio_sensitivity import (
+    FieldRead,
+    LevelObject,
+    chat_opened,
+    export_problems,
+    level_problems,
+    opened,
+    package_levels,
+    rank,
+    read_problems,
+    readers,
+    search_problems,
 )
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -616,21 +661,57 @@ _SHARE_OBJECT_SQL = (
     "AND package_id = CAST(:pid AS uuid) FOR KEY SHARE"
 )
 
+#: BRAIN-9c. The object and the key of each field of the app ``a`` that holds a level now, as
+#: one list. It is a part of ``packages_store._COPY_TERMS_SQL``, and it stands here because only
+#: this module names these tables in SQL.
+HELD_LEVELS_SQL = (
+    "(SELECT jsonb_agg(jsonb_build_array(o.name, f.key)) FROM studio_objects o "
+    "JOIN studio_object_fields f ON f.organization_id = o.organization_id AND f.object_id = o.id "
+    "WHERE o.organization_id = a.organization_id AND o.package_id = a.id "
+    f"AND COALESCE(f.spec ->> 'sensitivity', '{NORMAL}') <> '{NORMAL}')"
+)
+
+#: SHARE-2b. The stored level of each sensitive field of the object ``o``, as a
+#: JSON object, or NULL. It is a part of a statement that runs anyway, so an
+#: object with no sensitive field costs no statement more.
+_LEVELS_OF_O = (
+    "(SELECT jsonb_object_agg(f.key, f.spec ->> 'sensitivity') FROM studio_object_fields f "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.object_id = o.id "
+    "AND f.spec ->> 'sensitivity' IS NOT NULL)"
+)
+
+
+def field_levels_sql(package: str, name: str) -> str:
+    """SHARE-2c. The level of EACH field of one object, by key, as one column of a
+    statement that runs anyway. *package* and *name* are SQL of the caller, the
+    package id and the name of the object, and never a value of a request. Read the
+    column with :func:`field_levels`. NULL when the package holds no such object."""
+    return (
+        "(SELECT jsonb_object_agg(lf.key, COALESCE(lf.spec ->> 'sensitivity', "
+        f"'{NORMAL}')) FROM studio_object_fields lf JOIN studio_objects lo "
+        "ON lo.organization_id = lf.organization_id AND lo.id = lf.object_id "
+        f"WHERE lf.organization_id = {_BOUND_ORG} AND lo.package_id = {package} "
+        f"AND lo.name = {name})"
+    )
+
+
 #: C8a. The rules and the grants of one object of the package, and the owner
 #: of the package, in one statement, for a read. No lock. SHARE-1a: the name of
-#: the object, which finds its installed grants.
+#: the object, which finds its installed grants. SHARE-2b: the stored levels.
 _VIEW_SQL = (
-    "SELECT o.constraints, o.access, lower(a.owner_email), o.name FROM studio_objects o "
+    f"SELECT o.constraints, o.access, lower(a.owner_email), o.name, {_LEVELS_OF_O} "
+    "FROM studio_objects o "
     f"JOIN apps a ON a.organization_id = {_BOUND_ORG} AND a.id = o.package_id "
     f"WHERE o.organization_id = {_BOUND_ORG} AND o.id = CAST(:oid AS uuid) "
     "AND o.package_id = CAST(:pid AS uuid)"
 )
 
 #: C8a. The grants of the objects of the package that a roll-up reads, by name.
+#: SHARE-2b: with the stored levels of each one.
 _SOURCE_ACCESS_SQL = (
-    "SELECT name, access, constraints FROM studio_objects "
-    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
-    "AND name = ANY(CAST(:names AS text[]))"
+    f"SELECT o.name, o.access, o.constraints, {_LEVELS_OF_O} FROM studio_objects o "
+    f"WHERE o.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid) "
+    "AND o.name = ANY(CAST(:names AS text[]))"
 )
 
 #: C8a. The grants of one object of the package, for the parent of a line.
@@ -751,6 +832,12 @@ _LIST_FIELDS_SQL = (
     "AND package_id = CAST(:pid AS uuid)) ORDER BY object_id, position, key"
 )
 
+#: BRAIN-9a. The two reads above for a list of packages, for :func:`list_objects_of`.
+_LIST_OBJECTS_OF_SQL = _LIST_OBJECTS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
+_LIST_FIELDS_OF_SQL = _LIST_FIELDS_SQL.replace(
+    "= CAST(:pid AS uuid)", "= ANY(CAST(:pids AS uuid[]))")
+
 _FIELDS_SQL = (
     "SELECT key, type, spec, hot FROM studio_object_fields "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
@@ -770,6 +857,18 @@ _TOUCH_OBJECT_SQL = (
 
 _HAS_RECORDS_SQL = (
     "SELECT EXISTS (SELECT 1 FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid))"
+)
+
+#: SHARE-2a. The org of the session, for the flag of a new level.
+_BOUND_ORG_SQL = f"SELECT CAST({_BOUND_ORG} AS text)"
+
+#: SHARE-2a. Whether an object holds a record or a row of change history. A
+#: deleted record leaves its values in the history, so it counts too.
+_HOLDS_VALUES_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid)) "
+    "OR EXISTS (SELECT 1 FROM studio_record_changes "
     f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid))"
 )
 
@@ -891,6 +990,13 @@ _GET_RECORDS_SQL = (
     f"AND id = ANY(CAST(:rids AS uuid[])) AND {_IN_PACKAGE}"
 )
 _GET_RECORDS_SCOPED_SQL = f"{_GET_RECORDS_SQL} AND {_ACCESS_ROW_SQL}"
+
+#: BRAIN-7. The object and the package of each record id. It reads no value.
+_RECORD_PLACES_SQL = (
+    "SELECT r.id::text, r.object_id::text, o.name, o.package_id::text FROM studio_records r "
+    f"JOIN studio_objects o ON o.organization_id = {_BOUND_ORG} AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.id = ANY(CAST(:rids AS uuid[]))"
+)
 
 #: A batch locks each record that it changes, before its first write.
 _LOCK_RECORD_SQL = _GET_RECORD_SQL + " FOR NO KEY UPDATE"
@@ -1196,13 +1302,18 @@ class Write:
     of an earlier create or update of the parent record. A create of a line
     gets the parent field filled with that id. An update of a line must be a
     line of that parent, and cannot change the parent field. A delete takes
-    no ``parent``."""
+    no ``parent``.
+
+    ``lines`` (SHARE-1f-2) names the lines keys that the save of the record holds.
+    Their values are the linked writes, so ``data`` does not hold them. The rules
+    of the roles refuse a hidden one here, as they refuse each key of ``data``."""
 
     op: str
     object_id: str
     record_id: str | None = None
     data: Mapping[str, Any] | None = None
     parent: int | None = None
+    lines: tuple[str, ...] = ()
 
 
 def _actor(actor: object) -> str:
@@ -1398,6 +1509,9 @@ async def define_object(db: Any, actor: str, *, package_id: str, name: str,
     each org, 60 fields for each object, and the hot budget. Each field spec
     is checked by ``studio_fields.parse_field_spec``. A bare ``to`` passes on
     its shape: the manifest check (A2) knows the other objects.
+
+    ⚠️ Only the sync calls it. It takes the declared level of each field as it
+    is, and :func:`_plan_levels` checks the levels of the package (SHARE-2a).
     """
     who = _actor(actor)
     pid = _uuid(package_id, "package_id")
@@ -1461,6 +1575,9 @@ async def add_field(db: Any, object_id: str, spec: Mapping[str, Any]) -> FieldSp
     backfill. A required field goes only on an object with no records, because
     each record would then break the rule. Raises :class:`FieldKeyTaken`,
     :class:`BudgetExceeded`, or a :class:`FieldError` for a bad spec.
+
+    ⚠️ Only the sync calls it, after :func:`_plan_levels` checked the level of
+    the new field against the package (SHARE-2a).
     """
     oid = _uuid(object_id, "object_id")
     field = parse_field_spec(spec)
@@ -1654,6 +1771,108 @@ async def set_field_options(db: Any, object_id: str, key: str,
     return True
 
 
+_LOWERED = ("Field `{key}` of `{name}` is {old}, and `{name}` holds records or change history. "
+            "Its level cannot go down. Remove `sensitivity` to keep it.")
+
+
+async def set_field_level(db: Any, object_id: str, key: str, level: str) -> bool:
+    """SHARE-2a. Store the *level* of the field *key* of the object *object_id*.
+    ⚠️ Only the sync calls it, after :func:`_plan_levels` checked the
+    package. A raise always passes. A lower level raises :class:`ObjectStoreError`
+    while the object holds a record or change history. The locks are those of
+    :func:`set_field_hot`. Answers False when the bound org holds no such field.
+
+    BRAIN-10a: a level above normal deletes the vectors of the field, with the flag of
+    the search on or off. ⚠️ The delete comes AFTER the update. The update waits for
+    each open :func:`write_record_vector` of the field, and the delete then sees its row."""
+    oid = _uuid(object_id, "object_id")
+    await _lock_org(db)
+    row = (await db.execute(text(_LOCK_OBJECT_SQL), {"oid": oid})).first()
+    current = next((f for f in await _fields(db, oid) if f.key == key), None)
+    if row is None or current is None:
+        return False
+    if rank(level) < rank(current.level) and (
+            await db.execute(text(_HOLDS_VALUES_SQL), {"oid": oid})).scalar_one():
+        raise ObjectStoreError(_LOWERED.format(key=key, name=row[2], old=current.level))
+    if level != current.level:
+        spec = replace(current, sensitivity=level).stored_spec()
+        await db.execute(text(_SET_SPEC_SQL), {
+            "oid": oid, "key": key, "spec": json.dumps(spec, ensure_ascii=False)})
+        await db.execute(text(_TOUCH_OBJECT_SQL), {"oid": oid})
+    if level != NORMAL:
+        await db.execute(text(_DROP_VECTORS_SQL), {"oid": oid, "key": key})
+    return True
+
+
+#: BRAIN-10a. The numbers of one vector, as the column ``studio_record_vectors.embedding``.
+VECTOR_DIMS = 1536
+_DROP_VECTORS_SQL = (
+    f"DELETE FROM studio_record_vectors WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND field_key = :key"
+)
+#: The field row, while its level is normal. A level that this code does not know is not
+#: ``normal``, so it closes the field, as ``studio_fields.stored_level`` does. After a wait
+#: for a raise, Postgres tests the WHERE again on the new row.
+_SHARE_NORMAL_FIELD_SQL = (
+    f"SELECT 1 FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND key = :key "
+    f"AND COALESCE(spec ->> 'sensitivity', '{NORMAL}') = '{NORMAL}' FOR SHARE"
+)
+#: The org row, first. The insert takes this lock for its foreign key. An org purge locks the
+#: org and then its fields, so a write with the field first would close a circle with it.
+_SHARE_ORG_SQL = f"SELECT 1 FROM organization WHERE id = {_BOUND_ORG} FOR KEY SHARE"
+#: SKIP LOCKED: this write holds the field row, so it never waits for a record that a delete
+#: holds. ⚠️ An edit takes a weaker lock, so an open edit stops nothing here: this statement
+#: reads the committed text, and the edit commits its new text after it.
+_PUT_VECTOR_SQL = (
+    "INSERT INTO studio_record_vectors "
+    "(object_id, record_id, field_key, content_md5, embedding, embedded_at) "
+    "SELECT r.object_id, r.id, CAST(:key AS text), CAST(:md5 AS text), "
+    "CAST(:vec AS vector), now() FROM studio_records r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) "
+    "AND r.id = CAST(:rid AS uuid) "
+    "AND md5(r.data ->> CAST(:key AS text)) = CAST(:md5 AS text) FOR KEY SHARE SKIP LOCKED "
+    "ON CONFLICT (organization_id, object_id, record_id, field_key) DO UPDATE SET "
+    "content_md5 = EXCLUDED.content_md5, embedding = EXCLUDED.embedding, "
+    "embedded_at = EXCLUDED.embedded_at, failures = 0, failed_at = NULL RETURNING 1"
+)
+
+
+async def write_record_vector(db: Any, *, object_id: str, record_id: str, key: str,
+                              content_md5: str, embedding: Sequence[float]) -> bool:
+    """BRAIN-10a. Store the finished vector *embedding* of the field *key* of one record.
+    It is the one writer of a vector. It makes no embed call and reads no flag.
+
+    *content_md5* is ``md5(data ->> key)`` of the text that the caller read before the embed.
+    Answers False, and writes nothing, when the field is gone or has a level above normal,
+    or when the record is gone, goes now, or holds another text. The next sweep tries again.
+
+    ⚠️ **True does not mean current.** An edit that is open during this write commits its text
+    after it. A later edit does the same. Only a compare of ``content_md5`` with the md5 of
+    the text of now shows a stale vector, so each reader makes it.
+
+    ⚠️ **The locks, in the order of an org purge.** The org row ``FOR KEY SHARE``, which waits
+    for a delete of the org only. Then the field row ``FOR SHARE``, so a raise of the level
+    waits for this transaction, or this write sees the raise. Each of the two waits has the
+    bound of the org lock, and past it :class:`StoreBusy` ends the caller's transaction. Then
+    the record ``FOR KEY SHARE``, with no wait. So this write waits for a field only while it
+    holds the org row, and a purge of the org locks that row before the field. No publish,
+    migration, record write or purge can deadlock with it. That holds for ONE vector in one
+    transaction, with no lock before it: commit after each call."""
+    oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
+    vec = [float(x) for x in embedding]
+    if len(vec) != VECTOR_DIMS or not all(map(math.isfinite, vec)) or not any(vec):
+        raise ObjectStoreError(f"A vector is {VECTOR_DIMS} finite numbers, and not all are 0.")
+    async with bounded_wait(db, ORG_LOCK_WAIT_MS):
+        if (await db.execute(text(_SHARE_ORG_SQL))).first() is None:
+            return False
+        if (await db.execute(text(_SHARE_NORMAL_FIELD_SQL), {"oid": oid, "key": key})).first() is None:
+            return False
+    return (await db.execute(text(_PUT_VECTOR_SQL), {
+        "oid": oid, "rid": rid, "key": key, "md5": content_md5,
+        "vec": json.dumps(vec)})).first() is not None
+
+
 async def drop_object(db: Any, object_id: str) -> bool:
     """Delete the object *object_id*, with its fields, records and hot rows (by
     cascade). Answers False when the bound org holds no object of the id.
@@ -1747,7 +1966,15 @@ async def set_constraints(db: Any, object_id: str, constraints: Any, *,
         return None
     fields = await _fields(db, oid)
     name = str(locked[2])
-    check_rules_fit(rules, fields, object_name=name, sources=await _rollup_sources(db, pid, rules))
+    sources = await _rollup_sources(db, pid, rules)
+    check_rules_fit(rules, fields, object_name=name, sources=sources)
+    # SHARE-2a: each target holds the level of its inputs already. The access is
+    # out of this check, because the sync writes it last.
+    own = LevelObject(name, [replace(f, sensitivity=f.level) for f in fields], rules, ())
+    around = [LevelObject(s.name, s.fields, s.rules, ()) for s in sources.values()]
+    for problem in level_problems([own, *around]):
+        if problem.object == name:
+            raise ConstraintError(problem.rule, problem.message)
     readers = [(owner, rule) for _, owner, rule in await _package_rollups(db, pid)
                if rule.source == name]
     # C19: the lookups of other objects that read this one, as the roll-ups.
@@ -1798,6 +2025,10 @@ async def set_access(db: Any, object_id: str, access: Any, *,
     lines = (await db.execute(text(_LINES_SQL), {"pid": pid})).all()
     vias = {str(r[3]) for r in lines if r[4] is not None and str(r[4]) == oid}
     check_access_fit(grants, fields, vias)
+    name = str(locked[2])
+    for problem in level_problems([LevelObject(name, fields, (), grants)],
+                                  {(name, via) for via in vias}):
+        raise AccessError("", problem.message)  # SHARE-2a
     return _object(await _write_access(db, oid, pid, grants), fields)
 
 
@@ -1817,6 +2048,8 @@ ACCESS_REFUSED = "access_refused"
 OPTION_CHANGED = "option_changed"
 #: D22b-1. A new field with ``fill`` on an object that the rows hold already.
 FILL_ADDED = "fill_added"
+#: SHARE-2a. The level of a field, or a new ``reveal`` with the flag off.
+SENSITIVITY_REFUSED = "sensitivity_refused"
 
 #: The parts of a field that a sync cannot change. ``hot`` is not one of them.
 _FIELD_ATTRS = (
@@ -1874,11 +2107,21 @@ class SyncResult:
     access_set: tuple[str, ...] = ()
     #: OPM-1a. The objects whose options (``append_only``, ``writer``) changed.
     options_set: tuple[str, ...] = ()
+    #: SHARE-2a. The fields whose stored level changed: the object, the key and the level.
+    levels_set: tuple[tuple[str, str, str], ...] = ()
+    #: SHARE-2c-2. What the publish opens: each new right to a sensitive field (the object, the role and
+    #: the key, ``studio_sensitivity.opened``), and each level that went down (the object, the key, the old
+    #: and the new level).
+    revealed: tuple[tuple[str, str, str], ...] = ()
+    lowered: tuple[tuple[str, str, str, str], ...] = ()
+    #: Task 6886. Each sensitive field that a role now reads in the AI chat too: the object, the role and the
+    #: key (``studio_sensitivity.chat_opened``).
+    chat_readers: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def changed(self) -> bool:
         return bool(self.objects_created or self.fields_added or self.hot_changed or self.rules_set
-                    or self.access_set or self.options_set)
+                    or self.access_set or self.options_set or self.levels_set)
 
 
 @dataclass
@@ -1895,6 +2138,8 @@ class _Item:
     add: list[Mapping[str, Any]] = dc_field(default_factory=list)
     heat: list[tuple[str, bool]] = dc_field(default_factory=list)
     set_rules: bool = False
+    #: BRAIN-10a. The fields of ``search`` that the search by meaning may read, or None.
+    semantic: tuple[str, ...] | None = None
     #: C8a. The grants of the manifest, or None for an open object.
     access: tuple[Grant, ...] | None = None
     set_access: bool = False
@@ -1902,6 +2147,13 @@ class _Item:
     append_only: bool = False
     writer: str | None = None
     set_options: bool = False
+    #: SHARE-2a. The fields whose stored level the sync writes, with the level.
+    levels: list[tuple[str, str]] = dc_field(default_factory=list)
+    #: SHARE-2c-2. The new pairs of a role and a key, and the key, the old and the new level of a lower one.
+    revealed: list[tuple[str, str]] = dc_field(default_factory=list)
+    lowered: list[tuple[str, str, str]] = dc_field(default_factory=list)
+    #: Task 6886. The new pairs of a role and a key of the AI chat.
+    chat: list[tuple[str, str]] = dc_field(default_factory=list)
 
 
 async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
@@ -1912,12 +2164,221 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
+    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+
+
+async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
+    """:func:`list_objects` of each package of *package_ids*, by package id, in two
+    statements for any number of packages (BRAIN-9a). A package with no object in the
+    bound org has no entry. The caller reads each package as its member first."""
+    pids = sorted({_uuid(p, "package_id") for p in package_ids})
+    if not pids:
+        return {}
+    rows = (await db.execute(text(_LIST_OBJECTS_OF_SQL), {"pids": pids})).all()
+    if not rows:
+        return {}
+    out: dict[str, list[StudioObject]] = {}
+    for obj in _with_fields(
+            rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
+        out.setdefault(obj.package_id, []).append(obj)
+    return out
+
+
+def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+    """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    found = (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all()
     for oid, key, kind, spec, hot in found:
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
     return [_object(r, by_object.get(str(r[0]), [])) for r in rows]
+
+
+async def sensitive_keys_of_copy(db: Any, package_id: str, shape: Sequence[Any]
+                                 ) -> dict[str, list[str]]:
+    """The sensitive fields of a copy of the package (STU-MCP S3a, SHARE-2): the
+    keys whose level is not ``normal``, by object id. *shape* holds the object and
+    the field rows of the copy, each ``(kind, object id, row as JSON)``.
+
+    The level of a field starts as the higher one of the copy and of the app of
+    now, so a level that rises after the copy binds too. Then the rules of the
+    COPY raise each target, because the app may have dropped a formula whose
+    values the copy still holds. An unknown level is ``restricted``."""
+    live: dict[str, dict[str, str]] = {}
+    for o in await list_objects(db, package_id):
+        for f in o.fields:
+            if f.level != NORMAL:
+                # By id, and by name for a table that was made again.
+                live.setdefault(o.id, {})[f.key] = f.level
+                live.setdefault(o.name, {})[f.key] = f.level
+    names: dict[str, str] = {}
+    rules: dict[str, Sequence[Rule]] = {}
+    fields: dict[str, list[FieldSpec]] = {}
+    for kind, oid, raw in shape:
+        body = _json(raw)
+        if kind == "object":
+            names[oid], rules[oid] = str(body["name"]), stored_rules(body["constraints"])
+        else:
+            fields.setdefault(oid, []).append(stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])))
+    levels = package_levels([
+        LevelObject(name, [replace(f, sensitivity=max(
+            f.level, live.get(oid, {}).get(f.key, NORMAL), live.get(name, {}).get(f.key, NORMAL),
+            key=rank)) for f in fields.get(oid, [])], rules[oid], ())
+        for oid, name in names.items()])
+    found = {oid: sorted(k for k, level in levels[name].items() if level != NORMAL)
+             for oid, name in names.items()}
+    return {oid: keys for oid, keys in found.items() if keys}
+
+
+@dataclass(frozen=True)
+class MoveGuard:
+    """What a migration may not touch, because an agent cannot see it (STU-MCP S3b,
+    SHARE-2). Each part is by table name, and it comes from the definitions only.
+    So no answer of an import or of a migration tells what a hidden value is."""
+
+    #: The changes of the draft that no migration may make: table, key and text.
+    problems: tuple[tuple[str, str | None, str], ...]
+    #: The sensitive keys.
+    secret: Mapping[str, frozenset[str]]
+    #: The visible keys that a rule reads together with a sensitive one.
+    pinned: Mapping[str, frozenset[str]]
+    #: The tables that lose no record.
+    stay: frozenset[str]
+
+
+_GUARD_FIELD = ("Field `{key}` of `{name}` is sensitive, so this migration cannot change or remove it. The "
+                "member can change it in Studio first.")
+_GUARD_TABLE = "Table `{name}` holds a sensitive field, so this migration cannot remove it."
+_GUARD_RULE = ("Rule `{rule}` of `{name}` is new or changed, and it reads a sensitive field, so this migration "
+               "cannot add it. The member can add it in Studio.")
+_GUARD_FILL = ("Rule `{rule}` of `{name}` is new or changed, and it fills field `{key}`, which is "
+               "sensitive or which a rule reads together with a sensitive field. So this migration "
+               "cannot add it. The member can add it in Studio.")
+_GUARD_PIN = ("A rule reads field `{key}` of `{name}` together with a sensitive field, so this "
+              "migration cannot change its definition. The member can change it in Studio first.")
+#: These two decide nothing in a migration.
+_GUARD_SKIPS = (TIMER, STATE_MACHINE)
+
+
+def move_guard(live: Sequence[StudioObject], objects: Sequence[Any],
+               copied: Mapping[str, Collection[str]]) -> MoveGuard:
+    """The guard of a migration from the *live* objects to the *objects* of the draft.
+    *copied* holds the sensitive keys of the backup by table name. A table that
+    the draft cannot give raises :class:`ObjectsOutOfSync`."""
+    held = {o.name: o for o in live}
+    levels = package_levels([LevelObject(
+        o.name, [replace(f, sensitivity=f.level) for f in o.fields], o.constraints)
+        for o in live])
+    secret = {name: frozenset(copied.get(name, ())) | {
+        k for k, level in levels.get(name, {}).items() if level != NORMAL}
+        for name in {*held, *copied}}
+    draft: dict[str, _Item] = {}
+    problems: list[tuple[str, str | None, str]] = []
+    for entry in objects:
+        found: list[SyncProblem] = []
+        item = _read_entry(entry, found, _held_of(
+            held.get(entry.get("name")) if isinstance(entry, Mapping) else None))
+        if item is None:
+            raise ObjectsOutOfSync(found)
+        draft[item.name] = item
+    for name, keys in sorted(secret.items()):
+        if not keys or name not in held:
+            continue
+        if name not in draft:
+            problems.append((name, None, _GUARD_TABLE.format(name=name)))
+            continue
+        now = {f.key: f for f in held[name].fields}
+        then = {f.key: f for f in draft[name].fields}
+        problems += [(name, k, _GUARD_FIELD.format(name=name, key=k)) for k in sorted(keys & set(now))
+                     if k not in then or set(_changed_attrs(now[k], then[k])) - {"label"}]
+    old_forms = {o.name: {_rule_form(r) for r in o.constraints} for o in live}
+    fresh = [(name, r) for name, item in draft.items() for r in item.rules
+             if _rule_form(r) not in old_forms.get(name, ()) and r.kind not in _GUARD_SKIPS]
+    pinned = _pinned([*((o.name, r) for o in live for r in o.constraints), *fresh], secret)
+    none: frozenset[str] = frozenset()
+    for name, r in fresh:
+        closed = secret.get(name, none) | pinned.get(name, none)
+        if _reads_hidden(name, r, secret):
+            problems.append((name, None, _GUARD_RULE.format(name=name, rule=r.name)))
+        elif r.kind in _FILLS and str(r.target) in closed:
+            problems.append((name, str(r.target), _GUARD_FILL.format(
+                name=name, rule=r.name, key=r.target)))
+    for name, keys in sorted(pinned.items()):
+        if name in held and name in draft:
+            now = {f.key: f for f in held[name].fields}
+            problems += [(name, f.key, _GUARD_PIN.format(name=name, key=f.key))
+                         for f in draft[name].fields if f.key in keys and f.key in now
+                         and set(_changed_attrs(now[f.key], f)) - {"label"}]
+    aimed = {str(f.to) for o in live for f in o.fields
+             if f.type == "relation" and f.key in secret[o.name]}
+    return MoveGuard(tuple(problems), secret, pinned, frozenset(
+        {n for n, keys in secret.items() if keys} | set(pinned) | aimed))
+
+
+#: The rules that write their target.
+_FILLS = (FORMULA, ROLLUP, LOOKUP)
+#: The most bytes that the kept hidden values of a record count for, in
+#: :func:`check_move_size` and in :func:`_record_text`: half of the record cap.
+_HIDDEN_ROOM = MAX_RECORD_BYTES // 2
+#: SHARE-1h. A hidden field with a bound of at most this counts at its bound, so
+#: its value and its absence never show. A larger one counts in steps
+#: (:func:`_kept_bytes`).
+_SMALL_FIELD = 4_096
+_HIDDEN_STEP = 1_024
+
+
+def _reads_hidden(name: str, rule: Rule, secret: Mapping[str, frozenset[str]]) -> bool:
+    """True when *rule* of the table *name* reads a sensitive key, in that table or
+    in its source."""
+    none: frozenset[str] = frozenset()
+    return bool(rule_reads(rule) & secret.get(name, none)) or (
+        rule.source is not None
+        and bool(set(source_reads(rule)) & secret.get(str(rule.source), none)))
+
+
+def _pinned(rules: Sequence[tuple[str, Rule]],
+            secret: Mapping[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+    """The visible keys whose value could test a hidden one: each key that a rule
+    reads beside a sensitive key, in its table and in its source. Then each
+    input of a rule that fills one of these keys, also in another table."""
+    none: frozenset[str] = frozenset()
+
+    def reads(name: str, r: Rule) -> list[tuple[str, str]]:
+        return [*((name, k) for k in rule_reads(r)),
+                *((str(r.source), k) for k in (source_reads(r) if r.source is not None else ()))]
+
+    todo = [node for name, r in rules
+            if r.kind not in _GUARD_SKIPS and _reads_hidden(name, r, secret)
+            for node in reads(name, r)]
+    seen: set[tuple[str, str]] = set()
+    while todo:
+        node = todo.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        for name, r in rules:
+            if r.kind in _FILLS and (name, str(r.target)) == node:
+                todo += reads(name, r)
+    out: dict[str, set[str]] = {}
+    for name, key in seen:
+        if key not in secret.get(name, none):
+            out.setdefault(name, set()).add(key)
+    return {name: frozenset(keys) for name, keys in out.items()}
+
+
+def check_move_size(fields: Sequence[FieldSpec], secret: Collection[str],
+                    data: Mapping[str, Any], before: Mapping[str, Any]) -> None:
+    """The record cap for the visible *data* of a record that keeps its hidden
+    values, as :func:`_record_text` decides it. *before* is the stored record. A
+    hidden value counts at the largest size of its field, and never at its real
+    size, so the answer does not tell that size. The room of the hidden values is
+    at most half of the cap, or a sensitive long text would stop each change.
+    So the real cap decides only for a hidden value above that half."""
+    known = sum(entry_bytes(k, v) for k, v in data.items())
+    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in secret)
+    most = sum(max_entry_bytes(f) for f in fields if f.key in secret)
+    if known + min(most, max(MAX_RECORD_BYTES - seen, 0), _HIDDEN_ROOM) > MAX_RECORD_BYTES:
+        raise RecordError(_SIZE_TEXT)
 
 
 def _rules_json(rules: Sequence[Rule]) -> str:
@@ -1971,7 +2432,89 @@ def _read_entry(entry: Any, problems: list[SyncProblem],
         problems.append(SyncProblem(STORE_REFUSED, clean, message=str(exc)))
         return None
     return _Item(clean, label, raw_fields, fields, raw_rules, rules, access=access,
-                 append_only=append_only, writer=writer)
+                 append_only=append_only, writer=writer, semantic=_semantic_keys(entry))
+
+
+def _semantic_keys(entry: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """BRAIN-10a. The keys of ``search.fields`` of one object, or None with no ``search``.
+    A2 owns the shape. A ``search`` of another shape still counts, so the flag refuses it."""
+    search = entry.get("search")
+    if search is None:
+        return None
+    keys = search.get("fields") if isinstance(search, Mapping) else None
+    return tuple(k for k in (keys if isinstance(keys, list) else ()) if isinstance(k, str))
+
+
+def manifest_object(entry: Mapping[str, Any], stored: StudioObject | None
+                    ) -> tuple[list[FieldSpec], tuple[Rule, ...]]:
+    """The fields of one object of a manifest, and its rules (STU-MCP S3b). *stored* is the live object of that name, or None. It reads the
+    entry as the sync of a publish does, and it raises :class:`ObjectsOutOfSync`."""
+    problems: list[SyncProblem] = []
+    item = _read_entry(entry, problems, _held_of(stored))
+    if item is None:
+        raise ObjectsOutOfSync(problems)
+    return item.fields, tuple(item.rules)
+
+
+def computed_targets(rules: Sequence[Rule]) -> frozenset[str]:
+    """The keys that a rule of *rules* computes."""
+    return frozenset(str(r.target) for r in rules if r.kind in (FORMULA, ROLLUP, LOOKUP))
+
+
+#: The two refusals of :func:`start_states`. Neither names a value.
+STATE_BLANK = "Field `{key}` holds the state of the record, so it cannot be empty."
+STATE_UNKNOWN = "Field `{key}` takes one of the states that rule `{rule}` declares."
+
+
+def start_states(rules: Sequence[Rule], data: Mapping[str, Any],
+                 before: Mapping[str, Any] | None, hidden: Collection[str]) -> dict[str, Any]:
+    """*data* of a record that a migration sends, with the first state of each
+    machine that it leaves blank, as a create gets it. Without a state, no move of
+    the record ever passes :func:`check_move`. A record may go from one state to
+    any other, because a migration is no move. It may not lose its state.
+
+    *before* is the record in this same table, or None. A key of *hidden* of such a
+    record keeps its value, and nothing here depends on it. The caller puts the
+    sensitive keys and the pinned keys there (:class:`MoveGuard`)."""
+    out = dict(data)
+    for rule in rules:
+        if rule.kind != STATE_MACHINE or (before is not None and rule.field in hidden):
+            continue
+        key = str(rule.field)
+        if is_blank(out.get(key)):
+            if before is not None and not is_blank(before.get(key)):
+                raise FieldError(key, STATE_BLANK.format(key=key))
+            out[key] = rule.initial
+        elif (out[key] != (before or {}).get(key)
+              and not (isinstance(out[key], str) and out[key] in states_of(rule))):
+            raise FieldError(key, STATE_UNKNOWN.format(key=key, rule=rule.name))
+    return out
+
+
+def one_of_each_file(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                     before: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Task 6735. The checked record *data* with each file of a ``many`` file field once, in the order of its
+    first place. A list that held one file twice showed one file as two, and a remove by id took out both.
+
+    ``validate_record`` ran first, so each id is in its one form. A value equal to the stored one of *before*
+    stays: a double that is stored already is no change, so no access rule and no history row reads one. The
+    card of an ask counts the files in the same way (``invoke._canon_file_ids``)."""
+    out = dict(data)
+    for f in fields:
+        value = out.get(f.key)
+        if f.type == "file" and f.many and isinstance(value, list) and value != (before or {}).get(f.key):
+            out[f.key] = list({v["id"]: v for v in value}.values())
+    return out
+
+
+def check_file_counts(fields: Sequence[FieldSpec], data: Mapping[str, Any],
+                      before: Mapping[str, Any] | None) -> None:
+    """STU-FILE Q5 for a migration: the cap of a ``many`` file field, as a record
+    write holds it (:func:`_file_moves`). A value that stays may keep its files."""
+    for f in fields:
+        if (f.type == "file" and data.get(f.key) != (before or {}).get(f.key)
+                and len(_file_ids(data.get(f.key))) > MAX_FILES_PER_FIELD):
+            raise FieldError(f.key, _TOO_MANY_FILES.format(key=f.key, n=MAX_FILES_PER_FIELD))
 
 
 def _check_options(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
@@ -1993,6 +2536,17 @@ def _logic_name(value: Any, what: str) -> str | None:
             f"{what} is the name of a logic module: lower-case letters, digits and _, "
             "a letter first, at most 48.")
     return value
+
+
+def _changed_attrs(cur: FieldSpec, spec: FieldSpec) -> list[str]:
+    """The attributes of a stored field that *spec* changes. The level and ``hot``
+    are not in it, because the sync writes both."""
+    changed = [a for a in _FIELD_ATTRS if getattr(cur, a) != getattr(spec, a)]
+    if cur.type == spec.type == "autonumber":
+        # C15a. The three are read as the store reads them, so an unset pad or
+        # reset equals its default and an unchanged manifest is no change.
+        changed += [a for a, read in _AUTONUMBER_ATTRS if read(cur) != read(spec)]
+    return changed
 
 
 async def _plan_fields(db: Any, item: _Item, row: StudioObject,
@@ -2024,12 +2578,7 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
                     continue
             item.add.append(raw)
             continue
-        changed = [a for a in _FIELD_ATTRS if getattr(cur, a) != getattr(spec, a)]
-        if cur.type == spec.type == "autonumber":
-            # C15a. The three are read as the store reads them, so an unset pad or
-            # reset equals its default and an unchanged manifest is no change.
-            changed += [a for a, read in _AUTONUMBER_ATTRS
-                        if read(cur) != read(spec)]
+        changed = _changed_attrs(cur, spec)
         if changed and set(changed) <= {a for a, _ in _AUTONUMBER_ATTRS}:
             problems.append(SyncProblem(
                 FIELD_CHANGED, item.name, field=spec.key,
@@ -2055,9 +2604,12 @@ async def _plan_fields(db: Any, item: _Item, row: StudioObject,
 
 
 async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[Any],
-                     keep: Collection[str] = ()) -> tuple[list[_Item], list[SyncProblem]]:
+                     keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
+                     held: Collection[str] = (), exports: object = None,
+                     ) -> tuple[list[_Item], list[SyncProblem]]:
     """The whole plan, from reads only. A problem in the list means no write.
-    *keep* names stored objects that the plan does not touch."""
+    *keep* names stored objects that the plan does not touch. *exports* is the
+    ``exports`` list of the manifest (BRAIN-9a)."""
     problems: list[SyncProblem] = []
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
@@ -2079,6 +2631,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
             _plan_options(item, item.row, problems)
         _plan_rollup_parent(item, problems)
         items.append(item)
+    await _plan_levels(db, items, problems, reads, held, exports)
     kept = {i.name for i in items}
     for row in rows:
         if (row.name not in kept and row.name not in keep
@@ -2088,6 +2641,100 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
                 message=f"Object `{row.name}` is not in the manifest. A published object "
                 "cannot go yet."))
     return items, problems
+
+
+async def _plan_levels(db: Any, items: Sequence[_Item], problems: list[SyncProblem],
+                       reads: Sequence[FieldRead] = (), held: Collection[str] = (),
+                       exports: object = None) -> None:
+    """SHARE-2a. The plan of the levels of the package.
+
+    A field that declares no level keeps the stored one, also when an older
+    manifest never held it. So the stored level wins, and the publish passes. A
+    declared level that is not the stored one is new, and a new ``reveal`` is a
+    pair of a role and a key that the stored grants do not hold. Each needs the
+    flag of the bound org. A lower level needs an object with no record and no
+    change history. ``studio_sensitivity`` then gives the level of each computed
+    field and the other refusals. An object with no level costs no statement.
+
+    The taint also reads the stored rules, because a target still holds the
+    values of a rule that this publish drops. An object with no record and no
+    history holds no such value, so its dropped rules do not count (SHARE-2b).
+    One read tells it, and only in a package with a level. A rule that an
+    earlier publish dropped is not covered.
+
+    BRAIN-9a: an export of a field with a level is refused too, so a stored level
+    that the manifest leaves out keeps the field away from the other apps.
+
+    *reads* are the reads of the views (``studio_sensitivity.field_reads``). None may
+    filter, sort, group or measure a ``restricted`` field, also when only the
+    stored level says so (SHARE-2c-2).
+
+    BRAIN-10a: each ``search`` of an object needs ``STUDIO_SEARCH_MEANING_ORGS``, also when
+    an earlier version had it. No field of it may have a level, declared, computed or stored.
+
+    *held* names the objects whose records a migration lifted before the sync (STU-MCP
+    S3b). Such an object holds values, although its table is empty now."""
+    def refuse(name: str, key: str, message: str) -> None:
+        problems.append(SyncProblem(SENSITIVITY_REFUSED, name, field=key, message=message))
+
+    async def holds_values(row: StudioObject) -> bool:
+        return row.name in held or bool(
+            (await db.execute(text(_HOLDS_VALUES_SQL), {"oid": row.id})).scalar_one())
+
+    leveled = any(f.level != NORMAL for it in items
+                  for f in (*it.fields, *(it.row.fields if it.row is not None else ())))
+    # An object of `keep` is not in *items*. It was checked alone when it was made,
+    # so no formula, roll-up or lookup joins it to an object of this package.
+    objects: list[LevelObject] = []
+    for it in items:
+        stored = {f.key: f.level for f in it.row.fields} if it.row is not None else {}
+        was = it.row.constraints if it.row is not None else ()
+        if (leveled and it.row is not None
+                and any(r.kind in (FORMULA, ROLLUP, LOOKUP) and r not in it.rules for r in was)
+                and not await holds_values(it.row)):
+            was = ()
+        objects.append(LevelObject(it.name, it.fields, it.rules, it.access, stored, was))
+        fresh = [f for f in it.fields
+                 if f.sensitivity is not None and f.sensitivity != stored.get(f.key, NORMAL)]
+        had = {(g.role, k) for g in (it.row.access or () if it.row is not None else ())
+                for k in g.reveal}
+        shown = [k for g in it.access or () for k in g.reveal if (g.role, k) not in had]
+        if (fresh or shown) and not field_sensitivity_on(
+                (await db.execute(text(_BOUND_ORG_SQL))).scalar_one()):
+            for part, keys in (("sensitivity", [f.key for f in fresh]), ("reveal", shown)):
+                for key in keys:
+                    refuse(it.name, key, f"Your organization cannot use `{part}` yet. "
+                           f"Remove `{part}` of field `{key}` of `{it.name}`.")
+        lower = [f for f in fresh if rank(f.level) < rank(stored.get(f.key, NORMAL))]
+        if lower and it.row is not None and await holds_values(it.row):
+            for f in lower:
+                refuse(it.name, f.key, _LOWERED.format(
+                    key=f.key, name=it.name, old=stored[f.key]))
+    semantic = {it.name: it.semantic for it in items if it.semantic is not None}
+    if semantic and not search_meaning_on((await db.execute(text(_BOUND_ORG_SQL))).scalar_one()):
+        problems.extend(SyncProblem(
+            SENSITIVITY_REFUSED, name, message="Your organization cannot use `search` of an object "
+            f"yet. Remove `search` of `{name}`.") for name in semantic)
+    for problem in (*level_problems(objects), *export_problems(objects, exports),
+                    *search_problems(objects, semantic)):
+        refuse(problem.object, problem.field, problem.message)
+    levels = package_levels(objects)
+    for read, said in read_problems(reads, levels):
+        refuse(read.object, read.field, f"{said} It is at `{read.path}`.")
+    # The rights before and after, not the text of the grants: an object that turns open, or a `hide` that
+    # goes, opens a field too, and a computed field with it.
+    old = [LevelObject(it.name, (), it.row.constraints, it.row.access) for it in items if it.row is not None]
+    stored_levels = {o.name: o.stored for o in objects}
+    before, after = readers(old, stored_levels), readers(objects, levels)
+    chat = chat_opened(old, stored_levels, objects, levels)
+    for it, obj in zip(items, objects, strict=True):
+        # A new field takes its declared level from `define_object` or `add_field`.
+        it.levels = [(f.key, levels[it.name][f.key]) for f in it.fields
+                     if levels[it.name][f.key] != obj.stored.get(f.key, f.level)]
+        it.lowered = [(k, obj.stored[k], level) for k, level in it.levels
+                      if rank(level) < rank(obj.stored.get(k, NORMAL))]
+        it.revealed = opened(before.get(it.name, set()), after[it.name])
+        it.chat = chat[it.name]
 
 
 #: The two kinds of a sync problem that remove a published part (G17 routes).
@@ -2159,6 +2806,7 @@ class _Done:
     ruled: list[str] = dc_field(default_factory=list)
     accessed: list[str] = dc_field(default_factory=list)
     optioned: list[str] = dc_field(default_factory=list)
+    levelled: list[tuple[str, str, str]] = dc_field(default_factory=list)
 
 
 async def _sync_new_objects(db: Any, who: str, pid: str, items: Sequence[_Item],
@@ -2197,6 +2845,17 @@ async def _sync_new_fields(db: Any, items: Sequence[_Item], done: _Done) -> None
             if await add_field(db, done.ids[it.name], raw) is None:
                 raise ObjectStoreError("The object is gone.")
             done.added.append((it.name, str(raw["key"])))
+
+
+async def _sync_levels(db: Any, items: Sequence[_Item], done: _Done) -> None:
+    """SHARE-2a. The levels of :func:`_plan_levels`. It runs after each new field
+    is in place, and before a field turns hot, a rule lands or a grant lands."""
+    for it in items:
+        for key, level in it.levels:
+            done.where, done.field = it.name, key
+            if not await set_field_level(db, done.ids[it.name], key, level):
+                raise ObjectStoreError("The object is gone.")
+            done.levelled.append((it.name, key, level))
 
 
 async def _flip(db: Any, it: _Item, done: _Done, key: str, hot: bool) -> None:
@@ -2314,6 +2973,7 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             await _sync_new_objects(db, who, pid, items, done)
             await _sync_options(db, pid, items, done)
             await _sync_new_fields(db, items, done)
+            await _sync_levels(db, items, done)
             await _sync_heat(db, items, done, hot=True)
             await _sync_rules_full(db, pid, items, done, first)
             await _sync_access_full(db, pid, items, done)
@@ -2335,11 +2995,16 @@ async def _apply_sync(db: Any, who: str, pid: str, items: Sequence[_Item]) -> Sy
             budget=isinstance(exc, BudgetExceeded))]) from None
     return SyncResult(
         tuple(done.created), tuple(done.added), tuple(done.heated), tuple(done.ruled),
-        tuple(done.accessed), tuple(done.optioned))
+        tuple(done.accessed), tuple(done.optioned), tuple(done.levelled),
+        tuple((it.name, role, key) for it in items for role, key in it.revealed),
+        tuple((it.name, *row) for it in items for row in it.lowered),
+        tuple((it.name, role, key) for it in items for role, key in it.chat))
 
 
 async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequence[Any],
-                       keep: Collection[str] = ()) -> SyncResult | None:
+                       keep: Collection[str] = (), reads: Sequence[FieldRead] = (),
+                       held: Collection[str] = (), exports: object = None,
+                       ) -> SyncResult | None:
     """Bring the stored objects of the package *package_id* to the list
     *objects*, the ``objects`` of one manifest (STU-A5, ``ai_studio.md`` §14).
 
@@ -2358,7 +3023,8 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     ``options``, ``to``, ``required`` or label), a new required field on an
     object with records, a refusal of a store call, rules included, and an
     append-only object that the manifest turns back (``option_changed``,
-    OPM-1a). An object is never dropped, so an append-only object keeps its
+    OPM-1a), or a level that the package refuses (:func:`_plan_levels`,
+    SHARE-2a). An object is never dropped, so an append-only object keeps its
     records. A problem raises :class:`ObjectsOutOfSync` with the list, and the write phase
     runs in a SAVEPOINT, so no part of it stays. Records are never rewritten.
 
@@ -2366,6 +3032,11 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     *objects* does not hold. ``packages_store._sync_system`` passes the objects
     that an org made in a system package (CRX-1a), so a rule of a field that a
     later release makes stricter never refuses a stored one of them.
+
+    *exports* is the ``exports`` list of the same manifest (BRAIN-9a). The sync
+    stores nothing of it. It refuses an export of a field with a level.
+    *reads* are the reads of the views of the same manifest, and *held* names the objects
+    whose records the caller lifted in this transaction, both for :func:`_plan_levels`.
 
     Answers None when the bound org holds no Studio package of the id, and the
     :class:`SyncResult` otherwise. It raises :class:`StoreBusy` when the org
@@ -2385,7 +3056,7 @@ async def sync_objects(db: Any, actor: str, *, package_id: str, objects: Sequenc
     if (await db.execute(text(_PACKAGE_SQL), {"pid": pid})).first() is None:
         return None
     rows = await list_objects(db, pid)
-    items, problems = await _plan_sync(db, rows, objects, keep)
+    items, problems = await _plan_sync(db, rows, objects, keep, reads, held, exports)
     if problems:
         raise ObjectsOutOfSync(problems)
     return await _apply_sync(db, who, pid, items)
@@ -2695,42 +3366,119 @@ class _View:
     #: C4a-2. True when the viewer is the owner of the package, from the
     #: ``apps`` row. ``scope.open`` is True for an open object too.
     owner: bool = False
+    #: SHARE-2b. The keys whose value leaves the answer of a viewer who has the
+    #: right to it (``studio_access.withheld_keys``). They never sit behind
+    #: ``scope.open``, and they never decide a write.
+    withheld: frozenset[str] = frozenset()
+    #: SHARE-2b. The restricted keys. Each query on one is refused to each
+    #: viewer, the owner too (:func:`_refuse_query_key`).
+    restricted: frozenset[str] = frozenset()
+    #: SHARE-2c. The withheld keys that read :data:`MARK` (``studio_access.marked_keys``).
+    marked: frozenset[str] = frozenset()
 
     def hidden(self, data: Mapping[str, Any]) -> frozenset[str]:
         """The keys hidden on the record *data*, with each formula that reads one."""
-        if self.scope.open and not self.tainted:
+        if self.scope.open and not self.tainted and not self.withheld:
             return frozenset()
-        return with_formulas(self.scope.hidden_for(data) | self.tainted, self.rules)
+        return with_formulas(
+            self.scope.hidden_for(data) | self.tainted | self.withheld, self.rules)
 
     def maybe_hidden(self) -> frozenset[str]:
-        """The keys that a filter, a sort and a write refuse."""
+        """The keys that a filter and a sort refuse, and that no answer promises."""
+        return with_formulas(
+            self.scope.maybe_hidden() | self.tainted | self.withheld, self.rules)
+
+    def no_right(self) -> frozenset[str]:
+        """SHARE-2b. :meth:`maybe_hidden` by the right alone. It decides a write:
+        a value that only the surface withholds blocks none."""
         return with_formulas(self.scope.maybe_hidden() | self.tainted, self.rules)
 
+    def no_right_on(self, data: Mapping[str, Any]) -> frozenset[str]:
+        """SHARE-2b. :meth:`hidden` by the right alone, on the record *data*. It
+        decides a write, as :meth:`no_right` does."""
+        return with_formulas(self.scope.hidden_for(data) | self.tainted, self.rules)
+
     def shown(self, record: Record) -> Record:
-        """*record* with each hidden key gone."""
+        """*record* with each hidden key gone. SHARE-2c: a restricted value that
+        the viewer has the right to reads :data:`MARK` on ``chat``."""
         hidden = self.hidden(record.data)
         if not hidden:
             return record
-        return replace(record, data={k: v for k, v in record.data.items() if k not in hidden})
+        marks = self.marked and self.marked - self.no_right_on(record.data)
+        return replace(record, data={k: _mark(v) if k in marks else v
+                                     for k, v in record.data.items()
+                                     if k not in hidden or k in marks})
+
+    def page_keys(self, rec: Record | None) -> tuple[frozenset[str], frozenset[str]]:
+        """The keys that the history of *rec* hides, and the keys that it marks
+        (SHARE-2c). *rec* is None for a deleted record."""
+        hidden, denied = self.maybe_hidden(), self.no_right()
+        if rec is not None:
+            hidden, denied = hidden | self.hidden(rec.data), denied | self.no_right_on(rec.data)
+        marks = self.marked - denied
+        return hidden - marks, marks
 
 
-async def _tainted(db: Any, pid: str, rules: Sequence[Rule], viewer: Viewer,
-                   owner: bool) -> frozenset[str]:
+def _mark(value: Any) -> Any:
+    """SHARE-2c. What a chat reads for a restricted *value*. No value stays none."""
+    return None if value is None else MARK
+
+
+def _levels(raw: Any) -> dict[str, str]:
+    """SHARE-2b. The level of each sensitive field of the column
+    :data:`_LEVELS_OF_O`. A level that this code does not know is
+    ``restricted``, and ``normal`` is left out."""
+    return {str(k): level for k, v in (_json(raw) or {}).items()
+            if (level := stored_level(v)) is not None}
+
+
+def field_levels(raw: Any) -> dict[str, str]:
+    """SHARE-2c. The level of each field of the column :func:`field_levels_sql`. A
+    level that this code does not know is ``restricted``."""
+    return {str(k): stored_level(v) or NORMAL for k, v in (_json(raw) or {}).items()}
+
+
+async def _tainted(db: Any, pid: str, rules: Sequence[Rule], viewer: Viewer, owner: bool,
+                   levels: Mapping[str, str]) -> tuple[frozenset[str], frozenset[str]]:
     """The roll-up and lookup (C19) targets of an object with *rules* that
-    *viewer* may not read (C8a). One statement, only for a roll-up or a lookup
-    and a viewer who is not the owner. A source that the package no longer
-    holds hides the target."""
+    *viewer* may not read (C8a), and the ones that are withheld (SHARE-2b,
+    ``studio_access.rollup_withheld``). One statement, only for a roll-up or a
+    lookup and a viewer who is not the owner. A source that the package no
+    longer holds hides the target. SHARE-2c: the owner on ``chat`` pays the
+    statement too, for a target with a level in *levels*. No other surface needs
+    it, because the level of the target decides there."""
     names = sorted({str(r.source) for r in rules
                     if r.kind in (ROLLUP, LOOKUP) and r.source is not None})
-    if owner or not names:
-        return frozenset()
+    if not names or (owner and (viewer.surface != SURFACE_CHAT or not any(
+            r.kind in (ROLLUP, LOOKUP) and r.target in levels for r in rules))):
+        return frozenset(), frozenset()
     rows = (await db.execute(text(_SOURCE_ACCESS_SQL), {"pid": pid, "names": names})).all()
     # Fix round 2 (P1-B): the source view runs the formulas of the source, so a
     # roll-up of a formula of a hidden key is hidden too.
     # SHARE-1a: a source with other grants than the installed version is closed.
-    sources = {str(r[0]): source_scope(stored_access(_json(r[1])), viewer, name=str(r[0]),
-                                       rules=stored_rules(_json(r[2]))) for r in rows}
-    return rollup_hidden(rules, sources)
+    sources: dict[str, Scope] = {}
+    kept: dict[str, frozenset[str]] = {}
+    for r in rows:
+        grants, found = stored_access(_json(r[1])), _levels(r[3])
+        sources[str(r[0])] = source_scope(grants, viewer, name=str(r[0]), sensitive=found,
+                                          rules=stored_rules(_json(r[2])))
+        kept[str(r[0])] = withheld_keys(found, viewer.surface, owner=owner,
+                                        is_open=grants is None)
+    hidden = frozenset() if owner else rollup_hidden(rules, sources)
+    return hidden, rollup_withheld(rules, kept)
+
+
+async def _build_view(db: Any, pid: str, viewer: Viewer, scope: Scope, *,
+                      rules: tuple[Rule, ...], owner: bool, is_open: bool,
+                      levels: Mapping[str, str]) -> _View:
+    """SHARE-2b. The ONE place that builds a :class:`_View`. *scope* comes from
+    ``scope_for`` with the keys of *levels*, the stored level of each sensitive
+    field. *is_open* is True for an object with no ``access``."""
+    tainted, kept = await _tainted(db, pid, rules, viewer, owner, levels)
+    return _View(scope, rules, tainted, owner,
+                 kept | withheld_keys(levels, viewer.surface, owner=owner, is_open=is_open),
+                 frozenset(k for k, level in levels.items() if level == RESTRICTED),
+                 marked_keys(levels, viewer.surface, is_open=is_open))
 
 
 async def _view(db: Any, oid: str, pid: str, viewer: Viewer) -> _View | None:
@@ -2745,18 +3493,25 @@ async def _view(db: Any, oid: str, pid: str, viewer: Viewer) -> _View | None:
         return None
     owner = row[2] is not None and str(row[2]) == viewer.email
     rules = stored_rules(_json(row[0]))
-    scope = scope_for(stored_access(_json(row[1])), viewer, owner=owner, rules=rules,
+    grants, levels = stored_access(_json(row[1])), _levels(row[4])
+    scope = scope_for(grants, viewer, owner=owner, rules=rules, sensitive=levels,
                       name=None if viewer.installed is None else str(row[3]))
-    return _View(scope, rules, await _tainted(db, pid, rules, viewer, owner), owner)
+    return await _build_view(db, pid, viewer, scope, rules=rules, owner=owner,
+                             is_open=grants is None, levels=levels)
 
 
 async def query_hidden_keys(db: Any, *, package_id: str, object_id: str,
                             viewer: Viewer) -> frozenset[str] | None:
     """C8a, for a saved view (AF-10a). The keys of the object *object_id*
     that *viewer* may not name in a filter, a sort or a column: the keys that
-    a filter of the store refuses (``_View.maybe_hidden``). A viewer whose
+    *viewer* has no right to (``_View.no_right``). A viewer whose
     roles read no record of the object gets each key of the object. Answers
     None when the package holds no such object. The owner gets an empty set.
+
+    ⚠️ SHARE-2c: it answers for NAMES only, so the surface decides nothing here. A
+    filter of a saved view also holds a VALUE. ``views_store`` reads the levels
+    (:func:`field_levels_sql`), and ``routes/studio/views.py`` drops each condition
+    on a sensitive field, for the owner too.
 
     It reads no record. Its caller is ``routes/studio/views.py``, which drops
     each part of a saved view that names one of these keys."""
@@ -2767,7 +3522,7 @@ async def query_hidden_keys(db: Any, *, package_id: str, object_id: str,
         return None
     if not view.scope.reads:
         return frozenset(f.key for f in await _fields(db, oid))
-    return view.maybe_hidden()
+    return view.no_right()
 
 
 def _scoped(sql: str, scoped_sql: str, scope: Scope, binds: dict[str, Any]) -> str:
@@ -2810,8 +3565,90 @@ async def get_record(db: Any, object_id: str, record_id: str, *,
 #: member (``.invalid`` is a reserved name). It reads an open object, and no
 #: record of an object with ``access``. The render reads the relation titles
 #: as this reader, so a PDF names a related record only when every member may
-#: read it.
-ANY_READER = Viewer("any-reader@studio.invalid")
+#: read it. SHARE-2c: a PDF is an export, so it holds no sensitive value.
+ANY_READER = Viewer("any-reader@studio.invalid", surface=SURFACE_EXPORT)
+
+
+def object_scope(viewer: Viewer, obj: StudioObject) -> Scope:
+    """SHARE-1f. The scope of *viewer*, who does not own the app, on the STORED
+    object row *obj*, as the store builds it for a read and a write. Raises
+    ``AccessChanged`` when the stored grants differ from the installed ones.
+    It runs no statement. ``viewer.can_do`` and the upload ask it."""
+    return scope_for(obj.access, viewer, owner=False, rules=obj.constraints, name=obj.name,
+                     sensitive={f.key for f in obj.fields if f.level != NORMAL})
+
+
+def source_scopes(viewer: Viewer, rows: Sequence[StudioObject]) -> dict[str, Scope]:
+    """SHARE-1f. The scope of *viewer* on each object of *rows* that a roll-up or a
+    lookup of the package reads, as :func:`_tainted` builds it. It runs no
+    statement. Build it once for :func:`create_never_saves` of each object."""
+    read = {str(r.source) for o in rows for r in o.constraints if r.kind in (ROLLUP, LOOKUP)}
+    return {o.name: source_scope(o.access, viewer, name=o.name, rules=o.constraints,
+                                 sensitive={f.key for f in o.fields if f.level != NORMAL})
+            for o in rows if o.name in read}
+
+
+def unread_keys(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],
+                sources: Mapping[str, Scope]) -> frozenset[str]:
+    """SHARE-1f-2. The keys of *obj* that some record hides from a viewer who does not
+    own the app, on the surface ``app``, or each key when the viewer reads no record.
+    The arguments are those of :func:`create_never_saves`. It asks
+    ``_View.maybe_hidden``, so it holds no rule of its own. It runs no statement."""
+    if not scope.reads:
+        return frozenset(f.key for f in obj.fields)
+
+    def withheld(one: StudioObject) -> frozenset[str]:
+        return withheld_keys({f.key: f.level for f in one.fields if f.level != NORMAL},
+                             SURFACE_APP, owner=False, is_open=one.access is None)
+
+    rules = tuple(obj.constraints)
+    kept = rollup_withheld(rules, {o.name: withheld(o) for o in rows if o.name in sources})
+    return _View(scope, rules, rollup_hidden(rules, sources),
+                 withheld=kept | withheld(obj)).maybe_hidden()
+
+
+def create_never_saves(obj: StudioObject, scope: Scope, rows: Sequence[StudioObject],
+                       sources: Mapping[str, Scope], known: frozenset[str],
+                       link: str | None = None) -> bool:
+    """SHARE-1f. True when the store refuses EACH create of a viewer on *obj*,
+    whatever the body holds. *scope* is :func:`object_scope`, *rows* are the
+    stored objects of the package, and *sources* is :func:`source_scopes`. *known*
+    holds the keys of the installed version. It runs no statement, and it asks the
+    helpers of :func:`_apply_write`. Three cases:
+
+    * A required field that no write of the viewer sets, that a rule over unread
+      data blocks, or that is not in *known*, and that the store does not fill. The
+      store fills an initial state, an autonumber, a filled and a computed field.
+    * No write grant reads the new record, because the viewer cannot set the
+      person field of any ``where``.
+    * A tainted rule reads a value that the store fills (:func:`_sent` and
+      :func:`_lookup_pins`).
+
+    SHARE-1f-2. With *link*, the create is a new line of a save (C13), and *link* is
+    the field that names its parent. The store fills *link* after the check of a
+    hidden key. So only a key that each write grant hides stops it.
+
+    ⚠️ Not covered: a key that is blocked through a roll-up of a parent object
+    (:func:`_block_children`)."""
+    rules = tuple(obj.constraints)
+    filled_link = set() if link is None else {link}
+    hidden = with_formulas(scope.maybe_hidden() | rollup_hidden(rules, sources), rules)
+    readers = [r for o in rows for r in o.constraints if r.kind == ROLLUP and r.source == obj.name]
+    held = _Held(obj.name, list(obj.fields), rules, scope=scope,
+                 blocked=blocked_keys(scope, rules, hidden, readers),
+                 taint=tainted_rules(scope, rules, hidden))
+    filled = {**with_initial(rules, {}), **{
+        f.key: True for f in (*autonumber_fields(obj.fields), *filled_fields(obj.fields))}}
+    if filled_link & scope.write_hides():
+        return True
+    if (_sent(held, {}) | _lookup_pins(held, filled) | filled_link) & held.blocked:
+        return True
+    stops = scope.closed_keys() | held.blocked
+    if not scope.write_all and stops.issuperset(scope.write_keys):
+        return True
+    return any(f.required and f.lines is None and f.key not in filled_link
+               and (f.key in stops or f.key not in known)
+               and f.key not in held.computed and f.key not in filled for f in obj.fields)
 
 
 async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> frozenset[str] | None:
@@ -2824,19 +3661,21 @@ async def reader_hidden_keys(db: Any, *, package_id: str, object_id: str) -> fro
     formula taint and the roll-up taint of that reader (:func:`_tainted`). The
     answer is the union. A PDF that leaves these keys out shows no reader a
     value that the reader may not see, whoever opens the file. The owner
-    passes no rule, so no owner view is in the union."""
+    passes no rule, so no owner view is in the union. SHARE-2c: each reader has
+    the surface ``export``, so each sensitive key is in the union."""
     oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
     row = (await db.execute(text(_VIEW_SQL), {"oid": oid, "pid": pid})).first()
     if row is None:
         return None
     rules = stored_rules(_json(row[0]))
-    grants = stored_access(_json(row[1]))
+    grants, levels = stored_access(_json(row[1])), _levels(row[4])
     roles = sorted({g.role for g in grants or ()})
     out: frozenset[str] = frozenset()
     for one in ((), *((r,) for r in roles)):
-        reader = Viewer(ANY_READER.email, roles=frozenset(one))
-        scope = scope_for(grants, reader, owner=False, rules=rules)
-        view = _View(scope, rules, await _tainted(db, pid, rules, reader, False))
+        reader = Viewer(ANY_READER.email, roles=frozenset(one), surface=SURFACE_EXPORT)
+        scope = scope_for(grants, reader, owner=False, rules=rules, sensitive=levels)
+        view = await _build_view(db, pid, reader, scope, rules=rules, owner=False,
+                                 is_open=grants is None, levels=levels)
         out |= view.maybe_hidden()
     return out
 
@@ -2923,7 +3762,7 @@ async def record_gate(db: Any, object_id: str, record_id: str, *, package_id: st
     if view is None or (rec is None and not view.owner):
         return None
     oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
-    hidden = view.maybe_hidden() | (frozenset() if rec is None else view.hidden(rec.data))
+    hidden, _ = view.page_keys(rec)
     if not hidden and only is None and not view.scope.row_bound:
         return RecordGate(rec is not None)
     shown = _history_shown(await _fields(db, oid), hidden)
@@ -2940,6 +3779,9 @@ async def lock_record(db: Any, object_id: str, record_id: str, *, package_id: st
                       viewer: Viewer, updated_at: datetime) -> Record | None:
     """D13c. Lock the record *record_id* of the object *object_id* for a
     write, and check that it did not change. A twin of :func:`_read_record`.
+
+    ⚠️ SHARE-2c: it returns the RAW values, with each hidden and each sensitive one.
+    No answer may hold them. Read the record with :func:`get_record` for an answer.
 
     ⚠️ **The one lock order:** the ``apps`` row ``FOR KEY SHARE``, then the
     org lock (:func:`_lock_org`), then the object row (``_SHARE_OBJECT_SQL``),
@@ -3042,11 +3884,15 @@ async def _scope_start(db: Any, view: _View, oid: str, rid: str) -> int | None:
     return None if found is None or found[0] is None else int(found[0])
 
 
-def _change(row: Any, shown: frozenset[str], boundary: int | None) -> RecordChange:
+def _change(row: Any, shown: frozenset[str], boundary: int | None,
+            marks: frozenset[str] = frozenset()) -> RecordChange:
     """One row of the page with only the keys of *shown*. An update of the id
     *boundary* shows only the new values: the old ones are of the time before
-    the record came into the scope of the viewer. A create has no old value."""
-    changes = {k: v for k, v in (_json(row[5]) or {}).items() if k in shown}
+    the record came into the scope of the viewer. A create has no old value.
+    SHARE-2c: each value of a key of *marks* reads :data:`MARK`."""
+    changes = {k: v if k not in marks else {
+        side: _mark(one) for side, one in (v if isinstance(v, dict) else {}).items()}
+        for k, v in (_json(row[5]) or {}).items() if k in shown}
     if boundary is not None and int(row[0]) == boundary and str(row[1]) == "update":
         changes = {k: {"new": v.get("new") if isinstance(v, dict) else None}
                    for k, v in changes.items()}
@@ -3094,7 +3940,7 @@ async def list_record_changes(db: Any, object_id: str, record_id: str, *, packag
     if view is None or (rec is None and not view.owner):
         return None
     oid, rid = _uuid(object_id, "object_id"), _uuid(record_id, "record_id")
-    hidden = view.maybe_hidden() | (frozenset() if rec is None else view.hidden(rec.data))
+    hidden, marks = view.page_keys(rec)
     shown = _history_shown(await _fields(db, oid), hidden)
     if only is not None:
         shown &= frozenset(only)
@@ -3107,7 +3953,7 @@ async def list_record_changes(db: Any, object_id: str, record_id: str, *, packag
         # The owner names a record that never had a change: not found.
         return None
     page = rows[:size]
-    return ChangePage(tuple(_change(r, shown, boundary) for r in page),
+    return ChangePage(tuple(_change(r, shown, boundary, marks) for r in page),
                       int(page[-1][0]) if len(rows) > size else None)
 
 
@@ -3128,7 +3974,9 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
     when the record is not there, when the id is no UUID, when the viewer's
     ``hide`` hides the title field, or when the id is past the first
     :data:`RELATION_NAMES_CAP` distinct ids. A hidden record and a missing one
-    look the same, so the answer is no oracle for an id.
+    look the same, so the answer is no oracle for an id. SHARE-2b: a sensitive
+    title field names each record that the viewer reads by its id, for each
+    viewer (``studio_fields.record_title``).
 
     The page costs a constant count of statements: the view, the fields and one
     read of the records. The view and the row rule are those of
@@ -3164,6 +4012,8 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
         sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
         rows = (await timed.execute(text(sql), binds)).all()
     key = title_key_of(fields)
+    if any(f.key == key and f.level != NORMAL for f in fields):
+        key = None  # SHARE-2b: the title is the id, so no value leaves
     for row in rows:
         rec = _record(row)
         if key is not None and key in view.hidden(rec.data):
@@ -3172,6 +4022,88 @@ async def record_titles(db: Any, object_id: str, ids: Sequence[str], *, package_
         for given in by_uuid.get(str(uuid.UUID(rec.id)), ()):
             out[given] = title
     return out
+
+
+@dataclass(frozen=True)
+class RecordPlace:
+    """BRAIN-7. Where a record lives. Ids and the object name only."""
+
+    record_id: str
+    object_id: str
+    object_name: str
+    package_id: str
+
+
+#: The table of each core target. Its row must be there, in the same org.
+_CORE_TARGET_TABLES: dict[str, str] = {
+    **dict(zip(CORE_CRM_TARGETS, ("crm_leads", "crm_contacts", "crm_companies", "crm_deals"),
+               strict=True)),
+    "task": "pm_tasks", "project": "pm_projects", "person": "people",
+}
+
+
+def relation_links_sql(target: str) -> str:
+    """BRAIN-7. The ids of each record of the org ``:org``, and of the row of
+    the core target *target* that a relation field of the record names. It
+    reads ids and no text. The nightly sweep of the graph runs it
+    (``kb_entities/graph.py``). It reads each spelling of the target. A bare
+    name that is an object of the same app means that object, so it gives no
+    row (``studio_fields.core_kind_of``). SHARE-2c: a sensitive field gives no
+    row, and a level that this code does not know is sensitive."""
+    spellings = (target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target))
+    names = ", ".join(f"'{s}'" for s in spellings)
+    own = ("" if target not in CORE_BARE_TARGETS else
+           " AND NOT EXISTS (SELECT 1 FROM studio_objects o "
+           "JOIN studio_objects d ON d.organization_id = o.organization_id "
+           f"AND d.package_id = o.package_id AND d.name = '{target}' "
+           "WHERE o.organization_id = f.organization_id AND o.id = f.object_id)")
+    return (
+        "SELECT r.id::text AS s, t.id::text AS t, 1 AS n FROM studio_object_fields f "
+        "JOIN studio_records r ON r.organization_id = f.organization_id "
+        "AND r.object_id = f.object_id "
+        "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) "
+        "WHEN 'array' THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) AS v(one) "
+        f"JOIN {_CORE_TARGET_TABLES[target]} t ON t.organization_id = f.organization_id "
+        "AND replace(t.id::text, '-', '') = replace(lower(v.one ->> 'id'), '-', '') "
+        "WHERE f.organization_id = CAST(:org AS uuid) AND f.type = 'relation' "
+        f"AND COALESCE(f.spec ->> 'sensitivity', '{NORMAL}') = '{NORMAL}' "
+        f"AND f.spec ->> 'to' IN ({names}){own}")
+
+
+async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
+    """BRAIN-7. The place of each record id of the bound org, at most
+    :data:`RELATION_NAMES_CAP`. It is no read of a record and no proof that a
+    member may see one: the caller passes each place to
+    :func:`read_records_by_id` with a viewer, after its own check of the app.
+    Each id is a UUID that the caller checked."""
+    rids = [_uuid(i, "record_id") for i in dict.fromkeys(ids)][:RELATION_NAMES_CAP]
+    if not rids:
+        return []
+    rows = (await db.execute(text(_RECORD_PLACES_SQL), {"rids": rids})).all()
+    return [RecordPlace(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+
+async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
+                             viewer: Viewer, budget_s: float) -> list[Record]:
+    """BRAIN-7. The records *ids* of one object as *viewer* reads them, at
+    most :data:`RELATION_NAMES_CAP`. The view and the row rule are those of
+    :func:`get_record`: a record that the viewer may not read is left out, and
+    each hidden key leaves the record. The statements run in a SAVEPOINT under
+    *budget_s* seconds, as in :func:`record_titles`."""
+    who = _check_viewer(viewer)
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    rids = [_uuid(i, "record_id") for i in dict.fromkeys(ids)][:RELATION_NAMES_CAP]
+    span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+    if not rids:
+        return []
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return []
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "rids": rids}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
+    return [view.shown(_record(r)) for r in rows]
 
 
 async def update_record(db: Any, actor: str, object_id: str, record_id: str,
@@ -3299,6 +4231,18 @@ _CHANGED_MESSAGE = "The fields of this object changed during the query. Try agai
 
 #: The clock of the deadline. A test replaces it.
 _clock = time.monotonic
+
+#: The least ``statement_timeout`` of one statement, in milliseconds. Postgres
+#: runs this timer from Parse to Sync, and asyncpg prepares a statement with no
+#: Sync. A limit as short as the prepare can end before Bind. asyncpg then
+#: closes the connection, and the member gets a server error.
+MIN_STATEMENT_MS = 50
+
+
+def statement_ms(left: float) -> str:
+    """The ``statement_timeout`` of one statement when *left* seconds remain:
+    that time, and never less than :data:`MIN_STATEMENT_MS`."""
+    return str(max(MIN_STATEMENT_MS, int(left * 1000)))
 
 
 @dataclass(frozen=True)
@@ -3811,8 +4755,9 @@ def _is_timeout(exc: DBAPIError) -> bool:
 
 class _Timed:
     """The session of a query, under one deadline. Before each statement it
-    sets the LOCAL ``statement_timeout`` to the time that is left, and it
-    refuses with ``query_timeout`` when none is left."""
+    sets the LOCAL ``statement_timeout`` to the time that is left
+    (:func:`statement_ms`), and it refuses with ``query_timeout`` when none is
+    left."""
 
     def __init__(self, db: Any, deadline: float, message: str) -> None:
         self._db = db
@@ -3820,21 +4765,18 @@ class _Timed:
         self._message = message
 
     async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
-        left = self._deadline - _clock()
-        if left <= 0:
-            raise QueryError(studio_query.TIMEOUT, self._message)
-        await self._db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+        await self.arm()
         return await self._db.execute(stmt, params)
 
     async def arm(self) -> None:
-        """Set the LOCAL ``statement_timeout`` to the time that is left, for
-        a statement that another module sends on the same session (E9c-1:
-        the package check). It refuses with ``query_timeout`` when none is
-        left."""
+        """Set the LOCAL ``statement_timeout`` for the next statement.
+        :meth:`execute` uses it, and so does a statement that another module
+        sends on the same session (E9c-1: the package check). It refuses with
+        ``query_timeout`` when no time is left."""
         left = self._deadline - _clock()
         if left <= 0:
             raise QueryError(studio_query.TIMEOUT, self._message)
-        await self._db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int(left * 1000)))})
+        await self._db.execute(text(_TIMEOUT_SQL), {"ms": statement_ms(left)})
 
 
 @asynccontextmanager
@@ -3888,25 +4830,35 @@ async def _read_page(timed: _Timed, oid: str, pid: str, filter: Any, sort: Any, 
     raise QueryError(studio_query.TIMEOUT, _CHANGED_MESSAGE)
 
 
+def _refuse_query_key(view: _View, key: Any, act: str) -> None:
+    """C8a. Refuse a query that names a *key* hidden from the viewer, because the
+    records that it answers would show the value. *act* ends the sentence.
+
+    SHARE-2b: a restricted key is refused to each viewer, the owner too.
+    SHARE-2c: so is a key that the surface withholds, because a count or a total
+    with a filter on it would tell the value."""
+    # Fix round 1 (P2): `check_shape` refuses a field name that is not text, and
+    # this test of the type stays, so a list never reaches the set (a TypeError).
+    if not isinstance(key, str):
+        return
+    if key in view.no_right():
+        raise QueryError(studio_query.OP_NOT_ALLOWED,
+                         f"Field `{key}` is hidden from you, so a query cannot {act}.", key)
+    if key in view.restricted:
+        raise QueryError(studio_query.OP_NOT_ALLOWED,
+                         f"Field `{key}` is restricted, so no query can {act}.", key)
+    if key in view.maybe_hidden():
+        raise QueryError(studio_query.OP_NOT_ALLOWED,
+                         f"Field `{key}` is sensitive, so only a query in the app can {act}.", key)
+
+
 def _refuse_hidden_query(view: _View, items: Sequence[Mapping[str, Any]], sort: Any) -> None:
     """C8a. A filter or a sort on a key that is hidden from the viewer would
     show the value, so it is refused before any read of a record."""
-    hidden = view.maybe_hidden()
-    if not hidden:
-        return
-    # Fix round 1 (P2): `check_shape` refuses a field name that is not text, and
-    # this test of the type stays, so a list never reaches the set (a TypeError).
     for item in items:
-        key = item["field"]
-        if isinstance(key, str) and key in hidden:
-            raise QueryError(studio_query.OP_NOT_ALLOWED,
-                             f"Field `{key}` is hidden from you, so a query cannot "
-                             "filter by it.", key)
-    key = sort.get("field") if isinstance(sort, Mapping) else None
-    if isinstance(key, str) and key in hidden:
-        raise QueryError(studio_query.OP_NOT_ALLOWED,
-                         f"Field `{key}` is hidden from you, so a query cannot sort "
-                         "by it.", key)
+        _refuse_query_key(view, item["field"], "filter by it")
+    if isinstance(sort, Mapping):
+        _refuse_query_key(view, sort.get("field"), "sort by it")
 
 
 def _empty_page(start: int, size: int) -> RecordPage:
@@ -4505,21 +5457,10 @@ def _refuse_hidden_aggregate(view: _View, items: Sequence[Mapping[str, Any]],
     *groups* holds each group key, so a hidden key on the second axis is
     refused too."""
     _refuse_hidden_query(view, items, None)
-    hidden = view.maybe_hidden()
-    if not hidden:
-        return
     for group in groups:
-        key = group.get("field")
-        if isinstance(key, str) and key in hidden:
-            raise QueryError(studio_query.OP_NOT_ALLOWED,
-                             f"Field `{key}` is hidden from you, so a query cannot group "
-                             "by it.", key)
+        _refuse_query_key(view, group.get("field"), "group by it")
     for measure in measures:
-        key = measure.get("field")
-        if isinstance(key, str) and key in hidden:
-            raise QueryError(studio_query.OP_NOT_ALLOWED,
-                             f"Field `{key}` is hidden from you, so a query cannot "
-                             "total it.", key)
+        _refuse_query_key(view, measure.get("field"), "total it")
 
 
 def _empty_aggregate(agg: studio_query.Aggregate) -> AggregateResult:
@@ -4620,11 +5561,18 @@ class _Held:
     #: OPM-1a. The two object options.
     append_only: bool = False
     writer: str | None = None
+    #: SHARE-2b. The keys that no answer and no refusal text of the batch shows.
+    withheld: frozenset[str] = frozenset()
+    #: SHARE-2c. The keys that the answer marks, and the keys that no refusal
+    #: text follows (``studio_access.marked_keys`` and ``quiet_keys``).
+    marked: frozenset[str] = frozenset()
+    quiet: frozenset[str] = frozenset()
 
     def view(self) -> _View:
         """The view of the viewer of the batch, as a read builds it."""
         assert self.scope is not None
-        return _View(self.scope, self.rules, self.tainted)
+        return _View(self.scope, self.rules, self.tainted, withheld=self.withheld,
+                     marked=self.marked)
 
     @property
     def computed(self) -> frozenset[str]:
@@ -4820,8 +5768,11 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
         batch.owner = row[3] is not None and str(row[3]) == batch.viewer.email
         # SHARE-1a: under the row lock, so the grants of this scope are the ones
         # that bind until the commit. A difference raises AccessChanged.
-        scope = scope_for(stored_access(_json(row[2])), batch.viewer, owner=batch.owner,
-                          rules=rules, name=str(row[0]))
+        # SHARE-2b: the stored levels of the fields that this lock read.
+        grants = stored_access(_json(row[2]))
+        levels = {f.key: f.level for f in fields if f.level != NORMAL}
+        scope = scope_for(grants, batch.viewer, owner=batch.owner,
+                          rules=rules, name=str(row[0]), sensitive=levels)
         if oid in stepped and not scope.writes:
             raise AccessDenied(f"Your roles in this app cannot change records of `{row[0]}`.")
         if oid in stepped:
@@ -4832,14 +5783,17 @@ async def _lock_objects(db: Any, batch: _Batch) -> None:
             if append_only and oid in changing:
                 batch.index = changing[oid]
                 raise AppendOnly(_append_only_text(str(row[0])))
-        tainted = await _tainted(db, batch.pid, rules, batch.viewer, batch.owner)
+        view = await _build_view(db, batch.pid, batch.viewer, scope, rules=rules,
+                                 owner=batch.owner, is_open=grants is None, levels=levels)
         # Fix round 1 (P1-4): the roll-ups of other objects that read this one.
         readers = [r for _, _, r in batch.rollups if r.source == str(row[0])]
-        hidden = _View(scope, rules, tainted).maybe_hidden()
+        # SHARE-2b: the right decides a write, and the surface does not.
+        hidden = view.no_right()
         blocked = blocked_keys(scope, rules, hidden, readers)
         taint = tainted_rules(scope, rules, hidden)
-        batch.objects[oid] = _Held(str(row[0]), fields, rules, plan, scope, tainted, blocked,
-                                   taint, append_only, writer)
+        batch.objects[oid] = _Held(str(row[0]), fields, rules, plan, scope, view.tainted, blocked,
+                                   taint, append_only, writer, view.withheld, view.marked,
+                                   quiet_keys(levels, batch.viewer.surface))
     _block_children(batch)
 
 
@@ -5060,7 +6014,8 @@ def _new_parents(batch: _Batch) -> dict[str, dict[str, tuple[int, _Lines]]]:
 
 async def _parent_scope(db: Any, batch: _Batch, oid: str, name: str) -> Scope:
     """C8a. The scope of the viewer of the batch on the parent object *oid*,
-    which has the name *name* (SHARE-1a: it finds the installed grants).
+    which has the name *name* (SHARE-1a: it finds the installed grants). It
+    serves the row rule only, so it takes no level (SHARE-2b).
     A parent object that the batch writes has its scope already. A parent
     object that is gone reads nothing."""
     held = batch.objects.get(oid)
@@ -5337,16 +6292,30 @@ async def _check_note_parents(db: Any, batch: _Batch, deadline: float) -> None:
                     raise _no_note_parent(parent)
 
 
-def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False) -> None:
+def _refuse_hidden_write(held: _Held, data: Any, *, create: bool = False,
+                         lines: Collection[str] = ()) -> None:
     """C8a. A write that names a key hidden from the viewer is refused: the
     viewer cannot read the value back, and a refusal of it would show it.
-    Fix round 3 (rule 5): a create sets no key that it sends with no value."""
+    Fix round 3 (rule 5): a create sets no key that it sends with no value.
+    *lines* are the lines keys of the save (:attr:`Write.lines`)."""
     if held.scope is None or held.scope.open or not isinstance(data, Mapping):
         return
     hidden = held.scope.maybe_hidden()
-    for key in sorted(str(k) for k, v in data.items()
-                      if k in hidden and not (create and v is None)):
+    for key in sorted({str(k) for k, v in data.items()
+                       if k in hidden and not (create and v is None)} | (hidden & set(lines))):
         raise FieldError(key, f"Field `{key}` is hidden from you, so a write cannot set it.")
+
+
+def refuse_mark(fields: Sequence[FieldSpec], data: Any) -> None:
+    """SHARE-2c. A chat reads :data:`MARK` for a restricted value. A write that
+    sends it back would store the mark over the value, so it is refused, for each
+    key of an object that holds a sensitive field in its *fields*. Another object
+    takes the text. The door calls it before it opens a card too."""
+    if not isinstance(data, Mapping) or all(f.level == NORMAL for f in fields):
+        return
+    for key in sorted(f.key for f in fields if holds_mark(data.get(f.key))):
+        raise FieldError(key, f"Field `{key}` holds the mark of a restricted value, and not the "
+                         "value. Leave the field out, and the record keeps its value.")
 
 
 def _changed(held: _Held, before: Mapping[str, Any] | None,
@@ -5452,7 +6421,7 @@ def _check_delete(batch: _Batch, held: _Held, before: Mapping[str, Any]) -> None
                            "a rule over data that you cannot read uses it.")
     if held.scope is None:
         return
-    hidden = held.view().hidden(before)
+    hidden = held.view().no_right_on(before)
     for rule in held.rules:
         if rule.kind != GROUP_SUM_MIN or rule.name not in held.taint:
             continue
@@ -5477,7 +6446,7 @@ def _check_line_of(held: _Held, link: _Lines, parent: str,
     rule. A hidden link field refuses the save whatever it holds, and a line
     of another record gets the one text of a blocked write."""
     bound = held.scope is not None and not held.scope.open
-    if bound and link.via in held.view().hidden(before or {}):
+    if bound and link.via in held.view().no_right_on(before or {}):
         raise AccessDenied(_BLOCKED.format(name=held.name))
     if _parent_of(link.via, before) != parent:
         if bound:
@@ -5488,8 +6457,30 @@ def _check_line_of(held: _Held, link: _Lines, parent: str,
 
 #: Fix round 4 (rule 18). The one text of a record over the cap, for a viewer
 #: that cannot read each value of the record.
-_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store counts "
-              "each value that you cannot read at its largest size, so shorten a long value.")
+_SIZE_TEXT = (f"A record holds at most {MAX_RECORD_BYTES} bytes of JSON. The store keeps room "
+              "for the values that you cannot read. Keep the text that you can read shorter.")
+
+
+def _kept_bytes(field: FieldSpec | None, real: int) -> tuple[int, int]:
+    """SHARE-1h. What one kept hidden value of *field* counts for: its part of
+    the test against :data:`_HIDDEN_ROOM`, and the most bytes that it can take.
+    *real* is the stored size of its entry, or 0 with no value. Neither number is
+    ever less than *real*, and the first one never tells *real*.
+
+    A field with a bound of at most :data:`_SMALL_FIELD` bytes counts at the
+    bound. A larger one counts at *real*, rounded up to a step of
+    :data:`_HIDDEN_STEP`, and no value counts one step. ⚠️ An exact size here is
+    a leak: a second member, who reads another hidden key, moves the edge one
+    byte at a time. A value over its bound comes from an older version of the
+    field, so it counts as a whole record. A key with no field has the whole
+    record as its bound."""
+    bound = MAX_RECORD_BYTES if field is None else max_entry_bytes(field)
+    if real > bound:
+        return MAX_RECORD_BYTES, MAX_RECORD_BYTES
+    if bound <= _SMALL_FIELD:
+        return bound, bound
+    steps = max(1, -(-real // _HIDDEN_STEP))
+    return min(bound, steps * _HIDDEN_STEP), bound
 
 
 def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[str, Any],
@@ -5497,16 +6488,31 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     """Fix round 4 (rule 18). The JSON of a change, under the record cap. For a
     viewer that cannot read each value of the record, the cap decides on
     data that the viewer can read: the size of each value that the viewer
-    reads, plus the largest size of each value that it cannot. That bound is
-    at least the real size, so the real cap never decides on hidden data.
+    reads, plus a room for the values that it cannot. That room is at least
+    the real size, so the real cap never decides on hidden data.
 
-    A hidden value that the change keeps counts at the smaller of two bounds:
-    the largest value of its field (``max_entry_bytes``), and the room that
-    the visible values of the stored record leave. A hidden roll-up target in
-    *fresh*, which a derived write computes again, counts at its largest. A
-    hidden formula target that does not read hidden data counts as it is.
-    Each refusal gets one text. The owner gets the real cap."""
-    hidden = frozenset() if held.scope is None or before is None else held.view().hidden(before)
+    The hidden values that the change keeps take the smallest of three rooms:
+    the largest value of each field (``max_entry_bytes``), what the other values
+    of the stored record leave, and half of the cap (SHARE-1h). ⚠️ The half
+    holds only while their counted size (:func:`_kept_bytes`) is at most that
+    half. Above it, only the first two hold, so the visible data cannot grow. A
+    member write that does not grow the visible data always fits.
+
+    ⚠️ What a member can still learn. One member learns one fact at any time:
+    "over half or not". Beside a hidden roll-up target, whose own save and
+    whose child write count differently, the fact is also "in the last 1 KB
+    under half". Two members whose roles hide different keys can together
+    learn the size of a hidden text or list, to a step of 1 KB. They learn no
+    checkbox, choice, number or date of a field with one value.
+
+    A hidden roll-up target in *fresh*, which a derived write computes again,
+    counts at its largest, outside these rooms. A hidden formula target that does
+    not read hidden data counts as it is, before and after the change.
+    Each refusal gets one text. The owner gets the real cap. A value that only
+    the surface withholds counts as it is (SHARE-2b, :meth:`_View.no_right_on`)."""
+    if held.scope is None or before is None:
+        return record_json(after)
+    hidden = held.view().no_right_on(before)
     if not hidden:
         return record_json(after)
     by_key = {f.key: f for f in held.fields}
@@ -5515,12 +6521,15 @@ def _record_text(held: _Held, before: Mapping[str, Any] | None, after: Mapping[s
     new = hidden & set(fresh)
     same = hidden - again - new
 
-    def most(keys: Collection[str]) -> int:
-        return sum(max_entry_bytes(by_key[k]) if k in by_key else MAX_RECORD_BYTES for k in keys)
-
     known = sum(entry_bytes(k, v) for k, v in after.items() if k not in same and k not in new)
-    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in hidden)
-    room = min(most(same), max(MAX_RECORD_BYTES - seen, 0)) + most(new)
+    seen = sum(entry_bytes(k, v) for k, v in before.items() if k not in same and k not in new)
+    counts = [_kept_bytes(by_key.get(k), entry_bytes(k, before[k]) if k in before else 0)
+              for k in same]
+    room = min(sum(most for _, most in counts), max(MAX_RECORD_BYTES - seen, 0))
+    if sum(size for size, _ in counts) <= _HIDDEN_ROOM:
+        room = min(room, _HIDDEN_ROOM)
+    # A derived write computes these again, so each counts at its largest.
+    room += sum(_kept_bytes(by_key.get(k), 0)[1] for k in new)
     if known + room > MAX_RECORD_BYTES:
         raise RecordError(_SIZE_TEXT)
     try:
@@ -5579,7 +6588,8 @@ def _org_zone(name: Any) -> ZoneInfo:
 def _refuse_autonumber_keys(held: _Held, data: Any) -> None:
     """C15a. A caller never writes an autonumber field: the store fills it. A body
     that names the key is refused, on a create and on an update, whatever the
-    value. The refusal names the field and shows no value."""
+    value (on an update a blank text that the field cannot hold drops first as no
+    change, task 6685). The refusal names the field and shows no value."""
     if not isinstance(data, Mapping):
         return
     hidden = (held.scope.maybe_hidden()
@@ -5617,7 +6627,8 @@ async def _fill_autonumbers(db: Any, batch: _Batch, oid: str, held: _Held, data:
 def _refuse_filled_keys(held: _Held, data: Any) -> None:
     """D22b-1. A caller never writes a filled field (``fill``): the store fills
     the author and the time of a note. A body that names the key is refused,
-    on a create and on an update, whatever the value. The refusal names the
+    on a create and on an update, whatever the value (on an update a blank text that the field cannot hold
+    drops first as no change, task 6685). The refusal names the
     field and shows no value. A hidden key gets no refusal of its own, as in
     :func:`_refuse_autonumber_keys`. A2 lets no notes object take ``access``."""
     if not isinstance(data, Mapping):
@@ -5757,7 +6768,10 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     plain = held.fields if held.plan is None else list(held.plan.plain)
     linked = _link(batch, step)
     if step.op == "create":
-        _refuse_hidden_write(held, step.data, create=True)
+        # Task 6674: a blank text of an optional field is no value on a create, so it counts as not sent.
+        step = replace(step, data=drop_blank_texts(held.fields, step.data))
+        _refuse_hidden_write(held, step.data, create=True, lines=step.lines)
+        refuse_mark(held.fields, step.data)
         _refuse_autonumber_keys(held, step.data)
         _refuse_filled_keys(held, step.data)
         if linked is not None and isinstance(step.data, Mapping):
@@ -5771,9 +6785,10 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         data = await _fill_autonumbers(db, batch, oid, held, data)
         # D22b-1: the author and the time of a note come from the session and the clock.
         data = await _fill_notes(db, batch, held, data)
-        checked = validate_record(plain, data)
+        checked = one_of_each_file(plain, validate_record(plain, data), None)
         # Fix round 3 (rule 2): the access rules come before each formula.
-        _check_write(held, None, checked, _sent(held, step.data) | _lookup_pins(held, checked))
+        _check_write(held, None, checked,
+                     _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
         # STU-FILE Q3: the file ids of a create, and the cap of a `many` field.
         file_moves = _file_moves(held, None, None, checked)
         # C19: the lookups come after the access rules and before the formulas.
@@ -5814,17 +6829,21 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     if linked is not None:
         # Fix round 4 (rule 19): the test of the link comes after the row rule.
         _check_line_of(held, linked[0], linked[1], mark.after)
-    _refuse_hidden_write(held, changes)
+    _refuse_hidden_write(held, changes, lines=step.lines)
+    refuse_mark(held.fields, changes)
+    # Task 6685: a resent blank that the field cannot hold (an email, a phone, a number) is no change. It comes
+    # after the hidden-key refusal, so a hidden key answers the same for every type (review of PR 4929).
+    changes = dict(drop_unsaveable_blanks(held.fields, changes))
     _refuse_autonumber_keys(held, changes)
     _refuse_filled_keys(held, changes)
     refuse_computed_keys(held.plan, held.name, changes)
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
-    checked = validate_record(plain, merged)
+    checked = one_of_each_file(plain, validate_record(plain, merged), mark.after)
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
-    _check_write(held, mark.after, checked)
+    _check_write(held, mark.after, checked, _changed(held, mark.after, checked) | set(step.lines))
     # D13b-2 and STU-FILE Q3: each file id that the update sets names a file of
     # this record or a staged upload that it claims. A removed upload is released.
     await _check_files(db, batch, oid, str(step.record_id), held, changes, mark.after,
@@ -6265,7 +7284,8 @@ def _masked(batch: _Batch, exc: Exception) -> Exception:
     or fills a key hidden from the viewer, and a ``unique`` or a
     ``group_sum_min`` that reads records past the viewer's row rule, get one
     plain text that names no field. The owner, and a viewer that no rule
-    binds, get the full text."""
+    binds, get the full text. SHARE-2c: on each surface but ``app``, a rule that
+    reads a sensitive key gives the plain text to the owner too."""
     name = getattr(exc, "object", None)
     held = next((h for h in batch.objects.values() if h.name == name), None)
     if not isinstance(exc, RuleViolation) or held is None or held.scope is None:
@@ -6275,13 +7295,13 @@ def _masked(batch: _Batch, exc: Exception) -> Exception:
         # and a create that it would judge is refused. A refusal of one still
         # gets the one text of a blocked write.
         return AccessDenied(_BLOCKED.format(name=held.name))
-    if held.scope.open and not held.tainted:
+    if held.scope.open and not held.tainted and not held.withheld and not held.quiet:
         return exc
     rule = next((r for r in held.rules if r.name == exc.rule), None)
     reads: set[str] = set()
     if rule is not None:
         reads = set(rule_reads(rule)) | ({rule.target} if rule.target is not None else set())
-    hidden = held.view().maybe_hidden()
+    hidden = held.view().maybe_hidden() | with_formulas(held.quiet, held.rules)
     others = rule is not None and rule.kind in (UNIQUE, GROUP_SUM_MIN) and held.scope.row_bound
     if rule is None or others or reads & hidden:
         return ConstraintViolation(exc.rule, held.name, _MASKED.format(rule=exc.rule, object=held.name))
@@ -6992,6 +8012,64 @@ def _bell_reach(app: Any, name: str, rule: Rule) -> tuple[bool, Collection[str] 
     return needed <= keys, keys
 
 
+async def _open_timers(timed: _Timed, app: Any, viewer: Viewer, *, pid: str, oid: str, name: str,
+                       rules: Sequence[Rule],
+                       ) -> tuple[Scope, list[Rule], Collection[str] | None, frozenset[str]] | None:
+    """The one check of the timers *rules* of ONE object for *viewer*, or None when
+    no timer gives them a record. The bell (:func:`timers_soon`) and the late read
+    (:func:`late_records`, BRAIN-11) both call it, so one rule decides both. It opens
+    the object one time, for each number of timers.
+
+    It fails closed on each of these: an *app* that does not read the object or
+    a field of the timer (:func:`_bell_reach`), an object whose access changed
+    after the install, a scope that reads no record, a hidden due or person
+    field, and a rule that no longer fits the fields.
+
+    The answer is the scope for :func:`_scoped`, the timers that stay, the keys that a
+    title may use, and the keys that the viewer may not read. A hidden pause field
+    closes nothing here, so the bell keeps its answer, and :func:`late_records`
+    refuses it."""
+    only_keys: Collection[str] | None = None
+    kept = []
+    for rule in rules:
+        reads, keys = _bell_reach(app, name, rule)
+        if reads:
+            kept.append(rule)
+            only_keys = keys  # the keys of the object, so each timer gives the same
+    if not kept:
+        return None
+    try:
+        view = await _view(timed, oid, pid, viewer)
+    except AccessChanged:
+        return None  # SHARE-1a: the read leaves the object out, and the app says why
+    if view is None or not view.scope.reads:
+        return None
+    hidden = view.maybe_hidden()
+    kept = [r for r in kept if str(r.field) not in hidden and str(r.person) not in hidden]
+    if not kept:
+        return None
+    fields = await _fields(timed, oid)
+    fit = []
+    for rule in kept:
+        try:
+            check_rules_fit([rule], fields, object_name=name)
+        except ConstraintError:
+            continue
+        fit.append(rule)
+    return (view.scope, fit, only_keys, hidden) if fit else None
+
+
+def _timer_binds(oid: str, viewer: Viewer, rule: Rule, limit: int) -> dict[str, Any]:
+    """The binds that each read of a timer takes."""
+    pause = rule.pause
+    return {
+        "oid": oid, "field": str(rule.field), "person": str(rule.person),
+        "me": viewer.email, "n": limit + 1,
+        "pfield": None if pause is None else pause.field,
+        "pvalues": [] if pause is None else list(pause.value),
+    }
+
+
 async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
                       package_of: Callable[[str], Awaitable[Any]],
                       viewer_of: Callable[[Any], Viewer] | None = None) -> TimersSoon:
@@ -7056,30 +8134,14 @@ async def timers_soon(db: Any, viewer: Viewer, *, limit: int,
                 packages[pid] = await package_of(pid)
                 viewers[pid] = who if viewer_of is None else _check_viewer(
                     viewer_of(packages[pid]))
-            reads, only_keys = _bell_reach(packages[pid], name, rule)
-            if not reads:
+            opened = await _open_timers(timed, packages[pid], viewers[pid], pid=pid, oid=oid,
+                                        name=name, rules=[rule])
+            if opened is None:
                 continue
-            try:
-                view = await _view(timed, oid, pid, viewers[pid])
-            except AccessChanged:
-                continue  # SHARE-1a: the bell leaves the object out, and the app says why
-            if view is None or not view.scope.reads:
-                continue
-            hidden = view.maybe_hidden()
-            if str(rule.field) in hidden or str(rule.person) in hidden:
-                continue
-            try:
-                check_rules_fit([rule], await _fields(timed, oid), object_name=name)
-            except ConstraintError:
-                continue
-            pause = rule.pause
-            binds: dict[str, Any] = {
-                "oid": oid, "field": str(rule.field), "person": str(rule.person),
-                "me": who.email, "warn": rule.warn_before, "n": limit + 1,
-                "pfield": None if pause is None else pause.field,
-                "pvalues": [] if pause is None else list(pause.value),
-            }
-            sql = _scoped(_TIMER_SOON_SQL, _TIMER_SOON_SCOPED_SQL, view.scope, binds)
+            scope, _rules, only_keys, _hidden = opened
+            binds = _timer_binds(oid, viewers[pid], rule, limit)
+            binds["warn"] = rule.warn_before
+            sql = _scoped(_TIMER_SOON_SQL, _TIMER_SOON_SCOPED_SQL, scope, binds)
             rows = (await timed.execute(text(sql), binds)).all()
             soon = [r for r in rows if not r[2]]
             capped = capped or len(soon) > limit
@@ -7124,6 +8186,224 @@ async def _bell_titles(db: Any, found: Sequence[tuple[Any, ...]],
             if title and title != rid:
                 out[(oid, rid)] = title
     return out
+
+
+# ── The late records of a timer (BRAIN-11) ─────────────────────────────────
+#
+# ``gateway/studio/late_records.py`` is the one caller, for the My Day source
+# ``studio_late``. It reads, and it never writes. A timer joins it when its rule
+# names ``warn_before``, ``person`` and ``pause``. With no pause, a closed record
+# would stay late for all time, so such a timer gives nothing.
+#
+# The bell and this read never hold one timer together: the bell takes a due
+# time after ``now()``, and this read takes one at or before it. Both ask the DB
+# clock.
+#
+# **The order of the walk.** Old closed records grow for all time, and late ones
+# do not. So the walk drops the closed records first, and it reads the due fields
+# of what is left. All timers of one object with one person field and one pause
+# share a walk. The walk starts from the hot rows of the member, so the records
+# of other members cost nothing. A member with more than :data:`LATE_FEW` records
+# starts from the date limit instead, when at most :data:`LATE_FEW` records of
+# the object are due inside it. ``OFFSET 0`` keeps each probe on the primary key,
+# as in :func:`_q_access_probe`.
+
+#: The most timers that the first read lists, before any right is known. When it
+#: reaches this number, the caller writes a log line.
+MAX_TIMER_LIST = 200
+#: A record that is due more than this many days ago gives nothing.
+LATE_LOOKBACK_DAYS = 90
+#: The size at which a walk is large. See the order of the walk above.
+LATE_FEW = 1_000
+_LATE_TIMEOUT_MESSAGE = "The late records took too long to read."
+
+
+def _late_walk(oid: str, person: str, dues: str, paused: str, access: str = "") -> str:
+    """The late records of the member ``:me``, as the rows ``h`` with
+    ``record_id``, ``field_key`` (the due field) and ``v_ts``. Each argument is SQL
+    that this module wrote: the object id, the key of the person field, the array
+    of the due fields, the test that the hot row ``p`` holds a pause value, and the
+    row rule on ``c.record_id``."""
+    mine = (f"FROM studio_record_hot pr WHERE pr.{_OF_ORG} AND pr.object_id = {oid} "
+            f"AND pr.field_key = {person} AND pr.v_text = CAST(:me AS text)")
+    in_time = ("AND d.v_ts > now() - make_interval(days => CAST(:late AS integer)) "
+               "AND d.v_ts <= now()")
+    window = (f"FROM studio_record_hot d WHERE d.{_OF_ORG} AND d.object_id = {oid} "
+              f"AND d.field_key = ANY({dues}) {in_time}")
+    return (
+        "FROM (SELECT CASE WHEN (SELECT count(*) FROM (SELECT 1 "
+        f"{mine} LIMIT {LATE_FEW + 1}) n) <= {LATE_FEW} THEN false "
+        f"ELSE (SELECT count(*) FROM (SELECT 1 {window} LIMIT {LATE_FEW + 1}) n) "
+        f"<= {LATE_FEW} END AS by_date OFFSET 0) pick "
+        f"CROSS JOIN LATERAL (SELECT c.record_id FROM (SELECT pr.record_id {mine} "
+        "AND NOT pick.by_date UNION ALL "
+        f"SELECT DISTINCT d.record_id {window} AND pick.by_date AND EXISTS (SELECT 1 "
+        f"FROM studio_record_hot pr WHERE pr.{_OF_ORG} AND pr.record_id = d.record_id "
+        f"AND pr.field_key = {person} AND pr.object_id IS NOT DISTINCT FROM {oid} "
+        "AND pr.v_text IS NOT DISTINCT FROM CAST(:me AS text) OFFSET 0)) c "
+        "WHERE NOT EXISTS (SELECT 1 FROM studio_record_hot p "
+        f"WHERE p.{_OF_ORG} AND p.record_id = c.record_id AND {paused} OFFSET 0) OFFSET 0) c "
+        "CROSS JOIN LATERAL (SELECT c.record_id, d.field_key, d.v_ts "
+        f"FROM studio_record_hot d WHERE d.{_OF_ORG} AND d.record_id = c.record_id "
+        f"AND d.field_key = ANY({dues}) AND d.object_id IS NOT DISTINCT FROM {oid} "
+        f"{in_time} OFFSET 0) h{access}"
+    )
+
+
+#: The timers of the bound org that hold a late record of the member, in one
+#: statement for all apps. It answers the timers only, and it is no proof that
+#: the member may see a record: :func:`late_records` decides that.
+_LATE_TIMERS_SQL = (
+    "WITH t AS MATERIALIZED (SELECT o.id AS oid, o.package_id, o.name, r.rule ->> 'name' AS rule, "
+    "r.rule ->> 'field' AS due_key, r.rule ->> 'person' AS person, "
+    "r.rule #>> '{pause,field}' AS pfield, r.rule #> '{pause,in}' AS pin "
+    "FROM studio_objects o "
+    "CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(o.constraints) "
+    "WHEN 'array' THEN o.constraints ELSE CAST('[]' AS jsonb) END) AS r(rule) "
+    f"WHERE o.organization_id = {_BOUND_ORG} "
+    "AND r.rule ->> 'kind' = 'timer' AND jsonb_typeof(r.rule -> 'person') = 'string' "
+    "AND jsonb_typeof(r.rule #> '{pause,in}') = 'array'), "
+    # MATERIALIZED: a join that reads the walk again for each timer costs it again.
+    "found AS MATERIALIZED (SELECT g.oid, g.person, g.pfield, g.pin, late.field_key, late.due "
+    "FROM (SELECT oid, person, pfield, pin, array_agg(DISTINCT due_key) AS dues FROM t GROUP BY oid, person, pfield, pin) g "
+    "CROSS JOIN LATERAL (SELECT h.field_key, min(h.v_ts) AS due "
+    + _late_walk("g.oid", "g.person", "g.dues",
+                 "p.field_key = g.pfield AND g.pin @> to_jsonb(p.v_text)")
+    + " GROUP BY h.field_key) late) "
+    "SELECT t.oid::text, t.package_id::text, t.name, t.rule FROM found f "
+    "JOIN t ON t.oid = f.oid AND t.person = f.person AND t.pfield = f.pfield AND t.pin = f.pin "
+    "AND t.due_key = f.field_key "
+    "ORDER BY f.due, t.package_id, t.name, t.rule LIMIT :n"
+)
+
+
+def _late_sql(access: str) -> str:
+    """The late records of the timers of one object with one person field and one
+    pause, the oldest due first. A record with two late timers is one row, with its
+    oldest due time. *access* is the row rule of C8a, or empty."""
+    walk = _late_walk("CAST(:oid AS uuid)", "CAST(:person AS text)",
+                      "CAST(:dues AS text[])",
+                      "p.field_key = CAST(:pfield AS text) "
+                      "AND p.v_text = ANY(CAST(:pvalues AS text[]))", access)
+    return (f"SELECT h.record_id::text, to_char(min(h.v_ts) AT TIME ZONE 'UTC', {_UTC_ISO}) "
+            f"{walk} GROUP BY h.record_id ORDER BY min(h.v_ts), h.record_id LIMIT :n")
+
+
+_LATE_RECORDS_SQL = _late_sql("")
+_LATE_RECORDS_SCOPED_SQL = _late_sql(f" WHERE {_q_access_probe('c.record_id')}")
+
+
+#: Postgres guesses a high cost for the lateral walks, and it then compiles the
+#: plan for 0.3 to 0.6 s. The walk itself takes about 1 ms. So ``jit`` is off for
+#: the one statement, and it comes back at once. ⚠️ No bind of these statements may
+#: need a type that asyncpg looks up (``package_host/store._AUDIENCE_PLAN_SQL``): a
+#: look-up inside this window leaves ``jit`` off on the pooled connection.
+_LATE_PLAN_SQL = "SET LOCAL jit = off"
+_LATE_PLAN_END_SQL = "SET LOCAL jit TO DEFAULT"
+
+
+async def _late_rows(timed: _Timed, sql: str, binds: dict[str, Any]) -> Sequence[Any]:
+    """The rows of one late statement, with no compile. An error rolls the
+    SAVEPOINT of :func:`_time_limit` back, and the setting with it."""
+    await timed.execute(text(_LATE_PLAN_SQL), {})
+    rows = (await timed.execute(text(sql), binds)).all()
+    await timed.execute(text(_LATE_PLAN_END_SQL), {})
+    return rows
+
+
+@dataclass(frozen=True)
+class LateTimer:
+    """A timer that holds a late record of the member, by the rules of the
+    newest publish. Ids and names only, and no value of a record."""
+
+    object_id: str
+    package_id: str
+    object_name: str
+    rule: str
+
+
+@dataclass(frozen=True)
+class LateRecord:
+    """One late record. ``due_at`` is ``YYYY-MM-DDTHH:MM:SS.ffffffZ``."""
+
+    record_id: str
+    due_at: str
+
+
+def _late_limit(limit: Any, most: int) -> int:
+    if type(limit) is not int or not 1 <= limit <= most:
+        raise ObjectStoreError(f"limit is 1 to {most}")
+    return limit
+
+
+async def late_timers(db: Any, viewer: Viewer, *, limit: int = MAX_TIMER_LIST,
+                      budget_s: float) -> tuple[tuple[LateTimer, ...], bool]:
+    """BRAIN-11. The timers of the bound org that hold a late record of *viewer*,
+    the oldest due first, and whether the read stopped at *limit*. One statement
+    for all apps, under *budget_s* seconds (:func:`_time_limit`).
+
+    ⚠️ It checks no app and no right. Its answer never reaches a member. The
+    caller passes each timer to :func:`late_records` after its own check of the
+    app."""
+    who, size = _check_viewer(viewer), _late_limit(limit, MAX_TIMER_LIST)
+    deadline = _clock() + max(0.0, float(budget_s))
+    async with _time_limit(db, deadline, _LATE_TIMEOUT_MESSAGE) as timed:
+        rows = await _late_rows(timed, _LATE_TIMERS_SQL, {
+            "me": who.email, "late": LATE_LOOKBACK_DAYS, "n": size + 1})
+    return tuple(LateTimer(str(r[0]), str(r[1]), str(r[2]), str(r[3]))
+                 for r in rows[:size]), len(rows) > size
+
+
+async def late_records(db: Any, viewer: Viewer, timer: LateTimer, rules: Sequence[Rule], *,
+                       app: InstalledView, limit: int, budget_s: float,
+                       ) -> tuple[tuple[LateRecord, ...], bool] | None:
+    """BRAIN-11. The late records of the timers *rules* of ONE object that *viewer*
+    may see, the oldest due first, at most *limit*, and whether more wait. *timer*
+    names the object. None says that *viewer* may read no timer of them, and then
+    no record was read.
+
+    *app* is the version that runs for the member: the published version for the
+    owner, and the installed version for a viewer. *rules* are the timers of THAT
+    version. Each right comes from :func:`_open_timers`, as for the bell, and the
+    row rule goes into the SQL. A rule with no person, no warn time or no pause
+    gives nothing. A pause field that the viewer may not read gives nothing too,
+    because the card would tell that the record is not in a pause.
+
+    Timers with one person field and one pause share a walk, as in the first read
+    (task 6860). The statements run under *budget_s* seconds, and a timeout raises
+    ``QueryError`` (``query_timeout``)."""
+    who, size = _check_viewer(viewer), _late_limit(limit, MAX_TIMER_READ)
+    asked = [r for r in rules if r.kind == TIMER and r.person is not None
+             and r.warn_before is not None and r.pause is not None]
+    oid, pid = _uuid(timer.object_id, "object_id"), _uuid(timer.package_id, "package_id")
+    deadline = _clock() + max(0.0, float(budget_s))
+    found: dict[str, str] = {}
+    async with _time_limit(db, deadline, _LATE_TIMEOUT_MESSAGE) as timed:
+        opened = await _open_timers(timed, app, who, pid=pid, oid=oid, name=timer.object_name,
+                                    rules=asked)
+        if opened is None:
+            return None
+        scope, open_rules, _keys, hidden = opened
+        walks: dict[tuple[str, str, frozenset[str]], list[Rule]] = {}
+        for rule in open_rules:
+            if rule.pause is not None and rule.pause.field not in hidden:
+                walks.setdefault((str(rule.person), rule.pause.field,
+                                  frozenset(rule.pause.value)), []).append(rule)
+        if not walks:
+            return None
+        for walk in walks.values():
+            binds = _timer_binds(oid, who, walk[0], size)
+            del binds["field"]
+            binds |= {"dues": sorted({str(r.field) for r in walk}), "late": LATE_LOOKBACK_DAYS}
+            sql = _scoped(_LATE_RECORDS_SQL, _LATE_RECORDS_SCOPED_SQL, scope, binds)
+            for rid, due in await _late_rows(timed, sql, binds):
+                found[str(rid)] = min(str(due), found.get(str(rid), str(due)))
+    # One text form of UTC, so the order of the texts is the order of the times. A walk
+    # that stops gives one row more than *size*, so the count below knows of it.
+    oldest = sorted(found.items(), key=lambda f: (f[1], f[0]))
+    return tuple(LateRecord(rid, due) for rid, due in oldest[:size]), len(oldest) > size
+
+
 # --- the lookup tables (C19) ------------------------------------------------
 #
 # A lookup table is a plain object of the same package (a rate card, a price
@@ -7310,3 +8590,1218 @@ async def _fill_lookups(db: Any, batch: _Batch, held: _Held, before: Mapping[str
             continue
         out[key] = await _read_lookup(db, batch, rule, held, inputs, target)
     return {f.key: out[f.key] for f in held.fields if f.key in out}
+
+
+# ── STU-MCP S3a: the copy of the data into a backup (ai_studio.md §6.9) ─────
+
+#: Each kind of row of a backup, and its statement. The copy stays in Postgres.
+#: The hot rows are not copied, because the store computes them from the data.
+#: ``to_jsonb`` keeps each column with its exact value, the ids and the times.
+_COPY_OBJECTS_SQL = (
+    "INSERT INTO studio_backup_rows (backup_id, kind, object_id, row_key, body) "
+    "SELECT CAST(:bid AS uuid), 'object', o.id, o.id::text, to_jsonb(o) - 'organization_id' "
+    f"FROM studio_objects o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.package_id = CAST(:pid AS uuid)"
+)
+
+
+def _copy_child_sql(kind: str, table: str, key: str) -> str:
+    """The copy of *table*, a child of ``studio_objects``. Each argument is a
+    constant of :data:`_COPY_CHILDREN`, and never a value of a request."""
+    return (
+        "INSERT INTO studio_backup_rows (backup_id, kind, object_id, row_key, body) "
+        f"SELECT CAST(:bid AS uuid), '{kind}', t.object_id, {key}, "
+        "to_jsonb(t) - 'organization_id' "
+        f"FROM {table} t JOIN studio_objects o ON o.organization_id = t.organization_id "
+        f"AND o.id = t.object_id WHERE t.organization_id = {_BOUND_ORG} "
+        "AND o.package_id = CAST(:pid AS uuid)"
+    )
+
+
+_COPY_CHILDREN = (
+    ("field", _copy_child_sql("field", "studio_object_fields", "t.key")),
+    ("counter", _copy_child_sql("counter", "studio_object_counters",
+                                "t.field_key || '|' || t.period")),
+    ("record", _copy_child_sql("record", "studio_records", "t.id::text")),
+    ("history", _copy_child_sql("history", "studio_record_changes", "t.id::text")),
+)
+
+#: The stored bytes of the records and the history of one app.
+_DATA_BYTES_SQL = (
+    "SELECT coalesce((SELECT sum(pg_column_size(r.data)) FROM studio_records r "
+    "JOIN studio_objects o ON o.organization_id = r.organization_id AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid)), 0) "
+    "+ coalesce((SELECT sum(pg_column_size(c.changes)) FROM studio_record_changes c "
+    "JOIN studio_objects o ON o.organization_id = c.organization_id AND o.id = c.object_id "
+    f"WHERE c.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid)), 0)"
+)
+
+_MARK_SQL = (
+    "SELECT o.id::text, "
+    "(SELECT count(*) FROM studio_records r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = o.id), "
+    "(SELECT coalesce(max(c.id), 0) FROM studio_record_changes c "
+    f"WHERE c.organization_id = {_BOUND_ORG} AND c.object_id = o.id) "
+    f"FROM studio_objects o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.package_id = CAST(:pid AS uuid) ORDER BY o.id"
+)
+
+
+async def data_bytes(db: Any, package_id: str) -> int:
+    """The stored bytes of the records and the history of the package
+    *package_id*, for the size limit of a backup (STU-MCP S3a)."""
+    pid = _uuid(package_id, "package_id")
+    return int((await db.execute(text(_DATA_BYTES_SQL), {"pid": pid})).scalar_one())
+
+
+async def copy_to_backup(db: Any, package_id: str, backup_id: str) -> dict[str, int]:
+    """Copy each object, field, counter, record and history row of the package
+    *package_id* into the backup *backup_id*, and answer the rows of each kind.
+
+    The caller opened a REPEATABLE READ transaction, so the five statements
+    read ONE state of the data. The copy takes no org lock and stops no write.
+    It never reads a value into this process. Fence:
+    ``tests/unit/test_studio_data_backup_r8.py``."""
+    binds = {"pid": _uuid(package_id, "package_id"), "bid": _uuid(backup_id, "backup_id")}
+    made = {"object": int((await db.execute(text(_COPY_OBJECTS_SQL), binds)).rowcount or 0)}
+    for kind, sql in _COPY_CHILDREN:
+        made[kind] = int((await db.execute(text(sql), binds)).rowcount or 0)
+    return made
+
+
+async def data_mark(db: Any, package_id: str, live_version: int | None) -> str:
+    """The mark of the data of the package *package_id* now (STU-MCP S3a): a
+    hash of *live_version*, and of the id, the record count and the newest
+    history id of each object. Each record write makes a history row, so any
+    later write gives another mark. A read changes nothing."""
+    pid = _uuid(package_id, "package_id")
+    rows = (await db.execute(text(_MARK_SQL), {"pid": pid})).all()
+    state = [live_version, [[str(o), int(n), int(h)] for o, n, h in rows]]
+    return hashlib.sha256(json.dumps(state, separators=(",", ":")).encode()).hexdigest()
+
+
+# ── STU-MCP S3b: the writer of a migration (ai_studio.md §6.9) ──────────────
+#
+# ``data_migrate.py`` owns the job, its locks and its checks of the backup. This
+# part holds each statement that it runs on a live table of the records:
+#
+#   1. :func:`lift_records` takes the records of the app out. The caller holds
+#      them in memory, and the backup holds them too.
+#   2. :func:`reshape` removes the fields and the tables that go, and it changes a
+#      changed field in place. Then the caller runs :func:`sync_objects`.
+#   3. :func:`put_records` writes each record back with its id, author and times.
+#
+# All of it runs in ONE transaction, so no member sees a step of it.
+
+#: The rows of one bulk statement.
+MOVE_PAGE = 500
+#: The most problems that a refusal names.
+MAX_MOVE_PROBLEMS = 50
+
+_LIFT_SQL = (
+    f"DELETE FROM studio_records WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_REMOVE_FIELD_SQL = (
+    f"DELETE FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND key = :key"
+)
+_REMOVE_COUNTERS_SQL = (
+    f"DELETE FROM studio_object_counters WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND field_key = :key"
+)
+_CHANGE_FIELD_SQL = (
+    "UPDATE studio_object_fields SET type = :type, spec = CAST(:spec AS jsonb), hot = :hot "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) AND key = :key"
+)
+_ORDER_FIELDS_SQL = (
+    "UPDATE studio_object_fields f SET position = k.n - 1 "
+    "FROM unnest(CAST(:keys AS text[])) WITH ORDINALITY AS k(key, n) "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.object_id = CAST(:oid AS uuid) "
+    "AND f.key = k.key AND f.position <> k.n - 1"
+)
+_PUT_RECORDS_SQL = (
+    "INSERT INTO studio_records "
+    "(object_id, id, data, created_by, updated_by, created_at, updated_at) "
+    "SELECT CAST(:oid AS uuid), r.id, r.data, r.created_by, r.updated_by, "
+    "coalesce(r.created_at, now()), coalesce(r.updated_at, now()) "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS r(id uuid, data jsonb, created_by text, "
+    "updated_by text, created_at timestamptz, updated_at timestamptz)"
+)
+_PUT_HOT_SQL = (
+    "INSERT INTO studio_record_hot (object_id, record_id, field_key, v_text, v_num, v_ts, v_bool) "
+    "SELECT CAST(:oid AS uuid), x.r, x.k, x.t, x.n, x.ts, x.b "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) "
+    "AS x(r uuid, k text, t text, n numeric, ts timestamptz, b boolean)"
+)
+_PUT_CHANGES_SQL = (
+    "INSERT INTO studio_record_changes "
+    "(object_id, record_id, op, actor, via_kind, via_id, changes) "
+    "SELECT x.oid, x.rid, x.op, :actor, :via_kind, :via_id, x.changes "
+    "FROM ROWS FROM (jsonb_to_recordset(CAST(:rows AS jsonb)) "
+    "AS (oid uuid, rid uuid, op text, changes jsonb)) "
+    "WITH ORDINALITY AS x(oid, rid, op, changes, n) ORDER BY x.n"
+)
+
+
+@dataclass
+class Moved:
+    """One record of a migration. ``before`` is its data in this same table
+    before the migration, or None for a new record and for one that moved here.
+    ``data`` is what it holds now, and :func:`put_records` fills the computed
+    values. The three times and authors are None for a new record. ``staged``
+    is True when the agent sent it. ``fixed`` marks a record of an append-only
+    table: it stays in place, and only the relations are checked."""
+
+    table: str
+    id: str
+    data: dict[str, Any]
+    before: dict[str, Any] | None = None
+    staged: bool = False
+    fixed: bool = False
+    created_by: str | None = None
+    updated_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class MoveRefused(ObjectStoreError):
+    """Records that do not fit the new shape. The caller must roll back. Each
+    problem holds ``object``, ``id``, ``field`` and ``message``, and no value."""
+
+    def __init__(self, problems: Sequence[Mapping[str, Any]], count: int) -> None:
+        super().__init__("Some records do not fit the new shape.")
+        self.problems = [dict(p) for p in problems[:MAX_MOVE_PROBLEMS]]
+        self.count = count
+
+
+class _Problems:
+    def __init__(self) -> None:
+        self.found: list[dict[str, Any]] = []
+        self.count = 0
+
+    def add(self, rec: Moved, field: str | None, message: str) -> None:
+        self.count += 1
+        if len(self.found) < MAX_MOVE_PROBLEMS:
+            self.found.append({"object": rec.table, "id": rec.id, "field": field,
+                               "message": message})
+
+    def check(self) -> None:
+        if self.count:
+            raise MoveRefused(self.found, self.count)
+
+
+async def lift_records(db: Any, package_id: str) -> None:
+    """Take each record of the package *package_id* out of the live tables, with
+    its hot rows and its file rows (by cascade). The records of an append-only
+    table stay. ⚠️ The caller holds the ``apps`` row and the org lock, and it
+    holds each record from a backup whose mark equals the data of now."""
+    for o in await list_objects(db, package_id):
+        if not o.append_only:
+            await db.execute(text(_LIFT_SQL), {"oid": o.id})
+
+
+async def reshape(db: Any, package_id: str, objects: Sequence[Any]) -> None:
+    """Remove each field and table that *objects* does not hold, and change each
+    changed field in place, so that the sync that follows finds no difference
+    that it refuses. A changed field keeps its place and its stored level, and a
+    higher declared level is for the sync. The caller lifted the records first.
+    An append-only table is not touched, so the sync refuses its change."""
+    by_name = {e.get("name"): e for e in objects if isinstance(e, Mapping)}
+    for o in await list_objects(db, package_id):
+        if o.append_only:
+            continue
+        entry = by_name.get(o.name)
+        if entry is None:
+            await drop_object(db, o.id)
+            continue
+        wanted = {f.key: f for f in manifest_object(entry, o)[0]}
+        for cur in o.fields:
+            spec = wanted.get(cur.key)
+            binds = {"oid": o.id, "key": cur.key}
+            if spec is None:
+                await db.execute(text(_REMOVE_FIELD_SQL), binds)
+                await db.execute(text(_REMOVE_COUNTERS_SQL), binds)
+            elif _changed_attrs(cur, spec):
+                if cur.type == "autonumber" and spec.type != "autonumber":
+                    await db.execute(text(_REMOVE_COUNTERS_SQL), binds)
+                kept = replace(spec, sensitivity=cur.level if cur.level != NORMAL else None)
+                await db.execute(text(_CHANGE_FIELD_SQL), {
+                    **binds, "type": spec.type, "hot": cur.hot and spec.hot,
+                    "spec": json.dumps(kept.stored_spec(), ensure_ascii=False)})
+
+
+async def order_fields(db: Any, package_id: str, objects: Sequence[Any]) -> None:
+    """Bring the fields of each table to the order of the manifest. The sync adds
+    a new field at the end, so its place would count the fields that went."""
+    ids = {o.name: o.id for o in await list_objects(db, package_id)}
+    for e in objects:
+        await db.execute(text(_ORDER_FIELDS_SQL), {
+            "oid": ids[e["name"]], "keys": [f["key"] for f in e.get("fields") or []]})
+
+
+def _move_order(batch: _Batch) -> list[str]:
+    """The object ids, each after the tables that its roll-ups and lookups read.
+    Two tables that read each other raise :class:`ObjectStoreError`."""
+    out: list[str] = []
+    open_: set[str] = set()
+
+    def visit(oid: str) -> None:
+        if oid in out:
+            return
+        if oid in open_:
+            raise ObjectStoreError(
+                f"`{batch.objects[oid].name}` and another table compute values from each other, "
+                "so a migration cannot fill them.")
+        open_.add(oid)
+        for rule in batch.objects[oid].rules:
+            source = batch.names.get(str(rule.source)) if rule.kind in (ROLLUP, LOOKUP) else None
+            if source is not None and source != oid:
+                visit(source)
+        out.append(oid)
+
+    for oid in sorted(batch.objects):
+        visit(oid)
+    return out
+
+
+async def _move_batch(db: Any, who: str, pid: str, viewer: Viewer,
+                      via: tuple[str, str] | None) -> _Batch:
+    """The state of a batch with each object of the package, as step 2 of a
+    record write builds it. The org lock is held, so no row lock is needed."""
+    batch = _Batch(who, pid, (), viewer, via)
+    batch.owner = True
+    for o in await list_objects(db, pid):
+        levels = {f.key: f.level for f in o.fields if f.level != NORMAL}
+        scope = scope_for(o.access, viewer, owner=True, rules=o.constraints, name=o.name,
+                          sensitive=levels)
+        fields = list(o.fields)
+        batch.names[o.name] = o.id
+        batch.objects[o.id] = _Held(o.name, fields, o.constraints,
+                                    plan_formulas(o.constraints, o.name, fields), scope,
+                                    append_only=o.append_only, writer=o.writer)
+    return batch
+
+
+async def _roll_up(db: Any, batch: _Batch, held: _Held, rec: Moved, data: dict[str, Any],
+                   mine: Mapping[tuple[str, str], list[str]],
+                   by_id: Mapping[str, Moved]) -> None:
+    """Fill each roll-up of one parent record in *data*. Its children are in place."""
+    assert held.plan is not None
+    for rule, target in held.plan.rollups:
+        source = batch.names[str(rule.source)]
+        sql, params = build_rollup(
+            rule, batch.objects[source].fields, object_id=source, package_id=batch.pid,
+            parent_id=rec.id, mine=mine.get((rule.name, rec.id), ()))
+        row = (await db.execute(text(sql), params)).one()
+        if rule.currency is not None:
+            for rid in row[1] or ():
+                check_rollup_currency(rule, held.name, by_id[str(rid)].data)
+        value = rollup_result(rule, held.name, target, row[0])
+        if value is None:
+            data.pop(target.key, None)
+        else:
+            data[target.key] = value
+
+
+async def _compute(db: Any, batch: _Batch, oid: str, rec: Moved, kept: Collection[str],
+                   mine: Mapping[tuple[str, str], list[str]],
+                   by_id: Mapping[str, Moved], hidden: Collection[str],
+                   pinned: Collection[str]) -> dict[str, Any]:
+    """The whole checked record *rec*, with each value that the store fills. *kept*
+    holds the lookups that did not change, so their stored value may stay.
+    *hidden* holds the sensitive keys, also the ones that a rule makes so, and
+    *pinned* is :attr:`MoveGuard.pinned` of the table."""
+    held = batch.objects[oid]
+    plan = held.plan
+    computed = {str(r.target) for r in held.rules if r.kind in (FORMULA, ROLLUP)}
+    looked = {str(r.target) for r in held.rules if r.kind == LOOKUP}
+    data = {k: v for k, v in rec.data.items()
+            if k not in computed and (k not in looked or k in kept)}
+    if rec.before is None:
+        numbers = autonumber_fields(held.fields)
+        if numbers:
+            data = await _fill_autonumbers(
+                db, batch, oid, held,
+                {k: v for k, v in data.items() if k not in {f.key for f in numbers}})
+        fills = filled_fields(held.fields)
+        if fills:
+            data = await _fill_notes(db, batch, held, data)
+    if rec.staged:
+        data = start_states(held.rules, data, rec.before, {*hidden, *pinned})
+    data = dict(with_rollup_zero(plan, data))
+    checked = validate_record(held.fields if plan is None else list(plan.plain), data)
+    before = rec.before if kept and rec.before is not None else None
+    if rec.staged:
+        checked = one_of_each_file(held.fields, checked, rec.before)
+        check_file_counts(held.fields, checked, rec.before)
+    checked = await _fill_lookups(db, batch, held, before, checked)
+    if plan is not None and plan.rollups:
+        await _roll_up(db, batch, held, rec, checked, mine, by_id)
+    clean = run_formulas(plan, held.name, checked)
+    if hidden and rec.before is not None:
+        # The import cannot count the values that the store fills, and a new lookup
+        # can fill a record that no import sent.
+        check_move_size(held.fields, hidden,
+                        {k: v for k, v in clean.items() if k not in hidden}, rec.before)
+    record_json(clean)
+    return clean
+
+
+async def _put_page(db: Any, batch: _Batch, oid: str, page: Sequence[Moved]) -> None:
+    held = batch.objects[oid]
+    rows = [{"id": r.id, "data": r.data, "created_by": r.created_by or batch.who,
+             "updated_by": r.updated_by or batch.who, "created_at": r.created_at,
+             "updated_at": r.updated_at} for r in page]
+    await db.execute(text(_PUT_RECORDS_SQL), {
+        "oid": oid, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+    hot = [{"r": r.id, **row} for r in page for f in held.fields
+           if (row := hot_value(f, r.data.get(f.key))) is not None]
+    if hot:
+        await db.execute(text(_PUT_HOT_SQL), {
+            "oid": oid, "rows": json.dumps(hot, ensure_ascii=False, allow_nan=False)})
+
+
+def _check_links(batch: _Batch, records: Sequence[Moved], gone: Mapping[str, Collection[str]],
+                 problems: _Problems) -> None:
+    """Each relation inside the app. No record may name one that this migration
+    takes out of the table, and a staged record names one that is there. An old
+    link to nothing in a record that the agent did not send stays as it is."""
+    here: dict[str, set[str]] = {}
+    for rec in records:
+        here.setdefault(rec.table, set()).add(rec.id)
+    links = {h.name: [f for f in h.fields if f.type == "relation" and f.to in batch.names
+                      and f.lines is None] for h in batch.objects.values()}
+    for rec in records:
+        for f in links.get(rec.table, ()):
+            old = set(_relation_ids(f, (rec.before or {}).get(f.key)))
+            for raw in _relation_ids(f, rec.data.get(f.key)):
+                rid = relation_key(raw)
+                if rid in here.get(str(f.to), ()):
+                    continue
+                if rid in gone.get(str(f.to), ()):
+                    problems.add(rec, f.key, f"Field `{f.key}` names the record {rid} of "
+                                 f"`{f.to}`, and this migration takes that record away.")
+                elif rec.staged and raw not in old:
+                    problems.add(rec, f.key, f"Field `{f.key}` names no record of `{f.to}`.")
+
+
+async def _check_move_rules(db: Any, batch: _Batch, records: Sequence[Moved],
+                            removed: Mapping[str, Mapping[str, Any]],
+                            old_rules: Mapping[str, Collection[str]], problems: _Problems,
+                            deadline: float) -> None:
+    """The constraints. A rule reads each staged record, each one that goes, and each
+    other one where a key that it reads changed. So a field that goes checks no
+    old data. A rule that is new or changed reads each record. A floor of 0 reads
+    only a group whose sum goes down, as a record write does. A ``state_machine``
+    reads none, because a migration is no move of the record."""
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        for oid, held in batch.objects.items():
+            mine = [r for r in records if r.table == held.name and not r.fixed]
+            gone = [(Moved(held.name, rid, {}), old, None)
+                    for rid, old in removed.get(held.name, {}).items()]
+            for rule in held.rules:
+                if rule.kind in (TIMER, STATE_MACHINE):
+                    continue
+                fresh = _rule_form(rule) not in old_rules.get(held.name, ())
+                reads = rule_reads(rule)
+                work = [(r, r.before, r.data) for r in mine if fresh or r.staged or any(
+                    (r.before or {}).get(k) != r.data.get(k) for k in reads)]
+                await _check_move_rule(timed, batch, oid, rule, [*work, *gone], fresh, problems)
+
+
+async def _check_move_rule(timed: _Timed, batch: _Batch, oid: str, rule: Rule,
+                           work: Sequence[tuple[Moved, Any, Any]], fresh: bool,
+                           problems: _Problems) -> None:
+    """One rule, over the records of *work*: each with its data before and after."""
+    held = batch.objects[oid]
+    seen: dict[tuple[Any, ...], Moved] = {}
+    nets: dict[tuple[Any, ...], Decimal] = {}
+    lowers = not fresh and floor_holds_at_zero(rule)
+    for n, (rec, before, after) in enumerate(work):
+        if n % MOVE_PAGE == 0:
+            await asyncio.sleep(0)
+        if rule.kind == RANGE and after is not None:
+            try:
+                check_range(rule, held.name, after)
+            except RuleViolation:
+                problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
+        for key in touched_keys(rule, before, after):
+            seen.setdefault(key, rec)
+            if lowers:
+                nets[key] = add_change(rule, key, before, after, nets.get(key, Decimal(0)))
+    for key, rec in seen.items():
+        if lowers and nets[key] >= 0:
+            continue
+        try:
+            await _check_key(timed, oid, batch.pid, held, rule, key)
+        except RuleViolation:
+            problems.add(rec, None, _RULE_REFUSES.format(rule=rule.name))
+
+
+#: The text of a rule in a problem. The text of the rule itself may tell a sum.
+_RULE_REFUSES = "Rule `{rule}` refuses this record."
+
+
+async def _check_move_batch(db: Any, batch: _Batch, records: Sequence[Moved],
+                            old_rules: Mapping[str, Collection[str]], problems: _Problems,
+                            deadline: float) -> None:
+    """The checks of a record write that read other records: the relations to a
+    system package, the parent of a note and the hierarchy. They are the same
+    functions, over the marks of the staged records. A hierarchy that is new
+    reads each record of its table."""
+    new_trees = {h.name for h in batch.objects.values() if (rule := _tree_rule(h.rules))
+                 is not None and _rule_form(rule) not in old_rules.get(h.name, ())}
+    staged = [r for r in records if r.staged and not r.fixed]
+    trees = [r for r in records if not r.fixed and (r.staged or r.table in new_trees)]
+    for check, over in ((_check_cross_relations, staged), (_check_note_parents, staged),
+                        (_check_trees, trees)):
+        batch.marks.clear()
+        for i, rec in enumerate(over):
+            oid = batch.names[rec.table]
+            batch.marks[(oid, rec.id)] = _Mark(
+                oid, i, None if over is trees and rec.table in new_trees else rec.before,
+                rec.data)
+        try:
+            await check(db, batch, deadline)
+        except (FieldError, RuleViolation) as exc:
+            problems.add(over[batch.index], getattr(exc, "field", None), exc.message)
+
+
+def _sent_children(batch: _Batch, by_table: Mapping[str, Sequence[Moved]]
+                   ) -> dict[tuple[str, str], list[str]]:
+    """The staged children of each parent of a money roll-up, by rule and parent,
+    for the check of their currency."""
+    mine: dict[tuple[str, str], list[str]] = {}
+    rules = [r for h in batch.objects.values() for r in h.rules
+             if r.kind == ROLLUP and r.currency is not None]
+    for rule in rules:
+        for rec in by_table.get(str(rule.source), ()):
+            for parent in rollup_parents(rule, None, rec.data) if rec.staged else ():
+                mine.setdefault((rule.name, parent), []).append(rec.id)
+    return mine
+
+
+async def put_records(db: Any, actor: str, *, package_id: str, viewer: Viewer,
+                      records: Sequence[Moved], removed: Mapping[str, Mapping[str, Any]],
+                      old_rules: Mapping[str, Collection[str]], deadline: float,
+                      usage: tuple[int, int], guard: MoveGuard,
+                      via: tuple[str, str] | None = None) -> None:
+    """Write *records* into the tables of the package *package_id*, after
+    :func:`sync_objects` gave them the new shape.
+
+    *removed* holds the data of each record that the migration takes out of a
+    table, by table and id. *old_rules* holds the stored form of the rules of each
+    table before (:func:`rule_forms`), and *usage* is :func:`org_usage` before the
+    records went out. *guard* names the keys that the migration may not touch.
+    Raises :class:`MoveRefused` with each record that does not fit, and :class:`OrgCapReached` past a cap of the org.
+    The caller then rolls back."""
+    who = _actor(actor)
+    pid = _uuid(package_id, "package_id")
+    batch = await _move_batch(db, who, pid, _check_viewer(viewer), _via(via))
+    by_id = {r.id: r for r in records}
+    by_table: dict[str, list[Moved]] = {}
+    for rec in records:
+        if not rec.fixed:
+            by_table.setdefault(rec.table, []).append(rec)
+    mine = _sent_children(batch, by_table)
+    problems = _Problems()
+    _check_links(batch, records, {t: set(m) for t, m in removed.items()}, problems)
+    for oid in _move_order(batch):
+        held = batch.objects[oid]
+        forms = old_rules.get(held.name, ())
+        kept = {str(r.target) for r in held.rules
+                if r.kind == LOOKUP and _rule_form(r) in forms}
+        hidden = {f.key for f in held.fields if f.level != NORMAL} | set(
+            guard.secret.get(held.name, ()))
+        pinned = guard.pinned.get(held.name, frozenset())
+        rows = by_table.get(held.name, [])
+        for start in range(0, len(rows), MOVE_PAGE):
+            page = rows[start:start + MOVE_PAGE]
+            batch.lookups = _Lookups(sources=batch.lookups.sources, deadline=deadline)
+            for rec in page:
+                try:
+                    rec.data = await _compute(
+                        db, batch, oid, rec, kept, mine, by_id, hidden, pinned)
+                except FieldError as exc:
+                    problems.add(rec, exc.field, exc.message)
+                except RuleViolation as exc:
+                    problems.add(rec, getattr(exc, "field", None),
+                                 _RULE_REFUSES.format(rule=exc.rule))
+                except RecordError as exc:
+                    problems.add(rec, None, str(exc))
+            if not problems.count:
+                await _put_page(db, batch, oid, page)
+            # The other requests of this process run between two pages.
+            await asyncio.sleep(0)
+    problems.check()
+    await _check_move_rules(db, batch, records, removed, old_rules, problems, deadline)
+    await _check_move_batch(db, batch, records, old_rules, problems, deadline)
+    problems.check()
+    _check_org_caps(batch, usage, await _org_usage(db))
+    await _put_history(db, batch, records, removed)
+
+
+async def _put_history(db: Any, batch: _Batch, records: Sequence[Moved],
+                       removed: Mapping[str, Mapping[str, Any]]) -> None:
+    """One history row for each record that changed, came or went. A record of a
+    table that is gone has none, because the history of a table goes with it."""
+    rows: list[dict[str, Any]] = []
+    for table, found in removed.items():
+        if table in batch.names:
+            rows += [{"oid": batch.names[table], "rid": rid, "op": "delete",
+                      "changes": _changes(data, None)} for rid, data in found.items()]
+    for rec in records:
+        diff = {} if rec.fixed else _changes(rec.before, rec.data)
+        if rec.before is None or diff:
+            rows.append({"oid": batch.names[rec.table], "rid": rec.id,
+                         "op": "create" if rec.before is None else "update", "changes": diff})
+    kind, ident = batch.via if batch.via is not None else (None, None)
+    for start in range(0, len(rows), MOVE_PAGE):
+        await db.execute(text(_PUT_CHANGES_SQL), {
+            "actor": batch.who, "via_kind": kind, "via_id": ident,
+            "rows": json.dumps(rows[start:start + MOVE_PAGE], ensure_ascii=False,
+                               allow_nan=False)})
+
+
+def rule_forms(obj: StudioObject) -> frozenset[str]:
+    """The stored form of each rule of *obj*, to tell a new rule from an old one."""
+    return frozenset(_rule_form(r) for r in obj.constraints)
+
+
+async def org_usage(db: Any) -> tuple[int, int]:
+    """The records and the bytes of the bound org, from the gauge (C10a)."""
+    return await _org_usage(db)
+
+
+def file_ids(value: Any) -> list[str]:
+    """The file ids of one value of a ``file`` field (:func:`_file_ids`)."""
+    return _file_ids(value)
+
+
+# ── STU-MCP S3c: the writer of a restore (ai_studio.md §6.9) ────────────────
+#
+# ``data_restore.py`` owns the job. This part puts the rows of a backup back into
+# the live tables: each id, author and time stays, and no value comes into a
+# message. It copies in SQL, so a record keeps its bytes. Only the hot rows
+# pass through this process, because :func:`hot_value` makes them.
+#
+# An append-only table of now is a ledger. Its rows and its shape stay as they are,
+# so :func:`fit_to_rows` can give it the entry of now.
+
+_BACKUP_SHAPE_SQL = (
+    "SELECT kind, object_id::text, body FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind IN ('object', 'field') "
+    "ORDER BY kind, object_id, (body ->> 'position')::int, row_key"
+)
+_CLEAR_HISTORY_SQL = (
+    f"DELETE FROM studio_record_changes WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_CLEAR_FIELDS_SQL = (
+    f"DELETE FROM studio_object_fields WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid)"
+)
+_ORG_OBJECTS_SQL = f"SELECT count(*) FROM studio_objects WHERE organization_id = {_BOUND_ORG}"
+_BACK_OBJECTS_SQL = (
+    "INSERT INTO studio_objects (id, package_id, name, label, created_by, created_at, updated_at, "
+    "constraints, access, append_only, writer) "
+    "SELECT r.id, CAST(:pid AS uuid), r.name, r.label, r.created_by, r.created_at, r.updated_at, "
+    "r.constraints, r.access, r.append_only, r.writer FROM studio_backup_rows b "
+    "CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(id uuid, name text, label text, "
+    "created_by text, created_at timestamptz, updated_at timestamptz, constraints jsonb, "
+    "access jsonb, append_only boolean, writer text) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'object' AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    "ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, label = EXCLUDED.label, "
+    "created_by = EXCLUDED.created_by, created_at = EXCLUDED.created_at, "
+    "updated_at = EXCLUDED.updated_at, constraints = EXCLUDED.constraints, "
+    "access = EXCLUDED.access, append_only = EXCLUDED.append_only, writer = EXCLUDED.writer"
+)
+_BACK_FIELDS_SQL = (
+    "INSERT INTO studio_object_fields (object_id, key, type, spec, hot, position, created_at) "
+    "SELECT x.object_id, x.key, x.type, x.spec, x.hot, x.position, x.created_at "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(object_id uuid, key text, type text, "
+    "spec jsonb, hot boolean, position integer, created_at timestamptz)"
+)
+#: A counter of a field that the backup does not have goes with the field.
+_CLEAR_COUNTERS_SQL = (
+    f"DELETE FROM studio_object_counters c WHERE c.organization_id = {_BOUND_ORG} "
+    "AND c.object_id = CAST(:oid AS uuid) AND NOT EXISTS (SELECT 1 FROM studio_object_fields f "
+    f"WHERE f.organization_id = {_BOUND_ORG} AND f.object_id = c.object_id "
+    "AND f.key = c.field_key AND f.type = 'autonumber')"
+)
+#: The larger value wins, so no number comes twice.
+_BACK_COUNTERS_SQL = (
+    "INSERT INTO studio_object_counters (object_id, field_key, period, last_value, updated_at) "
+    "SELECT r.object_id, r.field_key, r.period, r.last_value, r.updated_at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(object_id uuid, "
+    "field_key text, period text, last_value bigint, updated_at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'counter' AND b.object_id <> ALL(CAST(:stay AS uuid[])) "
+    "ON CONFLICT (organization_id, object_id, field_key, period) DO UPDATE SET "
+    "last_value = EXCLUDED.last_value, updated_at = EXCLUDED.updated_at "
+    "WHERE studio_object_counters.last_value < EXCLUDED.last_value"
+)
+_BACK_RECORDS_SQL = (
+    "INSERT INTO studio_records "
+    "(object_id, id, data, created_by, updated_by, created_at, updated_at) "
+    "SELECT r.object_id, r.id, r.data, r.created_by, r.updated_by, r.created_at, r.updated_at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(object_id uuid, "
+    "id uuid, data jsonb, created_by text, updated_by text, created_at timestamptz, "
+    "updated_at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+_BACK_HISTORY_SQL = (
+    "INSERT INTO studio_record_changes "
+    "(id, object_id, record_id, op, actor, via_kind, via_id, changes, at) "
+    "SELECT r.id, r.object_id, r.record_id, r.op, r.actor, r.via_kind, r.via_id, r.changes, r.at "
+    "FROM studio_backup_rows b CROSS JOIN LATERAL jsonb_to_record(b.body) AS r(id bigint, "
+    "object_id uuid, record_id uuid, op text, actor text, via_kind text, via_id text, "
+    "changes jsonb, at timestamptz) "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'history' AND b.object_id <> ALL(CAST(:stay AS uuid[]))"
+)
+_BACK_PAGE_SQL = (
+    "SELECT row_key, body -> 'data' FROM studio_backup_rows "
+    f"WHERE organization_id = {_BOUND_ORG} AND backup_id = CAST(:bid AS uuid) "
+    "AND kind = 'record' AND object_id = CAST(:oid AS uuid) AND row_key > :after "
+    "ORDER BY row_key LIMIT :n"
+)
+#: The records of now that the backup does not have.
+_NEWER_SQL = (
+    "SELECT count(*) FROM studio_records r JOIN studio_objects o "
+    "ON o.organization_id = r.organization_id AND o.id = r.object_id "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND o.package_id = CAST(:pid AS uuid) "
+    "AND NOT o.append_only AND NOT EXISTS (SELECT 1 FROM studio_backup_rows b "
+    f"WHERE b.organization_id = {_BOUND_ORG} AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id = r.object_id AND b.row_key = r.id::text)"
+)
+
+
+class CapReached(ObjectStoreError):
+    """A restore passes a cap of the org: *holds* is the count after it."""
+
+    def __init__(self, message: str, holds: int, limit: int) -> None:
+        super().__init__(message)
+        self.holds, self.limit = holds, limit
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """What :func:`put_copy_back` did."""
+
+    #: The append-only tables of now. Their rows and files stayed.
+    stay: tuple[str, ...]
+    #: The tables that the backup does not have. They went.
+    gone: tuple[str, ...]
+    #: The records of now that the backup does not have. They went.
+    newer: int
+
+
+def _hot_needs(rows: Sequence[StudioObject]) -> set[tuple[str, str]]:
+    """The fields that must stay hot, as table and key: each one that a rule, a
+    roll-up, a lookup or a row rule of ``access`` finds records by. A cold one would
+    stop each write of its table."""
+    out: set[tuple[str, str]] = set()
+    for o in rows:
+        out |= {(o.name, k) for k in access_reads(o.access)}
+        for rule in o.constraints:
+            out |= {(o.name, k) for k in rule.hot_keys()}
+            keys = lookup_source_keys(rule) if rule.kind == LOOKUP else rule.source_keys()
+            out |= {(str(rule.source), k) for k in keys}
+    return out
+
+
+#: The role of a table that must stay closed when no grant of it is left. No member has
+#: it until the owner of the app gives it to one.
+_CLOSED_ROLE = "restored_closed"
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """What :func:`fit_to_rows` gives."""
+
+    #: The manifest of the version that comes back, as the rows are now.
+    manifest: dict[str, Any]
+    #: Its objects for :func:`sync_objects`, with ``hot`` as the rows have it.
+    objects: list[Any]
+    #: Each field that came back with no index, for want of room.
+    cold: list[tuple[str, str]]
+    #: The ledgers that keep their entry of now, because the old one does not fit.
+    ledgers: list[str]
+    #: The manifest with no level that the old version left out (:func:`_name_levels`). A member who
+    #: agreed to the old version agreed to these terms.
+    agreed: dict[str, Any]
+
+
+def fit_to_rows(manifest: Mapping[str, Any], now: Sequence[Any], rows: Sequence[StudioObject],
+                before: Sequence[StudioObject], stay: Collection[str]) -> Fitted:
+    """The *manifest* of the version of a backup, as :func:`put_copy_back` left the
+    tables. The new version and the draft hold it, so the next publish and an undo
+    find a manifest that equals the rows.
+
+    *rows* are the tables that are in place, *before* the tables before the restore,
+    and *now* the objects of the version that was live. The sync takes no field away
+    and lowers no level. So:
+
+    - A table of *stay* is a ledger. When its old entry does not hold each field of
+      now, or has other computed fields, it keeps its entry of *now*.
+    - A declared level is never lower than the stored one.
+    - An open table with a restricted field keeps the ``access`` of *before*, less what
+      names a field that is not there.
+    - A field that has a level now leaves ``exports`` (BRAIN-9a). The door gives no such
+      field to another app, so the export must not stop an undo.
+    - A field that has a level now leaves ``search`` (BRAIN-10a), and so does an object that is
+      not in ``shell.search``. The version keeps the rest. The sync of a restore gets no
+      ``search``, so a flag that is off now never stops an undo. The sweep reads the flag.
+    - A field with a stored level declares it (S3f). Then ``packages_store.declared_levels``,
+      which reads the versions only, never gives a lower level than the store."""
+    held = {r.name: r for r in rows}
+    ledgers = {e.get("name"): e for e in now if isinstance(e, Mapping)}
+    grants = {o.name: o.access for o in before}
+    needs = _hot_needs(rows)
+    entries: list[Any] = []
+    synced: list[Any] = []
+    cold: list[tuple[str, str]] = []
+    kept: list[str] = []
+    closed: list[dict[str, Any]] = []
+    for old in manifest.get("objects") or []:
+        row = held.get(old["name"])
+        if row is None:
+            entries.append(old)
+            synced.append(old)
+            continue
+        stored = {f.key: f for f in row.fields}
+        keys = {f["key"] for f in old.get("fields") or []}
+        entry = dict(old)
+        if row.id in stay and not (
+                keys >= set(stored) and bool(old.get("append_only")) == row.append_only
+                and _computed_forms(stored_rules(old.get("rules") or []))
+                == _computed_forms(row.constraints)):
+            entry = dict(ledgers.get(row.name, old))
+            kept.append(row.name)
+        fields = [_fit_field(raw, stored.get(raw["key"])) for raw in entry.get("fields") or []]
+        entry["fields"] = fields
+        if (entry.get("access") is None and grants.get(row.name) is not None
+                and any(f.level == RESTRICTED for f in row.fields)):
+            entry["access"] = _fit_grants(grants[row.name] or (), {f["key"] for f in fields})
+            closed.append(entry)
+        entries.append(entry)
+        synced.append(entry)
+        cold += [(row.name, f["key"]) for f in fields
+                 if f.get("hot") and f["key"] in stored and not stored[f["key"]].hot
+                 and (row.name, f["key"]) not in needs]
+    roles = _roles_of(manifest, entries)
+    if len(roles) > MAX_ROLES:
+        for entry in closed:
+            entry["access"] = [{"role": _CLOSED_ROLE, "read": "all"}]
+        roles = _roles_of(manifest, entries)
+    synced = [e if (row := held.get(e["name"])) is None else {**e, "fields": [
+        _fit_hot(f, next((x for x in row.fields if x.key == f["key"]), None),
+                 (row.name, f["key"]) in needs) for f in e["fields"]]} for e in synced]
+    synced = [{k: v for k, v in e.items() if k != "search"} for e in synced]
+    entries = _fit_search(manifest, entries, rows)
+    fitted = {**manifest, "objects": entries, **({"roles": roles} if roles else {})}
+    if manifest.get("exports"):
+        fitted["exports"] = _fit_exports(manifest["exports"], entries, rows)
+    named = {**fitted, "objects": _name_levels(entries, rows)}
+    return Fitted(named, synced, cold, kept, fitted)
+
+
+def _entry_levels(entries: Sequence[Mapping[str, Any]],
+                  rows: Sequence[StudioObject]) -> dict[str, dict[str, str]]:
+    """The level of each field of *entries*, as :func:`_plan_levels` finds it over *rows*."""
+    held = {r.name: r for r in rows}
+    return package_levels([LevelObject(
+        o["name"], [FieldSpec(key=f["key"], type=f["type"], sensitivity=f.get("sensitivity"))
+                    for f in o.get("fields") or []],
+        stored_rules(o.get("rules") or []), None,
+        {} if (row := held.get(o["name"])) is None else {f.key: f.level for f in row.fields},
+        () if row is None else row.constraints) for o in entries])
+
+
+def _name_levels(entries: Sequence[Mapping[str, Any]],
+                 rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """The *entries*, where each field that declares no level declares the stored one. A field that
+    the sync raises above the stored level stays as it is: its rule gives that level again, and an
+    explicit lower one would be refused (``studio_sensitivity.level_problems``)."""
+    levels = _entry_levels(entries, rows)
+    stored = {(r.name, f.key): f.level for r in rows for f in r.fields}
+
+    def field(name: str, f: Mapping[str, Any]) -> dict[str, Any]:
+        level = stored.get((name, f["key"]), NORMAL)
+        if f.get("sensitivity") is not None or level == NORMAL or levels[name][f["key"]] != level:
+            return dict(f)
+        return {**f, "sensitivity": level}
+    return [{**o, "fields": [field(o["name"], f) for f in o.get("fields") or []]} for o in entries]
+
+
+def _fit_exports(exports: Sequence[Mapping[str, Any]], entries: Sequence[Mapping[str, Any]],
+                 rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """The *exports* of an old version, less each field that has a level now or that its
+    entry does not declare. An export with no field left goes."""
+    # The objects as :func:`_plan_levels` reads them, so the sync refuses no export that is left.
+    levels = _entry_levels(entries, rows)
+    out = []
+    for e in exports:
+        own = levels.get(e["object"], {})
+        left = [k for k in e["fields"] if own.get(k) == NORMAL]
+        if left:
+            out.append({**e, "fields": left})
+    return out
+
+
+def _fit_search(manifest: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
+                rows: Sequence[StudioObject]) -> list[dict[str, Any]]:
+    """BRAIN-10a. The *entries* of an old version, each ``search`` less the fields that have a
+    level now or that its entry does not declare. A ``search`` with no field left goes, and so
+    does one of an object outside ``shell.search``: a ledger can bring it from another version."""
+    if not any(e.get("search") for e in entries):
+        return [dict(e) for e in entries]
+    levels = _entry_levels(entries, rows)
+    listed = (manifest.get("shell") or {}).get("search") or []
+    out = []
+    for e in entries:
+        keys = _semantic_keys(e) if e["name"] in listed else None
+        left = [k for k in keys or () if levels.get(e["name"], {}).get(k) == NORMAL]
+        kept = {k: v for k, v in e.items() if k != "search"}
+        out.append({**kept, "search": {**e["search"], "fields": left}} if left else kept)
+    return out
+
+
+def _roles_of(manifest: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The roles of the *manifest*, and each other role that a grant of *entries* names."""
+    return list(dict.fromkeys([*(manifest.get("roles") or []), *(
+        g["role"] for e in entries for g in e.get("access") or [])]))
+
+
+def _computed_forms(rules: Sequence[Rule]) -> set[str]:
+    """The rules that fill a field. None of them can come to a table with records."""
+    return {_rule_form(r) for r in rules if r.kind in (FORMULA, ROLLUP, LOOKUP)}
+
+
+def _fit_field(raw: Mapping[str, Any], at: FieldSpec | None) -> dict[str, Any]:
+    """One field entry with the level of its row, when the entry declares a lower one.
+    A restricted field takes no index."""
+    out = dict(raw)
+    if at is not None:
+        declared = out.get("sensitivity")
+        if declared is not None and rank(declared) < rank(at.level):
+            out["sensitivity"] = at.level
+        if at.level == RESTRICTED:
+            out.pop("hot", None)
+    return out
+
+
+def _fit_hot(raw: Mapping[str, Any], at: FieldSpec | None, needed: bool) -> dict[str, Any]:
+    if at is None:
+        return dict(raw)
+    return {**raw, "hot": bool(needed or (raw.get("hot") and at.hot))}
+
+
+def _fit_grants(grants: Sequence[Grant], keys: Collection[str]) -> list[dict[str, Any]]:
+    """The *grants* less each name of a field that is not in *keys*. A row rule on such a
+    field goes with its grant, because a grant with no rule would open each record."""
+    left = [replace(g, hide=tuple(k for k in g.hide if k in keys),
+                    reveal=tuple(k for k in g.reveal if k in keys)).stored()
+            for g in grants if g.where is None or g.where in keys]
+    return left or [{"role": _CLOSED_ROLE, "read": "all"}]
+
+
+def _back_fields(shape: Sequence[Any], live: Sequence[StudioObject], stay: Collection[str],
+                 needs: Collection[tuple[str, str]], room: int) -> list[dict[str, Any]]:
+    """The field rows to write. The higher level of the copy and of now wins, so a
+    restore opens no value that is closed now. The *room* for an index goes to the
+    fields of *needs* first, and a restricted field takes none."""
+    now: dict[tuple[str, str], str] = {}
+    for o in live:
+        for f in o.fields:
+            now[(o.id, f.key)] = now[(o.name, f.key)] = f.level
+    names = {str(oid): str(_json(body)["name"]) for kind, oid, body in shape if kind == "object"}
+    rows: list[dict[str, Any]] = []
+    for kind, oid, raw in shape:
+        if kind != "field" or oid in stay:
+            continue
+        body = _json(raw)
+        key, spec = str(body["key"]), body["spec"]
+        level = stored_field(key, str(body["type"]), spec, bool(body["hot"])).level
+        high = max(level, now.get((oid, key), NORMAL), now.get((names[oid], key), NORMAL), key=rank)
+        if high != level:
+            spec = {**spec, "sensitivity": high}
+        rows.append({**body, "spec": spec, "hot": bool(body["hot"]) and high != RESTRICTED})
+    first = [r for r in rows if r["hot"] and (names[r["object_id"]], r["key"]) in needs]
+    if len(first) > room:
+        most = MAX_HOT_PER_ORG
+        raise CapReached(f"Your organization can hold {most} hot fields, and the rules of the "
+                         f"backup need {len(first) - room} more.", most - room + len(first), most)
+    room -= len(first)
+    for r in rows:
+        if r["hot"] and (names[r["object_id"]], r["key"]) not in needs:
+            r["hot"] = room > 0
+            room -= r["hot"]
+    return rows
+
+
+async def _back_hot(db: Any, backup_id: str, objects: Sequence[StudioObject]) -> None:
+    """Write the index rows of the records that came back, a page at a time."""
+    for o in objects:
+        hot = [f for f in o.fields if f.hot]
+        after = "" if hot else None
+        while after is not None:
+            page = (await db.execute(text(_BACK_PAGE_SQL), {
+                "bid": backup_id, "oid": o.id, "after": after, "n": MOVE_PAGE})).all()
+            rows = [{"r": rid, **row} for rid, data in page for f in hot
+                    if (row := hot_value(f, _json(data).get(f.key))) is not None]
+            if rows:
+                await db.execute(text(_PUT_HOT_SQL), {
+                    "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+            after = str(page[-1][0]) if len(page) == MOVE_PAGE else None
+            await asyncio.sleep(0)
+
+
+#: The parents that the relation ``:via`` names in the rows of a ledger that came,
+#: went or changed since the backup. The total of any other parent is right.
+_FOLLOW_SAME = (
+    "b.organization_id = r.organization_id AND b.backup_id = CAST(:bid AS uuid) "
+    "AND b.kind = 'record' AND b.object_id = r.object_id AND b.row_key = r.id::text "
+    "AND b.body -> 'data' = r.data"
+)
+_FOLLOW_PARENTS_SQL = (
+    "SELECT DISTINCT d #>> ARRAY[CAST(:via AS text), 'id'] FROM ("
+    f"SELECT r.data AS d FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
+    "AND r.object_id = CAST(:oid AS uuid) "
+    f"AND NOT EXISTS (SELECT 1 FROM studio_backup_rows b WHERE {_FOLLOW_SAME}) "
+    "UNION ALL "
+    f"SELECT o.body -> 'data' FROM studio_backup_rows o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.backup_id = CAST(:bid AS uuid) AND o.kind = 'record' "
+    "AND o.object_id = CAST(:oid AS uuid) AND NOT EXISTS (SELECT 1 FROM studio_records r "
+    "WHERE r.organization_id = o.organization_id AND r.object_id = o.object_id "
+    "AND r.id::text = o.row_key AND r.data = o.body -> 'data')) x "
+    "WHERE d #>> ARRAY[CAST(:via AS text), 'id'] IS NOT NULL"
+)
+_FOLLOW_PAGE_SQL = (
+    "SELECT id::text, data FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND id = ANY(CAST(:ids AS uuid[])) ORDER BY id"
+)
+#: The children of a ledger whose money is in another currency than the roll-up takes.
+_OTHER_MONEY_SQL = (
+    "SELECT id::text FROM studio_records "
+    f"WHERE organization_id = {_BOUND_ORG} AND object_id = CAST(:oid AS uuid) "
+    "AND data -> CAST(:key AS text) ->> 'currency' <> :currency"
+)
+#: A value that follows the ledger is no edit, so the times of the record stay.
+_FOLLOW_SQL = (
+    "UPDATE studio_records r SET data = x.data "
+    "FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS x(id uuid, data jsonb) "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) AND r.id = x.id"
+)
+_FOLLOW_HOT_SQL = (
+    f"DELETE FROM studio_record_hot WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = CAST(:oid AS uuid) AND record_id = ANY(CAST(:ids AS uuid[])) "
+    "AND field_key = ANY(CAST(:keys AS text[]))"
+)
+
+
+async def follow_ledgers(db: Any, actor: str, *, package_id: str, backup_id: str,
+                         ledgers: Collection[str], viewer: Viewer, deadline: float,
+                         tick: Callable[[], Awaitable[None]]) -> None:
+    """Compute each roll-up of the package *package_id* over a table of *ledgers*
+    again, and each formula of the record. A restore keeps the rows of a ledger, so
+    the total that came back from the backup is not the total of those rows. Only the
+    parents of a ledger row that differs from the backup are read.
+
+    The caller holds the org lock, and :func:`sync_objects` ran. *tick* runs before
+    each page, and it holds the time limit. Raises :class:`AppendOnly` when a roll-up
+    of the old version cannot read the ledger of now, or when a rule refuses a new
+    total. Its text is the labels of the ledgers."""
+    pid = _uuid(package_id, "package_id")
+    tables = await list_objects(db, pid)
+    by_name = {o.name: o for o in tables}
+    kept = {o.name for o in tables if o.id in ledgers}
+    moved: list[Moved] = []
+    names: dict[str, set[str]] = {}
+    for o in tables:
+        rules = [r for r in o.constraints if r.kind == ROLLUP and str(r.source) in kept]
+        if not rules or o.id in ledgers:
+            continue
+        names[o.name] = {by_name[str(r.source)].label or str(r.source) for r in rules}
+        try:
+            check_rollups(rules, o.fields, o.name, {n: RollupSource(
+                n, tuple(by_name[n].fields), by_name[n].constraints)
+                for n in {str(r.source) for r in rules}})
+            moved += await _follow_table(db, o, rules, by_name, backup_id, tick)
+        except (ConstraintError, RuleViolation, FieldError) as exc:
+            raise AppendOnly(", ".join(sorted(names[o.name]))) from exc
+    if not moved:
+        return
+    batch = await _move_batch(db, _actor(actor), pid, _check_viewer(viewer), None)
+    problems = _Problems()
+    await _check_move_rules(db, batch, moved, {}, {o.name: rule_forms(o) for o in tables},
+                            problems, deadline)
+    if problems.count:
+        raise AppendOnly(", ".join(sorted(set().union(
+            *(names[str(p["object"])] for p in problems.found)))))
+
+
+async def _follow_table(db: Any, o: StudioObject, rules: Sequence[Rule],
+                        by_name: Mapping[str, StudioObject], backup_id: str,
+                        tick: Callable[[], Awaitable[None]]) -> list[Moved]:
+    """The records of *o* whose total changed, after their write."""
+    plan = plan_formulas(o.constraints, o.name, list(o.fields))
+    assert plan is not None  # the table holds a roll-up
+    keys = {str(r.target) for r in o.constraints if r.kind in (FORMULA, ROLLUP)}
+    hot = [f for f in o.fields if f.hot and f.key in keys]
+    targets = {f.key: f for f in o.fields}
+    stale: dict[str, set[str]] = {}
+    other: dict[str, list[str]] = {}
+    for rule in rules:
+        await tick()
+        source = by_name[str(rule.source)].id
+        found = [relation_key(str(r[0])) for r in (await db.execute(text(_FOLLOW_PARENTS_SQL), {
+            "oid": source, "bid": backup_id, "via": rule.via})).all()]
+        stale[rule.name] = {rid for rid in found if _is_uuid(rid)}
+        if rule.currency is not None and stale[rule.name]:
+            other[rule.name] = [str(r[0]) for r in (await db.execute(text(_OTHER_MONEY_SQL), {
+                "oid": source, "key": rule.field, "currency": rule.currency})).all()]
+    ids = sorted(set().union(*stale.values()))
+    out: list[Moved] = []
+    for start in range(0, len(ids), MOVE_PAGE):
+        await tick()
+        page = (await db.execute(text(_FOLLOW_PAGE_SQL), {
+            "oid": o.id, "ids": ids[start:start + MOVE_PAGE]})).all()
+        moved: list[Moved] = []
+        for rid, raw in page:
+            old = dict(_json(raw))
+            data = without_targets(plan, old)
+            for rule in rules:
+                if rid not in stale[rule.name]:
+                    continue
+                source_table = by_name[str(rule.source)]
+                sql, params = build_rollup(
+                    rule, source_table.fields, object_id=source_table.id,
+                    package_id=o.package_id, parent_id=rid, mine=other.get(rule.name, ()))
+                row = (await db.execute(text(sql), params)).one()
+                if rule.currency is not None and row[1]:
+                    raise RollupError(rule.name, o.name, "currency_mismatch",
+                                      "The ledger holds another currency.")
+                value = rollup_result(rule, o.name, targets[str(rule.target)], row[0])
+                if value is None:
+                    data.pop(str(rule.target), None)
+                else:
+                    data[str(rule.target)] = value
+            clean = run_formulas(plan, o.name, data)
+            if clean != old:
+                moved.append(Moved(o.name, rid, clean, old))
+        if moved:
+            await db.execute(text(_FOLLOW_SQL), {"oid": o.id, "rows": json.dumps(
+                [{"id": m.id, "data": m.data} for m in moved],
+                ensure_ascii=False, allow_nan=False)})
+        if moved and hot:
+            await db.execute(text(_FOLLOW_HOT_SQL), {
+                "oid": o.id, "ids": [m.id for m in moved], "keys": [f.key for f in hot]})
+            rows = [{"r": m.id, **row} for m in moved for f in hot
+                    if (row := hot_value(f, m.data.get(f.key))) is not None]
+            if rows:
+                await db.execute(text(_PUT_HOT_SQL), {
+                    "oid": o.id, "rows": json.dumps(rows, ensure_ascii=False, allow_nan=False)})
+        out += moved
+        await asyncio.sleep(0)
+    return out
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+async def put_copy_back(db: Any, *, package_id: str, backup_id: str) -> PutBack:
+    """Make the tables, the records and the history of the package *package_id*
+    equal to the backup *backup_id*. Each row keeps its id and its times.
+
+    ⚠️ The caller holds the ``apps`` row and the org lock, and it copied the data
+    of now in this transaction. It then runs :func:`sync_objects`. The files are
+    of ``files_store.put_copy_back``. Raises :class:`AppendOnly` for a ledger that
+    the backup does not have, and :class:`CapReached`."""
+    pid, bid = _uuid(package_id, "package_id"), _uuid(backup_id, "backup_id")
+    shape = (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": bid})).all()
+    held = {str(oid) for kind, oid, _ in shape if kind == "object"}
+    live = await list_objects(db, pid)
+    usage = await _org_usage(db)
+    newer = int((await db.execute(text(_NEWER_SQL), {"pid": pid, "bid": bid})).scalar_one())
+    gone = [o for o in live if o.id not in held]
+    for o in gone:
+        await drop_object(db, o.id)
+    stay = sorted(o.id for o in live if o.append_only and o.id in held)
+    for o in live:
+        if o.id in held and o.id not in stay:
+            for sql in (_LIFT_SQL, _CLEAR_HISTORY_SQL, _CLEAR_FIELDS_SQL):
+                await db.execute(text(sql), {"oid": o.id})
+    binds = {"pid": pid, "bid": bid, "stay": stay}
+    await db.execute(text(_BACK_OBJECTS_SQL), binds)
+    tables = int((await db.execute(text(_ORG_OBJECTS_SQL))).scalar_one())
+    if tables > MAX_OBJECTS_PER_ORG:
+        raise CapReached(f"Your organization can hold {MAX_OBJECTS_PER_ORG} tables, and the "
+                         f"restore makes {tables}.", tables, MAX_OBJECTS_PER_ORG)
+    fields = _back_fields(shape, live, stay, _hot_needs(await list_objects(db, pid)),
+                          MAX_HOT_PER_ORG - await _org_hot(db))
+    await db.execute(text(_BACK_FIELDS_SQL), {"rows": json.dumps(fields, ensure_ascii=False)})
+    back = [o for o in await list_objects(db, pid) if o.id not in stay]
+    for o in back:
+        await db.execute(text(_CLEAR_COUNTERS_SQL), {"oid": o.id})
+    for sql in (_BACK_COUNTERS_SQL, _BACK_RECORDS_SQL, _BACK_HISTORY_SQL):
+        await db.execute(text(sql), {"bid": bid, "stay": stay})
+    for was, now, limit, what in zip(
+            usage, await _org_usage(db), (MAX_RECORDS_PER_ORG, MAX_RECORD_BYTES_PER_ORG),
+            ("records", "bytes of records"), strict=True):
+        if now > limit and now > was:
+            raise CapReached(f"Your organization can hold {limit:,} {what}, and the restore makes "
+                             f"{now:,}.", now, limit)
+    await _back_hot(db, bid, back)
+    return PutBack(tuple(stay), tuple(sorted(o.name for o in gone)), newer)
+
+
+async def rows_after(db: Any, live: Sequence[StudioObject], backup_id: str
+                     ) -> tuple[list[StudioObject], list[str]]:
+    """The tables as :func:`put_copy_back` would leave them over the tables *live*, and the ids of
+    the ledgers that stay (S3f). It writes nothing and takes no lock, so the owner can read what
+    a restore opens before the press. It does not check a cap or the room for an index."""
+    shape = (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": _uuid(backup_id, "backup_id")})).all()
+    tables = [(str(oid), _json(body)) for kind, oid, body in shape if kind == "object"]
+    held = {oid for oid, _ in tables}
+    stay = {o.id: o for o in live if o.append_only and o.id in held}
+    fields: dict[str, list[FieldSpec]] = {}
+    for r in _back_fields(shape, live, stay, (), MAX_HOT_PER_ORG):
+        fields.setdefault(str(r["object_id"]), []).append(
+            stored_field(str(r["key"]), str(r["type"]), r["spec"], bool(r["hot"])))
+    return [stay.get(oid) or StudioObject(
+        id=oid, package_id=str(b.get("package_id") or ""), name=str(b["name"]), label=b.get("label"),
+        created_by=str(b["created_by"]), created_at=b["created_at"], updated_at=b["updated_at"],
+        fields=tuple(fields.get(oid, ())), constraints=tuple(stored_rules(b["constraints"])),
+        access=stored_access(b["access"]), append_only=bool(b["append_only"]),
+        writer=b.get("writer")) for oid, b in tables], sorted(stay)
+
+
+async def same_reach(db: Any, *, package_id: str, backup_id: str) -> bool:
+    """STU-MCP S3c. True when each table of the backup *backup_id* has the ``access``
+    and the field levels of the backup now. A render prints its record, the lines and
+    the titles of other tables, so one table that differs answers False for the app.
+
+    ⚠️ Call it after :func:`sync_objects`, which can raise a computed field too."""
+    pid, bid = _uuid(package_id, "package_id"), _uuid(backup_id, "backup_id")
+    now = {o.id: (o.access, {f.key: f.level for f in o.fields}) for o in await list_objects(db, pid)}
+    for kind, oid, raw in (await db.execute(text(_BACKUP_SHAPE_SQL), {"bid": bid})).all():
+        body = _json(raw)
+        access, levels = now.get(str(oid), ((), {}))
+        if kind == "object":
+            if str(oid) not in now or stored_access(_json(body["access"])) != access:
+                return False
+        elif levels.get(str(body["key"])) != stored_field(
+                str(body["key"]), str(body["type"]), body["spec"], bool(body["hot"])).level:
+            return False
+    return True

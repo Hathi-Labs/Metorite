@@ -12,19 +12,22 @@
  * `NOT_DECLARED_SENTENCE`, as the door guard answers.
  */
 import type { FieldSpec } from "./fieldCheck";
+import { TITLE_IS_ID, cardSlots, isSensitive, titleSlot } from "./fieldLevel";
 import { tableBlock } from "./blocks";
+import type { StudioSource } from "./dataDoor";
 import { chartViewBlock, statViewBlock } from "./aggregateModel";
 import { galleryBlock } from "./galleryModel";
 import { logicFormSpec, type LogicFormSpec } from "./formModel";
 import { computedKeys } from "./inlineEdit";
 import type { ViewDef } from "./manifest";
+import { type Rights, maySet, mayWrite, readOnlyWords } from "./memberCan";
 import {
   detailFields, fieldSpecs, formFields, noBoardReason, objectBoardBlock, tableFields,
 } from "./packagePreview";
 import { viewObjectName } from "./pageModel";
 import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
-import { resolveMe } from "./meToken";
+import { hasMe, resolveMe } from "./meToken";
 import { rowActionsFor } from "./rowAction";
 import { bulkActionsFor } from "./bulkAction";
 import {
@@ -34,12 +37,10 @@ import {
 /** The most records that a list view reads. The store gives at most 100. */
 export const VIEW_LIMIT = 100;
 
-export interface ViewMapContext {
+export interface ViewMapContext extends Rights {
   /** The actions that the door of the page holds. A viewer holds the reads only. */
   actions: readonly DeclaredAction[];
   objects: readonly Pick<ObjectRow, "name" | "label" | "fields" | "rules">[];
-  /** The owner may write. A viewer reads only (J2a). */
-  owner: boolean;
   /** The list bar's choices for one view. Absent when the bar is off. */
   lens?: ViewLens | null;
   /** The bulk bar of a table workspace (STU-LY-2b): its main table and the action ids of the page. */
@@ -76,6 +77,8 @@ export interface ViewForm {
    * action or a logic action. Else it is the typed verb `object:<name>.create`.
    */
   action: string;
+  /** Task 6781. The object that a create form writes. A declared submit id does not name it. Absent for a logic action. */
+  object?: string;
   /** STU-E3-2a. The id of the form view. The submit sends it, and the gateway checks it. */
   view: string;
   title: string;
@@ -106,6 +109,8 @@ export interface ViewCalendar {
   titleField: string;
   /** REL-R2. The title field when it is a relation: its words come from the names of the read. */
   titleRelation?: FieldSpec;
+  /** SHARE-2c-2. The sensitive title field. Each event reads the words of `idNameCut`. */
+  titleWithheld?: FieldSpec;
   /** The `list` of the object. The block adds the date window to its `filter`. */
   source: { action: string; args: Record<string, unknown> };
   /** The start of the record link, or null when the app declares no get. */
@@ -136,6 +141,8 @@ export interface ViewTree {
   field: string;
   /** The text field that gives the label of a node, or null (the label is then the id). */
   labelField: string | null;
+  /** SHARE-2c-2. The sensitive label field. Each row reads the words of `idName`. */
+  labelWithheld?: FieldSpec;
   /** Up to two more fields, drawn as muted words after the label. */
   metaFields: FieldSpec[];
   /** The tree read: `object:<name>.tree` with the cap of one read. */
@@ -250,16 +257,16 @@ export function cardListBlock(
   title: string,
   openBase: string | undefined,
 ): ViewNode["node"] {
-  const titleKey = specs.find((f) => f.key === view.card?.title)?.key
-    ?? shown.find((f) => f.type === "text" && !f.many)?.key;
-  const cardFields = tableFields(shown)
-    .filter((f) => f.key !== titleKey && f.type !== "file")
-    .slice(0, CARD_LIST_FIELDS)
+  const titleSpec = specs.find((f) => f.key === view.card?.title) ?? shown.find((f) => f.type === "text" && !f.many);
+  const titleKey = titleSlot(titleSpec);
+  const listed = tableFields(shown).filter((f) => f.key !== titleKey && f.type !== "file");
+  const cardFields = listed
+    .slice(0, cardSlots(CARD_LIST_FIELDS, titleSpec, listed))
     .map((f) => f.key);
   const cover = view.cover ? specs.find((f) => f.key === view.cover && f.type === "file")?.key : undefined;
   // The fields of the view, and the title and the cover when the view does not name them.
   const fields = [...shown];
-  for (const key of [titleKey, cover]) {
+  for (const key of [titleSpec?.key, cover]) {
     const f = key ? specs.find((x) => x.key === key) : undefined;
     if (f && !fields.includes(f)) fields.push(f);
   }
@@ -290,7 +297,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   const sourceAction = view.source?.action;
   if (sourceAction && !ctx.actions.some((a) => a.id === sourceAction)) return problem(NOT_DECLARED_SENTENCE);
   if (view.block === "form" && view.submit && !ctx.actions.some((a) => a.id === view.submit)) {
-    return problem(NOT_DECLARED_SENTENCE);
+    // SHARE-1f-2: with `can`, the page dropped each write that the member may not do, so the reason is the role.
+    return problem(ctx.can ? readOnlyWords(ctx) : NOT_DECLARED_SENTENCE);
   }
 
   // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.
@@ -306,7 +314,16 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   if (view.block === "chart" || view.block === "stat") {
     const out = view.block === "chart" ? chartViewBlock(view, { actions: ctx.actions })
       : statViewBlock(view, { actions: ctx.actions });
-    return out.ok ? { kind: "node", node: out.node } : problem(out.reason);
+    if (!out.ok) return problem(out.reason);
+    // The aggregate read takes an email, and refuses the literal `me` (task 5149). So a tile resolves the token as
+    // a list does, and waits for the session email.
+    const source = out.node.props.source as StudioSource;
+    if (!hasMe(source)) return { kind: "node", node: out.node };
+    const read = ctx.objects.find((o) => o.name === viewObjectName(view, ctx.actions));
+    if (waitsForEmail({ source }, read?.fields, ctx.email)) return { kind: "loading" };
+    const filter = ownListArgs({ source }, read?.fields, ctx.email).filter;
+    const mine = { ...source, args: { ...source.args, filter } };
+    return { kind: "node", node: { ...out.node, props: { ...out.node.props, source: mine } } };
   }
 
   const name = viewObjectName(view, ctx.actions);
@@ -326,14 +343,16 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
     const action = `object:${name}.tree`;
     if (verbs[action] === undefined) return problem(NOT_DECLARED_SENTENCE);
     // The first text field of the view's order is the label. Up to two more fields are meta.
-    const labelSpec = shown.find((f) => f.type === "text" && !f.many && f.key !== rule.field);
+    // SHARE-2c-2: a sensitive one gives no label, and it may still show as meta.
+    const first = shown.find((f) => f.type === "text" && !f.many && f.key !== rule.field);
+    const labelSpec = isSensitive(first) ? undefined : first;
     const meta = shown
       .filter((f) => f !== labelSpec && f.key !== rule.field && f.type !== "longText" && f.type !== "richText")
       .slice(0, 2);
     const update = `object:${name}.update`;
-    const canMove = ctx.owner && verbs[update] !== undefined;
+    const canMove = mayWrite(ctx, name, "update") && maySet(ctx, name, rule.field) && verbs[update] !== undefined;
     return {
-      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, metaFields: meta,
+      kind: "tree", title: view.title ?? object.label ?? object.name, object: name, field: rule.field, labelField: labelSpec?.key ?? null, ...(first && (!labelSpec || first.reads === false) ? { labelWithheld: first } : {}), metaFields: meta,
       source: { action, args: { limit: MAX_TREE_NODES } }, canMove, update: canMove ? update : null,
     };
   }
@@ -375,8 +394,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       if (view.emphasis === "card" && lens?.layout !== "table" && ctx.bulk?.view !== view.id) {
         return { kind: "node", node: cardListBlock(view, specs, shown, list, view.title ?? object.label ?? object.name, ctx.recordBase?.(name) ?? undefined) };
       }
-      const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
-      // STU task 4849: a button on each row, for a member who may run it. A viewer sees none.
+      const canUpdate = mayWrite(ctx, name, "update") && verbs[`object:${name}.update`] !== undefined;
+      // STU task 4849: a button on each row, for a member who may run it.
       const rowActions = rowActionsFor(view, ctx, object.fields.map((f) => f.key), specs);
       // STU-LY-2b: the bulk bar, on the main table of a table workspace only.
       const bulk = ctx.bulk?.view === view.id ? bulkActionsFor(ctx.bulk.ids, ctx, name) : [];
@@ -389,7 +408,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       };
     }
     case "board": {
-      const canUpdate = ctx.owner && verbs[`object:${name}.update`] !== undefined;
+      const canUpdate = mayWrite(ctx, name, "update") && verbs[`object:${name}.update`] !== undefined;
       const node = objectBoardBlock(object, specs, computed, list, canUpdate, lens?.group ?? null, ctx.recordBase?.(name) ?? undefined);
       return node ? { kind: "node", node } : problem(noBoardReason(specs));
     }
@@ -404,7 +423,8 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const end = endField && (endField.type === "date" || endField.type === "datetime") && !endField.many ? endField.key : null;
       // The title: `card.title` when it names a field, else the first text field, else the id.
       const named = specs.find((f) => f.key === view.card?.title);
-      const titleField = named?.key ?? specs.find((f) => f.type === "text" && !f.many)?.key ?? "id";
+      const titleSpec = named ?? specs.find((f) => f.type === "text" && !f.many);
+      const titleField = titleSlot(titleSpec) ?? TITLE_IS_ID;
       // A `me` view waits for the session email. The door refuses a literal `me`.
       if (waitsForEmail(view, object.fields, ctx.email)) return { kind: "loading" };
       // The own filter of the view comes first, with `me` resolved. The block adds the window after it.
@@ -412,13 +432,14 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       const own = ownListArgs(view, object.fields, ctx.email).filter ?? [];
       return {
         kind: "calendar", object: name, start: startField.key, startType: startField.type, end, titleField,
-        ...(named?.type === "relation" ? { titleRelation: named } : {}),
+        ...(named?.type === "relation" && titleField === named.key ? { titleRelation: named } : {}),
+        ...(titleSpec && (isSensitive(titleSpec) || titleSpec.reads === false) ? { titleWithheld: titleSpec } : {}),
         source: { action: list.action, args: { limit: VIEW_LIMIT, ...(own.length ? { filter: own } : {}) } },
         openBase: ctx.recordBase?.(name) ?? null, title: view.title ?? object.label ?? object.name,
       };
     }
     case "form": {
-      if (!ctx.owner) return problem(READ_ONLY_SENTENCE);
+      if (!mayWrite(ctx, name, "create")) return problem(readOnlyWords(ctx));
       const uses = view.submit ? ctx.actions.find((a) => a.id === view.submit)?.uses : `object:${name}.create`;
       // A declared submit that is not a create needs a chosen record. It is not built yet, so the
       // member sees the "not built yet" card and no door text.
@@ -427,7 +448,7 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
       // plain action of a verb and skips an action with a `set`, so it can name another action.
       // The gateway checks that the action of a form view is its `submit`.
       return {
-        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, view: view.id,
+        kind: "form", fields: formFields(shown, computed), action: view.submit ?? uses, object: name, view: view.id,
         title: view.title ?? `New ${object.label ?? object.name}`,
       };
     }

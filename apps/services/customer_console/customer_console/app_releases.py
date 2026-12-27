@@ -155,7 +155,7 @@ FINAL_REASONS: frozenset[str] = frozenset({
     "zip_zip64", "zip_flag_unknown", "zip_name_ambiguous",
     "path_not_allowed", "path_refused", "key_shape", "files_too_large",
     "manifest_too_large", "listing_missing", "listing_mismatch", "listing_key_unknown",
-    "folder_invalid", "app_id_mismatch",
+    "folder_invalid", "app_id_mismatch", "assets_unsupported",
 })
 
 

@@ -2,8 +2,8 @@
  * The tests of the data of the leave planner (`../data.ts`): the rows of the door, what a write sends, and the
  * sample team of the first open. They import no test library: vitest's `it` and `expect` fit the `TestKit`.
  */
-import { SAMPLE_PEOPLE, isSample, leaveOf, personData, personOf, requestData, sampleLeave } from "../data";
-import { clashes, isWorkingDay, monthDays } from "../leave";
+import { SAMPLE_PEOPLE, isRequest, isSample, leaveOf, personData, personOf, requestData, sampleLeave } from "../data";
+import { clashes, isWorkingDay, monthDays, requestProblems } from "../leave";
 
 /** The two calls of a test runner that these tests use. */
 export interface TestKit {
@@ -22,6 +22,19 @@ export default function leaveDataTests({ test, expect }: TestKit): void {
   test("a person row keeps a missing allowance as none", () => {
     expect(personOf({ id: "p1", name: "Asha Nair", team: "Support", allowance_days: 18 }).allowance).toBe(18);
     expect(personOf({ id: "p2", name: "Ravi" }).allowance).toBe(null);
+  });
+
+  // Task 6499. The answer of a request was lost, and the list then shows it. "Send request" must still look for it.
+  test("a request whose answer was lost is no clash with itself, and any other leave still is", () => {
+    const draft = { person: "p1", kind: "annual" as const, startsOn: "2026-12-24", endsOn: "2026-12-24", reason: "" };
+    const row = { teammate: { id: "p1" }, kind: "annual", starts_on: "2026-12-24", ends_on: "2026-12-24", status: "requested" };
+    const stored = leaveOf({ id: "l1", ...row });
+    const other = leaveOf({ id: "l2", ...row, status: "approved" });
+    const seen = (lost: Record<string, unknown> | null, ...rows: ReturnType<typeof leaveOf>[]) =>
+      requestProblems(draft, rows.filter((l) => !isRequest(l, lost))).length;
+    expect(seen(null, stored)).toBe(1);
+    expect(seen(requestData(draft), stored)).toBe(0);
+    expect(seen(requestData(draft), stored, other)).toBe(1);
   });
 
   test("a request is sent as requested, with the person as a relation and no empty reason", () => {

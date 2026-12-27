@@ -73,6 +73,7 @@ from sqlalchemy.engine import make_url
 from tests.unit import test_mcp_edge_task_writes as tw
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import apply_ladder, create_scratch_db, owner_parity
+from tests.unit._warm_gateway import warm
 from tests.unit.test_mcp_edge_attachment import JPEG, PNG, TINY_PNG
 
 _DB_GATE = w._DB_GATE
@@ -237,7 +238,7 @@ def live_app(monkeypatch, world, redis_fake):
     monkeypatch.setattr(access_module, "_tables_missing", False)
     invalidate_access()
     world.redis = redis_fake
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

@@ -58,6 +58,14 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The Caddyfile caps the body of the host at 10 MiB. The edge caps each path itself. Do not add a path matcher to that site, because it changes the sign-in hash (gate (a)).
 - Fences: `tests/unit/test_mcp_edge_file_upload.py`, `tests/unit/test_mcp_edge_file_upload_r8.py` and `tests/unit/test_agent_edge_deploy.py`.
 
+## The download door of a backup file (STU-MCP S3a-2)
+
+- `studio_file_download.py` holds `GET /files/studio` (`ai_studio.md` §6.9). The bearer is a link of `studio_export_data`, and the answer is one file. It answers 404 while `STUDIO_DATA_HANDOVER_ORGS` is empty.
+- `acb_auth.agent_download_link` makes and reads the link. It has no record in a store, so it works again until its end. The label of its tag is its own, so no upload link passes here.
+- **The link carries no right.** The door reads the connection again with `file_upload._caller`. Then branch 0 and the bytes route of the gateway run each check. Do not copy one of them into the door.
+- The bytes stream through `gateway_client.stream`. `_FileResponse` gives the slot and the connection back on every path. Keep the `Content-Length`, because it tells the client that a cut file is not whole.
+- Fence: `tests/unit/test_mcp_edge_studio_export.py`.
+
 ## The door of the Foreman (FORGE-4b)
 
 - `foreman_door.py` holds `POST /foreman/sync` (`metorite_forge.md` §14.2, C1 to C11). A `box:runner` token is the bearer. It answers 404 for an organization off `AGENT_BOX_HEALTH_ORGS`.
@@ -66,6 +74,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The door takes its frame helpers from `connector_link.py`. Never use the `_credential` of that module: it says `revoked` for each refused credential.
 - The edge does not read `FORGE_ORGS`. A 404 here would also drop the stop orders.
 - The door tries the gateway once, and it adds no limiter (rule 8). A log line holds no value and no key of the body.
+- CLI-3b (`metorite_forge.md` §20.6): the answer may hold `update`, one order with the keys of `agent_oauth.UPDATE_ORDER_KEYS`. A bad one is dropped with a log line that holds no value. Never answer 503 for it, because the start orders beside it already left the gateway.
 - Fences: `tests/unit/test_foreman_door.py` and `tests/unit/test_foreman_door_r8.py`.
 - FORGE-W12a: `foreman_map_door.py` holds `GET /foreman/map`, the one read of the Foreman screen. It takes the token check of `foreman_door._caller`. Then the dark flag, the scope `box:runner`, no query, the signing key and one signed GET.
 - The gateway calls the map read and the machines read. The door shapes them with `tools.agent_map` and `tools.agent_machines`, and the answer holds only `map` and `machines`.
@@ -193,6 +202,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - SW-77a (`agent_coordination.md` SW-77a, task 1923) adds `report_box_health` over `POST /agent-box-health`, dark behind `AGENT_BOX_HEALTH_ORGS` (`agent_oauth.box_health_allowed`, read in `tools.offered`). Its scope is the box scope `box:runner`. `bearer.authenticate` passes the credential of the row to `agent_oauth.effective_scopes`, which counts the scope only for a box token. The tool is `Tool.box`, so check 8 asks for no scope (`tools.scope_of`). A caller that is not a runner box gets `TEXT_BOX_ONLY`, and the edge sends no request. A runner token lists and calls no other tool (`TEXT_BOX_RUNNER_ONLY`). The body holds `tools.BOX_HEALTH_BODY_KEYS` only, and the edge refuses a control character in `account_note`. Fence: `tests/unit/test_agent_box_health_r8.py`.
   - MCAP-1 (`agent_coordination.md` §3.12.19, task 4489) adds the ten capacity fields of `agent_oauth.BOX_CAPACITY_KEYS` to the input of `report_box_health` and to each box of `list_agent_machines`. The input holds each bound. The pattern of `host_label` and `reporter_version` refuses each control and format character of the Basic Multilingual Plane, and `_report_box_health` refuses the rest (`agent_oauth.box_text_refused`). `tools.machine` keeps each number in its bound and the OS as a word of its list, else null. The label and the version leave as untrusted text. `room_for` and `room_limit` are not in the read yet (MCAP-4). Fence: `tests/unit/test_agent_box_health_r8.py`.
   - LIMIT-1b (`agent_coordination.md` §3.12.20, task 4703) adds `limits` to the input of `report_box_health`, with the bounds of `agent_oauth.BOX_LIMIT_*`. `tools.box_limits_ok` refuses what the schema cannot hold, with `TEXT_BOX_LIMITS_REFUSED`. That is a kind twice, a lane with a format character above U+FFFF, or a time that is not a date. A lane with `@` gets refused too. Each box of `list_agent_machines` gives `limits` only when the gateway sends it, and the masked account and each lane leave as untrusted text. The edge reads no flag of its own for it. Fence: `tests/unit/test_agent_limit_alerts_r8.py`.
+  - CLI-3a (`metorite_forge.md` §20.5, task 6676). Each box of `list_agent_machines` gives `clis` only when the gateway sends it. `tools._box_clis` keeps `agent` and `version` only, and both leave as untrusted text. The edge reads no flag of its own for it. Fence: `tests/unit/test_forge_cli_versions.py`.
 
 - SW-7 (spec §12.5), dark behind `agent_mcp_sessions_enabled` (default off, read through `agent_oauth.mcp_sessions_enabled`). While it is off, the edge mints, reads and signs no session. While it is on, `initialize` answers an `Mcp-Session-Id` that `agent_signing.mint_mcp_session` makes. It binds the connection and carries an HMAC, so the edge keeps no state. `mcp._session_of` reads it back on each later request (check 7b). An id that does not verify gets 404. The session key goes into `tools.Context.session`, and `gateway_client` signs it in as `X-Agent-Session`. `my_work` keeps the runs of this session and the runs with no key.
 

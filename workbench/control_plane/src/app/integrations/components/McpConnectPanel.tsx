@@ -138,7 +138,7 @@ export function McpConnectForm({
           />
         </div>
       ) : null}
-      <Field label="Name" hint="Agents see this name. Use small letters, digits and hyphens.">
+      <Field label="Name" hint="The assistant sees this name. Use small letters, digits and hyphens.">
         <Input value={name} onChange={(e) => onName(e.target.value)} disabled={busy} spellCheck={false} />
       </Field>
       <div className="flex flex-col gap-1" data-address="">

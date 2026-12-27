@@ -12,12 +12,16 @@ itself the human in the loop.
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
+from gateway.routes.whatsapp import reauth
 from gateway.routes.whatsapp.core import _provider_for_account, _tenant_session, router
+from gateway.sent_anyway import keeps_the_send, took
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -60,12 +64,35 @@ def choose_regime(req: SendRequest, window_open: bool) -> str:
 
 
 @router.post("/chats/{chat_id}/send", response_model=dict)
+@keeps_the_send
 async def send_message(
     chat_id: str,
     req: SendRequest,
     user: UserContext = Depends(get_current_user),
 ):
-    """Send a message to a chat, respecting the 24h window, and store the row."""
+    """Send a message to a chat, respecting the 24h window, and store the row.
+
+    WS-20 WA-C4a: when Meta refuses the stored token, the answer is a 409 with
+    fixed words. The mark runs here, after the session of the send rolled
+    back, so the rollback cannot take it."""
+    used: list[Any] = []
+    try:
+        return await _send_in_session(chat_id, req, user, used)
+    except reauth.NumberNeedsReauth:
+        raise HTTPException(status_code=409, detail=reauth.WORDS_SEND) from None
+    except Exception as exc:
+        outcome = await reauth.note_refusal(exc, used[0] if used else None)
+        if outcome == reauth.NOT_REFUSED:
+            raise
+    raise HTTPException(status_code=409, detail=(
+        reauth.WORDS_SEND_STALE if outcome == reauth.STALE else reauth.WORDS_SEND))
+
+
+async def _send_in_session(
+    chat_id: str, req: SendRequest, user: UserContext, used: list[Any],
+) -> dict[str, Any]:
+    """The send in the one session of the request. It puts the driver in
+    *used*, so the caller can say which stored token a failure used."""
     async with _tenant_session() as db:
         chat = (await db.execute(
             text("""SELECT c.id, c.account_id, c.wa_chat_id,
@@ -78,20 +105,16 @@ async def send_message(
         if not chat:
             raise HTTPException(status_code=404, detail="Chat not found")
 
+        # The provider comes first. A retired number answers that it is
+        # retired, and never "send an approved template instead" (FO-70d).
+        provider, _store, _acc = await _provider_for_account(db, str(chat.account_id))
+        used.append(provider)
         regime = choose_regime(req, window_is_open(chat.service_window_expires_at))
 
-        provider, _store, _acc = await _provider_for_account(db, str(chat.account_id))
         if regime == "template":
-            try:
-                wamid = await provider.send_template(
-                    chat.wa_chat_id, req.template_name, req.template_language,
-                )
-            except NotImplementedError as exc:
-                # A personal (whatsmeow) number has no templates / 24h window.
-                raise HTTPException(
-                    status_code=409,
-                    detail="This number sends free-form text only (no templates).",
-                ) from exc
+            wamid = await provider.send_template(
+                chat.wa_chat_id, req.template_name, req.template_language,
+            )
             body = f"[template: {req.template_name}]"
             template_name: str | None = req.template_name
         else:
@@ -102,22 +125,38 @@ async def send_message(
             body = req.text or ""
             template_name = None
 
-        now = datetime.now(UTC)
-        await db.execute(
-            text("""INSERT INTO wa_messages
-                      (id, account_id, chat_id, wa_message_id, direction, sender,
-                       kind, body_text, send_regime, template_name, sent_at)
-                    VALUES
-                      (:id, :aid, :cid, :wamid, 'out', '{}'::jsonb,
-                       'text', :body, :regime, :template, :sent_at)
-                    ON CONFLICT (account_id, wa_message_id) DO NOTHING"""),
-            {"id": str(uuid4()), "aid": str(chat.account_id), "cid": chat_id,
-             "wamid": wamid, "body": body, "regime": regime,
-             "template": template_name, "sent_at": now},
-        )
-        await db.execute(
-            text("""UPDATE wa_chats SET last_message_at = :now, updated_at = now()
-                    WHERE id = :cid"""),
-            {"now": now, "cid": chat_id},
-        )
-        return {"wa_message_id": wamid, "send_regime": regime}
+        # Task 6754: from here Meta has the message. The row can be written
+        # again, because a chat that does not show it invites a second send.
+        store = functools.partial(_store_sent, chat_id=chat_id, row={
+            "id": str(uuid4()), "aid": str(chat.account_id), "cid": chat_id,
+            "wamid": wamid, "body": body, "regime": regime,
+            "template": template_name, "sent_at": datetime.now(UTC)})
+        answer = {"wa_message_id": wamid, "send_regime": regime}
+        took(answer, functools.partial(_store_again, store))
+        await store(db)
+        return answer
+
+
+async def _store_again(store: Any) -> None:
+    """The same rows in their own session, after the first write was lost."""
+    async with _tenant_session() as db:
+        await store(db)
+
+
+async def _store_sent(db: Any, *, chat_id: str, row: dict[str, Any]) -> None:
+    """The row of the message that went out, and the time of its chat."""
+    await db.execute(
+        text("""INSERT INTO wa_messages
+                  (id, account_id, chat_id, wa_message_id, direction, sender,
+                   kind, body_text, send_regime, template_name, sent_at)
+                VALUES
+                  (:id, :aid, :cid, :wamid, 'out', '{}'::jsonb,
+                   'text', :body, :regime, :template, :sent_at)
+                ON CONFLICT (account_id, wa_message_id) DO NOTHING"""),
+        row,
+    )
+    await db.execute(
+        text("""UPDATE wa_chats SET last_message_at = :now, updated_at = now()
+                WHERE id = :cid"""),
+        {"now": row["sent_at"], "cid": chat_id},
+    )

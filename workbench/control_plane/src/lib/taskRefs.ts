@@ -520,16 +520,23 @@ export function createTaskRefResolver(
   };
 }
 
-/** The gateway read, through the Projects proxy. `root` prefers that root's
- *  task for each number (WS-57 TR-5). Exported for its test. */
-export function refsUrl(numbers: readonly number[], root?: string): string {
+/** Whose numbers a lookup reads: one root's, or the root of one task. */
+export type RefsOwner = { root: string } | { task: string };
+
+/** The gateway read, through the Projects proxy. `root` reads that root's
+ *  tasks only (WS-57 TR-5). `task` reads the root of that task, for a root
+ *  that the member cannot see (task 6656). Exported for its test. */
+export function refsUrl(numbers: readonly number[], owner?: RefsOwner): string {
   const base = `/api/projects/search/refs?numbers=${numbers.join(",")}`;
-  return root ? `${base}&root=${encodeURIComponent(root)}` : base;
+  if (!owner) return base;
+  return "root" in owner
+    ? `${base}&root=${encodeURIComponent(owner.root)}`
+    : `${base}&task=${encodeURIComponent(owner.task)}`;
 }
 
-function fetcherFor(root?: string): TaskRefFetcher {
+function fetcherFor(owner?: RefsOwner): TaskRefFetcher {
   return async (numbers) => {
-    const res = await fetch(refsUrl(numbers, root));
+    const res = await fetch(refsUrl(numbers, owner));
     if (!res.ok) throw new Error(`task refs: ${res.status}`);
     const body = (await res.json()) as { rows?: TaskRefHit[] };
     return Array.isArray(body?.rows) ? body.rows : [];
@@ -539,7 +546,7 @@ function fetcherFor(root?: string): TaskRefFetcher {
 /** The app's one store. The chat uses it: no root. */
 export const taskRefResolver: TaskRefResolver = createTaskRefResolver(fetcherFor());
 
-const rootResolvers = new Map<string, TaskRefResolver>();
+const ownerResolvers = new Map<string, TaskRefResolver>();
 
 /**
  * The store for a text that belongs to a task (WS-57 TR-5): the task card's
@@ -550,14 +557,20 @@ const rootResolvers = new Map<string, TaskRefResolver>();
  * (`text_links.py`), so a pill and a saved link name one task.
  *
  * One store per root, kept for the page's life: a root's answers stay right
- * for every task in it. No root: the app's store.
+ * for every task in it. A member who cannot see the root gets no root id, so
+ * that card has a store of its own, and the gateway reads the root from the
+ * task (task 6656). It is never the app's store: that one reads each space.
  */
-export function taskRefResolverFor(root?: string | null): TaskRefResolver {
-  if (!root) return taskRefResolver;
-  let resolver = rootResolvers.get(root);
+export function taskRefResolverFor(
+  root: string | null | undefined,
+  taskId: string,
+): TaskRefResolver {
+  const owner: RefsOwner = root ? { root } : { task: taskId };
+  const key = root ? `root:${root}` : `task:${taskId}`;
+  let resolver = ownerResolvers.get(key);
   if (!resolver) {
-    resolver = createTaskRefResolver(fetcherFor(root));
-    rootResolvers.set(root, resolver);
+    resolver = createTaskRefResolver(fetcherFor(owner));
+    ownerResolvers.set(key, resolver);
   }
   return resolver;
 }

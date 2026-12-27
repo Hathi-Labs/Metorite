@@ -11,19 +11,23 @@
  *   - drop `committed` from `onExpire` -> "the 300 s end while the spend runs" fails.
  *   - decline in `onGone` for a committed ask -> "gone after the approve" fails.
  *   - end the ask on a failed decline -> "a Decline that does not land keeps the card" fails.
+ *   BRAIN-8c: treat each state but `refused` as a retry in `coreEnd` -> "says that a result is unknown" fails.
  *   Fix round 2: make `nextCard` ignore the request id -> "the late end of an old ask" fails.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { BridgeCallError, NO_ASK_REASON } from "@/app/build/apps/lib/ccBridge";
 import type { AppRequest, AppRequestDecision } from "@/lib/appRequest";
 import type { AskAnswer, DoorAnswer, StudioDataDoor } from "@/lib/studio/dataDoor";
+import { CORE_WRITES } from "@/lib/studio/doorVet";
 import { APPROVAL_SENTENCE } from "@/lib/studio/realDoor";
+import type { HostSentence } from "@/lib/studio/doorWords";
+import { UNSURE_SENTENCE } from "@/lib/studio/screenMemberWords";
 import { ACTION_FAILED } from "@/lib/studio/TypedActionButton";
 
 import {
-  DECLINED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE, askRefusalSentence, nextCard, runScreenAsk,
-  runClickWrite,
+  DECLINED_SENTENCE, LOST_SENTENCE, NOT_SAVED_SENTENCE, NO_CARD_SENTENCE, type OpenAskCard, RETRY_SENTENCE, STALE_SENTENCE,
+  askRefusalSentence, nextCard, runScreenAsk, runClickWrite,
 } from "./screenAskModel";
 
 const RID = "0b9f1c2e-6a4d-4e8f-9b1a-2c3d4e5f6a7b";
@@ -434,7 +438,7 @@ describe("an approved request that did not run (task 5937)", () => {
     w.card()!.retry!();
     await tick();
     // The first read-back still says approved, so the card stays for another press.
-    expect(w.card()?.error).toBe(RETRY_SENTENCE);
+    expect(w.card()?.error).toBe(LOST_SENTENCE);
     w.card()!.retry!();
     await expect(p).resolves.toEqual({ ok: true });
     expect(w.card()).toBeNull();
@@ -456,6 +460,90 @@ describe("an approved request that did not run (task 5937)", () => {
     await refusal(runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal));
     expect(w.card()).toBeNull();
     expect(w.log.some((l) => l.startsWith("decide"))).toBe(false);
+  });
+});
+
+// Task 6499. The spend after Approve can lose its answer. Mutations, each turns a case red: end the ask with a
+// refusal after a lost spend; skip the read back; ask for a second request on "Try again".
+describe("a lost answer of the spend after Approve (task 6499)", () => {
+  const lost: DoorAnswer = { ok: false, message: ACTION_FAILED, status: 0 };
+  const at = (state: AppRequest["state"]): AppRequest => ({ ...request(), state, decision: "approve" });
+  const start = (w: ReturnType<typeof world>) => runScreenAsk(w.deps, "object:visit.create", {}, new AbortController().signal);
+  const count = (w: ReturnType<typeof world>, what: string) => w.log.filter((l) => l.startsWith(what)).length;
+
+  for (const [name, spend] of [
+    ["no answer", async () => lost],
+    ["a 502 of a proxy", async () => ({ ...lost, status: 502 })],
+    ["a spend past its limit", () => new Promise<DoorAnswer>(() => undefined)],
+  ] as const) {
+    it(`${name}, and the request ran: the screen gets ok, and the spend goes once`, async () => {
+      const reads = [request(), at("done")];
+      const w = world({ spend, read: async () => reads.shift() ?? null });
+      const p = start(w);
+      await tick();
+      w.card()!.decide("approve");
+      await expect(p).resolves.toEqual({ ok: true });
+      expect(count(w, "spend")).toBe(1);
+      expect(w.card()).toBeNull();
+    });
+  }
+
+  it("the request did not run yet: the card stays, and Try again spends the SAME request", async () => {
+    let n = 0;
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => (++n === 1 ? lost : { ok: true, data: { record: { id: "r1" } }, status: 200 }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    expect(w.card()?.error).toBe(LOST_SENTENCE);
+    w.card()!.retry!();
+    await expect(p).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.log.filter((l) => l.startsWith("spend"))).toEqual([`spend object:visit.create ${RID}`, `spend object:visit.create ${RID}`]);
+    expect(count(w, "ask")).toBe(1);
+    expect(count(w, "decide")).toBe(1);
+  });
+
+  it("the read back fails too, and the member goes away: the screen gets the unsure words, never a refusal", async () => {
+    let n = 0;
+    const w = world({ spend: async () => lost, approvalMs: 40, read: async () => { if (++n > 1) throw new Error("offline"); return request(); } });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+    expect(w.card()).toBeNull();
+    expect(count(w, "decide decline")).toBe(0);
+  });
+
+  it("a raw fault that rolled the write back is a refusal at once, and no card waits", async () => {
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => ({ ...lost, status: 500 }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect((await refusal(p)).reason).toBe(ACTION_FAILED);
+    expect(w.card()).toBeNull();
+  });
+
+  it("a session that ends before Try again leaves the result open", async () => {
+    let n = 0;
+    const reads = [request(), at("approved")];
+    const w = world({ spend: async () => (++n === 1 ? lost : { ok: false, status: 401, message: "Sign in." }), read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    await tick();
+    w.card()!.retry!();
+    expect((await refusal(p)).reason).toBe(UNSURE_SENTENCE);
+  });
+
+  it("a request that closed as refused after a lost answer is a refusal", async () => {
+    const reads = [request(), at("refused")];
+    const w = world({ spend: async () => lost, read: async () => reads.shift() ?? null });
+    const p = start(w);
+    await tick();
+    w.card()!.decide("approve");
+    expect((await refusal(p)).reason).toBe(ACTION_FAILED);
   });
 });
 
@@ -496,9 +584,188 @@ describe("a click write of a screen (STU-L1e)", () => {
     expect(idle.runs).toEqual([]);
   });
 
-  it("a door that never answers gets timeout after the limit of a call", async () => {
-    const door: StudioDataDoor = { scope: "t", read: async () => [], run: () => new Promise(() => undefined) };
-    await expect(runClickWrite(door, "object:visit.create", {}, new AbortController().signal, KEY, 10))
-      .rejects.toMatchObject({ code: "timeout" });
+  // Task 6678. Mutation: give `out.message` to the screen as it is. The screen then reads the words of a failed read.
+  it("a rule of a line gives the screen the sentence of the rule, on a click and on a card", async () => {
+    const answer = (words: string) => ({ ok: false, message: words, status: 422 }) as DoorAnswer;
+    const raw = "Line 1 of `moves`: Rule `one_change_at_a_time` of object `part_move`: Somebody else changed the stock of this part at the same time.";
+    const plain = "Somebody else changed the stock of this part at the same time.";
+    await expect(runClickWrite(runDoor(answer(raw)).door, "object:part.update", {}, new AbortController().signal, KEY)).rejects.toMatchObject({ code: "door_refused", reason: plain });
+    expect(askRefusalSentence(answer(raw))).toBe(plain);
+    // A line error of no rule keeps its words. The frame then shows its general sentence, as before.
+    for (const other of ["Line 2 of `moves`: Field `quantity` must be a number.", "A plain sentence."]) {
+      expect(askRefusalSentence(answer(other))).toBe(other);
+      await expect(runClickWrite(runDoor(answer(other)).door, "object:part.update", {}, new AbortController().signal, KEY)).rejects.toMatchObject({ reason: other });
+    }
+  });
+
+  // Task 6499. Mutations: a new key for the second try; a refusal for `click_repeated` after a lost answer.
+  function clicks(answers: (DoorAnswer | null)[]) {
+    const keys: unknown[] = [];
+    const door: StudioDataDoor = {
+      scope: "t", read: async () => [],
+      run: (_a, _b, o) => { keys.push(o?.click); const a = answers.shift(); return a ? Promise.resolve(a) : new Promise(() => undefined); },
+    };
+    return { keys, out: runClickWrite(door, "object:visit.create", {}, new AbortController().signal, KEY, 10) };
+  }
+  const lost: DoorAnswer = { ok: false, message: ACTION_FAILED, status: 0 };
+
+  it("a lost answer goes once more with the same key", async () => {
+    const w = clicks([lost, { ok: true, status: 200, data: { record: { id: "r1" } } }]);
+    await expect(w.out).resolves.toEqual({ ok: true, data: { record: { id: "r1" } } });
+    expect(w.keys).toEqual([KEY, KEY]);
+  });
+
+  it("a taken key, a second lost answer, a limit or no answer at all is unsure, never a refusal", async () => {
+    for (const second of [{ ok: false, status: 409, code: "click_repeated" }, { ok: false, status: 429 }, { ok: false, status: 401 }, { ok: false, status: 403 },
+      { ok: false, status: 503 }, { ...lost, status: 504 }, null] as (DoorAnswer | null)[]) {
+      const w = clicks([null, second]);
+      await expect(w.out).rejects.toMatchObject({ code: "door_refused", reason: UNSURE_SENTENCE });
+      expect(w.keys).toEqual([KEY, KEY]);
+    }
+  });
+
+  it("a refusal after a lost answer keeps its own words, because a refused write gives its key back", async () => {
+    const w = clicks([lost, { ok: false, status: 422, message: "Status is not an option." }]);
+    await expect(w.out).rejects.toMatchObject({ code: "door_refused", reason: "Status is not an option." });
+  });
+});
+
+// BRAIN-8c (task 6612). A core write changes a CRM deal or adds a task, so the host never guesses its result.
+describe("the spend of a core write (BRAIN-8c)", () => {
+  const ASK = "crm.update_deal";
+  const LOST: DoorAnswer = { ok: false, message: ACTION_FAILED, status: 0 };
+  type State = AppRequest["state"];
+  /** Approve the card of a core write whose spend answers `spend`, while the request then reads `now`. */
+  async function approved(spend: DoorAnswer | (() => Promise<DoorAnswer>), now: State | null | "down", first: State = "awaiting") {
+    let reads = 0;
+    const w = world({
+      spend,
+      read: async () => {
+        reads += 1;
+        if (reads === 1) return { ...request(), state: first };
+        if (now === "down") throw new Error("down");
+        return now === null ? null : { ...request(), state: now };
+      },
+    });
+    const p = runScreenAsk(w.deps, ASK, { record_id: "d" }, new AbortController().signal);
+    p.catch(() => undefined);
+    await tick();
+    if (first === "approved") w.card()!.retry!();
+    else w.card()!.decide("approve");
+    return { w, p };
+  }
+  const withHost = (a: DoorAnswer, host: string): DoorAnswer & HostSentence => ({ ...a, host });
+  const spends = (w: { log: string[] }) => w.log.filter((l) => l.startsWith("spend")).length;
+
+  it("gives the id and the stamp of a write that ran, and removes the card", async () => {
+    const { w, p } = await approved({ ok: true, data: { result: { id: "d", updated_at: "t" } }, status: 200 }, "done");
+    await expect(p).resolves.toEqual({ ok: true, data: { result: { id: "d", updated_at: "t" } } });
+    expect(w.card()).toBeNull();
+    expect(w.log.filter((l) => l.startsWith("read"))).toHaveLength(1);
+  });
+
+  it("keeps the card with the sentence of a refusal, and is never ok", async () => {
+    const words = "This record changed after the card was made, so ask for the change again.";
+    const { w, p } = await approved(withHost({ ok: false, message: "Fixed words.", status: 412, code: "record_changed" }, words), "refused");
+    // P3-1: the card shows the sentence of the CRM, and the frame gets the fixed one.
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: "Fixed words." });
+    expect(w.card()).toMatchObject({ request: { state: "refused" }, end: { sentence: words } });
+    expect(w.card()?.retry).toBeUndefined();
+    w.card()!.end!.close();
+    expect(w.card()).toBeNull();
+    expect(spends(w)).toBe(1);
+  });
+
+  it("gives the frame no sentence of the CRM when the ask itself is refused", async () => {
+    const w = world({ ask: withHost({ ok: false, message: "Fixed words.", status: 422, code: "x" }, "Oven works is a space.") });
+    const p = runScreenAsk(w.deps, ASK, { record_id: "d" }, new AbortController().signal);
+    expect(await refusal(p)).toEqual({ code: "door_refused", reason: "Fixed words." });
+    expect(w.card()).toBeNull();
+  });
+
+  it("says that a result is unknown, and sends nothing again", async () => {
+    for (const [spend, now] of [
+      [{ ok: false, message: "agent words ask=1", status: 409, code: "result_unknown" }, "unknown"],
+      [LOST, "unknown"], [LOST, "down"], [LOST, null], [{ ...LOST, status: 502 }, "unknown"],
+      [{ ...LOST, status: 409, code: "request_spent" }, "unknown"],
+      [() => new Promise<DoorAnswer>(() => undefined), "unknown"],
+    ] as [DoorAnswer | (() => Promise<DoorAnswer>), State | null | "down"][]) {
+      for (const first of ["awaiting", "approved"] as const) {
+        const { w, p } = await approved(spend, now, first);
+        expect(await refusal(p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+        expect(w.card()).toMatchObject({ request: { state: "unknown" }, end: { sentence: UNSURE_SENTENCE } });
+        expect(w.card()?.retry).toBeUndefined();
+        expect(spends(w)).toBe(1);
+      }
+    }
+  });
+
+  it("never sends a core write again after a lost answer, where an object write goes again (task 6499)", async () => {
+    // A click path, if the dispatcher ever gave it one: no call, not one time.
+    for (const action of CORE_WRITES) {
+      const sent: unknown[] = [];
+      const door: StudioDataDoor = {
+        scope: "t", read: async () => [], run: async (_a, _b, o) => { sent.push(o?.click); return { ok: false, message: ACTION_FAILED, status: 0 } as DoorAnswer; },
+      };
+      await expect(runClickWrite(door, action, {}, new AbortController().signal, "k", 10)).rejects.toMatchObject({ code: "door_refused" });
+      expect(sent).toEqual([]);
+    }
+    // The card path: each lost answer, with a request that nobody can read. One spend, no "Try again", and no LOST_SENTENCE.
+    for (const status of [0, 500, 502, 504]) {
+      for (const first of ["awaiting", "approved"] as const) {
+        const { w, p } = await approved({ ...LOST, status }, null, first);
+        expect(await refusal(p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+        expect(w.card()?.retry).toBeUndefined();
+        expect(JSON.stringify(w.card())).not.toContain(LOST_SENTENCE);
+        expect(spends(w)).toBe(1);
+      }
+    }
+  });
+
+  it("reads a lost answer from the request: a write that ran is ok, and a refused one is not", async () => {
+    await expect((await approved(LOST, "done")).p).resolves.toEqual({ ok: true });
+    expect(await refusal((await approved(LOST, "refused")).p)).toEqual({ code: "door_refused", reason: NOT_SAVED_SENTENCE });
+  });
+
+  it("never says that a change did not run while its first call can still write", async () => {
+    const quiet: (DoorAnswer | (() => Promise<DoorAnswer>))[] = [LOST, { ...LOST, status: 502 }, { ...LOST, status: 504 }, () => new Promise<DoorAnswer>(() => undefined)];
+    for (const spend of quiet) {
+      // The first approve: the screen gets the unsure words, so the frame marks the answer `unsure`.
+      const first = await approved(spend, "approved");
+      expect(await refusal(first.p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+      expect(spends(first.w)).toBe(1);
+      // The card of an approved request keeps "Try again", with words that promise one change.
+      const { w } = await approved(spend, "approved", "approved");
+      await vi.waitFor(() => expect(w.card()).toMatchObject({ error: LOST_SENTENCE, retrying: false }));
+      expect(w.card()?.retry).toBeTypeOf("function");
+      expect(spends(w)).toBe(1);
+    }
+  });
+
+  it("stays unsure after a lost call, when the next answer says nothing about it", async () => {
+    for (const [next, words] of [[503, LOST_SENTENCE], [429, LOST_SENTENCE], [403, null], [401, null], [423, null], [409, null]] as [number, string | null][]) {
+      let n = 0;
+      const { w, p } = await approved(async () => (++n === 1 ? LOST : { ok: false, message: "No.", status: next }), "approved", "approved");
+      await vi.waitFor(() => expect(w.card()).toMatchObject({ error: LOST_SENTENCE, retrying: false }));
+      w.card()!.retry!();
+      await vi.waitFor(() => expect(w.card()?.retrying).not.toBe(true));
+      if (words) expect(w.card()).toMatchObject({ error: words });
+      else {
+        expect(await refusal(p)).toEqual({ code: "door_refused", reason: UNSURE_SENTENCE });
+        expect(w.card()).toMatchObject({ request: { state: "unknown" } });
+      }
+      expect(spends(w)).toBe(2);
+    }
+  });
+
+  it("offers Try again only when the request says that nothing was spent", async () => {
+    const { w } = await approved({ ...LOST, status: 503 }, "approved", "approved");
+    await tick();
+    expect(w.card()).toMatchObject({ error: RETRY_SENTENCE });
+    expect(w.card()?.retry).toBeTypeOf("function");
+    expect(w.card()?.end).toBeUndefined();
+    expect(spends(w)).toBe(1);
+    const first = await approved({ ...LOST, status: 503 }, "approved");
+    expect(await refusal(first.p)).toEqual({ code: "door_refused", reason: RETRY_SENTENCE });
   });
 });

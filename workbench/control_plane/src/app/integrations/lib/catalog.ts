@@ -13,11 +13,12 @@
 import { connectorRows, mcpCatalog, type Connector, type McpCatalogEntry, type McpVariant } from "@/lib/connectors";
 import { productName } from "@/lib/brand";
 
-import { BOOKS_PROVIDER, SALESFORCE_PROVIDER } from "./apiConnect";
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, type Attention, type AttentionKeys } from "./connectionActs";
 import {
   APP_LABEL,
   EMPTY_MCP_FORM,
   mcpName,
+  mcpTestState,
   RULE_GOES_TOO,
   RULE_MAY_GO,
   testMessage,
@@ -29,27 +30,18 @@ import {
 import { guideKindOf, type GuideEntry, type GuideKind } from "./connectGuide";
 import { isLinkRow } from "./connectorLink";
 import { BC_KIND } from "./connectorPairing";
-import { viewHref } from "./views";
+import { keyRowState, NO_KEY_NEEDED, SAVED_NOT_IN_CHAT } from "./honest";
+import { operatorOnly, type KeyService } from "./keyServices";
+import { KINDS, SERVICE_PARAM, viewHref, type CardKind, type KindFilter } from "./views";
 
 // ── The cards ─────────────────────────────────────────────────────────────
-
-export type CardKind = "apps" | "mcp" | "apis" | "plugins" | "onprem";
 
 export const KIND_LABEL: Record<CardKind, string> = {
   apps: "Apps",
   mcp: "MCP servers",
   apis: "APIs",
-  plugins: "Plugins",
   onprem: "On-prem",
 };
-
-/** One installed plugin, as `GET /api/integrations/plugins` answers it. */
-export interface PluginRow {
-  id: string;
-  name?: string;
-  label?: string;
-  description?: string;
-}
 
 export interface CatalogCard {
   key: string;
@@ -64,9 +56,10 @@ export interface CatalogCard {
   api: Connector | null;
   /** A row whose connect flow an app owns, such as a mailbox. */
   app: Connector | null;
-  /** A row whose key the API keys view takes, such as Apollo.io. */
+  /** A row whose key the key panel takes, such as Apollo.io. */
   key_row: Connector | null;
-  plugin: PluginRow | null;
+  /** A service that only the key list holds, such as SMTP or an API that the company added. */
+  service: KeyService | null;
   /** CONN-10c: a system on an office computer. Connect opens the guide of this kind. */
   guide: GuideKind | null;
 }
@@ -97,7 +90,7 @@ function isApiRow(row: Connector): boolean {
   return row.id.startsWith("api:");
 }
 
-/** A key that the console itself stores, in the API keys view. */
+/** A key that the console itself stores, through the key panel. */
 function isKeyRow(row: Connector): boolean {
   return row.signin === "key" && row.owning_app === "console";
 }
@@ -114,7 +107,7 @@ function emptyCard(key: string, label: string, line: string, domain: string): Ca
     api: null,
     app: null,
     key_row: null,
-    plugin: null,
+    service: null,
     guide: null,
   };
 }
@@ -129,7 +122,6 @@ function addKind(card: CatalogCard, kind: CardKind): void {
  * (task 4670). A card that holds an MCP entry takes its name and its line.
  */
 export function buildCards(
-  plugins: readonly PluginRow[] = [],
   rows: readonly Connector[] = connectorRows(),
   catalog: readonly McpCatalogEntry[] = mcpCatalog(),
   guides: readonly GuideEntry[] = [],
@@ -162,14 +154,29 @@ export function buildCards(
       addKind(card, "apps");
     }
   }
-  for (const plugin of plugins) {
-    const label = plugin.label || plugin.name || plugin.id;
-    const card = emptyCard(`plugin:${plugin.id}`, label, plugin.description || "An installed plugin.", "");
-    card.plugin = plugin;
-    addKind(card, "plugins");
-    cards.push(card);
-  }
   return cards.sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** The service of a connector row in the key list, or null. The service ids use hyphens. */
+export function serviceOf(row: Connector): string | null {
+  if (row.id === "zoho") return "zoho-crm";
+  if (row.id === "whatsapp" || row.id === "github") return row.id;
+  return isKeyRow(row) ? row.id.replace(/_/g, "-") : null;
+}
+
+/** INT-SHAPE rung 2: a card for each service that the connector list does not hold, so Browse loses none. */
+export function withKeyServices(cards: readonly CatalogCard[], services: readonly KeyService[]): CatalogCard[] {
+  const held = new Set(cards.flatMap((c) => [c.app, c.key_row].flatMap((r) => (r ? (serviceOf(r) ?? []) : []))));
+  const extra = services
+    // A service that only the operator sets has no act here. Its address still opens it.
+    .filter((s) => !held.has(s.service) && !operatorOnly(s))
+    .map((s) => {
+      const card = emptyCard(`key:${s.service}`, s.label, s.description, s.domain ?? "");
+      card.service = s;
+      addKind(card, "apis");
+      return card;
+    });
+  return [...cards, ...extra].sort((a, b) => a.label.localeCompare(b.label));
 }
 
 // ── The systems on an office computer (CONN-10c, task 6331) ────────────────
@@ -236,30 +243,30 @@ export function searchCards(cards: readonly CatalogCard[], query: string): Catal
 }
 
 /**
- * The card on one page. The MCP servers page shows only the MCP way, and the
- * API connections page only the API way, each with the line of that way. Browse
- * shows one card with each way (§3.10.2).
+ * The card under one filter. "MCP servers" shows only the MCP way, and "APIs"
+ * only the API and the key way, each with the line of that way. The other
+ * filters show one card with each way (§3.10.2).
  */
-export function narrowCard(card: CatalogCard, mode: "browse" | "mcp" | "apis"): CatalogCard {
-  if (mode === "mcp") return { ...card, api: null, app: null, key_row: null };
-  if (mode === "apis") return { ...card, mcp: null, app: null, key_row: null, line: card.api?.unlocks ?? card.line };
+export function narrowCard(card: CatalogCard, kind: KindFilter): CatalogCard {
+  if (kind === "mcp") return { ...card, api: null, app: null, key_row: null };
+  if (kind === "apis") return { ...card, mcp: null, app: null, line: (card.api ?? card.key_row)?.unlocks ?? card.line };
   return card;
 }
-
-export type KindFilter = "all" | CardKind;
 
 export function filterKind(cards: readonly CatalogCard[], kind: KindFilter): CatalogCard[] {
   return kind === "all" ? [...cards] : cards.filter((c) => c.kinds.includes(kind));
 }
 
-/** The pills, each with its count over the searched cards. An empty kind hides. */
-export function kindPills(cards: readonly CatalogCard[]): { id: KindFilter; label: string; count: number }[] {
-  const kinds: CardKind[] = ["apps", "mcp", "apis", "plugins", "onprem"];
+/**
+ * The pills, each with its count over the searched cards. An empty kind hides,
+ * but the active one stays, so a search never takes away the way back.
+ */
+export function kindPills(cards: readonly CatalogCard[], active: KindFilter = "all"): { id: KindFilter; label: string; count: number }[] {
   return [
     { id: "all", label: "All", count: cards.length },
-    ...kinds
+    ...KINDS
       .map((k) => ({ id: k, label: KIND_LABEL[k], count: filterKind(cards, k).length }))
-      .filter((p) => p.count > 0),
+      .filter((p) => p.count > 0 || p.id === active),
   ];
 }
 
@@ -276,7 +283,18 @@ export function serverNames(entry: McpCatalogEntry): string[] {
 
 // ── The state of a card ───────────────────────────────────────────────────
 
-export type CardState = "connected" | "needs_reconnect" | "added";
+export type CardState = "connected" | "needs_reconnect" | "configured" | "saved" | "no_key" | "untested" | "failed" | "added" | "more_access" | "finishing" | "disconnected";
+
+/** The order of the states of a card with more than one row. */
+const STATE_ORDER: readonly CardState[] = [
+  "connected", "finishing", "needs_reconnect", "more_access", "failed", "untested", "configured", "saved", "no_key", "added", "disconnected",
+];
+
+/** An enabled server with no proof. It says the word of its row in Connected. */
+function unproven(row: Connection): CardState {
+  const test = mcpTestState(row);
+  return test === "untested" || test === "failed" ? test : "added";
+}
 
 export const ADDED_LABEL = "Added";
 
@@ -290,25 +308,27 @@ function neverSignedIn(row: Connection): boolean {
 
 /**
  * One MCP row of an entry. `oauth` kinds are connected only with `acts_as`. A
- * key server is connected only after a Test that passed on this page.
+ * key server is connected only after a Test that passed.
  */
 export function mcpRowState(entry: McpCatalogEntry, row: Connection, tested: ReadonlySet<string>): CardState {
   if (row.status === "needs_reconnect") return neverSignedIn(row) ? "added" : "needs_reconnect";
   if (entry.signin === "key") {
-    return row.status === "connected" && tested.has(mcpName(row) ?? "") ? "connected" : "added";
+    const passed = tested.has(mcpName(row) ?? "") || mcpTestState(row) === "passed";
+    return row.status === "connected" && passed ? "connected" : unproven(row);
   }
-  return row.status === "connected" && (row.acts_as ?? "").trim() ? "connected" : "added";
+  return row.status === "connected" && (row.acts_as ?? "").trim() ? "connected" : unproven(row);
 }
 
 /**
  * The state of a server in "Your servers". The status alone never says
- * Connected: a consent does, or a Test that passed on this page.
+ * Connected: a consent does, or a Test that passed.
  */
-export function serverState(row: Connection, tested: ReadonlySet<string> = new Set()): CardState | "disconnected" {
+export function serverState(row: Connection, tested: ReadonlySet<string> = new Set()): CardState {
   if (row.status === "needs_reconnect") return neverSignedIn(row) ? "added" : "needs_reconnect";
   if (row.status === "disconnected") return "disconnected";
   if (row.status !== "connected") return "added";
-  return (row.acts_as ?? "").trim() || tested.has(mcpName(row) ?? "") ? "connected" : "added";
+  const passed = tested.has(mcpName(row) ?? "") || mcpTestState(row) === "passed";
+  return (row.acts_as ?? "").trim() || passed ? "connected" : unproven(row);
 }
 
 /**
@@ -362,8 +382,32 @@ function connectorRowsOf(row: Connector, rows: readonly Connection[]): Connectio
 }
 
 function appRowState(row: Connection): CardState {
-  if (row.status === "connected") return "connected";
+  if (row.status === "connected" || row.status === "configured") return row.status;
   return row.status === "needs_reconnect" ? "needs_reconnect" : "added";
+}
+
+/** The state of an API way, by the state that the gateway names (FLOW-3). */
+const API_STATE: Record<Attention, CardState> = {
+  none: "connected",
+  finishing: "finishing",
+  reconnect: "needs_reconnect",
+  more_access: "more_access",
+  disconnected: "disconnected",
+};
+
+/**
+ * What the gateway says of the API way of a card, or null when no connection
+ * exists. The status answer wins over the list row, because only it knows
+ * `finishing` (§3.11.2). A member who does not manage has only the row.
+ */
+export function cardApiKeys(
+  card: CatalogCard,
+  rows: readonly Connection[] | null,
+  status: (AttentionKeys & { status: string | null }) | null | undefined,
+): AttentionKeys | null {
+  if (!card.api) return null;
+  if (status) return status.status === null && status.attention !== "finishing" ? null : status;
+  return connectorRowsOf(card.api, rows ?? [])[0] ?? null;
 }
 
 /**
@@ -374,21 +418,26 @@ export function cardState(
   card: CatalogCard,
   rows: readonly Connection[] | null,
   tested: ReadonlySet<string> = new Set(),
+  apiKeys: AttentionKeys | null = cardApiKeys(card, rows, null),
 ): CardState | null {
   if (rows === null) return null;
   const states: CardState[] = [];
   if (card.mcp) states.push(...entryRows(card.mcp, rows).map((r) => mcpRowState(card.mcp!, r, tested)));
-  for (const c of [card.api, card.app]) {
-    if (c) states.push(...connectorRowsOf(c, rows).map(appRowState));
+  if (apiKeys?.attention) states.push(API_STATE[apiKeys.attention]);
+  if (card.app) states.push(...connectorRowsOf(card.app, rows).map(appRowState));
+  if (card.key_row) {
+    const service = card.key_row.id.replace(/_/g, "-");
+    states.push(...rows.filter((r) => r.kind === "api_key" && r.provider === service && r.status !== "disconnected").map(appRowState));
+  }
+  if (card.service?.configured) {
+    const { word } = keyRowState(card.service);
+    states.push(word === SAVED_NOT_IN_CHAT ? "saved" : word === NO_KEY_NEEDED ? "no_key" : "configured");
   }
   if (card.guide) {
     const mine = rows.filter((r) => isLinkRow(r) && r.status !== "disconnected" && guideKindOf(r) === card.guide);
     states.push(...mine.map(appRowState));
   }
-  for (const s of ["connected", "needs_reconnect", "added"] as const) {
-    if (states.includes(s)) return s;
-  }
-  return null;
+  return STATE_ORDER.find((s) => states.includes(s)) ?? null;
 }
 
 // ── The ways of a card ────────────────────────────────────────────────────
@@ -412,22 +461,44 @@ export const API_BUTTON = "Connect by API";
 export const WAY_OFF_LINE = "Connecting by API is not on yet for your company.";
 export const WAY_UNKNOWN_LINE = "The API sign-in cannot be checked now. Reload the page to try again.";
 
-/** The way of a row that an app or the API keys view owns. */
-export function appLink(row: Connector): { label: string; href: string } {
-  if (row.id === "mailbox") return { label: "Connect in Email", href: "/email?connect=1" };
-  if (row.id === "zoho") return { label: "Connect in CRM", href: "/crm?tab=settings&section=setup" };
+export interface CardLink {
+  label: string;
+  href: string;
+  /** The service whose key panel opens over the page. Absent for a link into an app. */
+  service?: string;
+}
+
+function panelLink(service: string, label: string): CardLink {
+  return { label, service, href: viewHref("browse", { [SERVICE_PARAM]: service }, true) };
+}
+
+/**
+ * The way of a row that an app or the key panel owns. `service` opens that panel. A connected row
+ * offers to open or manage it, and never to connect it again (INT-SHAPE).
+ */
+export function appLink(row: Connector, connected = false): CardLink {
+  const go = (app: string, href: string) => ({ label: `${connected ? "Open" : "Connect in"} ${app}`, href });
+  if (row.id === "mailbox") return go("Email", connected ? "/email" : "/email?connect=1");
+  if (row.id === "zoho") return go("CRM", "/crm?tab=settings&section=setup");
   // No page sends a member into the WhatsApp app (D241.18).
-  if (row.id === "whatsapp") return { label: "Open in Keys", href: viewHref("keys", { service: "whatsapp" }, true) };
-  if (row.id === "github") return { label: "Set up in Keys", href: viewHref("keys", { service: "github" }, true) };
-  if (row.owning_app === "calendar") return { label: "Connect in Calendar", href: "/calendar?settings=1" };
-  if (row.owning_app === "knowledge") return { label: "Connect in Knowledge", href: "/knowledge/sources" };
+  if (row.id === "whatsapp") return panelLink("whatsapp", "Manage numbers");
+  if (row.id === "github") return panelLink("github", connected ? "Manage" : "Set up");
+  if (row.owning_app === "calendar") return go("Calendar", "/calendar?settings=1");
+  if (row.owning_app === "knowledge") return go("Knowledge", "/knowledge/sources");
   const app = APP_LABEL[row.owning_app as OwningApp] ?? "Integrations";
   return { label: `Open in ${app}`, href: viewHref("connections", {}, true) };
 }
 
-/** The API keys tile of a key row. The tile ids use hyphens. */
-export function keyLink(row: Connector): { label: string; href: string } {
-  return { label: "Add a key", href: viewHref("keys", { service: row.id.replace(/_/g, "-") }, true) };
+/** The key panel of a key row. */
+export function keyLink(row: Connector, connected = false, service: KeyService | null = null): CardLink {
+  const label = service && operatorOnly(service) ? "Details" : connected ? "Manage key" : "Add a key";
+  return panelLink(serviceOf(row) ?? row.id, label);
+}
+
+/** The key panel of a card that only the key list holds. An API with no key has nothing to add. */
+export function serviceLink(s: KeyService): CardLink {
+  const keyed = (s.env_vars?.length ?? 0) > 0;
+  return panelLink(s.service, !keyed ? "Open" : s.configured ? "Manage key" : "Add a key");
 }
 
 export function apiProviders(card: CatalogCard): "salesforce" | "zoho_books" | null {
@@ -439,7 +510,7 @@ export function apiProviders(card: CatalogCard): "salesforce" | "zoho_books" | n
 // ── The connect panel of an MCP card (§3.10.4) ────────────────────────────
 
 export const SIGNIN_LINE: Record<McpCatalogEntry["signin"], string> = {
-  oauth: "You sign in with your own account after the add. The agents of your company then act as you.",
+  oauth: "You sign in with your own account after the add. The assistant then acts as you for your company.",
   oauth_own_app:
     "Your company makes its own app at the provider. The next step takes the client ID and the secret of that app.",
   key: "You paste a token from your account. It is stored encrypted and never shown again.",
@@ -467,7 +538,7 @@ export function removeCopy(
   const line = rule === "ruled" ? RULE_GOES_TOO : rule === "unknown" ? RULE_MAY_GO : "";
   return {
     title: `Remove the server ${name}?`,
-    body: `Agents lose its tools. Its address and its saved header are deleted.${line ? ` ${line}` : ""}`,
+    body: `The assistant loses its tools. Its address and its saved header are deleted.${line ? ` ${line}` : ""}`,
     confirmLabel: "Remove the server",
   };
 }

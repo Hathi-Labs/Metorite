@@ -10,6 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
+import { readHolder } from './tree.mjs';
 
 /** A number that a test sets to shorten a wait. Only with FOREMAN_TEST=1. @param {string} name */
 export const testNumber = (name) => { const v = Number(process.env[name]); return testOn() && process.env[name] && Number.isFinite(v) ? v : null; };
@@ -61,11 +62,13 @@ export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(v
  * `agentsFolder` is where the copies of a project go, or null: beside the project.
  * `remoteControl` (FORGE-STEER) is off unless a person turns it on: a job of the watcher then
  * starts as `claude --bg` with Remote Control, so a person can open it.
- * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean}}
+ * `dailyCliUpdate` (CLI-2b) is off unless a person turns it on: `foreman watch` then updates
+ * Claude Code one time in 24 hours. It is not the consent for an update that Metorite asks for.
+ * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean}}
  */
 export function settings() {
   const saved = readJson(path.join(homeDir(), 'settings.json'), {}) || {};
-  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true };
+  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true };
   for (const k of Object.keys(DEFAULTS)) {
     if (Number.isInteger(saved[k]) && saved[k] > 0) out[k] = saved[k];
   }
@@ -79,17 +82,27 @@ export function setSetting(key, value) {
     writeJson(at, { ...(readJson(at, {}) || {}), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
     return;
   }
-  if (key === 'remoteControl') {
-    if (value !== 'on' && value !== 'off') throw new Error('The value for remoteControl must be on or off.');
+  if (key === 'remoteControl' || key === 'dailyCliUpdate') {
+    if (value !== 'on' && value !== 'off') throw new Error(`The value for ${key} must be on or off.`);
     const at = path.join(homeDir(), 'settings.json');
-    writeJson(at, { ...(readJson(at, {}) || {}), remoteControl: value === 'on' });
+    writeJson(at, { ...(readJson(at, {}) || {}), [key]: value === 'on' });
     return;
   }
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl'].join(', ')}.`);
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate'].join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
   const file = path.join(homeDir(), 'settings.json');
   writeJson(file, { ...(readJson(file, {}) || {}), [key]: n });
+}
+
+/** What `foreman service install` keeps: `screen`, the answer of hasScreen() in the terminal of the person. CLD-2 reads it, because a service has no terminal to ask. */
+export const serviceFile = () => path.join(homeDir(), 'service.json');
+
+/** The lock of `foreman agents update`: the process id of the command, and its start time. */
+export const updateLockFile = () => path.join(homeDir(), 'agents-update.lock');
+/** True while an update command lives, whoever started it. A new job of Claude Code then waits. */
+export function updateRuns() {
+  try { const l = readHolder(updateLockFile()); return l !== null && l.match !== 'different'; } catch { return false; }
 }
 
 /** @returns {string[]} allowed real folders */
@@ -191,6 +204,17 @@ export function ownProject(real) {
   return real;
 }
 
+/**
+ * The project of each folder that a person bound (FORGE-7a). Only `bindFolder` writes one.
+ * @returns {{folder:string,label:string,projectId:string,organizationId:string}[]}
+ */
+export function bindings() {
+  const list = readJson(path.join(homeDir(), 'bindings.json'), []);
+  return Array.isArray(list) ? list.filter((b) => b && ['folder', 'label', 'projectId', 'organizationId'].every((k) => typeof b[k] === 'string')) : [];
+}
+/** @param {ReturnType<typeof bindings>} list */
+export const saveBindings = (list) => writeJson(path.join(homeDir(), 'bindings.json'), list);
+
 /** Allow a folder. The choice on commands is always the one of this call. @param {string} folder @param {{commands?:boolean}} [o] */
 export function allowFolder(folder, { commands = false } = {}) {
   const real = ownProject(clearOfForeman(realFolder(folder)));
@@ -206,6 +230,11 @@ export function allowFolder(folder, { commands = false } = {}) {
 export function disallowFolder(folder) {
   let real;
   try { real = realFolder(folder); } catch { real = path.resolve(folder); }
+  withLock(() => {
+    const all = bindings();
+    const keep = all.filter((b) => b.folder !== real && b.folder !== path.resolve(folder));
+    if (keep.length !== all.length) saveBindings(keep);
+  });
   const list = allowedFolders();
   const next = list.filter((x) => x !== real && x !== path.resolve(folder));
   writeJson(path.join(homeDir(), 'allowed.json'), next);

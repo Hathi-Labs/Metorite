@@ -1,0 +1,2694 @@
+[
+  {
+    "id": "no signature",
+    "text": "Hi.\n\nYes.",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "pasted kept": "Hi.\n\nYes.\n\nRavi Kumar\nAcme",
+      "pasted fresh": "Hi.\n\nYes.\n\nRavi Kumar\nAcme",
+      "full kept": "Hi.\n\nYes.\n\nRavi Kumar\nAcme",
+      "full fresh": "Hi.\n\nYes.\n\nRavi Kumar\nAcme",
+      "short kept": "Hi.\n\nYes.\n\nRavi Kumar · Acme",
+      "short fresh": "Hi.\n\nYes.\n\nRavi Kumar\nAcme",
+      "none fresh": "Hi.\n\nYes.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "none": "Hi.\n\nYes.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "signed, full",
+    "text": "Hi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home",
+      "full": "Hi.\n\n-- Ravi, Home",
+      "short": "Hi.\n\n-- Ravi, Home",
+      "none": "Hi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "signed, compact",
+    "text": "Hi.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home",
+      "full": "Hi.\n\n-- Ravi, Home",
+      "short": "Hi.\n\n-- Ravi, Home",
+      "none": "Hi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "a: a greeting before it",
+    "text": "Thanks, Ravi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Thanks, -- Ravi, Home",
+      "full": "Thanks, -- Ravi, Home",
+      "short": "Thanks, -- Ravi, Home",
+      "none": "Thanks, -- Ravi, Home"
+    }
+  },
+  {
+    "id": "a2: a greeting with no comma",
+    "text": "Cheers Ravi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Cheers -- Ravi, Home",
+      "full": "Cheers -- Ravi, Home",
+      "short": "Cheers -- Ravi, Home",
+      "none": "Cheers -- Ravi, Home"
+    }
+  },
+  {
+    "id": "b: a note after it",
+    "text": "Ravi Kumar\nAcme (on leave Friday)",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "-- Ravi, Home (on leave Friday)",
+      "full": "-- Ravi, Home (on leave Friday)",
+      "short": "-- Ravi, Home (on leave Friday)",
+      "none": "-- Ravi, Home (on leave Friday)"
+    }
+  },
+  {
+    "id": "c1: two dashes",
+    "text": "-- Ravi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "-- -- Ravi, Home",
+      "full": "-- -- Ravi, Home",
+      "short": "-- -- Ravi, Home",
+      "none": "-- -- Ravi, Home"
+    }
+  },
+  {
+    "id": "c2: best regards",
+    "text": "Hi.\n\nBest regards, Ravi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nBest regards, -- Ravi, Home",
+      "full": "Hi.\n\nBest regards, -- Ravi, Home",
+      "short": "Hi.\n\nBest regards, -- Ravi, Home",
+      "none": "Hi.\n\nBest regards, -- Ravi, Home"
+    }
+  },
+  {
+    "id": "c3: best regards, one line",
+    "text": "Hi.\n\nBest regards, Ravi Kumar · Acme",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nBest regards, -- Ravi, Home",
+      "full": "Hi.\n\nBest regards, -- Ravi, Home",
+      "short": "Hi.\n\nBest regards, -- Ravi, Home",
+      "none": "Hi.\n\nBest regards, -- Ravi, Home"
+    }
+  },
+  {
+    "id": "c4: a note, one line",
+    "text": "Hi.\n\nRavi Kumar · Acme (mobile)",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home (mobile)",
+      "full": "Hi.\n\n-- Ravi, Home (mobile)",
+      "short": "Hi.\n\n-- Ravi, Home (mobile)",
+      "none": "Hi.\n\n-- Ravi, Home (mobile)"
+    }
+  },
+  {
+    "id": "d1: a name in a sentence",
+    "text": "Ravi Kumar will call you at five.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will call you at five.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will call you at five.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d2: a name in a sentence, and signed",
+    "text": "Ravi Kumar will call you.\n\nRavi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Ravi Kumar will call you.\n\n-- Ravi, Home",
+      "full": "Ravi Kumar will call you.\n\n-- Ravi, Home",
+      "short": "Ravi Kumar will call you.\n\n-- Ravi, Home",
+      "none": "Ravi Kumar will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d3: a name in a sentence above a quote",
+    "text": "Ravi Kumar will call you at five.\n\nOn Mon, Lee wrote:\nHi.",
+    "pasted": "",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "full kept": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi.",
+      "full fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi.",
+      "short kept": "Ravi Kumar will call you at five.\n\nRavi Kumar\n\nOn Mon, Lee wrote:\nHi.",
+      "short fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi.",
+      "none fresh": "Ravi Kumar will call you at five.\n\nRavi Kumar\nravi@example.com\n\nOn Mon, Lee wrote:\nHi."
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi."
+    }
+  },
+  {
+    "id": "d4: that sentence, signed above a quote with the name in a sentence",
+    "text": "Ravi Kumar will call you at five.\n\nRavi Kumar\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+      "full": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+      "short": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi.",
+      "none": "Ravi Kumar will call you at five.\n\n-- Ravi, Home\n\nOn Mon, Ravi Kumar wrote:\nHi."
+    }
+  },
+  {
+    "id": "d5: the name ends a sentence, a named limit",
+    "text": "Please ask Ravi Kumar.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Please ask -- Ravi, Home.",
+      "none": "Please ask Ravi Kumar.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d6: only a name, after a greeting with no comma",
+    "text": "Hi.\n\nCheers Ravi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nCheers -- Ravi, Home",
+      "full": "Hi.\n\nCheers -- Ravi, Home",
+      "short": "Hi.\n\nCheers -- Ravi, Home",
+      "none": "Hi.\n\nCheers -- Ravi, Home"
+    }
+  },
+  {
+    "id": "d7: only a name, after a comma",
+    "text": "Hi.\n\nThanks, Ravi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nThanks, -- Ravi, Home",
+      "full": "Hi.\n\nThanks, -- Ravi, Home",
+      "short": "Hi.\n\nThanks, -- Ravi, Home",
+      "none": "Hi.\n\nThanks, -- Ravi, Home"
+    }
+  },
+  {
+    "id": "d8: only a name, with a note after it",
+    "text": "Hi.\n\nRavi Kumar (mobile)",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home (mobile)",
+      "full": "Hi.\n\n-- Ravi, Home (mobile)",
+      "short": "Hi.\n\n-- Ravi, Home (mobile)",
+      "none": "Hi.\n\n-- Ravi, Home (mobile)"
+    }
+  },
+  {
+    "id": "d9: only a name, after two dashes",
+    "text": "Hi.\n\n-- Ravi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- -- Ravi, Home",
+      "full": "Hi.\n\n-- -- Ravi, Home",
+      "short": "Hi.\n\n-- -- Ravi, Home",
+      "none": "Hi.\n\n-- -- Ravi, Home"
+    }
+  },
+  {
+    "id": "d10: a phone number after the name",
+    "text": "Hi.\n\nRavi Kumar 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home 98450 12345",
+      "none": "Hi.\n\nRavi Kumar 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d11: a no-break space, then a word",
+    "text": "Ravi Kumar will call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d12: a script with no case after the name, a named limit",
+    "text": "Ravi Kumar कल आएंगे.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "-- Ravi, Home कल आएंगे.",
+      "none": "Ravi Kumar कल आएंगे.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d13: the sentence goes on after a line end, a named limit",
+    "text": "Please ask Ravi Kumar\nto call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Please ask -- Ravi, Home\nto call you.",
+      "none": "Please ask Ravi Kumar\nto call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d14: each line has the name in a sentence",
+    "text": "Ravi Kumar will call you.\nRavi Kumar knows the price.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will call you.\nRavi Kumar knows the price.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d15: a form of two lines counts before a word",
+    "text": "Hi.\n\nRavi Kumar\nAcme in Pune",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home in Pune",
+      "full": "Hi.\n\n-- Ravi, Home in Pune",
+      "short": "Hi.\n\n-- Ravi, Home in Pune",
+      "none": "Hi.\n\n-- Ravi, Home in Pune"
+    }
+  },
+  {
+    "id": "d16: a contact line that goes on with a capital",
+    "text": "Hi.\n\nRavi Kumar Acme Ltd +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home Acme Ltd +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar Acme Ltd +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d17: a capital goes on in a sentence, a named limit",
+    "text": "Ravi Kumar Singh will call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "-- Ravi, Home Singh will call you.",
+      "none": "Ravi Kumar Singh will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d18: a tab, then a word",
+    "text": "Ravi Kumar\twill call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar\twill call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar\twill call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar\twill call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar\twill call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d19: a small letter outside ASCII",
+    "text": "Ravi Kumar évite les appels.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar évite les appels.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar évite les appels.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar évite les appels.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar évite les appels.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d20: a contact line that goes on with a small letter, the named cost",
+    "text": "Hi.\n\nRavi Kumar from Contoso",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar from Contoso\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar from Contoso\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d21: an address after the name",
+    "text": "Hi.\n\nRavi Kumar ravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ravi@example.com",
+      "none": "Hi.\n\nRavi Kumar ravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d22: a link after the name",
+    "text": "Hi.\n\nRavi Kumar www.example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home www.example.com",
+      "none": "Hi.\n\nRavi Kumar www.example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d23: a domain after the name",
+    "text": "Hi.\n\nRavi Kumar contoso.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home contoso.com",
+      "none": "Hi.\n\nRavi Kumar contoso.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d24: a label after the name",
+    "text": "Hi.\n\nRavi Kumar mobile: +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home mobile: +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar mobile: +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d25: a label with no space after it",
+    "text": "Hi.\n\nRavi Kumar tel:+91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home tel:+91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar tel:+91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d26: a slash in the next word, a named limit",
+    "text": "Hi.\n\nRavi Kumar and/or Lee will call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home and/or Lee will call you.",
+      "none": "Hi.\n\nRavi Kumar and/or Lee will call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d27: a dot at the end of the word is no inner dot",
+    "text": "Hi.\n\nRavi Kumar will.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d28: a contact word later on the line",
+    "text": "Hi.\n\nRavi Kumar will write to ravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will write to ravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d29: an address with no dot",
+    "text": "Hi.\n\nRavi Kumar ravi@localhost",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ravi@localhost",
+      "none": "Hi.\n\nRavi Kumar ravi@localhost\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d30: dots in a row are no inner dot",
+    "text": "Ravi Kumar will...call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will...call you.\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will...call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will...call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d31: a contact word on the next line",
+    "text": "Ravi Kumar will\nravi@example.com",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "pasted fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "full kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar",
+      "short fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Ravi Kumar will\nravi@example.com\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Ravi Kumar will\nravi@example.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d32: a label, then a plus sign",
+    "text": "Hi.\n\nRavi Kumar m +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d33: a label with a dot, then a plus sign",
+    "text": "Hi.\n\nRavi Kumar tel. +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home tel. +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar tel. +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d34: a colon after a space",
+    "text": "Hi.\n\nRavi Kumar mobile : +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home mobile : +91 98450 12345",
+      "none": "Hi.\n\nRavi Kumar mobile : +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d35: a colon after a space, then a short number",
+    "text": "Hi.\n\nRavi Kumar ext : 42",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ext : 42",
+      "none": "Hi.\n\nRavi Kumar ext : 42\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d36: a label, then a phone number",
+    "text": "Hi.\n\nRavi Kumar m 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d37: a label, then a phone number in three parts",
+    "text": "Hi.\n\nRavi Kumar t 020 7946 0000",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home t 020 7946 0000",
+      "none": "Hi.\n\nRavi Kumar t 020 7946 0000\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d38: a label, then a phone number with other signs",
+    "text": "Hi.\n\nRavi Kumar t (020) 7946-00.00",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home t (020) 7946-00.00",
+      "none": "Hi.\n\nRavi Kumar t (020) 7946-00.00\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d39: a small number after the next word",
+    "text": "Hi.\n\nRavi Kumar has 3 questions",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar has 3 questions\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar has 3 questions\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d40: a number that ends the sentence",
+    "text": "Hi.\n\nRavi Kumar will call at 5",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will call at 5\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will call at 5\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d41: five digits are no phone number",
+    "text": "Hi.\n\nRavi Kumar owes 12345 rupees",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar owes 12345 rupees\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar owes 12345 rupees\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d42: a phone number later on the line",
+    "text": "Hi.\n\nRavi Kumar will call +91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will call +91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d43: a phone number on the next line",
+    "text": "Hi.\n\nRavi Kumar will call\n+91 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will call\n+91 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d44: an underscore is no letter at an inner dot",
+    "text": "Hi.\n\nRavi Kumar will_.call you.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar will_.call you.\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar will_.call you.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d45: a label with a colon, then a short number",
+    "text": "Hi.\n\nRavi Kumar ext: 42",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home ext: 42",
+      "none": "Hi.\n\nRavi Kumar ext: 42\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d46: six digits are a phone number",
+    "text": "Hi.\n\nRavi Kumar m 984501",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m 984501",
+      "none": "Hi.\n\nRavi Kumar m 984501\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d47: a label, then a plus sign in brackets",
+    "text": "Hi.\n\nRavi Kumar m (+91) 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m (+91) 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m (+91) 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d48: a label, a dash, then a phone number",
+    "text": "Hi.\n\nRavi Kumar m - 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m - 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m - 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d49: a dash, then a small number",
+    "text": "Hi.\n\nRavi Kumar arrived - 3 of us waited",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar arrived - 3 of us waited\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d50: a dash between the digits",
+    "text": "Hi.\n\nRavi Kumar m 984-501",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m 984-501",
+      "none": "Hi.\n\nRavi Kumar m 984-501\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d51: a dot between the digits",
+    "text": "Hi.\n\nRavi Kumar m 984.501",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m 984.501",
+      "none": "Hi.\n\nRavi Kumar m 984.501\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d52: a dash, a plus sign, then a small number",
+    "text": "Hi.\n\nRavi Kumar replied - +2 more",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar replied - +2 more\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar replied - +2 more\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d53: a bracket, a plus sign, then a small number",
+    "text": "Hi.\n\nRavi Kumar replied (+2 more)",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar replied (+2 more)\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar replied (+2 more)\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d54: an en dash, then a phone number",
+    "text": "Hi.\n\nRavi Kumar m – 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m – 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m – 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d55: an em dash, then a phone number",
+    "text": "Hi.\n\nRavi Kumar m — 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m — 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m — 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d56: a bar, then a phone number",
+    "text": "Hi.\n\nRavi Kumar m | 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m | 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m | 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d57: an en dash, then a small number",
+    "text": "Hi.\n\nRavi Kumar arrived – 3 of us waited",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar arrived – 3 of us waited\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d58: two openers before a phone number",
+    "text": "Hi.\n\nRavi Kumar m - (+91) 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m - (+91) 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m - (+91) 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d59: three openers, the most",
+    "text": "Hi.\n\nRavi Kumar m - - - 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\n-- Ravi, Home m - - - 98450 12345",
+      "none": "Hi.\n\nRavi Kumar m - - - 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "d60: four openers are more than the cap",
+    "text": "Hi.\n\nRavi Kumar m - - - - 98450 12345",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {
+      "pasted kept": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar",
+      "pasted fresh": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar",
+      "full kept": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "full fresh": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "short kept": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar",
+      "short fresh": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar\nravi@example.com",
+      "none fresh": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\nRavi Kumar\nravi@example.com"
+    },
+    "moves": {
+      "none": "Hi.\n\nRavi Kumar m - - - - 98450 12345\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "e: a quote mark above new text",
+    "text": "Hi.\n> Ok to ship?\nYes.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n> Ok to ship?\nYes.\n\n-- Ravi, Home",
+      "full": "Hi.\n> Ok to ship?\nYes.\n\n-- Ravi, Home",
+      "short": "Hi.\n> Ok to ship?\nYes.\n\n-- Ravi, Home",
+      "none": "Hi.\n> Ok to ship?\nYes.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "f1: in the trailing quote only",
+    "text": "Yes.\n\n> Hi.\n> Ravi Kumar · Acme",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\n> Hi.\n> Ravi Kumar · Acme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\n> Hi.\n> Ravi Kumar · Acme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\n> Hi.\n> Ravi Kumar · Acme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\n> Hi.\n> Ravi Kumar · Acme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\n> Hi.\n> Ravi Kumar · Acme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\n> Hi.\n> -- Ravi, Home",
+      "none": "Yes.\n\n-- Ravi, Home\n\n> Hi.\n> Ravi Kumar · Acme"
+    }
+  },
+  {
+    "id": "f2: under a wrote line only",
+    "text": "Yes.\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home",
+      "full": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home",
+      "short": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home",
+      "none": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "f3: above the quote and in it",
+    "text": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "full": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "short": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme",
+      "none": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.\nRavi Kumar\nAcme"
+    }
+  },
+  {
+    "id": "g1: CRLF, an Outlook quote with LF in the form",
+    "text": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home",
+      "full": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home",
+      "short": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home",
+      "none": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\nTo: Ravi\r\n\r\nHi.\r\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "g2: CRLF, signed",
+    "text": "Yes.\r\n\r\nRavi Kumar\nAcme\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\nHi.",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\r\n\r\n-- Ravi, Home\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\nHi.",
+      "full": "Yes.\r\n\r\n-- Ravi, Home\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\nHi.",
+      "short": "Yes.\r\n\r\n-- Ravi, Home\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\nHi.",
+      "none": "Yes.\r\n\r\n-- Ravi, Home\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\nHi."
+    }
+  },
+  {
+    "id": "g3: CRLF, that Outlook quote ends in a mark",
+    "text": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\nRavi Kumar\nAcme\r\n\r\n> Hi.",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\n-- Ravi, Home\r\n\r\n> Hi.",
+      "full": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\n-- Ravi, Home\r\n\r\n> Hi.",
+      "short": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\n-- Ravi, Home\r\n\r\n> Hi.",
+      "none": "Yes.\r\n\r\nFrom: Lee\r\nSent: Monday\r\n\r\n-- Ravi, Home\r\n\r\n> Hi."
+    }
+  },
+  {
+    "id": "h: no new text, signed at the end",
+    "text": "_____\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "_____\nHi.\n\n-- Ravi, Home",
+      "full": "_____\nHi.\n\n-- Ravi, Home",
+      "short": "_____\nHi.\n\n-- Ravi, Home",
+      "none": "_____\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i1: an earlier mail above the signature, From and Sent",
+    "text": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i2: an earlier mail above it, a forwarded line",
+    "text": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\n---------- Forwarded message ----------\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\n---------- Forwarded message ----------\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i3: an earlier mail above it, underscores",
+    "text": "Yes.\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\n_____\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\n_____\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i4: an earlier mail above it, a wrote line",
+    "text": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\nHi.\n\nRavi Kumar\nAcme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\nOn Mon, Lee wrote:\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "i5: as i1, signed with the compact form",
+    "text": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar · Acme"
+    },
+    "moves": {
+      "pasted": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "full": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "short": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "none": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "j1: an old signature inside an earlier mail with no marks stays",
+    "text": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "short kept": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday."
+    },
+    "moves": {
+      "pasted": "Yes.\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home\n\nPS. The price holds until Friday.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday."
+    }
+  },
+  {
+    "id": "j2: as j1, and signed above it",
+    "text": "Yes.\n\nRavi Kumar · Acme\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+    "pasted": "Ravi Kumar · Acme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar\nAcme\n\nPS. The price holds until Friday."
+    }
+  },
+  {
+    "id": "k1: a greeting and the form in a quoted line above new text",
+    "text": "> Thanks, Ravi Kumar\n\nYes, that works.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "> Thanks, -- Ravi, Home\n\nYes, that works.",
+      "none": "> Thanks, Ravi Kumar\n\nYes, that works.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "k2: a card that starts in a quoted line above new text",
+    "text": "> Thanks, Ravi Kumar\nAcme\n\nYes.",
+    "pasted": "Ravi Kumar\nAcme",
+    "full": "Ravi Kumar\nAcme",
+    "short": "Ravi Kumar · Acme",
+    "opens": {},
+    "moves": {
+      "pasted": "> Thanks, -- Ravi, Home\n\nYes.",
+      "none": "> Thanks, Ravi Kumar\nAcme\n\nYes.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "l1: the name ends the new text above a quote, no comma",
+    "text": "Hi.\n\nThanks Ravi Kumar\n\nOn Mon, Lee wrote:\nHi.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Hi.\n\nThanks -- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.",
+      "full": "Hi.\n\nThanks -- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.",
+      "short": "Hi.\n\nThanks -- Ravi, Home\n\nOn Mon, Lee wrote:\nHi.",
+      "none": "Hi.\n\nThanks -- Ravi, Home\n\nOn Mon, Lee wrote:\nHi."
+    }
+  },
+  {
+    "id": "l2: the name ends a line that is not the last one",
+    "text": "Please ask Ravi Kumar\n\nBye.",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Please ask -- Ravi, Home\n\nBye.",
+      "none": "Please ask Ravi Kumar\n\nBye.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "l3: the name ends the new text, and the form is on its own lines at the end",
+    "text": "Ask Ravi Kumar\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar",
+    "pasted": "Ravi Kumar",
+    "full": "Ravi Kumar\nravi@example.com",
+    "short": "Ravi Kumar",
+    "opens": {},
+    "moves": {
+      "pasted": "Ask -- Ravi, Home\n\nFrom: Lee\nSent: Monday\n\nHi.\n\nRavi Kumar",
+      "full": "Ask Ravi Kumar\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "short": "Ask Ravi Kumar\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home",
+      "none": "Ask Ravi Kumar\n\nFrom: Lee\nSent: Monday\n\nHi.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "m1: an earlier form ends the new text above a quote",
+    "text": "Yes.\n\nRavi Kumar\nAcme\n\nOn Mon, Lee wrote:\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi."
+    }
+  },
+  {
+    "id": "m2: two words of an earlier form with one more line",
+    "text": "Yes.\n\nRavi Kumar\nAcme\nIndia",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes.\n\nRavi Kumar\nAcme\nIndia\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "m3: words after an earlier form",
+    "text": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "I wrote:\n\nRavi Kumar\nAcme\n\nStill true?\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "m4: an earlier form in an old mail with a German header",
+    "text": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes.\n\nVon: Ravi\nGesendet: Montag\nAn: Lee\nBetreff: Angebot\n\nHallo.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "m5: an earlier form after a greeting on its line",
+    "text": "Thanks, Ravi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Thanks, Ravi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Thanks, Ravi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "m6: an earlier form with no blank line above it",
+    "text": "Thanks,\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Thanks,\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Thanks,\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "m7: the form of now is a part of the earlier one",
+    "text": "Yes.\n\nRavi Kumar\nLead\nAcme\n+91 98450 12345\n\nOn Mon, Lee wrote:\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nLead\nAcme\n+91 98450 12345"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi."
+    }
+  },
+  {
+    "id": "m8: the form of now, then the earlier one",
+    "text": "Yes.\n\nRavi Kumar\nLead\nAcme\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nRavi Kumar\nAcme",
+      "full": "Yes.\n\n-- Ravi, Home\n\nRavi Kumar\nAcme",
+      "short": "Yes.\n\n-- Ravi, Home\n\nRavi Kumar\nAcme",
+      "none": "Yes.\n\n-- Ravi, Home\n\nRavi Kumar\nAcme"
+    }
+  },
+  {
+    "id": "m9: an earlier form in a quoted line above new text",
+    "text": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "> Hi.\n> Ravi Kumar\n> Acme\n\nYes.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n1: a Greek header above the earlier form",
+    "text": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nΑπό: Ravi\nΣτάλθηκε: Δευτέρα\nΠρος: Lee\nΘέμα: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n2: a Hindi header with blank lines",
+    "text": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nप्रेषक: Ravi\n\nविषय: Offer\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n3: a header with a long label and no space",
+    "text": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nThe person who sent this mail to you:Ravi\nThe day on which it went out to you:Monday\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n4: a French attribution with no > lines",
+    "text": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nLe lun. 3 mars 2026, Lee a écrit :\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n5: an attribution that wraps",
+    "text": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nAm 3. März 2026 um 10:00 Uhr schrieb Ravi Kumar\nvon Acme:\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n6: an attribution with an address and a wide colon",
+    "text": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\n于周一 Ravi <ravi@example.com> 写道：\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n7: a divider",
+    "text": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\n-----Mensaje original-----\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n8: a French attribution above the last > block",
+    "text": "Yes.\n\nRavi Kumar\nAcme\n\nLe lun. 3 mars 2026, Lee a écrit :\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nLe lun. 3 mars 2026, Lee a écrit :\n> Hi.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nLe lun. 3 mars 2026, Lee a écrit :\n> Hi.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nLe lun. 3 mars 2026, Lee a écrit :\n> Hi.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nLe lun. 3 mars 2026, Lee a écrit :\n> Hi."
+    }
+  },
+  {
+    "id": "n9: two copies, and the last one counts",
+    "text": "I wrote last week:\n\nRavi Kumar\nAcme\n\nIt still holds.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "I wrote last week:\n\nRavi Kumar\nAcme\n\nIt still holds.\n\n-- Ravi, Home",
+      "full": "I wrote last week:\n\nRavi Kumar\nAcme\n\nIt still holds.\n\n-- Ravi, Home",
+      "short": "I wrote last week:\n\nRavi Kumar\nAcme\n\nIt still holds.\n\n-- Ravi, Home",
+      "none": "I wrote last week:\n\nRavi Kumar\nAcme\n\nIt still holds.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n10: a time, a link and one label above it",
+    "text": "Call me at 10:30 tomorrow.\nSee https://example.com/a now.\nPlace: Pune\nBye.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Call me at 10:30 tomorrow.\nSee https://example.com/a now.\nPlace: Pune\nBye.\n\n-- Ravi, Home",
+      "full": "Call me at 10:30 tomorrow.\nSee https://example.com/a now.\nPlace: Pune\nBye.\n\n-- Ravi, Home",
+      "short": "Call me at 10:30 tomorrow.\nSee https://example.com/a now.\nPlace: Pune\nBye.\n\n-- Ravi, Home",
+      "none": "Call me at 10:30 tomorrow.\nSee https://example.com/a now.\nPlace: Pune\nBye.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n11: a list with labels is a doubt",
+    "text": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Date: Monday\nPlace: Pune\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "n12: a character that the two languages read differently",
+    "text": "Yes\ufeff.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme"
+    ],
+    "opens": {
+      "pasted kept": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes\ufeff.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o1: an earlier compact form above a quote",
+    "text": "Yes.\n\nRavi Kumar · Acme\n\nOn Mon, Lee wrote:\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi."
+    }
+  },
+  {
+    "id": "o2: an earlier compact form with no blank line above it",
+    "text": "Thanks,\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Thanks,\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Thanks,\nRavi Kumar · Acme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o3: an earlier compact form under a Greek header",
+    "text": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes.\n\nΑπό: Ravi\nΠρος: Lee\n\nOld words.\n\nRavi Kumar · Acme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o4: two copies of an earlier compact form, and the last one counts",
+    "text": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home",
+      "full": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home",
+      "short": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home",
+      "none": "I wrote:\n\nRavi Kumar · Acme\n\nIt still holds.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "o5: a known limit, a list of people that ends with the earlier compact form",
+    "text": "Attendees:\n\nLee Park · Contoso\n\nRavi Kumar · Acme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home",
+      "full": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home",
+      "short": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home",
+      "none": "Attendees:\n\nLee Park · Contoso\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p1: a Hebrew header with marks of direction",
+    "text": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\n\u202bב-3 מאת \u202aRavi\u202c:\u202c\u2069\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p2: three numbers in Arabic digits",
+    "text": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\n١ ديسمبر ٢٠٢٦ ١٠ Ravi\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p3: an address and no colon",
+    "text": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nOn Mon, Ravi <ravi@example.com> wrote\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p4: three numbers in three lines",
+    "text": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi Kumar, 1 Dec\n\nto me\n10:30 AM\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p5: three numbers in four lines",
+    "text": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nRoom 1\nLee 2\nPark\nDesk 3\n\nOld words.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p6: an attribution over three lines",
+    "text": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nAm 1. Dezember\nhat Herr Ravi Kumar\ngeschrieben:\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p7: a divider of stars",
+    "text": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\n***** Mensaje original *****\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p8: the mark above a signature is no divider",
+    "text": "Yes.\n\n--\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n--\n\n-- Ravi, Home",
+      "full": "Yes.\n\n--\n\n-- Ravi, Home",
+      "short": "Yes.\n\n--\n\n-- Ravi, Home",
+      "none": "Yes.\n\n--\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p9: an Arabic attribution above the last > block",
+    "text": "Yes.\n\nRavi Kumar\nAcme\n\nكتبت Lee في ٣ مارس:\u200f\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\n\n-- Ravi, Home\n\nكتبت Lee في ٣ مارس:\u200f\n> Hi.",
+      "full": "Yes.\n\n-- Ravi, Home\n\nكتبت Lee في ٣ مارس:\u200f\n> Hi.",
+      "short": "Yes.\n\n-- Ravi, Home\n\nكتبت Lee في ٣ مارس:\u200f\n> Hi.",
+      "none": "Yes.\n\n-- Ravi, Home\n\nكتبت Lee في ٣ مارس:\u200f\n> Hi."
+    }
+  },
+  {
+    "id": "p10: a known limit, a draft with an address",
+    "text": "Please write to lee@example.com.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Please write to lee@example.com.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p11: a known limit, a header with no sign",
+    "text": "My reply.\n\nVon\tRavi Kumar\nAn\tLee\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "My reply.\n\nVon\tRavi Kumar\nAn\tLee\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nVon\tRavi Kumar\nAn\tLee\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nVon\tRavi Kumar\nAn\tLee\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nVon\tRavi Kumar\nAn\tLee\n\nOld words.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p12: a divider of stars and spaces",
+    "text": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\n* * *\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p13: the header of a web mail page",
+    "text": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi Kumar\nTue, Dec 1, 10:30 AM (3 days ago)\nto me\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p14: a known limit, an order with three numbers",
+    "text": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Order 12 is 4 chairs and 2 tables.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p15: two numbers",
+    "text": "Call me at 10:30.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Call me at 10:30.\n\n-- Ravi, Home",
+      "full": "Call me at 10:30.\n\n-- Ravi, Home",
+      "short": "Call me at 10:30.\n\n-- Ravi, Home",
+      "none": "Call me at 10:30.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p16: three numbers in Burmese digits",
+    "text": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi ၁ ၂ ၉\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p17: three numbers in Khmer digits",
+    "text": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi ១ ២ ៩\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p18: three numbers in wide digits",
+    "text": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {
+      "pasted kept": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "pasted fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full kept": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "My reply.\n\nRavi １ ２ ９\n\nOld words.\n\nRavi Kumar\nAcme\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p19: a digit three lines above a colon",
+    "text": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nWe met on day 3.\nYes.\nWell,\nI wrote this:\n\nOld words.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "p20: marks of direction above an attribution",
+    "text": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\nRavi Kumar\nAcme\n\nLe 3 mars Lee a écrit :\n> Hi.",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi.",
+      "full": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi.",
+      "short": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi.",
+      "none": "Yes.\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\u200e\n\n-- Ravi, Home\n\nLe 3 mars Lee a écrit :\n> Hi."
+    }
+  },
+  {
+    "id": "p21: a digit, a blank line and a colon",
+    "text": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\nRavi Kumar\nAcme",
+    "pasted": "Ravi Kumar\nLead\nAcme",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "earlier": [
+      "Ravi Kumar\nAcme",
+      "Ravi Kumar · Acme"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "full": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "short": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home",
+      "none": "My reply.\n\nOn 3 March\n\nI wrote this:\n\nOld words.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q1: an old pasted signature ends the text",
+    "text": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><br>Sales &amp; Service<br>https://example.com/ravi",
+      "<p>Best regards,</p><p>Ravi Kumar</p>"
+    ],
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q2: an old pasted signature above a > quote",
+    "text": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nOn Mon, Lee wrote:\n> Hi.",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><br>Sales &amp; Service<br>https://example.com/ravi"
+    ],
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "full": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "short": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi.",
+      "none": "Hi Lee.\n\n-- Ravi, Home\n\nOn Mon, Lee wrote:\n> Hi."
+    }
+  },
+  {
+    "id": "q3: an old pasted signature under a sentence with no blank line",
+    "text": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><br>Sales &amp; Service<br>https://example.com/ravi"
+    ],
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q4: words under an old pasted signature",
+    "text": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><br>Sales &amp; Service<br>https://example.com/ravi"
+    ],
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nPS: call me.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q5: an old pasted signature in a bare quote",
+    "text": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><br>Sales &amp; Service<br>https://example.com/ravi"
+    ],
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nVon: Ravi\nAn: Lee\n\nHi.\n\nRavi Kumar\n\nSales & Service\nhttps://example.com/ravi\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q6: an old pasted signature with other white space",
+    "text": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><br>Sales &amp; Service<br>https://example.com/ravi"
+    ],
+    "earlier": [
+      "Ravi Kumar\n\nSales & Service\nhttps://example.com/ravi"
+    ],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\nSales & Service\nhttps://example.com/ravi\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q7: a typed sign-off that was the old signature",
+    "text": "Yes, Monday works.\n\nBest regards,\nRavi Kumar",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "<p>Best regards,</p><p>Ravi Kumar</p>"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q8: the same with a logo",
+    "text": "Yes, Monday works.\n\nBest regards,\nRavi Kumar",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "<p>Best regards,</p><p>Ravi Kumar</p><img src=\"https://example.com/7.png\">"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes, Monday works.\n\nBest regards,\nRavi Kumar\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q9: an address that only a link holds",
+    "text": "Hi Lee.\n\nRavi Kumar\nMy site",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br><a href=\"https://example.com/7\">My site</a>"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\nMy site\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\nMy site\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q10: a known limit, a name above a title",
+    "text": "Hi Lee.\n\nRavi Kumar\nLead",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>Lead"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\nLead\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\nLead\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q11: a phone number in Devanagari digits",
+    "text": "Hi Lee.\n\nRavi Kumar\nफ़ोन ९८४५० १२३४५",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>फ़ोन ९८४५० १२३४५"
+    ],
+    "earlier": [
+      "Ravi Kumar\nफ़ोन ९८४५० १२३४५"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q12: a known limit, a bare web address",
+    "text": "Hi Lee.\n\nRavi Kumar\nexample.com",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>example.com"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Hi Lee.\n\nRavi Kumar\nexample.com\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Hi Lee.\n\nRavi Kumar\nexample.com\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q13: a name with a dot in a typed sign-off",
+    "text": "Yes, Monday works.\n\nBest regards,\nr.kumar",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Best regards,<br>r.kumar"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes, Monday works.\n\nBest regards,\nr.kumar\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q14: a few digits in a typed sign-off",
+    "text": "Yes, Monday works.\n\nBest regards,\nAcme 360",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Best regards,<br>Acme 360"
+    ],
+    "earlier": [],
+    "opens": {
+      "pasted kept": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nHead of Sales",
+      "pasted fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nHead of Sales",
+      "full kept": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme",
+      "full fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme",
+      "short kept": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar · Lead · Acme",
+      "short fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme",
+      "none fresh": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\nRavi Kumar\nLead\nAcme"
+    },
+    "moves": {
+      "none": "Yes, Monday works.\n\nBest regards,\nAcme 360\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q15: a web address that starts with www",
+    "text": "Hi Lee.\n\nRavi Kumar\nwww.example.com",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>www.example.com"
+    ],
+    "earlier": [
+      "Ravi Kumar\nwww.example.com"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
+  },
+  {
+    "id": "q16: a mail address",
+    "text": "Hi Lee.\n\nRavi Kumar\nravi@example.com",
+    "pasted": "Ravi Kumar\nHead of Sales",
+    "full": "Ravi Kumar\nLead\nAcme",
+    "short": "Ravi Kumar · Lead · Acme",
+    "htmls": [
+      "Ravi Kumar<br>ravi@example.com"
+    ],
+    "earlier": [
+      "Ravi Kumar\nravi@example.com"
+    ],
+    "opens": {},
+    "moves": {
+      "pasted": "Hi Lee.\n\n-- Ravi, Home",
+      "full": "Hi Lee.\n\n-- Ravi, Home",
+      "short": "Hi Lee.\n\n-- Ravi, Home",
+      "none": "Hi Lee.\n\n-- Ravi, Home"
+    }
+  }
+]

@@ -41,6 +41,7 @@ const CASES: [string, Record<string, unknown>][] = [
   ["studio_write", { action: "crm.contacts.create_record_with_a_long_name" }],
   ["pm_task", {}],
   ["pm_lifecycle", {}],
+  ["wait_for_message", {}],
 ];
 
 const WORKFLOW = {

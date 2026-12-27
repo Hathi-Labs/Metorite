@@ -99,6 +99,13 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
   // A generate that the BFF stopped waiting for: the stamp of before. A new stamp ends the wait.
   const [waiting, setWaiting] = useState<{ from: string | null } | null>(null);
   const pending = waiting !== null && waiting.from === stamp;
+  // The page keeps one IDE across apps, and the caller keys this menu by the app (task 6691). A write that ends
+  // after the member left the app must not touch the page, because `onChanged` reads the draft of the app of the write.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   useEffect(() => {
     if (!pending) return undefined;
     const timer = window.setTimeout(() => { setWaiting(null); setProblem(LOGO_FAILED); }, LOGO_PENDING_LIMIT_MS);
@@ -120,6 +127,7 @@ export default function LogoMenu({ pkg, name, stamp, onChanged }: LogoMenuProps)
     setProblem(null);
     setWaiting(null);
     const result = await job();
+    if (!alive.current) return;
     setBusy(null);
     if (result.ok) onChanged();
     else if (result.pending) setWaiting({ from: before });

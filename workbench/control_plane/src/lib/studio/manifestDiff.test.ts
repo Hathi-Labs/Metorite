@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { cleanName, diffLines, diffManifests } from "./manifestDiff";
+import { cleanName, diffLines, diffManifests, NO_ROLE_LOSES, shownCount, type Change } from "./manifestDiff";
+import { packageLevels } from "./packageLevels";
 
 const base = () => ({
   studio: 1, id: "visits", name: "Visits", purpose: "Track visits.",
@@ -13,6 +14,128 @@ const base = () => ({
 });
 const lines = (b: unknown, a: unknown) => diffLines(diffManifests(b, a), 50);
 const edit = (fn: (m: ReturnType<typeof base>) => void) => { const m = base(); fn(m); return m; };
+
+// Mutations: `diffExports` gives no line, it reads only a version that has a `before`, or it stands after `diffObjects`.
+describe("what other apps read (BRAIN-9d)", () => {
+  const give = (...exports: unknown[]) => ({ ...base(), exports });
+  const units = (...fields: string[]) => ({ object: "units", fields });
+  const LETS = "lets other apps read «site», «Phone» in «Units»";
+  it("names each field of a new export, on a first version too, and before every other line", () => {
+    expect(lines(base(), give(units("site", "phone")))).toEqual([LETS]);
+    expect(diffLines(diffManifests(null, give(units("site", "phone"))), 1, true)[0]).toBe(LETS);
+    const more = { ...give(units("site", "phone")), objects: [...base().objects, { name: "a", fields: [] }], name: "Other" };
+    expect(lines(base(), more)[0]).toBe(LETS);
+  });
+  it("names only the field that is new, and says when one goes", () => {
+    expect(lines(give(units("site")), give(units("site", "phone")))).toEqual(["lets other apps read «Phone» in «Units»"]);
+    expect(lines(give(units("site", "phone")), give(units("site")))).toEqual(["stops other apps from reading «Phone» in «Units»"]);
+    expect(lines(give(units("site", "phone")), base())).toEqual(["stops other apps from reading «site», «Phone» in «Units»"]);
+    expect(lines(give(units("site")), give(units("phone")))).toEqual([
+      "lets other apps read «Phone» in «Units»", "stops other apps from reading «site» in «Units»"]);
+  });
+  it("says nothing for the same export, and one line for another property of it", () => {
+    expect(lines(give(units("site")), give(units("site")))).toEqual([]);
+    expect(lines(give(units("site")), give({ ...units("site"), later: true }))).toEqual(["changes the list of what other apps can read"]);
+    expect(lines(give(units("site", "phone")), give(units("phone", "site")))).toEqual(["changes other parts of the app"]);
+  });
+  // BRAIN-9c. Mutations: no `copy-add`, no `copy-remove`, `ends` holds each field of `kept`, or `copy-add` leaves `OPENS`.
+  it("names what other apps can keep a copy of, and when that ends", () => {
+    const mark = (...fields: string[]) => give({ ...units(...fields), copy: true });
+    const KEEP = "lets other apps keep a copy of «site» in «Units»";
+    expect(lines(null, mark("site")).slice(0, 2)).toEqual(["lets other apps read «site» in «Units»", KEEP]);
+    expect(lines(give(units("site")), mark("site"))).toEqual([KEEP]);
+    expect(lines(mark("site"), mark("site"))).toEqual([]);
+    expect(lines(mark("site"), mark("site", "phone"))).toEqual(["lets other apps read «Phone» in «Units»", "lets other apps keep a copy of «Phone» in «Units»"]);
+    expect(lines(mark("site"), give(units("site")))).toEqual(["stops new copies of «site» in «Units» by other apps"]);
+    expect(lines(mark("site"), base())).toEqual(["stops other apps from reading «site» in «Units»"]);
+    expect(lines(give(units("site")), give({ ...units("site"), copy: "yes" }))).toEqual(["changes the list of what other apps can read"]);
+  });
+  // Review of PR 5104. Mutations: `shown` reads the raw label, or `told` answers `shown`.
+  const phones = (...fields: Record<string, string>[]) => ({ ...base(), objects: [{ name: "pay", label: "Pay", fields }], exports: [{ object: "pay", fields: fields.map((f) => f.key) }] });
+  it("names the key for a label that shows nothing, and both for a label that two fields share", () => {
+    expect(lines(null, phones({ key: "salary", label: "\u200b\uFE0F" }, { key: "iban", label: "«»" }))[0]).toBe("lets other apps read «salary», «iban» in «Pay»");
+    expect(lines(null, phones({ key: "home", label: "Phone" }, { key: "work", label: "phone" }))[0]).toBe("lets other apps read «Phone (home)», «phone (work)» in «Pay»");
+    expect(lines(null, phones({ key: "salary", label: "iban" }, { key: "iban", label: "Bank" }))[0]).toBe("lets other apps read «iban (salary)», «Bank» in «Pay»");
+    const two = phones({ key: "a" });
+    expect(lines(null, { ...two, objects: [...two.objects, { name: "pay2", label: "Pay", fields: [] }] })[0]).toBe("lets other apps read «a» in «Pay (pay)»");
+  });
+  it("shows each new export past the cut, and counts only what it hides", () => {
+    const objects = Array.from({ length: 14 }, (_, i) => ({ name: `o${i}`, fields: [{ key: "a" }] }));
+    const doc = { ...base(), objects, views: [], actions: [], exports: objects.map((o) => ({ object: o.name, fields: ["a"] })) };
+    const said = diffLines(diffManifests(null, doc), 12, true);
+    expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
+    expect(said.slice(14)).toEqual(["and 14 more changes"]);
+  });
+  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+    const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
+    const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
+    const changes = [...plain(12), opens, ...plain(3)];
+    const said = diffLines(changes, 12);
+    expect(shownCount(changes, 12)).toBe(13);
+    expect(said).toHaveLength(14);
+    expect(said[12]).toBe(diffLines([opens], 1)[0]);
+    expect(said[13]).toBe("and 3 more changes");
+  });
+  it("takes a record type that goes from the version that had it, and survives a broken export", () => {
+    const gone = edit((m) => { m.objects = m.objects.filter((o) => o.name !== "units"); });
+    expect(lines(give(units("phone")), gone)[0]).toBe("stops other apps from reading «Phone» in «Units»");
+    expect(lines(base(), give(units("site"), 7, { object: 3 }, { object: "ghost", fields: ["x»y"] }))).toEqual([
+      "lets other apps read «site» in «Units»", "lets other apps read «xy» in «ghost»"]);
+  });
+});
+
+describe("what a publish opens (SHARE-2c-2)", () => {
+  const pay = (level: string | undefined, reveal: string[] = [], role = "hr") => ({
+    ...base(), objects: [{ name: "pay", label: "Pay", access: [{ role, read: "all", reveal }], fields: [{ key: "iban", label: "Bank account", type: "text", sensitivity: level }] }],
+  });
+  const LETS = "lets the role «hr» read the sensitive field «Bank account» in «Pay»";
+  const SEES = "changes who can see «Pay»";
+  it("names each new reveal, on a first version too, and before every other line", () => {
+    expect(lines(pay("restricted"), pay("restricted", ["iban"]))).toEqual([LETS, SEES]);
+    expect(diffLines(diffManifests(null, pay("restricted", ["iban"])), 1, true)[0]).toBe(LETS);
+    expect(lines(pay("restricted", ["iban"]), pay("restricted", ["iban"]))).toEqual([]);
+    expect(lines(pay("restricted", ["iban"], "boss"), pay("restricted", ["iban"]))[0]).toBe(LETS);
+  });
+  it("names a level that goes down, and not one that goes up or that the draft leaves out", () => {
+    expect(lines(pay("restricted"), pay("personal"))[0]).toBe("protects «Bank account» in «Pay» less: it goes from restricted to personal");
+    for (const [from, to] of [["personal", "restricted"], ["restricted", undefined], [undefined, "personal"]]) {
+      expect(lines(pay(from), pay(to)).join()).not.toContain("less");
+    }
+  });
+
+  // The twin of `test_a_field_opens_with_no_new_reveal_too`. Mutations: no `EVERY` in `readersOf`, or no read of `hide`.
+  const EACH = "lets every member who reaches the app read the sensitive field «Bank account» in «Pay»";
+  const open = (level: string | undefined) => { const m = pay(level); return { ...m, objects: m.objects.map(({ access, ...o }) => (void access, o)) }; };
+  const hidden = () => { const m = pay("personal", ["iban"]); return { ...m, objects: m.objects.map((o) => ({ ...o, access: o.access.map((g) => ({ ...g, hide: ["iban"] })) })) }; };
+  it("names a record type that turns open, and a hide that goes", () => {
+    expect(lines(pay("personal"), open("personal"))).toEqual([EACH, SEES]);
+    expect(diffLines(diffManifests(null, open("personal")), 1, true)[0]).toBe(EACH);
+    expect(lines(hidden(), pay("personal", ["iban"]))).toEqual([LETS, SEES]);
+    expect(lines(pay("personal"), hidden())).toEqual([SEES]);
+    // Round 2 of SHARE-2c-2c: the record type closes, so the dialog also says who loses the records.
+    // Task 6886: the AI chat of an open record type gave no sensitive value, and the chat of the role now does.
+    const CHATS = "lets the role «hr» read the sensitive field «Bank account» in «Pay» in the AI chat too";
+    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([CHATS, `closes «Pay»: ${NO_ROLE_LOSES}`, SEES]);
+  });
+  it("names no reveal of a normal field, and a change of access with no level gets one line", () => {
+    expect(lines(pay(undefined), pay(undefined, ["iban"]))).toEqual([SEES]);
+    expect(lines(pay(undefined), open(undefined))).toEqual([SEES]);
+  });
+  it("gives a roll-up the level of the relation, the field and the condition that it reads", () => {
+    const slip = (key: string) => ({ name: "slip", fields: ["run", "net", "kind"].map((k) => ({ key: k, ...(k === key ? { sensitivity: "personal" } : {}) })) });
+    const run = { name: "run", fields: [{ key: "sum" }], rules: [{ kind: "rollup", target: "sum", source: "slip", via: "run", agg: "sum", field: "net", where: [{ field: "kind" }] }] };
+    for (const key of ["run", "net", "kind"]) expect(packageLevels([run, slip(key)]).run).toEqual({ sum: "personal" });
+    expect(packageLevels([run, slip("")]).run).toEqual({ sum: "normal" });
+    expect(packageLevels([3, { name: "x", fields: 3, rules: [{ kind: "lookup" }] }])).toEqual({ x: {} });
+  });
+  it("compares with the stored level that the live version left out", () => {
+    const stored = { pay: { iban: "restricted" } };
+    const got = (b: unknown, a: unknown) => diffLines(diffManifests(b, a, stored), 50);
+    expect(got(pay(undefined), pay("personal"))[0]).toBe("protects «Bank account» in «Pay» less: it goes from restricted to personal");
+    expect(got(pay(undefined), pay(undefined, ["iban"]))[0]).toBe(LETS);
+    expect(got(pay(undefined), pay(undefined))).toEqual([]);
+  });
+});
 
 describe("diffManifests", () => {
   it("finds nothing when nothing changed", () => {

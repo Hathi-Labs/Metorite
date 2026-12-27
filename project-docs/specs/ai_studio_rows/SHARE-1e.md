@@ -12,10 +12,15 @@ Gate: AGENT-SAFE. After SHARE-1a
 
 **Where.** `routes/workflows/triggers.py::dispatch_event` makes the cut for each match, before `start_run`, through one helper. `_record_payload` builds one payload for all listeners, so it cannot make the cut. The rule covers the record events and the form events (`_emit_form_event`). The link from a run to its record stays, because it uses its own columns.
 
-**The readers that take the cut.** Each reader gets the short payload when the member does not own the app. `runs._cut_for` asks the owner question, and `_RunCut` makes the cut.
+**The readers that take the cut (PR 4850).** Each reader gives the short payload when the member does not own the app. `runs._cut_for` asks the owner question, and `_RunCut` makes the cut.
 - `GET /workflows/runs/{id}` cuts `trigger_payload`, `node_results` and `output`.
 - `GET /workflows/runs/{id}/stream` cuts the stored replay, the past events and the live events.
 - The chat tool `get_workflow_run` cuts the output, through `service.run_summary`.
+- "Run again" (`safe_test.py`) copies the input that the member may read, through `runs.input_for`.
+
+**Two rows that copy an event.** A safe test and the row of a skipped event hold no record link, and their `started_by` names no event. For these two rows the stored source `studio` or `studio.form` also asks the owner question. A safe test ran the draft, so each step output takes the cut.
+
+**A trigger with a condition (BRAIN-5f).** The condition reads the full event. The workflow then gets the payload of its author. A fault of the owner question gives the short payload.
 
 **The member of the chat tool.** It is the verified member of the run. A run with no member, or a chat that another person can read, gets the short output. When the cut hid something, the tool says so in one sentence. It names no person, no app and no record.
 
@@ -31,7 +36,7 @@ There is no flag, on purpose. The slice only takes data away.
 
 **Not here, a gap of row C8d:** a piece of the payload in a later step. One example is a text with `{{trigger.record_id}}` in it, or with the whole payload in it. Others are a copy with one more key, and the error of a step. Each reader still sees them on a run of the owner.
 
-Verify: `uv run pytest tests/unit/test_workflows_triggers_r8.py tests/unit/test_studio_record_runs_read_r8.py tests/unit/test_studio_form_submit_event.py -q` on a database, and the unit files of `triggers.py`, `runs.py` and `workflow_tools.py`.
+Verify: `uv run pytest tests/unit/test_workflows_triggers_r8.py tests/unit/test_studio_record_runs_read_r8.py tests/unit/test_workflows_record_condition_r8.py tests/unit/test_studio_form_submit_event.py -q` on a database, and the unit files of `triggers.py`, `runs.py` and `workflow_tools.py`.
 
 ## Done when
 

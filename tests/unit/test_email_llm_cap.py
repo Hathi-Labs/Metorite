@@ -887,7 +887,7 @@ async def test_compose_assist_takes_no_permit_and_counts_nothing(monkeypatch, me
 
     monkeypatch.setattr(dr, "_tenant_session", _session_of())
     monkeypatch.setattr(dr, "_assert_account_owner", AsyncMock())
-    monkeypatch.setattr(dr, "_load_assistant_about", AsyncMock(return_value=("", "")))
+    monkeypatch.setattr(dr, "_load_assistant_about", AsyncMock(return_value=("", dr._NO_FORMS)))
     monkeypatch.setattr(
         dr,
         "resolve_self",
@@ -909,7 +909,7 @@ async def test_draft_reply_takes_no_permit_and_counts_nothing(monkeypatch, membe
     monkeypatch.setattr(dr, "_tenant_session", _session_of())
     monkeypatch.setattr(dr, "_assert_account_owner", AsyncMock())
     monkeypatch.setattr(dr, "_build_reply_context", AsyncMock(return_value=email))
-    monkeypatch.setattr(dr, "_load_assistant_about", AsyncMock(return_value=("", "")))
+    monkeypatch.setattr(dr, "_load_assistant_about", AsyncMock(return_value=("", dr._NO_FORMS)))
     monkeypatch.setattr(dr, "_store_ai_draft", AsyncMock())
     monkeypatch.setattr(memory_tools, "remember", AsyncMock(return_value="no relevant"))
     monkeypatch.setattr(acb_memory, "add_memories_background", AsyncMock())
@@ -1152,6 +1152,7 @@ MODEL_CALLEES = frozenset(
         "aembedding",
         "embed_on_door",
         "run_agent",
+        "run_consult",  # RSA-3 row A: the batch run of `orchestrator.consult`
     }
 )
 

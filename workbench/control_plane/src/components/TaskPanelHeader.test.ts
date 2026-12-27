@@ -206,7 +206,7 @@ describe("both apps render it", () => {
     expect(src).toMatch(/<TaskHeaderRow\b/);
     // WS-57 TR-5: the title's `#123` pills read the task's root store.
     expect(src).toMatch(
-      /<EditableTaskTitle value=\{task\.title\} onSave=\{\(t\) => void rename\(t\)\}\s+refResolver=\{taskRefResolverFor\(task\.root_project_id\)\} \/>/,
+      /<EditableTaskTitle value=\{task\.title\} onSave=\{\(t\) => void rename\(t\)\}\s+refResolver=\{taskRefResolverFor\(task\.root_project_id, task\.id\)\} \/>/,
     );
     // The existing task-update path, and no new endpoint. UNDO-1 keeps the
     // answer, so the rename can offer Undo, then hands it on.

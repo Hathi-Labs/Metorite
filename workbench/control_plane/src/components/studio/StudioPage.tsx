@@ -28,6 +28,7 @@ import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import { useScopedNarrow } from "@/components/ViewModeProvider";
 import LayoutBody from "@/components/studio/layouts/LayoutBody";
+import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import type { ViewDef } from "@/lib/studio/manifest";
 import { buildPage, type CellModel, type HeaderModel, type PageManifest } from "@/lib/studio/pageModel";
 import type { PageState } from "@/lib/studio/pageState";
@@ -117,6 +118,12 @@ export interface StudioPageProps {
    * one `<h1>` and one bar. Default false: `/studio/page-preview` draws its own bar.
    */
   bare?: boolean;
+  /**
+   * The code-first fact of the member's org (STU-LAND): on it, a code screen takes the full row of its page. The
+   * caller that built the page with the fact passes it, so both builds agree. Absent: the shell read says it
+   * (task 6659: a lone code screen drew at half width, because this page was built again without the fact).
+   */
+  codeFirst?: boolean;
 }
 
 export interface RecordShell {
@@ -157,9 +164,10 @@ function NotBuilt({ view, label }: { view: string; label: string }) {
 
 export default function StudioPage({
   title, subtitle, back, manifest, pageId, state, onTab, onCloseSide, renderView, homeGreeting, toolbar, tableHeader, layoutHeader, filterBar, record,
-  foldScope, renderCount, bare = false,
+  foldScope, renderCount, bare = false, codeFirst,
 }: StudioPageProps) {
-  const built = buildPage(manifest, pageId, state.tab);
+  const factOn = useStudioCodeFirstOn();
+  const built = buildPage(manifest, pageId, state.tab, codeFirst ?? factOn);
   const { page, cells } = built;
   // ONE-2: inside the phone frame of the Studio IDE the page is narrow too.
   const narrow = useScopedNarrow(useBelowLg());

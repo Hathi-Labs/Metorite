@@ -72,9 +72,11 @@ from gateway.routes.projects import epic_contract as _epic_contract  # noqa: F40
 from gateway.routes.projects import export as _export  # noqa: F401
 from gateway.routes.projects import focus_sessions as _focus_sessions  # noqa: F401
 from gateway.routes.projects import github_repo as _github_repo  # noqa: F401
+from gateway.routes.projects import guess as _guess  # noqa: F401
 from gateway.routes.projects import imports as _imports  # noqa: F401
 from gateway.routes.projects import intake as _intake  # noqa: F401
 from gateway.routes.projects import me as _me  # noqa: F401
+from gateway.routes.projects import members as _members  # noqa: F401
 from gateway.routes.projects import merge as _merge  # noqa: F401
 from gateway.routes.projects import mine as _mine  # noqa: F401
 from gateway.routes.projects import move as _move  # noqa: F401
@@ -92,6 +94,7 @@ from gateway.routes.projects import reminders as _reminders  # noqa: F401
 from gateway.routes.projects import sequences as _sequences  # noqa: F401
 from gateway.routes.projects import reports as _reports  # noqa: F401
 from gateway.routes.projects import relations as _relations  # noqa: F401
+from gateway.routes.projects import scope as _scope  # noqa: F401
 from gateway.routes.projects import search as _search  # noqa: F401
 from gateway.routes.projects import spreadsheet as _spreadsheet  # noqa: F401
 from gateway.routes.projects import tags as _tags  # noqa: F401

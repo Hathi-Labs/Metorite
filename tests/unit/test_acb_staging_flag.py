@@ -378,7 +378,7 @@ def test_a_key_outside_the_allowlist_is_refused(tmp_path: Path, key: str) -> Non
     "ACB_MASTER_KEY", "AUTH_SECRET", "POSTGRES_PASSWORD", "PGPASSWORD", "PGHOST",
     "GATEWAY_PORT", "SENTRY_DSN", "KNOWLEDGE_API_KEY",
     # The outbound switches stay off on staging (§5.10 item 3).
-    "EMAIL_SYNC_ENABLED", "WHATSAPP_BRIDGE_ENABLED", "MEETING_BOT_ENABLED",
+    "EMAIL_SYNC_ENABLED", "WHATSAPP_ASSISTANT_ENABLED", "MEETING_BOT_ENABLED",
     "REACH_ENABLED", "MEMBER_INVITE_EMAIL_ENABLED", "WORKFLOW_SCHEDULER_ENABLED",
     "REACH_ORGS",
 ])

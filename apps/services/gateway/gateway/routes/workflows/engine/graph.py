@@ -37,7 +37,13 @@ from acb_common.studio_manifest import (
     connection_item,
     connection_scopes,
 )
-from gateway.routes.workflows.engine.handlers import MAX_WAIT_SECONDS
+from gateway.routes.workflows.engine import record_refs
+from gateway.routes.workflows.engine.handlers import (
+    MAX_WAIT_SECONDS,
+    TIMEOUT_KEY,
+    is_node_timeout,
+    own_timeout_max,
+)
 from gateway.routes.workflows.engine.templating import (
     RESERVED_ROOTS,
     collect_refs,
@@ -89,14 +95,27 @@ NODE_TYPES = frozenset(
         # `approval` node directly, one approval clears one such step, and its
         # config is literal (`CHANNEL_POST_KEYS`).
         "channel_post",
+        # WB-46b-1 (`whatsapp_bots.md` §14.3 WB-46) — a pause until the next
+        # message of the WhatsApp chat that started the run. It has no config.
+        "wait_for_message",
     }
 )
+
+#: The gate nodes. One pause row holds a run, so `wait_for_message` may not
+#: stand on a branch that is parallel to one of them
+#: (`_validate_message_waits`).
+GATE_TYPES = frozenset({"approval", "wait", "human_step", "wait_for_message"})
 
 #: The node types that ONE approval directly above clears (STU-B2c-2d,
 #: CH-TEAM-2b). The parked decision of that approval is the approval of the
 #: step, so ``_validate_studio_writes`` and ``runtime_gate_of`` hold the
 #: shape for each type of this set.
 APPROVED_STEP_TYPES = frozenset({"studio_write", "channel_post"})
+
+#: The node types that take no timeout of their own (FO-W3). A trigger and a gate
+#: do no work: a gate waits for a person, a time or a message. An approved step
+#: may not be cut short, because its one approval is then used up.
+NO_OWN_TIMEOUT = GATE_TYPES | APPROVED_STEP_TYPES | {"trigger"}
 
 #: The config keys of a ``channel_post`` node, and no other (CH-TEAM-2b).
 #: ``digest`` (CH-TEAM-3b) names a text that the step computes at each run.
@@ -305,6 +324,7 @@ def validate_graph(
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> list[GraphIssue]:
     """Design-time validation. Returns ALL issues (empty list = publishable).
 
@@ -318,7 +338,8 @@ def validate_graph(
     declared arguments so a tool node missing a required one is caught here
     rather than at 3am inside a published run. The pure structural checks
     never need any of them (the editor calls this without context for live
-    badges).
+    badges). ``record_values`` (BRAIN-5d) is ``core.studio_write_on`` of the
+    org: a Studio write may then take values of the record (``record_refs``).
     """
     parsed, issues = _parse(graph)
     if issues:
@@ -335,6 +356,7 @@ def validate_graph(
     _validate_studio_writes(parsed, edge_keys, issues)
 
     upstream = _upstream_map(parsed)
+    _validate_message_waits(parsed, edge_keys, upstream, issues)
     for nid, node in parsed.nodes.items():
         _validate_node(
             nid,
@@ -344,6 +366,7 @@ def validate_graph(
             known_modules=known_modules,
             known_agents=known_agents,
             retired_agents=retired_agents,
+            record_values=record_values,
         )
         if tool_schemas is not None and _node_type(node) == "tool":
             _validate_tool_args(nid, node, tool_schemas, issues)
@@ -478,6 +501,58 @@ def _validate_topology(
                 issues.append(
                     GraphIssue("unreachable", "node is not connected to the trigger", nid)
                 )
+
+
+def _validate_message_waits(
+    parsed: _Parsed,
+    edge_keys: set[tuple[str, str, str]],
+    upstream: dict[str, set[str]],
+    issues: list[GraphIssue],
+) -> None:
+    """Refuse a ``wait_for_message`` node that is parallel to another gate
+    (WB-46b-1). A run stores one pause row, so the second gate would wait
+    unseen, and the idle end of the message would cancel it unasked.
+
+    Two nodes are parallel when neither is upstream of the other, unless the
+    two arms of one condition part them: only one arm runs. A node has one
+    parent (no fan-in), so the path from the trigger is one line."""
+    waits = [n for n, node in parsed.nodes.items() if _node_type(node) == "wait_for_message"]
+    if not waits:
+        return
+    parent = {tgt: (src, handle) for src, tgt, handle in sorted(edge_keys)}
+
+    def path(nid: str) -> list[tuple[str, str]]:
+        """``(node, handle that leaves it)`` from the trigger to *nid*."""
+        steps: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        while nid in parent and nid not in seen:
+            seen.add(nid)
+            nid, handle = parent[nid]
+            steps.append((nid, handle))
+        return steps[::-1]
+
+    gates = [n for n, node in parsed.nodes.items() if _node_type(node) in GATE_TYPES]
+    for wait in waits:
+        for gate in gates:
+            if gate == wait or gate in upstream.get(wait, set()) or wait in upstream.get(gate, set()):
+                continue
+            shared = [
+                (a, b) for a, b in zip(path(wait), path(gate), strict=False) if a[0] == b[0]
+            ]
+            if not shared:
+                continue  # not one tree: the check above names that fault
+            (split, left), (_same, right) = shared[-1]
+            if _node_type(parsed.nodes[split]) in BRANCHING_TYPES and left != right:
+                continue
+            issues.append(
+                GraphIssue(
+                    "parallel_message_wait",
+                    "Wait for a message cannot run beside another step that waits. "
+                    "Put the two steps one after the other",
+                    wait,
+                )
+            )
+            break
 
 
 def _validate_studio_writes(
@@ -661,6 +736,21 @@ def _validate_studio_write_config(
         ))
 
 
+def _validate_record_write_config(
+    nid: str, config: dict[str, Any], issues: list[GraphIssue]
+) -> None:
+    """A Studio write that may take values of the record (BRAIN-5d), for an org
+    on ``WORKFLOW_STUDIO_WRITE_ORGS``. ``record_refs.problem`` holds the one
+    form of a reference. Each other rule is that of a literal write."""
+    why = record_refs.problem(config)
+    if why is not None:
+        issues.append(GraphIssue("templated_config", why, nid))
+    literal: list[GraphIssue] = []
+    _validate_studio_write_config(
+        nid, {k: v for k, v in config.items() if k != record_refs.SOURCE_KEY}, literal)
+    issues.extend(i for i in literal if i.code != "templated_config")
+
+
 def _validate_channel_post_config(
     nid: str, config: dict[str, Any], issues: list[GraphIssue]
 ) -> None:
@@ -766,6 +856,7 @@ def _validate_node(
     known_modules: set[str] | None,
     known_agents: set[str] | None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> None:
     """Per-node checks: type, {{ref}} roots, secrets, required config."""
     ntype = _node_type(node)
@@ -796,6 +887,7 @@ def _validate_node(
                 )
             )
             break
+    _validate_timeout(nid, ntype, config, issues)
     _validate_node_config(
         nid,
         ntype,
@@ -804,7 +896,29 @@ def _validate_node(
         known_modules=known_modules,
         known_agents=known_agents,
         retired_agents=retired_agents,
+        record_values=record_values,
     )
+
+
+def _validate_timeout(
+    nid: str, ntype: str, config: dict[str, Any], issues: list[GraphIssue]
+) -> None:
+    """The timeout of one node (FO-W3): a whole number, at most the ceiling of
+    its type. The issue names the ceiling."""
+    value = config.get(TIMEOUT_KEY)
+    if value is None:
+        return
+    if ntype in NO_OWN_TIMEOUT:
+        issues.append(GraphIssue("bad_timeout", "this step cannot have its own time limit", nid))
+    elif not is_node_timeout(value, ntype):
+        issues.append(
+            GraphIssue(
+                "bad_timeout",
+                "the time limit of this step must be a whole number of seconds "
+                f"from 1 to {own_timeout_max(ntype):.0f}",
+                nid,
+            )
+        )
 
 
 def _validate_node_config(
@@ -816,6 +930,7 @@ def _validate_node_config(
     known_modules: set[str] | None,
     known_agents: set[str] | None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> None:
     """Per-type required-config checks."""
     if ntype == "agent":
@@ -848,7 +963,7 @@ def _validate_node_config(
         _validate_wait_config(nid, config, issues)
     else:
         # The nodes of an internal app, one table (keeps this under the ceiling).
-        check = _INTERNAL_VALIDATORS.get(ntype)
+        check = (_RECORD_VALIDATORS if record_values else _INTERNAL_VALIDATORS).get(ntype)
         if check is not None:
             check(nid, config, issues)
 
@@ -1059,6 +1174,8 @@ _INTERNAL_VALIDATORS = {
     "human_step": _validate_human_step_config,
     "trigger": _validate_trigger_config,
 }
+#: The same checks for an org whose Studio writes may take values of the record.
+_RECORD_VALIDATORS = {**_INTERNAL_VALIDATORS, "studio_write": _validate_record_write_config}
 
 
 def compile_graph(
@@ -1069,12 +1186,13 @@ def compile_graph(
     destructive_actions: set[str] | None = None,
     tool_schemas: dict[str, dict[str, str]] | None = None,
     retired_agents: Collection[str] | None = None,
+    record_values: bool = False,
 ) -> dict[str, Any]:
     """Compile the edit-model to the serialized run-model, or raise.
 
     Raises :class:`GraphValidationError` carrying every issue when the graph
     is not publishable. ``retired_agents`` is the WFC-5 check of
-    :func:`validate_graph`.
+    :func:`validate_graph`, and ``record_values`` is its BRAIN-5d switch.
     """
     issues = validate_graph(
         graph,
@@ -1083,6 +1201,7 @@ def compile_graph(
         destructive_actions=destructive_actions,
         tool_schemas=tool_schemas,
         retired_agents=retired_agents,
+        record_values=record_values,
     )
     if issues:
         raise GraphValidationError(issues)

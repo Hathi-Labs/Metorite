@@ -40,8 +40,19 @@ _OPTIONAL_KEYS = {"needs"}
 #: so New, Import and the bulk bar work. A Mirror CRM takes its records from Zoho.
 NEEDS = frozenset({"crm_native"})
 MIN_ASKS, MAX_ASKS = 3, 6
+#: Optional keys of a step. ``also`` of a ``point`` step names a second part, inside
+#: the first one, and the line to add while that part is on the page (GD-5b).
+_OPTIONAL_STEP_KEYS: dict[str, set[str]] = {"point": {"also"}}
 #: A step line is short. The chat shows it as one or two sentences.
 MAX_SAY_CHARS = 160
+
+
+@dataclass(frozen=True)
+class AlsoPart:
+    """A part that is not always on the page, and the line that names it (GD-5b)."""
+
+    anchor: str
+    say: str
 
 
 @dataclass(frozen=True)
@@ -54,6 +65,7 @@ class GuideStep:
     anchor: str | None = None
     form: str | None = None
     values: dict[str, str] = field(default_factory=dict)
+    also: AlsoPart | None = None
 
 
 @dataclass(frozen=True)
@@ -82,24 +94,32 @@ def _step(raw: Any, where: str) -> GuideStep:
     if kind not in STEP_KINDS:
         raise ShellManifestError(f"{where}: step kind must be one of {sorted(STEP_KINDS)}")
     want = {"kind", "say", *STEP_KINDS[kind]}
-    if set(raw) != want:
+    if not want <= set(raw) <= want | _OPTIONAL_STEP_KEYS.get(kind, set()):
         raise ShellManifestError(f"{where}: a {kind!r} step must hold exactly {sorted(want)}")
     say = _text(raw["say"], f"{where}: say")
     if len(say) > MAX_SAY_CHARS:
         raise ShellManifestError(f"{where}: say is longer than {MAX_SAY_CHARS} characters")
-    path = anchor = form = None
+    path = anchor = form = also = None
     values: dict[str, str] = {}
     if kind == "open":
         path = _text(raw["path"], f"{where}: path")
     elif kind == "point":
         anchor = _text(raw["anchor"], f"{where}: anchor")
+        if "also" in raw:
+            got = raw["also"]
+            if not isinstance(got, dict) or set(got) != {"anchor", "say"}:
+                raise ShellManifestError(f"{where}: also must hold exactly ['anchor', 'say']")
+            also = AlsoPart(_text(got["anchor"], f"{where}: also anchor"), _text(got["say"], f"{where}: also say"))
+            # The member reads both lines as one, so the limit covers the pair.
+            if len(say) + 1 + len(also.say) > MAX_SAY_CHARS:
+                raise ShellManifestError(f"{where}: say and also are longer than {MAX_SAY_CHARS} characters")
     elif kind == "fill":
         form = _text(raw["form"], f"{where}: form")
         got = raw["values"]
         if not isinstance(got, dict) or not got:
             raise ShellManifestError(f"{where}: values must be a non-empty object")
         values = {_text(k, f"{where}: a value name"): _text(v, f"{where}: value {k!r}") for k, v in got.items()}
-    return GuideStep(kind, say, path, anchor, form, values)
+    return GuideStep(kind, say, path, anchor, form, values, also)
 
 
 def _guide(raw: Any, source: str) -> Guide:

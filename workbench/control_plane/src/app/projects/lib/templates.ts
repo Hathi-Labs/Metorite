@@ -134,7 +134,7 @@ export function appliedMessage(result: TemplateApplyResult, parentName: string):
   }
   return (
     `Made “${result.project.name}” with ${tasks}. It uses the statuses of ${parentName}, ` +
-    "because changing statuses needs the projects:settings:write permission. Ask an organization admin."
+    "because you cannot change its statuses. Ask a project admin or an organization admin."
   );
 }
 

@@ -143,7 +143,7 @@ export function exceptionsNote(info: StatusSetRead): string {
 /** The sentence of a member who may not edit (§9.5, "Member with no right"). */
 export function readOnlyLine(info: Pick<StatusSetInfo, "owner_name">): string {
   return (
-    `Statuses come from ${info.owner_name}. Changing them needs the ` +
-    "projects:settings:write permission. Ask an organization admin."
+    `Statuses come from ${info.owner_name}. You cannot change them here. ` +
+    "Ask a project admin or an organization admin."
   );
 }

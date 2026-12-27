@@ -598,7 +598,9 @@ def test_a_call_that_is_not_direct_gets_approval_required_and_no_card() -> None:
     # A delegated call (an ask for a card) never passes: B4b builds that card.
     assert invoke.refusal_for(ref, "B", delegated=True, logic=True) == "approval_required"
     assert invoke.refusal_for(ref, "B", direct=True, logic=True) is None
-    assert invoke.refusal_for(ref, "B", preview=True, logic=True) is None
+    # SHARE-2c: a preview runs the rules of the store, so it needs the proof too.
+    assert invoke.refusal_for(ref, "B", preview=True, logic=True) == "approval_required"
+    assert invoke.refusal_for(ref, "B", preview=True, direct=True, logic=True) is None
     assert ("logic", None) not in invoke.DELEGATED_EXECUTORS
     assert invoke._mode(ref, False, True, None) == "none"
     assert invoke._mode(ref, True, False, None) == "direct"

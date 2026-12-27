@@ -46,7 +46,14 @@ from acb_common.studio_query import QueryError
 # for an org that `STUDIO_ORGS` holds too. It binds no tenant and never calls
 # `triggers.dispatch_event`. It calls `start_run` with the org of the workflow
 # row. Fence: `tests/unit/test_workflows_start_run_org_fence.py`.
-from gateway.routes.workflows import channel_post, human_step, park, unattended
+from gateway.routes.workflows import (
+    channel_post,
+    conversation,
+    human_step,
+    park,
+    record_loss,
+    unattended,
+)
 from gateway.routes.workflows.core import (
     _log,
     _tenant_session,
@@ -769,6 +776,9 @@ async def scan_due_waits(now: float | None = None) -> int:
     :func:`_scan_studio_timers`, which runs :func:`scan_due_timers` only when
     ``STUDIO_ORGS`` holds the org too. A run that a timer starts is not counted
     in the answer, which counts resumes.
+
+    BRAIN-5f-3a: the same loop tells the owner of a workflow about each record
+    change that got no card (``record_loss.scan``). It never raises.
     """
     now = now if now is not None else time.time()
     resumed = 0
@@ -796,6 +806,7 @@ async def scan_due_waits(now: float | None = None) -> int:
                 error=type(exc).__name__,
             )
         await _scan_studio_timers(org)
+        await record_loss.scan(org)
         try:
             async with _tenant_session(org) as db:
                 rows = (
@@ -874,6 +885,8 @@ async def scan_decided_pauses(org: str) -> int:
     * no answer, and the DB clock passed ``expires_at``: the same end, with
       ``decision expired``. The winner of the pause compare-and-set tells the
       owner once, as a comment on the subject task.
+    * no answer, and the owner deleted the card of a record change (BRAIN-5b):
+      the same end, with ``park.CARD_DELETED``.
 
     This scan runs with no ``no_person_scope``. It answers nothing, and it
     writes no column of the answer. Returns the number of settled gates.
@@ -892,7 +905,7 @@ async def scan_decided_pauses(org: str) -> int:
         try:
             async with _tenant_session(org) as db:
                 decision = await park.read_decision(db, decision_id, run_id, str(row.id))
-            outcome = park.outcome_of(decision)
+                outcome = await park.settled_outcome(db, decision)
             if outcome == park.WAIT:
                 continue
             if outcome == park.RESUME:
@@ -932,7 +945,7 @@ async def scan_decided_pauses(org: str) -> int:
             continue
         if ended:
             settled += 1
-            reason = park.DECLINED if outcome == park.DECLINE else park.EXPIRED
+            reason = park.END_WORDS[outcome]
             _log.info("workflows.parked_run_ended", run_id=run_id, reason=reason)
             publish_workflow_activity(
                 str(row.workflow_id),
@@ -1071,6 +1084,25 @@ async def scan_channel_acts() -> int:
     return ended
 
 
+async def scan_idle_conversations() -> int:
+    """End the WhatsApp conversation runs that nobody can continue (WB-46b-1,
+    ``whatsapp_bots.md`` §14.3), and each run whose approval is over (task
+    6756, ``workflows_app.md`` F11). It loops over EACH org of
+    ``_organization_ids()`` and reads no list and no flag, because it only
+    ends runs: an org that leaves a list must keep no run that waits. It
+    starts and resumes nothing. One fault never stops the other orgs."""
+    ended = 0
+    for org in await _organization_ids():
+        try:
+            ended += await conversation.end_idle_runs(org)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # one org must not hide the others
+            _log.warning("workflows.conversation_org_failed", organization_id=org,
+                         error=type(exc).__name__)
+    return ended
+
+
 async def scan_channel_reports() -> int:
     """File each report of a post at Act and report that a restart lost
     (CH-TEAM-2f, task 6333, D131.3).
@@ -1154,6 +1186,12 @@ async def _scheduler_loop() -> None:
             raise
         except Exception as exc:
             _log.warning("workflows.channel_acts_scan_failed", error=str(exc)[:200])
+        try:
+            await scan_idle_conversations()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.warning("workflows.conversation_scan_failed", error=str(exc)[:200])
         try:
             await scan_channel_reports()
         except asyncio.CancelledError:

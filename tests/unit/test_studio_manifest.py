@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from acb_common.studio_manifest import (
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
+    parse_uses,
     validate_manifest,
 )
 
@@ -532,6 +534,73 @@ def test_committed_schema_equals_the_live_export():
     assert committed == json.loads(json.dumps(Manifest.model_json_schema())), (
         "studio_manifest.schema.json is stale. Regenerate it from Manifest.model_json_schema()."
     )
+
+
+# --- BRAIN-9a: exports, and a read of an export of another app ----------------
+
+_OTHER = "11111111-2222-4333-8444-555555555555"
+
+
+def _exporting(*entries: object) -> dict:
+    return {"studio": 1, "id": "stock", "name": "Stock", "purpose": "Count the items.",
+            "objects": [
+                {"name": "item", "fields": [
+                    {"key": "title", "type": "text"}, {"key": "qty", "type": "number"},
+                    {"key": "bin", "type": "relation", "to": "bin"},
+                    {"key": "moves", "type": "relation", "to": "move", "lines": "item"},
+                    {"key": "photo", "type": "file"}]},
+                {"name": "bin", "fields": [{"key": "code", "type": "text"}]},
+                {"name": "move", "fields": [{"key": "item", "type": "relation", "to": "item"}]}],
+            "exports": list(entries)}
+
+
+def test_an_export_of_declared_fields_passes():
+    doc = _exporting({"object": "item", "fields": ["title", "qty"]},
+                     {"object": "bin", "fields": ["code"]})
+    assert validate_manifest(doc) == []
+
+
+@pytest.mark.parametrize(("entries", "path", "words_"), [
+    ([{"object": "ghost", "fields": ["title"]}], "$.exports[0].object", "ghost"),
+    ([{"object": "item", "fields": ["nope"]}], "$.exports[0].fields[0]", "not a field"),
+    ([{"object": "item", "fields": ["title", "title"]}], "$.exports[0].fields[1]", "used twice"),
+    ([{"object": "bin", "fields": ["code"]}] * 2, "$.exports[1]", "used twice"),
+    ([{"object": "item", "fields": []}], "$.exports[0].fields", ""),
+    ([{"object": "item", "fields": ["bin"]}], "$.exports[0].fields[0]", "a relation, lines or a file"),
+    ([{"object": "item", "fields": ["moves"]}], "$.exports[0].fields[0]", "a relation, lines or a file"),
+    ([{"object": "item", "fields": ["photo"]}], "$.exports[0].fields[0]", "a relation, lines or a file"),
+    ([{"object": "item", "fields": ["title"], "where": "x"}], "$.exports[0].where", ""),
+])
+def test_a_bad_export_is_refused_with_one_sentence(entries, path, words_):
+    errs = validate_manifest(_exporting(*entries))
+    assert [e.path for e in errs] == [path], errs
+    assert words_ in errs[0].message and words(errs[0].message) <= 25
+
+
+def test_a_copy_mark_is_the_value_true_or_no_key():
+    """BRAIN-9c, point 15. Mutation: drop the validator of ``ExportDef``, and 1 and 1.0 pass."""
+    entry = {"object": "item", "fields": ["title"]}
+    assert validate_manifest(_exporting({**entry, "copy": True})) == []
+    for bad in (False, 1, 1.0, "true", None, 0, [], {}):
+        (err,) = validate_manifest(_exporting({**entry, "copy": bad}))
+        assert err.path == "$.exports[0].copy" and "true only" in err.message, bad
+        assert words(err.message) <= 25
+    (alias,) = validate_manifest(_exporting({**entry, "copy_": True}))
+    assert alias.path == "$.exports[0].copy_"
+
+
+def test_a_read_of_another_app_parses_and_an_app_never_names_itself():
+    ref = parse_uses(f"app:{_OTHER}.item.list")
+    assert (ref.source, ref.package, ref.object, ref.op) == ("app_export", _OTHER, "item", "list")
+    for bad in (f"app:{_OTHER}.item.create", f"app:{_OTHER}.item", "app:stock.item.list",
+                f"app:{_OTHER}.Item.list", f"app:{_OTHER}.item.list\n"):
+        assert parse_uses(bad) is None, bad
+    doc = {**_exporting(), "actions": [{"id": "other", "uses": f"app:{_OTHER.upper()}.item.get"}]}
+    # A draft may name it. A publish needs the row of the catalog.
+    assert validate_manifest(doc) == validate_manifest(doc, package_id=str(uuid.uuid4())) == []
+    (own,) = validate_manifest(doc, package_id=_OTHER)
+    assert own.path == "$.actions[0].uses" and "object:<name>.<op>" in own.message
+    assert [e.path for e in validate_manifest(doc, catalog={})] == ["$.actions[0].uses"]
 
 
 # --- fix round 1: hostile input, credentials, caps, strictness -----------------
@@ -2942,3 +3011,67 @@ def test_one_step_over_the_cap_is_refused() -> None:
     d = _stepped([_step(k) for k in keys])
     d["objects"] = [{"name": "order", "fields": [{"key": k, "type": "text"} for k in keys]}]
     one(d, "$.views[0].steps")
+
+
+# --- SHARE-2a: the level check never raises, and hides no refusal of before ---
+
+
+def _pay_object(level=None, **patch) -> dict:
+    number = {"type": "number"}
+    level = {} if level is None else {"sensitivity": level}
+    ref = {"fn": "add", "args": [{"ref": "a"}, {"ref": "a"}]}
+    return {"name": "pay", "fields": [{"key": "a", **number, **level}, {"key": "total", **number}],
+            "rules": [{"name": "sum", "kind": "formula", "target": "total", "expr": ref,
+                       "rounding": "half_up"}], **patch}
+
+
+def _broken_objects(level) -> dict[str, list]:
+    pay = _pay_object(level)
+    a, total = pay["fields"]
+    rule = pay["rules"][0]
+    gone = {"fn": "add", "args": [{"ref": "gone"}, {"ref": "a"}]}
+    roll = {"name": "all", "kind": "rollup", "target": "total", "source": "gone", "via": "pay",
+            "agg": "sum", "field": "a"}
+    link = {"key": "run", "type": "relation", "to": "nope"}
+
+    def fields(*more) -> list:
+        return [_pay_object(level, fields=list(more))]
+
+    def rules(*more) -> list:
+        return [_pay_object(level, rules=list(more))]
+
+    return {
+        "a name used twice": [pay, pay],
+        "a name used twice, other fields": [pay, {"name": "pay", "fields": [link]}],
+        "a key used twice": fields(a, a, total),
+        "a key used twice, other type": fields(a, {**a, "type": "text"}, total),
+        "a rule reads no field": rules({**rule, "expr": gone}),
+        "a rule fills no field": rules({**rule, "target": "gone"}),
+        "a rule used twice": rules(rule, rule),
+        "a roll-up of no object": rules(roll),
+        "a rule that is no dict": rules(3, None),
+        "rules that are no list": [_pay_object(level, rules={"a": 1})],
+        "an object that is no dict": [pay, 3, None],
+        "a field that is no dict": fields(a, 3, total),
+        "a relation to no object": fields(a, total, link),
+        "a lines relation to no object": fields(a, total, {**link, "many": True, "lines": "pay"}),
+        "a relation with no target": fields(a, total, {"key": "run", "type": "relation"}),
+        "an access that does not parse": [_pay_object(level, access=[{"role": 3}])],
+        "a name that is no text": [_pay_object(level, name=[])],
+    }
+
+
+@pytest.mark.parametrize("name", list(_broken_objects(None)))
+@pytest.mark.parametrize("level", [None, "personal"])
+def test_a_broken_manifest_gives_the_same_problems_with_the_level_check(name, level, monkeypatch):
+    from acb_common import studio_manifest
+
+    d = doc(objects=[*EXAMPLE["objects"], *_broken_objects(level)[name]])
+    found = [(e.path, e.message) for e in validate_manifest(d, catalog=CATALOG)]
+    monkeypatch.setattr(studio_manifest, "_check_levels", lambda *_: None)
+    assert found == [(e.path, e.message) for e in validate_manifest(d, catalog=CATALOG)] != []
+
+
+def test_two_objects_with_one_name_say_used_twice():
+    d = doc(objects=[*EXAMPLE["objects"], _pay_object(), _pay_object()])
+    one(d, "$.objects[2]", contains="`pay` is used twice")

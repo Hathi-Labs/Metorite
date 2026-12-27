@@ -61,7 +61,7 @@ NORMAL = "/mcp"
 #: A token and a connection that hold every write scope of the walk.
 FULL = "full-token"
 #: STU-ONE-5: ``studio:write``, the scope of the three Studio folder tools.
-FULL_SCOPES = ("projects:write", "studio:write", "context:read", "knowledge:write")
+FULL_SCOPES = ("projects:write", "studio:write", "studio:release", "context:read", "knowledge:write")
 
 #: The same reach with the read scopes only.
 READ = "read-token"
@@ -141,6 +141,12 @@ def open_edge(armed, monkeypatch):  # noqa: F811 — a fixture
     # of `studio_folder_allowed`, which reads both flags.
     monkeypatch.setattr(settings, "studio_orgs", "*")
     monkeypatch.setattr(settings, "studio_folder_orgs", "*")
+    # STU-MCP S1: `studio_publish` also needs `studio_mcp_publish_orgs`.
+    monkeypatch.setattr(settings, "studio_mcp_publish_orgs", "*")
+    # STU-MCP S3a: `studio_export_data` also needs `studio_data_handover_orgs`.
+    monkeypatch.setattr(settings, "studio_data_handover_orgs", "*")
+    # STU-MCP S3b: `studio_import_data` also needs `studio_data_migrate_orgs`.
+    monkeypatch.setattr(settings, "studio_data_migrate_orgs", "*")
     monkeypatch.setattr(settings, "agent_box_tokens_enabled", True)
     runner = (agent_oauth.BOX_RUNNER,)
     armed.store.tokens[RUNNER] = dataclasses.replace(

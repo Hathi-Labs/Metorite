@@ -206,17 +206,19 @@ def test_the_trio_refuses_with_no_bound_org(monkeypatch) -> None:
 
 
 def test_run_workflow_reports_paused_as_waiting_for_inbox(monkeypatch, bound_org) -> None:
+    """The first read comes before the pause row, so it has no reason. The tool
+    reads again and names the inbox (task 6756)."""
+    paused = {
+        "run_id": "r1",
+        "workflow_name": "Lead intake",
+        "status": "paused",
+        "error": None,
+        "output": None,
+    }
+    monkeypatch.setattr(workflow_tools, "_POLL_INTERVAL_SECONDS", 0.01)
     _patch_service(
         monkeypatch,
-        summaries=[
-            {
-                "run_id": "r1",
-                "workflow_name": "Lead intake",
-                "status": "paused",
-                "error": None,
-                "output": None,
-            }
-        ],
+        summaries=[{**paused, "waits_for": None}, {**paused, "waits_for": "approval"}],
     )
     out = asyncio.run(workflow_tools.run_workflow("Lead intake", "{}", wait_seconds=5))
     assert "paused" in out and "approvals inbox" in out

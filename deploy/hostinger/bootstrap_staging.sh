@@ -217,7 +217,7 @@ set_kv "$env" DATABASE_URL "postgresql+psycopg://acb_app:$app_pw@127.0.0.1:5435/
 set_kv "$env" REDIS_URL "redis://localhost:6379/0"
 set_kv "$env" CUSTOMER_CONSOLE_URL "http://127.0.0.1:18090"
 # Every switch that reaches a person or a third party: OFF (§5.10 item 3).
-for off in WHATSAPP_BRIDGE_ENABLED=0 MEETING_BOT_ENABLED=0 EMAIL_BACKGROUND_SYNC_ENABLED=false \
+for off in MEETING_BOT_ENABLED=0 EMAIL_BACKGROUND_SYNC_ENABLED=false \
            EMAIL_SYNC_ENABLED=false MEMBER_INVITE_EMAIL_ENABLED=false REACH_ENABLED=false \
            WHATSAPP_ASSISTANT_ENABLED=false WORKFLOW_SCHEDULER_ENABLED=false; do
   set_kv "$env" "${off%%=*}" "${off#*=}"

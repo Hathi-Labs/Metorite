@@ -694,12 +694,8 @@ WF_ID = "11111111-0000-4000-8000-000000000009"
 OWNER = "lead@alpha.example"
 
 
-def _sweeper_world(monkeypatch, *, owner_org: str | None = ORG):
-    """A fake carrying one root project, one workflow and its owner.
-
-    ``owner_org=None`` seeds an owner with **no** organization — the case
-    `_workflow_organization` must refuse rather than guess at.
-    """
+def _sweeper_world(monkeypatch):
+    """A fake carrying one root project, one workflow and its owner."""
     from gateway.routes.workflows import service as wf_service
 
     fake = FakeProjectsDB()
@@ -708,10 +704,7 @@ def _sweeper_world(monkeypatch, *, owner_org: str | None = ORG):
     fake.seed_task(proj.id, done.id, title="Old",
                    updated_at=datetime.now(UTC) - timedelta(days=90))
     fake.seed("workflows", id=WF_ID, owner_email=OWNER)
-    fake.seed("app_user", email=OWNER, organization_id=owner_org)
-
-    async def _get_db():
-        return fake
+    fake.seed("app_user", email=OWNER, organization_id=ORG)
 
     @asynccontextmanager
     async def _tenant_session(organization_id=None):
@@ -719,7 +712,6 @@ def _sweeper_world(monkeypatch, *, owner_org: str | None = ORG):
         yield fake
         await fake.commit()
 
-    monkeypatch.setattr(wf_service, "_get_db", _get_db)
     monkeypatch.setattr(wf_service, "_tenant_session", _tenant_session)
     return wf_service, fake
 
@@ -730,64 +722,37 @@ def test_the_service_binding_sweeps_as_the_workflow_and_commits(
     """`_pm_lifecycle_sweeper` mirrors `_pm_task_updater`: closure import, the
     workflow's identity bound in, one commit around the whole sweep."""
     wf_service, fake = _sweeper_world(monkeypatch)
-    result = run(wf_service._pm_lifecycle_sweeper(WF_ID, None)())
+    result = run(wf_service._pm_lifecycle_sweeper(WF_ID, ORG)())
     assert result["archived"] == 1
     assert fake.committed == 1
-    assert fake.closed is True
     entry = fake.activities("system")[-1]
     assert entry["created_by"] == f"system:workflow:{WF_ID}"
     assert entry["meta"]["automation"] is True
 
 
-def test_the_sweeper_binds_the_workflow_owners_organization_explicitly(
-    monkeypatch,
-) -> None:
-    """WS-27aa / H4 — the sweep's session is opened with an EXPLICIT tenant.
-
-    `bound_tenants` is what the fake records, so the ambient no-argument form
-    (`tenant_session()`), which would inherit whoever tripped the schedule,
-    fails here as `[None]`.
-    """
+def test_the_sweeper_binds_the_runs_organization_explicitly(monkeypatch) -> None:
+    """The session names the org of the run (H-328 part (a)), never the ambient
+    tenant. `bound_tenants` records the argument, so the no-argument form fails
+    here as `[None]`. ORG_B is not the org of the owner."""
     wf_service, fake = _sweeper_world(monkeypatch)
-    run(wf_service._pm_lifecycle_sweeper(WF_ID, None)())
-    assert fake.bound_tenants == [ORG]
-
-
-def test_the_sweeper_takes_the_runs_organization_and_opens_no_resolver(
-    monkeypatch,
-) -> None:
-    """H-328 part (a): a run that carries an org never reaches the old
-    resolver. ORG_B proves that the run's org wins over the owner's org."""
-    wf_service, fake = _sweeper_world(monkeypatch)
-
-    async def _no_resolver():
-        raise AssertionError("a run with an org opened an unbound session")
-
-    monkeypatch.setattr(wf_service, "_get_db", _no_resolver)
     run(wf_service._pm_lifecycle_sweeper(WF_ID, ORG_B)())
     assert fake.bound_tenants == [ORG_B]
 
 
-def test_the_sweeper_refuses_a_workflow_whose_owner_has_no_organization(
-    monkeypatch,
-) -> None:
-    """Fail closed — never "the usual tenant" (handover §5 rule 3).
+@pytest.mark.parametrize("org", [None, "", "  "])
+def test_the_sweeper_refuses_a_run_with_no_organization(monkeypatch, org) -> None:
+    """Fail closed, also when a tenant is bound around the run (task 566 S4)."""
+    from acb_common.db import TenantUnbound, bind_tenant, release_tenant
 
-    And nothing is written: the refusal happens on the resolving session,
-    before the tenant-bound one is ever opened.
-    """
-    wf_service, fake = _sweeper_world(monkeypatch, owner_org=None)
-    with pytest.raises(NodeExecutionError):
-        run(wf_service._pm_lifecycle_sweeper(WF_ID, None)())
+    wf_service, fake = _sweeper_world(monkeypatch)
+    token = bind_tenant(ORG)
+    try:
+        with pytest.raises(TenantUnbound):
+            run(wf_service._pm_lifecycle_sweeper(WF_ID, org)())
+    finally:
+        release_tenant(token)
     assert fake.bound_tenants == []
     assert fake.activities("system") == []
-
-
-def test_the_sweeper_refuses_a_workflow_it_cannot_find(monkeypatch) -> None:
-    wf_service, fake = _sweeper_world(monkeypatch)
-    with pytest.raises(NodeExecutionError):
-        run(wf_service._pm_lifecycle_sweeper("22222222-0000-4000-8000-00000000000f", None)())
-    assert fake.bound_tenants == []
 
 
 def test_build_node_services_carries_the_sweep_seam() -> None:

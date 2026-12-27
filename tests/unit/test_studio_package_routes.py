@@ -192,7 +192,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         return _package(row)
 
     async def publish_version(db, member, pid, notes, *, catalog, expected_hash=None,
-                              files_expected_hash=None, studio_held=None):
+                              files_expected_hash=None, studio_held=None, via=""):
         w.log.append("publish")
         w.publish_catalogs.append(dict(catalog))
         w.expected.append(expected_hash)
@@ -204,7 +204,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         store._expect(row["manifest"], expected_hash)
         if row.get("files") and files_expected_hash is None:  # G8b review, P2
             raise store.DraftFilesUnnamed(store.DRAFT_FILES_UNNAMED_TEXT)
-        encoded = store._check_publishable(row["manifest"], catalog)
+        encoded = store._check_publishable(row["manifest"], catalog, str(row["id"]))
         number = 1 + max((v["version"] for v in w.versions if v["app"] == pid), default=0)
         entry = {"app": pid, "version": number, "manifest": copy.deepcopy(row["manifest"]),
                  "sha": store._sha256(encoded), "notes": note, "by": member, "at": tick()}
@@ -227,7 +227,7 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
         return _version(pid, found[0]) if found else None
 
-    async def sync_objects(db, actor, *, package_id, objects):
+    async def sync_objects(db, actor, *, package_id, objects, reads, held, exports=None):
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})
@@ -1035,10 +1035,12 @@ def test_there_are_thirty_three_handlers():
     of the draft as a folder. The G17 routes (task 5293) add the revisions
     list, the read of one revision and the revert. STU-ONE-5 (task 5277) adds
     the two checks of a folder and the new draft from a folder. SHARE-1a (task
-    6550) adds the read and the write of the role map of an install."""
+    6550) adds the read and the write of the role map of an install. SHARE-3a-1
+    (task 6699) adds the read of who can use an app. SHARE-3a-3a (task 6701) adds
+    the check of a share."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
-                     "consent_run_as", "create_from_template",
+                     "check_share", "consent_run_as", "create_from_template",
                      "create_package", "create_package_from_folder",
                      "delete_package", "delete_preview", "get_draft_files", "get_draft_revision",
                      "get_draft_tree",
@@ -1048,6 +1050,7 @@ def test_there_are_thirty_three_handlers():
                      "list_app_templates",
                      "list_approvals", "list_draft_revisions", "list_packages",
                      "list_run_as_consent", "list_versions",
+                     "package_audience",
                      "package_lifetime", "publish", "read_approval", "read_install_roles",
                      "reject_approval",
                      "remove_my_pin", "request_approval",
@@ -1168,20 +1171,40 @@ def _calls(node: ast.AST, name: str) -> list[ast.Call]:
 def test_each_publish_or_rollback_is_followed_by_a_sync():
     """A call of ``publish_version`` or ``rollback`` changes the live version.
     The rows must follow it, in the same function and so the same session,
-    and the sync must come AFTER it (the one lock order)."""
+    and the sync must come AFTER it (the one lock order).
+
+    STU-MCP S3d: ``_land`` holds the sync of a publish and of a press, so a call of
+    it counts. ``publish_version(live=False)`` moves no live version. Only
+    ``_store_prepared`` may send it.
+
+    BRAIN-9f: ``_restore`` of ``backups.py`` is the one route of ``rollback``. Its sync sends
+    no ``reads``, on purpose (SHARE-2c-2)."""
     tree = _tree()
-    seen = 0
-    for fn in ast.walk(tree):
+    backups = ast.parse((_PACKAGES_PY.parent / "backups.py").read_text(encoding="utf-8"))
+    seen: list[tuple[str, str]] = []
+    land = next(f for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef) and f.name == "_land")
+    assert len(_calls(land, "sync_objects")) == 1
+    dark: list[str] = []
+    for fn in (*ast.walk(tree), *ast.walk(backups)):
         if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
             continue
-        for name in ("publish_version", "rollback"):
+        for name in ("publish_version", "rollback", "make_live"):
             for call in _calls(fn, name):
-                seen += 1
-                syncs = _calls(fn, "sync_objects")
+                if any(k.arg == "live" for k in call.keywords):
+                    dark.append(fn.name)
+                    continue
+                seen.append((fn.name, name))
+                syncs = _calls(fn, "sync_objects") + _calls(fn, "_land")
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
-    assert seen >= 1
+                # SHARE-2c-2: the sync checks the views and names what the version opens.
+                if fn.name == "_restore":
+                    continue
+                real = _calls(fn, "sync_objects") + _calls(land, "sync_objects")
+                assert all("reads" in {k.arg for k in s.keywords} for s in real), f"{fn.name}: no reads="
+    assert ("_restore", "rollback") in seen and dark == ["_store_prepared"]
+    assert any(name == "publish_version" for _, name in seen)
 
 
 def test_define_object_has_one_caller():
@@ -1217,6 +1240,7 @@ def test_define_object_has_one_caller():
 # The store statements of A5. RLS is the backstop, and it hides a missing org
 # filter from each test on a real database, so a source fence holds it.
 _A5_SQL = [(objects_store, "_LIST_OBJECTS_SQL"), (objects_store, "_LIST_FIELDS_SQL"),
+           (objects_store, "_LIST_OBJECTS_OF_SQL"), (objects_store, "_LIST_FIELDS_OF_SQL"),
            (store, "_SUMMARY_SQL"), (store, "_VERSION_LIST_SQL")]
 
 

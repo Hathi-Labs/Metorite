@@ -26,19 +26,24 @@ real Postgres (R8).
 from __future__ import annotations
 
 import ast
+import itertools
+import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from acb_auth.roles import UserContext, UserRole
 from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant
 from fastapi import BackgroundTasks, HTTPException
+from gateway.routes.email import draft_body, signature_preview, signature_render
 from gateway.routes.email import signature as sig
-from gateway.routes.email import signature_preview, signature_render
 from gateway.routes.email.automation import assistant as assistant_mod
 from gateway.routes.email.automation import drafting
 from gateway.routes.email.automation import reply_card as rc
@@ -46,11 +51,13 @@ from gateway.routes.email.signature import (
     append_signature_text,
     build_signed_bodies,
     signature_text,
+    strip_signature_text,
 )
 from gateway.routes.email.transport import send as send_mod
 from gateway.routes.email.transport.send import SendEmailRequest
 from pydantic import ValidationError
 
+from tests.unit._attachment_provider import put_sender
 from tests.unit._draft_send_lock import draft_lock_answer
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -255,7 +262,7 @@ async def test_an_unknown_kind_is_refused() -> None:
 
 
 async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
-                reply_to: str | None) -> dict[str, Any]:
+                reply_to: str | None, kind: str | None = None) -> dict[str, Any]:
     """One ``POST /email/send`` through the real route, with a fake session,
     a fake reply target and a fake provider. Answers the send kwargs."""
     sent: dict[str, Any] = {}
@@ -269,25 +276,21 @@ async def _send(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
         yield db
 
-    @asynccontextmanager
-    async def _provider_session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
-        yield SimpleNamespace(provider=_Provider())
-
     async def _target(_db: Any, _aid: str, reply: str | None, _owner: str) -> Any:
         return ("pm-1", "thread-1") if reply else (None, None)
 
     monkeypatch.setattr(send_mod, "_tenant_session", _session)
-    monkeypatch.setattr(send_mod, "provider_session", _provider_session)
+    put_sender(monkeypatch, send_mod, _Provider())
     monkeypatch.setattr(send_mod, "_reply_target", _target)
     await send_mod.send_email(SendEmailRequest(
         account_id=_ACC, to=["kim@client.test"], subject="Re: Quote", body_text=body,
-        reply_to_message_id=reply_to), BackgroundTasks(), user=_ME)
+        reply_to_message_id=reply_to, kind=kind), BackgroundTasks(), user=_ME)
     return sent
 
 
-async def _drafted(db: _Db, body: str) -> str:
+async def _drafted(db: _Db, body: str, kind: str | None = None) -> str:
     """The body that a draft path writes (``upsert_draft``, ``save_draft``)."""
-    return drafting._signed_draft(await drafting._account_forms(db, _ACC), body)
+    return drafting._signed_draft(await drafting._account_forms(db, _ACC), body, kind)
 
 
 @pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
@@ -369,9 +372,12 @@ async def test_rule_7_each_draft_reader_gets_the_bytes_of_main(
 
     monkeypatch.setattr(voice_profile, "load_voice_profile_block", _no_profile)
     forms = await drafting._account_forms(_Db(stored), _ACC)
-    assert drafting.draft_form(forms, _REPLY) == _main_bytes(stored)
     _, got = await assistant_mod._load_assistant_about(_Db(stored), _ACC)
-    assert got == _main_bytes(stored)
+    assert got == forms
+    for kind in (None, *sig.SIGNATURE_KINDS):
+        assert drafting.draft_form(forms, _REPLY, kind) == _main_bytes(stored)
+    for kind in sig.SIGNATURE_KINDS:
+        assert forms.of(kind) == _main_bytes(stored)
 
 
 async def test_the_reply_card_reads_the_reply_form(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -508,9 +514,9 @@ def test_the_scan_passes_a_read_of_another_column(source: str) -> None:
 
 
 #: Each reader of §23.3.3: its file, its function, the resolver call it makes,
-#: and the kinds it passes. The draft paths pass ``new`` until SG-5b. SG-5a:
-#: a send takes ``signature_forms`` and ``for_body``, and each draft send and
-#: seal takes ``draft_form``.
+#: and the kinds it passes. SG-5a: a send takes ``signature_forms`` and
+#: ``for_body``. SG-5b: a draft send takes ``draft_form`` with the kind of the
+#: row, and each seal takes ``held_form``.
 READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/transport/send.py", "send_email"):
         ("signature_forms", frozenset({"reply", "new"})),
@@ -524,10 +530,22 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
         ("for_body", frozenset({"new"})),
     ("routes/email/automation/drafting.py", "send_draft_endpoint"):
         ("draft_form", frozenset()),
+    ("routes/email/automation/drafting.py", "held_form"):
+        ("for_body", frozenset({"new"})),
     ("routes/email/automation/drafting.py", "draft_seal"):
-        ("draft_form", frozenset()),
+        ("held_form", frozenset()),
+    ("routes/email/automation/drafting.py", "draft_reply_smart"):
+        ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/drafting.py", "save_draft"):
+        ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/actions.py", "_reply_draft"):
+        ("_signed_draft", frozenset({"reply"})),
+    ("routes/email/automation/actions.py", "_apply_rule_actions"):
+        ("_signed_draft", frozenset({"forward"})),
+    ("routes/email/automation/followups.py", "_read_scan"):
+        ("_load_assistant_about", frozenset({"new"})),
     ("routes/email/automation/assistant.py", "_load_assistant_about"):
-        ("resolve_signature", frozenset({"new"})),
+        ("signature_forms", frozenset()),
     ("routes/email/automation/assistant.py", "get_assistant_settings"):
         ("signature_forms", frozenset({"new", "reply", "forward"})),
     ("routes/email/automation/assistant.py", "put_assistant_settings"):
@@ -535,7 +553,7 @@ READERS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("routes/email/automation/reply_card.py", "_load_mail"):
         ("resolve_signature", frozenset({"reply"})),
     ("routes/email/automation/held_card.py", "seal_of"):
-        ("draft_form", frozenset()),
+        ("held_form", frozenset()),
 }
 
 
@@ -581,7 +599,7 @@ def test_the_two_wrappers_call_the_resolver() -> None:
     drafting_fns = _functions(_EMAIL / "automation/drafting.py")
     assistant_fns = _functions(_EMAIL / "automation/assistant.py")
     assert "signature_forms" in {_name(c) for c in _calls(drafting_fns["_account_forms"])}
-    assert "resolve_signature" in {
+    assert "signature_forms" in {
         _name(c) for c in _calls(assistant_fns["_load_assistant_about"])}
 
 
@@ -589,7 +607,6 @@ def test_the_two_wrappers_call_the_resolver() -> None:
 #: reaches it: a call of a resolver-backed function, or a parameter whose
 #: callers are such functions. A new caller fails until it is added here.
 STRIP_CALLERS: dict[str, str] = {
-    "_cleanup_thread_drafts": "calls _account_forms",
     "_learn_from_sent": "calls _account_forms",
     "_compose_assist_run": "step.signature, from _ComposeStep.block_1",
     "_compose_draft": "a parameter of _compose_assist_run",
@@ -661,7 +678,7 @@ _FLAG_DECLARED = (
 )
 
 
-def flag_reads(source: str) -> list[int]:
+def flag_reads(source: str, flag: str = _FLAG) -> list[int]:
     """The lines that name the flag in code: a string, an attribute or a name.
     A docstring only describes the flag, so it is not a read."""
     tree = ast.parse(source)
@@ -675,32 +692,36 @@ def flag_reads(source: str) -> list[int]:
     lines: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if id(node) not in docs and _FLAG in node.value.lower():
+            if id(node) not in docs and flag in node.value.lower():
                 lines.add(node.lineno)
-        elif ((isinstance(node, ast.Attribute) and node.attr.lower() == _FLAG)
-              or (isinstance(node, ast.Name) and node.id.lower() == _FLAG)):
+        elif ((isinstance(node, ast.Attribute) and node.attr.lower() == flag)
+              or (isinstance(node, ast.Name) and node.id.lower() == flag)):
             lines.add(node.lineno)
     return sorted(lines)
 
 
-def test_templates_on_is_the_one_reader_of_the_flag() -> None:
+@pytest.mark.parametrize(("flag", "reader"), [
+    (_FLAG, "templates_on"),
+    ("email_signature_earlier_custom_orgs", "earlier_custom_on"),
+])
+def test_templates_on_is_the_one_reader_of_the_flag(flag: str, reader: str) -> None:
     """§23.5 (R7). A second reader could disagree with ``templates_on`` on the
     parse, the ``*`` or the bound tenant, and switch one reader on alone."""
     found = {}
     for path in _product_files():
         if path == _SIGNATURE_PY or path in _FLAG_DECLARED:
             continue
-        lines = flag_reads(path.read_text(encoding="utf-8-sig"))
+        lines = flag_reads(path.read_text(encoding="utf-8-sig"), flag)
         if lines:
             found[path.relative_to(_ROOT).as_posix()] = lines
     assert not found, (
-        f"Code outside signature.templates_on reads {_FLAG.upper()}: {found}. "
-        "Call templates_on().")
+        f"Code outside signature.{reader} reads {flag.upper()}: {found}. "
+        f"Call {reader}().")
     source = _SIGNATURE_PY.read_text(encoding="utf-8")
     fn = next(n for n in ast.walk(ast.parse(source))
-              if isinstance(n, ast.FunctionDef) and n.name == "templates_on")
-    reads = flag_reads(source)
-    assert reads, "templates_on no longer reads the flag"
+              if isinstance(n, ast.FunctionDef) and n.name == reader)
+    reads = flag_reads(source, flag)
+    assert reads, f"{reader} no longer reads the flag"
     assert all(fn.lineno <= line <= (fn.end_lineno or fn.lineno) for line in reads), reads
 
 
@@ -786,17 +807,18 @@ _OUTLOOK_QUOTE = ("From: Kim <kim@client.test>\nSent: Monday, 9 November 2026\n"
                   f"To: Jane\nSubject: Quote\n\nIs the quote fixed?\n\n{_FULL_TEXT}")
 
 
-def _draft_row(body: str) -> SimpleNamespace:
+def _draft_row(body: str, kind: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         provider_message_id="pm-d", subject="Re: Quote",
         to_addresses=[{"email": "kim@client.test"}], cc_addresses=[], bcc_addresses=[],
-        body_text=body, thread_id=None)
+        body_text=body, thread_id=None, draft_kind=kind)
 
 
 async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
-                      expect: Any = None) -> dict[str, Any]:
+                      expect: Any = None, kind: str | None = None) -> dict[str, Any]:
     """One ``POST /email/drafts/send`` through the real route, with a fake
-    session and a fake provider. Answers the kwargs of the signing update."""
+    session and a fake provider. Answers the kwargs of the signing update.
+    ``kind`` is the ``draft_kind`` of the row."""
     sent: dict[str, Any] = {}
 
     class _Provider:
@@ -810,6 +832,9 @@ async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
         async def get_message_body(self, _pmid: str) -> Any:
             return SimpleNamespace(body_text=body, body_html="")
 
+        async def get_draft_recipients(self, _pmid: str) -> dict[str, list[str]]:
+            return {"to": ["kim@client.test"], "cc": [], "bcc": []}
+
     @asynccontextmanager
     async def _session(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
         yield db
@@ -821,7 +846,7 @@ async def _send_draft(monkeypatch: pytest.MonkeyPatch, db: _Db, body: str,
     async def _owner(*_a: Any, **_k: Any) -> None:
         return None
 
-    db.draft = _draft_row(body)
+    db.draft = _draft_row(body, kind)
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _owner)
@@ -1135,11 +1160,16 @@ _SEALS = (
 
 @pytest.mark.parametrize("seal", _SEALS, ids=lambda s: s[1])
 def test_sg5a_the_three_seals_take_one_form(seal: tuple[str, str]) -> None:
-    """Each seal takes its form from ``draft_form``, and no seal picks a form
+    """Each seal takes its form from ``held_form``, and no seal picks a form
     of its own. Otherwise a chat-card send of a compact reply answers 409."""
     rel, name = seal
     called = {_name(c) for c in _calls(_functions(_GATEWAY / rel)[name])}
-    assert "draft_form" in called, (rel, name)
+    assert "held_form" in called, (rel, name)
+    # Task 6608: the rule of the digests that a card holds already.
+    for call in _calls(_functions(_GATEWAY / rel)[name]):
+        if _name(call) == "held_form":
+            assert any(k.arg == "seal" and getattr(k.value, "value", None) is True
+                       for k in call.keywords), (rel, name)
     assert not called & {"of", "for_body", "resolve_signature"}, (rel, name, called)
 
 
@@ -1423,9 +1453,9 @@ _LINE_0_QUOTES: dict[str, str] = {
 }
 
 
-async def _rule_forward(quote: str, signature: str) -> str:
+async def _rule_forward(quote: str, forms: sig.SignatureForms) -> str:
     """The body that a rule FORWARD with no content writes, through the real
-    action (``actions._apply_rule_actions``). It signs with the call of main."""
+    action (``actions._apply_rule_actions``)."""
     from unittest.mock import AsyncMock, patch
 
     from gateway.routes.email.automation import actions
@@ -1443,7 +1473,7 @@ async def _rule_forward(quote: str, signature: str) -> str:
             AsyncMock(), _Provider(), "msg-1", "pm-parent",
             [{"type": "FORWARD", "content": "", "to_address": "geo@acme.test"}],
             email={"from": "Ravi <ravi@acme.test>", "subject": "Specs", "body": body},
-            signature=signature)
+            forms=forms)
     assert done == ["FORWARD"], done
     return made["body_text"]
 
@@ -1464,7 +1494,7 @@ async def test_sg5a_a_form_under_a_quote_at_line_0_is_kept_once(
     else:
         forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
         if name == "forwarded":
-            body = await _rule_forward(quote, forms.of("new"))
+            body = await _rule_forward(quote, forms)
         else:
             body = append_signature_text(forms.of("new"), quote)  # main's call
     assert body.count("Jane Doe") == 1, body
@@ -1548,3 +1578,1203 @@ async def test_sg5a_known_limit_a_note_over_a_bare_signed_quote_gives_two_forms(
     signed = await _backstop(monkeypatch, _Db("", _template("short")), quote)
     noted = f"Geo, see below.\n\n{signed}"
     assert await _backstop(monkeypatch, _Db("", _template("short")), noted) == noted
+
+
+# ── 11. SG-5b part 2: each draft writer and the send use the kind ───────────
+#
+# Decision 1: a reply carries one signature in ``full`` and ``short`` mode, and
+# none in ``none`` mode. The form comes from the ``draft_kind`` of the row.
+
+#: ``reply_mode`` -> the text that a reply or a forward carries.
+_WANT = {"full": _FULL_TEXT, "short": _SHORT_TEXT, "none": ""}
+
+
+def _signed(body: str, form: str) -> str:
+    """``body`` with ``form`` under the new text and above the ``On`` quote."""
+    head, mark, tail = body.partition(f"\n\n{_MARKER}")
+    return f"{head}\n\n{form}{mark}{tail}" if form else body
+
+
+@pytest.mark.parametrize("body", [_NEW_TEXT, f"{_NEW_TEXT}\n\n{_TRAIL}",
+                                  f"{_NEW_TEXT}\n\n{_QUOTE_WITH_COMPACT}"],
+                         ids=["no-quote", "quote", "compact-quote"])
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+async def test_sg5b_a_writer_and_the_send_give_the_form_of_the_kind(
+    monkeypatch: pytest.MonkeyPatch, kind: str | None, reply_mode: str, body: str,
+) -> None:
+    """Done-when a and b. A write gives the form once, above the quote. A
+    second write adds nothing. The send of the signed draft, and the send of a
+    draft with no form (the agreed text of a reply card), give the same text.
+    NULL reads as ``new`` (decision 7)."""
+    _flag(monkeypatch, "*")
+    form = _WANT[reply_mode] if kind in ("reply", "forward") else _FULL_TEXT
+    want = _signed(body, form)
+
+    def db() -> _Db:
+        return _Db("", _template(reply_mode))
+
+    drafted = await _drafted(db(), body, kind)
+    assert drafted == want
+    assert await _drafted(db(), drafted, kind) == want
+    for stored in (drafted, body):
+        sent = await _send_draft(monkeypatch, db(), stored, kind=kind)
+        assert sent["sent"] == "pm-d"
+        if form:
+            assert sent["body_text"] == want
+            _one_table_above(sent["body_html"] + "|", "Kim wrote:" if "wrote:" in body else "|")
+        else:  # the draft goes as it is, with no write
+            assert set(sent) == {"sent"}
+
+
+@pytest.mark.parametrize("held", ["full", "short", "stored"])
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+async def test_sg5b_a_form_that_the_draft_holds_stays_and_gets_no_second_one(
+    monkeypatch: pytest.MonkeyPatch, kind: str, reply_mode: str, held: str,
+) -> None:
+    """An old draft holds the full form, or the stored one from before the
+    layout. The save and the send keep it, once, in each mode."""
+    _flag(monkeypatch, "*")
+    stored = "<p>Jane Doe at Contoso</p>"
+    form = {"full": _FULL_TEXT, "short": _SHORT_TEXT, "stored": "Jane Doe at Contoso"}[held]
+    body = _signed(f"{_NEW_TEXT}\n\n{_TRAIL}", form)
+    assert await _drafted(_Db(stored, _template(reply_mode)), body, kind) == body
+    sent = await _send_draft(monkeypatch, _Db(stored, _template(reply_mode)), body, kind=kind)
+    assert sent["body_text"] == body
+    assert sent["body_html"].count("Jane Doe") == 1, sent["body_html"]
+
+
+def test_sg5b_a_full_form_that_starts_with_the_compact_one_stays_whole() -> None:
+    """A name and an address: the compact text is the first line of the full
+    one. A reply that holds the full form keeps it, so the HTML swap takes the
+    whole of it. A reply that holds the compact form keeps that one."""
+    fields = {"name": "Jane Doe", "email": "jane@contoso.test"}
+    full, short = (signature_render.render(layout, fields)[0]
+                   for layout in ("classic", signature_render.SHORT_LAYOUT))
+    assert signature_text(short) in signature_text(full)
+    forms = sig.SignatureForms(stored="", full=full, short=short, reply_mode="short",
+                               rendered=True)
+    assert forms.for_body("reply", f"{_NEW_TEXT}\n\n{signature_text(full)}") == full
+    assert forms.for_body("reply", f"{_NEW_TEXT}\n\n{signature_text(short)}") == short
+    assert forms.for_body("reply", _NEW_TEXT) == short
+
+
+#: The digest of a card that main drew (``89e977b598``) for each body below,
+#: with the ``new`` form. Taken from main, so a card drawn before the deploy
+#: and sent after it goes.
+_CARD_BODIES: dict[str, str] = {
+    "full": f"{_NEW_TEXT}\n\n{_FULL_TEXT}",
+    "compact": f"{_NEW_TEXT}\n\n{_SHORT_TEXT}",
+    "unsigned": _NEW_TEXT,
+    # The case where a digest of the ``reply`` form differs: the new text has
+    # no form, and the quote holds the full one of an earlier mail.
+    "unsigned-over-a-signed-quote": f"{_NEW_TEXT}\n\n{_OUTLOOK_QUOTE}",
+}
+_PLAIN_SEAL = "9500702587040efbcfcb39e8391b79d69623cd2dcedfac2616b9ba91d214c6a3"
+_MAIN_CARD_SEALS: dict[str, str] = {
+    "full": _PLAIN_SEAL,
+    "compact": _PLAIN_SEAL,
+    "unsigned": _PLAIN_SEAL,
+    "unsigned-over-a-signed-quote":
+        "0a244cd4e37a672cc1ac3bfe55eaed8f3603d739df63b7cc9f3547ed2168144c",
+}
+
+
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+@pytest.mark.parametrize("name", list(_CARD_BODIES))
+async def test_sg5b_a_card_send_goes_and_a_card_from_before_the_deploy_too(
+    monkeypatch: pytest.MonkeyPatch, name: str, kind: str | None, reply_mode: str,
+) -> None:
+    """Decision 9. The card and the send give one digest, the one of main, for
+    each kind and mode. So a card, or a schedule, from before the deploy or
+    from before a change of ``reply_mode`` sends, and never answers 409."""
+    _flag(monkeypatch, "*")
+    body = _CARD_BODIES[name]
+    digest = await _seal(monkeypatch, _Db("", _template(reply_mode)), body)
+    assert digest == _MAIN_CARD_SEALS[name]
+    sent = await _send_draft(
+        monkeypatch, _Db("", _template(reply_mode)), body, kind=kind,
+        expect=drafting.DraftExpect(to=["kim@client.test"], text_digest=digest))
+    assert sent["sent"] == "pm-d"
+    # Another text still answers 409, and nothing goes.
+    with pytest.raises(HTTPException) as caught:
+        await _send_draft(
+            monkeypatch, _Db("", _template(reply_mode)), body + " More.", kind=kind,
+            expect=drafting.DraftExpect(to=["kim@client.test"], text_digest=digest))
+    assert caught.value.status_code == 409
+
+
+@pytest.mark.parametrize("mode", ["custom", "company"])
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+async def test_sg5b_none_on_a_custom_row_drops_the_signature_in_each_reply_path(
+    monkeypatch: pytest.MonkeyPatch, kind: str, mode: str,
+) -> None:
+    """Answer b: the choice of the member holds. New mail keeps it."""
+    _flag(monkeypatch, "*")
+
+    def db() -> _Db:
+        return _Db(_STORED_LINE, _template("none", mode=mode, layout=None))
+
+    assert await _drafted(db(), _NEW_TEXT, kind) == _NEW_TEXT
+    assert set(await _send_draft(monkeypatch, db(), _NEW_TEXT, kind=kind)) == {"sent"}
+    assert await _drafted(db(), _NEW_TEXT, "new") == f"{_NEW_TEXT}\n\n{_STORED_LINE}"
+    sent = await _send_draft(monkeypatch, db(), _NEW_TEXT, kind="new")
+    assert sent["body_text"] == f"{_NEW_TEXT}\n\n{_STORED_LINE}"
+
+
+@pytest.mark.parametrize("stored", ["", _STORED_LINE, _UNDERSCORE_FIRST, "-- \nRavi Kumar",
+                                    "<p>Ravi <b>Kumar</b></p>"])
+@pytest.mark.parametrize("case", [*_RULE_7_CASES, "flag-on-custom-full"])
+async def test_sg5b_rule_7_each_kind_writes_and_sends_the_bytes_of_main(
+    monkeypatch: pytest.MonkeyPatch, case: str, stored: str,
+) -> None:
+    """Done-when d. No row, the flag off, or a ``custom`` row in ``full`` or
+    ``short``: each kind writes and sends what the frozen code of main gives."""
+    flag, row = _RULE_7_CASES.get(case, ("*", _template("full", mode="custom", layout=None)))
+    _flag(monkeypatch, flag)
+    db = _Db(stored, row)
+    forms = await drafting._account_forms(db, _ACC)
+    if not flag:
+        assert db.sql == [sig.STORED_SIGNATURE_SQL]
+    for body in _corpus():
+        want = _main_build_signed_bodies(stored, body)
+        assert drafting.held_form(forms, body) == stored
+        for kind in (None, *sig.SIGNATURE_KINDS):
+            form = drafting.draft_form(forms, body, kind)
+            assert form == stored
+            assert drafting._signed_draft(forms, body, kind) == want[0]
+            assert build_signed_bodies(form, body, above_quote=forms.rendered) == want
+
+
+async def test_sg5b_the_composer_strip_finds_the_compact_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member opens a compact draft and asks the AI for a new text. The step
+    takes the form that the text holds, so the text less that form is empty,
+    and the result gets one signature and not two."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template("short")), _ACC)
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    for body, want in ((_SHORT_TEXT, forms.short), (_FULL_TEXT, forms.full), ("", forms.full)):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        assert step.signature == want
+        assert sig.strip_signature_text(step.signature, body) == ""
+
+
+# ── SG-5c: the composer names the kind (§23.3.6 decision 6 and answer e) ────
+
+
+@pytest.mark.parametrize("mode", ["new", "reply", "forward"])
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+async def test_sg5c_draft_with_ai_gives_the_form_of_the_kind(
+    monkeypatch: pytest.MonkeyPatch, reply_mode: str, kind: str | None, mode: str,
+) -> None:
+    """The kind picks the signature of the result, and ``mode`` never does: a
+    reply from another mailbox is new mail (decision 8). No kind is new mail,
+    as an old browser tab and the chat send it. The words of the member get one
+    signature, and none in ``none`` mode."""
+    _flag(monkeypatch, "*")
+    forms = await sig.signature_forms(_Db("", _template(reply_mode)), _ACC)
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def _model(**kw: Any) -> str:
+        assert "Jane Doe" not in kw["current_body"]
+        return "Hi Kim, the quote stands."
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    monkeypatch.setattr(drafting, "_llm_compose_assist", _model)
+    want = signature_text(forms.of(kind or "new"))
+    assert bool(want) == (reply_mode != "none" or kind in (None, "new"))
+    for body in ("", "the quote stands", f"the quote stands\n\n{want}"):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body, kind=kind, mode=mode)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        result, _thread = await drafting._compose_draft(
+            req, _ME.email or "", None, "", step.signature or "", sender="", model="m",
+            on_activity=None, on_delta=None)
+        assert result["draft"] == "\n\n".join(
+            p for p in ("Hi Kim, the quote stands.", want) if p)
+
+
+@pytest.mark.parametrize("reply_mode", sig.REPLY_MODES)
+async def test_sg5c_a_send_signs_by_the_kind_that_the_composer_names(
+        monkeypatch: pytest.MonkeyPatch, reply_mode: str) -> None:
+    """The full composer sends a forward through ``/email/send``. In ``none``
+    mode its box shows no signature, so the mail carries none. A named kind
+    wins over the reply target, and no kind reads as before."""
+    _flag(monkeypatch, "*")
+    db = _Db("", _template(reply_mode))
+    forms = await sig.signature_forms(db, _ACC)
+    for kind, reply_to, want in (("forward", None, "forward"), ("reply", None, "reply"),
+                                 ("new", "local-1", "new"), (None, "local-1", "reply"),
+                                 (None, None, "new")):
+        sent = await _send(monkeypatch, db, "Hi.", reply_to, kind)
+        form = signature_text(forms.of(want))
+        assert sent["body_text"] == "\n\n".join(p for p in ("Hi.", form) if p), kind
+
+
+@pytest.mark.parametrize("kind", [None, *sig.SIGNATURE_KINDS])
+async def test_sg5c_with_the_flag_off_the_kind_changes_no_byte(
+        monkeypatch: pytest.MonkeyPatch, kind: str | None) -> None:
+    _flag(monkeypatch, "")
+    db = _Db("<p>Jane <b>Doe</b></p>", _template("none"))
+    sent = await _send(monkeypatch, db, _REPLY, None, kind)
+    assert (sent["body_text"], sent["body_html"]) == build_signed_bodies(
+        "<p>Jane <b>Doe</b></p>", _REPLY, None)
+    req = drafting.ComposeAssistRequest(account_id=_ACC, kind=kind)
+    forms = await sig.signature_forms(db, _ACC)
+    assert drafting.draft_form(forms, "", req.kind) == "<p>Jane <b>Doe</b></p>"
+
+
+def test_sg5c_another_kind_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        drafting.ComposeAssistRequest(account_id=_ACC, kind="reply_all")
+    with pytest.raises(ValidationError):
+        SendEmailRequest(account_id=_ACC, to=[], subject="", body_text="", kind="reply_all")
+
+
+@pytest.mark.parametrize(("mode", "reads"), [("full", 0), ("short", 1), ("none", 1)])
+async def test_sg5b_the_put_reads_the_row_only_when_the_kind_changes_the_form(
+        mode: str, reads: int) -> None:
+    """With the flag off or no row, ``reply_mode`` is ``full``. The PUT then
+    runs the statements of main and no other. A kind of the request reads
+    nothing in any mode."""
+    db = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(
+        fetchone=lambda: SimpleNamespace(draft_kind="reply"))))
+    forms = sig.SignatureForms("", "", reply_mode=mode)
+    req = drafting.DraftUpsertRequest(account_id="a", draft_id="d", body="Hi.")
+    assert await drafting._put_sign_kind(db, req, forms) == ("reply" if reads else None)
+    assert db.execute.await_count == reads
+    named = req.model_copy(update={"kind": "new"})
+    assert await drafting._put_sign_kind(db, named, forms) == "new"
+    assert db.execute.await_count == reads
+
+
+@pytest.mark.parametrize("mode", ["full", "short", "none"])
+def test_sg5b_the_stored_draft_compare_drops_each_form(mode: str) -> None:
+    """``_live_is_stored_draft`` and the chat record compare texts with
+    ``_fold_own``. A draft that differs only by its form is the same draft, so
+    a card draft that the send signed never reads as edited by the member."""
+    forms = sig.SignatureForms(stored="", full=_FULL_TEXT, short=_SHORT_TEXT,
+                               reply_mode=mode, rendered=True)
+    bare = drafting._fold_own(forms, "Hi Ravi.")
+    assert bare
+    for form in (_FULL_TEXT, _SHORT_TEXT):
+        assert drafting._fold_own(forms, f"Hi Ravi.\n\n{form}") == bare
+    assert drafting._fold_own(forms, f"Hi Lee.\n\n{_SHORT_TEXT}") != bare
+
+
+#: One table for the server and the composer. ``signature.test.ts`` reads it too.
+_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "workbench" / "control_plane" / "src" / "app"
+     / "email" / "lib" / "signatureCases.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("row", _CASES, ids=[r["id"] for r in _CASES])
+def test_sg5b_the_composer_opens_with_the_text_that_the_server_signs(
+        monkeypatch: pytest.MonkeyPatch, row: dict) -> None:
+    """``openingBody`` of the Email app must answer "is this signed?" as
+    ``_signed_draft`` does. Else the box shows a second signature, or it hides
+    one that the server adds."""
+    old = tuple(row.get("earlier", ()))
+    if "htmls" in row:
+        # The resolver names these texts of the pasted signatures of the row.
+        _flag(monkeypatch, "*")
+        _pasted_flag(monkeypatch, "*")
+        found = sig._with_earlier(sig.SignatureForms(row["pasted"], row["pasted"]),
+                                  [{"html": h} for h in row["htmls"]]).earlier
+        assert tuple(signature_text(f) for f in found) == old
+    # The resolver gives a form of one line only when the renderer joined it.
+    assert all("\n" in form or signature_render._SEP in form for form in old)
+    boxes = {"pasted": sig.SignatureForms(row["pasted"], row["pasted"], earlier=old)}
+    for mode in ("full", "short", "none"):
+        boxes[mode] = sig.SignatureForms(
+            "", row["full"], row["short"], mode, rendered=True, earlier=old)
+    for name, forms in boxes.items():
+        for kind, key in (("reply", "kept"), ("forward", "kept"), ("new", "fresh")):
+            want = row["opens"].get(f"{name} {key}", row["text"])
+            assert drafting._signed_draft(forms, row["text"], kind) == want, (name, key)
+            assert drafting._signed_draft(forms, want, kind) == want, (name, key)
+
+
+# ── 12. Task 6608: a name inside a sentence is not a signature ──────────────
+
+_NAME = "Ravi Kumar"
+_CARD = f"{_NAME}\nravi@example.com"
+_CALL = f"{_NAME} will call you at five."
+_WROTE = "On Mon, Lee wrote:\nHi."
+#: A pasted name, and a layout whose compact form is only a name.
+_NAME_BOXES = {
+    "pasted": sig.SignatureForms(_NAME, _NAME),
+    "pasted none": sig.SignatureForms(_NAME, _NAME, reply_mode="none"),
+    **{mode: sig.SignatureForms("", _CARD, _NAME, mode, rendered=True)
+       for mode in sig.REPLY_MODES},
+}
+
+
+@pytest.mark.parametrize("quote", ["", _WROTE], ids=["alone", "quote"])
+@pytest.mark.parametrize("kind", ["new", "reply"])
+@pytest.mark.parametrize("box", list(_NAME_BOXES))
+def test_6608_a_sentence_goes_out_unchanged_with_one_signature(
+        box: str, kind: str, quote: str) -> None:
+    """The text and the HTML hold the sentence as the member wrote it, and one
+    signature under it and above the quote. ``none`` gives a reply none."""
+    forms = _NAME_BOXES[box]
+    body = "\n\n".join(p for p in (_CALL, quote) if p)
+    form = forms.for_body(kind, body)
+    assert form == forms.of(kind)
+    want = "\n\n".join(p for p in (_CALL, form, quote) if p)
+    text_, html = build_signed_bodies(form, body, above_quote=forms.rendered)
+    assert text_ == want
+    if form:
+        assert html == want.replace("\n", "<br>")
+    # The next save, and a send of the signed text, add no second one.
+    assert drafting._signed_draft(forms, text_, kind) == text_
+    again = build_signed_bodies(forms.for_body(kind, text_), text_, above_quote=forms.rendered)
+    assert again == (text_, html if form else None)
+    # An HTML part of the caller gets the signature too.
+    if form and not quote:
+        assert build_signed_bodies(form, body, f"<p>{_CALL}</p>")[1] == (
+            f"<p>{_CALL}</p><br><br>" + form.replace("\n", "<br>"))
+
+
+@pytest.mark.parametrize("line", [
+    f"Thanks, {_NAME}", f"Cheers {_NAME}", f"-- {_NAME}", f"{_NAME} (mobile)", f"{_NAME}.",
+    f"{_NAME} Acme Ltd +91 98450 12345", f"{_NAME} \u0915\u0932", f"{_NAME} \u7530\u4e2d",
+    f"{_NAME} \u01c5", f"{_NAME} ravi@example.com", f"{_NAME} www.example.com",
+    f"{_NAME} contoso.com", f"{_NAME} mobile: +91 98450", f"{_NAME} tel:+91", f"{_NAME} m/98450",
+    f"{_NAME} ravi@localhost", f"{_NAME} m +91 98", f"{_NAME} tel. +91 98",
+    f"{_NAME} mobile : 98", f"{_NAME} m 98450 12345", f"{_NAME} t 020 7946 0000",
+    f"{_NAME} t (020) 7946-0000", f"{_NAME} t 0.2.0.7.9.4", f"{_NAME} +91 98450 12345", f"{_NAME} 98450 12345", f"{_NAME}\t", f"{_NAME}\r",
+    f"Please ask {_NAME}.",  # a named limit, as on main
+    f"{_NAME}'s team will call.",  # a named limit, as on main
+    f"{_NAME} Singh will call.",  # a named limit, as on main
+])
+def test_6608_a_signed_line_stays_signed(line: str) -> None:
+    """Two signatures are worse than none, so each other match counts, also
+    under a sentence that holds the name. The HTML swap takes that match."""
+    for body in (f"Hi.\n\n{line}", f"{_CALL}\n\n{line}"):
+        for box, forms in _NAME_BOXES.items():
+            text_, html = build_signed_bodies(
+                forms.for_body("new", body), body, above_quote=forms.rendered)
+            assert text_ == body, box
+            assert _CALL not in body or _CALL in (html or ""), box
+
+
+def test_6608_a_form_of_two_lines_counts_before_a_word() -> None:
+    body = "Hi.\n\nRavi Kumar\nAcme in Pune"
+    forms = sig.SignatureForms("Ravi Kumar\nAcme", "Ravi Kumar\nAcme")
+    assert drafting._signed_draft(forms, body, "new") == body
+
+
+@pytest.mark.parametrize("rest", [
+    "will.", "will...", "will, a.b", "will write to ravi@example.com", "from Contoso: Pune",
+    "will\n@home", "calls\u00a0at 5:30", "will\r\nx.y", "will_.call you.",
+    "has 3 questions", "will call at 5", "paid 12345 rupees", "will call +91 98450 12345",
+    "will\n+91 98450 12345", "has 3 of 98450 parts",
+])
+def test_6608_only_the_next_word_can_be_a_contact_word(rest: str) -> None:
+    """A dot at the end of a word is no inner dot, and a contact word later on
+    the line, or on the next line, does not make the sentence a contact line."""
+    for box in ("pasted", "full"):
+        forms, body = _NAME_BOXES[box], f"{_NAME} {rest}"
+        assert drafting._signed_draft(forms, body, "new") == f"{body}\n\n{forms.full}"
+        html = f"<p>{body.replace(chr(10), '<br>')}</p>"
+        assert sig.sign_html(_NAME, html) != html
+    contact = f"<p>{_NAME} <a href='mailto:ravi@example.com'>ravi@example.com</a></p>"
+    assert sig.sign_html(_NAME, contact) == contact
+    contact = f"<p>{_NAME} m <a href='tel:+9198450'>98450&nbsp;12345</a></p>"
+    assert sig.sign_html(_NAME, contact) == contact
+
+
+def test_6608_a_live_text_and_a_reflowed_name_take_the_rule() -> None:
+    """``spaced`` reads other white space in the name (task 6469)."""
+    for forms in _NAME_BOXES.values():
+        for name in (_NAME, "Ravi  Kumar"):
+            body = f"{name} will call you.\n\n{name}"
+            form = forms.for_body("new", body, spaced=True)
+            assert build_signed_bodies(
+                form, body, above_quote=forms.rendered, spaced=True)[0] == body
+            alone = f"{name} will call you."
+            assert drafting._signed_draft(forms, alone, "new", spaced=True) == (
+                f"{alone}\n\n{forms.full}")
+        # The name in the sentence hides no other spacing of the signature.
+        mixed = f"{_CALL}\n\nRavi  Kumar"
+        assert drafting._signed_draft(forms, mixed, "new", spaced=True) == mixed
+        # A name on its own line of the quote does not sign the new text.
+        quoted = f"{_WROTE}\nRavi  Kumar"
+        assert drafting._signed_draft(
+            forms, f"Ravi  Kumar will call.\n\n{quoted}", "new", spaced=True) == (
+            f"Ravi  Kumar will call.\n\n{forms.full}\n\n{quoted}")
+
+
+def test_6608_the_html_of_a_gmail_draft_takes_the_rule() -> None:
+    """``sign_html`` keeps the HTML of a Gmail draft, and a name in a sentence
+    does not sign it. The text half of the same mail is signed."""
+    for signature in (_NAME, f"<b>{_NAME}</b>"):
+        for html in (f"<div>{_CALL}</div>", f"<p><b>{_NAME}</b>&nbsp;will call.</p>"):
+            signed = sig.sign_html(signature, html)
+            assert signed == f"{html}<br><br>{sig.signature_html(signature)}"
+            assert sig.sign_html(signature, signed) == signed
+        for html in (f"<div>Thanks, {_NAME}</div>", f"<div>{_CALL}</div><div>{_NAME}</div>",
+                     f"<div>{_NAME}</div><div>Acme</div>", f"<p>{_NAME} (mobile)</p>"):
+            assert sig.sign_html(signature, html) == html
+    # The start of a block and a table cell end the line, as a reader sees it.
+    for html in (f"<div>Thanks,<br>{_NAME} <div>founder, Acme</div></div>",
+                 f"<table><tr><td>{_NAME}</td> <td>sales lead</td></tr></table>",
+                 f"<table><tr><th>{_NAME}</th> <TD style='x'>sales lead</TD></tr></table>",
+                 # No block closes after the name here, so only the next tag ends the line.
+                 f"<table><caption>{_NAME}</caption> <th>sales lead</th></table>",
+                 f"<table><caption>{_NAME}</caption> <TD>sales lead</TD></table>",
+                 f"<div>{_NAME} <DIV>founder</DIV></div>",
+                 f"<div>{_NAME} <p>founder</p></div>", f"<div>{_NAME} <hr/>founder</div>"):
+        assert sig.sign_html(_NAME, html) == html
+    for html in (f"<div>{_NAME} <b>will</b> call.</div>", f"<div>{_NAME} <time>today</time></div>"):
+        assert sig.sign_html(_NAME, html) != html
+    # A picture has no text, and a form of two lines counts as before.
+    logo = '<img src="https://example.com/l.png">'
+    assert sig.sign_html(logo, f"<p>Hi {logo} there</p>") == f"<p>Hi {logo} there</p>"
+    assert sig.sign_html(f"{_NAME}<br>Acme", f"<p>{_NAME}<br>Acme India</p>") == (
+        f"<p>{_NAME}<br>Acme India</p>")
+
+
+def test_6608_a_strip_leaves_the_sentence_and_takes_the_signature() -> None:
+    """The AI bar, the learning and the compare of drafts read the words of the
+    member. A signed and an unsigned copy of one draft fold the same."""
+    signed = f"{_CALL}\n\n{_NAME}"
+    assert sig.strip_signature_text(_NAME, signed) == _CALL
+    assert sig.strip_signature_text(_NAME, _CALL) == _CALL
+    for forms in _NAME_BOXES.values():
+        assert drafting._fold_own(forms, signed) == drafting._fold_own(forms, _CALL)
+        # Another text of the member stays another text. Main read these two as
+        # one, because it took the name of the sentence out.
+        gone = f"will call you at five.\n\n{_NAME}"
+        assert drafting._fold_own(forms, gone) != drafting._fold_own(forms, _CALL)
+
+
+def test_6608_only_a_compare_folds_the_white_space_first() -> None:
+    """A seal of main does not find a form that a line end splits. A digest
+    that did would refuse the old card."""
+    split = "Please ask Ravi\nKumar."
+    assert drafting._fold_draft(_NAME, split) == "please ask ."
+    assert drafting._fold_draft(_NAME, split, seal=True) == "please ask ravi kumar."
+
+
+def test_6661_a_compare_leaves_a_form_of_two_lines_in_the_text() -> None:
+    """The compare squashes a form of one line only. A form of two lines,
+    squashed, would take the same words out of a sentence of the member."""
+    forms = sig.SignatureForms("Ravi Kumar\nAcme", "Ravi Kumar\nAcme")
+    assert drafting._fold_own(forms, "Please ask Ravi Kumar Acme.") == (
+        "please ask ravi kumar acme.")
+    assert drafting._fold_own(forms, "Hi.\n\nRavi Kumar\nAcme") == "hi."
+
+
+@pytest.mark.parametrize("sentence", ["so {} will call you at five.", "{} will call you."])
+def test_6608_a_wrapped_copy_of_a_draft_folds_the_same(sentence: str) -> None:
+    """The live HTML of Outlook wraps a line straight after the name."""
+    flat, wrapped = sentence.format(_NAME), sentence.format(f"{_NAME}\n").replace("\n ", "\n")
+    for forms in _NAME_BOXES.values():
+        folds = {drafting._fold_own(forms, f"Hi,\n\n{text_}{end}")
+                 for text_ in (flat, wrapped, sentence.format("Ravi\nKumar"))
+                 for end in ("", f"\n\n{_NAME}")}
+        assert folds == {f"hi, {flat.lower()}"}
+
+
+async def test_6608_draft_with_ai_gives_a_sentence_the_full_form(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a seal counts the name in a sentence. The step of "Draft with AI"
+    takes the form of new mail for it, and the strip keeps each word."""
+    forms = _NAME_BOXES["short"]
+
+    async def _about(*_a: Any, **_k: Any) -> Any:
+        return "", forms
+
+    async def _nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(drafting, "_load_assistant_about", _about)
+    monkeypatch.setattr(drafting, "_assert_account_owner", _nothing)
+    monkeypatch.setattr(drafting, "_emit_activity", _nothing)
+    for body, want in ((_CALL, _CARD), (f"{_CALL}\n\n{_NAME}", _NAME)):
+        req = drafting.ComposeAssistRequest(account_id=_ACC, body=body)
+        step = drafting._ComposeStep(req)
+        await step.block_1(_Db(), req, _ME.email, None)
+        assert step.signature == want
+        assert sig.strip_signature_text(step.signature, body) == _CALL
+
+
+def test_6608_only_a_small_letter_after_the_name_differs_from_main() -> None:
+    """A random compare of the pasted form with the frozen code of main."""
+    import random
+    import re
+
+    rnd = random.Random(6608)
+    parts = [_NAME, _NAME, f"{_NAME} calls", f"{_NAME} calls", "will", "will.", "\u00e9vite",
+             " ravi@example.com", " contoso.com", " tel:", " and/or", " m +91",
+             " m 98450 12345", " has 3",
+             "Acme", "\u0915\u0932", "Thanks,", "Cheers", " ", " ", "\u00a0", "\n", "\n\n",
+             "\r\n", ".", "(mobile)", "98450", "--", "\n\n> ", f"\n\n{_WROTE}\n"]
+    forms, differ = _NAME_BOXES["pasted"], 0
+    for _ in range(6000):
+        body = "".join(rnd.choice(parts) for _ in range(rnd.randint(1, 9)))
+        main = _main_build_signed_bodies(_NAME, body)
+        now = build_signed_bodies(forms.for_body("reply", body), body)
+        assert drafting._signed_draft(forms, now[0], "reply") == now[0], body
+        if now == main:
+            continue
+        differ += 1
+        goes_on = (r"[ \u00a0]+(?=[a-z\u00e9])"
+                   r"(?![^ \u00a0\r\n]*(?:[@:/]|[^\W_]\.[^\W_]))"
+                   r"(?![^ \u00a0\r\n]+[ \u00a0]+(?:[+:]|\(?\d(?:[ \u00a0.()-]*\d){5}))")
+        assert re.search(_NAME + goes_on, body), body
+        if now[0] != body:  # signed now: no match of the form counted
+            assert not re.search(f"{_NAME}(?!{goes_on})", body), body
+    assert differ > 100
+
+
+#: Digests that main (``ee325eb1d6``) gave, one for each text. ``draft_text_seal``
+#: gave the same one for a pasted name and for the layout in each mode.
+_NAME_SEALS = {
+    _CALL: "dc015c75b0c95223ccf74b633a1d04c6475f941d00b0156ca5347d3b5630e53d",
+    f"{_CALL}\n\n{_NAME}": "e66ca37704c7bb86ea8826df57c0bddb8c6d4e432fb9ee969e7c70a4a8b2722f",
+    f"{_CALL}\n\n{_WROTE}": "16d7ab2a881bef57e3d0f2843391abc6acc4e57cdd76f53827d55ac51c2d14ee",
+}
+
+
+@pytest.mark.parametrize("box", list(_NAME_BOXES))
+@pytest.mark.parametrize("body", list(_NAME_SEALS), ids=["sentence", "signed", "quote"])
+async def test_6608_a_card_of_main_sends_the_approved_words_and_one_signature(
+        monkeypatch: pytest.MonkeyPatch, body: str, box: str) -> None:
+    """The digest of a card or a schedule from before the release does not
+    change. The approved words go whole, and an unsigned text gets the
+    signature that each unsigned draft gets."""
+    _flag(monkeypatch, "*")
+    forms, digest = _NAME_BOXES[box], _NAME_SEALS[body]
+
+    async def _forms(*_a: Any, **_k: Any) -> sig.SignatureForms:
+        return forms
+
+    monkeypatch.setattr(drafting, "_account_forms", _forms)
+    monkeypatch.setattr(drafting, "signature_forms", _forms)
+    monkeypatch.setattr(sig, "signature_forms", _forms)
+    assert await _seal(monkeypatch, _Db(), body) == digest
+    sent = await _send_draft(monkeypatch, _Db(), body, kind="new", expect=drafting.DraftExpect(
+        to=["kim@client.test"], text_digest=digest))
+    assert sent["sent"] == "pm-d"
+    assert sent["body_text"] == drafting._signed_draft(forms, body, "new")
+    assert sent["body_text"].startswith(_CALL)
+    assert sent["body_html"].startswith(f"{_CALL}<br><br>{_NAME}")
+    with pytest.raises(HTTPException) as caught:
+        await _send_draft(monkeypatch, _Db(), body.replace("five", "six"), kind="new",
+                          expect=drafting.DraftExpect(to=["kim@client.test"],
+                                                      text_digest=digest))
+    assert caught.value.status_code == 409
+
+
+async def test_6608_the_send_route_signs_a_sentence_that_holds_the_name(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """``POST /email/send`` with a pasted name, for new mail and for a reply."""
+    for reply_to in (None, "m-1"):
+        sent = await _send(monkeypatch, _Db(_NAME), _CALL, reply_to)
+        assert sent["body_text"] == f"{_CALL}\n\n{_NAME}"
+        assert sent["body_html"] == f"{_CALL}<br><br>{_NAME}"
+
+
+# ── 13. SG-3d: a text from before an edit of the signature ──────────────────
+
+_OLD = {"layout": "classic", "fields": _FIELDS}
+_NEW = {**_FIELDS, "title": "Director"}
+_OLD_HTML = signature_render.render("classic", _FIELDS)[0]
+_OLD_FULL, _OLD_SHORT = (signature_text(signature_render.render(x, _FIELDS)[0])
+                         for x in ("classic", "compact"))
+_NEW_FULL = signature_text(signature_render.render("classic", _NEW)[0])
+
+
+#: A pasted signature with the text of ``_OLD_FULL``.
+_PASTED = ('<table><tr><td><b>Jane Doe</b></td></tr><tr><td>Head of Sales</td></tr><tr><td>'
+           'Acme Works</td></tr><tr><td><a href="tel:+919845012345">+91 98450 12345</a></td></tr>'
+           '</table><img src="https://img.acme.test/logo.png" alt="">')
+
+
+def _pasted_flag(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", value,
+                        raising=False)
+
+
+def _edited(reply_mode: str = "full", mode: str = "template", **over: Any) -> SimpleNamespace:
+    row = _template(reply_mode, fields=_NEW, mode=mode)
+    row.earlier_renders = [_OLD]
+    for key, value in over.items():
+        setattr(row, key, value)
+    return row
+
+
+async def _forms(monkeypatch: pytest.MonkeyPatch, row: Any, stored: str = "") -> sig.SignatureForms:
+    _flag(monkeypatch, "*")
+    return await sig.signature_forms(_Db(stored, row), _ACC)
+
+
+@pytest.mark.parametrize("old", [_OLD_FULL, _OLD_SHORT], ids=["full", "short"])
+@pytest.mark.parametrize("kind", sig.SIGNATURE_KINDS)
+@pytest.mark.parametrize("row", [_edited(), _edited("short"), _edited("none"),
+                                 _edited(mode="custom"), _edited("none", mode="custom")],
+                         ids=["full", "short", "none", "custom", "custom-none"])
+async def test_sg3d_a_send_keeps_the_old_signature_and_adds_none(
+        monkeypatch: pytest.MonkeyPatch, row: Any, kind: str, old: str) -> None:
+    """The recipient gets the text that the window shows, once, and its own
+    HTML once, above the quote."""
+    _flag(monkeypatch, "*")
+    body = f"Hi Kim.\n\n{old}\n\nOn Mon, Kim wrote:\n> Hi."
+    sent = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", row), body, None, kind)
+    assert sent["body_text"] == body
+    assert sent["body_html"].count('role="presentation"') == 1
+    assert "Director" not in sent["body_html"] and "by hand" not in sent["body_html"]
+    assert sent["body_html"].index('role="presentation"') < sent["body_html"].index("Kim wrote")
+    # A Markdown mail of the chat holds no quote.
+    signed = f"Hi Kim.\n\n{old}"
+    forms = await _forms(monkeypatch, row)
+    held = forms.for_body(kind, signed, quoted_thread=False)
+    assert signature_text(held) == old
+    assert build_signed_bodies(held, signed, None, quoted_thread=False,
+                               above_quote=forms.rendered)[0] == signed
+
+
+_HEADER = "Von: Jane\nGesendet: Montag\nAn: Kim\nBetreff: Angebot"
+#: What a mail client can put above a quote with no ``>`` marks.
+_QUOTE_HEADERS = {
+    "german": _HEADER,
+    "german-three-lines": "Von: Jane\nGesendet: Montag\nBetreff: Angebot",
+    "greek": "\u0391\u03c0\u03cc: Jane\n\u03a0\u03c1\u03bf\u03c2: Kim",
+    "hindi": "\u092a\u094d\u0930\u0947\u0937\u0915: Jane\n\u0935\u093f\u0937\u092f: Quote",
+    "arabic": "\u200f\u0645\u0646: Jane\n\u200f\u0625\u0644\u0649: Kim",
+    "hebrew": "\u05de\u05d0\u05ea: Jane\n\u05d0\u05dc: Kim",
+    "vietnamese": "T\u1eeb: Jane\n\u0110\u1ebfn: Kim",
+    "indonesian": "Dari: Jane\nKepada: Kim",
+    "romanian": "De la: Jane\nC\u0103tre: Kim",
+    "ukrainian": "\u0412\u0456\u0434: Jane\n\u041a\u043e\u043c\u0443: Kim",
+    "wide-colons": "\u5bc4\u4ef6\u4eba\uff1aJane\n\u4e3b\u65e8\uff1aQuote",
+    "bold": "*Von:* Jane\n*An:* Kim",
+    "long-label": "The person who sent this mail to you on that day: Jane\nThe day it went out: Monday",
+    "no-space": "Von:Jane\nAn:Kim",
+    "blank-lines": "Von: Jane\n\nAn: Kim",
+    "wrapped-address": "Von: Jane\n <jane@acme.test>\nGesendet: Montag\nAn: Kim",
+    "french": "Le lun. 3 mars 2026, Jane a \u00e9crit\u00a0:",
+    "german-wrote": "Am 3. M\u00e4rz 2026 schrieb Jane <jane@acme.test>:",
+    "wrapped-wrote": "Am 3. M\u00e4rz 2026 um 10:00 Uhr schrieb Jane\nvon Acme Works:",
+    "address-only": "Jane <jane@acme.test> a \u00e9crit :",
+    "arabic-digits": "\u0643\u062a\u0628\u062a Jane \u0641\u064a \u0663 \u0645\u0627\u0631\u0633:",
+    "divider": "-----Mensaje original-----",
+    "stars": "***** Mensaje original *****",
+    "spaced-stars": "* * *",
+    # A mark of direction stands after the colon, and no digit is ASCII.
+    "hebrew-mark": "\u202b\u05d1-3 \u05de\u05d0\u05ea \u202aJane\u202c:\u202c",
+    "left-to-right-mark": "3 mars 2026 skrev Jane:\u200e",
+    "wrapped-two-times": ("Am Montag, dem 1. Dezember 2026,\nhat der sehr geehrte Herr Jane Doe\n"
+                          "folgendes geschrieben:"),
+    # No colon at the end: an address, or three numbers close together.
+    "khmer": "\u1793\u17c5 1 2026 Jane <jane@acme.test> \u1794\u17b6\u1793\u179f\u179a\u179f\u17c1\u179a\u17d6",
+    "address-no-colon": "On Mon, Jane <jane@acme.test> wrote",
+    "one-label-address": "De: Jane <jane@acme.test>",
+    "groupwise": ">>> Jane Doe 01/12/2026 10:00 >>>",
+    "three-lines": "Jane Doe, 1 Dec\n\nto me\n10:30 AM",
+    "gmail-web": "Jane Doe\nTue, Dec 1, 10:30 AM (3 days ago)\nto me",
+    "outlook-web": "Jane Doe\nTue 12/1 10:30 AM",
+    "short-year": "Jane Doe, 1 Dec 26 10:30",
+    "japanese": "2026\u5e7412\u67081\u65e5 10\u664230\u5206 Jane Doe",
+    "korean": "2026\ub144 12\uc6d4 1\uc77c \uc624\ud6c4 3\uc2dc 30\ubd84, Jane",
+    "hour-only": "Jane Doe, 1 Dec 2026 10 AM",
+    "no-clock-mark": "Jane Doe, 1 Dec 2026 1030 hrs",
+    "french-hour": "Jane Doe, 1 d\u00e9cembre \u00e0 10 h 30",
+    "thai-year": "Jane Doe 1 \u0e18\u0e31\u0e19\u0e27\u0e32\u0e04\u0e21 2569 10:30",
+    "slashes": "Jane, 12/1/2026 9 AM",
+    # The price: these are no header, and the old form does not count either.
+    "price-order": "Order 12 is 4 chairs and 2 tables.",
+    "price-date": "It was 1.12.2026.",
+    "price-phone": "Call +91 98450 12345.",
+    "arabic-date-and-clock": (
+        "\u0661 \u062f\u064a\u0633\u0645\u0628\u0631 \u0662\u0660\u0662\u0666 "
+        "\u0661\u0660:\u0663\u0660 Jane"),
+    "hindi-date-and-clock": "Jane \u0966\u0967/\u0967\u0968/\u0968\u0966\u0968\u096c \u0967\u0966:\u0969\u0966",
+}
+#: Lines that look like a header and are none, or hold a part of a sign.
+_NO_HEADERS = ["Call at 10:30.", "We start on 3 March 2026.", "Ask @kim.",
+               "10:30 is late.\nYes.\nWell,\nit is 2026.",
+               "We met at 10.\nYes.\nWell,\nI wrote this:", "On 3 March\n\nI wrote this:",
+               "--", "* one\n* two", "**Good news**, all is well."]
+
+
+@pytest.mark.parametrize("body", [
+    "Hi.",
+    f"Hi.\n\nOn Mon, Jane wrote:\n> Hallo.\n> {_OLD_SHORT}",
+    f"Hi.\n\nOn Mon, Jane wrote:\n{_OLD_FULL}",
+    f"---------- Forwarded message ----------\nFrom: Jane\n\nHi.\n\n{_OLD_FULL}",
+    f"I wrote this:\n\n{_OLD_FULL}\n\nDoes it still hold?",
+    f"I wrote {_OLD_FULL}",
+    f"Thanks,\n{_OLD_FULL}",
+    f"> {_OLD_SHORT}\n\nYes.",
+    f"Yes\ufeff.\n\n{_OLD_FULL}",
+    *(f"My reply.\n\n{header}\n\nOld words.\n\n{_OLD_FULL}"
+      for header in _QUOTE_HEADERS.values()),
+], ids=["none", "in-quote", "bare-quote", "forward", "words-after", "in-a-line",
+        "no-blank-line", "quoted-line", "odd-space", *_QUOTE_HEADERS])
+@pytest.mark.parametrize("mode", ["template", "custom"])
+async def test_sg3d_a_wrong_match_never_drops_the_signature_of_now(
+        monkeypatch: pytest.MonkeyPatch, mode: str, body: str) -> None:
+    """In doubt an old form does not count. The mail then goes as before SG-3d.
+    A draft that holds an address, or three numbers close together, is such a
+    doubt. That is the price."""
+    _flag(monkeypatch, "*")
+    db = _Db("Jane, by hand", _edited(mode=mode))
+    sent = await _send(monkeypatch, db, body, None)
+    now = _NEW_FULL if mode == "template" else "Jane, by hand"
+    assert sent["body_text"].count(now) == 1
+    before = await _send(monkeypatch, _Db("Jane, by hand", _edited(
+        mode=mode, earlier_renders=None)), body, None)
+    assert (sent["body_text"], sent["body_html"]) == (before["body_text"], before["body_html"])
+
+
+def test_sg3d_the_digits_of_each_script_are_numbers() -> None:
+    zeros = "0\u0660\u06f0\u0966\u09e6\u0a66\u0ae6\u0b66\u0be6\u0c66\u0ce6\u0d66\u0e50\u0ed0\u0f20\u1040\u17e0\uff10"
+    for zero in map(ord, zeros):
+        for n in range(8):
+            assert sig._can_hold_a_quote(" ".join(chr(zero + n + k) for k in range(3))), hex(zero)
+        assert not sig._can_hold_a_quote(f"{chr(zero)}{chr(zero + 1)} {chr(zero + 9)}")
+
+
+@pytest.mark.parametrize("fields", [
+    {"name": "Ravi Kumar"},
+    # The full form has more lines, and the compact form is only the name.
+    {"name": "Ravi Kumar", "email": "ravi@acme.test", "website": "https://acme.test"},
+], ids=["name", "name-email-website"])
+async def test_sg3d_a_form_with_only_a_name_never_counts(
+        monkeypatch: pytest.MonkeyPatch, fields: dict[str, str]) -> None:
+    """A member ends a text with a name too, so a name is no sure signature.
+    The cost: an old draft with only that name gets the new signature under it."""
+    row = _edited(earlier_renders=[{"layout": "classic", "fields": fields}])
+    forms = await _forms(monkeypatch, row)
+    assert all("\n" in signature_text(f) for f in forms.earlier)
+    assert len(forms.earlier) == len(fields) // 3
+    for body in ("Thanks,\nRavi Kumar", "The man to ask is\nRavi Kumar", "Hi.\n\nRavi Kumar",
+                 "Attendees:\nAsha Rao\nRavi Kumar", "Please ask Ravi Kumar",
+                 "Thanks, Ravi Kumar", "Ravi Kumar will call.", "Ravi Kumar\nLee Park"):
+        assert drafting._signed_draft(forms, body, "new") == f"{body}\n\n{_NEW_FULL}"
+        assert not sig.html_holds_a_form(forms, f"<div>{body.replace(chr(10), '<br>')}</div>")
+
+
+_TWO = {"name": "Ravi Kumar", "title": "Lead"}
+
+
+@pytest.mark.parametrize("fields", [_TWO, _FIELDS], ids=["two", "four"])
+@pytest.mark.parametrize("kind", ["reply", "forward"])
+@pytest.mark.parametrize("mode", ["template", "custom"])
+async def test_sg3d_a_compact_form_of_two_fields_counts(
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str, fields: dict[str, str]) -> None:
+    """The renderer put its separator between the fields, so no member types
+    that line by accident. Each other condition holds for it too."""
+    old = {"layout": "classic", "fields": fields}
+    form, short = signature_render.render("compact", fields)
+    forms = await _forms(monkeypatch, _edited("short", mode=mode, earlier_renders=[old]),
+                         "Jane, by hand")
+    assert "\n" not in short and short in [signature_text(f) for f in forms.earlier]
+    for tail in ("", "\n\nOn Mon, Kim wrote:\n> Hi."):
+        body = f"Hi.\n\n{short}{tail}"
+        held = forms.for_body(kind, body)
+        text_, html = build_signed_bodies(held, body, None, above_quote=forms.rendered)
+        assert (text_, html.count(form)) == (body, 1)
+        assert strip_signature_text(held, body) == f"Hi.{tail}"
+        assert signature_text(forms.for_body(kind, body, spaced=True)) == short
+    assert sig.html_holds_a_form(forms, f"Hi.<br><br>{form}")
+    now = signature_text(forms.of(kind))
+    for body in (f"Thanks,\n{short}", f"Ask {short}", f"{short} will call.", f"Hi.\n\n{short}\n\nPS",
+                 f"{_HEADER}\n\nHi.\n\n{short}", f"Yes\ufeff.\n\n{short}"):
+        assert drafting._signed_draft(forms, body, kind) == f"{body}\n\n{now}"
+
+
+@pytest.mark.parametrize("layout", ["classic", "compact", "minimal"])
+async def test_sg3d_a_name_that_holds_the_separator_is_one_field(
+        monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    name = f"Ravi{signature_render._SEP}Kumar"
+    forms = await _forms(monkeypatch, _edited(
+        earlier_renders=[{"layout": layout, "fields": {"name": name}}]))
+    assert forms.earlier == ()
+    assert drafting._signed_draft(forms, f"Hi.\n\n{name}", "new") == (
+        f"Hi.\n\n{name}\n\n{_NEW_FULL}")
+
+
+def test_sg3d_the_renderer_says_where_it_joined_two_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    joins = signature_render.joins_values
+    assert joins("compact", _TWO) and not joins("compact", {"name": "Ravi", "email": "a@b.test"})
+    assert joins("classic", {"phone": "+91 98450 12345", "email": "a@b.test"})
+    assert not joins("classic", _TWO) and joins("minimal", {"title": "Lead", "company": "Contoso"})
+    # A later line with one value changes nothing.
+    assert joins("classic", {"phone": "+91 98450 12345", "email": "a@b.test", "website": "b.test"})
+    # A value that goes out for the size limit joins nothing.
+    links = {"name": "Ravi", "links": [{"label": x, "url": f"https://{x}.test"} for x in "ab"]}
+    assert joins("classic", links)
+    monkeypatch.setattr(signature_render, "MAX_HTML_BYTES",
+                        len(signature_render.render("classic", {"name": "Ravi"})[0]))
+    assert signature_render.render("classic", links)[1] == "Ravi"
+    assert not joins("classic", links)
+
+
+async def test_sg3d_an_attribution_above_the_last_quote_block_is_a_part_of_it(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    forms = await _forms(monkeypatch, _edited())
+    for line in ("Le lun. 3 mars 2026, Kim a \u00e9crit :",
+                 "Am 3. M\u00e4rz 2026 schrieb Kim\nvon Acme:",
+                 "Am Montag, dem 1.\nhat Kim <kim@acme.test>\ngeschrieben:",
+                 "\u200f\u0663 \u0645\u0627\u0631\u0633 Kim:\u200f"):
+        # The marks go for the test of a line, and not from the count of the text.
+        for word in ("Yes.", "Yes." + "\u200e" * 9):
+            body = f"{word}\n\n{_OLD_FULL}\n\n{line}\n> Hi."
+            assert drafting._signed_draft(forms, body, "reply") == body
+        # The digits of the attribution stand in the signature: a doubt.
+        glued = f"Yes.\n\n{_OLD_FULL}\nKim a \u00e9crit :\n> Hi."
+        assert _NEW_FULL in drafting._signed_draft(forms, glued, "reply")
+
+
+async def test_sg3d_the_last_copy_is_the_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The HTML swap and the strips take the copy that ends the new text."""
+    # A phone number in the first copy is a sign of a quote, so it has none.
+    fields = {k: _FIELDS[k] for k in ("name", "title", "company")}
+    earlier = [{"layout": "classic", "fields": fields}]
+    old = signature_render.render("classic", fields)[1]
+    for row, stored in ((_edited(earlier_renders=earlier), ""),
+                        (_edited(mode="custom", earlier_renders=earlier), "Jane, by hand")):
+        forms = await _forms(monkeypatch, row, stored)
+        body = f"I wrote last week:\n\n{old}\n\nIt still holds.\n\n{old}"
+        held = forms.for_body("new", body)
+        text_, html = build_signed_bodies(held, body, None, above_quote=forms.rendered)
+        assert text_ == body
+        assert html.count('role="presentation"') == 1
+        assert html.index("It still holds") < html.index('role="presentation"')
+        assert strip_signature_text(held, body) == (
+            f"I wrote last week:\n\n{old}\n\nIt still holds.")
+        assert drafting.held_form(forms, body) == held
+
+
+@pytest.mark.parametrize("layout", ["classic", "compact"])
+async def test_sg3d_each_writer_puts_a_blank_line_above_the_signature(
+        monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    """The rule asks for that line, so a draft of each writer counts. The text
+    can come back from Gmail or Outlook as HTML."""
+    old = signature_render.render(layout, _FIELDS)[0]
+    before = sig.SignatureForms("", old, rendered=True)
+    after = await _forms(monkeypatch, _edited())
+    quote = "On Mon, Kim wrote:\n> Hi."
+    for new in ("Hi Kim.", "Hi Kim.\nYes.\n", "Hi Kim.\n\n\n", ""):
+        for tail in ("", quote):
+            body = "\n\n".join(p for p in (new, tail) if p)
+            for kind in sig.SIGNATURE_KINDS:
+                text_ = drafting._signed_draft(before, body, kind)
+                assert drafting._signed_draft(after, text_, kind) == text_
+            # The note of a forward, a send, and the HTML that a provider keeps.
+            text_, html = build_signed_bodies(old, body, None, above_quote=True)
+            assert drafting._signed_draft(after, text_, "forward") == text_
+            exchange = '<div class="PlainText">' + text_.replace("\n", "<br>\n") + "</div>"
+            for live in (html, exchange):
+                read = draft_body.live_html_text(live)
+                assert signature_text(after.for_body("reply", read, spaced=True)) == (
+                    signature_text(old))
+            if not tail:
+                assert sig.html_holds_a_form(after, html)
+
+
+def _sg3d_texts() -> Iterator[tuple[str, str]]:
+    """Texts from parts that a mail can hold, in many orders. The second value
+    is the old form when it ends the new text under a blank line and no sign of a quote header is above, or
+    ``""``. A first copy of the old form holds a phone number of three groups,
+    and that is a sign too."""
+    plain = ["", "Hi.", "Thanks,", "I wrote last week:", "> Hi.", _OLD_FULL,
+             _OLD_SHORT, "Ravi Kumar", "On Mon, Kim wrote:\n> Hi.", *_NO_HEADERS]
+    quotes = ["", "On Mon, Kim wrote:\n> Hi.", f"On Mon, Kim wrote:\n{_OLD_FULL}",
+              f"{_HEADER}\n\nHi.\n\n{_OLD_SHORT}"]
+    for first, second, form, gap, last in itertools.product(
+            [*plain, *_QUOTE_HEADERS.values()], ["", "Old words."],
+            [_OLD_FULL, _OLD_SHORT, "Ravi Kumar"], ["\n\n", "\n", " "],
+            [*quotes, "Still true?", "PS: yes."]):
+        start = "\n\n".join(p for p in (first, second) if p)
+        body = "\n\n".join(p for p in (start + gap + form, last) if p)
+        yield body, form if (
+            form in (_OLD_FULL, _OLD_SHORT) and last in quotes and first in plain
+            and first not in (_OLD_FULL, _OLD_SHORT) and (gap == "\n\n" or not start)) else ""
+
+
+@pytest.mark.parametrize("kind", ["new", "reply"])
+@pytest.mark.parametrize("mode", ["template", "custom"])
+@pytest.mark.parametrize("pasted", [False, True], ids=["layout", "pasted"])
+async def test_sg3d_a_text_that_main_signs_is_signed_or_ends_with_the_old_form(
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str, pasted: bool) -> None:
+    """The forms with no earlier one sign as main. A pasted old form (SG-3e)
+    has one text, and a pasted name never counts."""
+    _pasted_flag(monkeypatch, "*")
+    old = [_OLD, {"layout": "classic", "fields": {"name": "Ravi Kumar"}}]
+    if pasted:
+        # The last one is a part of some texts, and it holds no contact fact.
+        old = [{"html": _PASTED}, {"html": "Old words.<br><br>Ravi Kumar"}, {"html": _OLD_SHORT}]
+    head = await _forms(monkeypatch, _edited(mode=mode, earlier_renders=old), "Jane, by hand")
+    main, kept = replace(head, earlier=()), 0
+    for body, shows_the_old_form in _sg3d_texts():
+        want = drafting._signed_draft(main, body, kind)
+        got = drafting._signed_draft(head, body, kind)
+        if pasted and shows_the_old_form != _OLD_FULL:
+            assert got == want, body
+        elif got != want:
+            assert got == body and shows_the_old_form, body
+            kept += 1
+        else:
+            # No plain draft pays for the doubts.
+            assert not shows_the_old_form or want == body, body
+    assert kept > 50
+
+
+async def test_sg3d_a_form_of_now_wins_unless_it_is_a_part_of_the_old_one(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # The member took lines away, so the text of now starts the old text.
+    part = {k: _FIELDS[k] for k in ("name", "title")}
+    forms = await _forms(monkeypatch, _edited(fields=part))
+    body = f"Hi.\n\n{_OLD_FULL}"
+    assert signature_text(forms.full) in _OLD_FULL
+    assert forms.for_body("new", body) == _OLD_HTML
+    # Each other text of now stays the one that counts.
+    forms = await _forms(monkeypatch, _edited())
+    both = f"Hi.\n\n{_NEW_FULL}\n\n{_OLD_FULL}"
+    assert signature_text(forms.for_body("new", both)) == _NEW_FULL
+
+
+async def test_sg3d_the_readers_of_a_text_know_the_old_signature(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The strips, the seals and the HTML of a Gmail draft."""
+    forms = await _forms(monkeypatch, _edited())
+    signed = f"Hi.\n\n{_OLD_FULL}"
+    for seal in (True, False):
+        assert drafting._fold_draft(
+            drafting.held_form(forms, signed, seal=seal), signed, seal=seal) == drafting._fold_draft(
+                "", "Hi.", seal=seal)
+    # The live text of Outlook has a blank line inside the signature. Only a
+    # live read looks for the words, as with a form of now.
+    wide = f"Hi.\n\n{_OLD_FULL.replace(chr(10), chr(10) * 2)}"
+    assert forms.for_body("new", wide) == forms.full
+    assert signature_text(forms.for_body("new", wide, spaced=True)) == _OLD_FULL
+    held = forms.for_body("new", wide, spaced=True)
+    assert build_signed_bodies(held, wide, None, above_quote=forms.rendered,
+                               spaced=True)[0] == wide
+    assert strip_signature_text(held, wide, spaced=True) == "Hi."
+    # Gmail wrote the text part again, and its HTML still holds the old form.
+    assert sig.html_holds_a_form(forms, f"<div>Hi.</div><br>{_OLD_HTML}")
+    quote = f'<div class="gmail_quote">On Mon, Jane wrote:{_OLD_HTML}</div>'
+    for html in ("<div>Hi.</div>", f"<div>Hi.</div>{quote}",
+                 f"<div>I wrote:</div><br>{_OLD_HTML}<div>Still true?</div>",
+                 f"<div>Hi.</div>{_OLD_HTML}",
+                 f"<div>Von: Jane</div><div>An: Kim</div><br>{_OLD_HTML}",
+                 f"<p>Von: Jane<div>An: Kim</div></p><br>{_OLD_HTML}"):
+        assert not sig.html_holds_a_form(forms, html)
+
+
+async def test_sg3d_the_old_form_in_a_quote_never_takes_the_html(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``custom`` mailbox now, and a live text of Outlook. The new text holds
+    the old form with other line ends, and the quote holds its exact bytes."""
+    forms = await _forms(monkeypatch, _edited(mode="custom"), "Jane, by hand")
+    wide = _OLD_FULL.replace("\n", "\n\n")
+    body = f"Hi.\n\n{wide}\n\nOn Mon, Jane wrote:\n{_OLD_FULL}"
+    held = forms.for_body("new", body, spaced=True)
+    assert signature_text(held) == _OLD_FULL
+    text_, html = build_signed_bodies(
+        held, body, None, above_quote=forms.rendered, spaced=True)
+    assert text_ == body
+    assert html.index('role="presentation"') < html.index("Jane wrote")
+
+
+async def test_sg3d_the_forms_of_a_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both forms of each entry, the longest first, and none that is of now.
+    A list that does not read gives none, so a send never fails on it."""
+    forms = await _forms(monkeypatch, _edited())
+    assert [signature_text(f) for f in forms.earlier] == sorted(
+        (_OLD_FULL, _OLD_SHORT), key=len, reverse=True)
+    more = {"layout": "minimal", "fields": {**_FIELDS, "company": "Contoso Limited"}}
+    two = await _forms(monkeypatch, _edited(earlier_renders=[_OLD, more]))
+    seen = [signature_text(f) for f in two.earlier]
+    assert len(seen) == 4 and seen == sorted(seen, key=len, reverse=True)
+    assert not set(forms.earlier) & set(forms.held())
+    as_text = await _forms(monkeypatch, _edited(earlier_renders=json.dumps([_OLD])))
+    assert as_text == forms
+    for bad in (None, [], "x", {}, ["x"], [{"layout": "gone", "fields": {}}],
+                [{"html": "<p>x</p>"}], [{"layout": "classic", "fields": {}}],
+                [{"layout": "classic", "fields": _NEW}]):
+        assert (await _forms(monkeypatch, _edited(earlier_renders=bad))).earlier == ()
+    # The mode ``custom`` keeps the signature that the member pasted.
+    custom = await _forms(monkeypatch, _edited(mode="custom"), "Jane, by hand")
+    assert (custom.full, custom.rendered) == ("Jane, by hand", False)
+    assert custom.earlier == forms.earlier
+
+
+async def test_sg3d_with_the_flag_off_and_with_no_row_nothing_changes(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    body = f"Hi.\n\n{_OLD_FULL}"
+    for flag, row in (("", _edited()), ("*", None)):
+        _flag(monkeypatch, flag)
+        sent = await _send(monkeypatch, _Db("<p>Jane</p>", row), body, None)
+        assert (sent["body_text"], sent["body_html"]) == build_signed_bodies(
+            "<p>Jane</p>", body, None)
+
+
+# ── 14. SG-3e: a text from before an edit of a PASTED signature ─────────────
+
+_TENANT, _ELSE = (f"{n * 8}-1111-4111-8111-111111111111" for n in "12")
+
+
+@pytest.mark.parametrize("kind", sig.SIGNATURE_KINDS)
+@pytest.mark.parametrize("mode", ["custom", "template"])
+async def test_sg3e_a_send_keeps_the_old_pasted_signature_and_its_html(
+        monkeypatch: pytest.MonkeyPatch, mode: str, kind: str) -> None:
+    assert signature_text(_PASTED) == _OLD_FULL
+    _flag(monkeypatch, "*")
+    body = f"Hi Kim.\n\n{_OLD_FULL}\n\nOn Mon, Kim wrote:\n> Hi."
+    row = _edited(mode=mode, earlier_renders=[{"html": _PASTED}])
+    signed = {}
+    for value in ("", "*"):
+        _pasted_flag(monkeypatch, value)
+        signed[value] = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", row), body, None, kind)
+    assert signed["*"]["body_text"] == body
+    assert signed["*"]["body_html"].count(_PASTED) == 1
+    assert "by hand" not in signed["*"]["body_html"] and "Director" not in signed["*"]["body_html"]
+    assert signed["*"]["body_html"].index(_PASTED) < signed["*"]["body_html"].index("Kim wrote")
+    # Off, the mail is the one of a row that holds no pasted entry.
+    none = _edited(mode=mode, earlier_renders=None)
+    want = await _send(monkeypatch, _Db("<p>Jane, by hand</p>", none), body, None, kind)
+    assert signed[""] == want and want["body_text"] != body
+
+
+@pytest.mark.parametrize(("templates", "custom", "on"), [
+    ("*", "*", True), ("*", _TENANT, True), ("", "*", False), ("*", "", False),
+    ("*", _ELSE, False), (_ELSE, "*", False),
+])
+async def test_sg3e_the_flag_needs_the_flag_of_the_layouts_too(
+        monkeypatch: pytest.MonkeyPatch, templates: str, custom: str, on: bool) -> None:
+    _flag(monkeypatch, templates)
+    _pasted_flag(monkeypatch, custom)
+    token = bind_tenant(_TENANT)
+    try:
+        assert sig.earlier_custom_on() is on
+        db = _Db("New", _edited(mode="custom", earlier_renders=[{"html": _PASTED}]))
+        assert (await sig.signature_forms(db, _ACC)).earlier == ((_PASTED,) if on else ())
+        # The flag adds no query.
+        assert len(db.sql) == (2 if templates == "*" else 1)
+    finally:
+        release_tenant(token)
+
+
+async def test_sg3e_an_old_entry_gets_the_clean_of_a_save(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signature from before SG-1 was never cleaned."""
+    _pasted_flag(monkeypatch, "*")
+    bad = ('<p onclick="x()">Jane Doe</p><script>steal()</script><p>Lead 98450 1'
+           '<img src="http://img.acme.test/a.png"><a href="javascript:x()">Site</a></p>')
+    forms = await _forms(monkeypatch, _edited(mode="custom", earlier_renders=[{"html": bad}]))
+    [old] = forms.earlier
+    assert old == sig.clean_signature_html(bad) != bad
+    for word in ("onclick", "script", "http:", "javascript"):
+        assert word not in old
+    # Plain text stays, and the send escapes it.
+    forms = await _forms(monkeypatch, _edited(
+        mode="custom", earlier_renders=[{"html": "Jane & Co\nLead 98450 1"}]))
+    assert forms.earlier == ("Jane & Co\nLead 98450 1",)
+
+
+@pytest.mark.parametrize("entry", [
+    {"html": None}, {"html": 3}, {"html": ""}, {"html": "<b>Jane Doe</b>"}, {"html": "Jane | Lead"},
+    {"html": f"Jane{signature_render._SEP}Lead"}, {"html": '<img src="https://x.test/a.png">'},
+    # The text of the signature of now finds the signature of now.
+    {"html": "<i>New</i><br>Lead 98450 1"},
+    # No contact fact in the text: a member types these lines too.
+    {"html": "<p>Best regards,</p><p>Ravi Kumar</p>"},
+    {"html": '<img src="https://x.test/7.png">Best regards,<br>Ravi Kumar'},
+    {"html": 'Ravi Kumar<br><a href="https://contoso.com/7">My site</a>'},
+    {"html": "Ravi Kumar<br>Lead"}, {"html": "Dr. Ravi Kumar, Ph.D.<br>Lead, etc."},
+])
+async def test_sg3e_an_entry_that_never_counts(
+        monkeypatch: pytest.MonkeyPatch, entry: dict[str, Any]) -> None:
+    _pasted_flag(monkeypatch, "*")
+    row = _edited(mode="custom", earlier_renders=[entry])
+    assert (await _forms(monkeypatch, row, "New<br>Lead 98450 1")).earlier == ()
+
+
+@pytest.mark.parametrize("line", [
+    "98450 1", "9-8.4(5)0/+1", "+91\u00a098450\t12345", "\u0967\u0968\u0969\u0967\u0968\u0969",
+    "98450\u201112345", "98\u201045\u201301\u201223", "24.12.2026", "ravi@contoso", "@ravi", "www.contoso", "WWW.CONTOSO", "(www.contoso.com)",
+    "HTTPS://CONTOSO", "See http://x-y.co.in, please",
+])
+async def test_sg3e_a_contact_fact_in_the_text_makes_an_old_one_count(
+        monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    _pasted_flag(monkeypatch, "*")
+    form = f"Ravi Kumar<br>{line}"
+    row = _edited(mode="custom", earlier_renders=[{"html": form}])
+    forms = await _forms(monkeypatch, row, "New")
+    assert forms.earlier == (form,)
+    body = f"Yes.\n\nRavi Kumar\n{line}"
+    assert drafting._signed_draft(forms, body, "reply") == body
+
+
+@pytest.mark.parametrize("line", [
+    "v.kumar", "Dt.sales", "Dr.med", "m.tech", "contoso.com", "mail.contoso.com/ravi",
+    "Acme 360", "Ravi 24x7", "98450", "98450<br>12345", "9845x0123", "98,45,01", "awww.nice",
+    "www.", "http://", "https",
+])
+async def test_sg3e_a_line_that_a_member_also_types_is_no_contact_fact(
+        monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+    _pasted_flag(monkeypatch, "*")
+    row = _edited(mode="custom", earlier_renders=[{"html": f"Best regards,<br>{line}"}])
+    forms = await _forms(monkeypatch, row, "New")
+    assert forms.earlier == ()
+    body = "Yes.\n\nBest regards,\n" + line.replace("<br>", "\n")
+    assert drafting._signed_draft(forms, body, "reply") == f"{body}\n\nNew"
+
+
+async def test_sg3e_a_markup_that_does_not_parse_never_stops_a_send(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_html: str) -> str:
+        raise AssertionError("bad markup")
+
+    _pasted_flag(monkeypatch, "*")
+    monkeypatch.setattr(sig, "clean_signature_html", broken)
+    row = _edited(mode="custom", earlier_renders=[{"html": _PASTED}])
+    assert (await _forms(monkeypatch, row, "New")).earlier == ()
+
+
+def test_sg3e_each_writer_of_the_pasted_signature_calls_the_seam() -> None:
+    """A file with SQL that sets ``email_assistant_settings.signature`` calls
+    ``keep_pasted``. Else an old draft gets a second signature.
+    The scan reads string literals, as the fence of the settings table does."""
+    writes = re.compile(r"(?:INSERT INTO email_assistant_settings \([^)]*\bsignature\b"
+                        r"|UPDATE email_assistant_settings\b.*\bsignature =)")
+    found = []
+    for path in _product_files():
+        source = path.read_text(encoding="utf-8-sig")
+        if "email_assistant_settings" in source and any(
+                isinstance(n, ast.Constant) and isinstance(n.value, str)
+                and writes.search(" ".join(n.value.split())) for n in ast.walk(ast.parse(source))):
+            found.append(path.name)
+            assert "await keep_pasted(" in source, path
+    assert found == ["assistant.py"]

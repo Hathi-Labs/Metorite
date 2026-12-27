@@ -1,0 +1,81 @@
+{
+  "studio": 1,
+  "id": "recruiting",
+  "name": "Hiring",
+  "purpose": "Track each candidate of each opening from the first contact to the joining day, with interview notes and a score.",
+  "team": "people",
+  "objects": [
+    {
+      "name": "opening",
+      "label": "Opening",
+      "fields": [
+        {"key": "title", "type": "text", "label": "Job title", "required": true, "hot": true},
+        {"key": "team", "type": "text", "label": "Team"},
+        {"key": "location", "type": "text", "label": "Location"},
+        {"key": "status", "type": "select", "label": "Status", "options": ["open", "on hold", "closed"]},
+        {"key": "seats", "type": "number", "label": "Seats"},
+        {"key": "target_date", "type": "date", "label": "Fill by"},
+        {"key": "files", "type": "file", "label": "Job description", "many": true}
+      ]
+    },
+    {
+      "name": "candidate",
+      "label": "Candidate",
+      "fields": [
+        {"key": "name", "type": "text", "label": "Name", "required": true, "hot": true},
+        {"key": "email", "type": "email", "label": "Email"},
+        {"key": "phone", "type": "phone", "label": "Phone"},
+        {"key": "opening", "type": "relation", "label": "Opening", "to": "opening"},
+        {"key": "source", "type": "select", "label": "Source", "options": ["referral", "job board", "website", "agency", "walk-in", "other"]},
+        {"key": "owner", "type": "person", "label": "Owner"},
+        {"key": "owner_name", "type": "text", "label": "Name of the owner"},
+        {"key": "stage", "type": "select", "label": "Stage", "options": ["applied", "screen", "interview", "offer", "hired", "rejected"]},
+        {"key": "stage_since", "type": "datetime", "label": "In this stage since"},
+        {"key": "joining_date", "type": "date", "label": "Joining date"},
+        {"key": "added_by", "type": "text", "label": "Added by"},
+        {"key": "added_by_email", "type": "email", "label": "Email of the member who added it"},
+        {"key": "added_at", "type": "datetime", "label": "Added at"},
+        {"key": "resume", "type": "file", "label": "Resume", "many": true},
+        {"key": "notes", "type": "relation", "label": "Interview notes and decisions", "to": "candidate_note", "lines": "candidate"}
+      ]
+    },
+    {
+      "name": "candidate_note",
+      "label": "Interview note or decision",
+      "fields": [
+        {"key": "candidate", "type": "relation", "label": "Candidate", "to": "candidate", "hot": true},
+        {"key": "kind", "type": "select", "label": "Kind", "options": ["interview", "offer", "rejection"]},
+        {"key": "day", "type": "date", "label": "Day"},
+        {"key": "interviewer", "type": "text", "label": "Interviewer"},
+        {"key": "score", "type": "rating", "label": "Score", "min": 1, "max": 5},
+        {"key": "recommendation", "type": "select", "label": "Recommendation", "options": ["strong yes", "yes", "no", "strong no"]},
+        {"key": "amount", "type": "money", "label": "Offer amount for a year"},
+        {"key": "joining_date", "type": "date", "label": "Joining date of the offer"},
+        {"key": "body", "type": "longText", "label": "Text"},
+        {"key": "author", "type": "text", "label": "Written by"},
+        {"key": "author_email", "type": "email", "label": "Email of the writer"},
+        {"key": "written_at", "type": "datetime", "label": "Written at"},
+        {"key": "position", "type": "number", "label": "Order"}
+      ]
+    }
+  ],
+  "actions": [
+    {"id": "find_candidates", "uses": "object:candidate.list"},
+    {"id": "candidate_get", "uses": "object:candidate.get"},
+    {"id": "candidate_create", "uses": "object:candidate.create"},
+    {"id": "candidate_update", "uses": "object:candidate.update"},
+    {"id": "find_openings", "uses": "object:opening.list"},
+    {"id": "opening_get", "uses": "object:opening.get"},
+    {"id": "opening_create", "uses": "object:opening.create"},
+    {"id": "opening_update", "uses": "object:opening.update"},
+    {"id": "find_notes", "uses": "object:candidate_note.list"}
+  ],
+  "views": [
+    {"id": "main", "block": "code", "screen": "candidates"}
+  ],
+  "skill": {
+    "description": "Use for hiring: find a candidate, and see the opening, the stage, the owner and the joining date.",
+    "instructions": "Find candidates only. The opening of a candidate is a record id, so find the opening for its title. To add or move a candidate, or to write an interview note, an offer or a rejection, tell the member to open the Hiring app. Never read or tell an interview score, an offer amount or a rejection reason in the chat: the member reads those on the page of the candidate. Never say that a message, an offer or a rejection was sent to a candidate: the app sends no mail.",
+    "actions": ["find_candidates", "find_openings"]
+  }
+}

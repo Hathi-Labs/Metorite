@@ -3,7 +3,7 @@
 The defect. ``POST /integrations/configure`` took ANY key of the shape
 ``[A-Z][A-Z0-9_]+``. It set ``os.environ``, appended to the env file of the box
 (``/opt/acb/app/.env``, the ``EnvironmentFile`` of ``acb-gateway.service``,
-``acb-backup.service`` and ``acb-whatsapp-bridge.service``) and cleared the
+``acb-backup.service`` and the WhatsApp bridge of that time) and cleared the
 settings cache. ``acb_auth`` promotes an org admin with
 ``admin:settings:manage`` to EXECUTIVE, so a customer admin could set
 ``GATEWAY_SESSION_SECRET`` or ``DATABASE_URL`` for every organization, and it
@@ -1042,7 +1042,7 @@ class TestTheByokGateOnGithubToken:
 # Round 1, decision 6. Each literal env name that the code reads must be on
 # the deny list or in the built-in allowlist. The sources are Python
 # (`os.getenv`, `os.environ.get`, `os.environ[...]` and the `_env*` helpers),
-# Go (`os.Getenv` and the bridge's `env*` helpers), TypeScript
+# Go (`os.Getenv` and the `env*` helpers), TypeScript
 # (`process.env.X`), `${X}` in `infra/docker-compose*.yml`, and the variables
 # of the bash scripts that a unit with `EnvironmentFile=` runs.
 
@@ -1051,7 +1051,8 @@ _PY_READ = re.compile(
     r"""|\bgetenv|\benviron\.get|\b_?env(?:_[a-z]+)?)\(\s*["']([A-Za-z_][A-Za-z0-9_]*)["']"""
     r"""|os\.environ\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]"""
 )
-_GO_READ = re.compile(r"""(?:os\.Getenv|os\.LookupEnv|\benv[A-Za-z]*)\(\s*"([A-Za-z_][A-Za-z0-9_]*)\"""")
+#: `getenv(` is the injected `os.Getenv` of apps/services/wa_group_trial/config.go.
+_GO_READ = re.compile(r"""(?:os\.Getenv|os\.LookupEnv|\bgetenv|\benv[A-Za-z]*)\(\s*"([A-Za-z_][A-Za-z0-9_]*)\"""")
 _TS_READ = re.compile(
     r"""process\.env\.([A-Za-z_][A-Za-z0-9_]*)|process\.env\[\s*["']([A-Za-z_][A-Za-z0-9_]*)["']\s*\]"""
 )
@@ -1132,10 +1133,10 @@ class TestEveryEnvReadIsSorted:
         for name, source in [
             ("BACKUP_REMOTE", "scripts/backup_db.sh"),
             ("KEEP_DAILY", "scripts/backup_db.sh"),
-            ("GO", "scripts/vps_apply.sh"),
+            ("LOCAL_DIAR", "scripts/vps_apply.sh"),
             ("V1_ALLOW_CALLER_ENDPOINT_OVERRIDE", "apps/services/gateway/gateway/routes/v1_compat.py"),
             ("LIVE_ASR_URL", "infra/docker-compose.yml"),
-            ("WHATSAPP_BRIDGE_SECRET", "apps/services/whatsapp_bridge/"),
+            ("WA_GROUP_TRIAL_SECRET", "apps/services/wa_group_trial/"),
             ("AUTH_MICROSOFT_ENTRA_ID_TENANT", "workbench/control_plane/src/auth.ts"),
             ("NATIVE_TOOL_IDLE_TIMEOUT_SECONDS", "apps/services/orchestrator/orchestrator/watchdog.py"),
         ]:

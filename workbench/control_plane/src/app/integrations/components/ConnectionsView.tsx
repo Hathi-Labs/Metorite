@@ -29,9 +29,13 @@
  * the browser goes there. The gateway sends the browser back to
  * `?mcp_connected=` or `?mcp_connect_error=`, and this view shows a toast and
  * clears the query.
+ *
+ * WS-20 WA-C4b: a company WhatsApp number whose sign-in Meta refused offers
+ * "Connect again", which opens `WhatsAppReconnectDialog` with one token field.
  */
 
 import { useRouter, useSearchParams } from "next/navigation";
+import { usesOwnApp } from "../lib/catalog";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAccess } from "@/components/AccessProvider";
@@ -47,14 +51,19 @@ import * as api from "../lib/api";
 import { useGrantRefusal } from "../lib/grantRefusal";
 import {
   appPills,
+  companyNumberCopy,
+  companyNumberToReconnect,
   connectDialogCopy,
   consentReturn,
+  GRANT_REFUSED,
   disconnectCopy,
   disconnectFailure,
   filterConnections,
   heldSwitches,
+  keyPanelService,
   mcpConnect,
   mcpName,
+  numberAgainNote,
   serverToOpen,
   OWN_APP_NEEDED,
   ownClientBody,
@@ -93,10 +102,12 @@ import ApiKeysView, { BOOKS_STATUS_KEY } from "./ApiKeysView";
 import CalendarConnectionsGroup from "./CalendarConnectionsGroup";
 import ConnectionList from "./ConnectionList";
 import ConnectionSheet from "./ConnectionSheet";
+import WhatsAppReconnectDialog from "./WhatsAppReconnectDialog";
 import WhoCanUseDialog, { AccessNotice, UnmatchedRules, WhoCanUseRow } from "./WhoCanUse";
 import { viewHref } from "../lib/views";
 import { hasUsersList, usersKey, usersStatus } from "../lib/usedBy";
 import { productName } from "@/lib/brand";
+import { needsKey } from "@/lib/shell/needs";
 import { mcpBriefKey, mcpUseKey, panelRead } from "../lib/mcpUse";
 
 export const CONNECTIONS_KEY = "integrations:connections";
@@ -118,15 +129,24 @@ export function refreshConnectionsList(): void {
 export default function ConnectionsView({
   canManage,
   catalog = false,
+  shellWaits = false,
   guideOn = false,
   onLinkReconnect,
   onAddOffice,
+  onOpenKey,
+  onAddApi,
 }: {
   canManage: boolean;
+  /** INT-SHAPE rung 2: a key row opens the key panel of its service. The page passes it with the catalog on. */
+  onOpenKey?: (service: string) => void;
+  /** Open the form of an API that the catalog does not hold. */
+  onAddApi?: () => void;
   /** LCJ-6: the page opens the pairing dialog for another office, while the link flag is on. */
   onAddOffice?: (name: string) => void;
   /** INT-UX: the page passes the shell switch. With it, Browse is the home. */
   catalog?: boolean;
+  /** INT-SHAPE: the shell read did not answer yet, so `catalog` is not known. */
+  shellWaits?: boolean;
   /** LCJ-5: the connect guide is on (`connect_guide` and `link_connectors`). */
   guideOn?: boolean;
   /** LCJ-5: "Connect again" of a link row. The page opens the guide dialog on the code step. */
@@ -152,6 +172,9 @@ export default function ConnectionsView({
   }, [res.data]);
   // IN-8c: the dialog of a consent, and the start that it runs.
   const [askingConnect, setAskingConnect] = useState(false);
+  // INT-SHAPE: a card or a row asked for the sign-in, so only the dialog opens. A panel that
+  // mounts in the same frame marks the dialog `aria-hidden`, and a screen reader loses it.
+  const [signInOnly, setSignInOnly] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   // IN-8e: the company's own client. `null` while the gateway serves no form.
@@ -161,6 +184,8 @@ export default function ConnectionsView({
   const { access } = useAccess();
   const grantRefusal = useGrantRefusal();
   const searchParams = useSearchParams();
+  // WS-20 WA-C4b: the company number whose token dialog is open.
+  const [numberAgain, setNumberAgain] = useState<Connection | null>(null);
   const returned = useRef(false);
   const [returnCard, setReturnCard] = useState<ResultCard | null>(null);
 
@@ -187,8 +212,10 @@ export default function ConnectionsView({
       setReturnCard(connectResultCard(mcpCardProvider(server), { label: entry?.label }));
     }
     invalidateConnections();
-    router.replace(viewHref("connections", {}, catalog), { scroll: false });
-  }, [searchParams, router, toast, loadedRows, catalog]);
+    // INT-SHAPE: name the view always. `catalog` reads false until the shell read
+    // answers, and the bare address would then become Browse and drop the panel.
+    router.replace(viewHref("connections", {}, true), { scroll: false });
+  }, [searchParams, router, toast, loadedRows]);
 
   // INT-UX: the server that a catalog card names, once per address, and only
   // when the list holds it. CSY-12: the bell row of a server that stopped
@@ -198,6 +225,8 @@ export default function ConnectionsView({
   useEffect(() => {
     const target = serverToOpen(searchParams, loadedRows, catalog, canManage);
     if (!target) return;
+    // The shell read says if the catalog is on. A sign-in waits for it, so a slow read does not drop the ask.
+    if (shellWaits && searchParams.get("signin") === "1") return;
     const key = searchParams.toString();
     if (opened.current === key) return;
     opened.current = key;
@@ -206,10 +235,10 @@ export default function ConnectionsView({
     if (signIn) {
       void askConnect(name, searchParams.get("own") === "1");
     }
-    router.replace(viewHref("connections", {}, catalog), { scroll: false });
+    router.replace(viewHref("connections", {}, true), { scroll: false });
     // `askConnect` changes on each render. The key holds the one ask.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, router, loadedRows, catalog, canManage]);
+  }, [searchParams, router, loadedRows, catalog, canManage, shellWaits]);
 
   // INT-RECON (task 5232): "Connect again" of a T1 API starts the sign-in that
   // "Connect an API" starts. Salesforce has a form, so its dialog opens.
@@ -305,6 +334,26 @@ export default function ConnectionsView({
    */
   function refusedText(err: unknown, fallback = "The request failed."): string {
     return grantRefusal(err) ?? (err instanceof Error ? err.message : fallback);
+  }
+
+  /** WS-20 WA-C4b: save the new token. Null when it worked, else the words of the refusal. */
+  async function reconnectNumber(row: Connection, token: string): Promise<string | null> {
+    const id = companyNumberToReconnect(row, access);
+    if (!id) return GRANT_REFUSED;
+    try {
+      await api.reconnectCompanyNumber(id, token);
+    } catch (err) {
+      return refusedText(err);
+    }
+    toast.show({
+      key: "integrations-number-reconnect",
+      variant: "success",
+      title: companyNumberCopy(rowLabel(row)).done,
+    });
+    invalidateConnections();
+    // The bell row of the number goes away at once, not at the next poll.
+    invalidate(needsKey());
+    return null;
   }
 
   async function disconnect() {
@@ -452,11 +501,13 @@ export default function ConnectionsView({
     name: string | null = open ? mcpName(open) : null,
     ownFirst: boolean = false,
   ) {
+    const openName = open ? mcpName(open) : null;
     setConnectError(null);
     setOwnForm(null);
     setOwnInput({ clientId: "", secret: "" });
     setOwnOpen(false);
     setAskingConnect(true);
+    setSignInOnly(name !== openName);
     if (!name) return;
     const form = await api.getMcpOAuthClient(name).catch(() => null);
     setOwnForm(form);
@@ -514,8 +565,10 @@ export default function ConnectionsView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {all.length > 0 && (
-        <>
+      {/* INT-SHAPE: a filter shows only when it can narrow the list. "All" and
+          one choice give the same rows. */}
+      <>
+        {appPills(all).length > 2 ? (
           <FilterPills
             items={appPills(all)}
             activeId={app}
@@ -524,13 +577,15 @@ export default function ConnectionsView({
               setStatus("all");
             }}
           />
+        ) : null}
+        {statusPills(all, app).length > 2 || status !== "all" ? (
           <FilterPills
             items={statusPills(all, app)}
             activeId={status}
             onChange={(id) => setStatus(id as StatusFilter)}
           />
-        </>
-      )}
+        ) : null}
+      </>
       {/* WS-54 GH-3: GitHub sends the browser back here after the install. */}
       <GitHubAppReturn onConnected={invalidateConnections} />
       {/* API-5: Zoho sends the browser back here after the Books consent. */}
@@ -564,7 +619,20 @@ export default function ConnectionsView({
         reconnecting={reconnecting}
         guideOn={guideOn}
         onLinkReconnect={onLinkReconnect}
-        onOpen={setOpenId}
+        onMcpReconnect={(row) => {
+          const name = mcpName(row);
+          if (!name) return;
+          setOpenId(row.id);
+          void askConnect(name, usesOwnApp(name));
+        }}
+        numberToReconnect={(row) => companyNumberToReconnect(row, access)}
+        onNumberReconnect={setNumberAgain}
+        onOpen={(id) => {
+          const row = all.find((r) => r.id === id);
+          const service = row && onOpenKey ? keyPanelService(row) : null;
+          if (service && onOpenKey) onOpenKey(service);
+          else setOpenId(id);
+        }}
         onClearFilters={() => {
           setApp("all");
           setStatus("all");
@@ -624,7 +692,7 @@ export default function ConnectionsView({
           ) : null}
         </ConfirmDialog>
       )}
-      {open && (
+      {open && !(signInOnly && askingConnect && connectCopy) && (
         <ConnectionSheet
           row={open}
           canManage={canManage}
@@ -632,7 +700,7 @@ export default function ConnectionsView({
           busy={busy}
           testing={testing}
           onClose={() => {
-            if (confirming || askingConnect) return;
+            if (confirming || askingConnect || numberAgain) return;
             setOpenId(null);
           }}
           // INT-UX: the bare address is Browse with the catalog on, so a row link stays here.
@@ -653,9 +721,19 @@ export default function ConnectionsView({
           connecting={connecting}
           onApiReconnect={() => void reconnectApi(open.provider)}
           reconnecting={reconnecting === open.provider}
+          onNumberReconnect={companyNumberToReconnect(open, access) ? () => setNumberAgain(open) : undefined}
+          numberNote={numberAgainNote(open, access)}
           onAddOffice={onAddOffice ? () => onAddOffice(mcpName(open) ?? open.label) : undefined}
         />
       )}
+      {/* Mounted only while open, so the token leaves the state on close. */}
+      {numberAgain ? (
+        <WhatsAppReconnectDialog
+          name={rowLabel(numberAgain)}
+          onSave={(token) => reconnectNumber(numberAgain, token)}
+          onClose={() => setNumberAgain(null)}
+        />
+      ) : null}
       {/* The dialog waits for the status, so its row never reads "Connect" first. */}
       {apiAgain && (books.data !== undefined || books.error) ? (
         <ConnectApiModal
@@ -667,7 +745,8 @@ export default function ConnectionsView({
           }}
           onCustom={() => {
             setApiAgain(null);
-            router.push(viewHref("keys", {}, catalog), { scroll: false });
+            if (onAddApi) onAddApi();
+            else router.push(viewHref("keys", {}, catalog), { scroll: false });
           }}
         />
       ) : null}
@@ -686,6 +765,7 @@ export default function ConnectionsView({
             if (connecting) return;
             setAskingConnect(false);
             setConnectError(null);
+            if (signInOnly) setOpenId(null);
           }}
         >
           {ownForm ? (

@@ -302,10 +302,11 @@ def test_the_first_acts_are_pinned():
 
 
 def test_status_editing_and_template_apply_stay_off():
-    """The chat client holds guards that these routes lack (PST-4, the
-    preview counts, the copy_from check), the status-set read names projects
-    with no visibility check, and EA3-53 asks a template write for a
-    preview. The registration slice (MCP-G24b) decides each one again."""
+    """The chat client holds guards that these routes lack (PST-4 and the
+    preview counts), and EA3-53 asks a template write for a preview. The
+    status-set routes check ``copy_from`` and mask a hidden project since
+    tasks 3885 and 6484. The registration slice (MCP-G24b) decides each one
+    again."""
     want = {
         ("POST", "/projects/nodes/{project_id}/statuses"): p.STATUS_GUARD,
         ("PATCH", "/projects/statuses/{status_id}"): p.STATUS_GUARD,

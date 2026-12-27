@@ -205,7 +205,7 @@ def _wire_real_run(monkeypatch, spy: _Spy, compose: Any) -> None:
     for name, value in (
         ("_tenant_session", spy.session),
         ("_assert_account_owner", AsyncMock()),
-        ("_load_assistant_about", AsyncMock(return_value=("", ""))),
+        ("_load_assistant_about", AsyncMock(return_value=("", drafting._NO_FORMS))),
         ("resolve_self", AsyncMock(return_value=SelfIdentity())),
         ("_llm_compose_assist", compose),
     ):
@@ -648,7 +648,7 @@ def _wire(monkeypatch, *, order: list[str]) -> None:
         ("_tenant_session", bind_db(AsyncMock())),
         ("_assert_account_owner", AsyncMock()),
         ("_build_reply_context", AsyncMock(return_value=dict(_CTX))),
-        ("_load_assistant_about", AsyncMock(return_value=("", ""))),
+        ("_load_assistant_about", AsyncMock(return_value=("", drafting._NO_FORMS))),
         ("_agent_draft_reply", _agent_draft),
         ("_llm_compose_assist", _compose),
         ("_store_ai_draft", AsyncMock()),
@@ -812,7 +812,7 @@ def _phased_world(monkeypatch, *, hang: str = "", stored_body: str = "",
     for name, value in (
         ("_tenant_session", w.session),
         ("_assert_account_owner", step("owner")),
-        ("_load_assistant_about", step("about", ("About me", "Sig"))),
+        ("_load_assistant_about", step("about", ("About me", drafting.SignatureForms(stored="Sig", full="Sig")))),
         ("_reply_target", step("target", target)),
         ("resolve_self", step("self", SelfIdentity(
             address="me@a.test", label="Me",
@@ -1120,7 +1120,7 @@ def test_the_other_callers_of_the_hydrate_keep_their_arguments() -> None:
     import inspect
     import re
 
-    from gateway.routes.email.automation import actions, followups
+    from gateway.routes.email.automation import actions, followups, rule_draft
 
     assert list(inspect.signature(core.hydrate_message_body).parameters) == [
         "db", "message_id", "user_email"]
@@ -1128,16 +1128,20 @@ def test_the_other_callers_of_the_hydrate_keep_their_arguments() -> None:
     def flat(fn: Any) -> str:
         return re.sub(r"\s+", "", inspect.getsource(fn))
 
-    assert "hydrate_message_body(db,str(message_id),user_email)" in flat(
-        actions._apply_rule_actions)
+    assert "hydrate_message_body(db,at.message_id,at.user_email)" in flat(
+        rule_draft.base_reply_context)
     # EM-T4a-3 item 4: the scan holds no session across the provider, so it
     # runs the split form, with the same message and the same member.
     assert "BodyFetch.load(db,str(r.last_message_id),scan.user_id)" in flat(
         followups._full_body)
     assert "fetch.fetch(bound_s=BODY_FETCH_TIMEOUT_S)" in flat(
         followups._full_body)
-    assert "_build_reply_context(db,account_id,str(message_id),user_email)" in flat(
-        actions._apply_rule_actions)
+    assert "_build_reply_context(db,self.account_id,self.message_id,self.user_email,)" in flat(
+        actions._OneBlockDraft.context)
+    # PR 4b: the rules job holds no session across the provider either.
+    assert "phased=parts" in flat(rule_draft.SplitDraft.context)
+    assert "fetch_and_embed(bound_s=BODY_FETCH_TIMEOUT_S)" in flat(
+        rule_draft.SplitDraft.context)
 
 
 # ── B3: no draft without the owner check and the target row ────────────────

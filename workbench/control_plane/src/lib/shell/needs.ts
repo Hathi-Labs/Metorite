@@ -164,6 +164,15 @@ export const NEEDS_APP_HREF: Readonly<Record<NeedsApp, string>> = {
 };
 
 /**
+ * WS-20 WA-C4b: the rows of the source `whatsapp_numbers`. They share the kind
+ * and the app of the `integrations` source, and that source has a count of its
+ * own. So `countsByApp` leaves them out, as it leaves out each source that is
+ * not in `NEEDS_SOURCE_APP`. The bell still shows and counts them.
+ */
+export const isWhatsAppNumberRow = (item: Pick<NeedsItem, "id">): boolean =>
+  item.id.startsWith("whatsapp:reauth:");
+
+/**
  * How many rows need the member in each app, by `total` semantics: the
  * source's rows before the feed's cut, less the rows an act took off.
  *
@@ -183,7 +192,7 @@ export function countsByApp(
     if (feed.sources?.[source] !== "ok") continue;
     if (app === "approvals" && !approvals) continue;
     const kinds = NEEDS_SOURCE_KINDS[source];
-    const counts = (i: NeedsItem) => i.app === app && kinds.includes(i.kind);
+    const counts = (i: NeedsItem) => i.app === app && kinds.includes(i.kind) && !isWhatsAppNumberRow(i);
     const sent = feed.items.filter(counts).length;
     const still = shown.filter(counts).length;
     const total = feed.totals?.[source];

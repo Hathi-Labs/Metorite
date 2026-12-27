@@ -21,7 +21,7 @@ import { useViewMode } from "@/components/ViewModeProvider";
 import { MessageContent } from "./MessageContent";
 import { remoteHtmlId } from "../lib/htmlPrefetch";
 import { AttachmentList } from "./AttachmentList";
-import { getSignatureText, stripSignature } from "../lib/signature";
+import { getSignatureForms, NO_FORMS, stripSignature } from "../lib/signature";
 import { RecipientInput } from "./RecipientInput";
 import { draftRecipients, ownAddresses, replyRecipients } from "../lib/mailbox";
 import { TaskCaptureModal, type CommitmentContext } from "./TaskCaptureModal";
@@ -30,7 +30,7 @@ import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
   sendsFilesDirect,
   DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
-  saveFailureText, sendFailureText, type DraftStatus,
+  isForwardSubject, saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
 import {
   fileToSendAttachment, listThread, type SendAttachment, type ArtifactAttachmentRef,
@@ -379,6 +379,10 @@ export function DraftCard({
   // A real inbound message to reply to (vs a from-scratch / compose draft) —
   // gates the Reply / Reply All toggle and the reply-all recipient maths.
   const hasReplyTarget = !!replyTo && replyTo.id !== draft.id;
+  // What the draft is, for the signature that "Draft with AI" gives and that a
+  // direct send adds (WS-17 SG-5c). A draft with no reply target here names
+  // none, and the gateway decides as before.
+  const draftKind = isForwardSubject(draft.subject) ? "forward" : hasReplyTarget ? "reply" : undefined;
   const draftTo = draft.to.map((t) => t.email).filter(Boolean);
   // REPLY-ALL recipients: the original sender + everyone on To, minus the
   // member; original Cc carried over. Falls back to what the draft has.
@@ -522,11 +526,11 @@ export function DraftCard({
   // The signature's plain text — it rides IN the stored draft body now (the
   // draft-write paths sign it), so the editor shows it as ordinary body text;
   // kept here to judge whether the user wrote anything beyond it.
-  const [sigText, setSigText] = useState("");
+  const [sigForms, setSigForms] = useState(NO_FORMS);
   useEffect(() => {
     let alive = true;
-    void getSignatureText(draft.accountId || selectedAccountId).then((s) => {
-      if (alive) setSigText(s);
+    void getSignatureForms(draft.accountId || selectedAccountId).then((s) => {
+      if (alive) setSigForms(s);
     });
     return () => {
       alive = false;
@@ -682,6 +686,7 @@ export function DraftCard({
             subject: draft.subject || "",
             bodyText: combinedBody(),
             replyToMessageId: answered,
+            kind: draftKind,
             attachments: attachments.length ? attachments : undefined,
             artifacts: artifacts.length ? artifacts : undefined,
           },
@@ -797,6 +802,7 @@ export function DraftCard({
         body,
         instruction,
         mode: replyTo ? "reply" : "new",
+        kind: draftKind,
         messageId: replyTo?.id,
         to: recipients(),
         subject: draft.subject || "",
@@ -932,7 +938,7 @@ export function DraftCard({
             instruction={aiInstruction}
             onInstruction={setAiInstruction}
             busy={ai.busy}
-            hasText={stripSignature(body, sigText).trim().length > 0}
+            hasText={stripSignature(body, sigForms).trim().length > 0}
             hasDraft={ai.hasDraft}
             steps={ai.steps}
             thinking={ai.thinking}

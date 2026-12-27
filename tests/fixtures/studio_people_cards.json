@@ -1,0 +1,22 @@
+{
+  "share": {
+    "title": "Share the app «Site visits» with 2 people?",
+    "detail": "They can open and use this app, if they have AI Studio.",
+    "context": "Approve to share this app with these people. Reject to change nothing.\nApp: «Site visits»\nVersion: 3, the live version\nPerson 1: «Ana», «ana@acme.test». Does not have the app now. Gets no role, and cannot add, edit or delete records.\nPerson 2: «Gus», «gus@acme.test». Has no AI Studio, so cannot open the app now. The rest counts only with AI Studio. Is a guest. Does not have the app now. Gets no role, and cannot add, edit or delete records.\nLater versions: They also get each later version that you publish. A later version with code must be approved first. Until then they may not be able to run it.\nEnd date: None. The share stays until you take it back.\nMessage: Metorite sends them no message."
+  },
+  "roles": {
+    "title": "Share the app «Site visits» with 3 people?",
+    "detail": "They can open and use this app, if they have AI Studio.",
+    "context": "Approve to share this app with these people. Reject to change nothing.\nApp: «Site visits»\nVersion: 3, the live version\nPerson 1: «Ana», «ana@acme.test». Does not have the app now. Gets the role «clerk», and may add or edit some records, but cannot delete any.\nPerson 2: «Cat», «cat@acme.test». Has the app now in another way, which you did not give. After the share, gets it by your share. Gets the role app editor, and may add, edit and delete some records.\nPerson 3: «Ben», «ben@acme.test». Has the app now through the team «Sales», at version 2. This share changes nothing now, because that way stays in front. Gets no role, and cannot add, edit or delete records.\nLater versions: They also get each later version that you publish. A person with another copy in front stays on the version of that copy. A later version with code must be approved first. Until then they may not be able to run it.\nEnd date: None. The share stays until you take it back.\nMessage: Metorite sends them no message."
+  },
+  "paused": {
+    "title": "Share the app «Site visits» with 2 people?",
+    "detail": "After the pause, they can open and use this app, if they have AI Studio.",
+    "context": "Approve to share this app with these people. Reject to change nothing.\nApp: «Site visits»\nVersion: 3, the live version\nPaused: The app is paused, so nobody can use it now. Who has it now, and what each person may do in it after the pause, is not known.\nPerson 1: «Ana», «ana@acme.test».\nPerson 2: «Ben», «ben@acme.test». Has a share from you already.\nLater versions: They also get each later version that you publish. A later version with code must be approved first. Until then they may not be able to run it.\nEnd date: None. The share stays until you take it back.\nMessage: Metorite sends them no message."
+  },
+  "unshare": {
+    "title": "Stop sharing the app «Site visits» with 3 people?",
+    "detail": "Only your share goes. Each other way to the app stays.",
+    "context": "Approve to take these shares back. Reject to change nothing.\nApp: «Site visits»\nPerson 1: «Ana», «ana@acme.test». Loses the app. Loses the role «clerk». A new share gives the role «clerk» again, because the app gives it to everyone or to a team of this person.\nPerson 2: «Ben», «ben@acme.test». Keeps the app through the team «Sales», at version 2. Your entry for this person in the role list of your share goes. Keeps the role app editor, but this app lets them add, edit or delete no records.\nPerson 3: «sue@acme.test». This account is not active now. Your share goes. Your entry for this person in the role list of your share goes.\nLater: A new share does not bring back an entry in the role list of your share.\nMessage: Metorite sends them no message."
+  }
+}

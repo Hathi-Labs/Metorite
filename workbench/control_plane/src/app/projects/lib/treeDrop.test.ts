@@ -21,6 +21,7 @@ import type { ProjectNode } from "./tree";
 import {
   MIN_GAP,
   POSITION_SPAN,
+  inFullTree,
   needsSpread,
   planTreeDrop,
   positionAt,
@@ -258,5 +259,49 @@ describe("H-257 · a hidden-parent root in a top-level drag", () => {
       index: 0,
     });
     expect(planned).toEqual({ plan: { parentId: null, position: 50 } });
+  });
+});
+
+// WS-64 PJM-3: the rail hides the projects that I am not in, and the filed
+// ones. The drop must land beside the row that the person saw.
+describe("a drop in a rail that hides siblings", () => {
+  const full = [node("a", 100), node("b", 200), node("c", 300), node("d", 400)];
+  const drawn = [full[0], full[2], full[3]]; // b is hidden
+  const land = (movingId: string, index: number) => {
+    const target = inFullTree(full, drawn, movingId, { kind: "between", parentId: null, index });
+    const got = planTreeDrop(full, movingId, target);
+    return got && "plan" in got ? got.plan.position : got;
+  };
+
+  it("lands between the two rows that are drawn", () => {
+    expect(land("a", 2)).toBe(350); // between c and d, never between b and c
+  });
+
+  it("lands at the top, and at the end", () => {
+    expect(land("d", 0)).toBe(50);
+    expect(land("a", 3)).toBeGreaterThan(400);
+  });
+
+  it("writes nothing for a drop beside itself", () => {
+    // b sits between a and c, so a drawn "same place" is not a move past b.
+    expect(land("c", 1)).toBeNull();
+    expect(land("c", 2)).toBeNull();
+  });
+
+  it("reads the children of a space the same way", () => {
+    const space = node("s", 1, { children: full });
+    const shown = node("s", 1, { children: drawn });
+    expect(
+      inFullTree([space], [shown], "a", { kind: "between", parentId: "s", index: 2 }),
+    ).toEqual({ kind: "between", parentId: "s", index: 3 });
+  });
+
+  it("changes no target when the rail hides nothing", () => {
+    for (let index = 0; index <= 4; index += 1) {
+      const target = { kind: "between", parentId: null, index } as const;
+      expect(planTreeDrop(full, "b", inFullTree(full, full, "b", target))).toEqual(
+        planTreeDrop(full, "b", target),
+      );
+    }
   });
 });

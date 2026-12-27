@@ -37,8 +37,9 @@ async def test_invoker_noops_on_empty_changes() -> None:
 async def test_invoker_fires_with_changes() -> None:
     hook = AsyncMock()
     changes = [("m1", ["Old"]), ("m2", [])]
-    await post_sync.run_label_learn_hook(hook, "acc", changes)
-    hook.assert_awaited_once_with("acc", changes)
+    await post_sync.run_label_learn_hook(hook, "acc", changes, "start")
+    # The start of the sync goes with them (task 6501).
+    hook.assert_awaited_once_with("acc", changes, "start")
 
 
 # ── the shared orchestration ────────────────────────────────────────────────

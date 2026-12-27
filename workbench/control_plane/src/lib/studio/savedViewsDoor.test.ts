@@ -102,9 +102,9 @@ describe("the strip rules", () => {
     expect(isBlankSpec(stateToSpec(S({ layout: "board" }), FIELDS))).toBe(false);
   });
 
-  it("shows the dropped note to a viewer only", () => {
+  it("shows the dropped note to a viewer, and other words to the owner", () => {
     expect(droppedNote(2, true)).toBe("2 conditions do not apply to you");
-    expect(droppedNote(2, false)).toBeNull();
+    expect(droppedNote(2, false)).toContain("do not work now");
   });
 
   it("says that a shared view goes for each member", () => {

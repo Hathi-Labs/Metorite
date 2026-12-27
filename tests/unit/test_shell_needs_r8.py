@@ -115,6 +115,8 @@ SOURCES = {"tasks": "ok", "reminders": "absent", "studio": "absent", "approvals"
            "projects": "ok", "email": "ok", "providers": "absent",
            "integrations": "absent", "studio_timers": "absent",
            "studio_connections": "absent", "mcp_health": "absent",
+           "whatsapp_numbers": "absent",
+           "own_mailboxes": "absent", "own_calendars": "absent",
            "crm_forms": "absent"}
 
 
@@ -1069,6 +1071,8 @@ class TestTheConnectionBrokenSource:
 # * the package check goes: `test_a_member_who_does_not_read_the_package...` is red.
 # * the hide check goes: `test_a_hidden_due_or_person_field_gives_no_row` is red.
 # * the pause clause goes: `test_a_record_in_a_pause_gives_no_row` is red.
+# * `reach` drops its check of a paused and an archived package:
+#   `test_a_stopped_app_gives_no_row_and_a_running_app_gives_it_back` is red.
 # * the early end of an empty list goes: `test_with_no_bell_timer_in_the_org...` is red.
 
 import asyncio  # noqa: E402
@@ -1267,6 +1271,7 @@ def tw(timer_world, monkeypatch):
     """Studio and the bell on for A, B and C, PACKAGE_HOST_ORGS on for A, and
     no record left from the last test."""
     from gateway.package_host import flags as host_flags
+    from gateway.studio import objects_store
 
     w = timer_world
     settings = get_settings()
@@ -1275,6 +1280,9 @@ def tw(timer_world, monkeypatch):
     monkeypatch.setattr(host_flags, "package_host_orgs", lambda: frozenset({w.org["A"]}))
     monkeypatch.setattr(shell, "PROVIDER_TIMEOUT_S", 30.0)
     monkeypatch.setattr(shell, "TOTAL_BUDGET_S", 90.0)
+    # The read has its own limit of 1 s. On a busy box one read took longer, and gave no row (task 6923).
+    # `test_a_slow_read...` sets its own.
+    monkeypatch.setattr(objects_store, "TIMER_BELL_TIMEOUT_MS", 30_000)
     with w.admin_engine.begin() as c:
         c.execute(text("DELETE FROM studio_records"))
     return w
@@ -1330,7 +1338,9 @@ def _tb_needs(w, tag: str, email: str) -> dict:
     return _tb_on_app_role(w, body)
 
 
-def _tb_rows(answer: dict) -> list[dict]:
+def _tb_rows(answer: dict, source: str = "ok") -> list[dict]:
+    """The rows of the timers. A read that failed gives no row too, so it says so first."""
+    assert answer["sources"]["studio_timers"] == source, answer["sources"]
     return [i for i in answer["items"] if i["kind"] == "timer_soon"]
 
 
@@ -1443,6 +1453,46 @@ class TestTheTimerBell:
         assert [r["id"] for r in _tb_rows(owner)] == [
             f"studio-timer:{tw.pkg['A']}:claim:sla:{own}"]
 
+    @pytest.mark.parametrize("stop, run", [
+        ("paused_at = now()", "paused_at = NULL"),
+        ("status = 'archived'", "status = :was"),
+    ])
+    def test_a_stopped_app_gives_no_row_and_a_running_app_gives_it_back(
+            self, tw, stop: str, run: str):
+        """Task 6798: the bell names no record of a paused or an archived app,
+        to its owner and to an install viewer. The rows come back when the app
+        runs again."""
+        due = _tb_db_iso(tw, "30 minutes")
+        want = {who: [f"studio-timer:{tw.pkg['A']}:claim:sla:"
+                      f"{_tb_record(tw, 'A', 'claim', due=due, agent=who)}"]
+                for who in (TB_OWNER_A, TB_ANA)}
+
+        def rows() -> dict[str, list[str]]:
+            out = {}
+            for who in want:
+                answer = _tb_needs(tw, "A", who)
+                assert answer["sources"]["studio_timers"] == "ok"
+                out[who] = [r["id"] for r in _tb_rows(answer)]
+            return out
+
+        def write(change: str) -> None:
+            with tw.admin_engine.begin() as c:
+                binds = {"id": tw.pkg["A"], **({"was": was} if ":was" in change else {})}
+                done = c.execute(text(
+                    f"UPDATE apps SET {change} WHERE id = CAST(:id AS uuid)"), binds)
+                assert done.rowcount == 1
+
+        with tw.admin_engine.connect() as c:
+            was = c.execute(text("SELECT status FROM apps WHERE id = CAST(:id AS uuid)"),
+                            {"id": tw.pkg["A"]}).scalar_one()
+        assert rows() == want, "control: the app runs"
+        write(stop)
+        try:
+            assert rows() == {TB_OWNER_A: [], TB_ANA: []}
+        finally:
+            write(run)
+        assert rows() == want
+
     def test_the_row_rule_binds_the_read(self, tw):
         mine = _tb_record(tw, "A", "case", due=_tb_db_iso(tw, "20 minutes"), agent=TB_ANA,
                           watcher=TB_ANA)
@@ -1551,7 +1601,7 @@ class TestTheTimerBell:
         finally:
             event.remove(Engine, "before_cursor_execute", record)
         assert answer["sources"]["studio_timers"] == "absent"
-        assert "studio_timers" not in answer["totals"] and _tb_rows(answer) == []
+        assert "studio_timers" not in answer["totals"] and _tb_rows(answer, "absent") == []
         assert answer["total"] == 0
         assert [s for s in seen if "studio_objects" in s or "studio_record_hot" in s] == []
         # Non-vacuity: with the flag on, the read sends its statements.
@@ -1579,7 +1629,7 @@ class TestTheTimerBell:
         began = time.monotonic()
         answer = _tb_needs(tw, "A", TB_ANA)
         assert answer["sources"]["studio_timers"] == "failed"
-        assert _tb_rows(answer) == []
+        assert _tb_rows(answer, "failed") == []
         # The LOCAL statement_timeout ended it in Postgres, before the
         # provider's own limit.
         assert time.monotonic() - began < 2.4

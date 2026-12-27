@@ -63,6 +63,7 @@ import type { ParentFact } from "@/lib/taskCard";
 import type { CascadeChange } from "@/lib/subtaskCascade";
 
 import type { OrganizeBody, ProviderTaskDetail } from "./api";
+import { announceJoined } from "./joined";
 import { importanceFor, importantFromImportance } from "./priority";
 import type {
   Disposition,
@@ -767,10 +768,10 @@ export async function lensPatchItem(
     });
   }
   if (split.assignees) {
-    await projectsCall<Raw>(`tasks/${id}/assignees`, {
+    announceJoined(await projectsCall<Raw>(`tasks/${id}/assignees`, {
       method: "PUT",
       body: JSON.stringify({ assignees: split.assignees }),
-    });
+    }));
   }
   if (split.stage !== undefined) {
     // §4.6. The NAME is resolved against the task's OWN project, which only
@@ -808,13 +809,14 @@ export async function lensCompleteItem(id: string): Promise<MyTask> {
  * each child's status before and after, which is what Undo puts back.
  */
 export async function lensCompleteCascade(id: string): Promise<{
-  item: MyTask;
+  /** Null when the close landed and the read after it failed. */
+  item: MyTask | null;
   changes: CascadeChange[];
   cascaded: number;
 }> {
   const raw = await post(`tasks/${id}/complete?include_subtasks=true`);
   return {
-    item: await lensGetItem(id),
+    item: (await readBackDone([id]))[0] ?? null,
     changes: cascadeChanges(raw),
     cascaded: Number(raw?.subtasks_completed ?? 0),
   };
@@ -953,10 +955,10 @@ export async function lensDelegateItem(
   },
 ): Promise<MyTask> {
   const who = body.assignee.email ?? body.assignee.name;
-  await projectsCall<Raw>(`tasks/${id}/assignees`, {
+  announceJoined(await projectsCall<Raw>(`tasks/${id}/assignees`, {
     method: "PUT",
     body: JSON.stringify({ assignees: [who] }),
-  });
+  }));
   // ⚠️ D77: only an EXPLICIT date the member typed. No caller passes one
   // today (the Delegate dialog collects none), and none may default it to
   // the delegator's own date — the deadline is the team's.
@@ -1141,7 +1143,7 @@ export async function lensMoveTask(
   taskId: string,
   req: LensMoveRequest,
 ): Promise<Raw> {
-  return post(`tasks/${taskId}/move`, {
+  const moved = await post(`tasks/${taskId}/move`, {
     ...(req.projectId ? { project_id: req.projectId } : {}),
     ...(req.customFields ? { custom_fields: req.customFields } : {}),
     // `undefined` and `[]` are DIFFERENT here: undefined leaves the assignees
@@ -1150,6 +1152,8 @@ export async function lensMoveTask(
     ...(req.assignees === undefined ? {} : { assignees: req.assignees }),
     ...(req.includeSubtasks ? { include_subtasks: true } : {}),
   });
+  announceJoined(moved);
+  return moved;
 }
 
 /** What `POST /projects/tasks/{id}/nudge` answers. */
@@ -1276,6 +1280,13 @@ export async function lensCaptureBatch(titles: string[]): Promise<MyTask[]> {
 const readBack = (ids: string[]): Promise<MyTask[]> =>
   Promise.all(ids.map(lensGetItem));
 
+/** MW-1. The read after a `/complete`. A read that fails takes its row out of
+ *  the answer, and must not turn a close that landed into a refusal. */
+const readBackDone = async (ids: string[]): Promise<MyTask[]> =>
+  (await Promise.allSettled(ids.map(lensGetItem))).flatMap((r) =>
+    r.status === "fulfilled" ? [r.value] : [],
+  );
+
 /**
  * Some of a selection went through and some did not. Carries the rows that
  * DID, so a caller can show them rather than pretend nothing happened.
@@ -1316,7 +1327,7 @@ export async function lensBulkDispose(
     );
     const done = ids.filter((_, i) => settled[i].status === "fulfilled");
     const failed = ids.length - done.length;
-    const items = await readBack(done);
+    const items = await readBackDone(done);
     if (failed) {
       const first = settled.find((s) => s.status === "rejected") as
         | PromiseRejectedResult
@@ -1362,6 +1373,7 @@ export async function lensOrganize(
   const { account_id: _account, status, ...decision } = body;
   void _account;
   const raw = await post(at(MY_ROUTES.organize, id), decision);
+  announceJoined(raw);
   if (status) {
     const projectId = text(raw.project_id);
     if (!projectId) {

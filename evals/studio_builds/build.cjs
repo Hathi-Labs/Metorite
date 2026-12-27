@@ -3,13 +3,17 @@
 //   STUDIO_EVAL_APP=http://127.0.0.1:3409 node build.cjs "<brief>" <out dir> [max minutes] [stop file]
 //
 // It types the brief in the Studio bar and presses "Build it". On each question card it picks the
-// option marked Recommended (else the first), and it presses Approve on each approval card. It ends
-// when the turn has been quiet for 2 minutes, at the time limit, or when the stop file exists (the
-// budget watcher of run.sh makes it). It writes log.txt and numbered captures to <out dir>, and the
-// last log lines are "pkg=<id>" (or "pkg=") and the card counts.
+// option marked Recommended (else the first). On each approval card it presses the main button:
+// Approve, Build it (the plan card), Publish, or Retry (at most twice). It ends when the turn has
+// been quiet for 2 minutes, at the time limit, or when the stop file exists (the budget watcher of
+// run.sh makes it). It writes log.txt and numbered captures to <out dir>, and the last log lines
+// are "pkg=<id>" (or "pkg=") and the card counts. It writes <out dir>/pkg as soon as the IDE opens.
+//
+// A stopped build cannot be resumed in a new browser: the chat list of the dock lives in the
+// browser (localStorage), so a new context opens a new chat (seen 2026-12-23). Build again.
 // Read only on purpose: it never edits code and never answers in free text.
 const fs = require("fs");
-const { playwright, appUrl, LAUNCH, newPage, stamp } = require("./lib.cjs");
+const { playwright, appUrl, LAUNCH, newPage, settle, stamp } = require("./lib.cjs");
 
 (async () => {
   const [request, out, maxMin = "25", stopFile = ""] = process.argv.slice(2);
@@ -28,14 +32,16 @@ const { playwright, appUrl, LAUNCH, newPage, stamp } = require("./lib.cjs");
 
   await p.goto(`${APP}/studio`, { waitUntil: "domcontentloaded", timeout: 120000 });
   await p.waitForTimeout(8000);
+  await settle(p);
   await snap("studio");
   const box = p.getByPlaceholder(/describe|tool you need|what do you want/i).first();
   await box.waitFor({ state: "visible", timeout: 90000 });
   await box.fill(request);
   await p.getByRole("button", { name: /build it/i }).first().click();
   log("sent the request");
+  let savedPkg = "";
 
-  let questions = 0, approvals = 0, quiet = 0, sawBusy = false, stopped = "";
+  let questions = 0, approvals = 0, retries = 0, quiet = 0, sawBusy = false, stopped = "";
   let lastAct = Date.now(), lastShot = 0, lastQuestion = "", stuckOnQuestion = 0;
   const end = Date.now() + Number(maxMin) * 60000;
   while (Date.now() < end) {
@@ -47,13 +53,31 @@ const { playwright, appUrl, LAUNCH, newPage, stamp } = require("./lib.cjs");
       log("the budget watcher asked to stop; pressed Stop");
       break;
     }
-    const approve = p.getByRole("button", { name: /^approve$/i }).last();
+    const here = /[?&]pkg=([0-9a-f-]{36})/.exec(p.url());
+    if (here && here[1] !== savedPkg) {
+      savedPkg = here[1];
+      fs.writeFileSync(`${out}/pkg`, savedPkg + "\n", "utf-8");
+      log(`pkg=${savedPkg} (the IDE opened)`);
+    }
+    // The main button of a card (ConfirmationCard.tsx): Approve, Build it on the plan card,
+    // Publish, and Retry after an error. Round 4 pressed Approve only, so a plan card stalled it.
+    const approve = p.getByRole("button", { name: /^(approve|build it|publish)$/i }).last();
     if (await approve.isVisible().catch(() => false)) {
       approvals++;
       lastAct = Date.now();
+      const label = ((await approve.innerText().catch(() => "")) || "Approve").trim();
       await snap(`approval-${approvals}`);
       await approve.click().catch(() => {});
-      log(`clicked Approve #${approvals}`);
+      log(`clicked ${label} #${approvals}`);
+      continue;
+    }
+    const retry = p.getByRole("button", { name: /^retry$/i }).last();
+    if (retries < 2 && await retry.isVisible().catch(() => false)) {
+      retries++;
+      lastAct = Date.now();
+      await snap(`retry-${retries}`);
+      await retry.click().catch(() => {});
+      log(`clicked Retry #${retries}`);
       continue;
     }
     const submit = p.getByRole("button", { name: /^submit$/i }).last();
@@ -98,10 +122,13 @@ const { playwright, appUrl, LAUNCH, newPage, stamp } = require("./lib.cjs");
       }
       continue;
     }
+    await settle(p);
     if (Date.now() - lastShot > 60000) { await snap("progress"); lastShot = Date.now(); }
     // Mira's activity shows in the main page only. Locators do not reach into the app frame, so the
-    // words of an app ("Writing", "Running") never count as busy.
-    const busy = await p.getByText(/Waiting for your|Thinking|Working|Running|Using |Checking|Writing/i).first().isVisible().catch(() => false);
+    // words of an app never count. The IDE bar shows "Running" while the app RUNS, so that word
+    // means nothing here (round 5 canary: the robot waited 25 minutes). The status bar says
+    // "Mira is working…" and the chat says "Waiting for your …" while a turn is open.
+    const busy = await p.getByText(/Mira is working|Waiting for your|Thinking…/i).first().isVisible().catch(() => false);
     const stopBtn = await p.locator("button[aria-label*='Stop' i], button[title*='Stop' i]").first().isVisible().catch(() => false);
     if (busy || stopBtn) { quiet = 0; sawBusy = true; lastAct = Date.now(); } else { quiet += 5; }
     // Code first saves with no approval card, so the end cannot wait for a card (round 4 did).

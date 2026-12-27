@@ -52,7 +52,7 @@ from gateway.routes.projects import personal as pm_personal
 from gateway.routes.projects.core import Page
 from gateway.routes.projects.item_lens import PM_ITEMS
 from gateway.routes.projects.planning import LENS_SOURCE
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import text
 
 RUN = uuid.uuid4().hex[:8]
@@ -337,7 +337,7 @@ async def check_steps(seed: Seed):
         cap_id,
         pm_personal.OrganizeIn(kind="next", next_action="do it",
                                subtasks=["organized step"]),
-        user=member())
+        BackgroundTasks(), user=member())
     kids = (await seed.db.execute(text(
         "SELECT t.id::text AS id, s.category, p.disposition "
         "FROM pm_tasks t JOIN pm_task_statuses s ON s.id = t.status_id "

@@ -2,12 +2,17 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. UI gate, D145 preview first
+Gate: AGENT-SAFE
 
 ## What
 
-**The place of an app (task 6554, covers ORG-2, task 5697).** `package_install` gets a nullable `placement`: `sidebar` or `launcher`. A new app goes to All apps. An admin moves it. The sidebar shows the apps of the admin and the stars of the member. An install with no value keeps the place that it has today.
+**The place of an app (task 6554, covers ORG-2, task 5697).** The audit of 2026-12-23 split this row in two. Build from the parts.
+
+- [SHARE-3b-1](SHARE-3b-1.md): the column, the field of the shell manifest and the admin route. No screen.
+- [SHARE-3b-2](SHARE-3b-2.md): the sidebar and the star. It needs the owner preview.
+
+A place is not a permission. It never hides an app from All apps or from search.
 
 ## Done when
 
-The shell manifest returns the placement. An admin changes it, and a member cannot. The change writes an audit row. R8 covers the column and its check
+SHARE-3b-1 and SHARE-3b-2 are on main, and the owner approved the preview

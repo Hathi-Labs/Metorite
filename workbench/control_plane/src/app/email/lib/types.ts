@@ -729,6 +729,10 @@ export interface RunMessageResult {
   unavailable?: boolean;
 }
 
+/** What a mail is, for its signature (WS-17 SG-5): the kinds of `signature.py`
+ *  and of `email_messages.draft_kind`. */
+export type MailKind = "new" | "reply" | "forward";
+
 /** One link or image that the server's signature clean removed. */
 export interface SignatureRemoved {
   kind: "link" | "image";
@@ -744,6 +748,15 @@ export interface AssistantSettings {
    *  recognises it (a client-side re-derivation could drift by whitespace and
    *  get double-signed). */
   signature_text?: string;
+  /** The text of the signature of a reply and of a forward (WS-17 SG-5b). ""
+   *  means that the member chose none. An older gateway sends neither. */
+  signature_text_reply?: string;
+  signature_text_forward?: string;
+  /** Each form that a stored draft of this mailbox can hold, in any reply
+   *  mode. An older gateway does not send it. */
+  signature_texts_held?: string[];
+  /** SG-3d: each form from before the last edits. It has a stricter rule. */
+  signature_texts_earlier?: string[];
   /** What the server's clean took out of the signature at this save (WS-17
    *  SG-1, D-EM-70): each link or image whose address is not https, mailto
    *  or tel. Empty on a GET. */

@@ -37,8 +37,8 @@ SPAWN_ARM = "packs+spawn"
 #: ``find_tools`` and does not load a whole pack. It waits for TS-5b and the flag.
 SEARCH_ARM = "search"
 #: RSA-2 (``one_assistant_context.md`` §10.6). The ``pack`` arm with
-#: ``SPECIALISTS_RETIRED_ORGS`` set to the eval org: the run holds no Email or
-#: Projects specialist. The checks ``no_retired_name`` and ``plain_end`` read it.
+#: ``SPECIALISTS_RETIRED_ORGS`` set to the eval org: the run holds no Email,
+#: Projects or WhatsApp specialist. The checks ``no_retired_name`` and ``plain_end`` read it.
 RETIRED_ARM = "pack_retired"
 #: The arms that run the real pack code (the packs, with or without the spawn
 #: tool, the search arm, which holds the packs and ``find_tools`` too, and the

@@ -3,7 +3,7 @@
  *
  * Proxies to GET /integrations/skills on the FastAPI gateway (WS-23 S1).
  * Returns the read-only skill-family catalog with measured token costs plus
- * the per-agent family matrix for the Integrations → Skills tab.
+ * the per-agent family matrix. The preview `/agents` page is the only reader.
  */
 
 import { NextResponse } from "next/server";

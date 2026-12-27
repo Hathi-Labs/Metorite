@@ -18,7 +18,7 @@ step 1 "On read" and "The run". ``front_office_apps.md`` §2.7 rule 4a
   each row, and it keeps the id and the kind of each row that passes. The
   send check reads those typed references again (D-CHT-3).
 * :func:`open_channel_run` opens a run. It answers None while
-  ``TEAM_CHANNELS_ORGS`` does not hold the org, so the run path stays dark.
+  ``flags.channel_open`` does not open the channel, so the run path stays dark.
   The run has its own thread, made from the channel. It holds no line of
   the asker's 1:1 thread with the bot, no personal memory and no private
   mail.
@@ -53,14 +53,20 @@ from typing import Any
 from acb_skills.team_channel import channel_refusal, pin_channel_run
 from acb_skills.tool_guard import RefuseTools, WithholdTools, tool_name
 
+from gateway.team_channels import answers, wa_link
 from gateway.team_channels.audience import channel_audience
-from gateway.team_channels.flags import team_channels_allowed
+from gateway.team_channels.flags import channel_open
 from gateway.team_channels.read_scope import (
     TASK_KIND,
     ChannelReadScope,
     channel_read_scope,
 )
-from gateway.team_channels.store import TeamChannelError, normalise_address, resolve_channel
+from gateway.team_channels.store import (
+    TeamChannel,
+    TeamChannelError,
+    normalise_address,
+    resolve_channel,
+)
 
 #: The ONE named list (limit (c)). Each tool returns rows, and each row is
 #: one record with its id. ``read_earlier_group_messages`` joins by D250: it
@@ -231,6 +237,9 @@ class ChannelRun:
     pin: ChannelPin
     history: tuple[str, ...] = ()
     asker: str | None = None
+    #: The claim of ``answers.claim`` for the one answer of this run in a linked
+    #: WhatsApp group. Only ``routes/team_chats/answer.py`` sets it.
+    answer: str | None = None
     write_tools: Mapping[str, Callable[..., Awaitable[str]]] = field(default_factory=dict)
 
     @property
@@ -244,11 +253,20 @@ class ChannelRun:
             yield pin
 
 
+async def _is_open(db: Any, channel: TeamChannel) -> bool:
+    """True when a run may open in *channel*. A WhatsApp group opens none when its
+    link ended, or while its admin has the answers of Mira off."""
+    linked = await wa_link.is_linked(db, channel)
+    if linked is None or not channel_open(channel.organization_id, linked):
+        return False
+    return not linked or await answers.is_on(db, channel.id)
+
+
 async def open_channel_run(db: Any, channel_id: Any, reader: str) -> ChannelRun | None:
     """Open a run of *channel_id* in the bound org, as *reader*. None when
     the channel does not resolve, or while the flag does not hold the org."""
     channel = await resolve_channel(db, channel_id)
-    if channel is None or not team_channels_allowed(channel.organization_id):
+    if channel is None or not await _is_open(db, channel):
         return None
     scope = await channel_read_scope(db, channel.id, reader)
     return ChannelRun(
@@ -271,7 +289,7 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     It answers None, and so the tag gets no answer, when:
 
     * the channel does not resolve in the bound org, or the flag
-      ``TEAM_CHANNELS_ORGS`` does not hold the org;
+      of ``flags.channel_open`` does not hold the org;
     * the address is not a live participant of the channel;
     * the participant maps to no active member of the channel's org: an
       unlinked or revoked ``wa_id``, a suspended member or a member of
@@ -287,7 +305,7 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     read in the caller's session, so FO-43c adds none.
     """
     channel = await resolve_channel(db, channel_id)
-    if channel is None or not team_channels_allowed(channel.organization_id):
+    if channel is None or not await _is_open(db, channel):
         return None
     try:
         stored = normalise_address(address_kind, address)

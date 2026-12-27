@@ -23,7 +23,7 @@ import { TaskCardShell, TaskCardTitle } from "@/components/TaskCardShell";
 import { BoardError, CardValue } from "@/components/studio/StudioBoard";
 import EntityPill from "@/components/ui/EntityPill";
 import { statusAccent } from "@/lib/statusAccent";
-import { type RelationNames, displayValue, labelOf } from "@/lib/studio/blocks";
+import { type RelationNames, cardTitle, labelOf } from "@/lib/studio/blocks";
 import { recordsOf, rowId } from "@/lib/studio/boardModel";
 import { moreLine, rowsMeta, type FileAddress, type Row } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
@@ -87,7 +87,7 @@ export function GalleryGrid({
           {rows.map((row, at) => {
             const key = cardKey(row, at);
             const id = rowId(row);
-            const title = config.titleField ? displayValue(config.titleField, row[config.titleField.key], names) : "";
+            const title = cardTitle(config.titleField, row, names);
             return (
               <li key={key} ref={watch} data-gallery-key={key} className="list-none">
                 {/* A gallery tile has no done state and no keyboard cursor, so both are false. */}

@@ -23,7 +23,9 @@ export function SheetButton({
   icon,
   phone,
   highlighted = false,
+  iconOnly = false,
   ariaLabel,
+  containFocus = false,
   children,
 }: {
   /** The visible words of the button, and the title of the sheet. */
@@ -35,7 +37,12 @@ export function SheetButton({
   phone: boolean;
   /** The button wears the active pair while something it holds is on. */
   highlighted?: boolean;
+  /** Draw the icon only. `label` is then its name, its tip and the sheet title. */
+  iconOnly?: boolean;
   ariaLabel?: string;
+  /** Hold the keyboard focus in the popover (`AnchoredPanel.containFocus`).
+   *  For content of plain links and buttons, which Tab cannot reach else. */
+  containFocus?: boolean;
   /** The content, given a function that closes the sheet. */
   children: (close: () => void) => ReactNode;
 }) {
@@ -49,19 +56,20 @@ export function SheetButton({
   return (
     <span ref={root} className="inline-flex shrink-0">
       <Button
-        variant="secondary"
+        variant={iconOnly ? "ghost" : "secondary"}
         size="sm"
         icon={icon}
         className={highlighted ? OFF_DEFAULT : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? (iconOnly ? label : undefined)}
+        title={iconOnly ? label : undefined}
         onClick={(event) => {
           setAnchor(event.currentTarget);
           setOpen((now) => !now);
         }}
       >
-        {label}
+        {iconOnly ? null : label}
       </Button>
       {phone ? (
         <Modal
@@ -80,8 +88,22 @@ export function SheetButton({
           open={open}
           align="end"
           maxHeight={560}
+          containFocus={containFocus}
           className="w-80 max-h-[560px]"
-          panelProps={{ role: "dialog", "aria-label": title ?? label }}
+          panelProps={{
+            role: "dialog",
+            "aria-label": title ?? label,
+            // A portal bubbles its keys to the React parents. Without this,
+            // Escape here also closes the task panel that holds the button.
+            onKeyDown: containFocus
+              ? (event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  close();
+                }
+              : undefined,
+          }}
         >
           <div className="p-3">{children(close)}</div>
         </AnchoredPanel>

@@ -67,16 +67,22 @@ Sources of a roll-up or lookup are in the same package today.
 
 **Not covered.** The values stay as plain text in the database and in backups until C9. A member with the right may copy a value into a `normal` field. Screen code with `ai:ask` or an outbound call can send a value that it read on `app`.
 
+A PDF or a chat from before a raise keeps the old value. A rule bound, a rule constant and a filter of the manifest are the words of the builder, and each viewer reads them.
+
+**A backup that leaves Metorite** holds no field with a level other than `normal`. Lane stu-mcp builds it (task 6507).
+
 **Parts.** Each part is at most about 800 changed lines.
 - **2a, declare and store:** the grammar, the validators, the TS twin, the sync, the derived level, the publish refusals and the flag.
 - **2b, the right:** `scope_for`, roll-up sources, writes, filters, history and refusal texts.
 - **2c, the surfaces:** `Viewer.surface`, the door, chat, search, logic, PDF, `[restricted]` and the fences.
 
-Only 2c lets the flag go on. Stop and report if a part grows past 800 lines.
+2c has five parts. They are the server (2c-1), the screens (2c-2a) and the saved views with the publish check (2c-2b). The words of Mira (2c-2c) and the MCP answer (2c-2d) follow. Only all five let the flag go on. Stop and report if a part grows past 800 lines.
 
 ## The readers (origin/main, 2026-12-23)
 
 Paths are under `apps/services/gateway/gateway/`.
+
+The audit made this table before the build, so its lines and notes are of that day. Read the rows 2a to 2c for what is built.
 
 | Reader | file:line | Through `_View`? | Note |
 |---|---|---|---|
@@ -108,12 +114,14 @@ Paths are under `apps/services/gateway/gateway/`.
 | CSV export | none exists | n/a | rule: surface `export` |
 | publish seeds | none found. packages.py gives counts only | n/a | |
 | backups | database dump | SKIPS | plain text until C9 |
+| record graph | studio/graph_records.py | No surface | no value, no title and no edge of a sensitive field |
+| stored view filters | routes/studio/views.py, studio/views_store.py | `_shown` | a condition holds a typed value, so each answer drops it |
 | audit rows | invoke.py | No record data | the approval request store holds the write body |
 | error texts | objects_store.py:6194 | `_masked` | I found no value in a `FieldError` text (grep only, not a full proof) |
 
 ## Files
 
-packages/acb_common/acb_common/{studio_access,studio_fields,studio_manifest,studio_flags,flag_registry}.py. apps/services/gateway/gateway/studio/{objects_store,search,record_document,timer_bell}.py, studio/logic/apply.py. routes/studio/{invoke,files,views,csv_import,packages}.py. package_host/viewer.py. The two new test files do not exist yet.
+packages/acb_common/acb_common/{studio_access,studio_fields,studio_manifest,studio_flags,flag_registry}.py. apps/services/gateway/gateway/studio/{objects_store,search,record_document,timer_bell}.py, studio/logic/apply.py. routes/studio/{invoke,files,views,csv_import,packages}.py. package_host/viewer.py. PR 4862 made the two test files.
 
 ## Done when
 

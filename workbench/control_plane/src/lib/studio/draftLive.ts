@@ -65,6 +65,18 @@ export function pickFor(held: ViewPick, pkg: string): ViewPick {
 export interface VersionHashes {
   manifest: string | null | undefined;
   files: string | null | undefined;
+  /** STU-ART-4: the logo and the graphics. `manifest_hash` leaves them out. `undefined` is not known. */
+  pictures?: string;
+}
+
+/** The logo and the graphics of a manifest, as one comparable text. A missing map and an empty one are the same. */
+export function picturesOf(manifest: unknown): string | undefined {
+  if (!isObject(manifest)) return undefined;
+  const assets = isObject(manifest.assets) ? manifest.assets : {};
+  return JSON.stringify([manifest.logo ?? null, Object.keys(assets).sort().map((n) => {
+    const ref = assets[n];
+    return [n, isObject(ref) ? ref.stamp ?? null : null, isObject(ref) ? ref.kind ?? null : null];
+  })]);
 }
 
 /**
@@ -74,15 +86,16 @@ export interface VersionHashes {
 export function draftDiffers(draft: VersionHashes, live: VersionHashes | null): boolean | null {
   if (!live || !draft.manifest || !live.manifest) return null;
   if (draft.manifest !== live.manifest) return true;
+  if (draft.pictures !== undefined && live.pictures !== undefined && draft.pictures !== live.pictures) return true;
   if (draft.files === undefined || live.files === undefined) return null;
   return draft.files !== live.files;
 }
 
 /** The hashes of the stored draft, as the IDE read them. Files that the page did not read are not known. */
 export function draftHashes(
-  manifestHash: string | null, filesOn: boolean, loaded: { sha: string | null } | null,
+  manifestHash: string | null, filesOn: boolean, loaded: { sha: string | null } | null, manifest?: unknown,
 ): VersionHashes {
-  return { manifest: manifestHash, files: filesOn && loaded ? loaded.sha : undefined };
+  return { manifest: manifestHash, files: filesOn && loaded ? loaded.sha : undefined, pictures: picturesOf(manifest) };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -93,6 +106,7 @@ export function readVersionHashes(body: unknown): VersionHashes {
   return {
     manifest: typeof b.manifest_hash === "string" ? b.manifest_hash : undefined,
     files: typeof b.files_sha256 === "string" || b.files_sha256 === null ? b.files_sha256 : undefined,
+    pictures: picturesOf(isObject(b.version) ? b.version.manifest : undefined),
   };
 }
 

@@ -48,10 +48,13 @@ def _no_run_as_consent(monkeypatch):
     run-as consent has its own suite (``test_studio_run_as_access_r8.py``)."""
     from gateway.routes.admin import _run_as
 
-    async def none(_db, *, member, actor_email):
+    async def none(_db, **_kw):
         return 0
 
     monkeypatch.setattr(_run_as, "end_lost_run_as", none)
+    # SHARE-1d: the same for the app roles of a subject that goes.
+    monkeypatch.setattr(_run_as, "drop_app_roles", none)
+    monkeypatch.setattr(_run_as, "end_removed_member", none)
 
 ORG = "00000000-0000-0000-0000-00000000000a"
 
@@ -86,6 +89,9 @@ class _Rows:
 
     def first(self) -> dict[str, Any] | None:
         return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        return self._rows
 
     def fetchone(self) -> Any:
         """`resolve_organization_id` reads the tenant by ATTRIBUTE, not by key."""
@@ -282,6 +288,11 @@ class _FakeDB:
             if p["desc"] is not None:
                 g["description"] = p["desc"]
             return _Rows([], rowcount=1)
+
+        # WS-64 PJM-6. The rows are proven in `test_project_roles_end_r8.py` (R8).
+        if ("DELETE FROM pm_project_grants WHERE" in s
+                or s.startswith("SELECT id FROM pm_projects WHERE organization_id")):
+            return _Rows([], rowcount=0)
 
         if "DELETE FROM org_group WHERE" in s:
             self.groups.pop(p["gid"], None)

@@ -9,7 +9,7 @@
       "name": "quote",
       "label": "Quote",
       "fields": [
-        {"key": "number", "type": "text", "label": "Quote number", "required": true},
+        {"key": "number", "type": "text", "label": "Quote number", "required": true, "hot": true},
         {"key": "customer", "type": "text", "label": "Customer", "required": true},
         {"key": "company", "type": "text", "label": "Company"},
         {"key": "email", "type": "email", "label": "Email"},

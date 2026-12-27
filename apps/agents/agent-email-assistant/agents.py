@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
-from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
+from acb_common.paging import bounds, first_names, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     PROVIDER_DID_NOT_ANSWER,
@@ -55,7 +55,7 @@ from acb_skills.ask_tools import (
     card_outcome_head,
     card_outcome_text,
 )
-from acb_skills.untrusted import UntrustedFrame
+from acb_skills.untrusted import UntrustedFrame, defang_trusted
 
 # H-236: every tool states ``open_world``, and a tool that omits it counts as
 # a send (``acb_skills.egress`` fails closed). A ``no_egress`` run keeps only
@@ -679,6 +679,14 @@ async def _post(path: str, body: dict[str, Any]) -> Any:
 _SEND_UNCONFIRMED = (
     "I could not confirm that it was sent. It can have gone out. Look in Sent "
     "before you send it again, and do not send it again on your own.")
+
+
+#: Task 6754: the mail went, and the database lost the change of the Drafts folder.
+_DRAFT_LEFT = (
+    "It still shows in Drafts, because the database did not answer. "
+    "Tell the member that it went out. Do not send it again."
+)
+_SENT_DRAFT_LEFT = f"Draft sent. {_DRAFT_LEFT}"
 
 
 async def _post_mail(path: str, body: dict[str, Any]) -> Any:
@@ -3165,6 +3173,16 @@ SLOW_SEARCH_TEXT = (
     "not repeat the same search."
 )
 
+#: What query_inbox answers when the folder count passes its time limit (task
+#: 4543). A count takes only account_id and folder, so SLOW_SEARCH_TEXT, which
+#: names filters, does not apply to it.
+SLOW_COUNTS_TEXT = (
+    "Nothing read: the count of this folder took too long and was stopped. "
+    "Nothing changed. Next: count one mailbox with account_id, or list the mail "
+    "with counts=false and a narrow filter such as days or unread_only. Do not "
+    "repeat the same call."
+)
+
 
 #: The time budget that query_inbox gives the route for a word search, in ms
 #: (FS-2, task 5829). The route reads the mail in windows of time, newest
@@ -3293,7 +3311,10 @@ async def query_inbox(
             return (f"Nothing read. counts=true cannot apply {', '.join(bad)}: it counts a "
                     "whole folder only. Call query_inbox again with counts=false and "
                     "the same filters, and read the total of that list.")
-        return await _folder_counts(account_id, folder)
+        try:
+            return await _folder_counts(account_id, folder)
+        except _READ_TIMEOUT:
+            return SLOW_COUNTS_TEXT
     start, size = _page_start(offset, max(1, min(int(limit or 25), 100)))
     params: dict[str, Any] = {
         "folder": folder, "sort": sort,
@@ -3433,6 +3454,9 @@ _INSIGHTS_UNAVAILABLE = (
 )
 #: A fact with a confidence under this bar gets "check this" (§13.5 item 7).
 _INSIGHT_CHECK_BELOW = 0.5
+#: A fact under this bar is a scan in doubt, and no total holds it (MIQ-9k). The
+#: number is ``insights_store.DOUBT_BELOW``, and the route test compares the two.
+_INSIGHT_DOUBT_BELOW = 0.2
 
 
 def _insight_line(n: int, row: dict[str, Any]) -> str:
@@ -3462,7 +3486,10 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
         parts.append(clean(row.get("direction")))
     parts.append(f"state {clean(row.get('state'))}")
     try:
-        if float(row.get("confidence") or 0) < _INSIGHT_CHECK_BELOW:
+        sure = float(row.get("confidence"))
+        if sure < _INSIGHT_DOUBT_BELOW:
+            parts.append("not in the totals, check this")
+        elif sure < _INSIGHT_CHECK_BELOW:
             parts.append("check this")
     except (TypeError, ValueError):
         parts.append("check this")
@@ -3477,9 +3504,223 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
     ])
 
 
+#: What a total can miss, beside each period (MIQ-9c, review round 1). The job
+#: (``insights_job._BATCH_SQL``) reads the mail of the last 24 hours, and then
+#: the backlog with the OLDEST first. So the mail that waits is often of this
+#: year, and the text never says "older mail". The first line is for an answer
+#: with no count of the mail that waits. ``_insight_unread`` gives the count of
+#: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
+#: ``insights_store.SENT_AGAIN_DAYS``. Its last sentence is
+#: ``insights_screen.FILE_LIMIT``. ``_insight_more_files`` names the mails that gave a
+#: fact and have more files. This sentence stays for the mails that gave none.
+_INSIGHT_COVER = (
+    "These facts cover only mail that Insights has read. Mail of this period can still "
+    "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
+    "Equal facts with no number (one type, amount, currency and sender) count once when they "
+    "are in one mail, in one thread, or at most 21 days apart. So two equal orders can show "
+    "as one, and a late reminder, or one in another thread, can show as a second order. An "
+    "order with no number in the thread of an equal numbered order does not count apart. "
+    "A number that comes again from one company with the same type, amount and currency "
+    "counts once, in the period of the mail that Insights read first. "
+    "So monthly orders with one number, or equal payments or credits on one invoice, can "
+    "show as one. A resent receipt or credit can show as two. "
+    "Insights reads at most 3 files of a mail at one time, so an order in another file can "
+    "be missing.",
+)
+
+
+def _insight_unread(data: dict[str, Any]) -> list[str]:
+    """What the totals of a period miss, from ``unread`` of the route (MIQ-9d).
+
+    ⚠️ No count is not a count of 0. An answer with no ``unread``, or None after
+    a slow count, gets the fixed warning. And 0 is not "each mail was read": the
+    job can finish a mail whose files have no row yet, and before MIQ-9h it
+    finished a mail whose text came later. The numbers are for all mail of the period,
+    because a mail that nobody read has no customer and no type yet. The text
+    says so."""
+    unread = data.get("unread")
+    unread = unread if isinstance(unread, dict) else {}
+    waiting, gave_up, off = (unread.get(k) for k in ("waiting", "gave_up", "off"))
+    if not all(isinstance(n, int) for n in (waiting, gave_up, off)):
+        return [_INSIGHT_COVER[0]]
+    lines = []
+    if waiting:
+        many = f"more than {waiting:,}" if unread.get("more") else f"{waiting:,}"
+        lines.append(
+            f"Imported inbox and archive mail of this period that Insights has not read "
+            f"yet, or not completely: {many}. It can be from any sender or customer, "
+            "so a total can be too low, and an empty answer does not prove none. "
+            "Say so, with the number.")
+    if gave_up:
+        lines.append(
+            f"Mail of this period that Insights could not read: {gave_up:,}. It can "
+            "include mail that is in the trash now. Its facts can be missing or can count "
+            "twice, so a total can be wrong. Say so.")
+    if off:
+        lines.append(
+            f"Mailboxes here with Insights off: {off}. Insights does not read their mail, "
+            "so a total can be too low. Say so.")
+    if lines:
+        return lines
+    if not data.get("enabled"):  # No mailbox at all, so nothing was read.
+        return [_INSIGHT_COVER[0]]
+    return ["No imported inbox or archive mail of this period waits for Insights. A total can "
+            "still miss facts, for example of mail that it skips, of mail whose files were not "
+            "loaded when it ran, of older mail that it closed before the text was loaded, or "
+            "of mail that it read only in part. Some files, such as a scan or a spreadsheet, "
+            "give no facts."]
+
+
+#: The most mailboxes that the line of :func:`_insight_import_start` names. A member
+#: connects 5 at most, and shared mailboxes come on top.
+_INSIGHT_STARTS_MAX = 10
+
+
+def _insight_import_start(data: dict[str, Any]) -> list[str]:
+    """The mailboxes whose imported mail starts later than the period (MIQ-9s,
+    D-EM-82), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a day and the address
+    of a mailbox, and never its label. The text says "can be missing", because no
+    column says if the provider holds older mail. A None is a check that ran out of
+    time, and it is not "no such mailbox". A gateway from before the key gives no line."""
+    if "import_start" not in data:
+        return []
+    found = data["import_start"]
+    if found is None:
+        return ["Insights could not check how far back the imported mail goes. A total of "
+                "this period can be too low. Say so."]
+    until = _one_line((data.get("period") or {}).get("until"))
+    named, dated = [], False
+    for r in found if isinstance(found, list) else []:
+        address = defang_trusted(_one_line(r.get("address"))) if isinstance(r, dict) else ""
+        day = r.get("complete_from") if address else ""
+        if day is not None and not _INSIGHT_DAY.fullmatch(str(day)):
+            continue
+        parts = ["start not known"]
+        if day is not None:
+            dated = True
+            parts = [f"complete from {day}"]
+            if until and until < day:
+                parts.append("after this whole period")
+        state = {"running": "and the import is not finished",
+                 "limit": "and the import stopped at the storage limit"}.get(str(r.get("state")))
+        named.append(f"{address} ({', '.join([*parts, *([state] if state else [])])})")
+    if not named:
+        return []
+    shown, more = first_names(named, _INSIGHT_STARTS_MAX)
+    which = ", ".join(shown) + (f", and {more} more" if more else "")
+    return [
+        f"The imported mail starts later than this period: {which}. "
+        f"Mail {'before these days' if dated else 'of this period'} can be missing, so a "
+        "total can be too low, and an empty answer does not prove none. A mailbox can also "
+        f"have no older mail. Say so{', with the days' if dated else ''}."]
+
+
+def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
+    """The lines that say which mail the totals cover (MIQ-9c).
+
+    ⚠️ They read the ANSWER and never the question. A gateway that does not
+    know the dates gives a total of all dates, and the text then says so."""
+    period = data.get("period")
+    if not isinstance(period, dict):
+        return ["Period: mail of all dates.", *_INSIGHT_COVER]
+    since, until, zone = (_one_line(period.get(k) or "") for k in ("since", "until", "zone"))
+    if since and until:
+        days = f"mail of {since} to {until}"
+    else:
+        days = f"mail from {since} on" if since else f"mail up to {until}"
+    lines = [f"Period: {days} ({zone}).", *_insight_unread(data),
+             *_insight_import_start(data), _INSIGHT_COVER[1]]
+    if data.get("undated"):
+        lines.append(
+            f"Facts whose mail has no date: {data['undated']}. No period holds them, so "
+            "they are not in the list or the totals. Say so.")
+    if window != "all":
+        lines.append("Only open facts count here. For done facts too, use window all.")
+    if not typed:
+        lines.append(
+            "One sale can count as an order, an invoice and a payment here. For one "
+            "total, give a fact_type.")
+    return lines
+
+
+def _insight_doubtful(data: dict[str, Any]) -> list[str]:
+    """The scans that no total holds (MIQ-9k), or no line.
+
+    The route names at most five, with the count of all. Each value here comes from
+    code: the amount, the currency and the id of the mail. The number of an order is
+    text of a sender, so :func:`_insight_doubt_numbers` puts it in the frame."""
+    found = data.get("doubtful")
+    if not isinstance(found, dict) or not found.get("count"):
+        return []
+    count = found["count"]
+    rows = [r for r in found.get("rows") or [] if isinstance(r, dict)]
+    named = ", ".join(
+        f"{_one_line(r.get('currency'))} {_one_line(r.get('amount'))} "
+        f"(email_id {_one_line(r.get('message_id'))})" for r in rows)
+    more = f", and {count - len(rows)} more" if count > len(rows) else ""
+    one = count == 1
+    return [
+        f"Not in the totals: {count} {'fact' if one else 'facts'} from "
+        f"{'a scan' if one else 'scans'}: {named}{more}. "
+        f"{'The scan reads' if one else 'Each scan reads'} another amount or number than "
+        f"its mail. Open the {'mail' if one else 'mails'} to check. Say so."]
+
+
+def _insight_more_files(data: dict[str, Any]) -> list[str]:
+    """The mails with more files than Insights reads at one time (MIQ-9q), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a number and the link of
+    a mail, and never a subject, a sender or the name of a file. The route names at most
+    five, with the count of all. It cannot say which files were read, so the text says
+    "can be missing". A count of None is a check that ran out of time, and the line then
+    says so. It is not "no such mail"."""
+    found = data.get("more_files")
+    if not isinstance(found, dict):
+        return []
+    count, rows = found.get("count", 0), found.get("rows")
+    if count is None:
+        return [
+            "Insights could not check in time which mails of these facts have more files than "
+            "it reads at one time. An order or invoice in such a mail can be missing, so a "
+            "total can be too low. Say so."]
+    if type(count) is not int or count < 1:
+        return []
+    named = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict):
+            files = r.get("files")
+            named.append(_md_link(f"mail with {files} files" if type(files) is int else "mail",
+                                  r.get("message_id")))
+    named = [link for link in named if link]  # A bad id gives no link.
+    which = f": {', '.join(named)}" if named else ""
+    if named and count > len(named):
+        which += f", and {count - len(named)} more"
+    one = count == 1
+    return [
+        f"{count} {'mail' if one else 'mails'} of these facts {'has' if one else 'have'} more "
+        f"files than Insights reads at one time{which}. An order or invoice in "
+        f"{'its' if one else 'their'} other files can be missing, so a total can be too low. "
+        f"Open the {'mail' if one else 'mails'} to check. Say so"
+        f"{', with the link' + ('' if one else 's') if named else ''}."]
+
+
+def _insight_doubt_numbers(data: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
+    """The numbers of the scans in doubt that no row of the page shows. They go in
+    the frame. With only the number wrong, the amount alone says nothing."""
+    found = data.get("doubtful")
+    scans = found.get("rows") if isinstance(found, dict) else None
+    shown = {r.get("id") for r in rows}
+    return [f"Not in the totals: ref {_one_line(r.get('ref'))} · {_one_line(r.get('currency'))} "
+            f"{_one_line(r.get('amount'))} · email_id {_one_line(r.get('message_id'))}"
+            for r in scans or [] if isinstance(r, dict) and r.get("ref")
+            and r.get("id") not in shown]
+
+
 def _frame_insights(
     data: dict[str, Any], frame: UntrustedFrame, window: str, *, pooled: bool = False,
-    offset: int = 0,
+    offset: int = 0, typed: bool = False,
 ) -> str:
     """The answer of ``GET /email/insights``, for the model.
 
@@ -3488,10 +3729,12 @@ def _frame_insights(
     (``acb_skills.untrusted``), whose token is new for each call. The frame
     removes each copy of the token and each marker shape from the rows, so a
     mail that holds a closing marker cannot end the block early. *pooled* is
-    true when the read covers All inboxes.
+    true when the read covers All inboxes, and *typed* when it names one
+    ``fact_type``.
     """
     if not data.get("available"):
         return _INSIGHTS_UNAVAILABLE
+    period = _insight_period(data, window, typed)
     rows = [r for r in (data.get("rows") or []) if isinstance(r, dict)]
     lines: list[str] = []
     if not data.get("enabled"):
@@ -3502,30 +3745,39 @@ def _frame_insights(
             "mailbox. For mail that Insights does not cover, search with "
             "query_inbox, and say that those figures come from a search.")
         if not rows:
-            return lines[0]
+            return "\n".join([lines[0], *period])
     total = data.get("total_count", len(rows))
     if not rows:
-        return f"No facts match (window {window}). Try window all, or search with query_inbox."
+        return "\n".join([
+            f"No facts match (window {window}). Try window all, or search with query_inbox.",
+            *period])
     shown_to = offset + len(rows)
     lines.append(
         f"Facts from mail (window {window}): {len(rows)} of {total} shown"
         + (f" (facts {offset + 1}-{shown_to})." if offset else "."))
+    lines += period
     totals = [t for t in (data.get("totals") or []) if isinstance(t, dict)]
+    doubtful = _insight_doubtful(data)
     if totals:
         lines.append(
             "Totals from the database, without dismissed facts. Use these sums "
             "as they are. Never add two of them, and never add two currencies:")
         for t in totals:
             way = f" {_one_line(t.get('direction'))}" if t.get("direction") else ""
+            check = f", {t['check']} to check" if t.get("check") else ""
             lines.append(
                 f"• {_one_line(t.get('currency'))}{way}: "
-                f"{_one_line(t.get('amount'))} ({t.get('count')} facts)")
+                f"{_one_line(t.get('amount'))} ({t.get('count')} facts{check})")
+    elif doubtful:
+        lines.append("No total: only a scan gives an amount with a currency here.")
     else:
         lines.append("No total: no fact here has both an amount and a currency.")
+    lines += doubtful + _insight_more_files(data)
     lines += [
         frame.note(_INSIGHTS_DATA_NOTE),
-        frame.wrap("INSIGHTS", "\n".join(
-            _insight_line(i, r) for i, r in enumerate(rows, 1))),
+        frame.wrap("INSIGHTS", "\n".join([
+            *(_insight_line(i, r) for i, r in enumerate(rows, 1)),
+            *_insight_doubt_numbers(data, rows)])),
     ]
     if data.get("truncated"):
         lines.append(
@@ -3537,6 +3789,28 @@ def _frame_insights(
 
 #: CAPS-3 (task 5430): the most facts of one query_insights page. It was 50.
 _INSIGHT_LIMIT_MAX = 500
+
+
+#: The form of ``since`` and ``until``. ``date.fromisoformat`` takes more.
+_INSIGHT_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _insight_days(since: Any, until: Any) -> dict[str, str] | None:
+    """The days that hold a value, for the route. None when one is not a day,
+    or when the range ends before it starts."""
+    days: dict[str, str] = {}
+    for name, value in (("since", since), ("until", until)):
+        day = str(value or "").strip()
+        if not day:
+            continue
+        try:
+            if not (_INSIGHT_DAY.fullmatch(day)
+                    and date.min < date.fromisoformat(day) < date.max):
+                return None
+        except ValueError:
+            return None
+        days[name] = day
+    return None if len(days) == 2 and days["until"] < days["since"] else days
 
 
 def _insight_limit(limit: Any) -> int:
@@ -3557,25 +3831,27 @@ async def query_insights(
     limit: int = 20,
     account_id: str | None = None,
     offset: int = 0,
+    since: str = "",
+    until: str = "",
 ) -> str:
-    """Read the stored FACTS from mail. When it has data, use it first for a
-    question about invoices, purchase orders or payments. If it says that it
-    has no data, use query_inbox, and do not call it again.
+    """Read the stored FACTS from mail. Use it first for invoices, purchase
+    orders or payments. If it says it has no data, use query_inbox, and do not
+    call it again.
       domain: finance | projects | sales | company. Only finance holds facts
         today. Another domain is empty, which is not "none": use query_inbox.
-      fact_type: a type of the domain, for example invoice, payment_request,
-        purchase_order, payment_confirmation or credit_note
+      fact_type: invoice, payment_request, purchase_order,
+        payment_confirmation or credit_note. For a total, give one.
       window, by due date: overdue | next_7_days | next_30_days | open |
         all (also done and dismissed)
+      since, until: first and last mail day, YYYY-MM-DD, with window all.
+        Name the period.
       counterpart: part of a company or CRM customer name, or sender address
       account_id: one mailbox. Leave it out in All inboxes.
-      limit: facts in one page, 1 to 500
-      offset: facts to skip. The answer names the next.
-    The database gives the totals, one for each currency and direction.
-    Never add amounts yourself. No filter by mail date exists, so say that a
-    total covers all dates. email_id is the source mail of a fact, and its
-    quote is text from that mail. "customer" is the CRM company of the
-    thread. With none, name no customer.
+      limit: 1 to 500
+    The database gives a total for each currency and direction. Never add
+    amounts yourself. email_id is the source mail, the quote its text.
+    "customer" is the CRM company of the thread. With none, do not guess a CRM
+    customer.
     """
     start, _ = bounds(offset, 1, default=1, maximum=1)
     if domain not in _INSIGHT_DOMAINS:
@@ -3585,6 +3861,10 @@ async def query_insights(
     if fact_type and fact_type not in _INSIGHT_TYPES[domain]:
         return (f"Give a fact_type of the domain {domain}: one of "
                 f"{', '.join(_INSIGHT_TYPES[domain])}. Or leave it out.")
+    days = _insight_days(since, until)
+    if days is None:
+        return ("Give since and until as YYYY-MM-DD, for example 2026-01-31, with since "
+                "first. Leave one out for an open end.")
     params: dict[str, Any] = {
         "domain": domain,
         "window": window,
@@ -3601,10 +3881,12 @@ async def query_insights(
         params["fact_type"] = fact_type
     if counterpart and counterpart.strip():
         params["counterpart"] = counterpart.strip()[:120]
+    params.update(days)
     data = await _get("/email/insights", params)
     return _frame_insights(data if isinstance(data, dict) else {},
                            UntrustedFrame.new(), window,
-                           pooled="account_id" not in params, offset=start)
+                           pooled="account_id" not in params, offset=start,
+                           typed=bool(fact_type))
 
 
 @_annotate_risk(open_world=False)
@@ -10574,7 +10856,10 @@ async def send_draft(account_id: str, draft_id: str) -> str:
         res = await _held_card(
             {"kind": "draft", "account_id": account_id, "draft_id": draft_id},
             "Not sent", "The draft was not sent.")
-        return res if isinstance(res, str) else _held_sent_text(res, "Draft sent")
+        if isinstance(res, str):
+            return res
+        said = _held_sent_text(res, "Draft sent")
+        return f"{said} {_DRAFT_LEFT}" if res.get("recorded") is False else said
     sender = await _mailbox_name(account_id)
     if sender is None:
         return (
@@ -10627,7 +10912,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # HRD-10d-2: with the flag on, ``expect`` holds the files that the card listed.
     expect, files_version = _card_expect(lists, seal, draft)
     try:
-        await _post_mail(
+        answer = await _post_mail(
             "/email/drafts/send",
             {"account_id": account_id, "draft_id": draft_id, "expect": expect},
         )
@@ -10638,6 +10923,8 @@ async def send_draft(account_id: str, draft_id: str) -> str:
     # Task 3594: the draft went. The route answers no provider id, so the
     # record names the draft's own id.
     await _note_sent(f"draft:{draft_id}", [a for v in lists.values() for a in v])
+    if isinstance(answer, dict) and answer.get("recorded") is False:
+        return _SENT_DRAFT_LEFT  # task 6754
     return "Draft sent."
 
 
@@ -12095,8 +12382,8 @@ async def schedule_send(account_id: str, draft_id: str, send_at: str) -> str:
 
 @_annotate_risk(open_world=False)
 async def list_scheduled_sends() -> str:
-    """List the drafts that wait to be sent later, and any that failed in the
-    last week, with the reason."""
+    """List drafts that wait to be sent later, and last week's that failed or stay
+    in Drafts, with the reason."""
     try:
         rows = await _get("/email/drafts/scheduled") or []
     except GatewayError as exc:

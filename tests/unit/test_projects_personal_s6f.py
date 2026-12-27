@@ -29,7 +29,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from gateway.routes.projects import bulk as pm_bulk
 from gateway.routes.projects import core as pm_core
 from gateway.routes.projects import personal as pm_personal
@@ -395,7 +395,7 @@ async def test_a_delegation_keeps_the_deadline_the_task_already_has(
             due_at="2026-09-25T12:00:00+00:00", time_estimate_mins=90,
             assignee=pm_personal.OrganizeAssignee(name="Bob", email="bob@fracktal.in"),
         ),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
 
     shared = next(t for t in db.rows("pm_tasks") if str(t["id"]) == str(task.id))
@@ -576,7 +576,7 @@ async def test_organize_records_the_shared_fields_it_sets(db: FakeProjectsDB) ->
         pm_personal.OrganizeIn(kind="next", next_action="Draft it",
                                due_at="2026-10-01T12:00:00+00:00",
                                time_estimate_mins=45),
-        user=ALICE,
+        BackgroundTasks(), user=ALICE,
     )
     changed = {c["field"] for a in db.activities("field_change")
                if str(a.get("task_id")) == str(task.id)

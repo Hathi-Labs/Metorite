@@ -102,7 +102,9 @@ RATES = {"gemini-4-hydrogen": (1.5e-06, 7.5e-06, 7.5e-08)}
 def test_the_rates_come_from_the_one_table_of_the_repo() -> None:
     """Mutation: rename or move _FALLBACK_RATES -> the count cannot price a call, and fails loud."""
     rates = spend._rates()
-    assert rates[spend.CEILING_MODEL] == (1.5e-06, 7.5e-06, 7.5e-08)
+    assert rates["gemini-4-hydrogen"] == (1.5e-06, 7.5e-06, 7.5e-08)
+    # The ceiling is the highest rate of each kind: argon's today, as the router's cap counts it.
+    assert spend.ceiling_of(rates) == (4e-06, 2e-05, 2e-07)
 
 
 def test_a_call_with_no_price_is_priced_at_the_ceiling_never_at_zero() -> None:
@@ -153,7 +155,8 @@ def test_the_budget_exit_code(tmp_path, capsys) -> None:
     log = _log(tmp_path)
     assert spend.main([str(log), "--budget-usd", "100"]) == 0
     assert spend.main([str(log), "--budget-usd", "0.1"]) == 3
-    assert "USD 0.6075 over 3 calls (1 failed)" in capsys.readouterr().out
+    # The flash line has no rate in the table, so it counts at the ceiling: 50,000 x 4e-06.
+    assert "USD 0.7325 over 3 calls (1 failed)" in capsys.readouterr().out
 
 
 def test_the_watcher_ends_when_the_end_file_exists(tmp_path) -> None:
@@ -173,3 +176,36 @@ def test_the_runner_refuses_a_build_round_with_no_budget_or_no_spend_log() -> No
     assert '--watch "$STOP" --end-file "$WATCH_END"' in text
     assert 'stop_watch() { touch "$WATCH_END"' in text
     assert "DEV_UP_APP_URL" in text and "3429" not in text
+
+
+def test_the_robot_presses_every_main_card_button_and_ends_on_mira_words() -> None:
+    """Round 5 canary (2026-12-23): the plan card says "Build it", and the IDE bar says "Running"
+    while the app runs. Mutation: press Approve only, or count "Running" as busy -> a build
+    stalls on the plan card, or never ends before the time limit."""
+    text = (HERE / "build.cjs").read_text(encoding="utf-8")
+    assert "/^(approve|build it|publish)$/i" in text and "/^retry$/i" in text
+    busy = text[text.index("const busy ="):text.index("\n", text.index("const busy ="))]
+    assert "Mira is working" in busy and "Running" not in busy
+
+
+def test_every_page_of_a_capture_gets_the_look_and_no_first_visit_dialog() -> None:
+    """Round 5 smoke: next-themes keeps the look in localStorage, so colorScheme alone left the
+    captures dark, and a first-visit dialog covered the app. Mutation: drop either -> the
+    captures show the dialog over a dark page."""
+    lib = (HERE / "lib.cjs").read_text(encoding="utf-8")
+    assert 'localStorage.setItem("theme", m)' in lib and "/^skip for now$/i" in lib
+    for name in ("build.cjs", "capture.cjs", "walk.cjs", "samples.cjs"):
+        assert "await settle(p)" in (HERE / name).read_text(encoding="utf-8"), name
+
+
+def test_the_walk_reads_the_visible_frame_and_never_presses_close_ticket() -> None:
+    """Round 5 review: the IDE holds a hidden frame for its own check, and the first walk read it.
+    @closebtn matched "Close ticket", a write. Mutation: take the first frame with text, or match
+    "Close" as a part of a name -> the walk captures the wrong frame, or writes in Live view."""
+    lib = (HERE / "lib.cjs").read_text(encoding="utf-8")
+    painted = lib[lib.index("async function paintedFrame"):lib.index("// Collect console errors")]
+    assert "opacity" in painted and "getBoundingClientRect" in painted and "bestArea" in painted
+    walk = (HERE / "walk.cjs").read_text(encoding="utf-8")
+    close = walk[walk.index('raw === "@closebtn"'):walk.index('raw.startsWith("@role:")')]
+    assert 'name: "Close", exact: true' in close and ':has-text("Close")' not in close
+    assert "MISS:" in walk and "|MISS:/" in walk

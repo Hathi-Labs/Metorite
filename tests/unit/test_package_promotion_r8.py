@@ -310,6 +310,9 @@ def test_r8_a_promotion_keeps_the_install_and_shows_it_to_the_group(world) -> No
     got = _install(world, "a1", ANA, [_claim(_k("a1")), _claim(_k("/a1"), point="nav"),
                                       _claim(_k("t1"), point="triggers")])
     assert isinstance(got, store.Install), got
+    # SHARE-1d: ``org`` meant the few people of the share, so the map goes.
+    _admin_write(world, "UPDATE package_install SET role_map = CAST(:m AS jsonb) "
+                 "WHERE id = CAST(:i AS uuid)", {"m": '{"+editor": ["org"]}', "i": got.id})
     before = _row(world, got.id)
     claims = _claim_rows(world, got.id)
     assert len(claims) == 3
@@ -324,6 +327,12 @@ def test_r8_a_promotion_keeps_the_install_and_shows_it_to_the_group(world) -> No
     assert after[:3] == before[:3] and after[5:10] == before[5:10]
     assert (after[3], after[4]) == ("group", OPS)
     assert after[10] > before[10]
+    assert _admin(world, "SELECT role_map FROM package_install WHERE id = CAST(:i AS uuid)",
+                  {"i": got.id})[0][0] is None
+    rows = _admin(world, "SELECT detail FROM app_audit WHERE detail->>'install_id' = :i",
+                  {"i": got.id})
+    assert [(r[0]["op"], r[0]["scope"], r[0]["was"], r[0]["roles"], r[0]["reason"])
+            for r in rows] == [("package.roles", OPS, {"+editor": 1}, {}, "promoted")]
     # Each claim row is the same tuple: no claim was written again.
     assert _claim_rows(world, got.id) == claims
     for w in _IN_OPS:

@@ -32,12 +32,20 @@
  *    and not spent shows "Tell the assistant" after a reload, or when the
  *    follow-up was kept or lost. It sends the same follow-up, once.
  *
+ * 7. **The file of a render** (BRAIN-3). A resend of `studio_record_update` that
+ *    made a PDF names the file by its ids. The card links to the serve route,
+ *    which checks the access of the reader again. The chat stores no copy.
+ *
  * No stream event, no `request_confirmation` and no decision tool: the card
  * of the store is the one approval. Fence: `studioCardState.test.ts`.
  */
 
 import type { AppRequest, AppRequestDecision } from "@/lib/appRequest";
 import type { AskOutcome } from "@/lib/shell/assistant";
+import { withoutBidi } from "@/lib/bidi";
+import { formatBytes } from "@/lib/orgBranding";
+import { recordFileUrl } from "@/lib/studio/recordPdfModel";
+import { askedResult, renderedResult } from "@/lib/studio/studioSteps";
 import { bareToolName } from "@/lib/toolSteps";
 
 /** The record write tools of B2c-2b. Each asks the member first. */
@@ -55,18 +63,6 @@ export function isRequestId(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
 }
 
-/** The states of an ask result (`studio_tools._asked`). */
-const ASKED_STATES: ReadonlySet<string> = new Set(["awaiting", "approved"]);
-
-/**
- * The head of an ask result when the JSON does not parse, for example after
- * the stream cut a long result. The keys of `studio_tools._result` and
- * `_asked` come first, in this order, in JSON or in a Python repr. The match
- * starts at the first character, so text later in a result never makes one.
- */
-const ASKED_HEAD =
-  /^\{\s*["']ok["']:\s*(?:false|False),\s*["']errors["']:\s*\[\],\s*["']diff["']:\s*\[\],\s*["']saved["']:\s*(?:false|False),\s*["']status["']:\s*202,\s*["']state["']:\s*["'](awaiting|approved)["'],\s*["']request_id["']:\s*["']([0-9a-f-]{36})["']/;
-
 /** A tool event as the chat holds it. */
 export interface ToolEventLike {
   name: string;
@@ -83,17 +79,8 @@ export interface ToolEventLike {
 export function askedRequestId(e: ToolEventLike): string | null {
   if (e.status !== "done" || !e.result) return null;
   if (!STUDIO_CARD_TOOLS.includes(bareToolName(e.name))) return null;
-  const text = e.result.trim();
-  try {
-    const v = JSON.parse(text) as Record<string, unknown> | null;
-    if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-    const asked = v.ok === false && v.saved === false && v.status === 202
-      && typeof v.state === "string" && ASKED_STATES.has(v.state);
-    return asked && isRequestId(v.request_id) ? v.request_id : null;
-  } catch {
-    const m = ASKED_HEAD.exec(text);
-    return m && isRequestId(m[2]) ? m[2] : null;
-  }
+  const id = askedResult(e.result)?.requestId;
+  return isRequestId(id) ? id : null;
 }
 
 /** The request ids that one turn asked for, each once, in order. */
@@ -102,6 +89,55 @@ export function askedRequestIds(events: readonly ToolEventLike[] | undefined): s
   for (const e of events ?? []) {
     const id = askedRequestId(e);
     if (id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** One PDF that a resend made (BRAIN-3). */
+export interface MadePdf {
+  /** The id of the file. A turn draws one card for each file. */
+  fileId: string;
+  /** The name of the file, or "PDF" when the result was cut. */
+  name: string;
+  /** The size in words, or "" when the result does not hold it. */
+  size: string;
+  /** The guarded serve route. It answers 404 to a member with no access. */
+  href: string;
+}
+
+/** The tool whose resend makes a PDF. */
+export const PDF_CARD_TOOL = "studio_record_update";
+/** An object name: the grammar of the manifest. */
+const OBJECT_NAME = /^[a-z][a-z0-9_]{0,47}$/;
+/** The frame of untrusted text (`UntrustedFrame.wrap`), with the text in group 2. */
+const FRAMED = /^<<<[^\n]* (\S+)>>>\n([\s\S]*)\n<<<END [^\n]* \1>>>$/;
+
+/**
+ * The PDF of one tool result, or null (BRAIN-3). Only a finished call of the update tool that
+ * saved and that names the package, the object, the record and the file gives one.
+ */
+export function madePdf(e: ToolEventLike): MadePdf | null {
+  if (e.status !== "done" || !e.result || bareToolName(e.name) !== PDF_CARD_TOOL) return null;
+  const v = renderedResult(e.result);
+  if (!v) return null;
+  const { package_id: pkg, object, record_id: record, file_id: file, size_bytes: bytes, file_name: framed } = v;
+  if (!isRequestId(pkg) || !isRequestId(record) || !isRequestId(file)) return null;
+  if (typeof object !== "string" || !OBJECT_NAME.test(object)) return null;
+  const name = typeof framed === "string" ? withoutBidi(FRAMED.exec(framed)?.[2] ?? "").trim() : "";
+  return {
+    fileId: file,
+    name: name || "PDF",
+    size: typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0 ? formatBytes(bytes) : "",
+    href: recordFileUrl(pkg, object, record, file),
+  };
+}
+
+/** The PDFs that one turn made, each once, in order. */
+export function madePdfs(events: readonly ToolEventLike[] | undefined): MadePdf[] {
+  const out: MadePdf[] = [];
+  for (const e of events ?? []) {
+    const pdf = madePdf(e);
+    if (pdf && !out.some((p) => p.fileId === pdf.fileId)) out.push(pdf);
   }
   return out;
 }

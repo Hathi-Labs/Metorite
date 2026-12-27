@@ -746,8 +746,11 @@ _TREE_SAVE = "save_draft_tree"
 #: the gate of ``save_draft_tree`` for the two folder checks. It writes
 #: nothing, so a check and a push agree.
 _TREE_CHECK = "tree_code_refusal"
+#: STU-MCP S3d (task 6516) adds one scope: ``make_live``, the press on a prepared
+#: version. It asks the gate again, because the right can go after the prepare.
+_MAKE_LIVE = "make_live"
 _STORE_GATE = (frozenset({"get_draft_files", _FILE_WRITER, "screen_paused", _TREE_SAVE,
-                          _TREE_CHECK})
+                          _TREE_CHECK, _MAKE_LIVE})
                | _PUBLISH_GATE)
 _PACKAGES = "apps/services/gateway/gateway/routes/studio/packages.py"
 _PACKAGES_STORE = "apps/services/gateway/gateway/studio/packages_store.py"
@@ -942,7 +945,8 @@ def _store_src() -> str:
     return (_ROOT / _PACKAGES_STORE).read_text(encoding="utf-8")
 
 
-_UPDATE_MANIFEST_BODY = "    encoded = check_manifest(manifest, held=asked)\n    current = await get_package("
+_UPDATE_MANIFEST_BODY = ("    encoded = check_manifest(manifest, held=asked, package_id=pid)\n"
+                         "    current = await get_package(")
 
 
 def _in_update_manifest(src: str, line: str) -> str:
@@ -962,8 +966,8 @@ def test_an_aliased_import_of_the_gate_fails_the_scan() -> None:
     _cr`` and a call of ``_cr`` in ``update_manifest``. The import fails, and
     the call is a reader too."""
     src = _in_update_manifest(_store_src(), "    await _cr(db, m, studio_held=True)")
-    src = src.replace("from gateway.studio import code_right, objects_store, tool_gaps\n",
-                      "from gateway.studio import code_right, objects_store, tool_gaps\n"
+    names = "from gateway.studio import code_right, data_backups, objects_store, tool_gaps\n"
+    src = src.replace(names, names +
                       "from gateway.studio.code_right import code_refusal as _cr\n", 1)
     assert "_cr" in src and "code_refusal as _cr" in src
     assert bad_gate_imports(_PACKAGES_STORE, src) == [

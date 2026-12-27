@@ -166,7 +166,7 @@ test('rule 6: the one call goes to a fixed address, with no redirect and with a 
 });
 
 test('rule 6: the sync loop and the process facts (FORGE-7) import no network module', () => {
-  for (const f of ['forge.mjs', 'tree.mjs']) {
+  for (const f of ['forge.mjs', 'tree.mjs', 'bindings.mjs', 'machine.mjs']) {
     const text = fs.readFileSync(path.join(src, 'src', f), 'utf8');
     assert.deepEqual(findNetwork(text), [], f);
     const imports = [...text.matchAll(/from\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);

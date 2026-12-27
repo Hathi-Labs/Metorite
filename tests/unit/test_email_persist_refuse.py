@@ -361,7 +361,15 @@ class _StoredCategoriesDb(_RecordingDb):
 
 
 async def test_a_refused_shell_never_feeds_the_label_learner():
-    shell, real = _gmail_shell(), _gmail_draft()
+    # Gmail answered its label list, so only the refusal keeps the shell out
+    # (task 6635 keeps out a mail with no honest label list).
+    gmail = _gmail()
+    gmail._label_ids_by_name = {"inbox": "INBOX"}
+    gmail._listed_label_ids = {"INBOX"}
+    shell = gmail._parse_gmail_message({"id": _GMAIL_ID})
+    real = gmail._parse_gmail_message({
+        "id": "18c0draft", "labelIds": ["DRAFT"],
+        "internalDate": "1764583200000"})
     db = _StoredCategoriesDb()
     floor = datetime(2000, 1, 1, tzinfo=UTC)
     _, label_changes, _ = await scheduler._write_messages(
@@ -401,6 +409,31 @@ def test_only_two_modules_insert_a_mail_row():
         if _INSERT.search(path.read_text(encoding="utf-8", errors="replace")):
             found.add(rel)
     assert found == _WRITERS, found
+
+
+def test_only_persist_writes_the_label_set_of_the_provider():
+    """Task 6640: ``email_messages.labels`` holds what the PROVIDER gave. The
+    label learner compares each read with it, so a label write of Metorite
+    there would teach a removal or an add that nobody made."""
+    sql = re.compile(
+        r"(?:UPDATE|INTO)\s+email_messages\b(.*?)(?:\bWHERE\b|\bVALUES\b|\Z)",
+        re.DOTALL)
+    found, seen = set(), 0
+    for root in ("apps", "packages"):
+        for path in (_ROOT / root).rglob("*.py"):
+            rel = path.relative_to(_ROOT).as_posix()
+            if "/tests/" in rel or ".venv" in rel or path.name.startswith("test_"):
+                continue
+            src = path.read_text(encoding="utf-8", errors="replace")
+            if "email_messages" not in src:
+                continue
+            # Join the parts of a split string, so one statement is one text.
+            for hit in sql.finditer(re.sub(r'"\s*\n\s*f?"', "", src)):
+                seen += 1
+                if re.search(r"(?<![:\w])labels\b", hit.group(1)):
+                    found.add(rel)
+    assert seen > 40, "the scan reads no statement"
+    assert found == {"apps/services/email_ingestion/email_ingestion/persist.py"}
 
 
 # ── (d) R8: a real database ─────────────────────────────────────────────────

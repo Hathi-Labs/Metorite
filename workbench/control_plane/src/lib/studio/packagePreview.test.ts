@@ -16,8 +16,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import type { FieldSpec } from "./fieldCheck";
-import { detailFields, fieldSpecs, formFields, isLinesField, recordTitle, tableFields, titleKeyOf } from "./packagePreview";
+import { titleFieldOf } from "./fieldLevel";
+import { detailFields, fieldSpecs, formFields, isLinesField, recordTitle, tableFields } from "./packagePreview";
 import type { ObjectRow } from "./realDoor";
+import { pickSource, type RelationTarget } from "./relationPick";
 
 const field = (key: string, type: string, more: Partial<ObjectRow["fields"][number]> = {}) => ({
   key, type, label: null, required: false, many: false, options: null, to: null, hot: false, ...more,
@@ -54,6 +56,18 @@ describe("a lines relation in the installed app", () => {
   });
 });
 
+describe("SHARE-2b: a title never holds a sensitive value", () => {
+  // Mutation: drop the `sensitivity` copy in `fieldSpecs`. Both tests turn red.
+  const object = { fields: [field("name", "text", { sensitivity: "personal" }), field("note", "text")] };
+  it("the title is the record id, with the level of the package read", () => {
+    expect(recordTitle(fieldSpecs(object), { id: "r1", name: "Ada", note: "x" })).toBe("r1");
+  });
+  it("a relation search sends no filter on the sensitive title field", () => {
+    const target: RelationTarget = { label: "Person", fields: fieldSpecs(object) };
+    expect(pickSource("person", target, "Ada").args).not.toHaveProperty("filter");
+  });
+});
+
 describe("REL-R1: the title rule, shared with the gateway", () => {
   // The gateway reads the same table (tests/unit/test_studio_relation_names.py). It cuts a
   // title at 160 characters, and the client does not, so no case holds a longer one.
@@ -62,7 +76,7 @@ describe("REL-R1: the title rule, shared with the gateway", () => {
   ) as { cases: { name: string; fields: FieldSpec[]; data: Record<string, unknown>; key: string | null; title: string | null; client?: string }[] };
   for (const c of table.cases) {
     it(c.name, () => {
-      expect(titleKeyOf(c.fields)).toBe(c.key);
+      expect(titleFieldOf(c.fields)?.key ?? null).toBe(c.key);
       expect(recordTitle(c.fields, { id: "the-id", ...c.data })).toBe(c.client ?? c.title ?? "the-id");
     });
   }

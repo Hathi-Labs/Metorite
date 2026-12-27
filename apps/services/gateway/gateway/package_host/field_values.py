@@ -103,7 +103,7 @@ FIELDS_POINT = "fields"
 #: The types that PKG-13 refuses in a declaration (§8.3).
 REFUSED_TYPES: frozenset[str] = frozenset({"relation", "file", "autonumber"})
 #: The parts of a field spec that a declaration may not set (§8.3).
-REFUSED_SPEC_KEYS: tuple[str, ...] = ("required", "hot", "to")
+REFUSED_SPEC_KEYS: tuple[str, ...] = ("required", "hot", "to", "sensitivity")
 
 _FIELD_KEY_RE = re.compile(NAME_PATTERN, re.ASCII)
 

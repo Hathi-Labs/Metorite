@@ -63,7 +63,8 @@ class Relation:
 #: page row of ``sync_page_links``. The KG-4 sweep writes the next seven, and
 #: the KG-5 forms add ``participant``, ``domain_company`` and the address half
 #: of ``attendee``. KG-20 adds ``books_customer``: a customer of a Zoho Books
-#: connection, by its address, its domain and its E.164 phone.
+#: connection, by its address, its domain and its E.164 phone. BRAIN-7 adds
+#: ``studio_relation``: a relation field of a Studio record names a core record.
 RELATIONS: dict[str, Relation] = {r.name: r for r in (
     Relation("links_to", ("page",), NODE_KINDS, "EXTRACTED", "source"),
     Relation("deal_contact", ("deal",), ("contact",), "EXTRACTED", "app", "crm"),
@@ -80,7 +81,16 @@ RELATIONS: dict[str, Relation] = {r.name: r for r in (
     Relation("domain_company", ("email",), ("company",), "EXTRACTED", "source"),
     Relation("books_customer", ("connection_record",), ("company", "contact"),
              "EXTRACTED", "source", ambiguous=True),
+    Relation("studio_relation", ("studio_record",),
+             ("lead", "contact", "company", "deal", "task", "project", "person"),
+             "EXTRACTED", "source"),
 )}
+
+#: The relations whose link shows only while the source record, as the member
+#: reads it now, still names the other end (BRAIN-7). A Studio field can be
+#: hidden from one member (C8a), so two open ends are not enough.
+#: ``kb_entities/visibility.shown_links`` holds the rule.
+LIVE_EVIDENCE: frozenset[str] = frozenset({"studio_relation"})
 
 #: The node kinds of each app whose one access rule covers both ends.
 APP_KINDS: dict[str, frozenset[str]] = {
@@ -157,6 +167,7 @@ __all__ = [
     "CODES",
     "EDGES",
     "EXTRACTED_CONFIDENCE",
+    "LIVE_EVIDENCE",
     "MAIL_EDGES",
     "MAIL_WORDS",
     "NODE_KINDS",

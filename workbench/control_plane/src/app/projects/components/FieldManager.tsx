@@ -21,10 +21,7 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import ManagerFrame from "./ManagerFrame";
-
-/** See `TagManager` — the same marker, the same reason. */
-const orgWide = (row: { project_id?: string | null }): boolean =>
-  row.project_id === null;
+import { OwnerHiddenBadge, OwnerHiddenNote } from "./OwnerHidden";
 
 /**
  * ⚠️ Narrowed on 2026-09-20 (D-PM-33), because the old wording is now wrong.
@@ -44,6 +41,7 @@ const ORG_WIDE_NOTE =
 import { useEffect, useState } from "react";
 
 import { type FieldRow, projectsApi } from "../lib/api";
+import { OWNER_HIDDEN_NOTE, orgWide, ownerHidden } from "../lib/vocabOwner";
 import {
   FIELD_TYPES,
   FIELD_TYPE_LABELS,
@@ -198,17 +196,20 @@ export function FieldManager({ projectId, projectName, onClose, onChanged, inlin
                     Organization
                   </Badge>
                 ) : null}
+                <OwnerHiddenBadge row={field} />
                 <Badge>{FIELD_TYPE_LABELS[field.field_type as FieldType]}</Badge>
                 <Button
                   variant="ghost"
                   size="icon-sm"
                   icon="Trash2"
                   aria-label={`Delete ${field.name}`}
-                  disabled={orgWide(field)}
+                  disabled={orgWide(field) || ownerHidden(field)}
                   title={
-                    orgWide(field)
-                      ? ORG_WIDE_NOTE
-                      : `Delete “${field.name}” and clear it from every task`
+                    ownerHidden(field)
+                      ? OWNER_HIDDEN_NOTE
+                      : orgWide(field)
+                        ? ORG_WIDE_NOTE
+                        : `Delete “${field.name}” and clear it from every task`
                   }
                   onClick={() => void remove(field as FieldRow)}
                 />
@@ -216,6 +217,7 @@ export function FieldManager({ projectId, projectName, onClose, onChanged, inlin
             ))}
           </ul>
         )}
+        <OwnerHiddenNote rows={fields} />
       </div>
 
       <form onSubmit={create} className="border-t border-border p-3">

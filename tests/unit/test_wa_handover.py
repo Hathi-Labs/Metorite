@@ -294,7 +294,8 @@ def test_the_flow_payload_holds_the_four_ids_only():
                               "message_id": "m"}
     assert flow.delivery_key() == "wa_event:e"
     assert {f.name for f in __import__("dataclasses").fields(flow)} == {
-        "organization_id", "event_pk", "account_id", "chat_id", "message_id", "received_at"}
+        "organization_id", "event_pk", "account_id", "chat_id", "message_id", "received_at",
+        "resumes"}
 
 
 def test_the_flag_off_makes_no_dispatch_call(monkeypatch):

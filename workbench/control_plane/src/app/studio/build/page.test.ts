@@ -432,7 +432,11 @@ describe("/studio/build", () => {
     expect(read("components/ShellSheets.tsx")).toContain("{versions}");
   });
   it("publishes from Share through the one dialog, with its block", () => {
-    expect(page).toContain("publishBlock={block} onPublish={() => { setPublishProblems([]); setPublishOpen(true); }}");
+    expect(page).toContain("publishBlock={block} onPublish={openPublish}");
+    // Each app gets a page of its own, so the backup of one app never shows for another.
+    expect(page).toContain("<Ide key={pkg} pkg={pkg} />");
+    // S3f: a version that an agent prepared after the page opened comes first in the box.
+    expect(page).toContain("void backups.fresh().then((id) => { if (mine === publishSeq.current) setPrepared(id); });");
     const sheets = read("components/ShellSheets.tsx");
     expect(sheets).toContain("disabled={block !== null}");
     expect(sheets).toContain('<InstallConsent pkg={pkg} scope="org" />');
@@ -510,7 +514,7 @@ describe("/studio/build: the one IDE and its leaves (STU-CF-R2)", () => {
     expect(page).toContain("setRestores((n) => n + 1);");
     expect(page).toContain("restores={restores}");
     expect(read("components/OneShell.tsx")).toContain(
-      "versionKey(draft.manifestHash, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores)",
+      'versionKey(`${draft.manifestHash ?? ""}|${picturesOf(draft.manifest) ?? ""}`, draft.liveVersion, files.state.loaded?.sha ?? null, p.restores)',
     );
   });
 });

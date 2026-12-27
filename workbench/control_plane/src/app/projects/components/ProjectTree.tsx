@@ -35,7 +35,7 @@ import type { ProjectRow } from "../lib/api";
 import { type ProjectMenuHandlers, projectMenuItems } from "../lib/projectMenu";
 import { accentForSlot } from "@/lib/categorical";
 import { openFolds, toggleFold, useFoldOpen } from "../lib/treeFold";
-import { type TreeDropTarget, planTreeDrop } from "../lib/treeDrop";
+import { type DropNode, type TreeDropTarget, planTreeDrop } from "../lib/treeDrop";
 
 import {
   childCreationOptions,
@@ -186,7 +186,24 @@ export interface CreatingDraft {
   label: string;
   /** The level the new node will occupy, for its glyph. */
   level: NodeLevel;
+  /** A name that the chat or a link filled in (OB-5). The member checks it and saves it. */
+  name?: string;
+  /** The chat or a filled link opened the row, with a name or with none (OB-5). */
+  suggested?: boolean;
+  /** The name of the last create that was sent. The row starts with it when the phone sheet opens again. */
+  refused?: string;
+  /** Which press opened the row. It is in the key of the row (`draftKey`). */
+  opened?: number;
+  /** The create of this row runs. The name is fixed until it answers. */
+  busy?: boolean;
 }
+
+/**
+ * A new press of the member's own act starts a new, empty row, so the name of a
+ * refused create never stays to be sent again (task 6823). The same link of the
+ * chat keeps its row, so an edit of the filled name is not lost.
+ */
+const draftKey = (d: CreatingDraft) => (d.suggested ? `chat|${d.name ?? ""}` : `own|${d.opened ?? 0}`);
 
 /**
  * The row a node is being named ON, at the position it will occupy.
@@ -215,13 +232,21 @@ function DraftRow({
   onCommit: (name: string) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(draft.refused ?? draft.name ?? "");
   // One commit path for Enter and for blur, so the two cannot diverge.
   const commit = () => {
     const trimmed = name.trim();
     if (trimmed) onCommit(trimmed);
     else onCancel();
   };
+  // Leaving a name that was sent and refused is no second try (task 6823). Enter is.
+  const leave = () => {
+    if (!name.trim() || name.trim() !== draft.refused) commit();
+  };
+  // OB-5: what the chat opens is a suggestion, never an act (navigation_shell.md
+  // §6.4 rule 2). The row can open while the member types in the chat, so it takes
+  // no focus, and leaving the field saves nothing, edited or not. Save and Enter do.
+  const filled = Boolean(draft.suggested);
   return (
     <li>
       <RailRow
@@ -242,7 +267,9 @@ function DraftRow({
             className={`${MARKER_SIZE} shrink-0 text-muted-foreground`}
           />
           <Input
-            autoFocus
+            autoFocus={!filled}
+            readOnly={draft.busy}
+            aria-busy={draft.busy || undefined}
             inputSize="sm"
             value={name}
             // The placeholder is the level's word ALONE. It does not name
@@ -253,7 +280,7 @@ function DraftRow({
             aria-label={draft.label}
             className="min-w-0 flex-1"
             onChange={(e) => setName(e.target.value)}
-            onBlur={commit}
+            onBlur={filled ? undefined : leave}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               // The substrate binds Escape on `document`, above React's
@@ -267,6 +294,22 @@ function DraftRow({
         </form>
         }
       />
+      {/* The rail is narrow, so a long name shows in full below its field: the
+          member checks all of a name that they did not type. */}
+      {filled && name.length > 20 ? (
+        <p className="px-3 pt-1 text-xs break-words text-foreground">{name}</p>
+      ) : null}
+      {draft.busy && !filled ? (
+        <p role="status" className="px-3 py-1 text-xs text-muted-foreground">Saving…</p>
+      ) : null}
+      {filled ? (
+        <div className="flex items-center gap-1.5 px-3 py-1 text-xs text-muted-foreground">
+          <Icon name="Sparkles" size={13} className="shrink-0 text-primary" />
+          <span className="min-w-0 flex-1">{draft.busy ? "Saving…" : draft.name ? "Filled by AI" : "Opened by AI"}</span>
+          <Button variant="ghost" size="icon-xs" icon="Check" onClick={commit} disabled={!name.trim() || draft.busy} aria-label={`Save ${draft.label.toLowerCase()}`} />
+          <Button variant="ghost" size="icon-xs" icon="X" onClick={onCancel} disabled={draft.busy} aria-label={`Cancel ${draft.label.toLowerCase()}`} />
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -296,7 +339,9 @@ interface Props {
    * WS-27bk §9.12.4 slice 2 — a completed drag. Absent makes the tree
    * read-only for dragging, and no row becomes draggable.
    */
-  onDropNode?: (movingId: string, target: TreeDropTarget) => void;
+  onDropNode?: DropNode;
+  /** The line of an empty tree, when the caller knows a better next step. */
+  emptyText?: string;
   /** The node being named, drawn in place. Null = nothing is being created. */
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
@@ -442,7 +487,7 @@ function Node({
    * WS-27bk §9.12.4 slice 2 — a completed drag. Absent makes the tree
    * read-only for dragging, and no row becomes draggable.
    */
-  onDropNode?: (movingId: string, target: TreeDropTarget) => void;
+  onDropNode?: DropNode;
   creating?: CreatingDraft | null;
   onCommitCreate?: (name: string) => void;
   onCancelCreate?: () => void;
@@ -868,6 +913,7 @@ function Node({
           {/* LAST, so the new row lands where a new row lands. */}
           {draftHere && onCommitCreate && onCancelCreate ? (
             <DraftRow
+              key={draftKey(creating!)}
               draft={creating!}
               depth={depth + 1}
               onCommit={onCommitCreate}
@@ -888,6 +934,7 @@ export function ProjectTree({
   onOpenSettings,
   onMove,
   onDropNode,
+  emptyText,
   creating,
   onCommitCreate,
   onCancelCreate,
@@ -955,7 +1002,7 @@ export function ProjectTree({
           const moving = draggingId;
           setDraggingId(null);
           setOver(null);
-          if (moving) onDropNode(moving, target);
+          if (moving) onDropNode(moving, target, roots);
         },
         end: () => {
           setDraggingId(null);
@@ -972,7 +1019,7 @@ export function ProjectTree({
     return (
       <div className="px-2 py-6">
         <p className="text-sm text-muted-foreground">
-          No spaces yet. Create one with the + above.
+          {emptyText ?? "No spaces yet. Create one with the + above."}
         </p>
       </div>
     );
@@ -1002,6 +1049,7 @@ export function ProjectTree({
       ))}
       {draftAtRoot && onCommitCreate && onCancelCreate ? (
         <DraftRow
+          key={draftKey(creating!)}
           draft={creating!}
           depth={0}
           onCommit={onCommitCreate}

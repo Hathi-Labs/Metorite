@@ -55,7 +55,8 @@ from tests.unit.test_pack_requests import REQUESTS
 ORG = "0a0a0a0a-0000-4000-8000-00000000f4a1"
 OTHER = "0a0a0a0a-0000-4000-8000-00000000f4b1"
 PA = "projects-assistant"
-TOOLS = ("agent_places", "agent_sessions", "start_agent", "stop_agent")
+TOOLS = ("agent_places", "agent_sessions", "start_agent", "stop_agent", "stopped_agents",
+         "restart_agents")
 #: The ``TOOL_PACKS`` lines of a box: each one, the parent, the pack by name.
 LISTS = ("*", "projects", "projects,projects-agents", "projects-agents")
 #: Each turn that a member may write: the cues of the new pack, and a request for
@@ -198,7 +199,7 @@ def test_a_fault_in_the_flag_hides_the_pack(monkeypatch, org) -> None:
     # CRX-1b, TC-3b and CRX 4f: other packs hide here too.
     # MAPS-1b-i: and the map card, for MAPS_ORGS is empty here.
     assert tp.hidden_packs(org) - {tp.MODULES_PACK, tp.TEAM_CHATS_PACK, tp.FUNNEL_PACK, tp.FORM_DRAFTS_PACK, tp.PRICES_PACK,
-                                   tp.MAPS_PACK, tp.WA_GROUPS_PACK} == {tp.AGENTS_PACK}
+                                   tp.MAPS_PACK, tp.WA_GROUPS_PACK, *tp.CRM_SETUP_PACKS} == {tp.AGENTS_PACK}
 
 
 # ── The request of a real apply ─────────────────────────────────────────────

@@ -131,26 +131,34 @@ def slots_free() -> bool:
 
 
 @contextlib.contextmanager
-def _slot(whose: links.Link) -> Iterator[None]:
-    """One slot for a file of *whose* connection, or raise 503. It goes back
-    when the block ends, on every path."""
-    caps = {("every", ""): UPLOADS_AT_ONCE,
-            ("company", whose.organization_id): UPLOADS_PER_ORG,
-            ("connection", whose.connection_id): UPLOADS_PER_CONNECTION}
-    if any(_HELD.get(name, 0) >= cap for name, cap in caps.items()):
-        raise _Refused(503, TEXT_FILES_BUSY, BUSY_RETRY_AFTER_S)
-    for name in caps:
-        _HELD[name] = _HELD.get(name, 0) + 1
+def _slot(organization_id: str, connection_id: str, *, held: dict[tuple[str, str], int],
+          caps: tuple[int, int, int], text: str) -> Iterator[None]:
+    """One slot of *held* for a file of the connection, or raise 503. It goes
+    back when the block ends, on every path. *caps* are the most at once, of
+    one organization and of one connection. ``studio_file_download`` uses it
+    too, with its own *held*."""
+    names = (("every", ""), ("company", organization_id), ("connection", connection_id))
+    if any(held.get(name, 0) >= cap for name, cap in zip(names, caps, strict=True)):
+        raise _Refused(503, text, BUSY_RETRY_AFTER_S)
+    for name in names:
+        held[name] = held.get(name, 0) + 1
     try:
         yield
     finally:
-        for name in caps:
-            _HELD[name] -= 1
-            if not _HELD[name]:
-                del _HELD[name]
+        for name in names:
+            held[name] -= 1
+            if not held[name]:
+                del held[name]
 
 
 # ── The request ─────────────────────────────────────────────────────────────
+
+
+def _bearer(request: Request) -> str:
+    """The value of the one ``Authorization: Bearer`` header, or an empty text."""
+    sent = request.headers.getlist("authorization")
+    scheme, _, raw = (sent[0] if len(sent) == 1 else "").partition(" ")
+    return raw.strip() if scheme.lower() == "bearer" else ""
 
 
 def _link_of(request: Request) -> tuple[str, links.Link]:
@@ -159,9 +167,7 @@ def _link_of(request: Request) -> tuple[str, links.Link]:
     One ``Authorization: Bearer`` header, and nothing else. The organization
     and the connection are the ones that the server signed into the link (R5).
     A forged link and a late link end here."""
-    sent = request.headers.getlist("authorization")
-    scheme, _, raw = (sent[0] if len(sent) == 1 else "").partition(" ")
-    link = raw.strip() if scheme.lower() == "bearer" else ""
+    link = _bearer(request)
     whose = links.read_link(link, agent_signing.usable_keys().values())
     if whose is None:
         raise _Refused(404, TEXT_LINK_BAD)
@@ -204,8 +210,9 @@ async def _read(request: Request, size: int) -> bytes:
     return bytes(body)
 
 
-async def _caller(organization_id: str, connection_id: str) -> Caller:
-    """The connection of the link as it is NOW, or raise.
+async def _caller(organization_id: str, connection_id: str,
+                  text: str = TEXT_CONNECTION_OFF) -> Caller:
+    """The connection of the link as it is NOW, or raise *text*.
 
     ``read_live_connection`` is the read of branch 0: the connection is not
     revoked and not past its end, its organization is on the list, and a box
@@ -215,7 +222,7 @@ async def _caller(organization_id: str, connection_id: str) -> Caller:
     row again for the scopes, the pins and the member."""
     live = await agent_tokens.read_live_connection(organization_id, connection_id)
     if live is None or live.organization_id != organization_id:
-        raise _Refused(403, TEXT_CONNECTION_OFF)
+        raise _Refused(403, text)
     return Caller(scopes=frozenset(), lookup=agent_tokens.TokenLookup(
         connection_id=live.connection_id, organization_id=live.organization_id,
         kind=agent_tokens.ACCESS, client_id=None, resource=None, scope=None,
@@ -237,7 +244,9 @@ async def _serve(request: Request) -> dict[str, Any]:
     if key is None:
         raise _busy()
     declared = _declared(request)
-    with _slot(whose):
+    with _slot(organization_id, whose.connection_id, held=_HELD,
+               caps=(UPLOADS_AT_ONCE, UPLOADS_PER_ORG, UPLOADS_PER_CONNECTION),
+               text=TEXT_FILES_BUSY):
         ticket = await links.take(organization_id, link)
         if ticket is None:
             raise _Refused(404, TEXT_LINK_BAD)

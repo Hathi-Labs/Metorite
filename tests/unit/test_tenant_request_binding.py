@@ -1557,8 +1557,17 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # Reviewed 2026-12-12 (task 6204, FORGE-W12a): an Opus diff-review, and a
     # second agent recomputed both pins (3.12 and 3.13) from the test's own
     # method at 0336db77b1.
-    (3, 12): "c09642cec9e0eaeb856d99b9397af63a9f65e6d0b53935d4faeae04ab22ce682",
-    (3, 13): "768930e93dfa151cacce0592625b520821d38e7223e008d00357c92efca9f0f6",
+    # STU-MCP S1 (2026-12-23, ai_studio.md §6.9, task 6505): `_claim_call`
+    # reads the scope of a Studio pair from `agent_oauth.studio_scope_of`. The
+    # publish pair needs `studio:release` on the connection row in place of
+    # `studio:write`, and each other pair is as before. Nothing new is read
+    # from the request. The pins before it were 3.12 ``c09642ce…22ce682`` and
+    # 3.13 ``768930e9…a9f0f6``. CPython 3.12.16 and 3.13.18 gave both new pins
+    # with a copy of this test's function that gives main's two pins on main's
+    # texts. This pin needs the diff-reviewer review and the independent
+    # verification.
+    (3, 12): "8a1b6e6c7049505dadacc0aa243dc1537994096372de563d04a6adea7ffda6fc",
+    (3, 13): "be9a41aaab96cca903f36194bb6a85a60eab87c08d9b38077d979d6bda6a42c7",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see

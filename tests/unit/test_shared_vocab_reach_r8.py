@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/chat_failure_modes.md`` §6 row HRD-9a, class C5,
 and §8 Q2 (N counts hidden projects) and Q5 (no name of a hidden space).
 
 ``GET /projects/nodes/{id}/vocabulary/reach`` answers ``root_id``,
-``root_name``, ``root_kind`` and ``projects``. ``projects`` is N: each
+``root_hidden``, ``root_name``, ``root_kind`` and ``projects``. ``projects`` is N: each
 project of the root's tree that holds tasks. ``core.vocabulary_reach`` and
 ``core._TREE_PROJECTS_SQL`` count it.
 
@@ -48,6 +48,8 @@ Mutations (R7), each turns the named test red. ``C`` is
   recursive arm. ``test_the_tenant_seed_has_teeth``.
 * M5. ``C`` ``vocabulary_reach``: name the root that the caller cannot see.
   ``test_a_hidden_project_counts_and_the_hidden_space_has_no_name``.
+* M6 (task 6484). ``C`` ``vocabulary_reach``: send ``root_id`` as it is. The
+  same test.
 
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 
@@ -231,7 +233,8 @@ async def test_a_team_space_root_does_not_count(world) -> None:
         res = await call.read(w.admin_u, w.space)
     assert res.status_code == 200, res.text
     assert res.json() == {
-        "root_id": w.space, "root_name": "Space Alpha", "root_kind": "space",
+        "root_id": w.space, "root_hidden": False,
+        "root_name": "Space Alpha", "root_kind": "space",
         # The 10 of the module docstring. The space itself holds no tasks.
         "projects": 10,
     }
@@ -268,7 +271,8 @@ async def test_a_personal_root_counts(world) -> None:
         res = await call.read(w.admin_u, w.mine)
     assert res.status_code == 200, res.text
     assert res.json() == {
-        "root_id": w.mine, "root_name": "My tasks", "root_kind": "personal", "projects": 2,
+        "root_id": w.mine, "root_hidden": False, "root_name": "My tasks",
+        "root_kind": "personal", "projects": 2,
     }
 
 
@@ -291,16 +295,18 @@ async def test_a_subproject_that_owns_its_statuses_counts(world) -> None:
 @_DB_GATE
 async def test_a_hidden_project_counts_and_the_hidden_space_has_no_name(world) -> None:
     """Q2: N counts each project, the ones that the member cannot see too.
-    Q5: the answer gives no name of a space that the member cannot see."""
+    Q5: the answer gives no name of a space that the member cannot see. Task
+    6484 (row HP-3a, A8): it gives no id of it either, and the flag says so."""
     w = world
     async with _session(w.p) as call:
         res = await call.read(w.hidden_u, w.granted)
         refused = await call.read(w.hidden_u, w.space)
     assert res.status_code == 200, res.text
     assert res.json() == {
-        "root_id": w.space, "root_name": None, "root_kind": "space", "projects": 10,
+        "root_id": None, "root_hidden": True, "root_name": None,
+        "root_kind": "space", "projects": 10,
     }
-    assert "Space Alpha" not in res.text
+    assert "Space Alpha" not in res.text and w.space not in res.text
     # The member cannot open the space itself.
     assert refused.status_code == 404
 
@@ -330,7 +336,8 @@ async def test_tenant_b_changes_nothing_in_tenant_a(world) -> None:
     assert from_b.status_code == 404 and from_a.status_code == 404
     # Org B's own space counts its own child only.
     assert b_own == {
-        "root_id": w.b_space, "root_name": "B space", "root_kind": "space", "projects": 1,
+        "root_id": w.b_space, "root_hidden": False, "root_name": "B space",
+        "root_kind": "space", "projects": 1,
     }
 
 

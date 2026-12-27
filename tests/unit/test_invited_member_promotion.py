@@ -267,3 +267,21 @@ class TestTheSeamIsStructural:
         admit_branch = src.index("if decision.admit:")
         call = src.index("promote_invited_member(")
         assert admit_branch < call, "the promotion must sit under decision.admit"
+
+    def test_the_landing_promotes_only_after_the_console_admits(self):
+        """SGN-1: the landing is the second caller of the one promotion. It
+        returns on a refusal before it, and it reads the status after it."""
+        import inspect
+
+        from acb_auth import landing
+
+        src = inspect.getsource(landing.resolve_landing)
+        refuse = src.index("if not decision.admit:")
+        call = src.index("await _made_active(")
+        assert refuse < src.index("return _refused(decision.code", refuse) < call
+        assert "promote_invited_member(" not in src
+
+        step = inspect.getsource(landing._made_active)
+        promote = step.index("await promote_invited_member(")
+        again = step.index("await read_person_row(")
+        assert promote < again < step.index("await gate_opens(", again)

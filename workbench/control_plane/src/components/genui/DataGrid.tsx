@@ -72,7 +72,10 @@ export function PersonChip({ text }: { text: string }) {
  * draws here, because its colour can come from a hidden category cell. Every
  * other kind draws through `ValueChip`, the one value chip.
  */
-function GridCell({ kind, cell, category }: { kind: CellKind; cell: unknown; category?: unknown }) {
+function GridCell({ kind, cell, category, muted, linked }: { kind: CellKind; cell: unknown; category?: unknown; muted?: boolean; linked?: boolean }) {
+  // SHARE-2c-2: a value that the server kept back is a muted word in each kind of column. In the link of a row it
+  // takes the colour of the link, so the member sees that the record opens.
+  if (muted) return <span style={linked ? undefined : { color: "var(--muted-foreground)" }}>{cellText(cell)}</span>;
   if (isEmptyCell(cell)) {
     return <span style={{ color: "var(--muted-foreground)" }}>{kind === "text" ? cellText(cell) : ""}</span>;
   }
@@ -261,7 +264,7 @@ export function DataGrid({ data, layout, edit, nested, rowEnd, select }: { data:
     );
   };
   const cellOf = (r: Data, c: GridColumn) => withEdit(r, c, (
-    <GridCell kind={c.kind} cell={arr(r.cells)[c.index]}
+    <GridCell kind={c.kind} cell={arr(r.cells)[c.index]} muted={arr(r.muted).includes(c.index)}
       category={categoryAt >= 0 ? arr(r.cells)[categoryAt] : undefined} />
   ));
   const titleOf = (r: Data) => {
@@ -270,7 +273,7 @@ export function DataGrid({ data, layout, edit, nested, rowEnd, select }: { data:
     // The title draws by its column's kind: a groups table by stage puts the
     // stage first, and it reads as its label, never the key (review round 1).
     const kind = shown.find((c) => c.index === primaryAt)?.kind ?? "text";
-    const cell = <GridCell kind={kind} cell={arr(r.cells)[primaryAt]}
+    const cell = <GridCell kind={kind} cell={arr(r.cells)[primaryAt]} muted={arr(r.muted).includes(primaryAt)} linked={href !== null}
       category={categoryAt >= 0 ? arr(r.cells)[categoryAt] : undefined} />;
     const plain = href ? <a href={href} style={{ color: "var(--primary)", textDecoration: "none" }}>{cell}</a> : cell;
     const primary = shown.find((c) => c.index === primaryAt);

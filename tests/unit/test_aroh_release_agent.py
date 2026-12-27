@@ -350,8 +350,8 @@ def test_agent_runs_a_release_once_and_reports_it(agent) -> None:
 )
 def test_agent_refuses_a_bad_request_and_runs_nothing(agent, kw: dict[str, object]) -> None:
     md, tmp, start = agent
-    start()
     md.set_request(_req(id="bad-1", **({"at": int(time.time())} | kw)))
+    start()
     md.wait_guest("aroh-release/state", "bad-1 done 2")
     assert _calls(tmp) == []
     assert "AROH-OPS id=bad-1 cmd=refused" in (tmp / "serial.log").read_text(encoding="utf-8")
@@ -359,6 +359,8 @@ def test_agent_refuses_a_bad_request_and_runs_nothing(agent, kw: dict[str, objec
 
 def test_agent_status_reports_the_box_and_runs_no_release(agent) -> None:
     md, tmp, start = agent
+    # The request comes to an agent that found none, so it waits 15 s first. The
+    # other tests send the request before the start, which skips that wait.
     start()
     _send(md, "st-1", cmd="status", sha="-", backup="-")
     md.wait_guest("aroh-release/state", "st-1 done 0")
@@ -371,8 +373,8 @@ def test_nothing_secret_reaches_the_serial_port_or_a_guest_attribute(agent) -> N
     """⚠️ Project viewers read both. The fake release prints an address, a token
     in a header and in text, and a secret value. None may come out."""
     md, tmp, start = agent
-    start()
     _send(md, "sec-1")
+    start()
     md.wait_guest("aroh-release/state", "sec-1 done 0")
     _send(md, "sec-2", cmd="status", sha="-", backup="-")
     md.wait_guest("aroh-release/state", "sec-2 done 0")
@@ -610,7 +612,39 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         # Task 6395: why a run failed. The code and the class leave, the ids go.
         ("2026-12-17T14:57:31Z [warning  ] run_error code=permission ref=ab12cd34 "
          "run_id=r-9 error_type=PermissionDeniedError where=stream user_id=4",
-         "2026-12-17T14:57:31Z run_error code=permission error_type=PermissionDeniedError where=stream"),
+         "2026-12-17T14:57:31Z run_error code=permission ref=ab12cd34 "
+         "error_type=PermissionDeniedError where=stream"),
+        # Task 6818: the reference leaves in its one form, on three events only.
+        ('{"event":"acb_llm.router_refused","timestamp":"2026-12-17T14:57:31Z","router_status":403,'
+         '"router_detail":"this member holds no aroh seat","ref":"01234567"}',
+         "2026-12-17T14:57:31Z acb_llm.router_refused router_status=403 refusal=app_unseated ref=01234567"),
+        ("\x1b[2m2026-12-17T14:57:31Z\x1b[0m [\x1b[32m\x1b[1minfo     \x1b[0m] "
+         "\x1b[1mv1.router_stream_refused      \x1b[0m \x1b[36mref\x1b[0m=\x1b[35m12345678\x1b[0m "
+         "\x1b[36mstatus\x1b[0m=\x1b[35m403\x1b[0m",
+         "2026-12-17T14:57:31Z v1.router_stream_refused ref=12345678 status=403"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=jo@example.com",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=6f1c2b9e-4d1a-4c55-9f0e-1a2b3c4d5e6f",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=ab12cd345",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=AB12CD34",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref='ab12cd34 jo'",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=\"'ab12cd34'\"",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        # A phone number is a number, and it is no reference.
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=9876543210",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ('{"event":"run_error","timestamp":"2026-12-17T14:57:31Z","code":"no_seat","ref":9876543210}',
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ('{"event":"run_error","timestamp":"2026-12-17T14:57:31Z","code":"no_seat","ref":"ab12cd34\\n"}',
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ('{"event":"run_error","timestamp":"2026-12-17T14:57:31Z","code":"no_seat","ref":["ab12cd34"]}',
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [info     ] v1.router_served ref=ab12cd34 status=403",
+         "2026-12-17T14:57:31Z v1.router_served status=403"),
         # The free text of a Router refusal becomes one fixed slug.
         ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_tier=chat "
          "router_status=403 router_detail='this member holds no aroh seat; take one first' stream=True",
@@ -657,6 +691,7 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "2026-12-17T19:00:00Z chat.spend_unpriced agent=orchestrator"),
         # Task 6395: a bare Console warning name leaves only from the fixed list.
         ("deployment_key.app_unseated", "- console.warning name=deployment_key.app_unseated"),
+        ("deployment_key.no_organization", "- console.warning name=deployment_key.no_organization"),
         ("router.run_ceiling_tripped", "- console.warning name=router.run_ceiling_tripped"),
         ("jo.smith", None),
         ("deployment_key.app_unseated jo@x.com", None),
@@ -766,8 +801,8 @@ def test_the_log_filter_keeps_only_listed_events_and_fields(line: str, kept: str
 
 def test_agent_logs_sends_only_listed_numbers_to_port_2(agent) -> None:
     md, tmp, start = agent
-    start()
     md.set_request(_ops(id="lg-1", cmd="logs", since="2h", unit="acb-gateway", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "lg-1 done 0")
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     assert "aroh-ops[lg-1]: 2026-12-17T01:00:01Z agent.run_timing agent=assistant ms=4120 first_token_ms=900" in port2
@@ -788,8 +823,8 @@ def test_agent_logs_sends_only_listed_numbers_to_port_2(agent) -> None:
 
 def test_agent_sql_sends_the_rows_to_port_2(agent) -> None:
     md, tmp, start = agent
-    start()
     md.set_request(_ops(id="sq-1", cmd="sql", template="agent_run_timings", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "sq-1 done 0")
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     assert "aroh-ops[sq-1]: 2026-12-17T01:00:00Z|2026-12-17T01:00:04Z|4120|assistant|gpt-5|900|120|1020|3|ok" in port2
@@ -801,8 +836,8 @@ def test_agent_sql_sends_the_rows_to_port_2(agent) -> None:
 def test_nothing_secret_reaches_port_2(agent) -> None:
     """⚠️ Project viewers read serial port 2 too."""
     md, tmp, start = agent
-    start()
     md.set_request(_ops(id="lk-1", cmd="logs", since="1h", unit="acb-gateway", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "lk-1 done 0")
     md.set_request(_ops(id="lk-2", cmd="sql", template="agent_run_summary", at=int(time.time())))
     md.wait_guest("aroh-release/state", "lk-2 done 0")
@@ -839,8 +874,8 @@ def test_redact_keeps_token_counts_and_nothing_else(line: str, out: str) -> None
 def test_agent_restart_waits_for_the_unit_and_reports_it(agent) -> None:
     """Task 6366: restart one live unit; the end line holds its state."""
     md, tmp, start = agent
-    start()
     md.set_request(_ops(id="rs-1", cmd="restart", unit="acb-customer-console", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "rs-1 done 0")
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     assert "aroh-ops[rs-1]: AROH-RESTART unit=acb-customer-console state=active http=200 http2=200 " in port2
@@ -852,8 +887,8 @@ def test_agent_restart_waits_for_the_unit_and_reports_it(agent) -> None:
 
 def test_agent_restart_names_a_unit_that_does_not_come_back(agent) -> None:
     md, tmp, start = agent
-    start()
     md.set_request(_ops(id="rs-2", cmd="restart", unit="acb-agent-edge", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "rs-2 done 1")
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     assert "AROH-RESTART unit=acb-agent-edge state=failed http=- " in port2
@@ -864,9 +899,9 @@ def test_agent_restart_refuses_while_candidates_or_a_release_run(agent) -> None:
     """Review of PR 4646: a restart in the middle of a switch serves old code."""
     import fcntl
     md, tmp, start = agent
-    start()
     (tmp / "busy").write_text("1", encoding="utf-8")
     md.set_request(_ops(id="rs-3", cmd="restart", unit="acb-gateway", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "rs-3 done 2")
     (tmp / "busy").unlink()
     with open(tmp / "run" / "release.lock", "w") as fh:
@@ -893,8 +928,8 @@ def test_agent_restart_waits_for_the_gateway_health() -> None:
 def test_agent_flags_prints_names_and_states_only(agent) -> None:
     """⚠️ Task 6366: flags prints no value, no org id, no secret."""
     md, tmp, start = agent
-    start()
     md.set_request(_ops(id="fl-1", cmd="flags", at=int(time.time())))
+    start()
     md.wait_guest("aroh-release/state", "fl-1 done 0")
     port2 = (tmp / "serial2.log").read_text(encoding="utf-8")
     rows = [ln.split(": ", 1)[1] for ln in port2.splitlines() if ln.startswith("aroh-ops[fl-1]: ")]

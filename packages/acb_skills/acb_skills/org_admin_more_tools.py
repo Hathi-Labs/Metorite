@@ -1275,6 +1275,9 @@ _NOT_SEAT_ADMIN = ("The Customer Console does not know you as an active owner or
                    "manages the seats.")
 _TWO_ORGS = ("Your address is a member of more than one organization here, and the Customer "
              "Console does not guess which one, so {what}.")
+_OTHER_TIER = ("{email} already holds a seat of another tier, and one person holds one tier. "
+               "The chat cannot move a person to another tier yet. An admin does it in "
+               "Settings, on the Seat assignments tab of Organisation. Nothing changed.")
 _BAD_ACTION = ("action is assign (give the member a seat) or release (free the seat). "
                "Nothing changed.")
 _BAD_PLAN = ("plan_slug is the short name of a plan, as read_seats shows it. Send none when "
@@ -1551,6 +1554,9 @@ def _seat_sent(sent: oa._Reply, decision: str, target: str, act: str,
             status=409, buy_on_page=True, decision=decision)
     if sent.status == 404:
         return oa._refusal(_SEAT_GONE.format(email=target), status=404, decision=decision)
+    detail = sent.data.get("detail") if isinstance(sent.data, dict) else None
+    if isinstance(detail, dict) and detail.get("reason") == "holds_another_tier":
+        return oa._refusal(_OTHER_TIER.format(email=target), status=409, decision=decision)
     return (_seat_words(sent, what, decision=decision)
             or _console_said(sent, decision=decision))
 
@@ -1621,7 +1627,7 @@ _PURGE_LOSS_WORDS: dict[str, str] = {
     "studio": "the private Studio skills, skill runs and views, and the tool runs of "
               "the member",
     "own": "the settings, reminders, briefs, goals, focus sessions, push devices, "
-           "machine health reports, Knowledge favourites, calendar entries, connection "
+           "machine health reports, cloud places, Knowledge favourites, calendar entries, connection "
            "asks and the record of acts of the member",
 }
 #: The keys of ``members._PURGE_KEEPS``: what a purge keeps. The same fence.
@@ -1633,8 +1639,8 @@ _PURGE_KEEPS: frozenset[str] = frozenset({
     "studio_shared_skills", "crm_member_targets",
 })
 #: The losses that ``purge_member_rows`` adds outside ``_PURGE_DELETES``.
-_PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, and the calendar "
-                      "connections")
+_PURGE_MORE_LOSSES = ("the Drive sources of the member, with their keys, the calendar "
+                      "connections, and the access to each company project")
 #: What a purge changes in rows that stay (``purge_member_rows``): the
 #: summaries of the member's chats that stay (``clear_for_member``), the
 #: address on the org CRM rules (``crm_rules.scrub_member``) and in the CRM

@@ -44,6 +44,7 @@ from skill_projects.reads import (
     _status_names,
     _task_line,
     hidden_people_line,
+    lane_nodes,
     legend,
     pulse_status_words,
 )
@@ -278,9 +279,7 @@ async def render_tasks(
     # A list row carries `status_id` only (`SELECT t.*`); the name lives on
     # the lane. Resolved the way `list_tasks` does (S4 verifier: the Status
     # column was blank for every row).
-    names = await _status_names(
-        {str(t.get("root_project_id")) for t in tasks if t.get("root_project_id")}
-    )
+    names = await _status_names(lane_nodes(tasks))
     rows = [
         {
             "id": str(t.get("id") or ""),

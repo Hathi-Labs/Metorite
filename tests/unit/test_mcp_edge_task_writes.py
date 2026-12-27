@@ -21,7 +21,7 @@ send the source ``mcp``, and the widened CHECK of the EA-6d migration.
 
 **A real Redis 7 (optional).** :class:`TestTheSlotOnARealRedis` runs the slot
 of ``agent_edge.idempotency`` on a real server when ``AGENT_WRITES_REDIS_URL``
-names one. CI has no Redis service, so it skips there. A skip is not a pass.
+names one, as CI does (task 1856). A skip is not a pass.
 
 Run::
 
@@ -104,6 +104,7 @@ from sqlalchemy.engine import make_url
 
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit._tenant_ladder import apply_ladder, tenant_engine_scope
+from tests.unit._warm_gateway import warm
 
 _DB_GATE = w._DB_GATE
 _REDIS_URL = os.environ.get("AGENT_WRITES_REDIS_URL", "").strip()
@@ -111,8 +112,7 @@ _REDIS_GATE = pytest.mark.skipif(
     not _REDIS_URL,
     reason=(
         "AGENT_WRITES_REDIS_URL unset — this class runs the idempotency slot on "
-        "a REAL Redis 7. CI has no Redis service, so it skips there. A skip is "
-        "not a pass."
+        "a REAL Redis 7. A skip is not a pass."
     ),
 )
 
@@ -927,7 +927,7 @@ def live_app(monkeypatch, world, redis_fake):
     monkeypatch.setattr(access_module, "_tables_missing", False)
     invalidate_access()
     world.redis = redis_fake
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

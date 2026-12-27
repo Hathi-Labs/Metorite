@@ -218,7 +218,11 @@ describe("the refusing door of the app pane", () => {
     expect(rows[0]).toMatchObject({ id: "s1", title: "Title 1", status: "Open" });
     expect(await door.read({ action: "object:job.get", args: { id: "s2" } })).toEqual([rows[1]]);
     expect(await door.read({ action: "object:job.get", args: { id: "nope" } })).toEqual([]);
-    expect(await door.read({ action: "object:job.history", args: { id: "s1" } })).toEqual([]);
+    // Task 6681: a history read answers ONE row in the live shape, {history, next}.
+    const traced = await door.read({ action: "object:job.history", args: { id: "s1" } });
+    expect(traced).toHaveLength(1);
+    expect(traced[0]).toMatchObject({ next: null });
+    expect(Array.isArray(traced[0].history)).toBe(true);
     expect(await door.read({ action: "object:ghost.list" })).toEqual([]);
   });
 

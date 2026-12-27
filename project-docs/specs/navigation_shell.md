@@ -1825,6 +1825,9 @@ feature, then calls the app's own read:
 | `studio_timers` | `feature:studio` | `bell_rows` in `studio/timer_bell.py`, then `timers_soon` in `studio/objects_store.py` (STU-E9c-1, `ai_studio_rows/E9c.md`). Kind `timer_soon`, app `studio`, right after `overdue`. `STUDIO_TIMER_BELL_ORGS` and `STUDIO_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 | `studio_connections` | `feature:studio` | `open_breaks`, then `break_audience` in `connections/attention.py` (WS-STU I10a-2b, `ai_studio_rows/I10a.md`). Kind `connection_broken`, app `integrations`, right after `connection_ask`. The member who connected the org row gets it, and so does each owner of an app that a live org install names. `STUDIO_ORGS` and `STUDIO_CONNECTION_GATE_ORGS` gate it inside, so with either off it reads `absent` and sends no SQL |
 | `mcp_health` | `feature:integrations` and `integrations:manage` | `open_notes` in `acb_common/mcp_health.py`, then `enabled_meta` in `connections/mcp.py` (CSY-12, `chat_connected_systems.md` §3.6). Kind `server_down`, app `integrations`, right after `connection_broken`. The admin in `connected_by` of the server gets it. A row with no member, or with a member who left or lost the right, goes to each holder of `integrations:manage`. A fault of the access read gives the same result. Each open note of an enabled, connected server starts one background probe. The read does not wait on it. `MCP_SERVER_HEALTH_ORGS` gates it inside, so with the flag off it reads `absent` and reads nothing |
+| `whatsapp_numbers` | `feature:whatsapp` | `marked_numbers` in `routes/whatsapp/reauth.py` (WS-20 WA-C4b, `whatsapp_message_manager.md` §12.4.2). Kind `connection_attention`, app `integrations`, id `whatsapp:reauth:<account id>`, with a null `act`. The owner of a member number gets its row, and an admin does not. Each holder of `integrations:manage` gets the row of a company number. The client leaves these rows out of the count of Integrations. `WHATSAPP_REAUTH_ORGS` gates it inside, so with the flag off it reads `absent` and sends no SQL |
+| `own_mailboxes` | `feature:email` | `dead_mailboxes` in `routes/email/transport/accounts.py` (OB-16a, `onboarding.md` §12.5). Kind `connection_attention`, app `email`, id `own_account:email:<account id>`. Only the owner of a private mailbox gets its row. It also gives a card on My Day. `OWN_RECONNECT_ORGS` gates it inside |
+| `own_calendars` | `feature:tasks` | `dead_calendars` in `gateway/own_reconnect.py` (OB-16a). Kind `connection_attention`, app `calendar`, id `own_account:calendar:<connection id>`. Only the member who connected the account gets its row. It also gives a card on My Day. `OWN_RECONNECT_ORGS` and `CALENDAR_SYNC_READ` gate it inside |
 
 **Amendment (CRM-FORMS S8, task 4941, 2026-12-05).** A fifth app joins: source
 `crm_forms`, app `crm`, feature `crm`, kind `form_record`, id
@@ -2139,6 +2142,21 @@ deploys and at busy moments. Each one became a 500, and the shell ignores a
    `psycopg.connect()` calls that are still outside both pools. H-250 moves those calls in.
 2. **The answer.** A refused connection is a 503 with `Retry-After` and the
    code `db_busy` (`acb_common/db_busy.py`). Every other error keeps its 500.
+   A connection that closed before the call counts too, for a read (task 6737).
+   A write in that case keeps its 500, because a mail can be gone before the
+   connection closed. Then "try again" would send it twice. asyncpg uses the
+   same class for a mistake in our code, and that one keeps its 500.
+   Fence: `tests/unit/test_db_busy_closed_r8.py`.
+   A drop during a call still answers 503 on a write. **The four send routes of a
+   member are the exception (task 6754):** new mail, draft, forward and WhatsApp.
+   Once the provider has the message, the answer is "sent", also when the
+   database is gone (`gateway/sent_anyway.py`). The lost row of a draft
+   and of WhatsApp runs once more. When that fails too, the answer holds `recorded: false`, and the screen says "do not
+   send it again". Fence: `tests/unit/test_sent_anyway_r8.py`.
+   **Task 6779:** the chat card of a reply, the held draft and the list of scheduled
+   sends say it too. A chat reply to another mail still goes, when it takes the row id
+   of the stuck draft (IMAP). A second Send to the same mail stops in the chat, and the card says
+   "Not sent". Fences: `sentDraftStays.test.ts`, `test_email_send_later.py`.
 3. **The words.** The gateway's `/health` says `db: "busy"` for 15 s, from
    memory. The shell shows "Metorite is busy" and then "Metorite has caught
    up". A panel shows "Metorite is busy or updating. Wait a moment and try
@@ -2297,7 +2315,8 @@ blocked until one is.
 **Amended by D150 (2026-11-02).** The first visit skips "Choose the apps for
 your sidebar", and the founder's dialog has no invite step.
 `specs/onboarding.md` §4 owns the first-run path. "Change my layout" keeps
-both steps.
+both steps. OB-4 built this on 2026-12-24, behind the flag of the Get started
+card. With that flag off, the steps below hold.
 
 `WelcomeDialog` already mounts in `AppShell`. It asks one question, "What will
 you do most here?", with six answers. The answer picks a preset. The member may

@@ -20,14 +20,15 @@ from typing import Any
 
 from agent_framework import WorkflowBuilder, WorkflowContext, executor
 from gateway.routes.workflows.engine.handlers import (
-    DEFAULT_NODE_TIMEOUT,
-    NODE_TIMEOUTS,
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
+    NodeRefusedError,
     NodeServices,
     execute_node,
+    node_timeout,
     resolve_wait_seconds,
 )
+from gateway.routes.workflows.engine.safe import mark_no_data, stand_in
 
 #: Overall wall-clock budget for one run.
 RUN_TIMEOUT_SECS = 15 * 60.0
@@ -43,7 +44,7 @@ skipped | pending."""
 
 @dataclass(slots=True)
 class RunOutcome:
-    status: str  # succeeded | failed | paused | cancelled (a stop, STU-J3c-1)
+    status: str  # succeeded | failed | paused | cancelled (a stop, STU-J3c-1, or a refusal, BRAIN-5b)
     state: dict[str, Any]  # final merged run state (node outputs)
     node_results: dict[str, Any]  # node_id → {status, output|error, duration_ms}
     outputs: list[Any]  # values yielded by output nodes
@@ -97,6 +98,7 @@ async def execute_workflow(
     resolved_approvals: set[str] | None = None,
     elapsed_waits: set[str] | None = None,
     done_human_steps: dict[str, str] | None = None,
+    received_messages: dict[str, dict[str, str]] | None = None,
 ) -> RunOutcome:
     """Execute one compiled workflow version against a trigger payload.
 
@@ -110,6 +112,9 @@ async def execute_workflow(
     *done_human_steps* maps a human step node (STU-E4) to the id of its done
     task: a named step runs through with that task id in its output, and any
     other human step pauses its branch.
+    *received_messages* maps a ``wait_for_message`` node (WB-46b-1) to the ids
+    of the message that cleared it. Those ids are its output. In a run that is
+    a conversation, any other such node pauses.
 
     **The stop (STU-J3c-1).** When ``services.is_stopped`` is set, each node
     that is not replayed asks it first, before its gate. On True the node does
@@ -125,8 +130,14 @@ async def execute_workflow(
     resolved_approvals = resolved_approvals or set()
     elapsed_waits = elapsed_waits or set()
     done_human_steps = done_human_steps or {}
+    received_messages = received_messages or {}
+    #: What cleared a gate, added to the output of its node.
+    gate_facts = {
+        **{n: {"task_id": t} for n, t in done_human_steps.items()}, **received_messages
+    }
     paused_nodes: list[str] = []
     stopped_nodes: list[str] = []
+    refused_nodes: list[str] = []
     wait_until: dict[str, float] = {}
     blocks: list[dict[str, Any]] = list(serialized.get("blocks") or [])
     connections: list[dict[str, Any]] = list(serialized.get("connections") or [])
@@ -153,7 +164,7 @@ async def execute_workflow(
     def _make_executor(block: dict[str, Any]) -> Any:
         node_id = str(block["id"])
         ntype = str(block.get("type") or "")
-        timeout = NODE_TIMEOUTS.get(ntype, DEFAULT_NODE_TIMEOUT)
+        timeout = node_timeout(block)
         terminal = node_id not in has_outgoing
 
         @executor(id=node_id)
@@ -162,7 +173,7 @@ async def execute_workflow(
             # through without re-executing (no repeated side effects).
             if node_id in precomputed:
                 output = precomputed[node_id]
-                state[node_id] = output
+                _replay_into(state, node_id, ntype, output)
                 node_results[node_id] = {"status": "ok", "output": output, "cached": True}
                 emit(node_id, "ok", {"output": output, "cached": True})
                 await _forward_cached(ctx, ntype, output, outputs)
@@ -177,11 +188,16 @@ async def execute_workflow(
                 emit(node_id, "skipped", {"stopped": True})
                 raise _RunStopped(node_id)
 
+            # A safe test (FO-61a) runs only the data steps. This comes before
+            # the pause check, so a safe test never pauses.
+            stub = stand_in(block) if services.safe else None
+
             # Gate nodes halt their branch: an approval waits for a human, a
             # long wait waits for its deadline. Nothing downstream runs.
-            gate = _gate_pause(
+            gate = None if stub is not None else _gate_pause(
                 ntype, node_id, block, state, resolved_approvals, elapsed_waits,
                 set(done_human_steps),
+                waits_for_message=services.conversation and node_id not in received_messages,
             )
             if gate is not None:
                 paused_nodes.append(node_id)
@@ -194,7 +210,7 @@ async def execute_workflow(
             emit(node_id, "running", {"type": ntype})
             started = time.monotonic()
             try:
-                output = await asyncio.wait_for(
+                output = stub if stub is not None else await asyncio.wait_for(
                     execute_node(block, state, services),
                     timeout=timeout,
                 )
@@ -206,6 +222,7 @@ async def execute_workflow(
             except NodeExecutionError as exc:
                 node_results[node_id] = {"status": "error", "error": str(exc)}
                 emit(node_id, "error", {"error": str(exc)})
+                refused_nodes.extend([node_id] if isinstance(exc, NodeRefusedError) else [])
                 raise _NodeFailure(node_id, str(exc)) from exc
             except _NodeFailure:
                 raise
@@ -216,8 +233,8 @@ async def execute_workflow(
                 raise _NodeFailure(node_id, message[:500]) from exc
 
             duration_ms = int((time.monotonic() - started) * 1000)
-            if ntype == "human_step" and node_id in done_human_steps:
-                output = {**output, "task_id": done_human_steps[node_id]}
+            if node_id in gate_facts:
+                output = {**output, **gate_facts[node_id]}
             state[node_id] = output
             node_results[node_id] = {
                 "status": "ok",
@@ -238,10 +255,12 @@ async def execute_workflow(
     workflow = _build_maf_workflow(executors, blocks, connections, entry_id, has_outgoing)
 
     error = await _run_compiled(workflow, run_timeout)
-    status, error = _outcome_status(error, bool(stopped_nodes), bool(paused_nodes))
+    status, error = _outcome_status(
+        error, bool(stopped_nodes), bool(paused_nodes), _only_refused(refused_nodes, node_results))
     # Nodes that never ran: "pending" while paused (they run on resume),
     # "skipped" on a finished run (untaken branch / after a failure / a stop).
     _mark_unrun(by_id, node_results, emit, "pending" if status == "paused" else "skipped")
+    mark_no_data(services, blocks, state, node_results)
     return RunOutcome(
         status=status,
         state=state,
@@ -251,6 +270,22 @@ async def execute_workflow(
         paused_nodes=paused_nodes,
         wait_until=wait_until,
     )
+
+
+def _replay_into(state: dict[str, Any], node_id: str, ntype: str, output: Any) -> None:
+    """Put the stored output of a replayed node on the state bus. A ``set``
+    node also wrote ``vars``, and no snapshot holds them, so its stored output
+    writes them again (WB-46b-1)."""
+    state[node_id] = output
+    if ntype == "set" and isinstance(output, dict):
+        state["vars"].update(output)
+
+
+def _only_refused(refused: list[str], node_results: dict[str, Any]) -> bool:
+    """True when a refusal of the platform ended the walk, and no other step
+    broke (BRAIN-5b). A fault of another branch keeps the run ``failed``."""
+    broken = {nid for nid, r in node_results.items() if r.get("status") == "error"}
+    return bool(refused) and broken <= set(refused)
 
 
 async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
@@ -263,16 +298,17 @@ async def _stop_here(stopped_nodes: list[str], services: NodeServices) -> bool:
 
 
 def _outcome_status(
-    error: str | None, stopped: bool, paused: bool
+    error: str | None, stopped: bool, paused: bool, refused: bool = False
 ) -> tuple[str, str | None]:
     """The status and the error of a finished walk.
 
     A stop wins over a pause and over the error that the stop raised, so the
-    run reads ``cancelled`` with ``WORKFLOW_STOPPED`` (STU-J3c-1)."""
+    run reads ``cancelled`` with ``WORKFLOW_STOPPED`` (STU-J3c-1). A walk that
+    only a refusal ended (:func:`_only_refused`) reads ``cancelled`` too."""
     if stopped or error == WORKFLOW_STOPPED:
         return "cancelled", WORKFLOW_STOPPED
     if error:
-        return "failed", error
+        return ("cancelled" if refused else "failed"), error
     return ("paused" if paused else "succeeded"), None
 
 
@@ -327,6 +363,8 @@ def _gate_pause(
     resolved_approvals: set[str],
     elapsed_waits: set[str],
     done_human_steps: set[str] | None = None,
+    *,
+    waits_for_message: bool = False,
 ) -> dict[str, Any] | None:
     """Extra node-result fields when this gate node must PAUSE, else ``None``.
 
@@ -334,6 +372,9 @@ def _gate_pause(
     Long wait (spec F3) → ``{"resume_at": epoch}``: the schedule scanner does.
     Human step (STU-E4) → ``{"human_step": True}``: the task scan resumes it
     when its task is done.
+    Wait for a message (WB-46b-1) → ``{"message": True}``: the next message of
+    the chat resumes it. Outside a conversation it is no gate, and its handler
+    fails the run with plain words.
     A gate already cleared for this pass — and every non-gate node type —
     returns ``None`` and runs normally.
     """
@@ -341,6 +382,8 @@ def _gate_pause(
         return None if node_id in resolved_approvals else {}
     if ntype == "human_step":
         return None if node_id in (done_human_steps or set()) else {"human_step": True}
+    if ntype == "wait_for_message":
+        return {"message": True} if waits_for_message else None
     if ntype == "wait" and node_id not in elapsed_waits:
         deadline = _long_wait_deadline(block.get("config") or {}, state)
         if deadline is not None:

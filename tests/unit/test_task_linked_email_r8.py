@@ -112,11 +112,11 @@ class TestTheLinkedEmail:
         _link_task(p.admin_engine, tid, acc, thread)
         reconciles: list = []
 
-        async def _labels(account_id, thread_id, label):
-            reconciles.append((account_id, thread_id, label))
+        async def _labels(account_id, thread_id, written_at):
+            reconciles.append((account_id, thread_id, written_at))
 
         from gateway.routes.email import automation
-        monkeypatch.setattr(automation, "_reconcile_labels_bg", _labels)
+        monkeypatch.setattr(automation, "settle_closed_task", _labels)
         yield {"p": p, "owner": board._principal(owner, p.org_b),
                "other": board._principal(other, p.org_b), "owner_email": owner,
                "acc": acc, "thread": thread, "tid": tid, "proj": proj,
@@ -164,7 +164,8 @@ class TestTheLinkedEmail:
                                f"/projects/tasks/{w['tid']}/complete", via=CLIENT)
         assert ticked.status_code == 200, ticked.text
         assert _thread_status(w["p"].admin_engine, w["acc"], w["thread"]) == "DONE"
-        assert w["reconciles"] == [(w["acc"], w["thread"], "Done")]
+        [step] = w["reconciles"]
+        assert step[:2] == (w["acc"], w["thread"]) and step[2] is not None
         [line] = _thread_lines(w["p"].admin_engine, w["tid"])
         assert line.type == "system"
         assert line.created_by == w["owner_email"].lower()
@@ -198,5 +199,6 @@ class TestTheLinkedEmail:
                                f"/projects/tasks/{w['tid']}/complete")
         assert ticked.status_code == 200, ticked.text
         assert _status_of(w["p"].admin_engine, w["tid"]) == w["proj"]["lanes"]["done"]
+        assert w["reconciles"] == []
         assert _thread_status(w["p"].admin_engine, w["acc"], w["thread"]) == "NEEDS_REPLY"
         assert _thread_lines(w["p"].admin_engine, w["tid"]) == []

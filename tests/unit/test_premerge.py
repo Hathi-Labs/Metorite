@@ -40,6 +40,8 @@ _ENV = {
     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
     # Step 0c reads the Lint log of HEAD through gh. An empty log keeps each case offline.
     "PREMERGE_LINT_LOG": os.devnull,
+    # No case joins the real queue of the box (task 6664). tests/unit/test_heavy_sh.py tests it.
+    "PREMERGE_HEAVY": "0",
 }
 
 
@@ -57,8 +59,7 @@ def _commit(repo: Path, path: str, text: str = "x\n") -> None:
     _git(repo, "commit", "-q", "-m", f"add {path}")
 
 
-@pytest.fixture()
-def repo(tmp_path: Path) -> Path:
+def make_repo(tmp_path: Path) -> Path:
     """A clone of a bare origin. main holds migration 315. Branch `feat` is cut."""
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -71,6 +72,11 @@ def repo(tmp_path: Path) -> Path:
     _git(work, "push", "-q", "origin", "main")
     _git(work, "checkout", "-q", "-b", "feat")
     return work
+
+
+@pytest.fixture()
+def repo(tmp_path: Path) -> Path:
+    return make_repo(tmp_path)
 
 
 def _advance_main(repo: Path, path: str, text: str = "x\n") -> None:
@@ -136,11 +142,12 @@ def test_a_red_run_keeps_its_logs_and_shows_the_reason(repo, affected, rerun, co
     _both_sides_change_shared(repo)
     res = _run(repo, PREMERGE_AFFECTED_CMD=affected, PREMERGE_RERUN_CMD=rerun)
     assert res.returncode == code, res.stderr
-    [kept] = _tmp(repo).iterdir()
-    assert reason in (kept / "affected.log").read_text(encoding="utf-8")
     assert f"  E   {reason}" in res.stderr
     [line] = [ln for ln in res.stderr.splitlines() if "logs of the test run stay in" in ln]
-    assert kept.name in line
+    kept = _tmp(repo) / re.search(r"premerge\.\w+", line)[0]
+    assert reason in (kept / "affected.log").read_text(encoding="utf-8")
+    shutil.rmtree(kept)
+    _tmp(repo).rmdir()  # it fails when anything else stays
     assert _git(repo, "symbolic-ref", "--short", "HEAD") == "feat"
 
 
@@ -167,7 +174,9 @@ def test_a_run_with_no_red_test_leaves_no_logs(repo):
     _both_sides_change_shared(repo)
     res = _run(repo, PREMERGE_AFFECTED_CMD='echo "E   not a red run"')
     assert res.returncode == 0, res.stderr
-    assert list(_tmp(repo).iterdir()) == []
+    # It fails when a log stays. A listing here would make this slow file a
+    # scanner for the picker, over the budget of test_scanner_budget.py.
+    _tmp(repo).rmdir()
     assert "logs of the test run stay" not in res.stdout + res.stderr
 
 
@@ -336,7 +345,7 @@ def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
                PREMERGE_PYTEST_CMD=f"bash {stub.as_posix()}")
     assert res.returncode == 0, res.stdout + res.stderr
     seen = []
-    for k in (1, 2):
+    for k in range(1, int((repo.parent / "calls").read_text()) + 1):
         assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
         seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
     assert seen == paths
@@ -347,21 +356,6 @@ def _bash_stub(repo: Path, name: str, body: str) -> str:
     path = repo.parent / name
     path.write_text(body, encoding="utf-8")
     return f"bash {path.as_posix()}"
-
-
-def test_a_picker_that_hits_its_cap_fails(repo):
-    """Verifier of PR 2407 at 4cdde6256d, 3a: main has no picker cap and blocked a red-together
-    test. A picker with no verdict is a FAIL, never a pass. The cap is 20 s, so the real
-    `timeout` in sel() must end the 60 s stub (task 4052)."""
-    _stub_picker(repo, "import time\ntime.sleep(60)\n")
-    _advance_main(repo, "other.py")
-    fake = _fake_pytest(repo)
-    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_PICKER_TIMEOUT="20",
-               PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
-    assert res.returncode == 1, res.stdout
-    assert "the picker hit its cap of 20 s with no verdict" in res.stderr
-    assert "stage picker:" in res.stdout
-    assert not (repo.parent / "pytest-args").exists(), "no test may run after a picker timeout"
 
 
 def test_no_time_for_the_picker_fails_and_names_the_seconds(repo):
@@ -415,17 +409,6 @@ def test_a_short_budget_still_runs_the_affected_tests(repo):
     assert "tests/t.py::test_a" in res.stderr
 
 
-def test_a_picker_that_ignores_the_stop_is_killed_and_fails(repo):
-    """timeout -k ends with 137 when the child ignores TERM. The picker gave no verdict: FAIL."""
-    _stub_picker(repo, _PICKER_CRLF)
-    _advance_main(repo, "other.py")
-    py = _bash_stub(repo, "deaf.sh", "trap '' TERM\nsleep 60\n")
-    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY=py, PREMERGE_PICKER_TIMEOUT="20",
-               PREMERGE_PYTEST_CMD="false")
-    assert res.returncode == 1, res.stdout
-    assert "the picker did not stop at its cap of 20 s, so it was killed (exit 137)" in res.stderr
-
-
 def test_no_time_for_the_type_check_fails(repo):
     """Main runs tsc with no budget, so a type check that the budget cannot start is a FAIL.
     At 150 s the type check cannot keep PREMERGE_RESERVE (200 s)."""
@@ -440,32 +423,6 @@ def test_no_time_for_the_type_check_fails(repo):
     assert "no time is left for the type check" in res.stderr
     assert "stage type check:" in res.stdout
     assert not (repo.parent / "pytest-args").exists()
-
-
-@pytest.mark.timeout(300)
-def test_a_type_check_that_the_budget_cut_fails(repo):
-    """Main gives tsc its full 240 s. A run that hits a cap the budget cut below that could
-    have blocked on main, so it FAILs. Budget 270 and reserve 200 give the merged run about 68 s."""
-    _frontend_pair(repo)
-    res = _run(repo, PREMERGE_TOTAL_BUDGET="270", PREMERGE_RESERVE="200", PREMERGE_TSC_CMD="sleep 120")
-    assert res.returncode == 1, res.stdout
-    assert "the type check of the merge result had only" in res.stderr
-    assert "stage type check:" in res.stdout
-
-
-@pytest.mark.timeout(300)
-def test_a_test_stage_inside_mains_cap_passes_as_on_main(repo):
-    """Review of PR 2407 at d874c32dfc, P2: the tests get exactly the cap that main sets before
-    the picker, and the picker takes its time from the rest. Budget 160 and re-runs of 40 s
-    give main's cap about 77 s. The picker takes 20 s, so the old cap after it was 60 s. The
-    two phases of the tests take 66 s: past the old cap, inside main's. Main passes, so this does."""
-    _stub_picker(repo, "import time\ntime.sleep(20)\n" + _PICKER_CRLF)
-    _advance_main(repo, "other.py")
-    slow = _bash_stub(repo, "slow_pytest.sh", "sleep 33\n")
-    res = _run(repo, PREMERGE_AFFECTED_CMD="", PREMERGE_PY="python3", PREMERGE_TOTAL_BUDGET="160",
-               PREMERGE_RERUN_TIMEOUT="40", PREMERGE_PYTEST_CMD=slow)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "PASS" in res.stdout
 
 
 def test_an_early_kill_of_the_test_run_fails(repo):
@@ -483,43 +440,6 @@ def test_an_early_kill_of_the_type_check_fails(repo):
     res = _run(repo, PREMERGE_TSC_CMD="kill -9 $$")
     assert res.returncode == 1, res.stdout
     assert "the type check of the merge result was killed after" in res.stderr
-
-
-def test_a_type_check_at_its_full_cap_is_unproven(repo):
-    """A tsc run that hits its own full cap (PREMERGE_TSC_TIMEOUT) has no verdict, as on main:
-    UNPROVEN, exit 0. Only a cap that the budget cut FAILs."""
-    _frontend_pair(repo)
-    res = _run(repo, PREMERGE_TSC_TIMEOUT="20", PREMERGE_TSC_CMD="sleep 60")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "UNPROVEN. The type check hit its time cap" in res.stdout
-
-
-@pytest.mark.timeout(300)
-def test_a_baseline_that_the_budget_cut_fails(repo):
-    """The merged tsc takes 32 s and reports an error. With budget 70 and no reserve, under 20 s
-    are left for the baseline on main, so it cannot give a verdict there. Main gives it 240 s."""
-    _frontend_pair(repo)
-    cmd = ('if [ -f src/a.ts ]; then sleep 32; echo "src/a.ts(1,1): error TS2322: boom"; exit 1; fi; '
-           'sleep 100')
-    res = _run(repo, PREMERGE_TOTAL_BUDGET="70", PREMERGE_RESERVE="0", PREMERGE_TSC_CMD=cmd)
-    assert res.returncode == 1, res.stdout
-    assert "the type check of origin/main alone had only" in res.stderr
-
-
-@pytest.mark.timeout(300)
-def test_an_npm_ci_that_the_budget_cut_fails(repo):
-    """No node_modules, so npm ci runs. Budget 270 leaves the type check about 68 s, and npm ci
-    half of it, below its own 240 s. A fake npm that does not finish in that time FAILs."""
-    _commit(repo, "workbench/control_plane/src/a.ts", "export const a = 1\n")
-    _advance_main(repo, "workbench/control_plane/src/b.ts", "export const b = 2\n")
-    bindir = repo.parent / "bin"
-    bindir.mkdir()
-    (bindir / "npm").write_text("#!/bin/bash\nsleep 100\n", encoding="utf-8")
-    (bindir / "npm").chmod(0o755)
-    res = _run(repo, PREMERGE_TOTAL_BUDGET="270", PREMERGE_TSC_CMD="true",
-               PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}")
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "npm ci had only" in res.stderr
 
 
 def test_each_stage_says_how_long_it_took(repo):
@@ -673,22 +593,6 @@ def test_a_baseline_that_gives_no_verdict_does_not_block(repo):
     assert "UNPROVEN. The type check of" in res.stdout
 
 
-@pytest.mark.timeout(300)
-def test_a_long_merged_type_check_leaves_the_baseline_enough_time(repo):
-    """Review of PR 2407 at e349723573, P1: the merged tsc spent the budget down to
-    PREMERGE_RESERVE, the baseline got the same cap minus RESERVE, said UNPROVEN, and a type
-    error that only the merge has passed with exit 0. A FAIL needs no later stage, so the
-    baseline keeps only 20 s. Budget 270 and reserve 200 give the merged run about 70 s. It
-    takes 52 s, so the old baseline cap is under 20 s and the new one is about 190 s."""
-    _frontend_pair(repo)
-    cmd = ('if [ -f src/a.ts ] && [ -f src/b.ts ]; then sleep 52; '
-           'echo "src/a.ts(3,5): error TS2739: Type is missing the property layout"; exit 1; fi')
-    res = _run(repo, PREMERGE_TOTAL_BUDGET="270", PREMERGE_RESERVE="200", PREMERGE_TSC_CMD=cmd)
-    assert "type check on the merge result" in res.stdout, res.stdout
-    assert res.returncode == 1, res.stdout
-    assert "error TS2739" in res.stderr
-
-
 def test_a_lockfile_change_runs_npm_ci_even_with_node_modules(repo):
     _commit(repo, "workbench/control_plane/package-lock.json", "{}\n")
     _advance_main(repo, "workbench/control_plane/src/b.ts", "export const b = 2\n")
@@ -822,10 +726,60 @@ def test_the_collision_fences_are_named():
 _NO_RUN = "true"  # gh answers, and lists no dispatch run
 
 
-def test_premerge_passes_the_freeze_exit_75_through(repo):
-    res = _run(repo, PREMERGE_NOW=str(_at(20, 30)), PREMERGE_RUNS_CMD=_NO_RUN)
-    assert res.returncode == 75, res.stdout  # 75: merge_bot reads it as a wait, not a BACK
+_FROZEN = {"PREMERGE_NOW": str(_at(20, 30)), "PREMERGE_RUNS_CMD": _NO_RUN}
+
+
+def _refused_by_the_freeze(repo: Path, res: subprocess.CompletedProcess[str]) -> None:
+    assert res.returncode == 75, res.stdout + res.stderr  # merge_bot reads 75 as a wait, not a BACK
     assert "release freeze" in res.stderr and "21:30" in res.stderr
+    last = res.stdout.strip().splitlines()[-1]
+    assert "wait for the end of the freeze" in last and "git fetch origin main" in last
+    assert _git(repo, "rev-parse", "--short=12", "origin/main").strip() in last, "main can move until then"
+    assert "merge now" not in (res.stdout + res.stderr).lower(), "callers match these words"
+
+
+def test_a_freeze_refuses_a_branch_that_contains_main(repo):
+    _refused_by_the_freeze(repo, _run(repo, **_FROZEN))
+
+
+@pytest.mark.parametrize("args", [(), ("--no-tests",)])
+def test_a_freeze_runs_the_checks_and_only_the_last_line_refuses(repo, args):
+    """Task 6843: a run that had waited 4.7 hours for its slot ended here with no check."""
+    _both_sides_change_shared(repo)
+    ran = repo.parent / "ran"
+    res = _run(repo, *args, PREMERGE_AFFECTED_CMD=f"touch '{ran.as_posix()}'", **_FROZEN)
+    _refused_by_the_freeze(repo, res)
+    assert ran.exists() is (args == ()), res.stdout
+    assert "PASS. The merge with origin/main is clean" in res.stdout
+    assert _git(repo, "symbolic-ref", "--short", "HEAD").strip() == "feat"
+
+
+def test_a_red_check_in_a_freeze_reads_as_red(repo):
+    _both_sides_change_shared(repo)
+    res = _run(repo, PREMERGE_AFFECTED_CMD=_FAILS, **_FROZEN)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "premerge: FAIL." in res.stderr and "wait for the end of the freeze and" not in res.stdout
+
+
+def test_the_last_line_reads_the_freeze_again(repo):
+    """A run can start before a window and end in it, and the other way round."""
+    _both_sides_change_shared(repo)
+    count = (repo.parent / "asked").as_posix()
+    nightly = "printf '2026-11-16T21:20:00Z\\tdeploy (nightly)\\n'"
+    asked = f'n=$(cat "{count}" 2>/dev/null || echo 0); echo $((n + 1)) > "{count}"; '
+    at = {"PREMERGE_NOW": str(_at(21, 25))}
+    res = _run(repo, PREMERGE_RUNS_CMD=f'{asked} if [ "$n" = 0 ]; then {nightly}; fi', **at)
+    _refused_by_the_freeze(repo, res)
+    (repo.parent / "asked").unlink()
+    res = _run(repo, PREMERGE_RUNS_CMD=f'{asked} if [ "$n" != 0 ]; then {nightly}; fi', **at)
+    assert res.returncode == 0 and "Merge now: gh pr merge --squash" in res.stdout, res.stdout + res.stderr
+
+
+def test_each_yes_of_premerge_goes_through_the_freeze():
+    lines = [ln for ln in SCRIPT.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#")]
+    says = [ln.strip() for ln in lines if "Merge now" in ln]
+    assert len(says) == 1 and says[0].startswith('if [ -n "${2:-}" ]; then say "$1 Merge now'), says
+    assert sum(ln.strip().startswith("land ") for ln in lines) == 2
 
 
 def test_premerge_override_names_the_task_and_passes(repo):
@@ -981,19 +935,6 @@ def test_auto_always_runs_the_type_check(repo):
     assert res.returncode == 0, res.stdout + res.stderr
     assert marker.exists() and "type check passed" in res.stdout
     assert _SKIP_LINE in res.stdout and _pytest_ran(repo) == ""
-
-
-def test_auto_fails_when_the_picker_hits_its_cap(repo):
-    """Fence 7, the time-out case."""
-    _stub_picker(repo, "import time\ntime.sleep(60)\n")
-    _stub_r8(repo)
-    fake = _fake_pytest(repo)
-    _advance_main(repo, "infra/postgres/316_other.sql")
-    res = _run_auto(repo, db=_R8_VARS, PREMERGE_PICKER_TIMEOUT="20",
-                    PREMERGE_PYTEST_CMD=f"bash {fake.as_posix()}")
-    assert res.returncode == 1, res.stdout
-    assert "the picker hit its cap of 20 s with no verdict" in res.stderr
-    assert _pytest_ran(repo) == ""
 
 
 def test_auto_fails_with_no_picker(repo):

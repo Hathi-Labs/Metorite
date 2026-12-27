@@ -17,12 +17,15 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import ManagerFrame from "./ManagerFrame";
+import { OwnerHiddenBadge, OwnerHiddenNote } from "./OwnerHidden";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 
 /**
  * An org-wide row belongs to the organization, not to this space.
  *
- * `project_id: null` is the wire's marker for it (WS-27bj / D-PM-16).
+ * `orgWide` (`lib/vocabOwner.ts`) reads the wire's marker (WS-27bj /
+ * D-PM-16). A row of a space that the member cannot see is not one, and it
+ * has every edit control off (`ownerHidden`, task 6484).
  *
  * **What may be done to one changed on 2026-09-20 (D-PM-33).** A RENAME and a
  * recolour are allowed, for somebody holding `admin:settings:manage`, and the
@@ -34,9 +37,6 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
  * tag this project's tasks really can wear, and hiding it would make the
  * screen disagree with the picker that offers it.
  */
-const orgWide = (row: { project_id?: string | null }): boolean =>
-  row.project_id === null;
-
 const ORG_WIDE_NOTE =
   "Shared by the whole organization — it can be renamed, but not merged " +
   "away or deleted from inside one project.";
@@ -46,6 +46,7 @@ import { useEffect, useState } from "react";
 import { projectsApi } from "../lib/api";
 import { COLOR_SELECT_OPTIONS, TAG_COLORS, type TagRow, byUsage, chipClass, normaliseTag } from "../lib/tags";
 import { orgRenameCopy, tagDeleteCopy } from "../lib/tagCopy";
+import { OWNER_HIDDEN_NOTE, orgWide, ownerHidden } from "../lib/vocabOwner";
 
 interface Props {
   projectId: string;
@@ -152,7 +153,7 @@ export function TagManager({
           </p>
           <div className="mt-1 flex flex-wrap gap-1">
             {byUsage(tags)
-              .filter((t) => t.id !== mergeSource.id)
+              .filter((t) => t.id !== mergeSource.id && !ownerHidden(t))
               .map((t) => (
                 <Button
                   key={t.id}
@@ -190,7 +191,11 @@ export function TagManager({
             {byUsage(tags).map((t) => (
               <li
                 key={t.id}
-                className="flex items-center gap-2 rounded-md border border-border px-2 py-1.5"
+                // A row with a scope badge has no room for the name on a
+                // phone, so its controls go to a second line there.
+                className={`flex items-center gap-2 rounded-md border border-border px-2 py-1.5 ${
+                  orgWide(t) || ownerHidden(t) ? "max-sm:flex-wrap" : ""
+                }`}
               >
                 {editing === t.id ? (
                   <form
@@ -271,7 +276,12 @@ export function TagManager({
                         Organization
                       </Badge>
                     ) : null}
-                    <span className="flex-1" />
+                    <OwnerHiddenBadge row={t} />
+                    <span
+                      className={
+                        orgWide(t) || ownerHidden(t) ? "flex-1 max-sm:-my-1 max-sm:basis-full" : "flex-1"
+                      }
+                    />
                     {/* The number this screen is opened for: which of two
                         near-duplicates should absorb the other. */}
                     <Badge>{t.task_count ?? 0}</Badge>
@@ -279,6 +289,7 @@ export function TagManager({
                       label={`Colour for ${t.name}`}
                       widthClass="w-[7rem]"
                       value={TAG_COLORS.includes(t.color as never) ? t.color : "gray"}
+                      disabled={ownerHidden(t)}
                       onChange={(next) =>
                         void run(async () => {
                           await projectsApi.patchTag(t.id, { color: next });
@@ -292,10 +303,13 @@ export function TagManager({
                       size="icon-sm"
                       icon="Pencil"
                       aria-label={`Rename ${t.name}`}
+                      disabled={ownerHidden(t)}
                       title={
-                        orgWide(t)
-                          ? "Renames it for the whole organization — you are shown how many tasks first"
-                          : undefined
+                        ownerHidden(t)
+                          ? OWNER_HIDDEN_NOTE
+                          : orgWide(t)
+                            ? "Renames it for the whole organization — you are shown how many tasks first"
+                            : undefined
                       }
                       onClick={() => {
                         setEditing(t.id);
@@ -307,8 +321,18 @@ export function TagManager({
                       size="icon-sm"
                       icon="Merge"
                       aria-label={`Merge ${t.name}`}
-                      title={orgWide(t) ? ORG_WIDE_NOTE : "Fold this tag into another"}
-                      disabled={orgWide(t) || tags.length < 2}
+                      title={
+                        ownerHidden(t)
+                          ? OWNER_HIDDEN_NOTE
+                          : orgWide(t)
+                            ? ORG_WIDE_NOTE
+                            : "Fold this tag into another"
+                      }
+                      disabled={
+                        orgWide(t) ||
+                        ownerHidden(t) ||
+                        tags.filter((other) => !ownerHidden(other)).length < 2
+                      }
                       onClick={() => setMergeSource(t)}
                     />
                     <Button
@@ -316,11 +340,13 @@ export function TagManager({
                       size="icon-sm"
                       icon="Trash2"
                       aria-label={`Delete ${t.name}`}
-                      disabled={orgWide(t)}
+                      disabled={orgWide(t) || ownerHidden(t)}
                       title={
-                        orgWide(t)
-                          ? ORG_WIDE_NOTE
-                          : "Deletes it and takes it off every task"
+                        ownerHidden(t)
+                          ? OWNER_HIDDEN_NOTE
+                          : orgWide(t)
+                            ? ORG_WIDE_NOTE
+                            : "Deletes it and takes it off every task"
                       }
                       onClick={() => setConfirming({ kind: "delete", tag: t })}
                     />
@@ -330,6 +356,7 @@ export function TagManager({
             ))}
           </ul>
         )}
+        <OwnerHiddenNote rows={tags} />
       </div>
 
       <form

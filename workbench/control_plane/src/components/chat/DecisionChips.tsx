@@ -83,6 +83,7 @@ export function DecisionChipsView({
           <Icon name="Check" size={12} className="shrink-0 text-success" />
           <span className="min-w-0 truncate text-foreground" title={d.text}>{d.text}</span>
           <Button
+            type="button"
             variant="ghost"
             size="sm"
             aria-label={CHIP_WORDS.undoLabel(d.text)}
@@ -98,7 +99,7 @@ export function DecisionChipsView({
         </span>
       ))}
       {hidden > 0 && onToggle && (
-        <Button variant="ghost" size="sm" aria-expanded={expanded} onClick={onToggle}>
+        <Button type="button" variant="ghost" size="sm" aria-expanded={expanded} onClick={onToggle}>
           {expanded ? CHIP_WORDS.showFewer : CHIP_WORDS.showMore(hidden)}
         </Button>
       )}

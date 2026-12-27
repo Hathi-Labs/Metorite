@@ -282,13 +282,13 @@ export type AccountMenuItem =
   | { kind: "add-account" }
   | ({ kind: "link" } & AccountLink)
   | { kind: "colour-mode" }
-  | { kind: "action"; id: "change-layout" | "take-tour"; label: string; icon: string }
+  | { kind: "action"; id: "change-layout" | "take-tour" | "get-started"; label: string; icon: string }
   | { kind: "sign-out" }
   | { kind: "sign-out-all" }
   | { kind: "brand" };
 
 export interface AccountMenuGroup {
-  id: "current" | "accounts" | "you" | "settings" | "sign-out" | "brand";
+  id: "current" | "accounts" | "you" | "settings" | "help" | "sign-out" | "brand";
   /** The caption over the group. Null draws no caption. */
   label: string | null;
   items: AccountMenuItem[];
@@ -296,10 +296,10 @@ export interface AccountMenuGroup {
 
 /**
  * The groups of the app's own menu, which the org-less card leaves out
- * (`pages: false`). You and Settings need an organization. The signature
+ * (`pages: false`). You, Settings and Help need an organization. The signature
  * belongs to the app menu, and the org-less card is not that menu.
  */
-const APP_MENU_ONLY: ReadonlySet<AccountMenuGroup["id"]> = new Set(["you", "settings", "brand"]);
+const APP_MENU_ONLY: ReadonlySet<AccountMenuGroup["id"]> = new Set(["you", "settings", "help", "brand"]);
 
 /** The account pages that are settings, not facts about the member. */
 const SETTINGS_PAGES: ReadonlySet<string> = new Set(["/settings/appearance", "/settings/assistant", "/settings/agents"]);
@@ -314,13 +314,24 @@ export const CHANGE_LAYOUT_ITEM: AccountMenuItem = {
 
 /**
  * WS-OB GD-5a: start the guide's tour (`assistant_guide.md` §4.1), for every
- * member, while `GUIDE_ORGS` holds the org. HLP-1 moves it under Help.
+ * member, while `GUIDE_ORGS` holds the org. It moves under Help when Help draws.
  */
 export const TAKE_TOUR_ITEM: Extract<AccountMenuItem, { kind: "action" }> = {
   kind: "action",
   id: "take-tour",
   label: "Take the tour",
   icon: "Compass",
+};
+
+/**
+ * HLP-1: bring the Get started card back on My Day (`onboarding.md` §6), while
+ * My Day draws that card (`getStartedOffered`).
+ */
+export const GET_STARTED_ITEM: Extract<AccountMenuItem, { kind: "action" }> = {
+  kind: "action",
+  id: "get-started",
+  label: "Get started",
+  icon: "ListChecks",
 };
 
 /**
@@ -338,15 +349,17 @@ export const TAKE_TOUR_ITEM: Extract<AccountMenuItem, { kind: "action" }> = {
  *    the colour mode, and "Change my layout" while the
  *    shell nav is on (NS-7 asks the question only then). "Take the tour"
  *    follows it when `opts.tour` is true (the guide's switch, GD-5a).
- * 5. **Sign out**, then "Sign out of all accounts" with another account held.
- * 6. **Our signature**: the comet and the word "Metorite", a quiet row at the
+ * 5. **Help**: "Get started", then "Take the tour", when `opts.getStarted` is
+ *    true (HLP-1). Without it no Help group draws, and the tour stays in 4.
+ * 6. **Sign out**, then "Sign out of all accounts" with another account held.
+ * 7. **Our signature**: the comet and the word "Metorite", a quiet row at the
  *    end (owner, 2026-10-14). It is not a control.
  *
  * It reads `accountLinks`, so a page is listed once, in one place. ⚠️ A new
  * option is ONE line here, in the group it belongs to. Do not add a row in
  * the component. Fences: `shellNav.test.ts` and `shellAccount.test.ts`.
  *
- * `pages: false` drops You, Settings and the signature, for a member with no
+ * `pages: false` drops You, Settings, Help and the signature, for a member with no
  * organization (`OrglessAccounts`). Those pages need an org, and the account
  * acts do not.
  */
@@ -361,6 +374,7 @@ export function accountMenu(
     agents?: boolean;
     usage?: boolean;
     tour?: boolean;
+    getStarted?: boolean;
   },
 ): AccountMenuGroup[] {
   const links = accountLinks(sections, { assistant: opts.assistant, agents: opts.agents, usage: opts.usage });
@@ -384,8 +398,13 @@ export function accountMenu(
         ...links.filter((l) => SETTINGS_PAGES.has(l.href)).map(link),
         { kind: "colour-mode" },
         ...(opts.layout ? [CHANGE_LAYOUT_ITEM] : []),
-        ...(opts.tour ? [TAKE_TOUR_ITEM] : []),
+        ...(opts.tour && !opts.getStarted ? [TAKE_TOUR_ITEM] : []),
       ],
+    },
+    {
+      id: "help",
+      label: "Help",
+      items: opts.getStarted ? [GET_STARTED_ITEM, ...(opts.tour ? [TAKE_TOUR_ITEM] : [])] : [],
     },
     {
       id: "sign-out",

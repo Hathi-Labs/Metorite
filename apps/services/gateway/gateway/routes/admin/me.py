@@ -25,6 +25,8 @@ from acb_auth import (
     identity_has_no_org,
     identity_read_failed,
 )
+from acb_auth.access import PersonReadFailed, read_person_row
+from acb_auth.landing import landing_is_on
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
@@ -48,6 +50,7 @@ from gateway.routes.admin._common import (
     member_usage_allowed,
 )
 from gateway.routes.studio.flags import (
+    art_allowed,
     logo_allowed,
     screen_click_writes_allowed,
     skill_offer_allowed,
@@ -353,6 +356,70 @@ async def _registry_projection(db, org_id: str) -> dict[str, str | None]:
 
 
 
+#: The person-row statuses that each have a screen of their own
+#: (``signin_and_joining.md`` §3.5). ``active`` is none of them.
+_STATES_WITH_A_SCREEN = frozenset({"invited", "suspended", "removed"})
+
+
+async def _membership_state(
+    user: UserContext, no_membership: bool,
+) -> tuple[str | None, str | None]:
+    """``(state, company name)`` of a person whom no company admits (SGN-2).
+
+    ``signin_and_joining.md`` §4.1. The state is ``none``, ``invited``,
+    ``suspended`` or ``removed``. It is None for an active member, and also
+    while ``SIGNIN_LANDING_ENABLED`` is off, where no statement runs.
+
+    It asks on two conditions, because the identity leg has two forms. With
+    ``IDENTITY_CUTOVER`` on, a paused person resolves to no organization. With
+    it off, that person has an organization and access that is not active.
+
+    The address is the session's, never request input (R11). The row is the
+    one that the landing reads. The Console is not asked, so no seat moves.
+    A failed read of the name gives None, and the screen then says "your
+    company".
+
+    Raises:
+        HTTPException: 503, when the row of a person with no company could not
+            be read. A paused person must not read "create a company" then.
+    """
+    email = user.email or ""
+    if "@" not in email or not landing_is_on():
+        return None, None
+    if user.access.is_active and not no_membership:
+        return None, None
+    try:
+        person = await read_person_row(email)
+    except PersonReadFailed as exc:
+        _log.warning("auth.me.membership_state_failed", error=str(exc)[:200])
+        if no_membership:
+            raise HTTPException(
+                status_code=503, detail="unavailable", headers={"Retry-After": "2"},
+            ) from exc
+        return None, None
+    if person is None:
+        return ("none" if no_membership else None), None
+    if person.status not in _STATES_WITH_A_SCREEN:
+        return None, None
+    from sqlalchemy import text
+
+    company: str | None = None
+    try:
+        async with _tenant_session(person.org_id) as db:
+            company = (
+                await db.execute(
+                    text(
+                        "SELECT display_name FROM organization "
+                        " WHERE id = CAST(:id AS uuid)"
+                    ),
+                    {"id": person.org_id},
+                )
+            ).scalar_one_or_none()
+    except Exception as exc:
+        _log.warning("auth.me.membership_company_failed", error=type(exc).__name__)
+    return person.status, (company or "").strip() or None
+
+
 @me_router.get("/me", summary="Current user's identity and effective access")
 async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     access = user.access
@@ -431,6 +498,9 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         # behaviour this endpoint had before the catalog was consulted at all.
         organization = {}
 
+    # SGN-2: last, because the reads above can still find "no company".
+    membership_state, membership_company = await _membership_state(user, no_membership)
+
     return {
         "email": user.email or "",
         # An opaque identity token for display/correlation, NOT an app_user
@@ -445,6 +515,11 @@ async def get_me(user: UserContext = Depends(get_current_user)) -> dict[str, Any
         # membership, so a suspended or an invited account is here too. An empty
         # `organization` can also be a failed read.
         "no_membership": no_membership,
+        # SGN-2: which screen a person with no open company reads, and the name
+        # of the company for it. Both are None for an active member, and while
+        # `SIGNIN_LANDING_ENABLED` is off. Display data, never a gate.
+        "membership_state": membership_state,
+        "membership_company": membership_company,
         "organization": organization,
         "roles": sorted(access.roles),
         # Legacy coarse role, still consumed by pre-migration UI checks.
@@ -768,7 +843,7 @@ READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "chat_move_offer",
     "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo",
     "studio_file_upload", "studio_screen_click_writes", "chat_files_stay", "studio_maps",
-    "studio_maps_route", "studio_maps_place")
+    "studio_maps_route", "studio_maps_place", "studio_art")
 
 
 def _server_stamp() -> str:
@@ -871,6 +946,9 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     (``MAPS_PLACE_ORGS``, with the tiles on) and ``studio_maps`` is true
     (STU-MAPS MAPS-3b D1, task 6452). The SDK of a screen frame has
     ``cc.maps.place`` only then. It does not need ``MAPS_ROUTE_ORGS``.
+    ``studio_art`` is true when ``STUDIO_ART_ORGS`` and ``STUDIO_ORGS`` both
+    hold it (STU-ART, task 6545), and the frame of a code-first screen has
+    ``cc.door.asset`` only then.
     ``chat_files_stay`` is true while ``ARTIFACT_REGISTRY_ENABLED`` is on, for
     every org (WS-60 AM-10), and the delete question of a chat says only then
     that its files stay. ``chat_move`` is true when ``CHAT_MOVE_ORGS`` holds it
@@ -878,7 +956,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``chat_move_offer`` is true when ``CHAT_MOVE_OFFER_ORGS`` and
     ``CHAT_MOVE_ORGS`` both hold it (WS-CO CO-19b), and the chat shows the
     offer line of a new request only then.
-    None of the eighteen is a fact of the layout, so ``ShellPrefs`` refuses
+    None of the nineteen is a fact of the layout, so ``ShellPrefs`` refuses
     each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
@@ -902,6 +980,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "studio_maps": maps_on(bound) and code_first_on(bound),
         "studio_maps_route": route_on(bound) and maps_on(bound) and code_first_on(bound),
         "studio_maps_place": place_on(bound) and maps_on(bound) and code_first_on(bound),
+        "studio_art": art_allowed(bound),
     }
 
 

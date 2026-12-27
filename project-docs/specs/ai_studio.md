@@ -240,7 +240,7 @@ An action is one typed capability: an id, a title, an input schema, an output sc
 
 **Sources of actions** (slice B1 lists them, and no package invents one):
 
-1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it.
+1. **App manifests** (`acb_common/app_manifests/`). Every app whose door is `ops` serves its door ops: Knowledge today, then CRM, Email and the rest as MCP-P2 lands. The `APPS` list holds a Projects header only (`door = "tools"`, no routes). The Projects route table is `app_manifests/projects.py` (MCP-G24c), and MCP-G24b registers it. A second list serves Studio only (BRAIN-8a): each CRM and Projects read that sets `studio_op`, behind `STUDIO_CORE_READS_ORGS`. Outside agents get none of these. The exports of another package are a source too (BRAIN-9a), behind `STUDIO_APP_EXPORTS_ORGS`. Only a member who can read that package gets them.
 2. **The workflow catalog** (`routes/workflows/catalog.py`): the integration actions of `acb_skills/integrations.py` and one AI step, Ask Mira (the `orchestrator` agent). It offers no specialist agent (D223, WFC-2). `catalog_rows` holds no agent row, and the catalog is not the seam for module actions.
 3. **The organization's MCP servers** (`connections/mcp.py`). Each tool becomes an action. A tool is class A when `mcp_needs_confirmation` says it needs no confirmation and its server has no `always_confirm`. Every other tool is class B, behind `McpPermissionGate` (B1b-1 holds the one rule).
 4. **Published workflows.** A workflow is one action with its trigger input as the schema.
@@ -266,7 +266,7 @@ Studio uses the built engine (`gateway/routes/workflows/`, D6, ADR-028). It comp
 - **Fan-in and loops** (E2): `workflows_app.md` §8.3b and §8.3c, unchanged.
 - **Mail** (D238.1): an email rule decides which mail matches, and a workflow does the steps in other apps. The rule action `START_WORKFLOW` starts a workflow through the event `email.rule.matched` (`workflows_app.md` §15).
 
-⚠️ **An unattended run must bind its tenant first.** Today the event, schedule and webhook runs do not (`workflows_app.md` header, HANDOFF H-328, H4 slice 6c). No S1 workflow goes live on production for a second organization until that lands.
+⚠️ **An unattended run must bind its tenant first.** Since H-328 (task 856) and task 566 S4, the event, schedule and webhook runs do, and a run with no organization raises `TenantUnbound`.
 
 ### 3.4 Views
 
@@ -753,11 +753,11 @@ The join reads only these paths. Each other path stays in the stored draft as it
 **The format rules of the join (ONE-3, task 5275).** The spec-auditor of 2026-12-05 found six gaps. These rules close them.
 
 1. **List order.** `manifest_hash` keeps the order of a list, and the UI shows that order. So `app.json` holds an `order` key: for `objects`, `views`, `actions`, `pages` and `workflows`, the names in their stored order. The split writes it, and the join takes it out and uses it. A name that `order` does not list goes after the listed names, in path order. A listed name with no file is a 422.
-2. **Which object holds a view or an action.** A view goes to `data/<object>.json` when its `object` or its `source.object` names that object. An action goes there when its `uses` is `object:<object>.<op>`. Each other view and action stays in `app.json`.
+2. **Which object holds a view or an action.** A view goes to `data/<object>.json` when its `object` or its `source.object` names that object. An action goes there when its `uses` is `object:<object>.<op>`. Each other view and action stays in `app.json`. The join gives a record view of `data/<object>.json` that names no object the object of that file (S3e, §6.9).
 3. **The skill.** `skill/SKILL.md` starts with front matter that holds `name` and `description`. Each value is a JSON string, which YAML also reads. The skill has no `name` field, so the split writes the `name` of the app there, and the join ignores it. The body of the file is `instructions`. The other fields of the skill (`actions`, `cards`, `knowledge`, `examples`) go to `skill/skill.json`. So the split loses no field, and the join needs no YAML parser.
 4. **The stored file paths.** The split maps `screens/<rest>` to `pages/<rest>` and `modules/<rest>` to `logic/<rest>`, nested folders too. The join maps them back. A stored path outside these two shows in the folder at its own path, and the join keeps it. So no save drops a file. A stored path that starts with `pages/` or `logic/` collides with a mapped path. The split then refuses the draft with 409 `path_collision` and names the path, and the join refuses a folder path that would store as such a path.
 5. **One save, one revision.** `save_draft_tree()` in `packages_store.py` saves the manifest and the files under one row lock, and it calls `_record_save` once. It reuses `check_manifest`, `_expect`, `check_draft_files`, the `ModuleReadOnly` check and `code_right.code_refusal`. It does not call the route of `PUT /files`. It writes the files only when the file set changed, so a member without the code right can still save `app.json`. A changed `logic/*` file gets 409 `module_read_only` (CE-3a). The save runs `complete_record_actions`, as `PUT /draft` does.
-6. **The tokens and the errors.** The sha of a file is the SHA-256 of its UTF-8 text. The base of the folder is `tree_sha = sha256(manifest_hash + "\n" + (draft_files_sha256 or ""))`. A stale base gets 409. The body of `PUT /tree` is `{"base": tree_sha, "files": {path: text or null}}`. It holds only the changed files, and `null` deletes a file. The split writes only the keys that exist, and the join adds no default value, because an absent key and a default value give different hashes. A 422 lists problems of the shape `{file, line, path, message}`. A JSON syntax error takes its line from the parser. A `validate_manifest` error maps its path, such as `$.objects[2].fields`, to the file of that item, and a locator finds the line in the member's own text. A file path refusal names `$.files`, as today.
+6. **The tokens and the errors.** The sha of a file is the SHA-256 of its UTF-8 text. The base of the folder is `tree_sha = sha256(manifest_hash + "\n" + (draft_files_sha256 or ""))`. A stale base gets 409. The body of `PUT /tree` is `{"base": tree_sha, "files": {path: text or null}}`. It holds only the changed files, and `null` deletes a file. The split writes only the keys that exist, and the join adds no default value, because an absent key and a default value give different hashes. The one exception is the object of rule 2. It is safe, because a split writes a view to a data file only when the view names the object. A 422 lists problems of the shape `{file, line, path, message}`. A JSON syntax error takes its line from the parser. A `validate_manifest` error maps its path, such as `$.objects[2].fields`, to the file of that item, and a locator finds the line in the member's own text. A file path refusal names `$.files`, as today.
 
 The routes are `GET` and `PUT /studio/packages/{id}/tree`. They need `STUDIO_FOLDER_ORGS` (default off) and `STUDIO_ORGS`. Only the owner of the draft reads or writes the tree. The fence commands:
 
@@ -772,7 +772,7 @@ The routes are `GET` and `PUT /studio/packages/{id}/tree`. They need `STUDIO_FOL
 | `studio_check` | It joins a folder and runs `validate_manifest`. Each error names its file and its line. It writes nothing |
 | `studio_push` | It joins a folder and saves it as a new draft revision (G17), with `base`, the `tree_sha` that it read. A stale hash gets 409, and the tool writes nothing |
 
-**A push never publishes.** No MCP tool and no CLI command publishes. The member opens the draft in Studio and looks at the app in the middle pane. The member publishes there, with the review of `studio:publish`. The tools act as the member of the WS-55 connection (D136), so no second token type exists. Each read of data goes through the door, as that member (D146).
+**A push never publishes.** Amended by the owner on 2026-12-23: a separate tool, `studio_publish`, publishes when the member asks for it (§6.9). No CLI command publishes. The member opens the draft in Studio and looks at the app in the middle pane. The member publishes there, with the review of `studio:publish`. The tools act as the member of the WS-55 connection (D136), so no second token type exists. Each read of data goes through the door, as that member (D146).
 
 **The tool contract (ONE-5, task 5277).** The spec-auditor closed these gaps on 2026-12-05. The edge joins nothing and validates nothing. Each tool calls one gateway route, and the gateway runs the one join of ONE-3.
 
@@ -787,7 +787,7 @@ The rules of the contract:
 1. **Two new gateway routes check, and one creates.** `POST /studio/packages/{id}/tree/check` takes the body of `PUT /tree`. `POST /studio/folder/check` and `POST /studio/packages/tree` take the whole folder. All four routes call ONE helper of `routes/studio/packages.py` for the join and the checks. Only `PUT /tree` and `POST /studio/packages/tree` save. The fence `test_the_check_routes_share_the_join_of_put_tree` holds the one helper.
 2. **For an existing draft, `files` holds the changed files only.** Each path maps to its text, or to `null` to delete it, as in the body of `PUT /tree`. A path that `files` does not name keeps its text. **For a new draft, `files` is the whole folder.** It must hold `app.json`, and a `null` gets 422.
 3. **A new draft is private to the caller.** `POST /studio/packages/tree` joins the folder and sets the name of `app.json` to `new_name`. It runs the checks of `_create_checked` (the repeat id and the member limit). Then it calls `store.create_package` and `store.save_draft_tree` in ONE session. The code-right gate runs when the folder holds files. The builder changes `_create_checked` to take an open session, so one copy of the checks stays. The id comes from `app.json`. A repeat id gets 409 `package_exists` with the id of the existing draft, and the tool writes nothing. The route shares nothing, installs nothing and publishes nothing.
-4. **No tool publishes, shares or installs.** No route of `/versions`, `/install`, `/share`, `/keep` or `/restore` is in `MCP_ROUTES`. `NEVER_ON_THE_EDGE` of the coverage fence names each one.
+4. **No tool of ONE-5 publishes, shares or installs.** §6.9 S1 adds `studio_publish` for the route `/versions` (owner, 2026-12-23). S1 is built, dark behind `STUDIO_MCP_PUBLISH_ORGS`. Until that flag holds the org, this rule holds as it reads, and then `studio_publish` is the one tool that publishes. No route of `/install`, `/share`, `/keep` or `/restore` is in `MCP_ROUTES`. `NEVER_ON_THE_EDGE` of the coverage fence names each one.
 5. **Custom screens.** A `pages/*.tsx` file goes through `PUT /tree`, which runs `check_draft_files` and `code_right.code_refusal`. The tool never calls `PUT /files`. The code approval runs at publish, as today.
 6. **The flag.** The four routes answer 404 while `STUDIO_FOLDER_ORGS` or `STUDIO_ORGS` does not hold the org. The edge also leaves the three tools out of `tools/list` for that org. `agent_oauth.studio_folder_allowed` is the one reader of `STUDIO_FOLDER_ORGS`, and it also reads `STUDIO_ORGS`. `flags.folder_allowed` of the gateway calls it. No new flag exists.
 7. **The link.** `studio_url` is `<app_public_url>/studio/build?pkg=<id>`, the base of the task URL of the edge. The member previews and publishes there.
@@ -1038,6 +1038,261 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge import (KB-2m). Knowledge and the upload each pass their own limits and words.
 
 ---
+
+### 6.9 An outside agent publishes, overwrites and migrates an app (STU-MCP, epic 6502)
+
+**Why.** The owner asked for this in chat on 2026-12-23, in two messages:
+
+```text
+"Another limitation that I see is that I am not able to publish an app through the MCP for the AI Studio."
+
+"Figure out and fix the MCP connection as well, so that an external coding agent can directly publish and edit AI Studio apps if that particular user has the relevant permission. They should be able to not only create a new app but also edit or overwrite an existing app. Note that during overwriting, ensure that any database-related items, files, etc., are backed up accordingly and are given to the local Claude Code instance so that the new app can also have the data migrated."
+```
+
+**What it amends.** D255 point 5 said "A push never publishes. The member previews and publishes in Studio." A push still never publishes. But a member may now ask the agent to publish, and `studio_publish` does it (S1). §6.5 rule 4 changes in the same way.
+
+No tool shares an app, and no tool installs one for other people for the first time.
+
+**What stays.** One join, one validator, one publish path, one record store and one file store. Each new tool calls a gateway route that the Studio page uses too, or that it can use. The edge joins nothing and checks nothing.
+
+#### The slices
+
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
+
+| Slice | Task | What it does | Tier | Needs | Fence (R7) |
+|---|---|---|---|---|---|
+| S0 | 6504 | BUILT 2026-12-23. The connection. An agent with no Studio scope reads the one step that turns the tools on | HIGH, the edge | None | `tests/unit/test_mcp_edge_studio_folder.py`: a connection with no `studio:write` reads the step in `whoami` and `read_playbook`, and an org off the flag reads nothing |
+| S1 | 6505 | BUILT 2026-12-23, dark behind `STUDIO_MCP_PUBLISH_ORGS`. `studio_publish`, on the publish route of the page | HIGH, an outside write | S0 | `tests/unit/test_mcp_edge_studio_publish.py` (new) and `tests/unit/test_studio_mcp_publish_r8.py` (new, R8): a stale `tree_sha` writes no version |
+| S2 | 6506 | BUILT 2026-12-23, dark behind `STUDIO_MCP_PUBLISH_ORGS`. `studio_push` with `replace`, and a refusal that names the owner of the app | HIGH, an outside write | S1 | The two files of S1, and `tests/unit/test_studio_folder_r8.py`: one overwrite makes one revision |
+| S3a-1 | 6507 | BUILT 2026-12-23, dark behind `STUDIO_DATA_HANDOVER_ORGS`. The backup job, and `studio_export_data` for the records | HIGH, a migration and data | S1 | `tests/unit/test_studio_data_backup_r8.py` (new, R8): the backup equals the data, and org A reads no backup of org B |
+| S3a-2 | 6507 | BUILT 2026-12-23, in one pull request with S3a-1, behind the same flag. The files of an export, through a download door on the edge. No answer holds the value of a sensitive field | HIGH, a new door | S3a-1 | `tests/unit/test_mcp_edge_studio_export.py`: a link of another connection, an old link and a revoked connection open nothing |
+| S3b-1 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_import_data`, which stages records and changes no live one | HIGH, a migration and an outside write | S3a-1 | `tests/unit/test_studio_data_import_r8.py` (new, R8): each refusal stages nothing, and no live row changes |
+| S3b-2 | 6508 | BUILT 2026-12-23, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_publish` with `backup_id`, the publish that migrates | HIGH, it changes records | S3b-1 | `tests/unit/test_studio_data_migrate_r8.py` (new, R8): each refusal leaves each row as it was |
+| S3c | 6509 | BUILT 2026-12-24, dark behind `STUDIO_DATA_MIGRATE_ORGS`. `studio_restore_data`, and the Backups entry of the Studio menu | HIGH, it changes records | S3b-2 | `tests/unit/test_studio_data_restore_r8.py` (new, R8): overwrite, migrate and restore give the same records and bytes |
+| S3d | 6516 | BUILT 2026-12-24, dark behind `STUDIO_DATA_MIGRATE_ORGS`. The migration of an app that the organization or a group installed: the prepared version, the press of the owner, and the restore of such an app | HIGH, it changes an app of other members | S3c | `tests/unit/test_studio_data_prepared_r8.py` (new, R8): no version goes live before a person presses |
+| S3e | 6739 | The join gives a record view of `data/<object>.json` its object, and `studio_check` names a view that shows nothing, because it names no object or no source. A save still takes such a view. The zip upload checks first, so it asks for the repair | STANDARD, a shared join | S0 | `tests/unit/test_studio_folder.py`: `test_a_view_in_a_data_file_shows_the_object_of_that_file`, `test_the_check_finds_an_object_where_the_page_finds_it` |
+| S3f | 6864 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A restore names each role that reads a sensitive field again, before the press, in the answer and in the audit row. The version that comes back names each stored level | HIGH, who sees a sensitive field | S3d | `tests/unit/test_studio_data_restore_r8.py`: `test_r8_a_restore_says_who_reads_a_sensitive_field_again` (R8). The flip of the flag waits for this slice |
+| S3g | 6869 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A migration names a workflow whose start condition reads a field, a type or an option that goes | STANDARD | S3f | `tests/unit/test_studio_data_prepared_r8.py`: `test_r8_a_start_condition_that_no_record_can_meet_is_stale` (R8) |
+| S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
+| S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
+
+#### The flags
+
+Each flag is a list of org ids, and each is empty by default. The owner flips them, because an outside agent then changes apps that other members use.
+
+- **`STUDIO_MCP_PUBLISH_ORGS`** opens S1 and S2. Its one reader is `agent_oauth.studio_publish_allowed`, which also needs `studio_folder_allowed`.
+- **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`. It changes no record.
+- **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d. Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
+
+With a flag off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
+
+#### Who may do what
+
+1. **The scope.** Each tool needs `studio:write` on the connection. `studio_publish`, and each tool of S3 that changes live data, needs the new scope `studio:release` (S1). Branch 0 of the gateway checks it on the connection row, for the publish route, and the edge checks it on the token. It is not the member permission `studio:publish`, which gates a share and an approval. A member needs no such permission to publish a private app. The members of today agreed to "You publish them yourself." So a connection from before S1 cannot publish until its member signs in again and turns on "Publish your Studio apps". That switch starts off, and it shows only while `STUDIO_MCP_PUBLISH_ORGS` names an org. It also turns on "Build your Studio apps". A connection that can save and not publish reads the step in `studio_access`. The step-up 403 of the tool also names `studio:write` and the scopes that the connection holds. While the flag names no org, the consent route drops the scope from a request, and a box mint refuses it. So no grant from before a flip holds it. S1 also changes the playbook topic `studio-app`: an agent publishes only when the member asks.
+2. **The app.** The rule is the rule of the page. Today only the owner of an app reads its draft, saves it and publishes it (`_require_owned` in `apps/services/gateway/gateway/routes/studio/packages.py`). When the page gets a wider rule, the tools get it too, because they call the same route.
+3. **The refusal (S2).** A member who sees the installed app and does not own it gets 403 `not_app_owner`. The text names the owner. A member who cannot see the app gets the 404 of today, so the refusal shows no hidden app.
+4. **Code.** The code-right gate, the code approval, the pause and the tool-version rule stay as they are.
+
+#### S0: the connection
+
+A connection without `studio:write` sees no Studio tool. That is the owner decision of §6.5 rule 11, and it stays. The scope starts off on the consent page, so most connections do not hold it. The agent then has no way to know why the tools are absent.
+
+- `whoami` gains the optional field `studio_access`. The answer holds it only for an org of `studio_folder_allowed`, and only when the connection has no `studio:write`. It holds one fixed sentence. For an org off the flag, the listed schema does not name it.
+- A member who does not have the Studio app reads no field, because a new sign-in does not help. The read-only door gives no field for the same reason.
+- `read_playbook("studio-app")` returns the same field, under the same rule.
+- A box token has no consent page. Its sentence tells the member to connect with a browser sign-in.
+- **The step for the member:** "Sign in to the Metorite MCP again, and turn on 'Build your Studio apps' on the consent page."
+
+The slice also runs the real OAuth flow on the local stack. Each other fault that the run finds gets its own task.
+
+#### S1: `studio_publish`
+
+| Tool | Input | Gateway route | Returns |
+|---|---|---|---|
+| `studio_publish` | `package_id`, `tree_sha`, `notes?` | `POST /studio/packages/{id}/versions` with `{tree_sha, notes}` | `published`, `reason`, `problems`, `package_id`, `version`, `studio_url`, `created`, `objects_created`, `fields_added`, `unchecked_screens`, `installs_behind` and `shared_people` |
+
+1. **One route.** `POST /studio/packages/{id}/versions` gains the optional key `tree_sha`. It stands in place of `based_on` and `files_based_on`, and a body with both forms is 422. A signed agent must send `tree_sha`.
+2. **Under the lock.** `publish_version` compares `tree_sha` with the locked row, in the same place where it compares the two hashes today. A stale value is 409 `draft_changed`, and nothing is written. A match also names the draft files, so the strict rule of G8b holds. The compare runs before the `DraftFilesUnnamed` branch.
+3. **Stricter than the page, on purpose.** The page publishes after a person looked at the preview. It reads no import check and no compile result (`publishBlock`). An agent has no preview. So with `tree_sha` the route also runs `screen_import_problems`, outside the session, on the draft that has this `tree_sha`. It then reads the compile results of the browser (`gateway/studio/screen_checks.py`), which use the key `draft_files_sha256`. An error is 422 with the file and the message.
+4. **A screen that no browser compiled.** The server has no compiler. So the answer lists such screens in `unchecked_screens`, and it does not stop the publish. When Redis does not answer, each screen goes in that list. The tool text tells the agent to run `npm run check` of the kit first.
+5. **One draft, one version.** A publish does not change the draft, so the same `tree_sha` matches again. So under the lock the route compares the draft with the live version. When both hashes, the graphics (`assets`, ART-1) and the `logo` are equal, it returns that version with `created` false, and it writes nothing. `tree_sha` covers neither the graphics nor the logo, so a draft with only a new graphic still makes a version. This covers a retry after a timeout, so the tool takes no `idempotency_key`.
+6. **The words of a refusal.** The edge maps each code to a fixed text. The problems of a 422 go out with `file`, `line`, `path` and `message`, in the shape of `studio_check`. A problem of `objects_out_of_sync` holds `object`, `field`, `kind` and `message`. The edge adds `file` as `data/<object>.json`, and it keeps `object`, `field` and `kind`, because S3 needs them. Each message is `untrusted_text`.
+7. **The audit.** The `publish` row of `app_audit` names the member. Its detail gains `via` for a signed agent.
+8. **What other members see.** A publish moves the private install of the owner. A share with named people is a grant on that install, so they get the new version at once. An org or a group install keeps its version until the owner updates it in Studio (PKG-8b). The answer gives `shared_people`, a count, and `installs_behind`, the list of the installs that kept the old version.
+9. **Who is an agent.** The flag gate and the audit read `user.agent is not None`. `_acting_agent` is wider, because it also covers a run and the sandbox.
+
+#### S2: edit and overwrite
+
+1. **Edit.** `studio_push` with `package_id`, `base` and the changed files saves a new draft revision of that app. This works today. `studio_publish` then makes it live.
+2. **Overwrite.** `studio_push` gains `replace: true`. The files are then the whole folder, and a stored file that the folder does not name goes. `PUT /tree` takes the same key, and it makes one revision. `studio_check` and `POST /tree/check` take it too, so a check and a push agree. The check names each changed logic file too. An overwrite that changes or removes a code file needs the code right, because the undo needs it. With the flag off, the listed schema does not name the key.
+3. **What an overwrite keeps.** The app keeps its id, so `app.json` of another app fits. The join puts the stored id in, as it puts `new_name` in for a new draft. The app keeps its stored logo and its stored graphics (`assets`, ART-1), so the join drops both keys of the folder. The app also keeps each `logic/` file that the folder does not name, because a module is read-only here (CE-3a). The answer lists those files in `kept`. A `logic/` file with other text is 409, as today. The refusal of a new dark key also stays.
+4. **Undo.** The revision before the overwrite stays in the list of G17, so the member can go back in Studio. After a migration, a revert that drops a live table is refused. The restore of S3c is then the way back.
+5. **The base is still needed.** An overwrite with a stale `base` gets 409, so it never removes an edit that the agent did not see.
+
+#### S3: the data
+
+**Today.** `sync_objects` refuses a publish that removes or changes a published table or field, with 409 `objects_out_of_sync`. So no data goes away today, and no app can change its data shape. S3 opens that change, with a backup in front of it.
+
+**A shape change** is any problem of these kinds in the plan of `sync_objects`: `object_removed`, `field_removed`, `field_changed` and `required_over_records`. A new or changed formula, roll-up or lookup over records counts too (`rules_refused`). The plan gets a kind of its own for them, `computed_changed`. The migration writer alone allows it, and it computes each value again. Each other kind stays a refusal. An object with `append_only` takes no shape change, because its records are a ledger. The publish names it and stops.
+
+**The flow of the agent:**
+
+1. It pushes the new folder. The draft may hold any shape.
+2. `studio_publish` answers 409 `data_shape_changed`, with each problem. Nothing is written.
+3. `studio_export_data` makes the backup and gives the records and the file links. The agent keeps a copy on the disk of the member.
+4. The agent writes the migration on its own machine. It sends the new records with `studio_import_data`.
+5. `studio_publish` with `backup_id` publishes the version and moves the data, in one transaction.
+6. `studio_restore_data` with `backup_id` puts the old version and the old data back.
+
+**The backup (S3a).** A new module `gateway/studio/data_backups.py` owns it. `objects_store.py` and `files_store.py` hold each statement that reads or writes a live table, the copy into a backup included. `data_backups.py` holds each other statement of the backup tables.
+
+| Table | What a row holds |
+|---|---|
+| `studio_data_backups` | One backup: the package, its live version, the reason (`export` or `before_restore`), the member, the counts, the bytes, the data mark, the job state, `created_at` and `expires_at` |
+| `studio_backup_rows` | One whole row as JSON, with its old id and its kind: `object`, `field`, `counter`, `record` or `history` |
+| `studio_backup_files` | One file: each column of `studio_record_files`. An upload keeps its `object_key`. A render keeps its bytes. No unique key on `object_key`. A staged upload, which has no record, is not copied |
+| `studio_migration_rows` | One migrated record of S3b: the backup, the object, the record id, and the values or null |
+
+- Each table is tenant-scoped with FORCE RLS (R5). Each one cascades from the package, so a deleted app leaves no copy of its data. The delete of an app removes its backups in chunks, before the history and the records, and its preview gives their count. A delete that meets a running copy answers `store_busy`, because it holds the org lock and must not wait. A member purge deletes no backup, because the data belongs to the org (D63). The dialog of the delete counts the backups too. Fence: `tests/unit/test_admin_member_purge.py`.
+- **The backup is whole.** The server copies every object, field, counter, record, history row and file of the package. It reads one REPEATABLE READ snapshot (`tenant_session(org, isolation="REPEATABLE READ")`), so it takes no org lock. It locks the upload rows alone, at its end. So a delete of an upload waits for a short time, and each other write goes on. A serialization error (40001) or a deadlock (40P01) runs the copy again, at most three times in all. Then the backup is `failed`. The copy is `INSERT ... SELECT`, so no record leaves Postgres. The hot rows are not copied, because the store computes them. The graphics of the app (`studio_app_assets`) are not copied, because no publish deletes one.
+- **The bytes of an upload stay in one place.** `files_store.held_keys` also counts the keys of `studio_backup_files`. So the daily sweep never deletes bytes that a backup names. The copy takes the uploads last, in id order, and it locks each upload row FOR KEY SHARE. So the sweep cannot delete a row before the backup commits. A render needs no lock, because its bytes are in the snapshot. An upload that only a backup names does not count in the storage of the org, for 30 days at most.
+- **The data mark** is a hash of the live version, and of the id, the record count and the newest history id of each object. Each record write makes a history row, so a later write changes the mark.
+- **It is a job.** The edge stops a request after 10 seconds, so a long copy cannot run inside a call. The POST writes the backup row with the state `running`. It waits at most 5 seconds for a small copy, and then it answers. The job copies all rows in one transaction and sets `ready` in the same transaction. The agent reads the state with `studio_export_data`. One backup of an app runs at a time, and one process runs at most two. The job marks itself as background work, so it never takes the connections of the pages. A job past `BACKUP_TIMEOUT_MS`, 120 seconds, or a gateway that stops, gives `failed`, and no partial backup exists. The job writes `seen_at` while it waits for its turn and before each try. A read, a new export or the daily loop closes a `running` backup that no job has seen for 180 seconds.
+- **The size limit** is `BACKUP_ORG_BYTES`, 4 GiB of rows and render bytes for an org. Two copies at one time can pass it by one backup. An expired backup does not count. A new export first replaces the oldest unused exports of the same app, when they leave no room for it. It never ends a backup of another app. Past the limit the job ends `failed` with the reason `too_large`, and the answer gives both sizes. A migration then cannot run, so no data goes without a backup.
+- **A backup lives 30 days** (`BACKUP_DAYS`). A daily loop of its own deletes an expired backup in chunks. It has no switch, because an old copy of member data must go. With no backup it does nothing. A backup that a migration used keeps its 30 days from the migration. An app keeps at most 5 unused backups with the reason `export`, and a new export replaces the oldest one.
+
+**The export (S3a).**
+
+| Tool | Input | Gateway route | Returns |
+|---|---|---|---|
+| `studio_export_data` | `package_id`, then `backup_id`, `object`, `files`, `cursor` and `limit` for each page | `POST /studio/packages/{id}/backups`, then `GET .../backups/{backup_id}`, `GET .../backups/{backup_id}/records` and, with `files` true, `GET .../backups/{backup_id}/files` | `backup_id`, `expires_at`, `state`, `objects` (name, fields, count), `records` (id, the values as one U text of JSON, and the times), `withheld`, `files` (id, record, field, name, type, size, `link`), `download` (the address, the command for two shells and the end time) and `next_cursor` |
+
+- **Only the owner of the app reaches these routes.** The owner reads every row today. A wider right needs a new decision here first.
+- **A sensitive field stays inside Metorite (SHARE-2).** The backup keeps each value, because a restore needs it. The export leaves out each field whose level is not `normal`, in the backup or in the app of now, and `withheld` names it. An unknown level counts as `restricted`. The rules of the backup raise a computed field too, so a formula that the app dropped still binds its old values. A PDF that the app made prints values of the record, its lines and its relations. So each one is `withheld` when any table of the app holds a sensitive field: the list gives its id with no name and no link, and the bytes route answers 422. An upload of a member goes out. S3b keeps the value of a withheld field on each record that stays. An import that names a withheld field is 422. A publish that removes or changes a withheld field, or a staged null for a record that holds a value in one, is 409, and the text names the field. A table in `remove_objects` that holds a value in a withheld field is 409 too. A restore (S3c) keeps the higher level of the backup and of now, so a level never goes down. Fence: `tests/unit/test_studio_data_backup_r8.py`.
+- **The scope.** Each tool of S3 needs `studio:release` and the owner's own right in Studio. The consent text of that scope always says that the agent reads the records and the files of the apps. It also says so while `STUDIO_DATA_HANDOVER_ORGS` is off. Else a member who agreed between the two flips would never read of the data.
+- **A file link** opens a download door on the edge, `agent_edge/studio_file_download.py`, at `GET /files/studio`. It follows the pattern of `acb_auth.agent_upload_link` and `agent_edge/file_upload.py`. The link works for 10 minutes, for one file of one backup, and it is in the `Authorization` header only. The door reads the connection again, so a revoked connection opens nothing. The link carries no key of the object store. The bytes go through in chunks, and a send that takes more than 120 seconds is cut. The door sends at most 2 files of an org at once, so one stream of the gateway stays for the members. A file whose bytes the store lost answers 410, because a new backup does not help. Fences: `tests/unit/test_mcp_edge_studio_export.py` and `tests/unit/test_studio_data_backup_r8.py`.
+- **The page size** is at most 500 records and 1 MB, or 100 files.
+- **One link, no stored state (S3a-2).** The link is a signed value that names the org, the connection, the app, the backup, the file and the end time (`acb_auth/agent_download_link.py`). It opens the file again until its end, so a transfer that broke needs no new link. The bytes route reads `studio_backup_files`, and never the live table.
+- Each backup that is ready writes one `app_audit` row, `package.data_backup`, with the counts and the connection. The first read of its records by each connection writes one row, `package.data_read`. No row holds a value of a record.
+
+**The import and the publish that migrates (S3b).**
+
+| Tool | Input | Gateway route | Returns |
+|---|---|---|---|
+| `studio_import_data` | `backup_id`, `tree_sha`, `object`, `records` (each: `id?`, with `data` or `remove` true), `start_over?`, `idempotency_key` | `POST /studio/packages/{id}/backups/{backup_id}/import` | `staged`, `total`, `ids`, `problems` (record, field, message) |
+| `studio_publish` | The input of S1, with `backup_id`, and `remove_objects` | The route of S1 | The answer of S1, with `state`, `migrated` (per object: kept, changed, added and removed), `record_problems` and `stale_views` |
+
+0. **The order of the build.** S3b and S3c merge behind `STUDIO_DATA_MIGRATE_ORGS`. The R8 test of S3c runs the whole chain: overwrite, migrate and restore, then it compares the rows, the ids, the times and the bytes.
+1. **Staged, never live.** An import writes `studio_migration_rows` only. A call stages each of its records, or none of them. The id of a new record comes from `idempotency_key` and its place in the call, so a repeat makes no second record. `tree_sha` guards the call only, and the staged records stay after a new push. The publish checks each one again. `start_over` removes the staged records of the backup first. An import refuses a computed value, an auto-number and a filled field, unless the value is the value of the backup. The publish refuses a file that two records name. It checks each record against the manifest of the draft, with the validator of a record write. No member sees a staged record. A second import of the same record replaces the first one.
+2. **What a record becomes.** A staged record takes its new values. A staged null removes the record. A record with no staged row keeps its values, less the removed fields. So an agent that drops one field sends no records at all.
+3. **No silent loss.** Each record that keeps its values must fit the new shape. If one does not fit, the publish is 409 `records_do_not_fit`, with the first 50. A removed table that holds records must be in `remove_objects`, and the refusal gives its count.
+4. **The ids stay.** A changed record keeps its id, its author and its creation time. So a relation from another table stays good. A new record with an `id` that the backup does not hold is 422.
+5. **The files.** A staged record names a file by its id from the backup. The file moves to the field and the object that name it. A file that no record names goes from the live app and stays in the backup. An import of new bytes is not in this slice.
+6. **One transaction, as a job.** With `backup_id`, the publish runs as a job. The call waits 5 seconds for it, and then it answers `state: running`. The key of the job is the backup and the `tree_sha`, and its state is on the row of `studio_data_backups`. So a call with the same two values gives the state and then the version, and no second job starts. The job locks the `apps` row, then the org lock, then the backup row FOR UPDATE. It sets `used_at` in the same transaction. The limit of 5 skips a used backup, and it skips a locked one, as the expiry does. A used backup expires 30 days after the migration. A migration writes no record into a live append-only table, or into a table that one logic module writes. It compares the data mark with the mark of the backup, and a difference is 409 `data_changed`. Then it writes the version, the objects, the fields and the records, and it moves the installs. A fault at any step rolls back all of it.
+7. **Computed values.** The store computes formulas, roll-ups and hot rows again after the move, with its own functions. An auto-number keeps its value and its counter. A sent record with no state gets the first state of its state machine, as a create does. A record of the backup with a pinned state (item 8) keeps what it has. It may take each state that the rule declares, but it may not lose its state. A field holds at most 20 files, as in a record write.
+8. **Hidden data (SHARE-2).** The rule of the export holds here too, and no answer may tell what a hidden value is. The agent writes the draft, so a check of a hidden value against the draft answers a guess. `objects_store.move_guard` decides from the definitions only, for the import and for the publish:
+   - A migration cannot change or remove a sensitive field, or add or change a rule that reads or fills one. A new label is allowed.
+   - A key that a rule reads beside a sensitive key is pinned: the record keeps its value, and a new record cannot set it. The pin follows a formula, a lookup and a roll-up to their inputs, also in the source table. No new rule fills a pinned key, and its definition stays.
+   - A table with a sensitive or a pinned field, or that a sensitive relation names, loses no record.
+   - A hidden value counts at the largest size of its field, up to half of the record cap. Only a hidden value above that half can still make a record too large.
+   - The member makes such a change in Studio.
+9. **No events.** A migration starts no workflow and rings no bell. It writes one `app_audit` row, `package.data_migrate`, with the counts.
+10. **The installs.** An old version on the new shape would break the app for other members. So S3b takes only an app with no org install and no group install. The private install of the owner moves with the publish, as today. Each other app takes the prepared version of S3d.
+11. **The time limit** is `MIGRATE_TIMEOUT_MS`, 60 seconds. The job holds the org lock, so each Studio write of the org waits or gets 503 in that time. Past the limit everything rolls back, and the answer is 409 `too_slow`.
+12. **What goes stale.** The answer lists the saved views that name a removed table or field, but not the private view of another member. They stay, and the member repairs them in Studio. S3d adds the workflow triggers to the list. A migration is 409 `batch_open` while a batch of the app is open. The history rows keep the old values of a removed field, because they are a record of what happened. The writer deletes the counter row and the file rows of a removed field. Each changed, added and removed record gets one history row, with the member and the connection.
+13. **A removed record that another record names.** A staged null on it is 409 `records_do_not_fit`, with both ids, unless the other record drops the relation in the same migration. The writer checks the whole new set of records before it commits.
+
+**How the job of S3b-2 writes.** All steps are one transaction, after the locks of item 6.
+
+1. It compares the data mark. It also refuses a live file that the backup does not hold, because a render makes no history row. So the rows of the backup equal the live rows, and the job reads the old records from the backup.
+2. It works out each final record in memory, from the record of the backup and the staged row. A sensitive value and an auto-number come from the backup. A field that became sensitive after the import refuses its staged value.
+3. It takes each record of the app out of the live tables. An append-only table is the exception: its records stay in place, and a change of its shape or its records is refused.
+4. It removes the fields and the tables that go, and it changes a changed field in place. So a field keeps its order and its stored level, and the higher level wins.
+5. The sync of each publish then runs as it does today. The tables are empty, so its rules for records do not stop it.
+6. It puts each record back with its old id, author and times. A table that a roll-up or a lookup reads goes first. The store computes each formula and roll-up again. A lookup computes again only when its rule or its input changed.
+7. It checks each staged record, each record that goes, and each record under a new rule. An old rule reads another record only when a key that it reads changed, so a field that goes checks no old data. It checks each relation to a record that goes. It names at most 50 problems, by table, id and field, and never a value.
+8. It puts each file back from the backup, at the record and the field that name it. It writes the history rows, the audit row and the result of the job.
+
+The limit is 50 MB of record text for one migration, and a process runs one migration at a time, because the job holds the records in memory. The next one waits in a queue, and `state` stays `running`. After the wait, the job reads the flag and the connection of the agent again. Past it the answer is 409 `too_large`, with both numbers.
+
+**The apps of other members (S3d).** A new version starts as `auto`, and an org install needs `approved`. An agent can never approve (STU-CF-1a). So the publish of S3b cannot move those installs in one transaction.
+
+1. **The agent prepares.** `studio_publish` with `backup_id` runs the whole job of S3b, and then it rolls the transaction back. A second transaction writes the version. It is not live, and it changes no table, no record and no install. `app_versions.prepared` marks it, and it counts as an older version only after its `publish` audit row. So it closes no write of a member of the live version. The answer is `state` `prepared` with the counts of that run.
+2. **What waits.** `studio_data_backups.prepared` (migration 851) holds the version, the draft hash, the tables that go and the counts. One app has one prepared version, and a newer one takes its place. An import on the backup takes it back, because the counts are then old. It also ends a job that runs, so no job stores the counts of older rows. A press that fails keeps the version and its approval. The backup stays unused, with its expiry.
+3. **The owner reads.** `GET .../backups/{backup_id}/prepared` gives the counts, the installs, the number of people with a share, what each install newly asks, what goes stale, and each sensitive field that the press opens. `closed_objects` names each open table that takes roles (SHARE-2c-2c). The read takes no lock. The Publish box of Studio shows it. A read of another app shows the name and the owner of that app, and never its id (BRAIN-9a).
+4. **The owner presses.** `POST .../backups/{backup_id}/publish` takes `version`, `files_sha256`, `consent_hash` and `installs`, the values of the read. It makes the version live, migrates the records and moves each install in one transaction. A difference is a 409, and nothing changes. A data mark that changed is 409 `data_changed`, and the agent exports again.
+5. **The gates.** The press uses the gates of `POST .../install`: the right `studio:publish`, the consent, and the approval of the version. With `STUDIO_SELF_INSTALL_ORGS` the press of the owner is the approval. Without it, another holder of `studio:publish` approves the prepared version first, and the box asks for that.
+6. **Only a person presses.** An agent, a run and a sandbox call are 403. No edge tool names the two routes (`NEVER_ON_THE_EDGE`).
+7. **The restore.** The owner restores such an app too, and the installs move with it. When the version of the backup is still live, no install moves. An agent gets 409 `installs_behind`. With an org install, the old version needs an earlier approval. The consent holds when each install agreed to the same terms before, by its audit row. A removal of the install ends that agreement. Else the answer is 409 `approval_needed`, and the text says to remove that install first. A restore that leaves a sensitive field out of `exports` asks for other terms, so no install agreed to them before. The answer is then 409 `approval_needed`.
+8. **The workflows.** The answer lists each published workflow with an enabled trigger that starts on a table or a timer that goes. It also lists one whose start condition no record can meet: the field goes, a condition can no longer read it, or the value does not fit it (S3g). Each workflow counts once for a table. It names only the workflows of this member, and the box counts the others.
+
+**The restore (S3c).** `studio_restore_data` takes `package_id`, `backup_id`, `tree_sha` and `idempotency_key`. Its route is `POST /studio/packages/{id}/backups/{backup_id}/restore`.
+
+1. It takes the locks at READ COMMITTED first. Then it copies the data of now in the same transaction, with the reason `before_restore`. So no write falls between the copy and the change, and a member can undo a restore. This copy ignores the size limit and the limit of 5.
+2. It calls `packages_store.rollback` to the version of the backup. That makes a new version, and the draft of now stays in the revisions. When the version of the backup is still live, it skips this step. A version that the rules of today refuse gives 422 with the problems, and nothing changes.
+3. It puts back each object, field, counter, record, history row and file with its old id and its old times. `define_object` makes new ids, so the writer of S3b gets one insert path that takes them.
+4. All steps are one job and one transaction, with the locks, the hidden-data rule and the install rule of S3b.
+5. An append-only table keeps its rows and its shape of now, because they are a ledger. A formula, a roll-up or a lookup of now stays too. A restore that must remove such a table is 409 `append_only`. So is one whose old version does not fit the ledger of now, such as a relation to a table that goes. The backup then stays. A total over a ledger follows the rows of now, so the restore computes it again, with each formula that reads it. It reads only the parents of a ledger row that differs from the backup. The record keeps its times. When a rule of the old version refuses the new total, the answer is `append_only` too.
+6. A counter takes the larger of its two values, so no auto-number comes twice. The room for an index goes first to the fields that a rule or the `access` reads. With no room for them, the answer is 409 `org_full`. Any other hot field with no room comes back without its index, and the answer names it. A cap on the tables or the records of the org is 409 with the numbers, and nothing changes.
+7. A render file takes the new version only when the backup holds it at its live version, and when each table has the `access` and the field levels of the backup. An older render keeps its number. A render of an app that is more closed now keeps its number too, because it can print a value that a viewer may not read now. Such a file stays closed to a viewer, and the owner makes it again.
+8. When the rules of today refuse the old version, the backup stays readable, and it does not expire until the owner deletes it. A newer export never replaces it.
+   - The new version and the draft hold the old manifest as the tables are now. So an undo and the next publish find a manifest that equals the rows.
+   - A level is never lower than the stored one. A table with a restricted field stays closed.
+   - A view of the old version can read a field that is restricted now. The restore keeps the view as it was, and the door refuses that filter, sort, group or total. The next save or publish names each such view, and one save can correct them all.
+   - An export of the old version leaves out each field that has a level now (BRAIN-9a). An export with no field left goes. No other app read such a field before the restore.
+   - A table that must close needs one role. An old version that names 16 roles already has no room for it, so the restore is 422 and the backup stays.
+   - A field with a stored level declares it in the new version (S3f). So the levels that the versions give are never lower than the store. An install that agreed to the old version agrees to this one too, because a level opens nothing.
+9. A record that a member made after the migration goes from the app. The answer gives that count, and the backup of step 1 holds the record.
+10. A key starts one restore. It stays used after the owner deletes the backup of step 1, and the answer is then 409 `key_used`.
+11. The restore says who sees what (S3f, task 6864). It compares the live version with the version that comes back, each with the levels of its rows. `sync.revealed` names each role that reads a sensitive field again, and `closed_objects` names each open table that takes roles. `more_roles` names each field that only a member with two roles or more reads again. `sync.chat_readers` names each role that read a field in the app, and whose AI chat reads it again too (task 6886). The audit row holds each list of readers. `GET /studio/packages/{id}/backups/{backup_id}` gives the owner the same lists in `restore` before the press, and it writes nothing. The press sends the live version of that read, and a new live version is 409 `app_changed`. An agent does not get the lists there. It reads `revealed`, `chat_readers` and `more_roles` in the answer of the tool.
+
+**The page.** Studio shows the backups of an app in its menu, with the date, the counts, the expiry and Restore. The entry shows only for the owner of the app, while `STUDIO_DATA_HANDOVER_ORGS` holds the org. Restore needs `STUDIO_DATA_MIGRATE_ORGS` too. A person sends no `tree_sha`, because the dialog says that an unsaved edit goes. The dialog also names who reads a sensitive field after the restore, and no press restores before that read. The owner can also delete a backup. It uses the shared `ConfirmDialog`. This is part of S3c, and it needs the captures of a UI change.
+
+**The chat (S5, task 6734).** Mira does what the Backups sheet does. ONE tool, `studio_backups(package_id, act, backup_id)`, joins `studio_revisions` in the dark pack `studio-history`. It sends the routes of the page as the member of the run, and it adds no route, no table and no flag. The pack stays off until the owner adds a `TOOL_PACKS` line.
+
+1. **`list`** gives the backups, newest first: the date, the counts, the expiry, the reason and the version that waits for the owner. A running or failed copy says so. A `before_restore` row that runs is a restore that still runs.
+2. **`restore`** ALWAYS shows one card, in a clear chat too.
+   - Before the card, the tool reads the backup. Its `restore` holds the lines of S3f, `installs`, `shared_people`, `makes_version` and `tree_sha`, from one transaction. A read that fails, or that has no `live_version`, shows no card.
+   - The card holds the date and the counts. It says that the records added after the backup go from the app, for everyone who uses it.
+   - It names each org and group install that moves, and the number of people with a share. It holds each line of S3f too. No cap hides one of these lines. A card that cannot hold them is refused, and nothing changes.
+   - When the restore makes a version, the card says that the draft goes back too.
+   - When the restore makes a version, the card names each version that waits for Publish (`ends_prepared`). The new live version is above it, so no press can publish it later, and the undo does not bring it back. A restore to the version that is still live ends no version that waits. It can bring back the data that the waiting version needs.
+   - After one `running` answer, a refusal of the next read does not say that nothing changed. It says that the restore may have worked. A refusal that the job itself wrote keeps its words.
+   - The POST sends the `tree_sha` and the `live_version` of the read. A save or a publish behind the card is a 409, and nothing changes. An install that a member adds behind the card moves too, as in the page.
+   - One approval sends one key. The tool reads the job of that key for at most 90 seconds, and then it says that the restore still runs.
+3. **`delete`** ALWAYS shows one card with the date and the counts. It says that the copy goes for good, and that the app does not change. The card also says when the delete ends the undo of a restore (`before_restore`), and when a version that waits goes with the backup.
+4. **`prepared`** reads the version that waits (S3d): the counts, the installs with what each one newly asks, what opens, what closes, what goes stale and the approval. It writes nothing. The answer holds the path of the Studio page, and the member presses Publish there. It says when the press cannot work: the records changed, the member has no share right, or a later publish took the place of the version. A cut text says that it is not the whole list.
+5. **No tool presses.** The press of S3d stays an act of a person, so `studio_backups` never sends `POST .../publish`. The route reads a chat call as a person (`_acting_agent` is False), so only the tool holds this rule. `test_studio_backup_tool.py` fails when an act sends that route. No kind of `EXEMPT_KINDS` fits that row, so it stays debt until the owner gives a ruling. `studio_request_approval` pays the row of the approval request.
+6. Each text of a person comes in one `UntrustedFrame` block. The words of a refusal of the server come with no frame, as in each other Studio tool. They can hold the label of a table of the member's own app. Each 404 gives one sentence. A status of 500 or more after a write says that the act may have worked, and to list the backups first.
+7. `DEBT_CEILING["studio"]` goes from 15 to 10. `dataBackups.ts` writes the full path of the restore and the delete, so the parity reader names each route.
+8. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
+
+**What S3a-1 proves.** Each line is a test in `test_studio_data_backup_r8.py`, or in `test_mcp_edge_studio_export.py` for the tool.
+
+- The backup holds each object, field, counter, record, history row and file, with the same ids, times and bytes.
+- A write during the copy is not in the backup, and the write does not wait.
+- A later record write changes the data mark. A read does not.
+- Org B gets 404 for a backup of org A, and RLS alone returns no row.
+- A member who does not own the app gets the refusal of the publish route. With the flag off, each route is 404 and no tool shows.
+- A connection with no `studio:release` reaches no route.
+- The sweep keeps a key that only a backup names, and drops it after the backup goes.
+- A copy that fails, or that takes too long, gives `failed` with no row of the copy. The next export works.
+- Two exports at one time make one job. A sixth unused backup replaces the oldest one.
+- A backup past its 30 days goes with the daily loop, and a delete of the app removes its backups.
+- The pages of the export give each record once, at most 500 records and 1 MB for a page.
+
+#### Out of scope
+
+- A share or a first install by an agent.
+- An import of new file bytes.
+- A migration of an app that the member does not own.
+- A shape change of an append-only table, or of a system package.
+
+#### The fence commands
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_publish.py tests/unit/test_studio_mcp_publish_r8.py tests/unit/test_mcp_edge_coverage.py -q
+    timeout 900 uv run pytest tests/unit/test_studio_data_backup_r8.py tests/unit/test_mcp_edge_studio_export.py tests/unit/test_admin_member_purge.py -q
+    timeout 900 uv run pytest tests/unit/test_studio_data_migrate_r8.py tests/unit/test_studio_data_restore_r8.py -q
 
 ## 7. The skill creator
 
@@ -1419,7 +1674,7 @@ This is the manifest of the Studio pane itself, in the shape of `navigation_shel
 | **C10b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10b.md) |
 | **C10c** | 🔨 BUILT (2026-12-01, task 3094) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C10c.md) |
 | **C11** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C11.md) |
-| **C12** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/C12.md) |
+| **C12** | see BRAIN-9 | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/C12.md) |
 | **C13** | 🔨 BUILT (2026-11-09) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C13.md) |
 | **C14** | 🔨 BUILT (2026-11-09) | STD | AGENT-SAFE | [row](ai_studio_rows/C14.md) |
 | **C15a** | 🔨 BUILT, dark (2026-11-14, task 2345) | HIGH | AGENT-SAFE | [row](ai_studio_rows/C15a.md) |
@@ -1731,7 +1986,7 @@ Epic: task 3147. Rung 4 of the ladder (demo task 3148) holds AF-1 to AF-6, AF-8 
 | **J2b-2** | 🔨 BUILT, dark (2026-11-13, task 3089) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-2.md) |
 | **J2b-3a** | 🔨 BUILT, dark (2026-11-13, task 3090) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3a.md) |
 | **J2b-3c** | 🔨 BUILT, dark (2026-12-02, task 4290, slice A) | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3c.md) |
-| **J2b-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3b.md) |
+| **J2b-3b** | moved to SHARE-3a-3 | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3b.md) |
 | **J2b-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/J2b-3.md) |
 | **J2b-4a** | 🔨 BUILT, dark (2026-11-13, task 3091) | STD | AGENT-SAFE | [row](ai_studio_rows/J2b-4a.md) |
 | **J2b-4b** | 🔨 BUILT, dark (2026-11-15, task 3377) | STD | UI, D145 preview first | [row](ai_studio_rows/J2b-4b.md) |
@@ -1778,18 +2033,29 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 |---|---|---|---|---|
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
-| **SHARE-1c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
-| **SHARE-1d** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
-| **SHARE-1e** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
-| **SHARE-1f** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
-| **SHARE-1g** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
-| **SHARE-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
-| **SHARE-2a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
-| **SHARE-2b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
-| **SHARE-2c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
-| **SHARE-3a** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
-| **SHARE-3b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
-| **SHARE-3c** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3c.md) |
+| **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-1c-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
+| **SHARE-1c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
+| **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
+| **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
+| **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
+| **SHARE-1g** | open, 1g-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g.md) |
+| **SHARE-1g-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-1.md) |
+| **SHARE-1g-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1g-2.md) |
+| **SHARE-1h** | 🔨 BUILT, no flag (2026-12-25, task 6780) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1h.md) |
+| **SHARE-2** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2.md) |
+| **SHARE-2a** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2a.md) |
+| **SHARE-2b** | 🔨 BUILT, dark (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2b.md) |
+| **SHARE-2c** | open, 2c-2d is left (2c-2c BUILT, dark, 2026-12-25) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-2c.md) |
+| **SHARE-3a** | open, 3a-2 is left | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a.md) |
+| **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
+| **SHARE-3a-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
+| **SHARE-3a-3** | 🔨 BUILT, the chat tool dark (2026-12-25, task 6701) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
+| **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
+| **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
+| **SHARE-3b-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-2.md) |
+| **SHARE-3c** | open, the row has 10 open points | HIGH | not ready | [row](ai_studio_rows/SHARE-3c.md) |
 | **SHARE-4** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-4.md) |
 | **SHARE-5** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-5.md) |
 
@@ -1836,13 +2102,17 @@ Epic: task 4790. §6.6.8 holds the ladder and the demo of each rung. CE-2 is the
 
 Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with the task, the tier, the needs and the fence of each. They have no row files.
 
+### Group MCP — An outside agent publishes an app (§6.9)
+
+Epic: task 6502. §6.9 holds the slices S0 to S4, with the task, the tier, the needs and the fence of each. They have no row files.
+
 ### Group LOGO — The logo of an app (task 5588)
 
 **STU-LOGO.** 🔨 **BUILT**, dark behind `STUDIO_ORGS` and `STUDIO_LOGO_ORGS` (task 5588, STU-LAND task 5554). An app gets a logo from the Console tier `tier-image`, which bills one picture.
 
 **STU-PLAN-CARD.** 🔨 **BUILT**, dark behind `STUDIO_CODE_FIRST_ORGS` (task 5554). The plan card of a code-first org reads in five seconds. It has one title, "Build <name>?", the purpose, and a row each for screens, data, connections and audience. Connections, workflows, a skill, server code and each warning stay in view, and `Details` holds the rest in plain words. The buttons read "Build it" and "Not now". Fence: `StudioPlanBody.test.tsx` and `test_studio_plan_card.py`.
 
-- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. Migration 672 also adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
+- **Store.** The gateway keeps a 256 px and a 64 px PNG in `studio_package_logos` (migration 675). The table is tenant-scoped with FORCE RLS. The same migration adds the partial index `app_audit_logo_generates` on `app_audit (at)`, for the daily cap.
 - **Manifest.** The optional key `logo` holds a 12-digit stamp. It never holds a URL. `manifest_hash` leaves the key out, so a logo voids no plan card. A save of the manifest or of the folder that names no logo keeps the stamp. A revert and a rollback keep the stamp of the draft (`packages_store._keep_logo`), because the store holds only the logo of now.
 - **Routes.** `GET`, `POST` and `PUT` on `/studio/packages/{id}/logo` (`routes/studio/logo.py`). Only the owner writes.
 - **The bounds of a generate** (PR 4187 review).
@@ -1858,6 +2128,37 @@ Epic: task 5271. §6.7 holds the slices ONE-0 to ONE-8, Demo A and Demo B, with 
 - **Fences.** `test_studio_logo.py`, `test_studio_logo_tool.py` and `test_studio_logo_r8.py` (R8).
 - **Open gap.** Production needs the Console binding of `tier-image` and a vendor key. The Console refuses an org with no credits only when `CUSTOMER_CONSOLE_SPEND_GATE` is set. The owner sets it before the flip of `STUDIO_LOGO_ORGS`.
 
+### Group ART — Graphics of an app (task 6523)
+
+The owner (2026-12-23): "We should also have the ability to create app icons, graphics, etc., using the image tier." STU-ART builds on the STU-LOGO seam: the same Router call, the same daily cap, the same audit and one image path. Each rung ends in a demo. Rung 1 is ART-1 to ART-3: Mira gives a new app its own icons. Rung 2 is ART-4: the member changes them in the IDE. Rung 3 is ART-5 and ART-6.
+
+**The model.** A graphic is a named asset of one app. The bytes are immutable, and the manifest holds the names.
+
+| Part | Rule |
+|---|---|
+| Store | `studio_app_assets`, one row for each distinct image of a package: package, `stamp` (64 hex, the SHA-256 of the stored bytes), `kind`, `mime` (`image/webp`), the bytes, width, height, `source`, maker, time. FORCE RLS, composite foreign key to `apps`. A row is never updated. |
+| Names | The optional manifest key `assets`: `{ "<name>": { "stamp": "<64 hex>", "kind": "<kind>" } }`. A name matches `[a-z][a-z0-9_]{0,39}`. At most 40 names. It never holds a URL. Only the graphics routes, a revert and a rollback change the map. A save of the manifest or of the folder keeps the stored map and ignores its own, because the `based_on` hash cannot see a graphic made after the read. |
+| Checks | A new package names no picture. A release to the app store and a template install refuse the key, because neither carries the bytes. |
+| Kinds | `icon` 256x256, `illustration` 768x768, `banner` 1024x341, `cover` 1024x1024. Each one is a centre crop of the one 1024 px picture that the model returns, so nothing is scaled up. Each stored image is at most 600 KB. |
+| Caps | At most 40 names and 120 stored images for each package. At the cap, the route first deletes the images that the draft, no version and none of the newest 10 draft revisions names. If none is free, it refuses. Both caps are checked BEFORE the billed call. An upload checks the cap again under the row lock, and it is refused while a picture of the app is being made. |
+| Versions | `manifest_hash` leaves `assets` out, as it leaves `logo` out, so a picture voids no plan card. The three places that compare by hash to decide "did anything change" (the revision writer, revert and the folder save) also compare `assets`. A revert and a rollback copy the map of the old version, so the old pictures come back. A name whose picture was deleted leaves the map. An old version with no map keeps the current map. |
+| Who reads which map | The owner reads the draft map. An installed viewer reads the map of the LIVE version. |
+| Consent | `assets` asks for no new consent, because a picture opens no access. |
+| Money | One picture is one generate of the logo seam: the same `app_audit` op, so the cap of 20 each day counts logos and graphics together. One generate of a package runs at a time, and the lock is shared with the logo. The 15 s cooldown is for each package and name. |
+| Prompt | The image call takes text only. So the prompt names the main colours of the app logo, read from the stored 256 px PNG, and the house style of the kind. |
+| Flag | `STUDIO_ART_ORGS`, empty by default. It also needs `STUDIO_ORGS`. Off, each asset route answers 404, a save that changes the key is refused, and the run drops the pack `studio-art`. |
+
+**Not in this group.** A price in words or numbers: the price of a picture is Console data, and the tenant plane does not read it. So each act says that it uses one picture of AI credits.
+
+| Id | Status | Tier | Gate | Row |
+|---|---|---|---|---|
+| **ART-1** | built, dark | HIGH | AGENT-SAFE | [row](ai_studio_rows/ART-1.md) |
+| **ART-2** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-2.md) |
+| **ART-3** | built, dark | STD | AGENT-SAFE | [row](ai_studio_rows/ART-3.md) |
+| **ART-4** | built, dark | STD | see row | [row](ai_studio_rows/ART-4.md) |
+| **ART-5** | built, dark | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-5.md) |
+| **ART-6** | open | LOW | AGENT-SAFE | [row](ai_studio_rows/ART-6.md) |
+
 ### Group CF-EX — The reference apps (task 5554)
 
 The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten reference apps, built to the bar of an app that a good designer builds with Claude Code, replace the template gallery. They are also the example library of Mira.
@@ -1868,22 +2169,22 @@ The owner (2026-12-07): the ready apps of the gallery are not good enough. Ten r
 - **The gallery.** The two reference apps come first. The nine block templates stay until a later slice replaces each one.
 - **The lines are hot.** The back field of each lines relation is `hot`, such as `quote_line.quote`. The screen reads the lines of one record by that field. The store refuses a filter on a field that is not hot above 5,000 records, and then no record opens. An app that a member installed before 2026-12-22 keeps its cold field. Its owner sets the field hot in the draft and publishes.
 - **Mira.** `kit_zip.studio_examples()` reads each reference app from the registry, so the kit and Mira read the files that a member installs.
-- **The limits of the frame that the apps work around.** Each screen write asks for its own approval card, under the frame, and a frame takes at most 5 writes for each page load. A dialog and a toast of the kit draw in a frame as tall as its content, so they can be out of sight. The frame maps each `--cat-*` slot to the muted ink. So each app saves in one write, and it counts its 5 changes and warns before the last one. Each app shows each result and each form in the page, and fills by status hues.
+- **The limits of the frame that the apps work around.** Each screen write asks for its own approval card, under the frame, and a frame takes at most 5 cards for each page load. A click on Save can store at once (L1e), at most 30 times. A dialog and a toast of the kit draw in a frame as tall as its content, so they can be out of sight. The frame maps each `--cat-*` slot to the muted ink. So each app saves in one write, and it warns before the last change that fits (STU-CF-EX-8). Each app shows each result and each form in the page, and fills by status hues.
 
 Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates_r8.py` (R8), `tests/unit/test_studio_outside_kit.py`, `tests/unit/test_ops_listings.py` and `src/lib/studio/referenceApps.test.ts`. The last one runs the tests of each app, compiles each screen as Studio does, and checks the types against the kit.
 
 **STU-CF-EX-3 (task 6415).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-purchase`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `purchasing`, "Purchase requests", replaces the block template `purchase-requests`.
 
 - **The app.** A request holds its items with an estimate, and the quote of each vendor, with GST, delivery days, payment terms and a valid date. The approver compares the quotes side by side. The page marks the lowest valid price, the fastest delivery and each expired price. Approve gives the next PO number of the year (`PO-2026-0001`) and records the vendor and the amount. Reject needs a reason. An approved request is marked received when the goods arrive. The pages are Requests, Approvals and Vendors, with four stat tiles, search, a Mine filter, status filters, real empty states and marked samples.
-- **The writes.** One save writes the request, its items and its quotes in one write (two lines fields). An approval, a rejection and a received mark are one write each. The app counts the 5 changes of a page, as the first two apps do.
-- **The replace.** `studio_templates.REPLACED_BY` maps `purchase-requests` to `purchasing`. `_template_listed` leaves the block template out of the list and the install for an org on `STUDIO_CODE_FIRST_ORGS`, and that org sees the reference app. Each other org keeps the block template, unchanged. The publish still asks `_template_served`, so a package made from the block template still publishes.
+- **The writes.** One save writes the request, its items and its quotes in one write (two lines fields). An approval, a rejection and a received mark are one write each.
+- **The replace.** `studio_templates.REPLACED_BY` maps `purchase-requests` to `purchasing`. `_template_listed` leaves the block template out of the list and the install for an org on `STUDIO_CODE_FIRST_ORGS`, and that org sees the reference app. Each other org keeps the block template, unchanged. The publish asks `_publish_served`, so a package made from the block template still publishes.
 - **The stale check.** Just before each save and each decision, the screen reads the request again. When another member decided it, or changed any field that a save writes, the screen writes nothing. It shows the request as it is now, and says "This request changed. Check it, then try again." The edits of the member are not kept, and the notice says so. A save writes `status` only when it changes. An approval also writes nothing when another approval took its PO number.
 - **The limits.** The write still waits for its approval card, and the platform has no stale check for a screen write. So a change in that short window can still land under the write. The store has no counter that a screen can call, so two approvals in that window can give one PO number twice. The app holds no file, so a quote PDF is not attached. A role cannot hold the approval: each member who opens the app can approve, and the app only says when the approver raised the request.
 
 **STU-CF-EX-4 (task 6419).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-expense`, cut from `stu-ref-purchase`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `expenses`, "Expense claims", replaces the block template `expense-claims`.
 
 - **The app.** A member files a claim with a title, a note and up to 30 expenses. Each expense has a day, a category, an amount in rupees and a reason. The receipts are photos or PDFs of the claim. Another member approves the claim, or rejects it with a reason. Finance then marks it paid, with the day and the reference of the payment. The pages are My claims, Approvals and To pay. My claims has four stat tiles, search, a filter for each status, and a sort. Approvals and To pay have a search. Each page has a real empty state. Marked samples show while the app holds no claim, and the app saves nothing of a sample.
-- **The writes.** One save writes the claim, its expenses (the lines field `lines`) and its receipts in one write. An approval, a rejection and a payment are one write each. The app counts the 5 changes of a page, as the other reference apps do.
+- **The writes.** One save writes the claim, its expenses (the lines field `lines`) and its receipts in one write. An approval, a rejection and a payment are one write each.
 - **The receipts.** `receipts` is a `many` file field of the claim, so it holds at most 20 files. "Add a receipt" calls `door.pickFile`: the parent page opens the picker, uploads the file and gives the screen its id. The save claims each id in the same one write. A saved receipt opens in `FileView`, and a PDF downloads. The screen owns the pick. Save and Send wait while a receipt uploads, and Skip this file ends the wait. The file goes only to the claim that was open at the click. With `STUDIO_FILE_UPLOAD_ORGS` off, the SDK of the frame has no `pickFile`, and the page says that it cannot attach a file. The draft preview keeps a pick on the screen only, and the save leaves it out.
 - **The stale check.** Just before each save and each decision, the screen reads the claim and its expenses again. Another member can change a field that the save writes, an expense or a receipt id. Then the screen writes nothing. It says "Claim CLM-2026-0001 changed. Check it, then try again.", with the number of the claim. It says that the edits and the added receipts are not kept. Each update also names `receipts`, also with no change. So the platform keeps the `updated_at` of the claim that the card read (STU-FILE Q3). It refuses the write with 409 `record_changed` when the claim moved before Approve. That closes the window that STU-CF-EX-3 leaves open, for each write that this app makes.
 - **The stored sums.** A save writes `total` and `line_count`, so the stale check compares the stored values too.
@@ -1894,6 +2195,120 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The fields wait too.** The fields of the editor and of the decision are off while a write waits for its card, because the card already holds the values. The list shows 2,000 claims at most, and then the page says so.
 - **The limits.** The store does not enforce the own-claim rule, so another app or the API can still write the decision. A role cannot hold the approval or the payment. A receipt belongs to the claim, not to one expense. A staged receipt of a save that did not go stays in the store until the sweep (48 hours). The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who make a claim at once can get one claim number.
 
+**STU-CF-EX-5 (task 6422).** 🔨 **BUILT** (2026-12-21, branch `stu-ref-desk`, cut from `stu-ref-expense`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `helpdesk`, "Support desk", replaces the block template `support-desk`.
+
+- **The app.** A ticket has a number (`TKT-2026-0001`), a subject, a customer, a contact email, a channel, a priority, an owner, a due time and a status. The owner is a `person` field, so it holds the lower-case email of a member. The ticket also holds what the customer asked, and its replies and notes (`ticket_reply`, the lines field `replies`). An entry is a reply to the customer, a note for the team, or a later message of the customer. The pages are Queue, Mine and Overdue. Each page has a search, a status filter, a priority filter and a sort. The Queue has four stat tiles and a filter for the tickets that nobody owns. Each page has a real empty state. Marked samples show while the app holds no ticket.
+- **The ticket page.** It shows the replies and notes, oldest first. The owner, the priority and the status each change in one step, as one write. "Assign to me" takes the viewer. A reply to a new ticket opens it. A message of the customer opens a ticket that waits or that was solved. A note changes no status.
+- **No mail.** The app sends no mail and no message. The reply box says so, and it tells the member to send the reply from the mail or the WhatsApp of the team first. The chat skill must never say that a reply was sent.
+- **The writes.** A save of the editor is one write. Each one-step change is one write. A new entry is one write, with the count of entries, the time of the last one, its files, and the status only when it changes. The editor never writes the owner or the status of a saved ticket. Each new entry names its `slot`, the ticket and its place, and the rule `one_entry_at_a_time` takes one entry for each slot. So an entry whose answer was lost and its second try never both land (task 6735). The page keeps each lost try of an entry. When one of them lands during another change, the page empties the reply box and says so. When the page cannot read the ticket after a good write, it says that the write is saved. It then closes the ticket after a new entry, and keeps the ticket and the typed reply after another change. A page that was loaded again does not know the lost tries of before. When a new entry of the same member lands during another change, that page keeps the typed text and tells the member to look first. When it landed before the change, the stale check above stops the change, and its words name the new entry (task 6888). The page flows have a browser test, `e2e/studio-desk-lost-reply.spec.ts`.
+- **The stale check.** Just before each write, the screen reads the ticket and its entries again. When any field, an entry or a file changed, the screen writes nothing. The words name nobody, because the change can be an earlier save of the same member. It shows the ticket as it is now and says "Ticket TKT-2026-0001 changed. Check it, then try again.", with the number of the ticket. It says that the typed edits, or the typed reply and its files, are not kept. When the screen cannot read the ticket again, it says that nothing was written. Back, a page change and Edit ask first while the reply box holds text or a file. They ask also while a file uploads. A new entry waits for that file, and Skip this file ends the wait. The fields are off while a write waits for its card. Each update names `files`, so the platform refuses a write with 409 `record_changed` when the ticket moved before Approve (STU-FILE Q3).
+- **It fails closed.** "Mine" compares the owner with the email of `useMe()`, and an empty email on either side never matches. A viewer with no email sees no ticket on Mine, and the app writes nothing in that name.
+- **The samples.** "Copy to a new ticket" takes the subject, the channel and the priority of a sample. It takes no customer, contact, person, reply or words of a customer, so the member types the real customer before the save. A change of a sample changes the page only.
+- **The skill.** The chat skill finds tickets (`find_tickets`). It logs no ticket, because a ticket from the chat could take no number.
+- **The limits.** The kit gives a screen no list of members. So the owner box offers the viewer and each member who owns a real ticket, and takes the email of another member as typed text. It never offers the made-up person of a sample. The app cannot check that the email is a member. The files belong to the ticket, not to one entry. The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it. Two members who log a ticket at once can get one ticket number. One read takes at most 2,000 tickets, and the page says so when the store holds more.
+
+**STU-CF-EX-6 (task 6445).** 🔨 **BUILT** (2026-12-22, branch `stu-ref-hiring`, cut from `stu-ref-desk`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app `recruiting`, "Hiring", replaces the block template `hiring`.
+
+- **The app.** An opening has a title, a team, a location, a status, its seats, a day to fill it by and the job description as files. A candidate has a name, an email, a phone number, an opening, a source, an owner (`person`), a stage and the resume as files. The pages are Pipeline, Mine and Openings. The Pipeline is a board by stage on a wide page, and a list by stage on a phone. It has four stat tiles, a search, an opening filter, a sort and a filter for the candidates who wait too long. The rejected candidates show when the member asks for them. Each page has a real empty state. Marked samples show while the app holds no opening and no candidate.
+- **The stages.** A candidate goes to the next stage in one step, on the page or by a move of the card. A move on the board also works with the keyboard. An offer needs an amount and a joining date of today or later. A rejection needs a reason. A hire needs an offer first. A candidate who stays too long in a stage stands out, with the number of days. The limits are 5 days in Applied and in Screening, 10 in Interview and 7 in Offer.
+- **The seats.** Each hired candidate takes one seat of the opening. The page says when the opening is full. The app does not close it, and it does not refuse one more hire.
+- **The interview notes.** A note holds the day, the interviewer, a score from 1 to 5, a recommendation and the text. The day is never after today. A member adds a note as one write, with no save of the candidate. The page shows the average of the scores.
+- **Personal data.** The scores, the offer amounts and the rejection reasons are on `candidate_note` only, the lines field `notes`. No row of `candidate` holds one. So a list, a search and a chat answer that read candidates show none. The app reads the notes when a member opens the candidate. The app has no field for age, gender, caste, religion, marital status or a photo. It joins no company search.
+- **Who reads it.** The notes, the offers and the reasons are not private inside the app. Each member who can open the app can read them, also through the chat. The page says so at the notes, at the offer note and at the reason.
+- **No mail.** The app sends no mail and no message. The offer form and the reject form say so, and so does the notice after each of them. The chat skill finds candidates and openings only, and it must never say that a message was sent.
+- **The writes.** Each save and each step is one write. The editor never writes the stage or the owner of a saved candidate. The fields and the New, Edit and Copy buttons are off while a write runs, and a list page says why.
+- **The words while the page works.** The page asks for an approval only while a card waits. New candidate is off until a read of the list succeeds.
+- **The typed text.** A write keeps each other typed text on the page. When the page must drop typed text, the notice names each one. An owner email in the open box is saved when it is whole. It stops the save when it is not. A card that does not move says so.
+- **The stale check.** Just before each write, the screen reads the one record by its id and its notes again. So a record outside the first 2,000 rows of a list also passes the check.
+- **A changed record.** When another member changed it, the screen writes nothing, names the record and shows it as it is now. Each update names its file field, so the platform refuses a write with 409 `record_changed` when the record moved before Approve (STU-FILE Q3). A write that ends late never replaces another open record. When a write landed and the read after it failed, the page closes the record and says so.
+- **It fails closed.** A viewer with no email sees no candidate on Mine, and the app writes nothing in that name.
+- **The limits.** The store does not enforce the reason, the offer or the seats, so another app or the API can write past them. Each member who opens the app can read each note, because no role hides one. The chat instruction names the rule for the notes, and no code of the chat enforces it. The kit gives no list of members, so the owner box takes the email of another member as typed text. The offer amount is for a year, in rupees only. The board and the list show the first 50 candidates of a stage. One read takes at most 2,000 records. When the store holds more, each list and each record page says so. The seats count only the candidates of that read. Two members who hire at once can go over the seats. The local stack has no object store (STU-FILE slice 10), so the upload was not run end to end on it.
+
+**STU-CF-EX-7 (task 6499).** 🔨 **BUILT** (2026-12-23, branch `stu-lost-answer`, cut from `stu-ref-hiring`). One save makes one record, also when its answer is lost. The apps and the field `unsure` are dark behind `STUDIO_CODE_FIRST_ORGS`. The card and the click write have no check of that flag, so they change for each org with custom screens. The click write runs only behind `STUDIO_SCREEN_CLICK_WRITES_ORGS`.
+
+- **The fault.** A write that lost its answer looked like a refusal. The app said "is not saved", and a second save could store the record twice.
+- **The result.** `ActionResult` has the field `unsure`. It is true when nobody knows if the write ran, and `ok` is then false. A refusal never has it. L1c and L1e in `ai_studio_rows/L1.md` hold the rules of the card and of the click write.
+- **The apps.** Each reference app sends each write through `sendOnce` of its own `lost.ts`. After a lost create, the page looks for the new record by its identity fields and opens it. When it finds none, it says "may not be saved" and keeps the typed text. The next save looks again before it sends. When it cannot look, it sends nothing.
+- **One form.** A lost write belongs to the form or the record that sent it. It never counts for another one, and it never replaces the lost write of another one.
+- **The author.** The identity fields hold the author of a claim, a purchase request, a ticket and a candidate. A quote has no author, so each text of its head must match. An opening, a leave request and a person of the leave planner have no author.
+- **An update.** The app reads the record again and compares it. The leave planner compares nothing for a person or a decision. It loads its lists again, and it says that the change may not be saved. When the record changed, the page shows it as it is stored now, and says that later text is not kept. When the page cannot read it, it says that the change may be saved.
+- **A failed read after a good save.** The editor closes and the page says that the record is saved, because a second save would store it twice.
+- **The index.** The first identity field of each object is `hot`, so the look also works above 5,000 records. An app that a member installed earlier keeps its cold field. There the look fails above 5,000 records, and the page then sends nothing (task 6448).
+- **The limits.** A create that lands after the second look can still make a second record. A form that the member closes and opens again is a new form, so it looks for nothing. Above 2,000 records the page does not hold each id, so an older record with the same identity fields can match. A copy of an app with its own `access` rules can hide a stored record or an identity field from the member who made it. The look then finds nothing, and the page can store a second one. When the first identity field is `restricted`, the store refuses the look for each member. The form then sends nothing until the member opens it again.
+- **Fence.** `referenceApps.test.ts` compares the copies of `lost.ts`, refuses a direct `door.run` in an app, and proves the one record. `screenAskModel.test.ts` holds the card and the click write.
+
+**STU-CF-EX-8 (task 6459).** 🔨 **BUILT** (2026-12-23, branch `stu-page-changes`, cut from `stu-lost-answer`), dark behind `STUDIO_CODE_FIRST_ORGS`. The page tells an app how many changes it can still send.
+
+- **The fault.** Each reference app counted 5 changes and then stopped. The page allows 5 cards and also 30 clicked saves where `STUDIO_SCREEN_CLICK_WRITES_ORGS` is on. So an app stopped at 5 saves and named an approval that nobody asked for.
+- **The door.** `cc.door.changes()` of the screen SDK answers `{left, card}`. `left` is the sum of the cards and the clicked saves that the page can still take. `card` is true while a card waits for the member. The dispatcher of the frame holds both counts. The two caps do not change (L1c D5, L1e D6).
+- **The kit.** `useChangesLeft(door, busy)` reads it at the start, after each write, and each second while a write waits. A preview, a test door and an old page have no limit.
+- **The apps.** No app holds a count. Each one warns when one change is left, and turns its buttons off at none. The words "Approve the change in the card" show only while a card waits.
+- **A late answer.** In Quote builder, Purchase requests and the Leave planner, New, Edit and the other records do not open while a change is on its way, and the open form is off. Each list says why. So the end of a save never replaces another form. A record that loads slowly does not replace a form that opened after it.
+- **The limit.** When the 5 cards are used and clicked saves are left, a write that no click started is refused. The app then shows the words of the page, which say that the screen is busy.
+- **Fence.** `ccBridge.test.ts` holds the two counts. `changesLeft.test.ts` holds the times of the looks. `test_studio_templates.py` refuses a count in an app.
+
+**STU-CF-EX-9 (task 6678).** 🔨 **BUILT** (2026-12-23, branch `stu-ref-spares`, cut from `stu-page-changes`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app Spares (`spare-parts`) replaces the block template `spares` for a code-first org.
+
+- **The objects.** `part` holds the stock, the reorder level and the open order. `part_move` holds one line for each change of the stock.
+- **One change, one write.** Receive, Use and Count each send one update of the part. That update holds the new stock and its history line. So the stock and the history cannot disagree.
+- **Two members at once.** Each line names its place in the history in `slot`, and `slot` is unique. The store refuses the second of two changes that rest on one stock. The page then shows the new stock and keeps the typed text, on a click and on a card. The screen reads the sentence of the rule, with no place before it (`ruleSentence` in `screenMemberWords.ts`). `ruleSentence` checks no flag. So a custom screen of an org that is off `STUDIO_CODE_FIRST_ORGS` also gets the sentence of a rule without the place of its line.
+- **The rules of the store.** A part number is unique, and a stock is never below 0. The store refuses a break of either rule, also from another door.
+- **The scanner.** Enter in the search opens the part with that number. With no such part, the page offers to add it.
+- **The reorder list.** It groups by supplier the parts that are low or out and not on order. A receipt takes its quantity off the order, closes the order, or leaves it.
+- **A lost answer.** The line at the place of the change says whose change the store holds. The page says that your change is stored, or that another change came first and yours is not saved. With no line at that place, the change can still land. The page then says that it may not be saved, and it looks for the line at each next read. When it finds the line of an earlier click, it names that change and keeps the text that you typed after it. An edit stays open when only the stock or the order moved.
+- **The same values from two members.** The app sends nothing when the part holds the same order or edit already. The page cannot know who saved the values, so it names nobody. For an order it says to check that it did not go out twice.
+- **A phone.** The page brings the result of a press into the view. A good order on the reorder list moves nothing, so the member goes on down the list.
+- **A long history.** The page reads the newest 100 lines, and more on a click.
+- **The skill.** The chat finds parts only (`find_parts`). It sends the member to the app for a change of the stock.
+- **The limits.** The lists, the counts and the value cover the first 2,000 parts. A scan still opens any part. Money is in rupees. The app sends nothing to a supplier. It cannot delete a part. An edit or an order mark from a click has no guard in the moment between the stale check and the write. A change of the stock from a click also writes the list of files that the page read. So a file that another member adds in that moment can be lost. Two equal changes of one member in one second look the same. After a lost answer, the page then takes the line of one for the other. A reload of the page forgets a write that is still on its way, and the history of the part then shows if it landed.
+- **Fence.** `test_studio_templates_r8.py` holds the slot, the unique number, the floor of the stock and the long history. `tests/parts.test.ts` and `tests/data.test.ts` of the app hold the rules.
+
+**STU-CF-EX-11 (task 6713).** 🔨 **BUILT** (2026-12-23, branch `stu-ref-ship`, cut from `stu-ref-spares`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app Shipments (`shipments`) replaces the block template `shipment-tracker` for a code-first org. The gallery keeps the name "Shipment tracker", because a fence holds the two names equal.
+
+- **The objects.** `shipment` holds the stage, the open problem and the delivery. `shipment_event` holds one line for each change.
+- **One change, one write.** A move, an update, a problem, a solve, a delivery and an opening again each send one update of the shipment. That update holds the change and its history line. So the stage and the history cannot disagree.
+- **The stages.** They are booked, picked up, in transit, customs, out for delivery and delivered. The page offers the next stage first, and another stage by choice. It never offers customs as the next one. A time is now by default, and never in the future.
+- **An update.** It holds a place, a new delivery day and a note, with no new stage. Each one is optional, and one of them is needed. The line of a new day also holds the old day. A late shipment opens on this form, except when a problem is open.
+- **The due date.** The editor sets it for a new shipment only. After that, only an update changes it, so a late shipment never loses its late day with no trace in the app.
+- **An open problem.** It needs a reason, and a solve needs a note. The stage stays as it was. The shipment can still move, and the page says that the problem is open.
+- **The delivery.** It needs the name of the receiver. The proof is optional, and the page says when it is missing. An opening again needs a reason.
+- **The proof of an earlier delivery.** The store ties a file to one field of one record, so a proof never moves to the documents. An opening again leaves it in `proof`. A second delivery sends the earlier files and the new ones, and `earlier_proof` holds the ids of the earlier ones. The page shows the two apart, and it says when the new delivery has no proof of its own.
+- **A move that happened earlier.** It still sets the stage, and its line keeps its place. The last place does not change when a newer line names a place. The page of the change says both, also after a lost answer.
+- **Two members at once.** Each line names its place in the history in `slot`, and `slot` is unique. The store refuses the second of two changes that rest on one shipment, on a click and on a card. The page then shows the new stage and keeps the typed text. The pressed stage stays in the box, so a second press never sends a move that the member did not read.
+- **The rules of the store.** They hold from each door. A reference is unique. A shipment holds 1 package or more. A delivered shipment has a receiver, also after a later edit.
+- **The lists.** Tiles and filters count Moving, Late, Problem, Due today and Delivered. The Today page shows late first, then problems, then due today, each with the next step. Late starts the day after the due date, in the day of the member.
+- **The scanner.** Enter in the search opens the shipment with that reference or that tracking number. When two shipments share a tracking number, the list shows them.
+- **The text for the customer.** It is one to three sentences in a box that the member selects. It leaves out the problem and the notes. The app sends nothing.
+- **A lost answer.** The page follows the rules of STU-CF-EX-9. It looks for the line of the change before it sends one more.
+- **The skill.** The chat finds shipments only (`find_shipments`). It sends the member to the app for a change.
+- **The limits.** The page reads 2,000 shipments with work left, the first due day first, and the newest 500 finished ones. A count is exact up to that limit, and the store counts the finished ones. A scan still opens any shipment. The store cannot say that a package count is whole, so only the app holds that. A history line keeps the time that the member typed, and the time of the save. Another door can still change a due date with no line, because the grammar cannot tie the two. `proof` holds 20 files for all deliveries together. The approval card shows the file ids of `earlier_proof` as text. A delivery opened again by mistake turns a right proof into an earlier one. When another door delivers without `earlier_proof`, the old proof looks new. The page finds the newest place in the lines that it read, so a place in an unread older line does not count. The app cannot delete a shipment. An edit from a click has no guard in the moment between the stale check and the write. A change from a click also writes the list of files that the page read. So a file that another member adds in that moment can be lost. Two equal changes of one member in one second look the same. A reload of the page forgets a write that is still on its way, and the history then shows if it landed.
+- **Fence.** `test_studio_templates_r8.py` holds the slot and the proof files, on a click and on a card. It also holds the three rules, the long history and the edge of the due date. `tests/shipping.test.ts` and `tests/data.test.ts` of the app hold the rules.
+
+**STU-CF-EX-12 (task 6730).** 🔨 **BUILT** (2026-12-24, branch `stu-ref-visits`), dark behind `STUDIO_CODE_FIRST_ORGS`. The reference app Field visits (`visits`) replaces the block template `field-visits` for a code-first org. An engineer uses it on a phone at the site. A coordinator uses it at a desk to plan the week.
+
+- **The objects.** `visit` holds the customer, the site, the plan, the step and the report. `visit_line` holds one line for each change.
+- **One change, one write.** Each step, new plan, draft and report sends one update of the visit, with its history line inside. So the visit and its history cannot disagree.
+- **The visit number.** The page makes a number such as `V-7K3QD` when the form opens. The number is unique. A member can say it on the phone and type it in the search. After a lost answer, the page finds the new visit by this number, so it never plans a visit twice.
+- **The plan has one owner.** The time, the length and the engineer of a saved visit change only through "Change the plan" or "Plan it again". Both leave a line with the time of before, and both clear `arrived_at`. The editor holds no plan, and it says so.
+- **Two visits at one time.** The page names the other visit of the engineer. It does not refuse the save.
+- **The steps.** They are planned, on the way, on site and done. The page shows one big button for the next one. A missed or cancelled visit needs a reason, and it can be planned again. "Change the plan" takes a started visit back to planned, so a wrong press has a way back.
+- **The report.** It holds what was done, the parts, the photos, the follow-up work and the name of the person who accepted it. A visit cannot be done with no words of what was done. A draft saves the report while the visit stays on site. A correction after done leaves a line with the words of before. A photo that landed with a lost answer goes out once. When another member removed it, it leaves the box and the page says so.
+- **Typed text.** The words of a report stay on the page when the visit takes another step, and the page says so. A planned or missed visit with a saved draft says that the draft is there. A member who leaves with typed text gets a question first.
+- **The follow-up.** "Plan the follow-up" opens a new visit with the customer, the site and the contact filled in. The new visit names the first one in `follows`. The page reads the follow-up as planned from that link, so no second value can disagree. A cancelled follow-up waits again.
+- **The pages.** My day shows the visits of the member in order, with the next one first. A visit that started before its day is in it too. Week shows each engineer from Monday to Sunday. To plan shows late, missed, no engineer and open follow-ups, each visit once. All visits has the search and the filters.
+- **Late.** A visit is late 15 minutes after its start when nobody is on site. For a visit on site, the start is the time of arrival. It is late on a later day than that start, after its planned length is over. So a night visit is not late in its hours. Longer work on the same day is not late, and neither is a visit that began a day after its plan. Each day is the day of the member.
+- **The rules of the store.** They hold from each door. They keep the order of the steps, the report of a done visit, the reason of a missed one and the engineer of a started one. A visit has 5 to 1,440 minutes and at most one follow-up. `slot` refuses the second of two changes that rest on one visit.
+- **The text for the customer.** It is the report in a box that the member copies. Its day is the day of arrival (`arrived_at`), and the planned day when no press gave one. It holds no note of the team. The app sends nothing, and it says so.
+- **The skill.** The chat finds visits only (`find_visits`). It sends the member to the app for a change.
+- **The customer is text.** An app that reads the CRM saves nothing for a member who does not own it (`outside_reads`). So the page offers the sites of earlier visits, and it does not link to a CRM company.
+- **No call link and no map link.** The frame of an app opens no link. A press on the phone number or the address selects it, so the member can copy it.
+- **The limits of the lists.** The page reads 2,000 open visits, the newest 500 closed ones, 500 reports with follow-up work and 500 visits of a week. It says when a list is cut. A visit number still opens any visit. The warning about two visits at one time covers the visits that the page read. The plan form reads an old list again when it opens, and it says when the check can miss a visit.
+- **The other limits.** The time of a step is the time of the press, and nobody can type an earlier one. A done visit stays done. A visit that is marked missed before its day shows in My day only on its planned day, and To plan lists it at once. The app tells nobody about a new plan. The app cannot read the members, so an engineer who is not in the list is a typed email. A reload loses text that the member did not save. The approval card shows the report text. It shows an added photo by its file name alone. A removed photo stands after the word "Removes", with its name when the store has it. A kept photo reads "A file that the record holds". The card shows no id.
+- **The gap between check and write.** An edit from a click has no guard in the moment between the stale check and the write. A change also writes the list of photos that the page read. The slot covers each step and report, but an edit has no slot.
+- **The App Store listing.** `store/field_visits.json` stays as it is. Its install still gives the block template.
+- **Verify.** Run `test_studio_templates.py`, and `test_studio_templates_r8.py` with a database. Then run `npx vitest run src/lib/studio/referenceApps.test.ts`.
+- **Fence.** `test_studio_templates_r8.py` holds the slot, the rules, the week edge and the way from a plan to its follow-up, on a click and on a card. `tests/visiting.test.ts` and `tests/data.test.ts` of the app hold the days, the lists and the writes.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
@@ -1902,17 +2317,26 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 
 | Id | Status | Tier | Gate | Row |
 |---|---|---|---|---|
-| **BRAIN-1** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-1.md) |
-| **BRAIN-2** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2.md) |
-| **BRAIN-2b** | open | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
-| **BRAIN-3** | open | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
-| **BRAIN-4** | open | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
-| **BRAIN-6** | open | HIGH | AGENT-SAFE. After C9 | [row](ai_studio_rows/BRAIN-6.md) |
-| **BRAIN-7** | open | HIGH | AGENT-SAFE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
+| **BRAIN-1** | 🔨 BUILT, dark behind `STUDIO_APP_INDEX_ORGS` (2026-12-23, task 6533) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-1.md) |
+| **BRAIN-2** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6534) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2.md) |
+| **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
+| **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
+| **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
+| **BRAIN-5** | open (5a to 5f-3a and 5g-1 built, dark, 2026-12-26, task 6882) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
+| **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
-| **BRAIN-9** | open | HIGH | AGENT-SAFE. After C8 | [row](ai_studio_rows/BRAIN-9.md) |
-| **BRAIN-10** | open | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-8a** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6541) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8a.md) |
+| **BRAIN-8b** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6611) | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
+| **BRAIN-8b-2** | open | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
+| **BRAIN-8c** | 🔨 BUILT, dark behind `STUDIO_CORE_WRITES_ORGS` (2026-12-23, task 6612) | HIGH | AGENT-SAFE. After BRAIN-8b. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
+| **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b BUILT, dark (2026-12-24, task 6660) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
+| **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
+| **BRAIN-9c** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-26, task 6672) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9c.md) |
+| **BRAIN-9d** | 🔨 BUILT (2026-12-25, task 6777) | STD | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9d.md) |
+| **BRAIN-9f** | 🔨 BUILT (2026-12-26, task 6885) | STD | AGENT-SAFE. After BRAIN-9c, before the flip | [row](ai_studio_rows/BRAIN-9f.md) |
+| **BRAIN-10** | open, three slices. 10a BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-27, task 6771) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -2137,7 +2561,7 @@ A slice that changes UI also runs the `visual-review` skill in light mode, at co
 | A manifest names no colour, px size, unknown block or class X action | New with A2 and D12: `tests/unit/test_studio_manifest.py` |
 | The server holds the one join of the app folder, and a split and a join keep `manifest_hash` (D255) | New with ONE-3: `tests/unit/test_studio_folder.py` |
 | No MCP tool and no CLI command publishes (D255) | New with ONE-5: `tests/unit/test_mcp_edge_studio_folder.py` |
-| The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
+| The consent comes from the manifest only, and a form that it cannot read widens. An install that the installer did not agree to writes nothing. A role that gets the right to change the records of a table has its own line, also with the first `access` list of the table (task 6814) | New with J6a and J6b-1: `tests/unit/test_studio_consent.py`, `tests/unit/test_studio_package_install.py` and `tests/unit/test_studio_package_install_r8.py` (R8) |
 | A connection name has the grammar of I1a, and a field key names no secret. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, an install with a missing connection is `needs_setup`, and the door refuses each action of it. In any other org, nothing changes | New with I1a: `tests/unit/test_studio_manifest.py`, `tests/unit/test_package_host_resolve.py`, `tests/unit/test_studio_action_door.py`, and the R8 suites `test_package_host_resolve_r8.py`, `test_studio_action_door_r8.py` and `test_studio_run_as_r8.py` |
 | A workflow names its connections in the config of its trigger, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a publish, a rollback and an enable refuse a trigger with a missing `member` connection. An `org` connection fails closed until I9b-2, even with a connected org row | New with I1b: `tests/unit/test_workflows_connections.py` and `tests/unit/test_workflows_connections_r8.py` (R8) |
 | A skill names its connections in its body, with the grammar of I1a. In an org that `STUDIO_CONNECTION_GATE_ORGS` lists, a skill with a missing connection of the member of the turn does not load. An `org` connection fails closed until I9b-2 | New with I1c: `tests/unit/test_studio_skills_routes.py` and `tests/unit/test_skill_packs_r8.py` (R8) |
@@ -2226,7 +2650,7 @@ Owner ask, 2026-11-02, in chat. The design is agent-proposed, and it changes no 
 | Types in chat: "apply for leave on Friday" | Each published action is a chat tool (F10) | Not built |
 | Enters data in chat | The Form block draws as a chat card and asks for each missing field (F5). A file goes to `attachments`, then a draft record | Not built. `genui_refusal` refuses a bound action in chat today |
 | Sees one look | One renderer. The A2 validator refuses a colour, a pixel size and an unknown block | Built |
-| Reads another app | `<app>.<op>` through the door, as the viewer | Knowledge only (§19.6). Built dark (B2b-2b), behind `STUDIO_DOOR_OPS_ORGS` |
+| Reads another app | `<app>.<op>` through the door, as the viewer | Knowledge only (§19.6). Built dark (B2b-2b), behind `STUDIO_DOOR_OPS_ORGS`. Ten CRM and Projects reads are built dark too (BRAIN-8a) |
 | Gets a task or a reminder | A human step is a task in `pm_tasks` (E4). A need goes to the bell | Not built |
 | Starts other work when a record changes | `studio.record.*` events (C3) start a workflow | Not built |
 
@@ -2333,9 +2757,9 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 
 | Data | The route | State |
 |---|---|---|
-| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. CRM and Email wait on MCP-P2a and P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
+| **Existing Metorite data** | `<app>.<op>`, as the viewer. A relation field stores an id, and the read goes through the owning app | Knowledge has a door. Studio reads CRM records and project tasks (BRAIN-8a, dark). The CRM door of outside agents waits on MCP-P2a, and Email on P2b, People and Calendar on MCP-P4. Attachments, documents and notes have no plan (I4). `people_absences` has no write op |
 | **New data** | A typed object (D146.4). A member sees a new table. Each record is a row of shared tables under FORCE RLS. No tenant gets DDL, now or later | C1 built, no route (A5) |
-| **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Not built |
+| **Another package** | Off by default. A package names what it `exports`, and a reader needs its install and the viewer's rights (C12) | Built dark. BRAIN-9a is the server half, and BRAIN-9b opens the list and the get to a code screen. With BRAIN-9c, a package can allow a copy of an export. A `table` view shows no export |
 | **An outside database** | An HTTP MCP server in front of it, after B1b, read-only by default. Metorite ships no direct Postgres or MySQL connector, and stdio MCP stays refused | Not built |
 | **A file** | A `file` field holds a `studio_record_files` id (migration 523). A member upload stages the bytes in the one object store, and the write claims them (`ai_studio_rows/STU-FILE.md`, task 5760) | Part built, dark: the store, the upload route, the claim, the serve route, the picker and the card (STU-FILE slices 1 to 4 and 6 to 9) |
 
@@ -2345,10 +2769,10 @@ A member installs nothing to use these. A change to this list is a Metorite PR w
 "search": {"fields": ["title", "notes"], "semantic": true}
 ```
 
-- **The store (C5b).** `studio_record_vectors`, a new table with one row for each chunk, `vector(1536)` and an HNSW index, under FORCE RLS. `kb_chunks` refuses a new `source_kind`, and `knowledge_base.md` already puts vectors in the app's own table.
+- **The store (C5b).** `studio_record_vectors`, a new table with one row for each record and field, `vector(1536)` and an HNSW index, under FORCE RLS. `kb_chunks` refuses a new `source_kind`, and `knowledge_base.md` already puts vectors in the app's own table.
 - **The pipeline is the Knowledge one.** A NULL vector on write, an embed after the session, a sweep each 120 s, `text-embedding-3-small` on `tier-embed`, chunks of about 600 tokens. The vector row cascades from the record.
 - **The seam.** One `Source` in `retrieval/sources.py` calls `query_records` as the member, so `search_company` finds records with no second search path. It applies C8, so a search never shows a record that the viewer cannot open. C5a built the lexical half. The vectors and `studio_record_vectors` are C5b.
-- **The caps.** At most 4 searchable fields on an object and 200,000 chunks for an org. An embed costs 0 credits today, because the card is absorbed, so this cap is the only brake.
+- **The caps.** At most 4 searchable fields on an object and 50,000 vectors for an org at first. An embed costs 0 credits today, because the card is absorbed, so this cap is the only brake.
 - **A restricted field is never embedded**, because the embed sends its text to a vendor.
 
 **Use the right tool for the question.** "How many leaves did Priya take?" is a structured query (C2a, C2b). "Who asked about relocation?" is a meaning search (C5). Mira gets both, and the tool text says which is which. A vector search never answers a number.
@@ -2436,7 +2860,7 @@ Kind `none` for the whole app. K5 ships it as a first-party template, so the HR 
 | 10 | Doors for People and Calendar, and a plan for the rest | MCP-P4, **I4** (new) | Reach into built-in apps |
 | 11 | Retention, caps, consent and search | **C10**, **J6** (new), C5 | Scale and trust |
 | 12 | Code: the runtime key and custom screens in the browser, then the sandbox, its meter, layers and warm runtimes | **B7**, L3, J7, L4, L1, then SBX-9, B5, **B8**, L7 (D202) | Member code only |
-| 13 | Data shared between packages | **C12** (new) | App suites |
+| 13 | Data shared between packages | **C12**, built by BRAIN-9 | App suites |
 | 14 | The template that proves all of it | **K5** (new) | The owner's example |
 
 **Fences for this section.** Each slice names its own when it lands. The first four are: a UI action with no chat tool fails (F10), a member reads no record of another member past a row rule (C8), a restricted value reaches no model (C9), and the validator refuses a `hosts` key in `runtime` (B7).

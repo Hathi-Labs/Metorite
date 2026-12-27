@@ -676,7 +676,7 @@ setup screen. Only its reader and its tools are new.
 
 **The owner then:**
 
-1. Opens **Admin → Integrations → MCP servers → Add**.
+1. Opens **Admin → Integrations → Add → MCP server**.
 2. Sets the name `tally`, the URL and the headers.
 3. Sets **Always confirm OFF** and **Read-only key ON**.
 4. Presses **Test**.

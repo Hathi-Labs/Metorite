@@ -23,11 +23,13 @@ import type {
   NodeType,
   ToolArg,
   TriggerKind,
+  TriggerSpec,
   WorkflowGraphNode,
 } from "../lib/types";
 import { readOnlyNote } from "../lib/humanStep";
-import type { ShapeEdge, ShapeNode, WriterRole } from "../lib/studioWrite";
+import { writeApprovalNote, type ShapeEdge, type ShapeNode, type WriterRole } from "../lib/studioWrite";
 import HumanStepForm from "./HumanStepForm";
+import StepTimeoutField, { STEP_TIMEOUT_KEY } from "./StepTimeoutField";
 import StudioWriteForm from "./StudioWriteForm";
 
 /** What the Studio write form needs from the editor (WFC-4a-2a). */
@@ -37,6 +39,10 @@ export type StudioWriteContext = {
   ownerEmail: string;
   nodes: ShapeNode[];
   edges: ShapeEdge[];
+  /** BRAIN-5c: a trigger of the workflow can start a Studio write. */
+  started?: boolean;
+  /** BRAIN-5d-2: the record of a trigger can give values to the step. */
+  triggers?: TriggerSpec[];
 };
 
 function Field({
@@ -657,8 +663,15 @@ export default function NodeInspector({
               className={inputCls}
             />
             <p className="text-[10px] text-muted-foreground mt-1">
-              The run pauses here and appears in the Approvals inbox. Approving
-              resumes it; rejecting cancels it.
+              {writeApprovalNote(
+                node.id, studioWrite?.nodes ?? [], studioWrite?.edges ?? [],
+                catalog?.record_write, studioWrite?.role === "owner",
+              ) ?? (
+                <>
+                  The run pauses here and appears in the Approvals inbox. Approving
+                  resumes it; rejecting cancels it.
+                </>
+              )}
             </p>
           </Field>
         )}
@@ -688,6 +701,12 @@ export default function NodeInspector({
           </Field>
         )}
 
+        <StepTimeoutField
+          value={cfg[STEP_TIMEOUT_KEY]}
+          max={catalog?.step_timeouts?.[type]}
+          onChange={(v) => set(STEP_TIMEOUT_KEY, v)}
+        />
+
         {/* WFC-4a-1: a human step takes fixed words only, so it shows no
             {{ref}} hint. A node type with no form shows one plain note. */}
         {type === "human_step" && (
@@ -705,6 +724,9 @@ export default function NodeInspector({
             ownerEmail={studioWrite?.ownerEmail ?? ""}
             nodes={studioWrite?.nodes ?? []}
             edges={studioWrite?.edges ?? []}
+            recordWrite={catalog?.record_write}
+            started={studioWrite?.started}
+            triggers={studioWrite?.triggers}
           />
         )}
         {noteOnly && (

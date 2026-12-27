@@ -24,6 +24,9 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``POST /files/upload`` — the file of an ``attach_task_file`` link (FORGE-W6),
   :mod:`agent_edge.file_upload`. The link is the bearer, and the route answers
   404 while ``MCP_FILE_UPLOAD_ORGS`` is empty.
+* ``GET /files/studio`` — one file of a backup of a Studio app (STU-MCP S3a-2),
+  :mod:`agent_edge.studio_file_download`. The link is the bearer, and the route
+  answers 404 while ``STUDIO_DATA_HANDOVER_ORGS`` is empty.
 * ``POST /foreman/sync`` — the call of a Foreman (FORGE-4b),
   :mod:`agent_edge.foreman_door`. A ``box:runner`` token is the bearer. It
   answers 404 for an organization off ``AGENT_BOX_HEALTH_ORGS``.
@@ -66,6 +69,7 @@ from agent_edge import (
     foreman_map_door,
     mcp,
     metadata,
+    studio_file_download,
     token_endpoint,
 )
 
@@ -180,6 +184,9 @@ def create_app() -> FastAPI:
     # FORGE-W6: the file of an attach_task_file link. The bearer is the link.
     # Fences: tests/unit/test_mcp_edge_file_upload.py and its R8 half.
     app.add_api_route(file_upload.PATH, file_upload.upload, methods=["POST"])
+    # STU-MCP S3a-2: one file of a backup of a Studio app. The bearer is the
+    # link. Fence: tests/unit/test_mcp_edge_studio_export.py.
+    app.add_api_route(studio_file_download.PATH, studio_file_download.download, methods=["GET"])
     # FORGE-4b: the call of a Foreman (metorite_forge.md §14.2). Fences:
     # tests/unit/test_foreman_door.py and its R8 half.
     app.add_api_route(foreman_door.PATH, foreman_door.sync, methods=["POST"])

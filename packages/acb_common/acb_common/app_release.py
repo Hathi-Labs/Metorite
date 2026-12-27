@@ -286,6 +286,8 @@ REASONS: Mapping[str, str] = {
                            "does not hold.",
     "folder_invalid": "The join or the validator refused the app folder.",
     "app_id_mismatch": "The id of app.json is not the slug of the release.",
+    "assets_unsupported": "app.json names graphics in assets, and a release carries no "
+                          "picture bytes. Remove the assets key.",
     "kit_unsupported": "The kit range holds no contract version that this server serves.",
     "version_changed": "This version exists with another SHA-256. A version never changes.",
     "version_not_higher": "The version is not higher than each version of the slug.",
@@ -1338,6 +1340,9 @@ def check_folder(release: Release, files: Mapping[str, bytes], today: date) -> C
     _check_key_shapes(manifest)
     if manifest.get("id") != release.slug:
         raise ReleaseRefused("app_id_mismatch")
+    if manifest.get("assets"):
+        # STU-ART (task 6523): a release holds text files only, so the pictures would be lost.
+        raise ReleaseRefused("assets_unsupported")
     _check_stored_files(stored)
     components = tuple(component_keys(manifest))
     if set(listing.deprecated) - set(components) or set(listing.locked) - set(components):

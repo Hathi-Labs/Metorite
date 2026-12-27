@@ -10,6 +10,8 @@
  */
 import { FIELD_TYPE_LIST } from "./blocks";
 import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
+import { MAX_SEARCH_FIELDS } from "./manifest";
+import { packageLevels } from "./packageLevels";
 import { type DeclaredAction, verbMap } from "./realDoor";
 
 export type Severity = "error" | "warning";
@@ -131,6 +133,10 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
       : `The field links to ${to}, and the app has no such object.`);
   }));
   checkAccess(manifest, objects, err);
+  checkSensitivity(objects, err);
+  checkExports(manifest, objects, err);
+  checkSearch(manifest, objects, err);
+  checkRestrictedReads(manifest, objects, err);
   checkNotes(objects, list(manifest.actions), err);
 
   const actions = list(manifest.actions);
@@ -443,6 +449,171 @@ function checkAccess(
       flagged.add(child);
       err(`$.objects[${ci}]`, `The ${child} object is the lines of ${text(o.name)}, which has access. Give it access too.`);
     });
+  });
+}
+
+/** SHARE-2a. The levels of a field, the twin of `studio_fields.SENSITIVITIES`. */
+const SENSITIVITIES = ["normal", "personal", "restricted"];
+
+/** The fields that a rule reads by key: the twin of `Rule.hot_keys` for the four kinds that take a level. */
+function keyedBy(rule: Record<string, unknown>, restricted: boolean): string[] {
+  const kind = text(rule.kind);
+  const part = (v: unknown) => (isObject(v) ? text(v.field) : "");
+  const keys = (v: unknown) => (Array.isArray(v) ? v.map(text) : []);
+  if (kind === "hierarchy") return [text(rule.field)];
+  if (kind === "timer") return [text(rule.field), part(rule.pause), text(rule.person)];
+  if (kind === "unique" && restricted) return keys(rule.fields);
+  if (kind === "group_sum_min" && restricted) return [text(rule.field), ...keys(rule.group_by)];
+  return [];
+}
+
+/**
+ * SHARE-2a. The declared level of each field, and the `reveal` of each grant, the twin of
+ * `studio_sensitivity.level_problems` for a level that the draft declares. The server also checks a level
+ * that a computed field takes from its inputs, and the stored levels. The cases of both twins are in
+ * `tests/fixtures/studio_sensitivity_cases.json`.
+ */
+function checkSensitivity(objects: Record<string, unknown>[], err: (path: string, message: string) => void): void {
+  const vias = new Set(objects.flatMap((o) => list(o.fields).filter((f) => text(f.lines)).map((f) => `${text(f.to)}.${text(f.lines)}`)));
+  objects.forEach((o, i) => {
+    const name = text(o.name);
+    const grants = list(o.access);
+    const wheres = new Set(grants.map((g) => (isObject(g.read) ? WHERE_RE.exec(String(g.read.where))?.[1] : undefined)));
+    const fields = list(o.fields);
+    fields.forEach((f, j) => {
+      const level = f.sensitivity;
+      if (level == null || level === "normal") return;
+      const key = text(f.key);
+      const no = (why: string) => err(`$.objects[${i}].fields[${j}].sensitivity`, `The ${key} field ${why}`);
+      if (!SENSITIVITIES.includes(level as string)) return no("has a level that Studio does not know. Use normal, personal or restricted.");
+      const restricted = level === "restricted";
+      if (text(f.type) === "file") no("is a file field, so it takes no level. Remove it.");
+      if (text(f.lines)) no("is a lines field, so it takes no level. Remove it.");
+      if (vias.has(`${name}.${key}`)) no("links each line to its record, so it takes no level. Remove it.");
+      if (wheres.has(key)) no("is read by a row rule, so it takes no level. Remove it.");
+      if (restricted && !Array.isArray(o.access)) no(`is restricted, so ${name} needs access.`);
+      if (restricted && f.hot === true) no("is restricted, so it cannot be hot. Turn it cold.");
+      const rule = list(o.rules).find((r) => keyedBy(r, restricted).includes(key));
+      if (rule) no(`has a level, and the rule ${text(rule.name)} reads it. Remove the rule or the level.`);
+    });
+    const known = new Set(fields.map((f) => text(f.key)));
+    grants.forEach((g, k) => {
+      if (g.reveal == null) return;
+      const at = `$.objects[${i}].access[${k}].reveal`;
+      if (!Array.isArray(g.reveal)) return err(at, "The reveal of a grant is a list of field keys of this object.");
+      const keys = g.reveal.map(text);
+      const bad = keys.find((r) => !known.has(r));
+      if (bad !== undefined) err(at, `The field ${bad || "(none)"} of reveal is not a field of this object.`);
+      else if (new Set(keys).size !== keys.length) err(at, "The reveal of a grant names each field once.");
+    });
+  });
+}
+
+/**
+ * BRAIN-9a and SHARE-2a. No export gives a field with a level, the twin of
+ * `studio_sensitivity.export_problems`. A computed field takes the level of its inputs (`packageLevels`). The
+ * server also checks the stored levels, which a draft can leave out.
+ * BRAIN-9c: `copy` is true or absent, the twin of the validator of `ExportDef`.
+ */
+function checkExports(
+  manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void,
+): void {
+  const levels = packageLevels(objects);
+  list(manifest.exports).forEach((e, i) => {
+    if (Object.hasOwn(e, "copy") && e.copy !== true) err(`$.exports[${i}].copy`, "The copy key of an export takes the value true only. For no copy, leave the key out.");
+    (Array.isArray(e.fields) ? e.fields : []).forEach((raw, j) => {
+      const level = levels[text(e.object)]?.[text(raw)];
+      if (level !== "personal" && level !== "restricted") return;
+      err(`$.exports[${i}].fields[${j}]`, `The ${text(raw)} field of ${text(e.object)} is ${level}, so no export gives it. Remove it from exports.`);
+    });
+  });
+}
+
+/** BRAIN-10a. The field types that hold a text to embed, the twin of `SEARCH_FIELD_TYPES`. */
+const SEARCH_FIELD_TYPES = ["text", "longText", "richText"];
+const SEARCH_KEY_RE = /^[a-z][a-z0-9_]{0,47}$/;
+
+/**
+ * BRAIN-10a. The opt-in of an object to the search by meaning, the twin of `SearchDef`, `_check_search` and
+ * `studio_sensitivity.search_problems`. The server also checks the stored levels, which a draft can leave out,
+ * and the flag of the organization. The cases of both twins are in `tests/fixtures/studio_search_meaning_cases.json`.
+ */
+function checkSearch(manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void): void {
+  const shell = isObject(manifest.shell) ? manifest.shell : {};
+  const listed: unknown[] = Array.isArray(shell.search) ? shell.search : [];
+  const levels = packageLevels(objects);
+  // The server reads the rules below only when the shape of the whole manifest is right. A level that it does
+  // not know is a wrong shape too, and `checkSensitivity` names it.
+  let shape = objects.every((o) => list(o.fields).every((f) => f.sensitivity == null || SENSITIVITIES.includes(f.sensitivity as string)));
+  objects.forEach((o, i) => {
+    if (o.search == null) return;
+    const at = `$.objects[${i}].search`;
+    const no = (path: string, message: string) => {
+      shape = false;
+      err(path, message);
+    };
+    if (!isObject(o.search)) return no(at, "The search of an object holds fields and semantic.");
+    for (const key of Object.keys(o.search)) {
+      if (key !== "fields" && key !== "semantic") no(`${at}.${key}`, `The search of an object takes no ${key}. Remove it.`);
+    }
+    if (o.search.semantic !== true) no(`${at}.semantic`, "The semantic key takes the value true only. For no search by meaning, remove search.");
+    const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
+    if (keys.length < 1 || keys.length > MAX_SEARCH_FIELDS) return no(`${at}.fields`, `The search of ${text(o.name)} names 1 to ${MAX_SEARCH_FIELDS} fields.`);
+    keys.forEach((key, j) => {
+      if (typeof key !== "string" || !SEARCH_KEY_RE.test(key)) no(`${at}.fields[${j}]`, "A field of search is the key of a field, such as notes.");
+    });
+  });
+  if (!shape) return;
+  objects.forEach((o, i) => {
+    if (!isObject(o.search)) return;
+    const at = `$.objects[${i}].search`;
+    const name = text(o.name);
+    const keys: unknown[] = Array.isArray(o.search.fields) ? o.search.fields : [];
+    if (!listed.includes(name)) err(at, `The ${name} object is not in shell.search. Add it there, or remove search.`);
+    const fields = list(o.fields);
+    keys.forEach((raw, j) => {
+      const fat = `${at}.fields[${j}]`;
+      const key = text(raw);
+      const field = fields.find((f) => text(f.key) === key);
+      const level = levels[name]?.[key];
+      if (keys.indexOf(raw) !== j) err(fat, `The search names the ${key} field twice.`);
+      if (!key || !field) return err(fat, `The field ${key || "(none)"} of search is not a field of ${name}.`);
+      if (!SEARCH_FIELD_TYPES.includes(text(field.type)) || field.many === true) {
+        err(fat, `The ${key} field is not one text. Name a text, longText or richText field without many.`);
+      }
+      if (level === "personal" || level === "restricted") {
+        err(fat, `The ${key} field of ${name} is ${level}, so no search by meaning reads it. Remove it from search.`);
+      }
+    });
+  });
+}
+
+/**
+ * SHARE-2c-2. No view filters, sorts, groups or measures a restricted field, the twin of `field_reads` and
+ * `read_problems` of `studio_sensitivity.py`. A computed field takes the level of the fields that it reads
+ * (`packageLevels`). The server also checks the stored levels, which a draft can leave out.
+ */
+function checkRestrictedReads(manifest: Record<string, unknown>, objects: Record<string, unknown>[], err: (path: string, message: string) => void): void {
+  if (!objects.some((o) => list(o.fields).some((f) => f.sensitivity === "restricted"))) return;
+  const levels = packageLevels(objects);
+  const uses = new Map(list(manifest.actions).reverse().map((a) => [text(a.id), text(a.uses)]));
+  (Array.isArray(manifest.views) ? manifest.views : []).forEach((v: unknown, i) => {
+    if (!isObject(v)) return;
+    const source = isObject(v.source) ? v.source : {};
+    const args = isObject(source.args) ? source.args : {};
+    const object = /^object:([^.]+)/.exec(uses.get(text(source.action)) ?? "")?.[1] ?? (text(source.object) || text(v.object));
+    const no = (at: string, key: unknown, act: string) => {
+      if (levels[object]?.[text(key)] === "restricted") err(`$.views[${i}].${at}`, `The view ${text(v.id)} has a ${act} on ${text(key)}, which is restricted. That works for no person. Remove it.`);
+    };
+    no("sort", v.sort, "sort");
+    no("group_by", v.group_by, "group");
+    // The screen asks the door for the days that the calendar shows.
+    if (v.block === "calendar") no("start", v.start, "filter");
+    for (const [key, act] of [["filter", "filter"], ["sort", "sort"], ["group_by", "group"], ["measures", "measure"]]) {
+      const part = args[key];
+      if (Array.isArray(part)) part.forEach((x, j) => { if (isObject(x)) no(`source.args.${key}[${j}].field`, x.field, act); });
+      else if (isObject(part)) no(`source.args.${key}.field`, part.field, act);
+    }
   });
 }
 

@@ -11,7 +11,8 @@
  * `askAgent.test.ts` runs each rule in the node-env vitest.
  */
 
-import type { AgentConnection } from "@/app/integrations/lib/agents";
+import { CLOUD_PLACE_ANCHOR, type AgentConnection } from "@/app/integrations/lib/agents";
+import { RUNNER_SCOPE } from "@/app/integrations/lib/box";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { isOpenRun, newIdempotencyKey } from "./agentRuns";
@@ -20,6 +21,9 @@ import { ProjectsApiError } from "./api";
 
 /** Where a member connects an agent: the Integrations "AI agents" view (EA-4b). */
 export const CONNECT_AGENT_HREF = "/integrations?view=agents";
+
+/** Where a member adds a place: the "Claude cloud" block of that view (CLD-3b). */
+export const ADD_PLACE_HREF = `${CONNECT_AGENT_HREF}#${CLOUD_PLACE_ANCHOR}`;
 
 /** The scope an agent needs to pick a run up. A read-only agent cannot move it. */
 export const RUN_WRITE_SCOPE = "projects:write";
@@ -74,6 +78,8 @@ export function bulkDescription(count: number): string {
 export interface AskTarget {
   id: string;
   title?: string | null;
+  /** Its number, for the prompt of a hand-off to claude.ai (CLD-3b). */
+  number?: number | null;
   /** Its project, for the last machine of the member there (FORGE-9a). */
   projectId?: string | null;
 }
@@ -133,11 +139,21 @@ export function outcomeLine(outcomes: readonly AskOutcome[]): string {
  * A connection with `projects:read` only can find the run, but it can never
  * move it out of `queued`, so it is not offered. FORGE-W3: the rows come in
  * the server's order, and a row with `place.offer` false stays out.
+ *
+ * FORGE-8c: a machine that runs the Foreman holds a runner token, which cannot
+ * write. It takes a start order in place of the run, so it is in only when the
+ * server itself offers it. A gateway that sends no `place` never does.
  */
 export function askableConnections(
   rows: readonly AgentConnection[] | null | undefined,
 ): AgentConnection[] {
-  return offeredPlaces((rows ?? []).filter((row) => (row.scopes ?? []).includes(RUN_WRITE_SCOPE)));
+  return offeredPlaces(
+    (rows ?? []).filter(
+      ({ scopes, place }) =>
+        (scopes ?? []).includes(RUN_WRITE_SCOPE) ||
+        ((scopes ?? []).includes(RUNNER_SCOPE) && place?.offer === true),
+    ),
+  );
 }
 
 /** The instruction as the gateway gets it, or null when it is empty. */

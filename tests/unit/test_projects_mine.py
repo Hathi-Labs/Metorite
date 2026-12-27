@@ -280,6 +280,7 @@ def test_a_ready_agent_task_is_not_new_and_each_condition_matters() -> None:
 
 def test_the_overview_takes_no_parameter_but_the_session() -> None:
     assert list(inspect.signature(pm_mine.my_summary).parameters) == ["user"]
+    assert list(inspect.signature(pm_mine.my_health).parameters) == ["user"]
 
 
 async def test_the_overview_reads_the_list_predicate(db: _RecordingDB) -> None:

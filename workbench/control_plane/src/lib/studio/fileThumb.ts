@@ -159,6 +159,26 @@ export function imageSize(head: Uint8Array): ImageSize | null {
   return turned ? { kind, width: size.height, height: size.width } : { kind, ...size };
 }
 
+/**
+ * STU-ART. The size of a WebP from its head, or null. `AppImage` uses it to keep the room of a graphic. It is not
+ * part of {@link imageKind}, because the thumbnail path decides with that what the parent may decode.
+ */
+export function webpSize(head: Uint8Array): { width: number; height: number } | null {
+  const text = (at: number) => String.fromCharCode(...head.subarray(at, at + 4));
+  if (head.length < 30 || text(0) !== "RIFF" || text(8) !== "WEBP") return null;
+  const le = (at: number, n: number) => head.subarray(at, at + n).reduceRight((sum, byte) => sum * 256 + byte, 0);
+  const chunk = text(12);
+  let size: { width: number; height: number } | null = null;
+  if (chunk === "VP8X") size = { width: le(24, 3) + 1, height: le(27, 3) + 1 };
+  else if (chunk === "VP8L" && head[20] === 0x2f) {
+    const bits = le(21, 4);
+    size = { width: (bits % 16384) + 1, height: (Math.floor(bits / 16384) % 16384) + 1 };
+  } else if (chunk === "VP8 " && head[23] === 0x9d && head[24] === 0x01 && head[25] === 0x2a) {
+    size = { width: le(26, 2) % 16384, height: le(28, 2) % 16384 };
+  }
+  return size && size.width > 0 && size.height > 0 ? size : null;
+}
+
 /** The size of the decode: the longer side ends at most at {@link THUMB_SIDE}, and each side is at least 1. */
 export function thumbSize(width: number, height: number): { width: number; height: number } {
   const scale = Math.min(1, THUMB_SIDE / Math.max(width, height));

@@ -64,7 +64,7 @@ async def test_load_assistant_about_builds_tagged_blocks() -> None:
     db.execute.side_effect = [settings_res, sig_res, kb_res, vp_res, lp_res]
 
     about, sig = await m._load_assistant_about(db, "a0000000-0000-4000-8000-000000000001")
-    assert sig == "— Vijay"
+    assert sig.of("reply") == "— Vijay"
     assert "<about>" in about and "Constellation" in about
     assert "<personal_instructions>" in about and "Never quote prices." in about
     assert "<writing_style>" in about and "Short and casual." in about
@@ -88,7 +88,7 @@ async def test_load_assistant_about_empty_when_unset() -> None:
 
     about, sig = await m._load_assistant_about(db, "a0000000-0000-4000-8000-000000000001")
     assert about == ""
-    assert sig == ""
+    assert sig.of("reply") == ""
 
 
 # ── Knowledge-base CRUD ─────────────────────────────────────────────────────

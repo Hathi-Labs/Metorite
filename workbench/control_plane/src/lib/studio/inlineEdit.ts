@@ -21,6 +21,7 @@ import { invalidate } from "@/lib/dataCache";
 import { type Draft, draftToValue, labelOf } from "./blocks";
 import { doorPrefix, type StudioDataDoor } from "./dataDoor";
 import { checkValue, type FieldSpec } from "./fieldCheck";
+import { isWithheld } from "./fieldLevel";
 import { readRefusal, statusLines } from "./formModel";
 import type { FieldType } from "./manifest";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -42,9 +43,9 @@ export function computedKeys(rules: unknown): ReadonlySet<string> {
   return out;
 }
 
-/** Can this field edit in its cell? */
+/** Can this field edit in its cell? Not one that no write of the member sets (`closed`, SHARE-1f-2). */
 export function isInlineEditable(f: FieldSpec, computed: ReadonlySet<string>): boolean {
-  return INLINE_TYPES.has(f.type) && f.many !== true && !computed.has(f.key);
+  return INLINE_TYPES.has(f.type) && f.many !== true && !f.closed && !computed.has(f.key);
 }
 
 export interface EditState {
@@ -148,6 +149,11 @@ export function createEditor(
       if (state.pending.has(cell)) return;
       const raw = draftToValue(f, draft);
       let value: unknown;
+      if (raw === undefined && isWithheld(f, current)) {
+        // SHARE-2c-2: the member typed nothing over a value that the server kept back, so it stays.
+        set({ editing: null, alert: null });
+        return;
+      }
       if (raw === undefined) {
         // A blank control clears the field, unless the field is required.
         if (f.required) {

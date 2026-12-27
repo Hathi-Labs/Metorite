@@ -507,10 +507,9 @@ def test_the_new_scripts_start_with_a_bash_shebang() -> None:
 # The drop-ins of the other units landed with the BH-7 drop-in installer
 # (spec B2-5), which installs them. These tests read the repo, never the box.
 
-#: The four other units of BH-2 item 3. Each gets these three lines and no
+#: The other units of BH-2 item 3. Each gets these three lines and no
 #: more in this slice.
-OTHER_UNITS = ("acb-workbench", "acb-customer-console", "acb-smoke-chat", "acb-whatsapp-bridge",
-               "acb-operator-console")
+OTHER_UNITS = ("acb-workbench", "acb-customer-console", "acb-smoke-chat", "acb-operator-console")
 THREE_LINES = ["[Service]", "NoNewPrivileges=yes", "PrivateTmp=yes", "RestrictSUIDSGID=yes"]
 
 #: The User=acb units with no NoNewPrivileges, each with its reason. The

@@ -12,7 +12,9 @@ this SQL on a real Postgres.
 
 **A view holds a query, never data.** The spec is ``{filter, sort, layout,
 columns}``. :func:`spec_text` checks that Postgres takes the JSON text, and
-the route checks the shape before it opens a session.
+the route checks the shape before it opens a session. ⚠️ SHARE-2c: a filter
+holds a value that a member typed, so each row also gives the level of each
+field (:attr:`SavedView.levels`), and the route drops a sensitive condition.
 
 **Tenancy (R5).** Each function takes a session that the caller opened with
 ``tenant_session()``, so RLS binds each statement. No function takes an org.
@@ -39,14 +41,16 @@ from __future__ import annotations
 import json
 import math
 import uuid
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from acb_common.studio_fields import storable_text
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+
+from gateway.studio.objects_store import field_levels, field_levels_sql
 
 #: The most private views of one member on one object of one package.
 MAX_PRIVATE = 50
@@ -67,7 +71,9 @@ _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
 
 _COLUMNS = (
     "id::text, package_id::text, object_name, owner_email, name, shared, spec, "
-    "position, created_at, updated_at"
+    "position, created_at, updated_at, "
+    # SHARE-2c. In the same statement, so a view with no sensitive field costs no read more.
+    + field_levels_sql("studio_saved_views.package_id", "studio_saved_views.object_name")
 )
 
 #: The lock of one package, until the transaction ends. The
@@ -183,6 +189,9 @@ class SavedView:
     position: int
     created_at: datetime | None
     updated_at: datetime | None
+    #: SHARE-2c. The level of each field that the object holds now, by key. A key
+    #: that is not here is no field of the object.
+    levels: Mapping[str, str] = field(default_factory=dict)
 
 
 def _member(member: str) -> str:
@@ -240,7 +249,8 @@ def _row(row: Any) -> SavedView:
     return SavedView(
         id=str(row[0]), package_id=str(row[1]), object_name=str(row[2]),
         owner_email=str(row[3]), name=str(row[4]), shared=bool(row[5]), spec=_json(row[6]),
-        position=int(row[7]), created_at=row[8], updated_at=row[9])
+        position=int(row[7]), created_at=row[8], updated_at=row[9],
+        levels=field_levels(row[10]))
 
 
 def _sqlstate(exc: DBAPIError) -> str | None:
@@ -347,3 +357,41 @@ async def delete_view(db: Any, member: str, current: SavedView) -> bool:
     gone = await db.execute(text(_DELETE_SQL), {
         "pid": _id(current.package_id, "package_id"), "vid": _id(current.id, "view_id")})
     return int(gone.rowcount or 0) == 1
+
+
+#: STU-MCP S3b-2. The views of one app that *member* may see.
+_VIEWS_OF_APP_SQL = (
+    "SELECT object_name, name, spec FROM studio_saved_views "
+    f"WHERE organization_id = {_BOUND_ORG} AND package_id = CAST(:pid AS uuid) "
+    "AND (shared OR owner_email = lower(:me)) ORDER BY object_name, name, id"
+)
+
+
+#: The keys that each record has, with no field of the table.
+_SYSTEM_KEYS = frozenset({"id", "created_at", "updated_at", "created_by", "updated_by"})
+
+
+async def stale_views(db: Any, member: str, *, package_id: str,
+                      tables: Mapping[str, Collection[str]]) -> list[dict[str, str]]:
+    """The saved views that name a table or a field that *tables* does not hold,
+    each as its table and its name (STU-MCP S3b-2). A view of another member that
+    is not shared is not in it. It reads only."""
+    def named(value: Any) -> Iterator[str]:
+        if isinstance(value, Mapping):
+            if isinstance(value.get("field"), str):
+                yield value["field"]
+            for v in value.values():
+                yield from named(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from named(v)
+
+    out = []
+    for obj, name, spec in (await db.execute(text(_VIEWS_OF_APP_SQL), {
+            "pid": package_id, "me": member})).all():
+        keys = tables.get(str(obj))
+        columns = [c for c in (spec or {}).get("columns") or [] if isinstance(c, str)]
+        if keys is None or any(k not in keys and k not in _SYSTEM_KEYS
+                               for k in [*named(spec), *columns]):
+            out.append({"object": str(obj), "name": str(name)})
+    return out

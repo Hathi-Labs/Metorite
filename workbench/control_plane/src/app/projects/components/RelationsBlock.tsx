@@ -382,7 +382,7 @@ export function RelationsBlock({
           <Button type="submit" size="sm" loading={busy} disabled={!target.trim()}>
             Link
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => setLinking(false)}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setLinking(false)}>
             Cancel
           </Button>
         </form>

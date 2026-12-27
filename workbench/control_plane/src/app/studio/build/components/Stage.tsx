@@ -114,6 +114,14 @@ function Waiting({ line }: { line: string }) {
   );
 }
 
+/**
+ * STU-ART (task 6546). The graphics of the draft, as a key. `manifest_hash` leaves them out, and a frame reads a
+ * picture once, so a new picture mounts the preview again.
+ */
+export function graphicsKey(manifest: unknown): string {
+  return JSON.stringify((manifest as { assets?: unknown } | null | undefined)?.assets ?? null);
+}
+
 function ScreenRun({ screen, door, device, runKey, resetKey, screensOn, onConsole }: {
   screen: IdeScreen; door: TestDoor; device: StageDevice; runKey: number; resetKey: number;
   screensOn: boolean; onConsole: (e: CcConsoleEvent) => void;
@@ -192,11 +200,11 @@ export default function Stage(p: StageProps) {
         ) : null}
         {p.status === null && p.page === null ? <Waiting line={WAITING_LINE} /> : null}
         {p.page === APP_PAGE && !live ? (
-          <PreviewTab key={`${p.runKey}:${test.resetKey}`} testDoor={test.door} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
+          <PreviewTab key={`${p.runKey}:${test.resetKey}:${graphicsKey(p.manifest)}`} testDoor={test.door} manifest={p.manifest} hash={p.hash} filesKey={p.filesKey} pkg={p.pkg} object={p.object} onObject={p.onObject}
             live={p.live} device={p.device} />
         ) : null}
         {screen ? (
-          <ScreenRun screen={screen} door={test.door} device={p.device} runKey={p.runKey} resetKey={test.resetKey}
+          <ScreenRun key={graphicsKey(p.manifest)} screen={screen} door={test.door} device={p.device} runKey={p.runKey} resetKey={test.resetKey}
             screensOn={p.screensOn} onConsole={p.onConsole} />
         ) : null}
       </div>

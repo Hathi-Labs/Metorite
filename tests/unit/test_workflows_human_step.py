@@ -259,7 +259,8 @@ def test_the_assignee_is_checked_before_any_write() -> None:
 
 def test_an_approval_card_never_resumes_a_human_step() -> None:
     src = _src("service.py")
-    assert "AND reason <> 'task'" in src
+    # WB-46b-1 adds `message`: an approval card never answers a chat either.
+    assert "AND reason NOT IN ('task', 'message')" in src
     resume = next(n for n in ast.parse(src).body
                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "resume_run")
     assert "task_done" in {a.arg for a in resume.args.kwonlyargs}
@@ -288,8 +289,10 @@ def test_the_scan_binds_the_org_and_lives_in_the_one_org_loop() -> None:
     # spec gates the settle of a team channel act by its own flags and never
     # by WORKFLOW_UNATTENDED_ORGS (`test_auto_park.py::test_f5_...` holds it).
     # CH-TEAM-2f (task 6333) adds the one loop of `scan_channel_reports`.
-    assert src.count("await _organization_ids()") == 4
-    for name in ("scan_channel_acts", "scan_channel_reports"):
+    # WB-46b-1 (task 6518) adds the one loop of `scan_idle_conversations`. It
+    # only ends runs, so no list gates it.
+    assert src.count("await _organization_ids()") == 5
+    for name in ("scan_channel_acts", "scan_channel_reports", "scan_idle_conversations"):
         channel = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
                        and n.name == name)
         assert (ast.get_source_segment(src, channel) or "").count(

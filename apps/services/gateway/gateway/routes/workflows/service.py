@@ -42,9 +42,9 @@ from typing import Any
 # the scheduler/webhook/event paths (`start_run`, `resume_run`) — and the H2
 # rule for that is LEAVE: a run must not behave differently depending on who
 # happened to trigger it, and inheriting the ambient request tenant is exactly
-# what H4 forbids. They stay on the unbound `get_db()` until H4 threads an
-# explicit tenant (`tenant_session(org_id)` from the workflow row) through the
-# run lifecycle.
+# what H4 forbids. So each one takes the org as an argument and binds it with
+# `_run_session(org)`. With no org it raises `TenantUnbound` (task 566 S4). The
+# exceptions below say where each org comes from.
 #
 # ⚠️ ONE EXCEPTION, and it is done: `_pm_lifecycle_sweeper` (WS-27aa). It
 # opens `_tenant_session(org)` for the sweep — an EXPLICIT tenant from a stored
@@ -59,8 +59,7 @@ from typing import Any
 # through `resume_run(org)`, with the approver's org. A long wait refuses at
 # the start, because the wait scan resumes a run only for a listed org (part
 # (b) below). Since H-328 part (c), each door passes an org (the FIFTH
-# exception below). Only a caller that passes no org keeps the unbound path
-# above.
+# exception below). A caller that passes no org gets `TenantUnbound` (task 566 S4).
 # Fence: `tests/unit/test_workflows_tool_rls_r8.py`.
 #
 # ⚠️ A THIRD EXCEPTION (H-328 part (a), 2026-11-02): the node services. A run
@@ -70,9 +69,8 @@ from typing import Any
 # ambient tenant and never input. ONE EXCEPTION: the approval door opens its
 # read with the approver's `current_tenant()` (`resume_run`). RLS makes that
 # org equal the stored org, and the resumed nodes take the org from the run
-# row. A run with no org keeps the old path. That path is `_run_session(None)`
-# for the module read and the task write, and the unbound owner resolver for
-# the other two. Since part (c), no door starts a run with no org.
+# row. A run with no org raises `TenantUnbound` (task 566 S4). Since part (c),
+# no door starts one.
 #
 # ⚠️ A task write has no member check (`_member_blind_write_nodes`). So
 # `run_published_workflow`, the schedule scan (`scheduler._scan_org`), the
@@ -111,28 +109,41 @@ from typing import Any
 # 420). Fence: `tests/unit/test_workflows_triggers_r8.py`.
 #
 # STU-B2c-2d: the Studio write node (`_studio_writer`). It runs only in a
-# schedule run of an org on all four lists (`WORKFLOW_UNATTENDED_ORGS`,
+# schedule run, or in a run of a record change of an org on
+# `WORKFLOW_STUDIO_WRITE_ORGS` (BRAIN-5b, `record_write.py`). The org is on all
+# four lists (`WORKFLOW_UNATTENDED_ORGS`,
 # `AUTO_PARK_ORGS`, `DECISIONS_ORGS`, `STUDIO_ORGS`), resumed by the decided
 # scan. The org is the run row's, the member is the workflow owner, and the
 # parked decision is re-read in `_tenant_session(org)` before the write.
 # Fence: `tests/unit/test_studio_workflow_write_r8.py`.
 from acb_common.db import TenantUnbound, bind_tenant, release_tenant
-from gateway.routes.workflows import human_step, park, stop_flag, unattended
+from gateway.routes.workflows import conversation as convo
+from gateway.routes.workflows import (
+    human_step,
+    park,
+    record_loss,
+    record_write,
+    stop_flag,
+    unattended,
+)
 from gateway.routes.workflows.core import (
     _get_db,
     _log,
     _tenant_session,
     parse_jsonb,
     publish_workflow_activity,
+    studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import RETIRED_AGENT_MESSAGE, is_retired_agent
 from gateway.routes.workflows.engine.handlers import (
     WAIT_INLINE_MAX_SECONDS,
     NodeExecutionError,
+    NodeRefusedError,
     NodeServices,
     resolve_wait_seconds,
 )
 from gateway.routes.workflows.engine.runner import WORKFLOW_STOPPED, execute_workflow
+from gateway.routes.workflows.engine.safe import RUN_MODE_SAFE, safe_services
 from gateway.routes.workflows.tools import (
     NOTIFY_ACTIVITY,
     NOTIFY_WHATSAPP,
@@ -266,9 +277,7 @@ async def _workflow_billing_member(workflow_id: str) -> str | None:
        and they belong to the workflow's organization. That is the person who
        pressed Run or approved the gate, so the bill names them.
     2. **The workflow's owner.** A schedule has no person, and the owner is
-       the one who set it running. A run with no organization takes its
-       tenant from the same owner (``_workflow_organization``), so the bill
-       and the writes name one organization.
+       the one who set it running.
 
     ⚠️ **Never a request body.** A webhook payload, an event body and a
     ``user_email`` claim all stay out, because the member decides which
@@ -339,8 +348,9 @@ def _refuse_retired_agent(agent: str) -> None:
         raise NodeExecutionError(RETIRED_AGENT_MESSAGE)
 
 
-def _agent_runner(workflow_id: str) -> Any:
-    """The agent node's seam, with this workflow's billing member bound in."""
+def _agent_runner(workflow_id: str, organization_id: str | None) -> Any:
+    """The agent node's seam, with this workflow's billing member and the
+    run's organization bound in."""
 
     async def _run_agent_node(agent: str, message: str, model: str | None) -> str:
         # WFC-5: first, before the billing member read and `run_agent`, so a
@@ -366,6 +376,7 @@ def _agent_runner(workflow_id: str) -> Any:
             # stops a solo chat's bit from reaching the node.
             result = await run_agent(
                 agent, payload, model=model, session_user=member, solo_room=False,
+                organization_id=organization_id,
             )
         except AgentRunError as exc:
             raise NodeExecutionError(f"agent '{agent}' failed: {exc}") from exc
@@ -429,47 +440,6 @@ def _pm_task_updater(workflow_id: str, organization_id: str | None) -> Any:
     return _update
 
 
-async def _workflow_organization(db: Any, workflow_id: str) -> str:
-    """The tenant of a run with no organization, from the workflow's owner.
-
-    ⚠️ **This is the old path (H-328).** A run that carries an organization
-    never comes here. Under FORCE RLS an unbound session cannot read this join.
-    It reads zero rows, so this function raises. Before migration 597 (task
-    4420) a used connection, which holds an empty ``app.tenant_id``, raised
-    ``DBAPIError`` in the policy cast (``invalid input syntax for type uuid:
-    ""``). Now the policy reads that as no tenant too. Either way, that run
-    fails its sweep or notify node. H4 slice 6c deletes this function
-    with its last caller.
-
-    The owner goes through ``app_user``, as
-    `routes/crm/auto_lead._owner_organization` resolves the mailbox owner's.
-
-    Reads on the CALLER's (unbound) session because it is what DECIDES the
-    tenant — the same ordering identity resolution has on the request path.
-    **Raises rather than returning None**: a workflow whose owner has no
-    organization must fail its run loudly, never sweep "the usual" tenant
-    (`saas_multitenancy_handover.md` §5 rule 3 — fail closed, everywhere).
-    """
-    row = (
-        await db.execute(
-            text(
-                "SELECT au.organization_id FROM workflows w "
-                "JOIN app_user au ON lower(au.email) = lower(w.owner_email) "
-                "WHERE w.id = CAST(:wid AS uuid)"
-            ),
-            {"wid": workflow_id},
-        )
-    ).fetchone()
-    org = getattr(row, "organization_id", None) if row is not None else None
-    if not org:
-        raise NodeExecutionError(
-            f"workflow {workflow_id} has no resolvable organization "
-            f"(owner_email -> app_user.organization_id) — an unattended sweep "
-            f"cannot choose a tenant"
-        )
-    return str(org)
-
-
 def _pm_lifecycle_sweeper(workflow_id: str, organization_id: str | None) -> Any:
     """The Projects lifecycle sweep (WS-27z), identity AND tenant bound in.
 
@@ -487,7 +457,7 @@ def _pm_lifecycle_sweeper(workflow_id: str, organization_id: str | None) -> Any:
     is the inheritance H4 forbids.
 
     The tenant is the run's own organization (H-328 part (a)). A run with no
-    organization keeps the old path, :func:`_resolve_workflow_organization`.
+    organization raises :class:`TenantUnbound` (task 566 S4).
     ``tenant_session(org)`` issues ``SET LOCAL app.tenant_id`` for the sweep,
     and commits on clean exit.
     """
@@ -500,7 +470,7 @@ def _pm_lifecycle_sweeper(workflow_id: str, organization_id: str | None) -> Any:
             )
         except Exception as exc:  # pragma: no cover — Projects ships with the gateway
             raise NodeExecutionError("the Projects app is not available") from exc
-        org = organization_id or await _resolve_workflow_organization(workflow_id)
+        org = _require_org(organization_id)
         async with _tenant_session(org) as db:
             return await run_lifecycle_sweep(
                 db,
@@ -511,29 +481,15 @@ def _pm_lifecycle_sweeper(workflow_id: str, organization_id: str | None) -> Any:
     return _sweep
 
 
-async def _resolve_workflow_organization(workflow_id: str) -> str:
-    """:func:`_workflow_organization` on its own unbound resolver session.
-
-    H4: unbound ON PURPOSE — this session's whole job is to decide the
-    tenant, and it writes nothing. Only a run with no organization comes
-    here, from the lifecycle sweep or ``notify.whatsapp``."""
-    resolver = await _get_db()
-    try:
-        return await _workflow_organization(resolver, workflow_id)
-    finally:
-        await resolver.close()
-
-
 async def _workflow_owner(
     workflow_id: str, organization_id: str | None,
 ) -> tuple[str, str]:
     """The tenant and the owner's email of a workflow. **Stored facts.**
 
-    The tenant is the run's own organization. A run with no organization
-    keeps the old path, :func:`_resolve_workflow_organization`. The owner is
-    then read in that tenant's session, so a workflow of another organization
-    has no owner to read. Raises when either is missing."""
-    org = organization_id or await _resolve_workflow_organization(workflow_id)
+    The tenant is the run's own organization. The owner is read in that
+    tenant's session, so a workflow of another organization has no owner to
+    read. Raises when either is missing."""
+    org = _require_org(organization_id)
     async with _tenant_session(org) as db:
         owner = (
             await db.execute(
@@ -603,6 +559,10 @@ def _studio_refusal(
     approval node directly above this node. So a run with no org (an event,
     a webhook or a manual run, H-328 part (c)), a manual or ``api`` run, the
     broker door and the wait scan each refuse here.
+
+    BRAIN-5b: an event run of an org on ``WORKFLOW_STUDIO_WRITE_ORGS`` goes on
+    to :func:`record_write.before_write`, which reads the stored run. So a
+    timer, a form and a webhook that names the source ``studio`` refuse there.
     """
     from acb_common.no_person import no_person_present
     from gateway.routes.studio import flags as studio_flags
@@ -610,7 +570,7 @@ def _studio_refusal(
 
     if not org:
         return STUDIO_NO_ORG
-    if trigger_kind != "schedule":
+    if trigger_kind != "schedule" and not (trigger_kind == "event" and studio_write_on(org)):
         return STUDIO_NOT_SCHEDULED
     if not no_person_present():
         return STUDIO_UNMARKED
@@ -655,6 +615,11 @@ def _studio_writer(
     before the write, so a second call in this execution refuses. A replay
     never calls the seam, because the runner passes a stored ``ok`` output
     through (``precomputed``).
+
+    BRAIN-5b: a run of a record change passes the same steps. Then
+    ``record_write.before_write`` adds the version that the card named and the
+    checks that run in the transaction of the write. Its refusals use the plain
+    words of ``record_write.words``, and the run ends ``cancelled``.
     """
     spent: set[str] = set()
 
@@ -667,7 +632,14 @@ def _studio_writer(
             refused = STUDIO_SPENT
         if refused is None and parked is not None:
             spent.add(parked.gate)
-            _, owner = await _workflow_owner(workflow_id, org)
+            try:
+                _, owner = await _workflow_owner(workflow_id, org)
+            except NodeExecutionError:
+                if trigger_kind != "event":
+                    raise
+                # BRAIN-5b: the workflow was deleted after the card.
+                raise NodeRefusedError(
+                    record_write.words(record_write.WORKFLOW_GONE)) from None
             async with _tenant_session(org) as db:
                 digest = await park.approved_write_digest(
                     db, organization_id=org, owner=owner, decision_id=parked.decision_id,
@@ -675,8 +647,20 @@ def _studio_writer(
                 )
             if digest is None:
                 refused = STUDIO_NOT_APPROVED
+        # BRAIN-5b: past `_studio_refusal`, an event run has its org on the flag.
+        change = trigger_kind == "event" and refused != STUDIO_NOT_SCHEDULED
+        extra: dict[str, Any] = {}
+        if change and refused is None and parked is not None:
+            refused, extra = await record_write.before_write(
+                org=org, run_id=run_id, workflow_id=workflow_id, node_id=node_id,
+                serialized=serialized or {}, owner=owner, decision_id=parked.decision_id,
+                pause_id=parked.pause_id)
         if refused is not None or parked is None:
             _log.warning("workflows.studio_write_refused", run_id=run_id, reason=refused)
+            if change:
+                if refused == STUDIO_FLAG_OFF:
+                    refused = record_write.flag_refusal(org) or refused
+                raise NodeRefusedError(record_write.words(refused))
             raise NodeExecutionError(f"the Studio write did not run ({refused})")
         pinned = _pinned_config(serialized or {}, node_id)
         token = bind_tenant(org)
@@ -686,10 +670,14 @@ def _studio_writer(
                 package_id=str(pinned.get("package_id") or ""),
                 action=str(pinned.get("action") or ""), data=pinned.get("data"),
                 record_id=pinned.get("record_id"), run_id=run_id, node_id=node_id,
-                expected_digest=digest, decision_id=parked.decision_id,
+                expected_digest=digest, decision_id=parked.decision_id, **extra,
             )
         finally:
             release_tenant(token)
+        if change and not result.get("ok"):
+            code = str(result.get("code") or result.get("outcome") or "")
+            error = NodeRefusedError if record_write.is_refusal(code) else NodeExecutionError
+            raise error(record_write.words(code, result.get("field")))
         if result.get("code") == park.RECORD_GONE:
             # WFC-4a-2b-2: the record went after the park. Plain words.
             raise NodeExecutionError(_RECORD_GONE_ERROR)
@@ -791,13 +779,15 @@ def build_node_services(
     parked: ParkedApproval | None = None,
     test_run: bool = False,
     levels: dict[str, Any] | None = None,
+    conversation: bool = False,
 ) -> NodeServices:
     """The node seams of one run, bound to the run's organization.
 
     *organization_id* has no default, so a call site that forgets it fails at
     once. The value comes from the run (:func:`_execute_run`), never from the
     ambient tenant or from node input. ``None`` means that the run carries no
-    organization, so it keeps the old path until H4 slice 6c.
+    organization. Then the module read, the task write, the sweep and
+    ``notify.whatsapp`` raise :class:`TenantUnbound` (task 566 S4).
 
     The module node reads ``organization_id`` too: ``run_module_code`` runs
     the code of a module only for an org on ``MODULE_RUN_ORGS``, and never
@@ -818,7 +808,7 @@ def build_node_services(
     that the stored level cleared, and its default clears none.
     """
     return NodeServices(
-        run_agent=_agent_runner(workflow_id),
+        run_agent=_agent_runner(workflow_id, organization_id),
         run_tool=_tool_runner(workflow_id, organization_id),
         get_module_code=_module_code_reader(organization_id),
         actor=actor,
@@ -833,6 +823,7 @@ def build_node_services(
             serialized=serialized, parked=parked, test_run=test_run, levels=levels,
         ),
         organization_id=organization_id,
+        conversation=conversation,
         is_stopped=_workflow_stop_reader(workflow_id, organization_id, test_run=test_run),
     )
 
@@ -852,23 +843,11 @@ async def _run_session(organization_id: str | None) -> Any:
     is never inherited from the ambient context, which is what H4 forbids.
     The one exception is the read at the approval door (:func:`resume_run`).
 
-    A run with no organization keeps the unbound ``_get_db()`` (the H4 note at
-    the top of this module). Under FORCE RLS that read finds no row, on a fresh
-    connection and, since migration 597 (task 4420), on a used one too. Before
-    597 a used one raised ``DBAPIError`` (``invalid input syntax for type uuid:
-    ""``). That write fails on both. Since H-328 part (c), each
-    door passes an org, so no door reaches this path.
+    A step with no organization raises :class:`TenantUnbound`, so it reads and
+    writes nothing (task 566 S4). Each door passes an org since H-328 part (c).
     """
-    if organization_id:
-        async with _tenant_session(organization_id) as db:
-            yield db
-        return
-    db = await _get_db()
-    try:
+    async with _tenant_session(_require_org(organization_id)) as db:
         yield db
-        await db.commit()
-    finally:
-        await db.close()
 
 
 def _long_wait_nodes(serialized: dict[str, Any]) -> list[str]:
@@ -953,16 +932,17 @@ def _model_nodes(serialized: dict[str, Any]) -> list[str]:
 
 
 def _require_org(organization_id: str | None) -> str:
-    """The explicit org of an F13 entry point, or :class:`TenantUnbound`.
+    """The explicit org of an F13 entry point or of a run, or
+    :class:`TenantUnbound`.
 
     ``_tenant_session`` falls back to the ambient tenant when it gets no
-    argument. These entry points must name the org, so an empty value
-    refuses here and never reaches that fallback.
+    argument. A run must name its org, so an empty value refuses here and
+    never reaches that fallback.
     """
     org = str(organization_id or "").strip()
     if not org:
         raise TenantUnbound(
-            "a workflow agent tool needs the run's organization — none was "
+            "a workflow run needs its organization — none was "
             "passed, so nothing is read and nothing runs"
         )
     return org
@@ -1019,6 +999,10 @@ def _record_link(package_id: str | None, record_id: str | None) -> tuple[str | N
     return out[0], out[1]
 
 
+_LIVE_KEY_SQL = """SELECT id FROM workflow_runs WHERE conversation_key = :ck
+   AND status IN ('queued', 'running', 'paused')"""
+
+
 async def start_run(
     *,
     workflow_id: str,
@@ -1035,6 +1019,8 @@ async def start_run(
     package_id: str | None = None,
     record_id: str | None = None,
     change_id: int | None = None,
+    conversation: convo.Conversation | None = None,
+    run_mode: str | None = None,
 ) -> str:
     """Create the run row + hub entry and launch the supervised task.
 
@@ -1072,6 +1058,14 @@ async def start_run(
     *change_id* is the history row of the write that caused the run (fix
     round 3), from the same two callers: the door's write, or the last row
     that the timer scan read. It needs the record link.
+
+    *conversation* is the key and the idle time of a WhatsApp conversation
+    (WB-46b-1). Only ``triggers.dispatch_event`` passes it, for the source
+    ``whatsapp``. A second start with a live key writes no row and raises
+    :class:`ConversationBusy`.
+
+    *run_mode* is ``RUN_MODE_SAFE`` for a safe test (FO-61a), and only
+    ``safe_test.py`` passes it. Its run gets no seam that acts.
     """
     global _ACTIVE_TOTAL
     link_package, link_record = _record_link(package_id, record_id)
@@ -1081,7 +1075,9 @@ async def start_run(
     # does not open, and for a Test of the draft.
     from gateway.routes.workflows import channel_post
 
-    refused_post = channel_post.run_refusal(serialized, organization_id, test_run=test_run)
+    # A safe test never runs the post, so the gate does not apply (FO-61a).
+    refused_post = None if run_mode == RUN_MODE_SAFE else channel_post.run_refusal(
+        serialized, organization_id, test_run=test_run)
     if refused_post is not None:
         raise ChannelPostRefused(channel_post.refusal_words(refused_post))
     if _ACTIVE_TOTAL >= MAX_CONCURRENT_RUNS:
@@ -1096,11 +1092,11 @@ async def start_run(
                 """INSERT INTO workflow_runs
                    (id, workflow_id, workflow_name, version, trigger_kind,
                     trigger_payload, status, started_by, delivery_key,
-                    package_id, record_id, change_id)
+                    package_id, record_id, change_id, conversation_key, run_mode)
                    VALUES (:id, :wid, :name, :v, :tk,
                            :tp ::jsonb, 'running', :by, :dk,
                            CAST(:pkg AS uuid), CAST(:rec AS uuid),
-                           CAST(:chg AS bigint))
+                           CAST(:chg AS bigint), :ck, :mode)
                    ON CONFLICT DO NOTHING
                    RETURNING id"""
             ),
@@ -1116,12 +1112,15 @@ async def start_run(
                 "pkg": link_package,
                 "rec": link_record,
                 "chg": link_change,
+                "ck": conversation.key if conversation else None,
+                "mode": run_mode,
             },
         )
-        # Only a set key can conflict: the partial unique index of migration
-        # 420 skips NULL, and the id is a new UUID. So a run with no key
-        # never reads the result.
-        if delivery_key is not None and result.fetchone() is None:
+        # Only a set key can conflict: the partial unique indexes of the
+        # migrations 420 and 816 skip NULL, and the id is a new UUID. So a run
+        # with no key never reads the result.
+        keyed = delivery_key is not None or conversation is not None
+        if keyed and result.fetchone() is None:
             # The index refused the row, so this is a replayed delivery.
             first = (
                 await db.execute(
@@ -1132,9 +1131,13 @@ async def start_run(
                     {"wid": workflow_id, "dk": delivery_key},
                 )
             ).fetchone()
-            if first is None:  # pragma: no cover - the conflict names a row
-                raise RunRejected("the run row was not written — retry shortly")
-            raise DuplicateDelivery(str(first.id))
+            if first is not None:
+                raise DuplicateDelivery(str(first.id))
+            if conversation is not None:
+                live = (await db.execute(text(_LIVE_KEY_SQL), {"ck": conversation.key})).fetchone()
+                raise ConversationBusy("" if live is None else str(live.id))
+            # pragma: no cover - the conflict names a row
+            raise RunRejected("the run row was not written — retry shortly")
 
     _HUBS[run_id] = RunHub()
     _ACTIVE_TOTAL += 1
@@ -1151,6 +1154,8 @@ async def start_run(
             trigger_kind=trigger_kind,
             organization_id=organization_id,
             test_run=test_run,
+            conversation=conversation,
+            run_mode=run_mode,
         ),
         name=f"workflow-run:{run_id}",
     )
@@ -1165,6 +1170,15 @@ class ChannelPostRefused(RunRejected):
     """A run with a channel post that its org may not run (CH-TEAM-2b
     decision 7). A door that catches :class:`RunRejected` refuses it too. The
     message is the plain words of ``channel_post.refusal_words``."""
+
+
+class ConversationBusy(RunRejected):
+    """A run of this conversation key is live (WB-46b-1). No row was written.
+    ``run_id`` is that run, or "" when it ended in the meantime."""
+
+    def __init__(self, run_id: str) -> None:
+        super().__init__("a run of this conversation is live")
+        self.run_id = run_id
 
 
 class DuplicateDelivery(Exception):
@@ -1187,8 +1201,13 @@ async def record_skipped_run(
     trigger_payload: dict[str, Any],
     reason: str,
     organization_id: str | None = None,
+    delivery_key: str | None = None,
 ) -> str | None:
     """Write a terminal run row for a trigger that fired but could not run.
+
+    *delivery_key* is the key of the record change that got no run (BRAIN-5f-3a,
+    ``record_loss.key``). A second row with that key is not written, and the
+    answer is ``None``.
 
     *organization_id* binds the write (:func:`_run_session`). The scan passes
     the org of the workflow row. An org that is not on the allowlist writes
@@ -1213,13 +1232,15 @@ async def record_skipped_run(
     run_id = str(uuid.uuid4())
     try:
         async with _run_session(organization_id) as db:
-            await db.execute(
+            result = await db.execute(
                 text(
                     """INSERT INTO workflow_runs
                        (id, workflow_id, workflow_name, version, trigger_kind,
-                        trigger_payload, status, error, started_by, finished_at)
+                        trigger_payload, status, error, started_by, finished_at,
+                        delivery_key)
                        VALUES (:id, :wid, :name, :v, :tk, :tp ::jsonb,
-                               'cancelled', :err, 'scheduler', now())"""
+                               'cancelled', :err, 'scheduler', now(), :dk)
+                       ON CONFLICT DO NOTHING RETURNING id"""
                 ),
                 {
                     "id": run_id,
@@ -1229,8 +1250,11 @@ async def record_skipped_run(
                     "tk": trigger_kind,
                     "tp": json.dumps(trigger_payload, default=str),
                     "err": reason[:500],
+                    "dk": delivery_key,
                 },
             )
+            if delivery_key is not None and result.fetchone() is None:
+                return None
     except Exception as exc:  # pragma: no cover - best effort bookkeeping
         _log.warning(
             "workflows.skipped_run_persist_failed",
@@ -1276,6 +1300,9 @@ async def _execute_run(
     parked: ParkedApproval | None = None,
     done_human_steps: dict[str, str] | None = None,
     test_run: bool = False,
+    conversation: convo.Conversation | None = None,
+    received_messages: dict[str, dict[str, str]] | None = None,
+    run_mode: str | None = None,
 ) -> None:
     global _ACTIVE_TOTAL
     actor = f"workflow:{workflow_name or workflow_id}"
@@ -1314,8 +1341,12 @@ async def _execute_run(
     # An elapsed wait has no person present either, whatever the kind: the wait
     # scan resumes it, and nobody decides anything (H-328 part (b)). The wait
     # comes from the `reason` of the stored pause row (`resume_run`).
-    # A done human step is the same: the task scan resumes it (STU-E4).
-    if trigger_kind in UNATTENDED_TRIGGERS or elapsed_waits or done_human_steps:
+    # A done human step is the same: the task scan resumes it (STU-E4). So is
+    # a message: a contact outside the org sends it (WB-46b-1).
+    if (
+        trigger_kind in UNATTENDED_TRIGGERS
+        or elapsed_waits or done_human_steps or received_messages
+    ):
         member_scope.enter_context(no_person_scope())
     billing_member = await _workflow_billing_member(workflow_id)
     if billing_member:
@@ -1339,10 +1370,12 @@ async def _execute_run(
         outcome = await execute_workflow(
             serialized,
             trigger_payload,
-            build_node_services(
+            safe_services(actor, organization_id)
+            if run_mode == RUN_MODE_SAFE
+            else build_node_services(
                 actor, workflow_id, organization_id, run_id=run_id,
                 trigger_kind=trigger_kind, serialized=serialized, parked=parked,
-                test_run=test_run, levels=levels,
+                test_run=test_run, levels=levels, conversation=conversation is not None,
             ),
             variables=variables,
             emit=emit,
@@ -1350,8 +1383,24 @@ async def _execute_run(
             resolved_approvals=approvals,
             elapsed_waits=elapsed_waits,
             done_human_steps=done_human_steps,
+            received_messages=received_messages,
         )
         status, error = outcome.status, outcome.error
+        first = outcome.paused_nodes[0] if status == "paused" and outcome.paused_nodes else ""
+        if conversation and organization_id and convo.is_message_node(serialized, first):
+            # WB-46b-1: one transaction writes the pause and the status. No
+            # proposal and no decision: the next message resumes the run.
+            status, error = await convo.hold(
+                organization_id=organization_id, run_id=run_id, node_id=first,
+                conversation=conversation, outcome=outcome,
+                snapshot=_pause_snapshot(
+                    serialized=serialized, trigger_payload=trigger_payload,
+                    variables=variables, workflow_id=workflow_id,
+                    workflow_name=workflow_name, started_by=started_by,
+                    action_id=None, resume_at=None,
+                ),
+            )
+            return
         await _finish_run(
             run_id,
             status=status,
@@ -1360,6 +1409,7 @@ async def _execute_run(
             node_results=outcome.node_results,
             outputs=outcome.outputs,
             organization_id=organization_id,
+            only_running=conversation is not None,
         )
         if status == "paused" and outcome.paused_nodes:
             node_id = outcome.paused_nodes[0]
@@ -1375,6 +1425,8 @@ async def _execute_run(
                 resume_at=outcome.wait_until.get(node_id),
                 organization_id=organization_id,
                 test_run=test_run,
+                conversation=conversation,
+                trigger_kind=trigger_kind,
             )
             if held is not None:
                 # A refused hold ended the run `failed` in the row. The hub, the
@@ -1391,6 +1443,7 @@ async def _execute_run(
             node_results={},
             outputs=[],
             organization_id=organization_id,
+            only_running=conversation is not None,
         )
     finally:
         _ACTIVE_TOTAL = max(0, _ACTIVE_TOTAL - 1)
@@ -1454,7 +1507,12 @@ async def _finish_run(
     node_results: dict[str, Any],
     outputs: list[Any],
     organization_id: str | None = None,
+    only_running: bool = False,
 ) -> None:
+    """Write the end, or the pause, of a run. *only_running* (a conversation,
+    WB-46b-1) writes nothing when the scan already ended the run, so a late
+    write never takes its key again."""
+    guard = " AND status = 'running'" if only_running else ""
     try:
         async with _run_session(organization_id) as db:
             # A paused run has not finished — finished_at stays NULL until
@@ -1468,7 +1526,7 @@ async def _finish_run(
                          node_results = :node_results ::jsonb,
                          output = :output ::jsonb,
                          finished_at = {finished}
-                       WHERE id = :id"""
+                       WHERE id = :id{guard}"""
                 ),
                 {
                     "id": run_id,
@@ -1510,6 +1568,11 @@ async def reconcile_orphaned_runs() -> int:
     covers only listed orgs, because a ``failed`` unattended row counts toward
     the auto-disable streak, and ``runs.py`` still patches an orphan lazily on
     each read for every other org.
+
+    BRAIN-5b: for an org on ``WORKFLOW_STUDIO_WRITE_ORGS``, a run that died
+    between the yes of its owner and the write goes back on its card first
+    (``record_write.repark_unwritten``). It is then ``paused``, so the sweep
+    leaves it alone.
     """
     if os.getenv("WORKFLOW_SCHEDULER_ENABLED", "").strip().lower() in {
         "0", "false", "no", "off",
@@ -1527,6 +1590,7 @@ async def reconcile_orphaned_runs() -> int:
             continue
         try:
             async with _run_session(org) as db:
+                await record_write.repark_unwritten(db, org)
                 result = await db.execute(
                     text(
                         """UPDATE workflow_runs SET
@@ -1560,7 +1624,7 @@ async def evaluate_automation_health(
     *organization_id* is the org of the run row (H-328 part (b)). The read and
     the disable bind it with :func:`_run_session`. An org that is not on the
     allowlist counts nothing and disables nothing, so a workflow of an unlisted
-    org never auto-disables. A run with no org keeps the old unbound path.
+    org never auto-disables. A run with no org counts nothing.
 
     Spec R2 asks for a "disabled-on-repeated-failure policy with notification"
     because a published workflow keeps firing on its schedule long after the
@@ -1671,6 +1735,8 @@ async def _hold_at_gate(
     resume_at: float | None = None,
     organization_id: str | None = None,
     test_run: bool = False,
+    conversation: convo.Conversation | None = None,
+    trigger_kind: str = "schedule",
 ) -> tuple[str, str | None] | None:
     """Persist the pause; for an APPROVAL gate, also file the inbox proposal.
 
@@ -1694,19 +1760,31 @@ async def _hold_at_gate(
     ⚠️ **A gate above a channel post (CH-TEAM-2b decision 1)** always parks
     for the owner (:func:`_park_channel_post`), attended or not. It never
     takes the broker door, and a refusal fails the run with no card.
+
+    ⚠️ **A gate above a Studio write (BRAIN-5b).** With the org on
+    ``WORKFLOW_STUDIO_WRITE_ORGS``, each run but a schedule run goes to
+    ``record_write.hold``. It parks a run of a record change for the owner, and
+    it ends each other run with plain words. It never takes the broker door.
     """
     from gateway.routes.workflows import channel_post
+
+    def snapshot_with(action_id: str | None = None) -> dict[str, Any]:
+        stored = _pause_snapshot(
+            serialized=serialized, trigger_payload=trigger_payload,
+            variables=variables, workflow_id=workflow_id,
+            workflow_name=workflow_name, started_by=started_by,
+            action_id=action_id, resume_at=resume_at,
+        )
+        if conversation is not None:
+            # WB-46b-1: a later wait for a message keeps the idle time.
+            stored[convo.IDLE_FIELD] = conversation.idle_minutes
+        return stored
 
     if resume_at is None and channel_post.post_below(serialized, node_id) is not None:
         return await _park_channel_post(
             run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
             node_id=node_id, serialized=serialized,
-            snapshot=_pause_snapshot(
-                serialized=serialized, trigger_payload=trigger_payload,
-                variables=variables, workflow_id=workflow_id,
-                workflow_name=workflow_name, started_by=started_by,
-                action_id=None, resume_at=None,
-            ),
+            snapshot=snapshot_with(),
             organization_id=organization_id, test_run=test_run,
         )
     node_label = next(
@@ -1723,31 +1801,33 @@ async def _hold_at_gate(
         return await _hold_at_human_step(
             run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
             node_id=node_id,
-            snapshot=_pause_snapshot(
-                serialized=serialized, trigger_payload=trigger_payload,
-                variables=variables, workflow_id=workflow_id,
-                workflow_name=workflow_name, started_by=started_by,
-                action_id=None, resume_at=None,
-            ),
+            snapshot=snapshot_with(),
             organization_id=organization_id,
         )
     is_wait = resume_at is not None
+    if (not is_wait and trigger_kind == "schedule"
+            and (ended := record_write.schedule_refusal(serialized, node_id)) is not None):
+        await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0])
+        return ended
+    if (not is_wait and trigger_kind != "schedule" and studio_write_on(organization_id)
+            and record_write.gate_is_for_write(serialized, node_id)):
+        ended = await record_write.hold(
+            run_id=run_id, workflow_id=workflow_id, workflow_name=workflow_name,
+            node_id=node_id, node_label=node_label, serialized=serialized,
+            snapshot=snapshot_with(), organization_id=organization_id,
+            owner_of=_workflow_owner, session=_run_session,
+        )
+        if ended is not None:
+            await _fail_paused_run(run_id, organization_id, ended[1], status=ended[0],
+                                   lost=record_loss.at_gate(ended[1]))
+        return ended
     if not is_wait and await _park_with_decision(
         run_id=run_id,
         workflow_id=workflow_id,
         workflow_name=workflow_name,
         node_id=node_id,
         node_label=node_label,
-        snapshot=_pause_snapshot(
-            serialized=serialized,
-            trigger_payload=trigger_payload,
-            variables=variables,
-            workflow_id=workflow_id,
-            workflow_name=workflow_name,
-            started_by=started_by,
-            action_id=None,
-            resume_at=None,
-        ),
+        snapshot=snapshot_with(),
         organization_id=organization_id,
     ):
         return
@@ -1789,16 +1869,7 @@ async def _hold_at_gate(
                     "node_id": node_id,
                     "reason": "wait" if is_wait else "approval",
                     "snapshot": json.dumps(
-                        _pause_snapshot(
-                            serialized=serialized,
-                            trigger_payload=trigger_payload,
-                            variables=variables,
-                            workflow_id=workflow_id,
-                            workflow_name=workflow_name,
-                            started_by=started_by,
-                            action_id=action_id,
-                            resume_at=resume_at,
-                        ),
+                        snapshot_with(action_id),
                         default=str,
                     ),
                 },
@@ -1915,17 +1986,24 @@ async def _end_skipped_run(
         _log.warning("workflows.paused_skip_failed", run_id=run_id, error=str(exc)[:160])
 
 
-async def _fail_paused_run(run_id: str, organization_id: str | None, error: str) -> None:
-    """End a paused run as ``failed`` with a plain *error* (STU-E4). The guard
-    on ``paused`` changes no other state."""
+async def _fail_paused_run(
+    run_id: str, organization_id: str | None, error: str, *, status: str = "failed",
+    lost: str | None = None,
+) -> None:
+    """End a paused run as ``failed`` with a plain *error* (STU-E4), or as
+    ``cancelled`` when the platform skipped it (*status*, BRAIN-5b). The guard
+    on ``paused`` changes no other state. *lost* is the reason for the owner when
+    a record change met a condition (``record_loss``). Each other run ignores it."""
+    mark = "" if lost is None else record_loss.MARK
     try:
         async with _run_session(organization_id) as db:
             await db.execute(
                 text(
-                    "UPDATE workflow_runs SET status = 'failed', error = :error, "
+                    f"UPDATE workflow_runs r SET status = :status, error = :error{mark}, "
                     "finished_at = now() WHERE id = CAST(:id AS uuid) AND status = 'paused'"
                 ),
-                {"id": run_id, "error": error[:500]},
+                {"id": run_id, "error": error[:500], "status": status,
+                 **({"lost": lost} if mark else {})},
             )
     except Exception as exc:  # pragma: no cover - best effort persistence
         _log.warning("workflows.paused_fail_failed", run_id=run_id, error=str(exc)[:160])
@@ -2139,6 +2217,7 @@ async def resume_run(
     pause_id: str | None = None,
     decided: bool = False,
     task_done: bool = False,
+    message: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Resume a paused run: replay completed nodes from stored outputs and
     let the gate node through.
@@ -2199,6 +2278,11 @@ async def resume_run(
     pause as ``rejected``. No executor starts. The rejected pause is settled,
     so no scan tries it again. A disable that lands after the claim is caught
     by the engine check at the first node that is not replayed.
+
+    ⚠️ **Only a message resumes a ``message`` pause** (WB-46b-1). *message*
+    holds the four ids of the message, and it needs *pause_id*. A pause of any
+    other reason refuses *message*. The ids become the output of the node and
+    the variable ``channel_message``.
     """
     global _ACTIVE_TOTAL
     from acb_common.no_person import no_person_present, no_person_refusal
@@ -2235,9 +2319,10 @@ async def resume_run(
                     text(
                         "SELECT * FROM workflow_run_pauses "
                         "WHERE run_id = :id AND status = 'pending' "
-                        # A human step pause (STU-E4) is never the "newest
-                        # pending pause" of an approval card.
-                        "AND reason <> 'task' "
+                        # A human step pause (STU-E4) and a wait for a message
+                        # (WB-46b-1) are never the "newest pending pause" of
+                        # an approval card.
+                        "AND reason NOT IN ('task', 'message') "
                         "ORDER BY created_at DESC LIMIT 1"
                     ),
                     {"id": run_id},
@@ -2250,6 +2335,11 @@ async def resume_run(
         task_id = human_step.task_id_of(snapshot) if is_task else None
         if is_task != task_done or (is_task and task_id is None):
             # Only the task scan resumes a human step, and it resumes nothing else.
+            return {"ok": False, "error": f"run {run_id} has no pending pause"}
+        is_message = str(getattr(pause, "reason", "") or "") == convo.REASON
+        ids = convo.message_ids(message)
+        if is_message != (message is not None) or (is_message and (ids is None or not pause_id)):
+            # Only the next message resumes a conversation, and it resumes nothing else.
             return {"ok": False, "error": f"run {run_id} has no pending pause"}
         serialized = snapshot.get("serialized") or {}
         node_results = parse_jsonb(run.node_results, {}) or {}
@@ -2345,18 +2435,23 @@ async def resume_run(
             workflow_name=workflow_name,
             serialized=serialized,
             trigger_payload=snapshot.get("trigger_payload") or {},
-            variables=snapshot.get("variables") or {},
+            variables={
+                **(snapshot.get("variables") or {}),
+                **({convo.VARIABLE: ids} if is_message else {}),
+            },
             started_by=resumed_by,
             # The gate was crossed, but the run still belongs to whatever
             # triggered it — a scheduled run that fails after its approval
             # counts toward the health streak like any other.
             trigger_kind=str(getattr(run, "trigger_kind", "manual") or "manual"),
             precomputed=precomputed,
-            resolved_approvals=set() if (is_wait or is_task) else {gate_node},
+            resolved_approvals=set() if (is_wait or is_task or is_message) else {gate_node},
             elapsed_waits={gate_node} if is_wait else set(),
             organization_id=str(run_org) if run_org else None,
             parked=parked,
             done_human_steps={gate_node: task_id} if is_task and task_id else None,
+            conversation=convo.of_resume(run, snapshot),
+            received_messages={gate_node: ids} if is_message and ids else None,
         ),
         name=f"workflow-resume:{run_id}",
     )
@@ -2505,9 +2600,13 @@ async def run_summary(
         row = (
             await db.execute(
                 text(
-                    "SELECT id, workflow_id, version, status, error, output, "
-                    "workflow_name, started_by, trigger_payload, organization_id, "
-                    "package_id FROM workflow_runs WHERE id = :id"
+                    "SELECT r.id, r.workflow_id, r.version, r.status, r.error, r.output, "
+                    "r.workflow_name, r.started_by, r.trigger_kind, r.run_mode, "
+                    "r.trigger_payload, r.organization_id, r.package_id, "
+                    "(SELECT p.reason FROM workflow_run_pauses p "
+                    " WHERE p.run_id = r.id AND p.status = 'pending' "
+                    " ORDER BY p.created_at DESC LIMIT 1) AS waits_for "
+                    "FROM workflow_runs r WHERE r.id = :id"
                 ),
                 {"id": run_id},
             )
@@ -2529,4 +2628,5 @@ async def run_summary(
         "error": row.error,
         "output": shown,
         **({"hidden": True} if shown != output else {}),
+        **({"waits_for": row.waits_for} if status == "paused" else {}),
     }

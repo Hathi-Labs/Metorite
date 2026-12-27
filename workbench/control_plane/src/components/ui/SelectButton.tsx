@@ -567,7 +567,7 @@ function OptionRow({
       {option.description ? (
         <span className="min-w-0 flex-1 pr-px">
           <span className="block truncate">{option.label}</span>
-          <span className="block max-w-[16rem] whitespace-normal text-[11px] text-muted-foreground">
+          <span className="block max-w-[16rem] whitespace-normal [overflow-wrap:anywhere] text-[11px] text-muted-foreground">
             {option.description}
           </span>
         </span>

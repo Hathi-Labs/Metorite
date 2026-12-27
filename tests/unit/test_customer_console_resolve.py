@@ -140,6 +140,8 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     "/orgs/provision": "provision",
     "/registry/seats": "seat_admin",
     "/registry/seats/release": "seat_admin",
+    "/registry/seats/tier": "seat_admin",
+    "/registry/seats/tier/cancel": "seat_admin",
     # WS-31 CP-2h slice 1, 2026-08-24 — the D-SEAT-4 seat READ, on the SAME
     # capability as the two writes above. Deliberately not a fifth capability:
     # the Seats tab is an admin surface, so "may read the grid and the roster"
@@ -188,6 +190,9 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # 2026-09-23, CP-13a — the fifth serving door (§6A.14). It takes
     # `ServingCaller`, so a `{resolve}` key meets the same 403.
     "/v1/decide": "serve",
+    # 2026-12-26, task 6836 — "may this organization use AI now?". It takes
+    # `ServingCaller`, so a `{resolve}` key meets the same 403.
+    "/v1/ai/allowed": "serve",
     # 2026-10-17, CP-EMB — the sixth serving door (§6A.16). It takes
     # `ServingCaller` too, so a `{resolve}` key meets the same 403.
     "/v1/embeddings": "serve",
@@ -1195,10 +1200,11 @@ class TestSeatSemantics:
         detail = r.json()["detail"]
         assert detail["reason"] == "seat_cap_exceeded"
         assert set(detail["buy_more"]) == {
-            "plan_slug", "purchased", "assigned",
+            "plan_slug", "plan_name", "purchased", "assigned",
             "additional_seats_required", "price_inr",
         }
         assert detail["buy_more"]["additional_seats_required"] == 1
+        assert detail["buy_more"]["plan_name"] == "Standard"
         # The Core seat's catalog price, so the upsell quotes what the next seat
         # actually costs. ₹500 since D49 / migration 008 — it was ₹600 under
         # D23's package ladder, and this literal is the anchor that made the

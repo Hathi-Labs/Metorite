@@ -9,6 +9,7 @@ once from the gateway lifespan, before background sync starts.
 from __future__ import annotations
 
 import functools
+from datetime import datetime
 from typing import Any
 
 from acb_common.db import mark_background, release_background
@@ -311,7 +312,9 @@ async def bump_my_day_owner(account_id: str) -> None:
     await cache.bump_member(org, await mailbox_owner(account_id))
 
 
-async def learn_label_changes(account_id: str, changes: list) -> None:
+async def learn_label_changes(
+    account_id: str, changes: list, started_at: datetime | None = None,
+) -> None:
     """Post-sync hook: learn FROM-classification patterns from the manual label
     changes the scheduler captured during persist (``(message, old_categories)``
     pairs). Runs the SAME orchestration the manual-sync route uses, so the
@@ -320,13 +323,14 @@ async def learn_label_changes(account_id: str, changes: list) -> None:
 
     EM-T1b-1: the orchestration opens its own ``tenant_session()`` for the
     pattern writes, so it reads the organization the sync loop bound.
+    *started_at* is the start of the sync, by the database clock (task 6501).
     """
     from gateway.routes.email.transport.sync import (
         learn_from_label_change_events,
     )
 
     try:
-        await learn_from_label_change_events(account_id, changes)
+        await learn_from_label_change_events(account_id, changes, started_at)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.label_learn_hook_failed", account_id=account_id,
                      error=str(exc)[:200])
@@ -382,6 +386,7 @@ def register_email_post_sync_hooks() -> None:
         _maybe_send_follow_up_reminders,
     )
     from gateway.routes.email.automation.insights_job import extract_insights
+    from gateway.routes.email.automation.label_sweep import push_again
     from gateway.routes.email.digest import _maybe_send_digest
     from gateway.routes.email.transport.attachment_texts import queue_new_mail
     from gateway.routes.email.transport.imap_inline_files import fill_old_mail
@@ -397,6 +402,9 @@ def register_email_post_sync_hooks() -> None:
         # Follow-up reminders return a small stats dict; the scheduler runs it
         # fire-and-forget, so drop the return to match the hook's () -> None shape.
         await _maybe_send_follow_up_reminders(account_id)
+        # Task 6501: after the scan and its heal of held threads, so the labels
+        # in the app are settled. It reads nothing with its flag off.
+        await push_again(account_id)
 
     # H-152: the three hooks that call a model run as the mailbox owner.
     # `process_new_mail` carries its own decorator, because the manual-sync

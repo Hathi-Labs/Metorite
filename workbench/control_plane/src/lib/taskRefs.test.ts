@@ -475,33 +475,51 @@ describe("the shared Markdown cases, through the card's own pipeline", () => {
 describe("the root store", () => {
   it("asks the refs read with the root, and the app's store asks without", () => {
     expect(refsUrl([12, 13])).toBe("/api/projects/search/refs?numbers=12,13");
-    expect(refsUrl([12], "aaaaaaaa-0000-4000-8000-000000000001")).toBe(
+    expect(refsUrl([12], { root: "aaaaaaaa-0000-4000-8000-000000000001" })).toBe(
       "/api/projects/search/refs?numbers=12&root=aaaaaaaa-0000-4000-8000-000000000001",
+    );
+    expect(refsUrl([12], { task: "cccccccc-0000-4000-8000-000000000003" })).toBe(
+      "/api/projects/search/refs?numbers=12&task=cccccccc-0000-4000-8000-000000000003",
     );
   });
 
-  it("is one store per root, and the app's store when there is no root", () => {
+  it("is one store per root, whichever task asks", () => {
     const root = "aaaaaaaa-0000-4000-8000-000000000001";
-    expect(taskRefResolverFor(root)).toBe(taskRefResolverFor(root));
-    expect(taskRefResolverFor(root)).not.toBe(taskRefResolver);
-    expect(taskRefResolverFor(null)).toBe(taskRefResolver);
-    expect(taskRefResolverFor("")).toBe(taskRefResolver);
+    expect(taskRefResolverFor(root, "t1")).toBe(taskRefResolverFor(root, "t2"));
+    expect(taskRefResolverFor(root, "t1")).not.toBe(taskRefResolver);
   });
 
-  it("sends the root on the wire", async () => {
+  // Task 6656 — a null root is a space that the member cannot see. The app's
+  // store reads every space, so a `#12` there could name another space's task.
+  it("is one store per task when the root is hidden, and never the app's store", () => {
+    for (const none of [null, undefined, ""]) {
+      expect(taskRefResolverFor(none, "t1")).toBe(taskRefResolverFor(null, "t1"));
+      expect(taskRefResolverFor(none, "t1")).not.toBe(taskRefResolverFor(null, "t2"));
+      expect(taskRefResolverFor(none, "t1")).not.toBe(taskRefResolver);
+    }
+  });
+
+  it("sends the root, or the task, on the wire", async () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       urls.push(url);
       return new Response(JSON.stringify({ rows: [] }), { status: 200 });
     });
     try {
-      const r = taskRefResolverFor("bbbbbbbb-0000-4000-8000-000000000002");
-      r.request("", 7);
-      await r.flush();
+      for (const r of [
+        taskRefResolverFor("bbbbbbbb-0000-4000-8000-000000000002", "t1"),
+        taskRefResolverFor(null, "dddddddd-0000-4000-8000-000000000004"),
+      ]) {
+        r.request("", 7);
+        await r.flush();
+      }
     } finally {
       vi.unstubAllGlobals();
     }
-    expect(urls).toEqual(["/api/projects/search/refs?numbers=7&root=bbbbbbbb-0000-4000-8000-000000000002"]);
+    expect(urls).toEqual([
+      "/api/projects/search/refs?numbers=7&root=bbbbbbbb-0000-4000-8000-000000000002",
+      "/api/projects/search/refs?numbers=7&task=dddddddd-0000-4000-8000-000000000004",
+    ]);
   });
 });
 

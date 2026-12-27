@@ -16,6 +16,9 @@ import type { Problem } from "./draftProblems";
 import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
+import { COPY_HOW } from "./installWords";
+import { cleanName } from "./manifestDiff";
+import { EVERY, type Levels, MORE } from "./packageLevels";
 import { StudioOff } from "./realDoor";
 
 export const MAX_NOTES = 2000;
@@ -37,7 +40,7 @@ export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";
 
 export type PublishResult =
-  | { kind: "published"; version: number; created: string[]; fieldsAdded: number }
+  | { kind: "published"; version: number; created: string[]; fieldsAdded: number; opened?: string[] }
   | { kind: "stale"; message: string }
   | { kind: "problems"; message: string; problems: Problem[] }
   | { kind: "busy"; message: string }
@@ -150,7 +153,33 @@ export async function publishDraft(
   return {
     kind: "published", version: v.version, created: strings(sync.objects_created),
     fieldsAdded: Array.isArray(sync.fields_added) ? sync.fields_added.length : 0,
+    ...(openedLines(sync).length > 0 ? { opened: openedLines(sync) } : {}),
   };
+}
+
+/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level.
+ * With *ahead* (STU-MCP S3d) nothing is live yet, and it gives the words of the page for a table. */
+export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
+  const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
+  if (ahead) {
+    // BRAIN-9d and BRAIN-9c. One line for each record type.
+    const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
+      `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${ahead(o)}»`);
+    return [
+      ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
+      ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
+      ...raw(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}» in the AI chat too.`),
+      ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
+      ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+    ];
+  }
+  const rows = (v: unknown, size: number): string[][] =>
+    (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
+  return [
+    ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
+    ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
+    ...rows(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${role}»`} reads the field «${key}» in «${o}» in the AI chat too now.`),
+  ];
 }
 
 /** The words for a good publish: the version and what the sync made. */
@@ -161,10 +190,10 @@ export function publishedWords(r: Extract<PublishResult, { kind: "published" }>)
   return `Published version ${r.version}.${made.length > 0 ? ` Studio added ${made.join(" and ")} to your organization.` : " Studio added no tables or fields."}`;
 }
 
-/** Read the manifest of one version. Throws an `Error` with words, or `StudioOff`. */
+/** Read the manifest of one version, and the stored field levels when it is the live one. Throws an `Error` with words, or `StudioOff`. */
 export async function getVersionManifest(
   pkg: string, version: number, fetchImpl: typeof fetch = fetch,
-): Promise<unknown> {
+): Promise<{ manifest: unknown; levels?: Levels }> {
   let res: Response;
   try {
     res = await fetchImpl(`/api/studio/packages/${pkg}/versions/${version}`);
@@ -176,7 +205,7 @@ export async function getVersionManifest(
   const body: unknown = await res.json().catch(() => ({}));
   const v = isObject(body) && isObject(body.version) ? body.version : null;
   if (!v || !isObject(v.manifest)) throw new Error(LIVE_READ_FAILED);
-  return v.manifest;
+  return { manifest: v.manifest, ...(isObject(body) && isObject(body.levels) ? { levels: body.levels as Levels } : {}) };
 }
 
 /** Escape and a press outside close the box. While a publish runs they must not, or the member could press Publish twice. */

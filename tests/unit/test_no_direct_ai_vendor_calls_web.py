@@ -84,6 +84,12 @@ _IMPORT = re.compile(
 _STRING = re.compile(r"""(['"`])((?:\\.|(?!\1).)*)\1""", re.DOTALL)
 
 
+_NAMES_A_VENDOR = re.compile(
+    "|".join(map(re.escape, _VENDOR_HOSTS))
+    + r"""|['"](?:""" + "|".join(map(re.escape, _VENDOR_PACKAGES)) + ")"
+)
+
+
 @dataclass(frozen=True)
 class _Entry:
     findings: dict[str, int]
@@ -146,7 +152,12 @@ def _is_vendor_package(spec: str) -> str | None:
 
 
 def _web_findings(source: str) -> Counter[str]:
-    """Each vendor package import and each vendor host in *source*."""
+    """Each vendor package import and each vendor host in *source*.
+
+    A finding needs a host, or a quote and then a package name. So a source with
+    neither needs no walk over its comments, which took a minute (task 4037)."""
+    if not _NAMES_A_VENDOR.search(source):
+        return Counter()
     text = _strip_comments(source)
     hits: list[str] = []
     for m in _IMPORT.finditer(text):
@@ -283,6 +294,16 @@ def test_the_finder_catches_a_vendor_use(source: str, label: str) -> None:
 )
 def test_the_finder_ignores_text_and_own_modules(source: str) -> None:
     assert not _web_findings(source), f"flagged a non-call: {source!r}"
+
+
+def test_each_vendor_name_passes_the_first_look() -> None:
+    """``_NAMES_A_VENDOR`` skips a source, so it must know each name."""
+    for host in _VENDOR_HOSTS:
+        assert _web_findings(f"const u = `https://{host}/v1`;\n")[f"host {host}"] == 1
+    for name in _VENDOR_PACKAGES:
+        spec = name + "x" if name.endswith("/") else name
+        for source in (f"import a from '{spec}';\n", f'const a = require("{spec}");\n'):
+            assert _web_findings(source)[f"sdk {name.rstrip('/')}"] == 1, source
 
 
 def test_a_url_in_a_string_keeps_its_double_slash() -> None:

@@ -150,6 +150,7 @@ const ARTIFACT_WRITES: ReadonlySet<string> = new Set([
  * of the Apps view of the library, so the library re-reads.
  * The view tool (STU-AF10b-3, the `studio-views` pack) saves, shares and deletes a
  * saved view of an app. One tool has one name, so its list op fires the refresh too.
+ * The version tool (BRAIN-F1, the `studio-history` pack) restores the draft, and the same is true of it.
  * The read tools (draft, validate, patch, outline, plan, describe, list_actions,
  * package_get, record_list, skill_list, interview, workflow_read,
  * list_approvals) change nothing stored.
@@ -167,6 +168,10 @@ const STUDIO_WRITES: ReadonlySet<string> = new Set([
   "custom_app_save", "custom_app_files", "custom_app_publish", "custom_app_share", "custom_app_data",
   // STU-AF10b-3: studio_view_manage saves, shares and deletes a saved view (the `studio-views` pack).
   "studio_view_manage",
+  // BRAIN-F1: an approved restore of studio_revisions changes the draft (the `studio-history` pack).
+  "studio_revisions",
+  // STU-MCP S5: an approved restore of studio_backups changes the live app and the draft (the same pack).
+  "studio_backups",
 ]);
 
 /**
@@ -180,7 +185,7 @@ export const STUDIO_RECORD_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /** The saves that can change the connections of a draft (STU-I8d). */
-const CONNECT_WRITES: ReadonlySet<string> = new Set(["studio_save", "studio_create_from_template"]);
+const CONNECT_WRITES: ReadonlySet<string> = new Set(["studio_save", "studio_create_from_template", "studio_revisions", "studio_backups"]);
 /** The cache prefix of `connectionsKey` (`lib/studio/connect.ts`). A test holds the two equal. */
 export const CONNECTIONS_KEY_PREFIX = "studio/connections/";
 
@@ -235,6 +240,12 @@ export function announceAssistantWrite(toolName: string): LiveApp[] {
   // A publish of Mira makes a new version. Drop the package read of each app page, so an open page
   // reads the live version again and draws its new screen. The tool end names no package, so all go.
   if (bareToolName(toolName) === "studio_publish") invalidate(APP_PAGE_KEY_PREFIX);
+  // STU-MCP S5: a restore of Mira changes the live version and the records, as `onBackupBack` of the
+  // build page. So an open app page and a records card read both again.
+  if (bareToolName(toolName) === "studio_backups") {
+    invalidate(APP_PAGE_KEY_PREFIX);
+    invalidate(isLiveDoorKey);
+  }
   // CRM-SET SET-2 (task 6265): a setup that Mira applied ends the start panel of the empty CRM,
   // for this member, on the server. The panel must not offer the first setup again.
   if (bareToolName(toolName) === "crm_apply_setup") {

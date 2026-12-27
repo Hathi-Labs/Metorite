@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import os
 import re
 import tempfile
@@ -387,7 +388,9 @@ def armed(monkeypatch, world):
         invalidate_access()
 
 
+@functools.cache
 def _gateway() -> FastAPI:
+    """One app for the file. It holds no state, and to build its routes takes seconds."""
     from gateway.retrieval import company
     from gateway.routes.projects import router as projects_router
 

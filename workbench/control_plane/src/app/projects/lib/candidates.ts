@@ -59,6 +59,8 @@ export interface FitCandidate {
   rank: number;
   /** §13.4 rule 5. Shown, never enforced. */
   warnings: string[];
+  /** PJM-4: absent when nobody has to be added to the project. */
+  member?: boolean;
 }
 
 export interface CandidatesResponse {
@@ -70,7 +72,13 @@ export interface CandidatesResponse {
   hours_basis?: boolean;
   hours_note?: string;
   pool_size?: number;
+  /** PJM-4: may the caller add a person who is not a member? */
+  may_add?: boolean;
 }
+
+/** PJM-4: a suggested person whom this member may not add to the project. */
+export const candidateLocked = (res: CandidatesResponse | null, c: FitCandidate): boolean =>
+  res?.may_add === false && c.member === false;
 
 /**
  * The rows under "Suggested", best first, or none.

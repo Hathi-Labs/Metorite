@@ -354,6 +354,12 @@ the Google connect asks no new scope. Its one reader is
 `gateway.calendar_sync.flags.send_invites_allowed`. A reload applies a change.
 The flip is OWNER-GATE (`enforcement-flip`).
 
+`CHAT_ACT_RULES_ORGS` adds six rules about the acts of the chat to the email
+tools (task 2874). `*` lists every org, and the default is empty. Its one reader
+is `acb_skills.tool_packs._act_rules_on`. The rules are read when a run builds
+its pack block, so a reload applies to the next run. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `CHAT_CARD_PRECONDITION_ORGS` turns on the version check of a card
 (`chat_failure_modes.md` §6 row HRD-10a). For each listed org, `update_task`
 sends the `updated_at` of the read that the card shows as `If-Match`. A task
@@ -634,6 +640,14 @@ asks it at the start of each run, so a reload applies to the next run. A
 reload that takes an org off the list while a long WhatsApp run works gives
 that run the short stale time. A flip stays OWNER-GATE (`enforcement-flip`).
 
+`CHAT_REPLY_LABEL_ORGS` hides a reply from a person who joined the chat later
+and who does not hold the access of its run (`groups_sessions_authority.md` §4,
+task 6875). `*` lists every org, and the default is empty. Its one reader is
+`gateway.routes.chat.reply_label_on`. The message read, the stored history of a
+run, the chat list, the files of a chat, a mail attachment from a chat and
+`query_history` ask it on each call, so a reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), after the owner preview.
+
 `CHAT_RESUME_ORGS` turns on the stored call of a card
 (`chat_run_continuity.md` §4.12.4 item 1, RESUME-1a). For each listed org, the
 row of a plain confirmation card of a listed write keeps the call that the
@@ -860,6 +874,17 @@ The one reader of `CONNECT_GUIDE_ORGS` is
 `gateway.routes.integrations_connections.connect_guide_allowed`, and only the
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
+
+`CONNECT_SURFACES_ORGS` turns on the step "Connect your work" in the Get
+started card of each listed org, and its panel (`onboarding.md` §12.4, OB-15a,
+task 1356). The panel shows the state of each surface from the connection
+registry, and it opens the connect page of the app. It connects nothing
+itself. `*` lists every org, and the default is empty. Off, `GET /shell/connect`
+answers 404 and the step is not in the list. Its one reader is
+`gateway.connect_surfaces.surfaces_on`, and a reload applies at the next call.
+The owner approves the flip (D218). The web build must have `NEXT_PUBLIC_MY_DAY`
+and `NEXT_PUBLIC_GET_STARTED_CARD` first, because the card draws the panel. Set
+`PROJECTS_IMPORT` and `NEXT_PUBLIC_PROJECTS_IMPORT` to the same value.
 
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
@@ -1417,11 +1442,19 @@ The flag also opens the pass over the files of older mail (§5.2, MIQ-3, task
 and no job does. A run for an org that the flag does not hold exits with 2.
 ⚠️ A run reads the flag at its start only. End the process to stop it.
 
+While `EMAIL_INSIGHTS` is on, the facts job reads the stored text first too
+(MIQ-9f, task 6481). A stored scan can then give facts, and each of those facts
+says "check this". It costs up to 2 more model calls for a mail with one scan,
+and up to 4 more for a mail with 3 scans. A total says how many of its facts
+need a check. A scan that reads another figure than the text of its mail is in
+no total, and the answer names it (MIQ-9k, `mail_intelligence.md` §5.1).
+
 Its one reader is
 `acb_common.email_attachment_text_flag.email_attachment_text_on`. Each sync
 cycle, each job and each request ask it, so a reload applies to the next one.
-A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1 and for the
-MIQ-1 gain (R-MIQ-1).
+A flip stays OWNER-GATE (`enforcement-flip`). It waits for Q-MIQ-1, the
+MIQ-1 gain (R-MIQ-1), task 6595 (a scan in doubt) and the RELEASE of
+task 6500.
 
 `EMAIL_DEFAULT_RULES_ORGS` makes the default email rules run by default
 (`email_app_master_plan.md` §12.3.13.7, task 5636, owner 2026-12-08). For
@@ -1487,6 +1520,22 @@ Its one reader is
 each job asks it, so a reload applies to the next one. A flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`EMAIL_OWN_LABEL_ORGS` stops the label learner from learning a label change that
+Metorite made (`email_app_master_plan.md` §6.6.1, task 6680). For each listed org,
+a label write leaves a note in `email_own_label_changes`, and the next sync reads
+it. `*` lists every org, and the default is empty. Empty reads and writes no note.
+
+A flip off keeps the open notes. After a flip on again, each one can judge one
+more sync, and then it ends. A label write from before a flip on has no note.
+
+⚠️ Do not flip it before slice S2 of task 6680 is on production. Before S2, a
+status write can still teach a false exclude pattern.
+
+Its one reader is
+`gateway.routes.email.automation.own_labels.own_label_on`. Each label write and
+each sync ask it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `EMAIL_SAVE_ATTACHMENT_ORGS` gives `read_email_attachment` the argument
 `save_file` (task 5624, FILES-1). For each listed org, `save_file` puts the
 original file of one attachment of the member's own mail into the chat's input
@@ -1508,6 +1557,40 @@ Its one reader is `acb_common.email_search_meaning_flag.email_search_meaning_on`
 Each search and each `query_inbox` call ask it, so a reload applies to the
 next one. A flip stays OWNER-GATE (`enforcement-flip`), and it waits for the
 MIQ-1 gain (R-MIQ-1).
+
+`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS` keeps the last pasted signatures of a
+mailbox (`email_app_master_plan.md` §23.6, SG-3e, task 6757). A draft from
+before an edit of the signature then goes out with one signature. `*` lists
+every org, and the default is empty. Empty stores nothing, and the draft gets
+a second signature, as before. It counts only where
+`EMAIL_SIGNATURE_TEMPLATES_ORGS` also names the org. After a flip back to
+empty, the stored entries stay until the next layout save of the mailbox.
+§23.6 says how to delete them.
+
+Its one reader is `gateway.routes.email.signature.earlier_custom_on`. Each save
+and each send ask it, so a reload applies to the next one. A flip stays
+OWNER-GATE (`enforcement-flip`).
+
+`EMAIL_STALE_LABEL_ORGS` keeps an act of the member on a mail thread when a
+sync brings the old label back (`email_app_master_plan.md` §6.6, task 6501).
+For each listed org, such a label teaches the label learner nothing. That holds
+when the sync started before the label push of the act ended. `*` lists every
+org, and the default is empty. Empty keeps the learner as before.
+
+With the flag off, no act reads or writes the two columns of the rule. An act
+from before a flip on has no protection. A flip off and on again is safe: each
+status write between the two ends the older act.
+
+The same flag turns on the sweep of part 2b (`automation/label_sweep.py`). In
+each sync cycle it sends a label again that the mail server refused.
+
+⚠️ Do not flip it before part 2b of task 6501 is on production. §6.6 lists what
+must be true first ("Before the flag goes on").
+
+Its one reader is
+`gateway.routes.email.automation.stale_labels.stale_label_on`. Each sync asks
+it, so a reload applies to the next one. A flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `EMAIL_THREAD_COUNTERPARTS_ORGS` resolves the customer of each mail thread
 (`mail_intelligence.md` §6.2, MIQ-9a, task 5663). For each listed org, one job
@@ -1620,6 +1703,22 @@ the gateway. The edge restarts through `scripts/flag_flip.py` (`EDGE_FLAGS`).
 On, the token of a machine reads the titles of tasks, so the flip is owner-only
 (`enforcement-flip`).
 
+`FORGE_CLI_ORGS` puts the coding CLIs of each machine and their versions on
+`GET /agent-machines`, `list_agent_machines` and the Machines panel
+(`metorite_forge.md` §20.5, CLI-3a). Off, the default, the read and the panel
+are as before. `*` lists every org. Its one reader is
+`gateway.routes.projects.forge_checks.forge_cli_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
+`FORGE_CLI_UPDATE_ORGS` lets an org admin ask a machine to update one coding
+CLI (`metorite_forge.md` §20.6, CLI-3b). Off, the default, the route answers
+404, a machine row gets no new key and no order goes to a machine. `*` lists
+every org. The act also needs `FORGE_CLI_ORGS` and `AGENT_BOX_HEALTH_ORGS`. Its
+one reader is `gateway.routes.projects.forge_checks.forge_cli_update_allowed`,
+and only the gateway reads it. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
 `FORGE_FIX_ORGS` turns on the fix of a bug for each org (`metorite_forge.md`
 §9 rule B4 and §14.3, FORGE-12). For a listed org, an agent claim of a task
 with an open start order of the kind `fix` must come from a box connection.
@@ -1638,8 +1737,10 @@ gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`metorite_forge.md` §4 and §14.2, FORGE-3). For a listed org, a member orders
 a start of a coding agent at one of their own seats through
 `POST /projects/tasks/{task_id}/starts`, and reads the orders of a task
-through the GET of the same path. `*` lists every org, and the default is
-empty. Empty means both routes answer 404 before any read. Its one reader is
+through the GET of the same path. A member also starts the lost jobs of an own
+machine again, through `/projects/agent-seats/{connection_id}/lost-jobs`
+(FORGE-10a). `*` lists every org, and the default is empty. Empty means each of
+these routes answers 404 before any read. Its one reader is
 `gateway.routes.projects.forge_checks.forge_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), and FORGE-11 is the flip task.
@@ -1649,8 +1750,11 @@ as `quick_start` (FORGE-9a). With it on, "Ask an agent" on one card needs no
 text.
 
 `FORGE_PLACES_ORGS` groups the "Where to run" picker for each listed org
-(`metorite_forge.md` §19, CLD-1). Off, the default, the read and the picker are
-as before. `*` lists every org. Its one reader is
+(`metorite_forge.md` §19, CLD-1). A member of a listed org can also store a
+Claude cloud place (CLD-3a), and start a task there with a prompt that they
+send on claude.ai (CLD-3b). That record holds no credential and opens no run.
+Off, the default, the read and the picker are as before, and
+`/agent-access/cloud-places` answers 404. `*` lists every org. Its one reader is
 `gateway.routes.projects.forge_checks.places_allowed`, and only the gateway
 reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
@@ -1731,6 +1835,13 @@ reads no edge, and the answer is the one of FIND-3. It acts only with
 `gateway.kb_entities.graph.search_allowed`. A reload applies a change. A name
 in the list spends nothing, so the flip is `enforcement-flip`.
 
+`GRAPH_STUDIO_ORGS` puts the Studio records of each listed org into the graph
+(`knowledge_graph.md` §4.1, BRAIN-7). The nightly sweep writes one edge of ids
+for each relation field that names a core record. Company search opens such a
+record as the member. Its one reader is `gateway.kb_entities.graph.studio_allowed`.
+The sweep also needs `GRAPH_SWEEP_ORGS`. A reload applies a change at the next
+sweep and at the next search. The owner approves the flip.
+
 `HOME_TOOLS_ORGS` gives the chat of each listed org the five Home tools
 (`chat_parity.md` §6.4, PAR-8b, task 3903). They read the Home feed, Needs
 you, the brief, the quick find and the Home settings. They change a Home card,
@@ -1794,6 +1905,22 @@ applies at the next hour. The job also needs `MAIL_HEALTH_ORG_ID` and
 `MAIL_HEALTH_PROJECT_ID`. They are not `*_ORGS` keys, so a change to them needs
 a restart. With either one empty, the job files nothing. The owner answers
 DIG-Q1 first. A flip stays OWNER-GATE (`enforcement-flip`).
+
+`MAIL_SEARCH_BITS_ORGS` changes how the vector read of a large mailbox finds
+its candidates (task 6214). For each listed org, the read computes the Hamming
+distance of each vector of the mailbox, from the table `email_embedding_bits`.
+It no longer uses the HNSW index of migration 733. `*` lists every org, and the
+default is empty. Empty keeps the old read, with the same SQL text.
+
+The flag turns on no read by itself. Company search and the Email search need
+`MAIL_SEARCH_VECTOR_ORGS` too, and the Sent examples of a draft need
+`MAIL_SENT_VECTOR_ORGS`. A scope of up to 5,000 vectors keeps the exact read.
+
+Its one reader is `gateway.routes.email.transport.search.bits_read_allowed`.
+Before a flip, run `scripts/backfill_email_embedding_bits.py` until its
+`--count` mode reads `missing=0` for each org. The read does not find a mail
+whose vector has no row in the table. The steps are in `find_engine.md` §3.2. A
+reload applies a change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `MAIL_SEARCH_INDEX_ORGS` turns on the keyword index of mail (`FS-5b`, task
 5873, D264). For each listed org, a keyword read of `GET /email/messages` and
@@ -2124,6 +2251,15 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
+or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
+The row goes to the member who owns the account, and it opens the screen with
+the Reconnect button. `*` lists every org, and the default is empty. Off, the
+sources `own_mailboxes` and `own_calendars` read `absent` and send no SQL. The
+calendar rows also need `CALENDAR_SYNC_READ`. Its one reader is
+`gateway.own_reconnect.own_reconnect_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at
@@ -2153,6 +2289,14 @@ the injection and the answer of a held tool ask it at each call, on the run's
 org. A reload applies a change. The flip is `enforcement-flip`, after the owner
 approves the captures (D218).
 
+`PLAIN_FLOW_ORGS` opens `POST /projects/my/guess`, the project that a typed
+line most likely belongs to (`one_projects_app.md` §9f.5, D274). `*` lists every
+org, and the default is empty. Empty means that the route answers 404 with no
+SQL, and the screens keep the controls of today. Its one reader is
+`gateway.routes.projects.flags.plain_flow_allowed`. The route makes no model
+call and needs no other flag. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`, task 6580).
+
 `PROJECTS_GOALS_ORGS` opens the Goals of Projects (`project_management_app.md`
 §13.6a row WM-5). Its one reader is
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
@@ -2166,6 +2310,16 @@ that the member approved. `*` lists every org, and the default is empty. Its
 one reader is `acb_skills.task_card.task_edit_card_on`. The tool and the card
 gate ask it at each card, so a reload applies to the next card. A flip stays
 OWNER-GATE (`enforcement-flip`, EAC-7).
+
+`PROJECT_MEMBERS_ORGS` turns on the members and the project admins of a
+project (`one_projects_app.md` §9g, D-OP-18). For each listed org, a person
+whom a grant names is a member, and a grant of the role `admin` makes a project
+admin. A new project then starts members-only. `*` lists every org, and the
+default is empty. Empty means that a stored role changes nothing. Do the dry run
+of `scripts/project_members_switch.py` before a flip, and its `--apply` right
+after it. Its one reader is
+`gateway.routes.projects.flags.project_members_allowed`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `PROVIDER_ALERT_ORGS` names the org whose admins hear when an AI vendor runs
 out of credit or runs low (`customer_console.md` §6A.17b, AO-2). They get one
@@ -2279,6 +2433,15 @@ each call, so a reload applies a change there. The edge reads its flags at
 start, so set the same value for both units and restart the agent edge. Any
 value other than empty is gate `enforcement-flip`.
 
+`SETUP_CHAT_ORGS` lets `home_read` serve the view `setup` in the chat of each
+listed org (`onboarding.md`, OB-5, task 1346). The view names the open setup
+steps and the page of each, and it writes nothing. `*` lists every org, and
+the default is empty. It also needs `HOME_TOOLS_ORGS`. Its one reader is
+`acb_skills.home_tools.setup_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218). The link `/?do=connect-work` of the view needs
+a web build with `NEXT_PUBLIC_MY_DAY` and `NEXT_PUBLIC_GET_STARTED_CARD`. Without
+them it opens a Home with no panel.
+
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
 a text or a task. With the flag off, it answers 404 with no SQL and no embed
@@ -2290,11 +2453,44 @@ Its one reader is
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `SPECIALISTS_RETIRED_ORGS` makes the chat of each listed org run with no
-Email or Projects specialist in a pack-turn run (`one_assistant_context.md`
-§10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
+CRM, Email, Projects or WhatsApp specialist, no `task-manager` and no `apis-config`
+in a pack-turn run, and it turns on
+the four CRM set-up packs for an org that has `crm-records`
+(`one_assistant_context.md` §10.7, RSA-2). `*` lists every org, and the default is empty. Its one reader
 is `acb_skills.tool_packs.specialists_retired_on`. The apply of the tool packs
-asks it at the start of each run, so a reload applies to the next run. Any
+asks it at the start of each run, so a reload applies to the next run. The routes
+`/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
+An assignment of a Projects task to a retired agent starts no run. The draft consult of
+Email and the lookups of the notes copilot run the one assistant with read tools only. A
+WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
+pack is off, or where the member has an MCP server or an API connection. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
+`STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
+they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
+every org, and the default lists none. A recording needs a clear yes, and its file
+stays when the answer is no. The browser captions stop only for a closed org. The
+OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+count of the meeting owners that the Console does not resolve.
+
+`STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
+Studio app exports (`ai_studio_rows/BRAIN-9.md`). For each listed org, an action
+`app:<package uuid>.<object>.list` or `.get` reads the exported fields as the
+member who uses the app. `*` lists every org, and the default is empty. Empty
+means the catalog lists no export, and the door answers `not_in_catalog`. Its one
+reader is `acb_auth.agent_oauth.studio_exports_allowed`, and each request asks
+it. The gateway calls it through `routes.studio.flags.app_exports_allowed`. The
+agent edge asks it too, so set the flag for both units (BRAIN-9d). Before the
+flip, list each live version that holds `exports` for the owner. The flip opens
+those exports at once, and an outside publish named none of them before it.
+
+The same flag opens the copy of an export (`ai_studio_rows/BRAIN-9c.md`). With the flag off,
+a member who does not own an app with such a read saves nothing in it.
+
+The door also needs `STUDIO_ORGS`, and a member who does not own the
+other app also needs `PACKAGE_HOST_ORGS`. A reload applies a change. The owner
+approves the flip.
 
 `STUDIO_APP_INDEX_ORGS` puts an index of Studio apps in each chat turn of Mira
 (`ai_studio_rows/BRAIN-1.md`). The index holds the live apps that the member
@@ -2312,7 +2508,14 @@ app maps members and groups to roles with
 `PUT /studio/packages/{id}/install/roles`. A member with a role that writes can
 then create, change and delete records of the app. `*` lists every org, and the
 default is empty. Empty means that each member who does not own the app only
-reads it, and that both roles routes answer 404.
+reads it, and that both roles routes answer 404. Before the flip, read the
+points for the owner in `ai_studio_rows/SHARE-1f.md`.
+
+SHARE-1f (task 6600) adds two things for such a member. The member can upload a
+file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
+holds the org too. The package read names what the member may do on each object
+(`package.can`). The screens of the app then draw New, Edit and Delete for that
+member. Each form leaves out the fields that the role does not set.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
@@ -2350,6 +2553,26 @@ member with Studio asks it once.
 The read of `STUDIO_APP_SKILL_VIEWER_ORGS` also needs `STUDIO_APP_SKILLS_ORGS`,
 `PACKAGE_HOST_ORGS`, `STUDIO_ORGS` and the tool pack switches. A reload applies
 a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_ART_ORGS` opens the graphics of a Studio app (`ai_studio.md` §14,
+Group ART, task 6523). For each listed org, the owner makes, uploads and deletes
+icons, illustrations, banners and covers. Each new picture costs one picture,
+and counts against the daily cap of the logo. `*` lists every org, and the
+default is empty. Empty means that each asset route answers 404.
+Its one reader is `gateway.routes.studio.flags.art_allowed`, which also needs
+`STUDIO_ORGS`. Each request asks it. A reload applies a change, and the flip
+stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_CHAT_RENDER_ORGS` lets Mira make the PDF of one Studio record from the
+chat (`ai_studio_rows/BRAIN-3.md`). The member approves one card first. The door
+then makes the PDF and writes it in a file field of the record. `*` lists every
+org, and the default is empty. Empty means that the door opens no card for a
+render, and the tool refuses `pdf_field`.
+
+The one reader of `STUDIO_CHAT_RENDER_ORGS` is
+`acb_common.studio_flags.chat_render_on`. The render also needs `STUDIO_ORGS`,
+`STUDIO_DOCUMENTS_ORGS` and `APP_REQUESTS_ORGS`. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CHAT_TOOLS_ORGS` opens the catalog source `tool` of AI Studio
 (`ai_studio.md` §14 TOF-1a). For each listed org, `GET /studio/actions` serves
@@ -2433,8 +2656,8 @@ a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `STUDIO_CONNECTION_GATE_ORGS` makes the `connections` of a Studio app bind
 (`ai_studio.md` §14 I1a). For each listed org, a missing connection makes the
 install `needs_setup`, and the action door refuses each action with 409
-`needs_connection`. `*` lists every org, and the default is empty. Empty
-means the connections change nothing. Its one reader is
+`needs_connection`. Company search then reads no such app (BRAIN-6). `*` lists
+every org, and the default is empty. Empty means the connections change nothing. Its one reader is
 `acb_common.studio_flags.connection_gate_on`, and each call asks it. A reload
 applies a change. A flip stays OWNER-GATE (`enforcement-flip`), after the
 pre-check of the I1a row.
@@ -2463,6 +2686,58 @@ Its one reader is `gateway.routes.studio.flags.core_names_allowed`, and each
 request asks it. The door also needs `STUDIO_ORGS`. A reload applies a change,
 and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_CORE_READS_ORGS` opens the core reads of a Studio app
+(`ai_studio_rows/BRAIN-8a.md`). For each listed org, a package reads CRM records
+and project tasks (`crm.<op>`, `projects.<op>`) as the member who uses it. `*`
+lists every org, and the default is empty. Empty means the catalog lists none,
+and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_reads_allowed`, and each request asks it. The
+door also needs `STUDIO_ORGS` and `STUDIO_DOOR_OPS_ORGS`. A reload applies a
+change. The owner approves the flip.
+
+`STUDIO_CORE_WRITES_ORGS` opens the core writes of a Studio app
+(`ai_studio_rows/BRAIN-8c.md`). For each listed org, a package asks to change a
+CRM deal or to add a project task (`crm.update_deal`, `projects.create_task`).
+The member who uses it approves a card each time, and the write runs as that
+member. `*` lists every org, and the default is empty. Empty means the catalog
+lists none, and the door answers as before. Its one reader is
+`gateway.routes.studio.flags.core_writes_allowed`, and each request asks it. The
+reader also needs `STUDIO_CORE_READS_ORGS`, `STUDIO_DOOR_OPS_ORGS` and
+`APP_REQUESTS_ORGS`. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`).
+
+`STUDIO_DATA_HANDOVER_ORGS` opens the backup of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3a). For each listed org, the owner of an app may
+back up its records and files. The MCP edge shows `studio_export_data`, which
+gives the records and the files of that backup to the agent of the owner. `*`
+lists every org, and the default is empty. Empty means that the edge hides the
+tool, and that each backup route and the download door `GET /files/studio`
+answer 404, to a person too.
+
+Its one reader is `acb_auth.agent_oauth.studio_handover_allowed`, which
+`gateway.routes.studio.flags.data_handover_allowed` calls. The reader also needs
+`STUDIO_MCP_PUBLISH_ORGS`, and `flag_flip.py` refuses a flip that opens this flag
+while the two files hold different values of that flag. A reload applies a change.
+The answers leave out each sensitive field (SHARE-2), and `withheld` names it.
+A flip to off deletes no backup: the daily loop deletes each one after its 30
+days. The flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives
+it, because the records of an app then leave Metorite.
+
+`STUDIO_DATA_MIGRATE_ORGS` opens the migration of the data of a Studio app
+(`ai_studio.md` §6.9, STU-MCP S3b). For each listed org, the owner of an app may
+stage records with the import route, and the MCP edge shows `studio_import_data`.
+The publish route then takes `backup_id` and `remove_objects`, and so does
+`studio_publish`: it migrates the records in the transaction of the publish.
+`*` lists every org, and the default is empty. Empty means that the edge hides
+the tool and the inputs, and each route answers 404, to a person too. Its one reader is
+`acb_auth.agent_oauth.studio_migrate_allowed`, which
+`gateway.routes.studio.flags.data_migrate_allowed` calls. It also needs
+`STUDIO_DATA_HANDOVER_ORGS`, and `flag_flip.py` refuses a flip that opens this
+flag while the two files hold different values of that one. S3c adds the restore:
+the flag also opens the restore route, the Restore button of the page and
+`studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.
@@ -2480,6 +2755,60 @@ org, and the default is empty. Its one reader is
 door also needs `STUDIO_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_FIELD_SENSITIVITY_ORGS` lets a publish of a Studio app declare how
+sensitive a field is (`ai_studio_rows/SHARE-2.md`, task 6585). For each listed
+org, a field takes `sensitivity` and a grant takes `reveal`. `*` lists every
+org, and the default is empty. Empty means that a publish with a new
+`sensitivity` or `reveal` is refused. Its one reader is
+`acb_common.studio_flags.field_sensitivity_on`.
+
+The object store asks it at each publish, and the build prompt at each turn. So a
+reload applies to the next one.
+
+⚠️ **It depends on `STUDIO_APP_ROLES_ORGS`.** With no roles, no grant gives a value to a
+person, and only the owner reads it. So open the roles first, for the same orgs. The window
+"Who can use this app" (SHARE-1g-2) must be on each box too. Mira sends the owner to
+"the sharing of the app", and that window is the place.
+
+A stored level binds with the flag on or off, and no publish without the flag
+changes it. When you close the flag, each stored level stays. The flip stays
+OWNER-GATE (`enforcement-flip`).
+
+⚠️ **Do not open it before SHARE-2c-1 AND SHARE-2c-2 are on each box.** SHARE-2b
+decides who may read a value, and SHARE-2c-1 decides where the value may go.
+Code from before SHARE-2c-1 gives a value to the chat and the search. The screens
+from before SHARE-2c-2 can title a card with a value, and a save there can clear a
+hidden one. Code from before SHARE-2a ignores the level, and it drops a grant that
+has `reveal`.
+
+⚠️ **The second part of SHARE-2c-2 must be on each box too.** With it, these facts hold.
+
+- A save of a view refuses a filter on a sensitive field. A view from before a raise KEEPS its
+  value in the database, and each answer drops it. A new spec for such a view is refused until the
+  member agrees to lose the filter.
+- A publish refuses a filter, sort, group or measure over a `restricted` field in a view. A
+  view of a draft from before the raise stops the publish that raises the level. Remove it first.
+- The publish answer, the publish cards and the consent of an install name each role that can now
+  read a sensitive field. They also name each level that goes down. An object that turns open shows its
+  `personal` fields to every member who reaches the app, and they name that too.
+
+⚠️ **SHARE-2c-2c must be on each box too.** It is built (task 6729). For an org on both lists, the build
+prompt of Mira explains `sensitivity`, `reveal` and `access`, from her next turn. She marks a
+salary or a bank account, and she says who can read it. She asks one question before she closes
+an open object of a published app.
+
+For each other org, her prompt does not change. An outside agent reads the same rules in its guide, with the flag on or off.
+
+⚠️ **SHARE-2c-2d is open** (it waits for task 6516). The answer of `studio_publish` to an outside
+agent then names what the publish opened. Until then, that agent does not see it.
+
+⚠️ Each box needs a usable `STUDIO_DIRECT_KEY` too. Without one, no call has the
+direct proof. The app then reads `[restricted]`, and an open object shows no
+`personal` value.
+
+⚠️ A PDF from before a raise keeps the old value. The owner still opens it. Make the
+PDF again after the raise, and the new file replaces the old one.
+
 `STUDIO_FILE_UPLOAD_ORGS` opens the upload of a file to a `file` field of a
 Studio record (`ai_studio_rows/STU-FILE.md`). For each listed org, a member who
 may write the object sends the bytes to
@@ -2487,6 +2816,8 @@ may write the object sends the bytes to
 default is empty. Empty means the route answers 404 with no session and no read
 of the body. Its one reader is
 `gateway.routes.studio.flags.file_upload_allowed`, and each request asks it.
+A member who does not own the app needs a role that writes the object, so
+`STUDIO_APP_ROLES_ORGS` must hold the org for that member.
 
 The route also needs `STUDIO_ORGS` and the object store. With
 `OBJECT_STORE_ENABLED` off, it answers 503 `files_off`. A reload applies a
@@ -2565,6 +2896,32 @@ Its one reader is `gateway.routes.studio.flags.logo_allowed`, which also needs
 `STUDIO_ORGS`. Each request and each run ask it. A reload applies a change, and
 the flip stays OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_MCP_PUBLISH_ORGS` lets an outside agent publish the Studio app of its
+member (`ai_studio.md` §6.9, STU-MCP S1). For each listed org, the MCP edge shows
+`studio_publish`, and `POST /studio/packages/{id}/versions` answers a signed
+agent. `*` lists every org, and the default is empty. Empty means that the edge
+hides the tool and the route answers 404 to an agent. A person never meets this
+flag.
+
+It also opens `replace` of `studio_push` and `studio_check`, so an agent can
+overwrite a draft of its member with a whole folder (STU-MCP S2). An agent whose
+member can open an app and does not own it then reads the address of the owner.
+Flip it together with `STUDIO_REVISIONS_ORGS`, because the member undoes an
+overwrite in the history of Studio.
+
+The one reader of `STUDIO_MCP_PUBLISH_ORGS` is
+`acb_auth.agent_oauth.studio_publish_allowed`, which
+`gateway.routes.studio.flags.mcp_publish_allowed` calls.
+
+The reader also needs `STUDIO_FOLDER_ORGS`. The edge reads both keys from its own
+env, so `flag_flip.py` refuses a flip that opens this flag while the two files
+hold different `STUDIO_FOLDER_ORGS` values. The consent page
+shows the switch "Publish your Studio apps" (`studio:release`) while the flag names
+an org. The switch starts off. A connection from before the flip cannot publish
+until its member signs in again and turns it on. A reload applies a change. The flip stays
+OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
+then changes apps that other members use.
+
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
 `GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for
@@ -2599,6 +2956,17 @@ also needs `STUDIO_ORGS`, and a workflow run also needs
 `WORKFLOW_UNATTENDED_ORGS`. A reload applies a change, and the flip stays
 OWNER-GATE (`enforcement-flip`).
 
+`STUDIO_RECORD_SUMS_ORGS` opens two modes of the chat tool `studio_record_list`
+(`ai_studio_rows/BRAIN-2.md`). Mira then counts, sums and groups the records of
+a Studio app, and she opens one record by its id. The door runs each read as the
+member. The door also sums a declared list, and it gives the names
+of the groups (`ai_studio_rows/BRAIN-2b.md`). The name of a CRM customer also
+needs `STUDIO_CORE_NAMES_ORGS`. Flip it only after both slices are on
+production. `*` lists every org, and the default is empty, so a call with a new
+argument reads nothing. Its one reader is `acb_common.studio_flags.record_sums_on`.
+The modes also need `STUDIO_ORGS` and the pack `studio-more`. A reload applies a
+change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `STUDIO_REVISIONS_ORGS` opens the save history of a Studio draft
 (`ai_studio_rows/G17.md`, task 5293). For each listed org, the owner of a draft
 reads its revisions, reads one revision, and reverts to a revision. `*` lists
@@ -2632,6 +3000,36 @@ Its one reader is `gateway.routes.studio.flags.screen_click_writes_allowed`.
 The shell read and each door call ask it, and it also needs `STUDIO_ORGS`. The
 page reads the fact `studio_screen_click_writes` at the next shell read. A
 reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`STUDIO_SEARCH_DEFAULT_ORGS` lets company search read a Studio app that says
+nothing about search (`ai_studio_rows/BRAIN-6.md`, task 6539). For each listed
+org, an app with no `shell.search` key joins with its first 3 objects that have
+a text field and a declared read. An empty list in the manifest still says no.
+
+For `STUDIO_SEARCH_DEFAULT_ORGS`, `*` lists every org, and the default is
+empty. Its one reader is
+`gateway.routes.studio.flags.search_default_allowed`, and each search asks it.
+The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`).
+
+Before you flip `STUDIO_SEARCH_DEFAULT_ORGS`, each author publishes the
+`sensitivity` of each personal field. A level also binds the installs of an
+older version. An empty `shell.search` list works only for the installs that
+take the new version.
+
+`STUDIO_SEARCH_MEANING_ORGS` lets a publish opt an object of a Studio app in to
+the search by meaning (`ai_studio_rows/BRAIN-10.md`, task 6771). The key is
+`objects[].search`. With the org off the list, a publish with the key is
+refused. `*` lists every org, and the default is empty.
+
+The one reader of `STUDIO_SEARCH_MEANING_ORGS` is
+`acb_common.studio_flags.search_meaning_on`, and each publish with the key asks
+it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
+the conditions. A raise of the level of a field deletes its vectors with the
+flag on or off.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
@@ -2770,6 +3168,18 @@ Its one reader is `gateway.team_channels.flags.team_chats_day_push_allowed`. The
 send step asks it again, so a reload also stops a push that is planned. Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`TEAM_CHATS_FILES_ORGS` keeps the photos and the files of a linked WhatsApp
+group for each listed org (`team_chats.md` §7.15, FILES-1a). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. Off, no file is asked for,
+and the door of the files answers a signed 404. The files of before stay, and
+the sweep of the removed files reads no flag. `*` lists every org, and the
+default is empty. Never set `*` while `OBJECT_STORE_ENABLED` is off, because the
+bytes then go to Postgres.
+
+Its one reader is `gateway.team_channels.flags.team_chats_files_allowed`. The
+gateway asks it again before it writes a file, so a reload applies at once. Any
+value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
+
 `TEAM_CHATS_OFF_ORGS` turns Team chats off for each listed org, also when
 `TEAM_CHATS_ORGS` is `*` (task 6174). The org loses the page, the routes, the
 chat packs, the insights and Connect WhatsApp. The data stays. `*` closes every
@@ -2789,6 +3199,17 @@ where `TOOL_PACKS` is `*`.
 Its one reader is `gateway.team_channels.flags.team_chats_allowed`. A reload
 applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
 D4), because the store holds the words of real people.
+
+`TEAM_CHATS_REPLY_ORGS` lets Mira answer in a linked WhatsApp group, when a
+person of the company tags her (`whatsapp_assistant_channel.md` §19.3, FO-71b).
+It needs `TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too, and it needs no
+`TEAM_CHANNELS_ORGS`. On, the gateway stores who tagged her. Off, it stores no
+tag, so a later flip answers no old message. `*` lists every org, and the
+default is empty.
+
+Its one reader is `gateway.team_channels.flags.team_chats_reply_allowed`. A
+reload applies a change. Any value other than empty is OWNER-ONLY
+(`work_plan.md` §6 D4), because an answer reaches real people.
 
 `TEAM_CHATS_VOICE_ORGS` turns the voice notes of a linked WhatsApp group into
 text for each listed org (`team_chats.md` §7.11, TC-8b). It needs
@@ -2905,6 +3326,20 @@ The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allow
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
+refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
+error 190 marks the number `reauth_needed`. Its sends and its media fetch then
+wait for a new token. `*` lists every org, and the default is empty. Empty
+means that no number is marked, and the bell source `whatsapp_numbers` reads
+`absent`. A new token clears a mark with the flag on or
+off. The reconnect of a company number needs `WHATSAPP_BOTS_ORGS` too, and its
+bell row shows without it. ⚠️ If the flag goes off while a company number is marked, the sweep spends
+its three tries and the open media ends failed. Connect the number again first.
+Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
+gateway reads it, so the env file of the edge does not need it. A reload applies
+a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
+preview of WA-C4b.
+
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts
 no new node after a disable, and the run ends `cancelled`. A resume of a paused
@@ -2918,6 +3353,29 @@ A reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 reader is `gateway.routes.workflows.core.author_gate_on`, and each request
 asks it. A reload applies a change, and the flip stays OWNER-GATE
 (`enforcement-flip`).
+
+`WORKFLOW_STUDIO_WRITE_ORGS` is the switch of a workflow that writes to a
+Studio app (`ai_studio_rows/BRAIN-5.md`, tasks 6686, 6687 and 6689). For each
+listed org, a run that a record change started may write one record, after the yes
+of the owner of the workflow. The write can take values of the record that
+changed (5d).
+
+One workflow holds at most 5 open cards. One workflow
+also starts at most 20 runs in 60 seconds from Studio record events, and at most
+500 in a day. `*` lists every org, and the default is empty. Empty writes
+nothing from an event run, and sets no limit on record events.
+
+The write needs four more lists for the org: `AUTO_PARK_ORGS`, `DECISIONS_ORGS`,
+`WORKFLOW_UNATTENDED_ORGS` and `STUDIO_ORGS`. `WORKFLOW_UNATTENDED_ORGS` takes no
+`*`. With one of the other three off, the run stops with a plain reason and
+nobody gets a card. With `WORKFLOW_UNATTENDED_ORGS` off, no event starts a run.
+The scheduler process reads the answers, so `WORKFLOW_SCHEDULER_ENABLED` stays on.
+
+The one reader of `WORKFLOW_STUDIO_WRITE_ORGS` is
+`gateway.routes.workflows.core.studio_write_on`. Each record event, each card and
+each write asks it. The catalog of the workflow editor asks it too, and then the
+editor says what starts the step, and which other list stops it. So a flip to off also stops a write that waits on its card. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `ZOHO_BOOKS_HEALTH_ORGS` turns on the hourly health check of the Zoho Books
 dataset store (`email_app_master_plan.md` §24.2d, DIG-6c, task 5480). For
@@ -3016,6 +3474,20 @@ parity overlay sets many flags to `*`. To close a flag for good on Aroh, change
 `TEAM_CHATS_OFF_ORGS` has its own key, `aroh-team-chats-off-orgs`. Set it too,
 or the company opens again (`docs/team_chats_runbook.md` §4). A rollback also
 brings back the old flags, because it does no render.
+
+`BC_CONNECTOR_ORGS` has its own key too, `aroh-bc-connector-orgs` (task 6632).
+`AROH_BC_CONNECTOR_ORGS` in `gcp.prod.conf` holds the list of tenant org ids, and
+it refuses `*`. Add an org only after a named yes for that org.
+
+⚠️ A merge and a release do not change this list. Run `infra.sh configure
+<live SHA>` before the release, as in `docs/team_chats_runbook.md` §4. Else the
+old list stays, and an org that you took out stays open. After the release,
+`infra.sh flags` must show `BC_CONNECTOR_ORGS n=<count>`.
+
+`GITHUB_APP_ORGS` has its own key too, `aroh-github-app-orgs` (task 6868).
+`AROH_GITHUB_APP_ORGS` in `gcp.prod.conf` holds the tenant org ids, `none` or
+`all`. The same `infra.sh configure` rule binds it, or the next render writes the
+old list again. `deploy/gcp/GITHUB_APP.md` §3 and §4 hold the steps.
 
 The tool takes the deploy lock, because a release writes `.env` too. It writes
 each env file in place, so the file keeps its inode. It writes the root `.env`.

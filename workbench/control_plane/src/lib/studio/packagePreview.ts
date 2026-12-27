@@ -6,10 +6,13 @@
  * no view to a node and reads no page of the manifest (PKG-8 owns that).
  */
 import type { FieldSpec } from "./fieldCheck";
+import { cardSlots, idName, isSensitive, isWithheld, readsFor, titleFieldOf, titleSlot, withReads } from "./fieldLevel";
 import { type RelationNames, FIELD_TYPE_LIST, displayValue, extrasOf } from "./blocks";
 import { boardBlock, MAX_CARD_FIELDS } from "./boardModel";
 import type { FieldType } from "./manifest";
-import { readActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
+import { isCoreWrite } from "./doorVet";
+import { type MemberCan, type Rights, mayRun, withClosed } from "./memberCan";
+import { viewerActions, type DeclaredAction, type ObjectRow, type PackageAccess } from "./realDoor";
 
 /** The most columns that the Table draws. The Form and the Detail show every field. */
 export const MAX_TABLE_COLUMNS = 8;
@@ -18,25 +21,39 @@ export const MAX_TABLE_COLUMNS = 8;
  * What the page offers to who reads it (J2a). The owner gets every control, as
  * before. A viewer reads an app that another member owns, through an install, and
  * gets only the reads: no cell edit, no drag, no form, no record delete, no IDE and
- * no app delete. The door of a viewer holds the read actions only.
+ * no app delete. The door of a viewer holds the read actions, and the core writes (BRAIN-8c), which run only after
+ * an approval card and with the access of the viewer. SHARE-1f-2: with `can`, it also holds each create, update and
+ * delete that the roles of the viewer run, and the blocks draw them.
  */
-export interface PreviewControls {
-  /** The owner's controls: the Form, Edit in form, Delete record, the IDE and Delete app. */
-  owner: boolean;
+export interface PreviewControls extends Rights {
   /** The actions that the door of the page holds. */
   actions: DeclaredAction[];
 }
 
-export function previewControls(access: PackageAccess, actions: readonly DeclaredAction[] | undefined): PreviewControls {
+export function previewControls(
+  access: PackageAccess, actions: readonly DeclaredAction[] | undefined, can?: MemberCan,
+): PreviewControls {
   if (access === "owner") return { owner: true, actions: [...(actions ?? [])] };
-  return { owner: false, actions: readActions(actions) };
+  const held = viewerActions(actions);
+  if (!can) return { owner: false, actions: held };
+  const who = { owner: false, can };
+  return {
+    ...who, ...(held.some((a) => isCoreWrite(a.uses)) ? { cards: true } : {}),
+    actions: (actions ?? []).filter((a) => held.includes(a) || (!!a && mayRun(who, a))),
+  };
 }
 
 /** The empty state of a viewer when the installed version has no object. */
 export const VIEWER_NO_OBJECT = "This app has no object to show yet. Its owner adds one in Studio.";
 
+/** SHARE-1f-2. The `reads` mark of `withReads`. A hidden field also names its object, for `idName`. */
+const marksOf = (f: object, record: string | undefined): { reads?: boolean; record?: string } => {
+  const { reads } = f as { reads?: unknown };
+  return typeof reads !== "boolean" ? {} : reads ? { reads } : { reads, ...(record ? { record } : {}) };
+};
+
 /** The fields of an object row of the gateway, as the blocks read them. */
-export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
+export function fieldSpecs(object: Pick<ObjectRow, "fields"> & Partial<Pick<ObjectRow, "name" | "label">>): FieldSpec[] {
   const out: FieldSpec[] = [];
   for (const f of object.fields ?? []) {
     if (!f || typeof f.key !== "string" || !FIELD_TYPE_LIST.includes(f.type as FieldType)) continue;
@@ -50,6 +67,9 @@ export function fieldSpecs(object: Pick<ObjectRow, "fields">): FieldSpec[] {
       to: f.to ?? undefined,
       ...extrasOf(f as unknown as Record<string, unknown>),
       ...(typeof f.lines === "string" ? { lines: f.lines } : {}),
+      ...(typeof f.sensitivity === "string" ? { sensitivity: f.sensitivity, record: object.label || object.name } : {}),
+      ...marksOf(f, object.label || object.name),
+      ...(f.closed === true ? { closed: true } : {}),
     });
   }
   return out;
@@ -132,13 +152,15 @@ export function objectBoardBlock(
 ): ReturnType<typeof boardBlock> | null {
   const groupBy = boardGroupKey(fields, computed, groupKey);
   if (!groupBy) return null;
-  const titleKey = titleKeyOf(fields.filter((f) => f.key !== groupBy));
-  const cardFields = fields
-    .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true)
-    .slice(0, MAX_CARD_FIELDS).map((f) => f.key);
+  const title = titleFieldOf(fields.filter((f) => f.key !== groupBy));
+  const titleKey = titleSlot(title);
+  const listed = fields
+    .filter((f) => f.key !== groupBy && f.key !== titleKey && f.type !== "longText" && f.many !== true);
+  const cardFields = listed.slice(0, cardSlots(MAX_CARD_FIELDS, title, listed)).map((f) => f.key);
   return boardBlock({
     fields, groupBy, ...(titleKey ? { titleField: titleKey } : {}), cardFields,
-    ...(canUpdate ? { update: `object:${object.name}.update` } : {}), title: object.label ?? object.name,
+    // SHARE-1f-2: a drop sets the lane field, so a closed one gives no drag.
+    ...(canUpdate && !fields.some((f) => f.key === groupBy && f.closed) ? { update: `object:${object.name}.update` } : {}), title: object.label ?? object.name,
     ...(openBase ? { openBase } : {}),
   }, source);
 }
@@ -151,21 +173,36 @@ export function missingObjectNote(
   return `No object named ${wanted}. Showing ${objects[0].label ?? objects[0].name}.`;
 }
 
-/** The field that names a record: the first text field, else the first field. */
-export function titleKeyOf(fields: readonly FieldSpec[]): string | null {
-  return (fields.find((f) => f.type === "text" && !f.many) ?? fields[0])?.key ?? null;
+/**
+ * SHARE-2c-2. The app as this member reads it: each sensitive field says if the member reads it (`readsFor`), and each
+ * field that no write of the member sets says so (`withClosed`, SHARE-1f-2).
+ */
+export function readableDetail<D extends { access: "owner" | "viewer"; objects: ObjectRow[]; can?: MemberCan }>(detail: D): D {
+  const objects = withClosed(withReads(detail.objects, readsFor(detail.access, detail.can)), detail.can);
+  return objects === detail.objects ? detail : { ...detail, objects: objects as ObjectRow[] };
 }
 
 /**
- * The words that name a record in a list or a dialog. A relation title reads the names of the
+ * The words on the SCREEN that name a record: a heading, an option of a select, a dialog. SHARE-2c-2: a record with
+ * a sensitive title reads as its object and the last marks of its id (`idName`). Each other record reads `recordTitle`.
+ */
+export function recordName(
+  fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
+): string {
+  const field = titleFieldOf(fields);
+  return isSensitive(field) || (field && isWithheld(field, row[field.key])) ? idName(field, row.id) : recordTitle(fields, row, names);
+}
+
+/**
+ * The title of a record as DATA, the twin of `record_title` of the gateway (`studio_title_rule.json` holds the two
+ * equal). A screen draws `recordName`. A title never holds a sensitive value. A relation title reads the names of the
  * linked records (REL-R2, `relationText`). A record with no title text is named by its id.
  */
 export function recordTitle(
   fields: readonly FieldSpec[], row: Record<string, unknown>, names?: RelationNames,
 ): string {
-  const key = titleKeyOf(fields);
-  const field = fields.find((f) => f.key === key);
-  const v = key ? row[key] : undefined;
+  const field = titleFieldOf(fields);
+  const v = field && !isSensitive(field) ? row[field.key] : undefined;
   const words = field?.type === "relation" ? displayValue(field, v, names) : typeof v === "string" ? v.trim() : "";
   return words || String(row.id ?? "");
 }

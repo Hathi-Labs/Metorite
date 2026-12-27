@@ -803,6 +803,15 @@ def test_app_id_mismatch() -> None:
     _refused("app_id_mismatch", ar.check_folder, _release(), files, _TODAY)
 
 
+def test_a_release_may_not_name_graphics() -> None:
+    """STU-ART (task 6523). A release holds text files only, so a map of graphics is refused."""
+    files = _golden_files()
+    app = json.loads(files["app.json"])
+    app["assets"] = {"logo_small": {"stamp": "a" * 64, "kind": "icon"}}
+    files["app.json"] = json.dumps(app).encode()
+    _refused("assets_unsupported", ar.check_folder, _release(), files, _TODAY)
+
+
 def test_files_too_large() -> None:
     """The ``browser`` kind holds 256 KiB of source."""
     files = {**_golden_files(), "lib/big.ts": b"// " + b"x" * (300 * 1024) + b"\n"}

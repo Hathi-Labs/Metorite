@@ -47,12 +47,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException
+from gateway.routes.email.automation import stale_labels
 from gateway.routes.email.core import (
     _instantiate_provider,
     _log,
@@ -444,17 +446,29 @@ async def _mirror_state(
         for r in rows}
 
 
-async def _push_state(provider: Any, state: dict[str, frozenset[str]]) -> None:
-    """Send each message its whole set of conversation labels: the ones it
-    has, and the removal of the rest. Best effort for each message."""
+async def _push_state(
+    provider: Any, state: dict[str, frozenset[str]],
+    cleanup: Iterable[str] = (), talk: Iterable[str] = _CONVERSATION_LABELS,
+) -> int:
+    """Send each message its whole set of the labels *talk*: the ones it
+    has, and the removal of the rest, and of *cleanup*. Best effort for each
+    message. Returns how many messages refused."""
+    refused = 0
     for pmid, labels in sorted(state.items()):
-        with contextlib.suppress(Exception):
+        try:
             await provider.set_labels(
                 pmid, add=sorted(labels),
-                remove=[lab for lab in _CONVERSATION_LABELS if lab not in labels])
+                remove=[*(lab for lab in talk
+                          if lab not in labels), *sorted(cleanup)])
+        except Exception:
+            refused += 1
+    return refused
 
 
-async def converge(provider: Any, account_id: str, thread_id: str) -> None:
+async def converge(
+    provider: Any, account_id: str, thread_id: str,
+    only: tuple[set[str], set[str]] | None = None,
+) -> bool:
     """Make the provider show the COMMITTED local labels of the thread.
 
     It reads them in a block of its own, sends them with no block open, and
@@ -463,15 +477,45 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     labels committed before it sent them, so the last read sees each such
     change. So an older job never leaves its labels at the provider over the
     labels of a newer write, of the member or of a writer (D2a, F3).
+
+    A push that no message refused is stored on the status row that it read
+    BEFORE the labels (``stale_labels.mark_pushed``, task 6501). A label that an
+    open act replaced is a stale one here, and it does not go out
+    (``stale_labels.settle_open``). The push also takes off the cleanup labels
+    that an open act took off, such as Newsletter. Each label
+    that no message wears is gone, because the push names every one.
+
+    *only* holds messages, by provider id, and labels: it sends these messages
+    these labels and nothing else. The rest can be a new choice of the member
+    that no sync read yet (``stale_labels.may_wear``), or a label that a rule put
+    on now (the label sweep). Such a push proves nothing about an act, so it
+    marks none.
+
+    True when no message refused, and no other writer held a row of an open act.
     """
     sent: dict[str, frozenset[str]] | None = None
+    stamp, refused = None, 0
+    cleanup: frozenset[str] = frozenset()
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
-            state = await _mirror_state(db, account_id, thread_id)
+            if stale_labels.stale_label_on():
+                stamp, state, cleanup = await stale_labels.settle_open(
+                    db, account_id, thread_id, each=only is not None)
+            else:  # the one read of before task 6501
+                state = await _mirror_state(db, account_id, thread_id)
+        if only is not None:
+            state = {p: labs & only[1] for p, labs in state.items() if p in only[0]}
         if state == sent:
-            return
-        await _push_state(provider, state)
+            break
+        refused = await (
+            _push_state(provider, state, cleanup) if only is None
+            else _push_state(provider, state, (), sorted(only[1])))
         sent = state
+    if only is None and not refused:
+        await stale_labels.mark_pushed(
+            account_id, thread_id, stamp,
+            set(_CONVERSATION_LABELS).difference(*(sent or {}).values()))
+    return not refused and stamp is not None
 
 
 # ── The writers: ask the hold again after the I/O ────────────────────────────
@@ -518,7 +562,10 @@ async def recheck_in_own_block(
 
 # ── The label job of the member ──────────────────────────────────────────────
 
-async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
+async def open_mailbox(account_id: str) -> tuple[Any, Any] | None:
+    """The provider of the mailbox, NOT signed in yet, and the key store. None
+    when the mailbox is gone. The label sweep uses it too, so the credentials
+    are read in one place."""
     async with _tenant_session() as db:
         acc = (await db.execute(text(
             "SELECT provider, credentials_encrypted FROM email_accounts "
@@ -530,7 +577,14 @@ async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
 
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
-    provider = _instantiate_provider(acc.provider, creds)
+    return _instantiate_provider(acc.provider, creds), store
+
+
+async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
+    opened = await open_mailbox(account_id)
+    if opened is None:
+        return None
+    provider, store = opened
     try:
         authed = await provider.authenticate()
     except ProviderSignInUnchecked:  # task 4211: no answer, as before
@@ -694,8 +748,8 @@ TASK_DONE_REASON = "Task completed"
 
 #: The reasons of a write that starts a label job of its own: each write of a
 #: member, and the close of a task. ``label_settle`` leaves the labels of a member
-#: to that job. After the close of a task it puts "Done" back, because the job
-#: of the close commits its labels before the status.
+#: to that job. After the close of a task it sets "Done" itself too, because the
+#: label step of a tick is best effort (task 6520).
 STATUS_REASONS_WITH_LABELS = frozenset(
     (*_MEMBER_WRITE_REASONS, TASK_DONE_REASON))
 
@@ -822,26 +876,30 @@ def _anchor_sql() -> str:
                  AND m.received_at > {since}))"""
 
 
-def _done_upsert_sql() -> str:
+def _done_upsert_sql(
+    memory: stale_labels.Memory = stale_labels.Memory(),
+) -> str:
     """The write of Mark done. ``follow_up_reminded_at`` stays, so "Move back"
     gives no second nudge."""
     return f"""
     INSERT INTO email_thread_status
         (account_id, thread_id, status, last_message_id, last_message_at,
-         reason, classified_at)
+         reason, classified_at{memory.cols})
     VALUES (CAST(:aid AS uuid), :tid, 'DONE', {_LATEST_SQL}, {_anchor_sql()},
-            :reason, now())
+            :reason, now(){memory.vals})
     ON CONFLICT (account_id, thread_id) DO UPDATE SET
         status = EXCLUDED.status,
         last_message_id = EXCLUDED.last_message_id,
         last_message_at = EXCLUDED.last_message_at,
         reason = EXCLUDED.reason,
-        classified_at = now()
+        classified_at = now(){memory.sets}
     RETURNING classified_at
 """
 
 
-def _restore_sql() -> str:
+def _restore_sql(
+    memory: stale_labels.Memory = stale_labels.Memory(),
+) -> str:
     """The write of a move back. Its WHERE asks the hold in the write itself,
     so a move back of a thread that new mail or another write changed since
     Done finds no row (D4). A message of the member that is newer than the
@@ -855,7 +913,7 @@ def _restore_sql() -> str:
                             WHERE account_id = CAST(:aid AS uuid)
                               AND thread_id = :tid),
         reason = :reason,
-        classified_at = now()
+        classified_at = now(){memory.sets}
     WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
       AND {held_sql('email_thread_status')}
       AND NOT EXISTS (SELECT 1 FROM email_messages newer
@@ -871,9 +929,12 @@ def _restore_sql() -> str:
 
 #: The write of a reopen with the flag on. The status is the one of before
 #: (``replyzero.resolve_thread``). The reason makes it a write of the member.
-_REOPEN_SQL = """
+def _reopen_sql(
+    memory: stale_labels.Memory = stale_labels.Memory(),
+) -> str:
+    return f"""
     UPDATE email_thread_status SET status = :st, reason = :reason,
-        classified_at = now()
+        classified_at = now(){memory.sets}
     WHERE account_id = CAST(:aid AS uuid) AND thread_id = :tid
     RETURNING classified_at
 """
@@ -946,8 +1007,10 @@ async def resolve_marked(
     params = {"aid": account_id, "tid": thread_id}
     if done:
         previous = await _previous_state(db, account_id, thread_id)
-        await db.execute(text(_done_upsert_sql()), {
-            **params, "reason": MANUAL_DONE_REASON})
+        memory = await stale_labels.before_act(
+            db, account_id, thread_id, "DONE")
+        await db.execute(text(_done_upsert_sql(memory)), {
+            **params, "reason": MANUAL_DONE_REASON, **memory.params})
         await _settle_in_request(db, account_id, thread_id, "Done")
         # Done closes each open task of the thread, as before. It runs last and
         # in a savepoint, so its failure cannot undo the writes above.
@@ -963,8 +1026,11 @@ async def resolve_marked(
     if restore is None:
         return await _reopen(db, background, account_id, thread_id)
     reason = RESTORED_FOLLOW_UP_REASON if restore.follow_up else RESTORED_REASON
-    written = (await db.execute(text(_restore_sql()), {
-        **params, "st": restore.status, "reason": reason})).scalar()
+    memory = await stale_labels.before_act(
+        db, account_id, thread_id, restore.status, follow_up=restore.follow_up)
+    written = (await db.execute(text(_restore_sql(memory)), {
+        **params, "st": restore.status, "reason": reason,
+        **memory.params})).scalar()
     if written is None:
         raise HTTPException(status_code=409, detail=MOVED_ON_DETAIL)
     await _settle_in_request(
@@ -994,9 +1060,10 @@ async def _reopen(
     ), {"aid": account_id, "tid": thread_id})).fetchone()
     status = "AWAITING" if (
         latest and (latest.folder or "").lower() == "sent") else "NEEDS_REPLY"
-    written = (await db.execute(text(_REOPEN_SQL), {
+    memory = await stale_labels.before_act(db, account_id, thread_id, status)
+    written = (await db.execute(text(_reopen_sql(memory)), {
         "aid": account_id, "tid": thread_id, "st": status,
-        "reason": REOPENED_REASON})).scalar()
+        "reason": REOPENED_REASON, **memory.params})).scalar()
     if written is None:
         background.add_task(
             _reconcile_labels_bg, account_id, thread_id, _RESTORE_LABELS[status])

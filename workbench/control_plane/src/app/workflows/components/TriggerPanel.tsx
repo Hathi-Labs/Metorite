@@ -30,14 +30,23 @@ import {
   isWhatsapp,
   WHATSAPP_CHANNEL_MESSAGE,
   isStudio,
+  IDLE_DEFAULT,
+  IDLE_MAX,
+  idleTimeout,
+  setIdleTimeout,
   patchAt,
   removeAt,
+  rowKey,
   setEventType,
   setFilterKey,
   setSource,
+  setStudioApp,
   sourceOf,
 } from "../lib/eventTriggers";
-import type { TriggerSpec } from "../lib/types";
+import { endsWaitingCards, hasCondition, setCondition } from "../lib/recordCondition";
+import type { RecordWrite, TriggerSpec } from "../lib/types";
+import StudioCondition, { ConditionText } from "./StudioCondition";
+import StudioEventPicker from "./StudioEventPicker";
 
 const inputCls =
   "w-full rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring";
@@ -67,6 +76,8 @@ export default function TriggerPanel({
   crmForms,
   whatsappEvents = false,
   crmEvents = false,
+  studioPicker = false,
+  recordWrite,
 }: {
   triggers: TriggerSpec[];
   /** Absolute gateway URL from the server; "" when the origin is unset. */
@@ -100,7 +111,20 @@ export default function TriggerPanel({
    * the panel also reads the mode. A stored row always shows.
    */
   crmEvents?: boolean;
+  /**
+   * BRAIN-5c: true for the owner of the workflow, in an org where a record
+   * change can start a Studio write. The app and the kind of record are then
+   * pickers. Left out, the panel keeps its text fields.
+   */
+  studioPicker?: boolean;
+  /**
+   * BRAIN-5f-2: the facts of the catalog for an org on the flag. With `condition`
+   * in it, the owner sets the condition of a record trigger, and each other
+   * member reads it. Left out, a stored condition shows nowhere and stays.
+   */
+  recordWrite?: RecordWrite | null;
 }) {
+  const conditions = recordWrite?.condition;
   const webhook = useMemo(
     () => triggers.find((t) => t.kind === "webhook"),
     [triggers],
@@ -322,7 +346,7 @@ export default function TriggerPanel({
             const filter = filterOf(row);
             return (
               <div
-                key={row.id ?? `event-${index}`}
+                key={rowKey(row, index)}
                 data-testid="event-trigger"
                 className="mt-1.5 space-y-1 rounded-lg border border-border p-2"
               >
@@ -366,11 +390,30 @@ export default function TriggerPanel({
                   }
                 />
                 {whatsapp ? (
-                  <p className="text-[10px] text-muted-foreground">
-                    Starts the workflow when a WhatsApp message reaches a
-                    number of this org (<code>{WHATSAPP_CHANNEL_MESSAGE}</code>).
-                    The message arrives as <code>{"{{trigger.*}}"}</code>.
-                  </p>
+                  <>
+                    <p className="text-[10px] text-muted-foreground">
+                      Starts the workflow when a WhatsApp message reaches a
+                      number of this org (<code>{WHATSAPP_CHANNEL_MESSAGE}</code>).
+                      The message arrives as <code>{"{{trigger.*}}"}</code>.
+                    </p>
+                    <Input
+                      inputSize="sm"
+                      type="number"
+                      min={1}
+                      max={IDLE_MAX}
+                      step={1}
+                      placeholder={`${IDLE_DEFAULT} minutes`}
+                      aria-label="Minutes to wait for the next message"
+                      value={idleTimeout(row)}
+                      onChange={(e) =>
+                        onChange(setIdleTimeout(triggers, index, e.target.value))
+                      }
+                    />
+                    <p className="text-[10px] text-muted-foreground">
+                      How many minutes the run waits for the next message
+                      before it ends. Blank means {IDLE_DEFAULT} minutes.
+                    </p>
+                  </>
                 ) : crm ? (
                   (() => {
                     const type = String(row.config.event_type || CRM_FORM_SUBMITTED);
@@ -402,39 +445,66 @@ export default function TriggerPanel({
                   <>
                     <SelectButton
                       label="Studio event"
+                      widthClass="w-[11rem]"
                       value={String(row.config.event_type ?? "")}
                       defaultValue=""
                       options={[{ value: "", label: "Any record event" }, ...STUDIO_EVENT_TYPES]}
                       onChange={(v) => onChange(setEventType(triggers, index, v))}
                     />
-                    <Input
-                      inputSize="sm"
-                      placeholder="App (blank = any app)"
-                      aria-label="Studio app"
-                      value={filter.package_id}
-                      onChange={(e) =>
-                        onChange(setFilterKey(triggers, index, "package_id", e.target.value))
-                      }
-                    />
-                    <Input
-                      inputSize="sm"
-                      placeholder="Object (blank = any object)"
-                      aria-label="Studio object"
-                      value={filter.object}
-                      onChange={(e) =>
-                        onChange(setFilterKey(triggers, index, "object", e.target.value))
-                      }
-                    />
-                    <SelectButton
-                      label="Studio operation"
-                      value={filter.op}
-                      defaultValue=""
-                      options={[{ value: "", label: "Any operation" }, ...STUDIO_OPS]}
-                      onChange={(v) => onChange(setFilterKey(triggers, index, "op", v))}
-                    />
+                    {studioPicker ? (
+                      <StudioEventPicker
+                        packageId={filter.package_id}
+                        object={filter.object}
+                        onApp={(v) => onChange(setStudioApp(triggers, index, v))}
+                        onObject={(v) => onChange(setFilterKey(triggers, index, "object", v))}
+                        condition={!recordWrite || !conditions ? undefined : (app) => (
+                          <StudioCondition
+                            trigger={row}
+                            app={app}
+                            recordWrite={recordWrite}
+                            rules={conditions}
+                            waiting={published && endsWaitingCards(triggers, index)}
+                            onChange={(when) => onChange(setCondition(triggers, index, when))}
+                          />
+                        )}
+                      />
+                    ) : (
+                      <>
+                        <Input
+                          inputSize="sm"
+                          placeholder="App (blank = any app)"
+                          aria-label="Studio app"
+                          value={filter.package_id}
+                          onChange={(e) =>
+                            onChange(setFilterKey(triggers, index, "package_id", e.target.value))
+                          }
+                        />
+                        <Input
+                          inputSize="sm"
+                          placeholder="Object (blank = any object)"
+                          aria-label="Studio object"
+                          value={filter.object}
+                          onChange={(e) =>
+                            onChange(setFilterKey(triggers, index, "object", e.target.value))
+                          }
+                        />
+                        {conditions && <ConditionText trigger={row} />}
+                      </>
+                    )}
+                    {/* The event above names the same three operations. So the
+                        pickers leave this control out, unless a stored row uses it. */}
+                    {(!studioPicker || filter.op !== "") && (
+                      <SelectButton
+                        label="Studio operation"
+                        value={filter.op}
+                        defaultValue=""
+                        options={[{ value: "", label: "Any operation" }, ...STUDIO_OPS]}
+                        onChange={(v) => onChange(setFilterKey(triggers, index, "op", v))}
+                      />
+                    )}
                     <p className="text-[10px] text-muted-foreground">
-                      Starts the workflow when a Studio record changes. Only
-                      the author of this workflow can add or change a Studio
+                      {conditions && hasCondition(row) ? "" : "Starts the workflow when a Studio record changes. "}
+                      Only the author of this workflow can add or change a Studio
                       trigger. The record arrives as{" "}
                       <code>{"{{trigger.*}}"}</code>.
                     </p>

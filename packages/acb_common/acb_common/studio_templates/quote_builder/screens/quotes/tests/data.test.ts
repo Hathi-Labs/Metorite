@@ -3,7 +3,7 @@
  * library: vitest's `it` and `expect` fit the `TestKit`.
  */
 import {
-  createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, savePlan, type LineForm, type QuoteForm,
+  createdId, formProblems, linesOf, newQuote, quoteFormOf, quoteRowOf, sameStored, savePlan, type LineForm, type QuoteForm,
 } from "../data";
 import { sampleRows } from "../samples";
 
@@ -98,6 +98,14 @@ export default function dataTests({ test, expect }: TestKit): void {
     expect(createdId({ id: "r1" })).toBe("r1");
     expect(createdId({ record: { id: "r2" } })).toBe("r2");
     expect(createdId(null)).toBe(null);
+  });
+
+  test("two reads of one quote are the same, and a new line is a change", () => {
+    const record = { id: "q1", number: "Q-1", customer: "Asha", status: "draft" };
+    const line = { id: "l1", item: "Valve", quantity: 2, unit_price: { minor: 100, currency: "INR" } };
+    const read = (rows: Record<string, unknown>[]) => quoteFormOf(record, linesOf(rows));
+    expect(sameStored(read([line]), read([line]))).toBe(true);
+    expect(sameStored(read([line]), read([line, { ...line, id: "l2" }]))).toBe(false);
   });
 
   test("each sample is marked, and its total is the total of its lines", () => {
