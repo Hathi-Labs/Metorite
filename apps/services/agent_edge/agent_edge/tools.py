@@ -11410,6 +11410,13 @@ _STUDIO_RESTORE_OUTPUT: dict[str, Any] = _object({
         "object": _SHAPED_OR_NULL, "name": _UNTRUSTED_SCHEMA})},
 })
 
+# BRAIN-9f. Not required: an answer holds them only when other apps can read or copy a field again.
+_STUDIO_RESTORE_OUTPUT["properties"] |= {key: {
+    "type": "array", "items": _object({"object": _SHAPED_OR_NULL, "field": _SHAPED_OR_NULL}),
+    "description": f"Each field that the restore lets other Studio apps {does} again. Tell the member"
+                   " about them."}
+    for key, does in zip(EXPORTED_KEYS, ("read", "keep a copy of"), strict=True)}
+
 
 def _names_out(value: Any) -> list[str | None]:
     return [shaped(n, _OBJECT_NAME_RE) for n in value] if isinstance(value, list) else []
@@ -11453,6 +11460,7 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
                       for u in _dicts(out.get("unindexed"))],
         "revealed": _sync_rows(out, "revealed", ("object", "role", "field")),
         "chat_readers": _sync_rows(out, "chat_readers", ("object", "role", "field")),
+        **_exported_out(ctx, out.get("sync") if isinstance(out.get("sync"), dict) else {}),
         "more_roles": _sync_rows({"sync": out}, "more_roles", ("object", "field")),
         "stale_views": [{"object": shaped(v.get("object"), _OBJECT_NAME_RE),
                          "name": untrusted(v.get("name")) or untrusted("")}

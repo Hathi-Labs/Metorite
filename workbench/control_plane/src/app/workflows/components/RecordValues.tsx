@@ -26,6 +26,7 @@ import {
   closedTarget,
   holdsValue,
   emptyNote,
+  focusLostList,
   gives,
   noPickerReason,
   offeredFields,
@@ -123,6 +124,8 @@ export function useTakenValues(
   // "Use a fixed value" takes itself off the screen, so the focus goes to the control that comes back.
   const [back, setBack] = useState({ id: "", presses: 0 });
   useEffect(() => { if (back.id) document.getElementById(back.id)?.focus(); }, [back]);
+  const [fixed, setFixed] = useState({ key: "", presses: 0 });
+  useEffect(() => focusLostList(document, fixed.key), [fixed]);
   if (!ctx) return null;
 
   const active = activeSource(taken, ctx.triggers, chosen);
@@ -151,7 +154,10 @@ export function useTakenValues(
     onChange(key);
   };
   const pick = (key: string, from: string) => {
-    if (from === "") return clear(key);
+    if (from === "") {
+      setFixed((f) => ({ key, presses: f.presses + 1 }));
+      return clear(key);
+    }
     setTaken((now) => ({ ...now, [key]: { key: from, source: active } }));
     onChange(key);
   };

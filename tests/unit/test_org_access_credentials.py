@@ -324,7 +324,8 @@ async def test_personal_memory_is_unaffected_by_the_org_gate() -> None:
 
 @pytest.mark.asyncio
 async def test_org_memory_gate_is_open_when_no_member_is_attached() -> None:
-    """Background runs keep writing org memory as before."""
+    """No member, no permission refusal. The audience rule of task 6172 is
+    another check, and it does stop a background run when Mem0 is on."""
     from acb_skills import memory_tools
 
     result = await memory_tools.save_org_memory("Fiscal year runs April-March")

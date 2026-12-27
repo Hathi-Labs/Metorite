@@ -39,6 +39,7 @@ import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { isSecondPress } from "@/lib/repeatPress";
 import { accentForHue } from "@/lib/statusAccent";
 import { useCachedResource } from "@/lib/useCachedResource";
 
@@ -383,11 +384,11 @@ function NeedsRow({
         {reminder ? (
           <ReminderActs row={reminder} refresh={onRefresh} quiet />
         ) : item.act === "done" ? (
-          <Button variant="ghost" size="sm" icon="Check" data-row-act="" onClick={(e) => onAct(e.currentTarget)} aria-label={`Mark ${item.title} done`} className="min-h-9 min-w-9">
+          <Button variant="ghost" size="sm" icon="Check" data-row-act="" onClick={(e) => { if (!isSecondPress(e)) onAct(e.currentTarget); }} aria-label={`Mark ${item.title} done`} className="min-h-9 min-w-9">
             <span className="hidden sm:inline">Done</span>
           </Button>
         ) : item.act === "read" ? (
-          <Button variant="ghost" size="sm" icon="CheckCheck" data-row-act="" onClick={(e) => onAct(e.currentTarget)} aria-label={`Mark ${item.title} read`} className="min-h-9 min-w-9">
+          <Button variant="ghost" size="sm" icon="CheckCheck" data-row-act="" onClick={(e) => { if (!isSecondPress(e)) onAct(e.currentTarget); }} aria-label={`Mark ${item.title} read`} className="min-h-9 min-w-9">
             <span className="hidden sm:inline">Mark read</span>
           </Button>
         ) : null}

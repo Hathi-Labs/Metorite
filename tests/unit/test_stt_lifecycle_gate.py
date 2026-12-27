@@ -34,20 +34,21 @@ SPENDERS = {
     "_issue_live_token", "_mint_assemblyai_token", "_mint_ephemeral_key",
 }
 #: The names that ask the gate.
-ASKERS = {"stt_access", "_refuse_a_closed_org"}
+ASKERS = {
+    "stt_access", "_refuse_a_closed_org", "refuse_a_closed_recording", "refuse_closed_captions",
+}
 
 #: Functions that reach a spender through a caller that asked already.
 ASKED_BY_THE_CALLER = {
     (_VOICE, "transcribe_message"): "the button asks first. transcribe_pending does not: see NOT_YET",
     (_VOICE, "_transcribe_in_session"): "transcribe_voice_note asks first",
 }
-#: The seam of the live captions. Its two routes stand in NOT_YET.
-ASKED_BY_THE_CALLER[(f"{_GW}/notes/live.py", "_issue_live_token")] = "see NOT_YET"
+#: The seam of the live captions. live_token asks, and bot_live_token stands in NOT_YET.
+ASKED_BY_THE_CALLER[(f"{_GW}/notes/live.py", "_issue_live_token")] = (
+    "live_token asks first. bot_live_token does not: see NOT_YET")
 #: Functions that spend and do not ask yet. Remove a row when its slice lands.
 NOT_YET = {
     (_VOICE, "transcribe_pending"): "slice 1b: the loop. WHATSAPP_ENRICHMENT stays off until then",
-    (f"{_GW}/notes/pipeline.py", "run_transcription"): "slice 2: meeting recordings, behind a flag",
-    (f"{_GW}/notes/live.py", "live_token"): "slice 2: the browser captions, behind a flag",
     (f"{_GW}/notes/live.py", "bot_live_token"): "slice 3: the captions of the meeting bot",
     (f"{_GW}/whatsapp_channel/readback.py", "transcribe"):
         "no app code calls it yet. It asks when it gets a caller and a payer",

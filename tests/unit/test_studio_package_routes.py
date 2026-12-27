@@ -1175,13 +1175,17 @@ def test_each_publish_or_rollback_is_followed_by_a_sync():
 
     STU-MCP S3d: ``_land`` holds the sync of a publish and of a press, so a call of
     it counts. ``publish_version(live=False)`` moves no live version. Only
-    ``_store_prepared`` may send it."""
+    ``_store_prepared`` may send it.
+
+    BRAIN-9f: ``_restore`` of ``backups.py`` is the one route of ``rollback``. Its sync sends
+    no ``reads``, on purpose (SHARE-2c-2)."""
     tree = _tree()
-    seen = 0
+    backups = ast.parse((_PACKAGES_PY.parent / "backups.py").read_text(encoding="utf-8"))
+    seen: list[tuple[str, str]] = []
     land = next(f for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef) and f.name == "_land")
     assert len(_calls(land, "sync_objects")) == 1
     dark: list[str] = []
-    for fn in ast.walk(tree):
+    for fn in (*ast.walk(tree), *ast.walk(backups)):
         if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
             continue
         for name in ("publish_version", "rollback", "make_live"):
@@ -1189,15 +1193,18 @@ def test_each_publish_or_rollback_is_followed_by_a_sync():
                 if any(k.arg == "live" for k in call.keywords):
                     dark.append(fn.name)
                     continue
-                seen += 1
+                seen.append((fn.name, name))
                 syncs = _calls(fn, "sync_objects") + _calls(fn, "_land")
                 assert syncs, f"{fn.name}: {name} with no sync_objects"
                 assert any((s.lineno, s.col_offset) > (call.lineno, call.col_offset)
                            for s in syncs), f"{fn.name}: sync_objects before {name}"
                 # SHARE-2c-2: the sync checks the views and names what the version opens.
+                if fn.name == "_restore":
+                    continue
                 real = _calls(fn, "sync_objects") + _calls(land, "sync_objects")
                 assert all("reads" in {k.arg for k in s.keywords} for s in real), f"{fn.name}: no reads="
-    assert seen >= 1 and dark == ["_store_prepared"]
+    assert ("_restore", "rollback") in seen and dark == ["_store_prepared"]
+    assert any(name == "publish_version" for _, name in seen)
 
 
 def test_define_object_has_one_caller():

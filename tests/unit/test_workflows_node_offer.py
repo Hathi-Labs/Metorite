@@ -458,7 +458,8 @@ def test_with_the_flag_on_the_catalog_adds_one_key_and_changes_no_other(switches
     after = _catalog()
     assert after.pop("record_write") == {
         "open_cards_max": record_write.OPEN_CARDS_MAX, "blocked": None,
-        "secret_names": _hidden_fields()["names"], "values": _record_values()["values"]}
+        "secret_names": _hidden_fields()["names"], "values": _record_values()["values"],
+        "condition": _record_condition()["rules"]}
     assert after == before
     # `*` is each org, and a session with no org gets nothing.
     switches("*")
@@ -559,6 +560,86 @@ async def test_the_picker_offers_a_list_exactly_when_the_gateway_takes_the_value
             wants = mark["takes"] and COPIES.get(kind, False)
             value = cases["samples"].get(kind, "x")
             assert await _takes(monkeypatch, kind, mark, value) is wants, (kind, mark["why"])
+
+
+def _record_condition() -> dict[str, Any]:
+    """The rules and the cases that ``recordCondition.test.ts`` runs over the trigger form (BRAIN-5f-2)."""
+    return json.loads((_FORM_RULES.parent / "recordCondition.json").read_text(encoding="utf-8"))
+
+
+def test_the_note_about_the_waiting_cards_reads_the_other_triggers_as_the_gateway_does() -> None:
+    """The same cases as ``endsWaitingCards`` of ``recordCondition.ts``. A trigger that hears the
+    change with no condition lets each card write (``record_condition.refusal_at_write``)."""
+    from gateway.routes.workflows.triggers import event_trigger_matches
+
+    change = {"package_id": "p", "object": "claim", "op": "update"}
+    for case in _record_condition()["others"]:
+        assert event_trigger_matches(
+            case["config"], "studio", "studio.record.updated", change) is case["hears"], case["why"]
+
+
+async def test_the_trigger_form_offers_a_field_exactly_when_the_gateway_takes_it(monkeypatch) -> None:
+    """The same cases as ``recordCondition.test.ts``, over the two tests of
+    ``record_condition.save_problem``: the reader of the owner, then the type and the value.
+
+    Mutation: add ``longText`` to ``record_condition.TYPES``, or drop a test of ``Source.refused``."""
+    from types import SimpleNamespace
+
+    from acb_common.studio_fields import FIELD_TYPES, FieldSpec
+    from gateway.routes.workflows import record_condition, record_values
+    from gateway.studio import objects_store
+
+    cases, now = _record_condition(), datetime(2026, 1, 1, tzinfo=UTC)
+    hidden: frozenset[str] = frozenset()
+
+    async def keys(*_a: Any, **_k: Any) -> frozenset[str]:
+        return hidden
+
+    monkeypatch.setattr(objects_store, "query_hidden_keys", keys)
+    for kind in FIELD_TYPES:
+        for mark in cases["marks"]:
+            if kind in mark.get("not", []):
+                continue
+            key = mark.get("key", "into")
+            options = {"options": ("a", "b")} if kind in ("select", "multiSelect") else {}
+            field = FieldSpec(key=key, type=kind, **options, **{"many": False, **mark.get("field", {})})
+            rules = (SimpleNamespace(kind=mark["rule"], target=key),) if "rule" in mark else ()
+            hidden = frozenset({key}) if mark.get("unread") else frozenset()
+            obj = objects_store.StudioObject(
+                "o", "p", "claim", None, "a@b.test", now, now, (field,), rules)
+            source = record_values.Source(SimpleNamespace(id="p"), False, obj, None)
+            when = {"field": key, "value": cases["samples"].get(kind, "x")}
+            takes = (not await source.refused(None, [key])
+                     and record_condition._unfit(when, obj.fields) is None)
+            wants = mark["takes"] and kind in cases["rules"]["types"]
+            assert takes is wants, (kind, mark["why"])
+
+
+def test_the_trigger_form_reads_a_condition_as_the_gateway_reads_it() -> None:
+    """Mutation: let ``record_condition.problem`` take a third key, or another ``op``."""
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.workflows import record_condition
+
+    cases = _record_condition()
+    for case in cases["values"]:
+        field = FieldSpec(key="k", type=case["type"], options=("a", "b") if case["type"] == "select" else None)
+        fits = record_condition._unfit({"field": "k", "value": case["value"]}, (field,)) is None
+        assert fits is case["fits"], case
+
+    def config(event: str, flt: dict[str, Any], when: Any) -> dict[str, Any]:
+        return {"source": "studio", "event_type": event, "filter": {**flt, "when": when}}
+
+    good = cases["shapes"][0]["when"]
+    for case in cases["triggers"]:
+        said = record_condition.problem(config(case["type"], case["filter"], good))
+        assert (said is None) is case["takes"], case
+    for case in cases["shapes"]:
+        said = record_condition.problem(
+            config("studio.record.updated", {"package_id": "p", "object": "claim"}, case["when"]))
+        assert (said is None) is case["ok"], case
+    # A field that waits for its value never saves as a trigger with no condition.
+    empty = config("studio.record.updated", {"package_id": "p", "object": "claim"}, {**good, "value": ""})
+    assert record_condition.problem(empty) == "A condition needs a value"
 
 
 def test_the_editor_warns_at_the_fields_that_a_card_hides() -> None:
