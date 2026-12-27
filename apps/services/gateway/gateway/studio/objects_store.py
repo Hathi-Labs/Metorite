@@ -76,7 +76,7 @@ them, and the count and the page read it. The statement also checks that
 each field it reads as hot is still hot. If not, the store reads the fields
 again and runs the query once more. The whole call has one deadline. Its
 statements run in a SAVEPOINT, and each gets the time that is left as a LOCAL
-``statement_timeout``, never less than :data:`MIN_STATEMENT_MS`. A timeout
+``statement_timeout``, never less than ``acb_common.db.MIN_STATEMENT_MS``. A timeout
 rolls back the SAVEPOINT only, so the
 caller's transaction stays usable, and the old timeout comes back.
 ⚠️ ``v_num`` takes no index condition as the app role, because no ``numeric``
@@ -376,6 +376,7 @@ from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from acb_common import jsonb_casts, studio_query
+from acb_common.db import statement_ms
 from acb_common.paging import PAGE_MAX, page_line
 from acb_common.studio_access import (
     MARK,
@@ -532,7 +533,7 @@ from acb_common.studio_sensitivity import (
     readers,
 )
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, PendingRollbackError
 
 from gateway.studio import files_store
 
@@ -4125,19 +4126,6 @@ _CHANGED_MESSAGE = "The fields of this object changed during the query. Try agai
 #: The clock of the deadline. A test replaces it.
 _clock = time.monotonic
 
-#: The least ``statement_timeout`` of one statement, in milliseconds. Postgres
-#: runs this timer from Parse to Sync, and asyncpg prepares a statement with no
-#: Sync. A limit as short as the prepare can end before Bind. asyncpg then
-#: closes the connection, and the member gets a server error.
-MIN_STATEMENT_MS = 50
-
-
-def statement_ms(left: float) -> str:
-    """The ``statement_timeout`` of one statement when *left* seconds remain:
-    that time, and never less than :data:`MIN_STATEMENT_MS`."""
-    return str(max(MIN_STATEMENT_MS, int(left * 1000)))
-
-
 @dataclass(frozen=True)
 class RecordPage:
     """One page of the records of a query (C2a)."""
@@ -4680,17 +4668,27 @@ async def _time_limit(db: Any, deadline: float,
     A timeout aborts the SAVEPOINT only, so the caller's transaction stays
     usable. The old timeout comes back after each query, also after a success.
     The checks of a batch (C1b) use it too, with their own *message*.
+
+    When the query lost its connection, the old timeout cannot come back, and
+    the first error goes to the caller. The session stays broken: its next
+    statement raises ``PendingRollbackError`` until the caller rolls back.
     """
     old = str((await db.execute(text(_TIMEOUT_READ_SQL))).scalar_one())
+    failed = True
     try:
         async with db.begin_nested():
             yield _Timed(db, deadline, message)
+        failed = False
     except DBAPIError as exc:
         if _is_timeout(exc):
             raise QueryError(studio_query.TIMEOUT, message) from None
         raise
     finally:
-        await db.execute(text(_TIMEOUT_SQL), {"ms": old})
+        try:
+            await db.execute(text(_TIMEOUT_SQL), {"ms": old})
+        except PendingRollbackError:
+            if not failed:
+                raise
 
 
 def _check_hot_or_small(rows: Sequence[Any], query: Query) -> None:

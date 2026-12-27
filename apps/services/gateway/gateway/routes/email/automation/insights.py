@@ -114,6 +114,7 @@ from decimal import Decimal
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
+from acb_common.db import statement_ms
 from acb_common.email_thread_counterparts_flag import email_thread_counterparts_on
 from acb_common.today import resolve_zone
 from fastapi import Depends, HTTPException, Query
@@ -381,10 +382,10 @@ async def _count_boxes(db: Any, boxes: str, params: dict[str, Any]) -> dict[str,
     ends = time.monotonic() + UNREAD_BUDGET_MS / 1000
 
     async def limit() -> None:
-        left = int((ends - time.monotonic()) * 1000)
-        if left < 1:  # A limit of 0 is no limit.
+        left = ends - time.monotonic()
+        if left <= 0:
             raise _OutOfTime
-        await db.execute(text(_LIMIT_SQL), {"ms": str(left)})
+        await db.execute(text(_LIMIT_SQL), {"ms": statement_ms(left)})
 
     waiting = gave_up = off = 0
     await limit()

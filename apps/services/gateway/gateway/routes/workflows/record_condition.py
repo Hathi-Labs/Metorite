@@ -36,6 +36,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from acb_common.db import statement_ms
 from acb_common.studio_fields import FieldSpec, is_blank
 from acb_common.studio_rules import (
     Atom,
@@ -360,7 +361,7 @@ async def _of_owner(
 
     async with _tenant_session(org) as db:
         # The database stops too, when the deadline ends the wait here.
-        await db.execute(text(_TIMEOUT_SQL), {"ms": str(max(1, int((end - _clock()) * 1000)))})
+        await db.execute(text(_TIMEOUT_SQL), {"ms": statement_ms(end - _clock())})
         try:
             return await _read(db, member=owner, org=org, package_id=package_id, listing=listing,
                                record_id=record_id, keys=keys, change_id=change_id)
