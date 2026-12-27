@@ -408,7 +408,7 @@ def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
                             (backups.read_prepared, '"closed_objects"', set())):
         [block] = re.findall(r'"sync": \{(.*?)' + end, inspect.getsource(door), re.DOTALL)
         assert set(re.findall(r'"(\w+)"', block)) - {"answer", "sync"} | more == asked, door.__name__
-    assert "_given_between(old, new)" in inspect.getsource(backups._opens)
+    assert "app_exports.newly_open(" in inspect.getsource(backups._opens)
 
 
 @pytest.mark.parametrize(("over", "words"), [

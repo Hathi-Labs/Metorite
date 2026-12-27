@@ -14,6 +14,7 @@
  * M12. Read no `lookup` in `closedTarget`, or drop `row?.fill` or the `autonumber` of it: "offers a list exactly when".
  * M13. Drop the `cardHides` part of `targetProblem`: the same case, and "blocks the save at a field that a card hides".
  * M5. Keep `source` in the patch with no taken value: "saves the whole value and its source".
+ * M14. Drop the test of `activeElement` in `focusLostList`, or its call in `RecordValues.tsx`: "gives a lost focus to the control".
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -34,6 +35,7 @@ import {
   closedTarget,
   emptyNote,
   fixedData,
+  focusLostList,
   gives,
   noPickerReason,
   offeredFields,
@@ -334,5 +336,27 @@ describe("the stored step and the save", () => {
     expect(text).not.toContain(A);
     expect(text).not.toContain(B);
     expect(JSON.stringify(storedSummary(step))).toContain(A);
+  });
+});
+
+describe("the focus after a choice", () => {
+  it("gives a lost focus to the control of the field, and leaves each other focus", () => {
+    const focused: string[] = [];
+    const body = {};
+    const doc = (activeElement: unknown) => ({
+      activeElement, body,
+      querySelector: (s: string) => (s === '[data-field="title"] label' ? { htmlFor: "f-title" } : null),
+      getElementById: (id: string) => ({ focus: () => { focused.push(id); } }),
+    });
+    focusLostList(doc({}), "title"); // the list is still there, and it has the focus
+    focusLostList(doc(body), "");
+    focusLostList(doc(body), "gone");
+    expect(focused).toEqual([]);
+    focusLostList(doc(body), "title");
+    focusLostList(doc(null), "title");
+    expect(focused).toEqual(["f-title", "f-title"]);
+    const form = readFileSync(new URL("../components/RecordValues.tsx", import.meta.url), "utf8");
+    expect(form).toContain("useEffect(() => focusLostList(document, fixed.key), [fixed]);");
+    expect(form).toMatch(/if \(from === ""\) \{\s+setFixed\(/);
   });
 });

@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { BAND_LIMIT, type BandHold, bandStep, todayBand } from "./todayBand";
+import { BAND_LIMIT, type BandHold, bandStep, todayBand } from "./todayBandModel";
 import { showTodayBand } from "./todayBandFlag";
 import { answerOf, card } from "./todayBandFixtures";
 

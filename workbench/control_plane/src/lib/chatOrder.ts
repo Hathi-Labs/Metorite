@@ -221,7 +221,9 @@ export function mergePolledRows(local: readonly ChatMessage[], remote: readonly 
   const server: ChatMessage[] = [];
   for (const rm of remote) {
     if (localIds.has(rm.id)) { server.push(rm); continue; }
-    if (rm.role === "assistant" && rm.content) {
+    // Each notice of a hidden reply has the same words (task 6875), so its text
+    // says nothing about which reply it is.
+    if (rm.role === "assistant" && rm.content && !rm.redacted) {
       const partial = base.findIndex(
         (m, i) =>
           i > lastKnown &&

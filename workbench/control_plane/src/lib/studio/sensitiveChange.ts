@@ -10,7 +10,8 @@ import { cleanName, NO_ROLE_LOSES } from "./manifestDiff";
 import { openedLines } from "./publish";
 
 export interface SensitiveChange {
-  /** Each role, or set of roles, that reads a sensitive field, and each level that goes down. */
+  /** Each role, or set of roles, that reads a sensitive field, each level that goes down, and each field that
+   * other apps can read or keep a copy of (BRAIN-9f). */
   opens: string[];
   /** The open tables that take roles: a person with no role loses the records. */
   closes: string[];
@@ -40,8 +41,9 @@ export function opensAndCloses(raw: Record<string, unknown>, when: "ahead" | "do
       : `A member with more than one role reads the field «${key}» in «${named(table)}» now.`));
   return {
     opens: [...(when === "ahead" ? openedLines(sync, named)
-      : openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered), chat_readers: labelled(sync.chat_readers),
-        exported: labelled(sync.exported), copied: labelled(sync.copied) })), ...both],
+      : [...openedLines({ revealed: labelled(sync.revealed), lowered: labelled(sync.lowered), chat_readers: labelled(sync.chat_readers) }),
+        // BRAIN-9f. These say what other apps can do, and not "now": the flag or an install can still hold them.
+        ...openedLines({ exported: sync.exported, copied: sync.copied }, named)]), ...both],
     closes: list(raw.closed_objects).filter((t): t is string => typeof t === "string" && t.trim() !== "")
       .map((t) => `«${named(t)}» ${when === "ahead" ? "closes" : "closed"}: ${NO_ROLE_LOSES}.`),
   };
