@@ -91,7 +91,7 @@ async def _remove(m: SimpleNamespace, before: Any) -> None:
     """What a removal of older mail writes to the account row."""
     async with _as_member(m), core._tenant_session() as db:
         await storage.advance_import_since(db, m.aid, before)
-        await storage.end_limit_phase(db, m.aid)
+        await storage.end_limit_phase(db, m.aid, 0)
 
 
 # ── 1 and 2. The chosen start, and the cycles after it ──────────────────────
