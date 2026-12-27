@@ -409,6 +409,19 @@ class TestTheAudit:
             "deployment_id": boxes[BOX],
         })]
 
+    def test_the_row_and_the_member_are_one_transaction(self, client, db, key):
+        org, who = _org(client), _who()
+        assert _join(client, key, org["slug"], who).status_code == 200
+        assert _count(
+            db,
+            "SELECT count(*) FROM control_audit a "
+            "JOIN org_membership m ON m.organization_id = a.organization_id "
+            "JOIN user_identity ui ON ui.id = m.user_identity_id AND ui.email = a.actor "
+            "WHERE a.organization_id = :o AND a.action = 'member.domain_join' "
+            "AND a.xmin = m.xmin",
+            o=org["id"],
+        ) == 1
+
     def test_a_failed_audit_undoes_the_join(self, client, db, key, monkeypatch):
         """One transaction: no member without a record."""
         org, who = _org(client), _who()
