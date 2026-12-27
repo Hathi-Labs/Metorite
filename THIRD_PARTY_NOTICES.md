@@ -35,6 +35,39 @@ Each line is `path in this repo` and `path in Docmost`.
 - `workbench/control_plane/src/app/knowledge/components/editor/SubpagesView.tsx` <- `apps/client/src/features/editor/components/subpages/subpages-view.tsx`
 <!-- PORTED-FILES-END -->
 
+## free-email-domains (MIT)
+
+- **Source.** https://github.com/microlinkhq/free-email-domains, the file
+  `domains.json` at commit `5d3e2594074dca34fbec36f4dee0eab994d0c1b5`.
+- **Licence.** MIT. Copyright (c) 2017 Microlink <hello@microlink.io>
+  (microlink.io). The text of the licence is below.
+- **Where.** `packages/acb_auth/acb_auth/public_mail_domains.txt`, made by
+  `scripts/refresh_public_mail_domains.py`. The head of the file holds the date
+  of the copy and the hosts that Metorite added.
+- **Decision.** `project-docs/specs/signin_and_joining.md` §3.7.
+- **Fence.** `tests/unit/test_public_mail_domains.py` fails when this entry is
+  missing, or when the copy is older than 180 days.
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ## GeoNames (CC BY 4.0)
 
 - **Source.** https://www.geonames.org/: the postal codes of India

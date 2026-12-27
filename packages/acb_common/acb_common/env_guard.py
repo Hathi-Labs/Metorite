@@ -285,6 +285,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
+    # signin_and_joining.md §7 SGN-3: the orgs that a person can join by the
+    # mail domain. It decides who becomes a member, so only the operator
+    # writes it.
+    "DOMAIN_JOIN_ORGS",
     # projects_ai_chat.md §24.13 (task 5843): the orgs whose chat run reads
     # the rule of the step lines. It changes the prompt of each turn, so only
     # the operator writes it. The `CHAT_` prefix covers it too, and the exact
@@ -305,6 +309,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # card sends its recorded mail. It sends mail, so only the operator writes
     # it. The `CHAT_` prefix covers it too.
     "CHAT_LATE_PLAIN_SEND_ORGS",
+    # §18.9.2 (task 5668): the orgs where a late Approve of a forward card or
+    # of a draft card sends its recorded mail. The same reason holds.
+    "CHAT_LATE_FORWARD_DRAFT_SEND_ORGS",
     # crm_platform.md CRM-Q30c (task 3868): the orgs whose CRM read tools say
     # how old the Zoho mirror of a module is. It changes what the chat reads
     # for the org, so only the operator writes it. The `CRM_` prefix covers it

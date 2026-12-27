@@ -302,7 +302,12 @@ def _granted_read(request: Any, url: Any) -> bool:
     * ``mcp_tool``: a tool of an MCP server or an API tool. A non-MCP egress
       tool and a request with a URL keep step 3a;
     * ``mcp_member_present``: a member started and watches the run. With no
-      member (a WhatsApp run, a headless run) step 3a stays as it was;
+      member (a headless run) step 3a stays as it was. Task 6815: the fact
+      ``mcp_own_whatsapp`` counts here too, for the member's own WhatsApp turn
+      (``egress.own_whatsapp_reads``). It is a fact of its own, because step
+      3b runs a WRITE with no card for ``mcp_member_present``. It opens the
+      reads that step 3b runs on WhatsApp before a mail, and no other call:
+      the class of a generic operation does not count for it;
     * ``mcp_granted``: the gate found the server of the tool in this run, or
       the API connection and the op of the call are in the run's grant;
     * no ``mcp_always_confirm``: "always confirm" revokes the grant, so it
@@ -322,14 +327,16 @@ def _granted_read(request: Any, url: Any) -> bool:
         return False
     if not _field(request, "mcp_tool"):
         return False
-    if (_field(request, "mcp_member_present") is not True
-            or _field(request, "mcp_granted") is not True):
+    member = _field(request, "mcp_member_present") is True
+    if not (member or _field(request, "mcp_own_whatsapp") is True):
+        return False
+    if _field(request, "mcp_granted") is not True:
         return False
     if _field(request, "mcp_always_confirm"):
         return False
     if _field(request, "mcp_read_only_key") is True:
         return True
-    if _field(request, "mcp_op_class") == MCP_OP_CLASS_READ:
+    if member and _field(request, "mcp_op_class") == MCP_OP_CLASS_READ:
         return True
     return not mcp_needs_confirmation(_field(request, "mcp_annotations"))
 

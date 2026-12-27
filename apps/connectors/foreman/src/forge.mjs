@@ -36,6 +36,7 @@ import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, updateRun
 import { adminCheck, matchProcess, procStart } from './tree.mjs';
 import { floorMb, freeMb, placeFor, promptFor, titleOf, uuid } from './watch.mjs';
 import { reportedAccounts } from './accountreport.mjs';
+import { claimOrder, newNotes, orderRuns, ordersChanged, pruneOrders, refreshOrders, reportHad, sayAgain, startOrder, updatable, UPDATE_CLI_KEYS, UPDATE_ORDER_KEYS, updateReport } from './cliorder.mjs';
 import { busy, isProject, worksIn } from './worktree.mjs';
 
 // ---- The wire of FORGE-4a (pull request 4436). Pinned by test/forge-wire.test.mjs. ----
@@ -184,8 +185,8 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
- *   reader:()=>any,mayStart:()=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
- *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
+ *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
+ *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,notes:import('./cliorder.mjs').Notes}} Foreman
  */
 
 /**
@@ -239,10 +240,11 @@ const goodFolders = (list) => list.filter((x) => LABEL_OK(x.label) && uuid(x.pro
  * `readAgents` every 5 minutes. `mayStart` is asked right before each start:
  * false starts nothing. `changed` ends a wait early. `org` marks the journal, so
  * one organization never gets the jobs of another one. `reader` gives a reader for
- * the first token of this machine, because the runner token reads nothing.
+ * the first token of this machine, because the runner token reads nothing. `mayUpdate`
+ * is the consent for an update of one CLI (§20.6), and without it no update runs.
  * @param {{machine:string,folders:Folder[],agents?:AgentRow[],instance?:string,syncer?:Foreman['syncer'],token?:()=>string,
  *   now?:()=>number,random?:()=>number,accounts?:Foreman['accounts'],accountsTimeoutMs?:number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any,
- *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],reader?:()=>any,mayStart?:()=>boolean,changed?:()=>boolean}} o
+ *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],reader?:()=>any,mayStart?:()=>boolean,signedIn?:()=>boolean,mayUpdate?:(agent:string)=>boolean,changed?:()=>boolean}} o
  * @returns {Foreman}
  */
 export function newForeman(o) {
@@ -254,9 +256,9 @@ export function newForeman(o) {
   return {
     instance, machine: o.machine, folders, agents: o.agents ?? (readAgents ? readAgents() : []),
     org: o.org ?? null, readFolders: o.readFolders ?? null, readAgents, agentsAt: (o.now ?? Date.now)(),
-    reader: o.reader ?? (() => createReader(loadToken())), mayStart: o.mayStart ?? (() => true), changed: o.changed ?? (() => false), started: [],
+    reader: o.reader ?? (() => createReader(loadToken())), mayStart: o.mayStart ?? (() => true), signedIn: o.signedIn ?? (() => true), mayUpdate: o.mayUpdate ?? (() => false), changed: o.changed ?? (() => false), started: [],
     syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
-    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false,
+    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false, notes: newNotes(),
   };
 }
 
@@ -318,8 +320,8 @@ export function jobsOf(entries) {
   return [...live, ...done].slice(0, WIRE.JOBS_MAX);
 }
 
-/** The body of one sync (§4.2). It holds no token, no path and no text of a run. @param {Foreman} f @param {Entry[]} entries @param {any[]|null} [accounts] The `accounts` list (FLEET-8), or null for no key. */
-export function bodyOf(f, entries, accounts = null) {
+/** The body of one sync (§4.2). It holds no token, no path and no text of a run. @param {Foreman} f @param {Entry[]} entries @param {any[]|null} [accounts] The `accounts` list (FLEET-8), or null for no key. @param {{updates?:string[],update?:any}} [cli] The CLIs that Metorite may update, and the state of an update order (§20.6). */
+export function bodyOf(f, entries, accounts = null, cli = {}) {
   return {
     instance: f.instance, machine: f.machine, foreman_version: FOREMAN_VERSION,
     agents: f.agents.slice(0, WIRE.AGENTS_MAX),
@@ -327,6 +329,9 @@ export function bodyOf(f, entries, accounts = null) {
     jobs: jobsOf(entries),
     // FORGE-W10: the key is there only when this Foreman knows its account. No key means "no change" to Metorite.
     ...(Array.isArray(accounts) ? { accounts } : {}),
+    // CLI-3c: a key is there only when it has a value. An absent `cli_updates` means that Metorite may update nothing.
+    ...(cli.updates?.length ? { cli_updates: cli.updates } : {}),
+    ...(cli.update ? { cli_update: cli.update } : {}),
   };
 }
 
@@ -395,8 +400,8 @@ export function checkStart(f, order) {
 
 const NO_ROOM = 'this machine has no room for it now, or its folder has a job';
 const UPDATING = 'Claude Code is being updated on this machine';
-/** A start of Claude Code waits while its update runs (§20.7 C6). @param {any} order */
-const updating = (order) => order.agent === 'claude' && updateRuns();
+/** A start of Claude Code waits while its update runs (§20.7 C6). The process of an order takes the lock only after a moment, so its file counts too. @param {Foreman} f @param {any} order */
+const updating = (f, order) => order.agent === 'claude' && (updateRuns() || orderRuns(f.sys));
 /** An entry with a last state, which a report can say. @param {any} e */
 const isFinal = (e) => Boolean(e) && (e.state === 'ended' || e.state === 'refused');
 
@@ -427,7 +432,7 @@ export async function handleStart(f, order) {
   if (!open(f)) { f.say(`Start ${sid} did not start: nothing may start here now.`); return 'held'; }
   if (full(f)) return 'dropped';
   // No journal file, so Metorite offers the start again. A start that has a file goes on below.
-  if (updating(order) && !fs.existsSync(journalFile(sid))) { f.say(`Start ${sid} waits: ${UPDATING}.`); return 'held'; }
+  if (updating(f, order) && !fs.existsSync(journalFile(sid))) { f.say(`Start ${sid} waits: ${UPDATING}.`); return 'held'; }
   const at = new Date(f.now()).toISOString();
   /** @type {Entry} */
   const entry = { v: 1, startId: sid, state: 'checking', ...(f.org ? { org: f.org } : {}), takenAt: at, sentAt: null };
@@ -461,7 +466,7 @@ export async function handleStart(f, order) {
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
     // One copy has one writer. A session that did not close can still write, whatever its job says.
     if (!closeSessionsOf(/** @type {string} */ (facts.taskId))) return hold('an earlier session of its task did not close');
-    if (updating(order)) return hold(UPDATING); // it began while the copy was made
+    if (updating(f, order)) return hold(UPDATING); // it began while the copy was made
     const prompt = promptFor({ id: /** @type {string} */ (facts.runId), taskId: /** @type {string} */ (facts.taskId), kind: order.kind === 'answer' ? 'answered' : 'queued', startOrder: sid }, place);
     job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
     if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
@@ -520,6 +525,27 @@ export function handleStop(f, order) {
   return 'dropped';
 }
 
+/**
+ * One update order (§20.6). It needs the same sign-in and the lock of the loop, and not that
+ * watching is on. Each refusal gets a file with its word, so the next report says it.
+ * @param {Foreman} f @param {any} order @returns {'dropped'|'known'|'refused'|'started'}
+ */
+export function handleUpdate(f, order) {
+  const id = uuid(order && order.order_id);
+  if (!id || order.order_id !== id) { f.say('An update order with no valid id ran nothing.'); return 'dropped'; }
+  if (!f.signedIn() || !(f.holds ? f.holds() : true)) { f.say(`Update order ${id} ran nothing: this loop ends.`); return 'dropped'; }
+  const agent = sameKeys(order, UPDATE_ORDER_KEYS) ? UPDATE_CLI_KEYS.find((k) => k === order.agent) : undefined;
+  const at = new Date(f.now()).toISOString();
+  const why = !agent ? 'bad_order' : !f.mayUpdate(agent) ? 'not_allowed' : (f.admin ?? adminCheck(f.sys)).admin ? 'admin' : null;
+  const claim = claimOrder({ v: 1, id, agent: agent ?? null, ...(f.org ? { org: f.org } : {}), takenAt: at, sentAt: null, ...(why ? { state: 'refused', result: why, endedAt: at } : { state: 'running' }) });
+  if (claim === 'known') { sayAgain(id, f.org); return 'known'; }
+  if (claim === 'full') { f.say('The folder of the update orders is full. New update orders run nothing.'); return 'dropped'; }
+  if (why) { f.say(`Update order ${id} refused: ${why}.`); return 'refused'; }
+  startOrder(id, /** @type {string} */ (agent), f.sys);
+  f.say(`Update order ${id} runs.`);
+  return 'started';
+}
+
 /** The wait after a failure, in milliseconds. @param {Foreman} f @param {any} e */
 export function backoffMs(f, e) {
   const limit = Math.min(MAX_WAIT_S, MIN_WAIT_S * 2 ** Math.min(Math.max(0, f.fails - 1), 10));
@@ -528,6 +554,9 @@ export function backoffMs(f, e) {
   if (e instanceof MetoriteError && e.kind === 'revoked') s = Math.max(s, WIRE.WAIT_S); // the two answers are a minute apart
   return Math.round(Math.min(900, s) * 1000);
 }
+
+/** A fault in the files of the update orders stops no sync, no stop and no start. @template T @param {() => T} fn @param {T} other @returns {T} */
+const guard = (fn, other) => { try { return fn(); } catch { return other; } };
 
 /**
  * One sync: read the journal, send the report, act on the orders. Returns the
@@ -545,13 +574,16 @@ export async function cycle(f) {
   prune(f.now());
   f.able = f.mayStart(); // before the folders are read
   if (f.readFolders) f.folders = goodFolders(f.readFolders());
-  if (f.readAgents && Math.abs(f.now() - f.agentsAt) >= AGENTS_EVERY_MS) {
+  // After an update, the CLIs are read again now, so its result and the new version go in one report.
+  const updated = guard(() => refreshOrders(f), false);
+  guard(() => pruneOrders(f.now()), undefined); // after the read, so an old word is not lost
+  if (f.readAgents && (updated || Math.abs(f.now() - f.agentsAt) >= AGENTS_EVERY_MS)) {
     f.agentsAt = f.now();
     try { f.agents = f.readAgents(); } catch { /* the last list stays */ }
   }
   // The jobs load before the first sync. A job of another organization is not in this report.
   const entries = refresh(f, readJournal()).filter((e) => !e.org || !f.org || e.org === f.org);
-  const body = bodyOf(f, entries, await accountsOf(f));
+  const body = bodyOf(f, entries, await accountsOf(f), { updates: updatable(f.mayUpdate), update: guard(() => updateReport(f.org), null) });
   let answer;
   try {
     answer = await f.syncer(f.token()).sync(body);
@@ -579,12 +611,18 @@ export async function cycle(f) {
     const e = readJson(journalFile(j.start_id), null);
     if (e && e.state === j.state && !e.sentAt) save({ ...e, sentAt });
   }
+  if (body.cli_update) guard(() => reportHad(body.cli_update, sentAt), undefined);
   const list = (v) => (Array.isArray(v) ? v.slice(0, WIRE.ORDERS_MAX) : []);
   let stopped = 0;
   let acted = 0;
   // A job that works gets its stop first, because the close of an idle session can take 20 seconds.
   const works = (o) => { const sid = uuid(o && o.start_id); return Boolean(sid) && readJson(journalFile(/** @type {string} */ (sid)), null)?.state === 'running'; };
   for (const o of list(answer.stop).sort((a, b) => Number(works(b)) - Number(works(a)))) if (handleStop(f, o) === 'stopping') stopped += 1;
+  // An answer holds one update at most. It goes before the starts, so a start of that CLI waits.
+  let updates = 0;
+  for (const o of list(answer.update).slice(0, 1)) {
+    try { if (['started', 'refused'].includes(handleUpdate(f, o))) updates += 1; } catch { f.say('Foreman could not use the file of an update order.'); } // the starts still go on
+  }
   for (const o of list(answer.start)) if (['started', 'failed'].includes(await handleStart(f, o))) acted += 1;
   f.untold = list(answer.start).some((o) => {
     const sid = uuid(o && o.start_id);
@@ -592,7 +630,7 @@ export async function cycle(f) {
     return isFinal(e) && !e.sentAt;
   });
   const waitS = Number.isInteger(answer.wait_s) ? Math.min(MAX_WAIT_S, Math.max(MIN_WAIT_S, answer.wait_s)) : WIRE.WAIT_S;
-  return { waitMs: acted || stopped ? MIN_GAP_MS : waitS * 1000, acted, stopped };
+  return { waitMs: acted || stopped || updates ? MIN_GAP_MS : waitS * 1000, acted, stopped };
 }
 
 /** True when a live job of the journal has ended, so the next sync may come early. */
@@ -748,7 +786,7 @@ async function loop(f, o, lock) {
     if (o.once && !(f.untold && rounds++ < ONCE_MORE)) return 'once';
     if (o.once) { await f.sleep(MIN_GAP_MS, o.signal); continue; }
     // The wait touches the lock at each step, so a long wait never makes it stale.
-    await f.sleep(Math.max(MIN_GAP_MS, r.waitMs), o.signal, () => { ours = lock.touch(); return !ours || f.changed() || jobsChanged(); });
+    await f.sleep(Math.max(MIN_GAP_MS, r.waitMs), o.signal, () => { ours = lock.touch(); return !ours || f.changed() || jobsChanged() || ordersChanged(f); });
   }
   return 'aborted';
 }

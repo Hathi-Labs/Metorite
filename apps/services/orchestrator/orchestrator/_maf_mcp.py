@@ -3914,6 +3914,19 @@ def _refuses_cards() -> bool:
         return True
 
 
+def _own_whatsapp_reads(org: str | None = None) -> bool:
+    """Task 6815: ``egress.own_whatsapp_reads`` for the run on this frame. The
+    reads of a connected system run after a mail in the member's own WhatsApp
+    turn. It never makes the run a member's run (:func:`_refuses_cards`), so
+    each write stays refused. A fault reads as False."""
+    try:
+        from acb_skills.egress import own_whatsapp_reads
+
+        return own_whatsapp_reads(org) is True
+    except Exception:
+        return False
+
+
 def _tool_functions(tool: Any) -> list[Any]:
     return list(getattr(tool, "_functions", None) or getattr(tool, "functions", None) or [])
 
@@ -4296,6 +4309,8 @@ def _make_gate_class() -> type:
                        "mcp_member_present": member_fact,
                        # PERM-1: only a real True counts (``_granted_read``).
                        "mcp_granted": granted is True,
+                       # Task 6815: a read after a mail on WhatsApp. No write reads it.
+                       "mcp_own_whatsapp": self.member_present and _own_whatsapp_reads(),
                        # Task 6229: only the exact string "read" counts.
                        "mcp_op_class": op_class.kind if op_class is not None else None},
                 after_untrusted_answer=marked,
