@@ -23,6 +23,7 @@ import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
   settingsSaveBody, withoutAutoRunChoice,
 } from "../../../lib/assistantSettings";
+import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
   dialogAfterSave, patchBody, saveSignature, settingsAfterSave, shownError, type SignatureSave,
 } from "../../../lib/signatureSave";
@@ -31,7 +32,10 @@ import {
   DraftConfidence, KnowledgeEntry, LearnedPattern,
   LearnedRulePattern, RuleGuidance, VoiceProfile, WEEKDAYS,
 } from "../../../lib/types";
+import { dropSignatureForms, refreshSignatureForms } from "../../../lib/signature";
+import { cardSignature, withSignatureOf } from "../../../lib/signatureForm";
 import { SignatureEditor } from "../../SignatureEditor";
+import { SignatureSetup } from "../../SignatureSetup";
 import { DigestSettingsDialog } from "../DigestSettingsDialog";
 import { Modal, SectionHeader, SettingCard, Toggle } from "../ui";
 import { VoiceProfileDialog } from "./VoiceProfileDialog";
@@ -263,9 +267,12 @@ function AlwaysCopyCard({ accountId }: { accountId: string }) {
 
 export function SettingsTab({
   accountId,
+  mailbox = "",
   top = null,
 }: {
   accountId: string | null;
+  /** The address of the mailbox, for the signature form (WS-17 SG-3b). */
+  mailbox?: string;
   /** A section drawn first, above Drafting. HIST-3 puts "What your AI can
    *  read" here (task 5264). */
   top?: React.ReactNode;
@@ -351,6 +358,17 @@ export function SettingsTab({
   const persistSignature = async (signature: string): Promise<SignatureSave> => {
     const result = await saveSignature(s, signature, saveAssistantSettings);
     setSettings((now) => (now ? settingsAfterSave(now, result) : now));
+    return result;
+  };
+  // A layout signature is not in the settings row (SG-3b). So the card and the
+  // composers read the texts of the server again after a save of the form.
+  const signatureChanged = () => void refreshSignatureForms(accountId, (next) =>
+    setSettings((now) => (now ? withSignatureOf(now, next) : now)));
+  // The HTML is in the store before the form makes its second save. So a read of
+  // an earlier save is old from here, and not only after the second save.
+  const persistFormHtml = async (signature: string): Promise<SignatureSave> => {
+    const result = await persistSignature(signature);
+    if (result.ok) dropSignatureForms(accountId);
     return result;
   };
   const followUpOn = s.follow_up_awaiting_days > 0 || s.follow_up_needs_reply_days > 0;
@@ -476,8 +494,8 @@ export function SettingsTab({
           />
           <SettingCard
             title="Email signature"
-            description={summary(s.signature, "Set your email signature to include in drafted messages.")}
-            right={<EditBtn onClick={() => setDialog("signature")} set={!!s.signature} />}
+            description={summary(cardSignature(s), "Set your email signature to include in drafted messages.")}
+            right={<EditBtn onClick={() => setDialog("signature")} set={!!cardSignature(s)} />}
           />
         </div>
 
@@ -672,10 +690,19 @@ export function SettingsTab({
         />
       )}
       {dialog === "signature" && (
-        <SignatureDialog
+        <SignatureSetup
           settings={s}
-          onSave={persistSignature}
+          mailbox={mailbox}
+          onSaveHtml={persistFormHtml}
+          onChanged={signatureChanged}
           onClose={() => setDialog(null)}
+          classic={
+            <SignatureDialog
+              settings={s}
+              onSave={persistSignature}
+              onClose={() => setDialog(null)}
+            />
+          }
         />
       )}
       {dialog === "knowledge" && (
@@ -828,7 +855,8 @@ function PersonalInstructionsDialog({
   );
 }
 
-/** The signature dialog. A save that the server refuses keeps the dialog
+/** The signature dialog of a company with the layout form off, unchanged by
+ *  SG-3b (`SignatureSetup` shows it). A save that the server refuses keeps the dialog
  *  open, with the member's edit in the editor and the server's sentence inside
  *  the dialog (WS-17 SG-1, `lib/signatureSave.ts`). Only a saved signature
  *  closes it. */
@@ -1294,6 +1322,48 @@ function KnowledgeBase({ accountId }: { accountId: string | null }) {
   );
 }
 
+/** One learned preference, with the button that forgets it. */
+export function LearnedPreferenceRow({
+  p,
+  onForget,
+}: {
+  p: LearnedPattern;
+  onForget: (id: string) => void;
+}) {
+  const scope =
+    !p.scope_type || p.scope_type === "GLOBAL"
+      ? null
+      : p.scope_type === "TOPIC"
+        ? `topic: ${p.scope_value}`
+        : p.scope_value || p.scope_type.toLowerCase();
+  const note = unusedPreferenceNote(p);
+  return (
+    <div className="flex items-start gap-2">
+      <div className="flex-1 min-w-0 text-xs text-foreground/80">
+        {p.pattern}
+        {scope && (
+          <span className="ml-1.5 inline-flex items-center text-[9px] px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border align-middle">
+            {scope}
+          </span>
+        )}
+        {p.weight > 1 && (
+          <span className="ml-1 text-[10px] text-muted-foreground">
+            ×{p.weight}
+          </span>
+        )}
+        {note && <p className="mt-0.5 text-[11px] text-muted-foreground">{note}</p>}
+      </div>
+      <button
+        onClick={() => onForget(p.id)}
+        title="Forget this"
+        className="text-muted-foreground hover:text-destructive flex-shrink-0"
+      >
+        <Icon name="X" size={13} />
+      </button>
+    </div>
+  );
+}
+
 function LearnedPreferences({ accountId }: { accountId: string | null }) {
   const [patterns, setPatterns] = useState<LearnedPattern[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1335,38 +1405,9 @@ function LearnedPreferences({ accountId }: { accountId: string | null }) {
         sender, company, or topic. Remove any you don&apos;t want.
       </p>
       <div className="space-y-1.5">
-        {patterns.map((p) => {
-          const scope =
-            !p.scope_type || p.scope_type === "GLOBAL"
-              ? null
-              : p.scope_type === "TOPIC"
-                ? `topic: ${p.scope_value}`
-                : p.scope_value || p.scope_type.toLowerCase();
-          return (
-          <div key={p.id} className="flex items-start gap-2">
-            <div className="flex-1 min-w-0 text-xs text-foreground/80">
-              {p.pattern}
-              {scope && (
-                <span className="ml-1.5 inline-flex items-center text-[9px] px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground border border-border align-middle">
-                  {scope}
-                </span>
-              )}
-              {p.weight > 1 && (
-                <span className="ml-1 text-[10px] text-muted-foreground">
-                  ×{p.weight}
-                </span>
-              )}
-            </div>
-            <button
-              onClick={() => forget(p.id)}
-              title="Forget this"
-              className="text-muted-foreground hover:text-destructive flex-shrink-0"
-            >
-              <Icon name="X" size={13} />
-            </button>
-          </div>
-          );
-        })}
+        {patterns.map((p) => (
+          <LearnedPreferenceRow key={p.id} p={p} onForget={forget} />
+        ))}
       </div>
     </div>
   );

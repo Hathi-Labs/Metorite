@@ -227,7 +227,7 @@ _CAPTURE_BATCH = (
     "typed tools of §9 make a task."
 )
 _ORGANIZE = (
-    "The Clarify card of My Tasks decides in one transaction (WS-39 S6a). The "
+    "The Sort card of My Tasks decides in one transaction (WS-39 S6a). The "
     "chat holds each half as its own tool: set_my_overlay, move_task, assign, "
     "complete and add_subtasks."
 )

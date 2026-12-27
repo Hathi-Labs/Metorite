@@ -202,6 +202,8 @@ _SAFE_WITHOUT_PARITY: dict[str, str] = {
         "counts and inserts organization rows only, which have no RLS",
     "test_operator_door.py":
         "inserts, reads and deletes organization rows only, which have no RLS",
+    "test_organization_domain_source.py":
+        "reads the text of 04_policies.sql and of the migrations only, with no database connection",
     "test_projects_delta.py":
         "uses a fake database plus SQL and source text only",
     "test_provider_key_r8.py":

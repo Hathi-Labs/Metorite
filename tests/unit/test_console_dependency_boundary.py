@@ -544,6 +544,20 @@ _THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/routes/team_chats/voice
 #: 📌 The address is the authenticated context's (R11). The entry is NARROWED by
 #: ``test_the_landing_touches_only_the_resolve``.
 _THE_LANDING_CALLER = "packages/acb_auth/acb_auth/landing.py"
+#: 🔴 **THE TWENTY-FIRST CALLER, NAMED DELIBERATELY — SGN-8 (task 6621),
+#: 2026-12-27 — and the argument.**
+#:
+#: ``routes/operator.py`` makes the company of ONE Console org, when an operator
+#: makes a customer (``signin_and_joining.md`` §4.6). It reads the roster of
+#: this deployment and calls the create that the sweep runs. It allocates no
+#: seat and resolves no sign-in.
+#:
+#: **Why it had to be added.** Before it, only the sweep made that company, and
+#: the sweep is behind its own flag. An owner could then not get in (task 6592).
+#:
+#: 📌 The name and the owner come from the Console, never from the request. The
+#: entry is NARROWED by ``test_the_operator_door_touches_only_the_placed_org``.
+_THE_OPERATOR_DOOR_CALLER = "apps/services/gateway/gateway/routes/operator.py"
 _ALLOWED_CALLERS = (
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
@@ -565,6 +579,7 @@ _ALLOWED_CALLERS = (
     _THE_GROUP_VOICE_CALLER,
     _THE_SPEECH_GATE_CALLER,
     _THE_LANDING_CALLER,
+    _THE_OPERATOR_DOOR_CALLER,
 )
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -755,6 +770,16 @@ def test_the_landing_touches_only_the_resolve() -> None:
     """``acb_auth/landing.py`` is on the list for THREE names (SGN-1)."""
     used, imported = _console_resolve_names(_tree(_REPO / _THE_LANDING_CALLER))
     assert (used | imported) == {"CONSOLE_UNAVAILABLE", "is_wired", "resolve_for_signin"}
+
+
+def test_the_operator_door_touches_only_the_placed_org() -> None:
+    """``routes/operator.py`` is on the list for THREE names (SGN-8): the read of
+    one placed org, its create, and their outage type. So a later edit cannot
+    reach a seat write, the resolve or the sweep from an operator act."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_OPERATOR_DOOR_CALLER))
+    assert (used | imported) == {
+        "ConsoleProvisionUnavailable", "create_placed_org", "placed_org",
+    }
 
 
 def test_the_landing_has_one_caller() -> None:

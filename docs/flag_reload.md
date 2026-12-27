@@ -255,6 +255,17 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`API_RECONNECT_ORGS` makes a reconnect of Zoho Books one click
+(`api_connections.md` §2.11, FLOW-4). The callback takes the organization of
+the connection with no pick sheet, and the save keeps the grant of the
+connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+and the default is empty. Empty keeps each consent as before. Its one reader
+is `acb_common.api_connections_flag.api_reconnect_allowed`.
+
+A reload applies a change at the next consent. ⚠️ The flip needs the console
+half of FLOW-4 first, because the pick sheet must name the old organization.
+The owner approves the flip after the preview (D218).
+
 `APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
 on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
 and the default is empty. Empty opens each app on its old first page. The
@@ -527,6 +538,18 @@ It is also the kill switch of a late "Build it" in AI Studio (task 6012,
 `ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
 list sees the plan card again after each late answer, as before.
 
+`CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` turns on the late Send of the forward card and
+of the draft card (`email_app_master_plan.md` §18.9.2, task 5668). For each listed
+org, the email tool records what the card sends before the card. A late `APPROVE`
+of that parked card then sends the record once. It needs `CHAT_DURABLE_ASKS`, and
+it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. `*` lists every org, and the default
+is empty. Empty means that both cards are as before.
+
+Each of the two flags turns on the sent-mail mark (`transport/sent_mark.py`). The
+one reader of this flag is `acb_skills.reply_card.late_forward_draft_send_on`. A
+reload applies at once. The flip stays OWNER-GATE (`enforcement-flip`), because the
+flag sends mail.
+
 `CHAT_LATE_PLAIN_SEND_ORGS` turns on the late Send of the plain send card
 (`email_app_master_plan.md` §18.9.2, task 6226). For each listed org, the email
 tool records the exact mail of the plain card "Send this email?" before the
@@ -535,8 +558,9 @@ also needs `CHAT_DURABLE_ASKS`. `*` lists every org, and the default is empty.
 Empty means the card is as before: the tool records nothing, and a late
 `APPROVE` takes the old path.
 
-With the flag on, each send of the email app also writes the member's sent-mail
-mark (`transport/sent_mark.py`). Off, no send path writes it.
+With this flag or `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` on, each send of the email app
+also writes the member's sent-mail mark (`transport/sent_mark.py`). With both off, no
+send path writes it.
 
 Its one reader is `acb_skills.reply_card.late_plain_send_on`. The tool asks it
 before each plain card. The gateway asks it at each record, at each send and at
@@ -1407,6 +1431,18 @@ nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
 needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
 `CRM_DECIDE_ORGS`.
 
+`DOMAIN_JOIN_ORGS` opens the join of a company by its mail domain
+(`signin_and_joining.md` §4.2 and §7, SGN-3). For a listed org, an owner sees
+"Who can join" on Settings, and the join of SGN-4 can list the company. `*`
+lists every org, and the default is empty. Empty means that
+`/admin/organization/domain-join` answers 404. A claim that is on then opens
+the company to nobody. The one reader is `acb_common.domain_join_flag`.
+
+A reload applies a change to `DOMAIN_JOIN_ORGS`. Turn `SIGNIN_LANDING_ENABLED`
+on first, because the claim trusts the address of the session. SGN-4 must be
+live first too. The flip stays OWNER-GATE (`enforcement-flip`), and it needs
+the answer of the owner (`OWNER_ONLY_FLAGS`).
+
 `EMAIL_APPROVAL_ASK_ORGS` turns on the approval mark of a Needs Reply thread
 (`email_app_master_plan.md` §26, task 6425). For each listed org, the `decide`
 request of the thread status also asks whether the mail asks the owner to
@@ -1528,8 +1564,9 @@ it. `*` lists every org, and the default is empty. Empty reads and writes no not
 A flip off keeps the open notes. After a flip on again, each one can judge one
 more sync, and then it ends. A label write from before a flip on has no note.
 
-⚠️ Do not flip it before slice S2 of task 6680 is on production. Before S2, a
-status write can still teach a false exclude pattern.
+⚠️ Do not flip it before slice S2 of task 6680 is on production, and before the
+ledger names migration 863. Before S2, a status write can still teach a false
+exclude pattern.
 
 Its one reader is
 `gateway.routes.email.automation.own_labels.own_label_on`. Each label write and
@@ -2277,6 +2314,10 @@ server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
+Task 6815 (item 38): in the member's own WhatsApp turn, the reads of mail and of a
+connected system work together. Each change stays blocked there. It needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`.
+
 PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
@@ -2465,8 +2506,10 @@ asks it at the start of each run, so a reload applies to the next run. The route
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
-tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
-pack is off, or where the member has an MCP server or an API connection. Any
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
+pack is off, its module does not load, a covered org, or the member has an MCP server or an API
+connection. A check of the last case that fails counts as yes. With `PERM_READ_GRANT_ORGS`
+and `WHATSAPP_ASSISTANT_NATIVE_UI` on too, the last case does not keep it (task 6815). Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
@@ -3032,6 +3075,12 @@ it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
+
+The sweep of the vectors asks it too, each 120 seconds
+(`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
+text of each named field to the vendor of the embeddings. An org that leaves the
+list, or one of the other three lists, sends nothing from the next tick. After 10
+minutes it loses its vectors. A restart starts the 10 minutes again.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the

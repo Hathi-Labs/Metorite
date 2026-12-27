@@ -71,7 +71,7 @@ const SAMPLES: Record<string, Record<string, unknown>> = {
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
-/** Taken before GL-10a, from the classic markup. */
+/** Taken before GL-10a, from the classic markup. `reportCard` and `reminderCard` hold the pills, whose text got more contrast in QA-1 (task 679). */
 const GOLD: Record<string, string> = {
   weatherCard: "bf5e3bc66d35c135",
   statDashboard: "c962447efeb2b5d8",
@@ -87,12 +87,12 @@ const GOLD: Record<string, string> = {
   timeline: "a4f3165e4a695ca2",
   taskBoard: "22da494a643934f3",
   dataGrid: "e5d6a1ba22cfef84",
-  reportCard: "c7f5bde5f12df13f",
+  reportCard: "21e28e95e94ddb56",
   planCard: "80786b1da39c83ae",
   chart: "f07ad3d4e73aa2ce",
   chartDonut: "f07ad3d4e73aa2ce",
   report: "1a6177e2d25b720c",
-  reminderCard: "a825a475c17d90e4",
+  reminderCard: "4f0128737ebd6730",
   formPreview: "5d97553276077ebf",
 };
 

@@ -125,7 +125,7 @@ The codes of the files of a group (`team_chats.md` §7.15.6). `team_chats.file_s
 
 | Code | Status | What it means |
 |---|---|---|
-| `no_file` | 404 | The file is gone, or it is of another group. A delete, a Forget, the end of the period or a Disconnect removes it. |
+| `no_file` | 404 | The file is gone, or it is of another group. A delete, a Forget or the end of the period removes it. An unlink and a Disconnect remove a file of the live number, and they keep a file of an export. |
 | `no_bytes` | 409 | Metorite has the message and not the file. `state` says why: `too_large` (over 16 MB), `org_full` (the company is at its limit) or `failed`. |
 | `store_failed` | 503 | The bucket is off or does not answer. The log line is `team_chats.file_read_failed`. |
 | `busy` | 503 | Too many files open at one time: 2 for a member, 4 for a company, 8 in total. Try again in a moment. |
@@ -274,5 +274,20 @@ These log lines need a person. Each one holds the org id and counts.
 |---|---|---|
 | `team_chats.files_orphans_kept` | The bucket holds objects that no row names. The sweep keeps them. | Ask first if the database was restored or if it is a reduced copy. Bring the rows back then. Else delete the objects under `<org>/team-chats/` by hand. |
 | `team_chats.files_purge_incomplete` | The purge of an org ended, and some of its objects may stay. | Delete the objects under `<org>/team-chats/` by hand. No later sweep visits that org. |
-| `team_chats.files_kept_after_disconnect` | The number is out, but the photos and the files of the org stay. | Find the cause in the logs of the database. Then delete the rows of `team_channel_files` of that org. The sweep deletes the objects. |
+| `team_chats.files_kept_after_disconnect` | The number is out, but the photos and the files that it brought stay. | Find the cause in the logs of the database. Then run the statement below for that org. The sweep deletes the objects. ⚠️ Do not delete each row of the org, because the files of an export stay (D275 point 2). |
 | `team_chats.files_clock_skew` | The clock of the bucket is more than 5 minutes ahead of the database. | Fix the clock. The sweep keeps the orphans until then. |
+
+The statement for `team_chats.files_kept_after_disconnect`. It takes only the files of the live number. Use a session that can write, and read the count before the `COMMIT`. `DELETE 0` means that the tenant is not bound, or that no such file is left.
+
+```sql
+BEGIN;
+SELECT set_config('app.tenant_id', '<org id>', true);
+DELETE FROM team_channel_files f
+ USING team_channel_messages m
+ WHERE f.organization_id = '<org id>'
+   AND m.organization_id = f.organization_id
+   AND m.channel_id = f.channel_id
+   AND m.id = f.message_id
+   AND m.source = 'trial';
+COMMIT;
+```

@@ -25,10 +25,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common.db import bind_tenant, release_tenant
-from acb_common.studio_fields import CORE_CRM_TARGETS, core_kind_of, core_record_kind
+from acb_common.studio_fields import (
+    CORE_CRM_TARGETS,
+    CORE_TARGET_ALIASES,
+    core_kind_of,
+    core_record_kind,
+)
 
 #: The types whose value can be a link that copies. ``record_values.COPIES`` stays the
-#: list of the plain types, because the picker and the helper read that one.
+#: list of the plain types: two of those fit by type only, and a link asks :func:`fits`.
 LINKS = frozenset({"relation"})
 #: The most copied links of one step. One call of the CRM reader gives at most 100 rows
 #: of one kind (``invoke.CORE_NAMES_CHUNK``).
@@ -58,6 +63,16 @@ def fits(target: Any, source: Any) -> bool:
     """True when a link of *source* copies to *target*."""
     kind = link_kind(target)
     return kind is not None and kind == link_kind(source) and target.many == source.many
+
+
+def offer() -> dict[str, Any]:
+    """What the picker of the editor needs to list only the links that :func:`fits`
+    takes (BRAIN-5g-2): the types, and the kind of each name that a field can hold. An
+    older name is there too, so the editor holds no list of names of its own."""
+    kinds = {name: core_kind_of(name) for name in (*CORE_CRM_TARGETS, *CORE_TARGET_ALIASES)}
+    return {"types": sorted(LINKS),
+            "kinds": {name: kind for name, kind in sorted(kinds.items())
+                      if kind in CORE_CRM_TARGETS}}
 
 
 def refs_of(field: Any, value: Any) -> tuple[str, ...]:

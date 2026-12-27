@@ -181,7 +181,7 @@ export function TaskCardTitle({
   className?: string;
 }) {
   return (
-    <p
+    <p data-ux="member"
       className={[
         "min-w-0 text-[13px] font-medium leading-snug text-foreground line-clamp-2",
         completed ? "line-through opacity-60" : "",

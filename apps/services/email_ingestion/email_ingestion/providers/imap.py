@@ -1029,7 +1029,9 @@ class IMAPProvider(BaseEmailProvider):
         resume point serves each folder.
 
         It reads no mail older than ``now - window_max_days``, whatever
-        ``since`` says (``import_window.sync_floor``). The scheduler sets
+        ``since`` says (``import_window.sync_floor``). For an import that is
+        not finished, the days count from ``import_anchor``, the day of the
+        choice (EM-T6g part A). The scheduler sets
         ``window_max_days`` from ``window_policy`` (WS-17 HIST-1), and its
         default is the ceiling of 180 days (D-EM-10).
 
@@ -1038,7 +1040,8 @@ class IMAPProvider(BaseEmailProvider):
         again from the oldest date that was given. After ``IMPORT_REPLANS``
         plans, it raises."""
         floor = import_window.sync_floor(
-            since=since, import_since=None, max_days=self.window_max_days)
+            since=since, import_since=None, max_days=self.window_max_days,
+            anchor=self.import_anchor)
         #: WS-17 EM-T6g: this floor can be later than ``since``. The end of
         #: the import must name the one that it read to.
         self.import_floor = floor

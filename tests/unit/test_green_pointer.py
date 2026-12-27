@@ -351,10 +351,12 @@ def test_the_resolver_runs_on_every_event_and_nothing_cancels_it(parsed: dict) -
     job = parsed["jobs"][RESOLVER]
     assert "if" not in job, "test and workbench-types need it on every event"
     assert "needs" not in job and "concurrency" not in job
-    # CIV-30c: it reads the status `green/main`. Read only.
-    assert job.get("permissions") == {"contents": "read", "statuses": "read"}
+    # CIV-30c: it reads the status `green/main`. Task 6921: a cron run asks the
+    # Actions API for the run of the box. Read only.
+    assert job.get("permissions") == {"contents": "read", "statuses": "read", "actions": "read"}
     assert job["outputs"] == {"sha": "${{ steps.pick.outputs.sha }}",
-                              "picked_at": "${{ steps.pick.outputs.picked_at }}"}
+                              "picked_at": "${{ steps.pick.outputs.picked_at }}",
+                              "stand_down": "${{ steps.backup.outputs.stand_down }}"}
     assert _step(parsed, RESOLVER, PICK_STEP).get("id") == "pick"
 
 

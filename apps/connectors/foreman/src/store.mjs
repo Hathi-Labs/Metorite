@@ -64,11 +64,12 @@ export const writeJson = (file, value) => writeFileAtomic(file, JSON.stringify(v
  * starts as `claude --bg` with Remote Control, so a person can open it.
  * `dailyCliUpdate` (CLI-2b) is off unless a person turns it on: `foreman watch` then updates
  * Claude Code one time in 24 hours. It is not the consent for an update that Metorite asks for.
- * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean}}
+ * `cliUpdates` (CLI-3c) is that consent, and it is off unless a person turns it on.
+ * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean,cliUpdates:boolean}}
  */
 export function settings() {
   const saved = readJson(path.join(homeDir(), 'settings.json'), {}) || {};
-  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true };
+  const out = { ...DEFAULTS, agentsFolder: typeof saved.agentsFolder === 'string' ? saved.agentsFolder : null, remoteControl: saved.remoteControl === true, dailyCliUpdate: saved.dailyCliUpdate === true, cliUpdates: saved.cliUpdates === true };
   for (const k of Object.keys(DEFAULTS)) {
     if (Number.isInteger(saved[k]) && saved[k] > 0) out[k] = saved[k];
   }
@@ -82,13 +83,13 @@ export function setSetting(key, value) {
     writeJson(at, { ...(readJson(at, {}) || {}), agentsFolder: value === 'default' ? null : clearOfForeman(realFolder(value)) });
     return;
   }
-  if (key === 'remoteControl' || key === 'dailyCliUpdate') {
+  if (key === 'remoteControl' || key === 'dailyCliUpdate' || key === 'cliUpdates') {
     if (value !== 'on' && value !== 'off') throw new Error(`The value for ${key} must be on or off.`);
     const at = path.join(homeDir(), 'settings.json');
     writeJson(at, { ...(readJson(at, {}) || {}), [key]: value === 'on' });
     return;
   }
-  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate'].join(', ')}.`);
+  if (!(key in DEFAULTS)) throw new Error(`There is no setting "${key}". Use one of: ${[...Object.keys(DEFAULTS), 'agentsFolder', 'remoteControl', 'dailyCliUpdate', 'cliUpdates'].join(', ')}.`);
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error(`The value for ${key} must be a whole number above 0.`);
   const file = path.join(homeDir(), 'settings.json');

@@ -48,6 +48,7 @@ import ReminderReceiptCard from "./ReminderReceiptCard";
 import { glassToneFrame } from "@/components/glassCard";
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
 import { cardOutcomeOf, memberLineOf, NOT_DONE_AT_CARD } from "@/lib/cardOutcomes";
+import { DISPOSITION_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 // ── Tool → card routing ───────────────────────────────────────────────────────
 
@@ -534,6 +535,7 @@ function TaskRowView({ row }: { row: ProjectTaskRow }) {
           ref={attachLabel}
           onPointerEnter={onPointerEnter}
           onPointerLeave={onPointerLeave}
+          data-ux="member"
           data-task-row-title=""
           className="min-w-0 flex-1 basis-3/5 truncate text-[11px] text-foreground"
         >
@@ -569,11 +571,11 @@ function TaskRowView({ row }: { row: ProjectTaskRow }) {
 
 /** The title of each view of `my_work` (RSA-2e). "assigned" is the default. */
 const MY_WORK_LABEL: Record<string, string> = {
-  inbox: "My task inbox",
-  next: "My Next list",
-  waiting: "Waiting on other people",
-  someday: "My Someday list",
-  reference: "My Reference list",
+  inbox: VIEW_TITLES.inbox,
+  next: `Next in ${VIEW_TITLES.next}`,
+  waiting: VIEW_TITLES.waiting,
+  someday: VIEW_TITLES.someday,
+  reference: DISPOSITION_WORDS.REFERENCE,
   archived: "My archive",
 };
 

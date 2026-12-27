@@ -510,6 +510,7 @@ export default function ArtifactSidebar({
   const edgeBorder = side === "left" ? "border-r" : "border-l";
   return (
     <aside
+      aria-label="Files of this chat"
       {...(DESIGN_REFRESH ? { "data-rf-art-files": "" } : {})}
       className={
         fullWidth

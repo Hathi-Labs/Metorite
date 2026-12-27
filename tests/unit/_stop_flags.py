@@ -39,6 +39,7 @@ _PATHS = (
     "routes/knowledge/proposal_expiry",
     "studio/backups_loop",
     "studio/files_sweep",
+    "studio/record_vectors",
 )
 MODULES = tuple("gateway." + path.replace("/", ".") for path in _PATHS)
 

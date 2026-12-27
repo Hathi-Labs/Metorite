@@ -11,6 +11,7 @@ import {
   enhanceEmailCapture, previewEmailCapture,
   type AlreadyCapturedTask, type SimilarTask, type TaskCaptureDraft,
 } from "../lib/api";
+import { TASK_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 /**
  * The reply that just committed the user to a task. When the modal is opened
@@ -44,11 +45,11 @@ export interface CommitmentContext {
 
 // Capture-time dispositions the backend accepts (_CAPTURE_DISPOSITIONS).
 const DISPOSITIONS: { value: string; label: string; hint: string }[] = [
-  { value: "INBOX", label: "My task inbox", hint: "Clarify later" },
-  { value: "NEXT", label: "My tasks", hint: "I'll do this" },
+  { value: "INBOX", label: VIEW_TITLES.inbox, hint: TASK_WORDS.sortLater },
+  { value: "NEXT", label: VIEW_TITLES.next, hint: "I'll do this" },
   { value: "WAITING", label: "Waiting / delegate", hint: "On someone else" },
   { value: "CALENDAR", label: "Scheduled", hint: "Date-specific" },
-  { value: "SOMEDAY", label: "Someday", hint: "No action now" },
+  { value: "SOMEDAY", label: VIEW_TITLES.someday, hint: "No action now" },
 ];
 
 const CONTEXTS = ["", "@computer", "@calls", "@errands", "@office", "@home", "@agenda"];

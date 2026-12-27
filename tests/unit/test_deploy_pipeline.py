@@ -859,6 +859,17 @@ def _guard_also(parsed: dict) -> list[str]:
 R8_RELEASE = "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.skip_tests)"
 
 
+#: Task 6921: GitHub's backup run ends in `release-commit` when the box started
+#: the slot. test_release_backup_run.py reads this part.
+NOT_ENDED = "needs.release-commit.outputs.stand_down != 'true'"
+
+
+def _live_if(job: dict) -> str:
+    """The `if` of a job of a run that did not end in its first job."""
+    assert NOT_ENDED in job["if"]
+    return job["if"].replace(NOT_ENDED, "'a' == 'a'")
+
+
 @pytest.mark.parametrize(("event", "inputs", "runs"), [
     ("push", {}, False),
     ("schedule", {}, True),
@@ -878,22 +889,22 @@ def test_the_r8_gate_runs_on_a_release_and_never_on_a_push(
     with `skip_tests` skips it, as it skips `test`."""
     github = {"event_name": event}
     for job in (R8_SUITE, R8_GATE):
-        got = bool(_gh_eval(parsed["jobs"][job]["if"], github, inputs))
+        got = bool(_gh_eval(_live_if(parsed["jobs"][job]), github, inputs))
         assert got is runs, f"{job} on {event} with {inputs}: runs={got}"
     if event in ("schedule", "workflow_dispatch"):
         # On a release run, the R8 gate runs exactly when `test` runs.
-        assert bool(_gh_eval(parsed["jobs"]["test"]["if"], github, inputs)) is runs
+        assert bool(_gh_eval(_live_if(parsed["jobs"]["test"]), github, inputs)) is runs
 
 
 def test_the_r8_jobs_read_the_planned_conditions(parsed: dict) -> None:
     jobs = parsed["jobs"]
-    assert jobs[R8_SUITE]["if"] == f"${{{{ {R8_RELEASE} }}}}"
+    assert jobs[R8_SUITE]["if"] == f"${{{{ {NOT_ENDED} && ({R8_RELEASE}) }}}}"
     # CIV-30: each shard checks out the release commit.
     assert jobs[R8_SUITE]["needs"] == "release-commit"
     # `!cancelled()`: a failed or skipped shard must turn the gate red, and a
     # cancelled run must not ship. Task 6915: it reads the unit shards
     # too, so one job stands between all shards and the clock.
-    assert jobs[R8_GATE]["if"] == f"${{{{ !cancelled() && ({R8_RELEASE}) }}}}"
+    assert jobs[R8_GATE]["if"] == f"${{{{ !cancelled() && {NOT_ENDED} && ({R8_RELEASE}) }}}}"
     assert jobs[R8_GATE]["needs"] == ["test", R8_SUITE, "release-commit"]
 
 
@@ -1243,7 +1254,7 @@ def test_the_r8_cover_step_runs_after_the_unit_run_and_only_on_its_success(parse
 def test_the_r8_cover_step_leaves_the_jobs_alone(parsed: dict) -> None:
     jobs = parsed["jobs"]
     assert jobs["test"]["needs"] == "release-commit"
-    assert jobs["test"]["if"] == "${{ !inputs.skip_tests }}"
+    assert jobs["test"]["if"] == f"${{{{ !inputs.skip_tests && {NOT_ENDED} }}}}"
     assert "ci_batch_checks" not in str(jobs[R8_SUITE]), "the R8 shards keep their own design"
 
 

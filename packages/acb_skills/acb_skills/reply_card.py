@@ -839,6 +839,33 @@ def late_plain_send_on(org: object = None) -> bool:
         return False
 
 
+def late_forward_draft_send_on(org: object = None) -> bool:
+    """True when a late Approve of a forward card or of a draft card sends its
+    recorded mail, for organization *org* (task 5668 slice C, §18.9.2). THE
+    reader of ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS``.
+
+    It reads as :func:`late_plain_send_on` does, and it does not need that
+    flag. Empty means off, the default. A fault, or a frame with no tenant
+    under a list of ids, reads as off. Fence:
+    ``tests/unit/test_late_forward_draft_send.py``."""
+    try:
+        from acb_common import get_settings
+        from acb_common.assistant_profile import _parse_orgs
+
+        orgs = _parse_orgs(
+            str(getattr(get_settings(), "chat_late_forward_draft_send_orgs", "") or ""),
+            star=True)
+        if not orgs or "*" in orgs:
+            return bool(orgs)
+        if org is None:
+            from acb_common.db import current_tenant
+
+            org = current_tenant()
+        return str(org or "").strip().lower() in orgs
+    except Exception:
+        return False
+
+
 def looks_like_send_answer(answer: Any) -> bool:
     """True when *answer* has the shape of the answer of a held send card
     (``email_app_master_plan.md`` §21): ``APPROVE {"rows": [...]}`` with 1 to

@@ -528,7 +528,9 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10). Task 6705 paid it (10 to 9).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] == 10  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+    # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
+    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
+    assert cp.DEBT_CEILING["studio"] == 11  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
 
 
 def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
@@ -588,7 +590,9 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10). Task 6705 paid it (10 to 9).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] == 10 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
+    # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
+    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
+    assert cp.DEBT_CEILING["studio"] == 11 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -622,7 +626,9 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
     # STU-ART-4 (task 6547) added the delete of a graphic (9 to 10). Task 6705 paid it (10 to 9).
     # STU-MCP S3c (task 6509) added the three rows of the Backups sheet (9 to 12), paid by task 6734.
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
-    assert cp.DEBT_CEILING["studio"] == 10  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
+    # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
+    # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
+    assert cp.DEBT_CEILING["studio"] == 11  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
@@ -773,8 +779,10 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
     # ACC-3c (task 5235) paid it with people_my_integrations (2 to 1).
     # HIST-3 (task 5264) added three Email rows of the mail history (1 to 4).
     # HIST-3b (task 5383) paid them with tool modes (4 to 1).
+    # SG-3b (task 2496) added the three rows of the signature form (1 to 4).
+    # SG-6 (task 2182) pays them.
     ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
-    assert ceilings == (1, 1, 1)
+    assert ceilings == (1, 4, 1)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [
@@ -797,6 +805,13 @@ MEMBER_ONLY_ROWS = {
     # place. The gateway refuses a signed agent on both.
     "POST /api/agent-access/cloud-places": "integrations",
     "DELETE /api/agent-access/cloud-places/{}": "integrations",
+    # SGN-3 (task 6616, signin_and_joining.md section 4.2): an owner decides who can join
+    # the company by its mail domain. The gateway refuses an agent on both.
+    "GET /api/admin/organization/domain-join": "admin",
+    "PUT /api/admin/organization/domain-join": "admin",
+    # STU-MCP S3d (task 6516): the press of Publish on a version that an agent prepared.
+    # Owner answer 62e27de6 on task 6734, 2026-12-27: "Only my press in Studio".
+    "POST /api/studio/packages/{}/backups/{}/{}": "studio",
 }
 
 
@@ -817,6 +832,15 @@ def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch)
     assert bad_exemptions(_tables()) == [
         f"{key}: 'member-only' is not a kind of EXEMPT_KINDS" for key in sorted(MEMBER_ONLY_ROWS)
     ]
+
+
+def test_no_chat_tool_presses_publish_on_a_prepared_version() -> None:
+    """Task 6734, owner answer 62e27de6: "Only my press in Studio". The gateway reads a chat call as
+    a person, so no tool of any module may send this route. Mutation: point the restore of
+    ``studio_backups`` at ``/publish`` -> red."""
+    route = "/studio/packages/{}/backups/{}/publish"
+    assert r.reaches("studio_backups", "POST", route.replace("publish", "restore"))
+    assert [t for t in sorted(r.registered_tools()) if r.reaches(t, "POST", route)] == []
 
 
 def test_every_debt_names_a_wave_of_its_app() -> None:

@@ -75,12 +75,12 @@ describe("the inbox holds captures only (D170, INB-1)", () => {
     expect(inboxCount(ITEMS)).toBe(3);
     expect(inboxCount(ITEMS)).toBe(inboxRows(ITEMS).length);
     // The sidebar badge reads `inboxCount`, and the header says the length
-    // of `inboxRows` before any filter. Neither may count by its own rule.
+    // of `inboxRows` before any filter, less the rows that wait to be filed (PF-3). Neither may count by its own rule.
     const sidebar = read("components/ListsSidebar.tsx");
     expect(sidebar).toMatch(/scoped\.inbox = inboxCount\(items\)/);
     const view = read("components/InboxView.tsx");
-    expect(view).toMatch(/const allRows = useMemo\(\(\) => inboxRows\(items\), \[items\]\)/);
-    expect(view).toMatch(/\{allRows\.length\} to process/);
+    expect(view).toMatch(/const allRows = useMemo\(\(\) => inboxRows\(items\)\.filter\(\(i\) => !\(filing\?\.ids \?\? \[filing\?\.id\]\)\.includes\(i\.id\)\), \[items, filing\]\)/);
+    expect(view).toMatch(/\{allRows\.length\} \{TASK_WORDS\.toSort\}/);
     // The view-count rule of the store agrees: INBOX, not tickled, not archived.
     expect(viewCounts(ITEMS).inbox).toBe(inboxCount(ITEMS));
   });

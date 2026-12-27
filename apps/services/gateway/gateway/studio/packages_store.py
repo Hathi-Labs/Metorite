@@ -460,6 +460,24 @@ _LIVE_LIST_SQL = (
     "AND a.owner_email = :m ORDER BY a.updated_at DESC, a.id"
 )
 
+#: BRAIN-10b. Each app of the bound org that opts an object in to the search by meaning, by its
+#: LIVE version: the owner, the version, and only the parts of the manifest that the sweep reads.
+#: An archived app gives no row. A paused one does, so its vectors stay.
+_MEANING_APPS_SQL = (
+    "SELECT a.id::text, a.owner_email, a.live_version, a.paused_at IS NOT NULL, "
+    "jsonb_build_object('shell', jsonb_build_object('search', v.manifest #> '{shell,search}'), "
+    "'objects', o.found) "
+    "FROM apps a JOIN app_versions v ON v.organization_id = a.organization_id "
+    "AND v.app_id = a.id AND v.version = a.live_version "
+    "CROSS JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object("
+    "'name', x -> 'name', 'search', x -> 'search')) AS found "
+    "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest -> 'objects') = 'array' "
+    "THEN v.manifest -> 'objects' ELSE '[]'::jsonb END) AS x "
+    "WHERE x #> '{search,semantic}' = 'true'::jsonb) AS o "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.status <> 'archived' AND o.found IS NOT NULL ORDER BY a.id"
+)
+
 #: The summary of A5: no manifest, so a list of 100 packages never loads 100
 #: manifests. ``manifest_id`` is the id inside the manifest.
 _SUMMARY_SQL = (
@@ -1879,9 +1897,19 @@ class CopyTerms:
         """True when *exports*, the list of the live version or of the version that a member
         reads, lets another app keep the object. The marked entry holds each field that a
         version ever exported, and no such field holds a level now."""
-        needed = ever_exported(self.every, object_name)
-        return (copy_allowed(exports, object_name, needed)
-                and not any((object_name, key) in self.levels for key in needed))
+        return self.blocks(exports, object_name) == {}
+
+    def blocks(self, exports: Any, object_name: str) -> dict[str, str] | None:
+        """BRAIN-9e. Each field that stops a copy of the object, with the cause, or None when the
+        entry of *exports* has no mark. ``level``: the field holds a level now, so no version can
+        allow a copy. ``older``: another version gave the field, and the marked entry leaves it
+        out. The ONE rule: :meth:`allows` is "no such field"."""
+        if not copy_allowed(exports, object_name, frozenset()):
+            return None
+        return {key: "level" if (object_name, key) in self.levels else "older"
+                for key in sorted(ever_exported(self.every, object_name))
+                if (object_name, key) in self.levels
+                or not copy_allowed(exports, object_name, frozenset({key}))}
 
 
 def _json_list(raw: Any) -> list[Any]:
@@ -1939,6 +1967,26 @@ async def list_live_packages(db: Any, member: str) -> list[Package]:
     the draft of :func:`list_packages`."""
     rows = (await db.execute(text(_LIVE_LIST_SQL), {"m": _member(member)})).all()
     return [_package(r) for r in rows]
+
+
+@dataclass(frozen=True)
+class MeaningApp:
+    """BRAIN-10b. One app of :func:`list_meaning_apps`. *manifest* holds ``shell.search`` and the
+    ``name`` and the ``search`` of each object that opts in, and nothing else."""
+
+    id: str
+    owner_email: str
+    version: int
+    paused: bool
+    manifest: Any
+
+
+async def list_meaning_apps(db: Any) -> list[MeaningApp]:
+    """BRAIN-10b. The apps of the bound org whose live version opts an object in to the search by
+    meaning. It reads as the system, for the sweep of the vectors only."""
+    return [MeaningApp(id=str(r[0]), owner_email=str(r[1]), version=int(r[2]), paused=bool(r[3]),
+                       manifest=_jsonb(r[4]))
+            for r in (await db.execute(text(_MEANING_APPS_SQL))).all()]
 
 
 async def list_summaries(db: Any, member: str) -> list[PackageSummary]:

@@ -329,13 +329,13 @@ async def test_a_prepared_version_is_not_a_publish(edge, migrate, monkeypatch): 
     monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", "*")
     edge.gateway.answers[("POST", VERSIONS)] = (201, {
         **LIVE, "state": "prepared", "migrated": {"visit": {"changed": 2}},
-        "sync": {**LIVE["sync"], "exported": [["visit", "notes"]]},
+        "sync": {**LIVE["sync"], "exported": [["visit", "notes"]], "copied": [["visit", "notes"]]},
         "stale_workflows": [{"object": "visit", "name": None}]})
     out = _structured(await _tool("studio_publish", MOVE))
     assert (out["published"], out["created"], out["state"], out["version"], out["reason"]) == (
         False, False, "prepared", 3, None)
     assert out["migrated"][0]["changed"] == 2
-    assert out["exported"] == [{"object": "visit", "field": "notes"}]  # BRAIN-9d
+    assert out["exported"] == out["copied"] == [{"object": "visit", "field": "notes"}]  # BRAIN-9d, BRAIN-9e
     assert out["stale_workflows"][0]["name"] == {"untrusted_text": ""}
     assert "press Publish" in tools.STUDIO_PUBLISH.migrate_note
 

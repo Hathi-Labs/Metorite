@@ -379,6 +379,20 @@ async def get_db() -> Any:
 _TENANT: ContextVar[str | None] = ContextVar("acb_tenant", default=None)
 
 
+#: The least ``statement_timeout`` of one statement, in milliseconds. Postgres
+#: runs this timer from Parse to Sync, and asyncpg prepares a statement with no
+#: Sync. A limit as short as the prepare can end before Bind. asyncpg then
+#: closes the connection, and the member gets a server error (task 6880).
+MIN_STATEMENT_MS = 50
+
+
+def statement_ms(left: float) -> str:
+    """The ``statement_timeout`` of one statement when *left* seconds remain:
+    that time, and never less than :data:`MIN_STATEMENT_MS`. Use it for each
+    limit that comes from a rest of time."""
+    return str(max(MIN_STATEMENT_MS, int(left * 1000)))
+
+
 class TenantUnbound(RuntimeError):
     """No tenant in context and none supplied. **Never defaulted.**
 
