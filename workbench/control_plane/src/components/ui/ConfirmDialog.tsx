@@ -34,7 +34,7 @@ import { useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
-import Modal from "@/components/ui/Modal";
+import Modal, { type ModalProps } from "@/components/ui/Modal";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -73,6 +73,11 @@ export interface ConfirmDialogProps {
   confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
+  /**
+   * Where focus goes on close, when the act removes the control that opened the
+   * dialog. `Modal`'s own prop: an empty ref means the opener, as without it.
+   */
+  finalFocus?: ModalProps["finalFocus"];
 }
 
 export default function ConfirmDialog({
@@ -92,6 +97,7 @@ export default function ConfirmDialog({
   confirmDisabled = false,
   onConfirm,
   onCancel,
+  finalFocus,
 }: ConfirmDialogProps) {
   const footer = useRef<HTMLDivElement>(null);
   // Hold the words while the dialog closes. The caller clears its pending
@@ -116,6 +122,7 @@ export default function ConfirmDialog({
       // hand-rolled `z-[80]` focus view it is often raised from (`LAYERS`).
       layer="alert"
       closeLabel={words.cancelLabel}
+      finalFocus={finalFocus}
       initialFocus={() =>
         footer.current?.querySelector<HTMLElement>(
           defaultFocus === "cancel" ? "[data-cancel]" : "[data-confirm]",

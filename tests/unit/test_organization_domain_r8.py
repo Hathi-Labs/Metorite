@@ -711,10 +711,10 @@ async def test_a_withdraw_in_a_session_of_another_tenant_takes_nothing(world) ->
     """The guard behind the door: RLS keeps the claim, although the org id is right."""
     p, priya = world.p, world.person("owner")
     await world.put(priya, True)
-    async with tenant_engine_scope(p.app_url.render_as_string(hide_password=False)):
-        async with tenant_session(p.org_b) as db:
-            assert await access.withdraw_company_domains(db, p.org_a) == []
-            assert await access.withdraw_company_domains(db, p.org_b) == []
+    url = p.app_url.render_as_string(hide_password=False)
+    async with tenant_engine_scope(url), tenant_session(p.org_b) as db:
+        assert await access.withdraw_company_domains(db, p.org_a) == []
+        assert await access.withdraw_company_domains(db, p.org_b) == []
     assert len(world.rows()) == 1
 
 
