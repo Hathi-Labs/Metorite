@@ -1407,6 +1407,18 @@ nothing, so the flip is `enforcement-flip`. The button "Suggest groups" also
 needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
 `CRM_DECIDE_ORGS`.
 
+`DOMAIN_JOIN_ORGS` opens the join of a company by its mail domain
+(`signin_and_joining.md` §4.2 and §7, SGN-3). For a listed org, an owner sees
+"Who can join" on Settings, and the join of SGN-4 can list the company. `*`
+lists every org, and the default is empty. Empty means that
+`/admin/organization/domain-join` answers 404. A claim that is on then opens
+the company to nobody. The one reader is `acb_common.domain_join_flag`.
+
+A reload applies a change to `DOMAIN_JOIN_ORGS`. Turn `SIGNIN_LANDING_ENABLED`
+on first, because the claim trusts the address of the session. SGN-4 must be
+live first too. The flip stays OWNER-GATE (`enforcement-flip`), and it needs
+the answer of the owner (`OWNER_ONLY_FLAGS`).
+
 `EMAIL_APPROVAL_ASK_ORGS` turns on the approval mark of a Needs Reply thread
 (`email_app_master_plan.md` §26, task 6425). For each listed org, the `decide`
 request of the thread status also asks whether the mail asks the owner to
