@@ -442,6 +442,7 @@ jobs:
   lint:
     name: "Lint & type-check"
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     needs: release-commit
     steps:
       - uses: actions/checkout@v5
@@ -831,6 +832,7 @@ jobs:
   publish-staging:
     name: "Publish staging ref"
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     needs: [lint, workbench-types]
     if: ${{ always() && needs.lint.result == 'success' && needs.workbench-types.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     permissions:
@@ -897,7 +899,7 @@ jobs:
       && github.ref == 'refs/heads/main'
       && needs.lint.result == 'success'
       && needs.test.result == 'success' }}
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       contents: write
       statuses: write
@@ -1011,6 +1013,7 @@ jobs:
   release-hold:
     name: "Release held"
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     if: ${{ (github.event_name == 'schedule' || inputs.nightly) && vars.RELEASE_HOLD == '1' }}
     steps:
       - name: Report the hold
@@ -1508,6 +1511,7 @@ jobs:
   publish-release:
     name: "Publish release ref"
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     # CIV-30: `lint` needs `release-commit`, so a green `lint` means the
     # release commit was picked. The step checks the sha again.
     needs: [lint, workbench-types, test, release-gate, release-commit]
@@ -2354,6 +2358,7 @@ jobs:
   smoke:
     name: "Smoke test"
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     needs: [deploy, release-commit]
     # `always()`, because `success()` is FALSE when any ancestor job SKIPPED.
     # `release-gate` skips on a `skip_tests` dispatch. The window job of that

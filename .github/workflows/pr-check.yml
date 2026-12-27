@@ -73,6 +73,7 @@ jobs:
   changes:
     name: "Changed areas"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     outputs:
       frontend: ${{ steps.diff.outputs.frontend }}
       operator: ${{ steps.diff.outputs.operator }}
@@ -201,6 +202,7 @@ jobs:
   lint:
     name: "Lint"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     # `pull-requests: read` lets ci_advisory.sh read the PR's labels.
     permissions:
       contents: read
@@ -434,6 +436,7 @@ jobs:
     # hosted, with a quiet box. Fence: tests/unit/test_box_runner_routing.py.
     # The other jobs but e2e and backup-restore may reach the box.
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     needs: changes
     # CIV-17. No shard job starts for an empty selection (`shards` is `[]`), and
     # GitHub fails a matrix with no values, so the `if:`
@@ -770,6 +773,7 @@ jobs:
   unit-tests:
     name: "Unit tests"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     needs: [test, changes]
     # `!cancelled()`: a failed or skipped shard still starts this job, and it
     # goes red. With no `if:`, the job would skip, and a skipped required check
@@ -872,6 +876,7 @@ jobs:
   backup-restore:
     name: "Backup/restore rehearsal"
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     # CIV-23 (D201). Stays hosted. The verify container count and the EXIT trap
     # of scripts/rehearse_verify_scratch.sh work on the WHOLE Docker daemon, so two
     # runs on the box daemon would kill each other (CIV-6).
@@ -945,6 +950,7 @@ jobs:
   migrations:
     name: "Migration ladder replay"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     # The ladder is infra/, and its appliers are under scripts/. The R1
     # number guard runs in the shards and in push-check on every PR anyway.
     needs: changes
@@ -1051,6 +1057,7 @@ jobs:
   frontend:
     name: "Frontend (typecheck + unit tests)"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 55
     # ⚠️ NOT filtered by path. Its unit tests read files across the whole
     # repo (apps/, tests/fixtures/, project-docs/), so no path is safe to skip.
     # `pull-requests: read` lets ci_advisory.sh read the PR's labels.
@@ -1214,6 +1221,7 @@ jobs:
   frontend-operator:
     name: "Operator console (typecheck + unit tests)"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     needs: changes
     if: "!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.operator == 'true')"
     permissions:
@@ -1471,6 +1479,7 @@ jobs:
   secret-scan:
     name: "Secret scan"
     runs-on: ${{ (vars.USE_BOX_RUNNERS == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'metorite-box' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     # Report-only initially (ratchet, like mypy/ruff-full above): surfaces any
     # credential in a PR's NEW commits without blocking on an install/config
     # hiccup. Graduate to blocking once proven on a few PRs. Scans only the PR's
