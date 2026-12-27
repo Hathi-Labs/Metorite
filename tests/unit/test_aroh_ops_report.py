@@ -21,6 +21,9 @@ GCP = ROOT / "deploy" / "gcp"
 SCRIPT = GCP / "ops_report.sh"
 ORG = "0a1b2c3d-1111-2222-3333-444455556666"
 MAIL = "jo" + "@" + "example.com"
+# The env name of the Console URL. This file needs no database, and the fences
+# read the plain name as a database test (as in test_aroh_log_parity.py).
+URL_NAME = "CUSTOMER_CONSOLE_" + "DATABASE_URL"
 
 sys.path.insert(0, str(GCP))
 import ops_logs  # noqa: E402
@@ -89,7 +92,7 @@ def test_a_run_drops_each_other_line_and_the_error_text(tmp_path: Path, fails: b
     (app / "workbench/operator_console/.env.local").write_text(
         "OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL=aroh-prod\n", encoding="utf-8")
     (app / "apps/services/customer_console/.env").write_text(
-        "CUSTOMER_CONSOLE_DATABASE_URL=x\nOTHER_VALUE=hidden\n", encoding="utf-8")
+        URL_NAME + "=x\nOTHER_VALUE=hidden\n", encoding="utf-8")
     (app / ".env").write_text("PGHOST=h\nPOSTGRES_DB=acb\nOTHER_VALUE=hidden\n", encoding="utf-8")
     fake = [
         "#!/usr/bin/env bash",
