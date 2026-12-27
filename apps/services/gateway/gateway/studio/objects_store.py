@@ -1965,12 +1965,13 @@ _DROP_STALE_VECTORS_SQL = (
 )
 _VECTOR_COUNT_SQL = (
     f"SELECT count(*) FROM studio_record_vectors WHERE organization_id = {_BOUND_ORG}")
-#: The last record of the next page of one object.
+#: The count and the last record of the next page of one object. It opens no text.
 _RECORD_PAGE_SQL = (
-    f"SELECT r.id::text FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
+    "SELECT count(*), max(CAST(p.id AS text) COLLATE \"C\") FROM ("
+    f"SELECT r.id FROM studio_records r WHERE r.organization_id = {_BOUND_ORG} "
     "AND r.object_id = CAST(:oid AS uuid) "
     "AND (CAST(:after AS uuid) IS NULL OR r.id > CAST(:after AS uuid)) "
-    "ORDER BY r.id OFFSET :skip LIMIT 1"
+    "ORDER BY r.id LIMIT :page) AS p"
 )
 #: The texts of one page of records that need a vector. ``miss`` reads no text, so a page with
 #: nothing to do opens no large value.
@@ -2058,22 +2059,23 @@ async def count_vectors(db: Any) -> int:
 
 async def waiting_texts(db: Any, object_id: str, keys: Sequence[str], version: int,
                         after: str | None, *, page: int, limit: int
-                        ) -> tuple[list[VectorText], str | None]:
-    """At most *limit* texts with no vector among the next *page* records after *after*, and the
-    record where the next call starts, or None at the end of the object. A parked text is left
-    out. ⚠️ It reads as the system, with no viewer, and it gives no text."""
+                        ) -> tuple[list[VectorText], str | None, int]:
+    """At most *limit* texts with no vector among the next *page* records after *after*, the record
+    where the next call starts, or None at the end of the object, and the count of the records that
+    the call read. A parked text is left out. ⚠️ It reads as the system, with no viewer, and it gives no text."""
     oid = _uuid(object_id, "object_id")
     binds: dict[str, Any] = {"oid": oid, "after": after}
-    upto = (await db.execute(text(_RECORD_PAGE_SQL), {**binds, "skip": page - 1})).scalar()
+    count, last_id = (await db.execute(text(_RECORD_PAGE_SQL), {**binds, "page": page})).one()
+    upto = str(last_id) if count == page else None
     rows = (await db.execute(text(_WAITING_TEXTS_SQL), {
         **binds, "upto": upto, "keys": list(keys), "blanks": _BLANKS, "n": limit,
         "max_failures": VECTOR_FAILURES, "park_days": VECTOR_PARK_DAYS})).all()
     found = [VectorText(oid, str(r[0]), str(r[1]), version) for r in rows]
     if len(found) < limit:
-        return found, upto
+        return found, upto, count
     # The page holds more. The last record can have one more key, so start at it again.
     last = found[-1].record_id
-    return found, next((f.record_id for f in reversed(found) if f.record_id != last), last)
+    return found, next((f.record_id for f in reversed(found) if f.record_id != last), last), count
 
 
 async def read_vector_texts(db: Any, wanted: Sequence[VectorText], *, owner: str) -> list[VectorText]:

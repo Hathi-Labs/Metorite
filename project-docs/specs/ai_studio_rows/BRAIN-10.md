@@ -71,8 +71,8 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - A stale row can live for one tick or more, so the read of 10c joins the md5 of the text of now. A vector is of the first 2,000 characters, after the spaces at the two ends go.
 - An organization can have rows for 10 minutes or more after it leaves the flag. So 10c asks `search_meaning_on` before it reads.
 - The text is read right before each call, in one statement with the level, the live version, the owner and the state of the app. The flag is read after it. A raise that commits after that read cannot call the text back.
-- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below both numbers has each edit in the next tick. At 50,000 rows, a stale row goes after 3 ticks at most.
-- One tick sends 512 texts of an organization at most, in 16 requests at most. The objects and the organizations take turns.
+- One tick reads 20,000 records and 20,000 rows of vectors of an organization. Each object has a cursor. An organization below both numbers has each edit in the next tick, for at least 64 new texts of each object. At 50,000 rows, a stale row goes after 3 ticks at most.
+- One tick sends 512 texts of an organization at most, in 16 requests at most. The objects and the organizations take turns. The embed of all organizations stops after 5 minutes, and the next tick goes on.
 - After a request with no vector at all, the sweep asks for the vector of the fixed word `Metorite`. No answer is an outage, and the organization waits 15 minutes. With an answer, the sweep halves the request until it finds the bad text. This request counts in the cap too.
 - A lease in Redis keeps a second process out of the embed of an organization. It ends after 10 minutes when a process dies.
 - One edit in each tick makes 720 requests a day, and the cap is 400. A busy organization can so reach the cap, and its new texts then wait until midnight UTC. The word search finds them.

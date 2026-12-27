@@ -775,6 +775,27 @@ def test_r8_a_full_tick_gives_each_object_a_part(s, texts: int, ticks: int) -> N
     assert len(_rows(w)) == 11
 
 
+def test_r8_a_page_that_holds_each_record_of_the_org_needs_one_tick(s) -> None:
+    """``invoice`` holds 10 of the 11 records. Mutation: give each object an equal part of the page
+    -> red."""
+    w = s.w
+
+    def note(doc: dict[str, Any]) -> None:
+        _object(doc, "ticket")["fields"] += [{"key": "note", "type": "text"}]
+
+    _run(w, lambda: _publish_with(w, _opt("note", name="ticket", more=note)))
+
+    async def more() -> None:
+        for n in range(8):
+            await _add(w, title=f"text {n}")
+        await _add(w, "ticket", note="the ticket")
+
+    _run(w, more)
+    s.patch.setattr(sweep, "SCAN_PAGE", 11)
+    s.patch.setattr(sweep, "SCAN_MIN", 1)
+    assert _tick(s).embedded == 11
+
+
 def test_r8_two_ticks_at_one_time_send_each_text_once(s) -> None:
     """The lease, as a second process would meet it. Mutation: drop ``nx`` of the lease -> red.
     Mutation: never free the lease -> red in the last tick. Mutation: delete the lease of another

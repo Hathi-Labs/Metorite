@@ -25,8 +25,9 @@ one tick after the last restart. That is the safe side: the first tick off the f
 and only the delete waits. A key in Redis with an expiry could end early, or never start.
 
 **The bounds.** The caps of an org are :data:`DAILY_REQUESTS` and :data:`MAX_VECTORS`. A tick reads
-at most :data:`SCAN_PAGE` records of an org and sends at most :data:`TICK_TEXTS`. Each object gets a
-fair part, and a cursor for each object goes on in the next tick. So an org with more records finds
+at most :data:`SCAN_PAGE` records of an org, and :data:`SCAN_MIN` more for each object after that, and
+sends at most :data:`TICK_TEXTS`. The objects take turns, and a cursor for each object goes on in the
+next tick. So an org with more records finds
 an edit after more than one tick. The cursors live in memory, and a restart starts them again.
 ``studio_records.updated_at`` is no help: ``_FOLLOW_SQL`` changes a text and leaves the time.
 
@@ -82,7 +83,7 @@ MAX_VECTORS = 50_000
 TICK_TEXTS = 8 * embed_door.BATCH
 TICK_REQUESTS = 16
 SCAN_PAGE = 20_000
-#: The least records that the scan of one object reads, so many objects do not make it crawl.
+#: The page of an object after the others took all of :data:`SCAN_PAGE`.
 SCAN_MIN = 1_000
 STALE_PAGE = 20_000
 #: The most rows of one delete by field, and the most of these deletes in one tick.
@@ -367,7 +368,9 @@ async def _send(run: _Run, owner: str, wanted: Sequence[VectorText]) -> None:
 
 async def _scan(org: str, units: Sequence[Unit]) -> tuple[list[VectorText], dict[str, str | None]]:
     """The ids of the texts of *units* that need a vector, inside the cap of the vectors, and
-    where the next scan of each object starts. Each object gets an equal part of what is left."""
+    where the next scan of each object starts. Each object gets an equal part of the texts that are
+    left. An object reads all the records that are left, so an org below :data:`SCAN_PAGE` has each
+    record in each tick. The turn of the objects shares them in a larger org."""
     found: list[VectorText] = []
     after: dict[str, str | None] = {}
     records = SCAN_PAGE
@@ -381,11 +384,10 @@ async def _scan(org: str, units: Sequence[Unit]) -> tuple[list[VectorText], dict
             limit = min(texts, max(embed_door.BATCH, texts // left))
             if limit <= 0:
                 break
-            page = max(SCAN_MIN, records // left)
-            more, after[unit.object_id] = await objects_store.waiting_texts(
+            more, after[unit.object_id], read = await objects_store.waiting_texts(
                 db, unit.object_id, unit.keys, unit.version,
-                _scan_after.get((org, unit.object_id)), page=page, limit=limit)
-            records -= page
+                _scan_after.get((org, unit.object_id)), page=max(SCAN_MIN, records), limit=limit)
+            records -= read
             texts -= len(more)
             found += more
     return found, after
