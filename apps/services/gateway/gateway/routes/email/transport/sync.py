@@ -381,7 +381,7 @@ async def hard_resync_preview(
     """What a Hard resync deletes and keeps, before the member says yes (WS-17
     EM-T6h). It writes nothing. The menu and the chat card show ``lines`` as
     they are, so both say the same (``hard_resync.confirm_lines``)."""
-    from email_ingestion import hard_resync  # noqa: PLC0415
+    from email_ingestion import hard_resync
 
     async with _tenant_session() as db:
         account_id = await resolve_account_filter(
@@ -405,7 +405,7 @@ async def hard_resync_preview(
 async def _hard_resync(account_id: str, organization_id: str) -> None:
     """Run the Hard resync, then start the loop that reads the mail again. A
     refusal answers 409 with its reason, and it deleted nothing."""
-    from email_ingestion import hard_resync, scheduler  # noqa: PLC0415
+    from email_ingestion import hard_resync, scheduler
 
     try:
         await hard_resync.run(account_id, organization_id)

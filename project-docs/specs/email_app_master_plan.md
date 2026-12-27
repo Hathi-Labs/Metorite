@@ -5345,7 +5345,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **Named limits.**
     - An old thread gets no follow-up reminder (HIST-2c). A mail that waited for a rule becomes history, and no rule runs on it.
     - A folder that refuses with 403 or 404 after the delete stays out of the read. Its mail is at the provider only.
-    - The first share of an Outlook read has no cap, so new mail waits for it.
+    - The first share of a read has no cap for Outlook and IMAP, so new mail waits for it.
     - The storage limit can stop the read. The phase `limit` says so, and the read goes on when room comes back.
     - A removal of older mail after a Hard resync can stop the fill of older file texts (`history_cut_sql`).
     - An IMAP server can build a folder again, with new UIDs. Before the act, only the mail that stays can get a second row. Between two shares, the mail since the last good sync can come in twice (task 6952). No mail is lost.
