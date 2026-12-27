@@ -29,6 +29,12 @@
  * 2.1 MB)" in server words only. The name of each file is a value: one row under the mark, with the label of
  * its field (`card.files`). The card never shows a file id.
  *
+ * **A Studio request reads in words** (task 6727), when it carries no `card.change`. `AppRequestChange` draws one row for each field, and one group for
+ * each line. No field is ever missing: a value that is only an id reads "1 id". The target, the id and the version of
+ * the record are not in the list, and a line says so. Rule 1 stays: the fold "Show the exact values" under it holds the
+ * whole call, as each other card shows it. The rows of a request of another source did not change. A field key is text
+ * of the app too, so a label comes from the key and never from the manifest.
+ *
  * BRAIN-8c (task 6612): a Studio app that changes a CRM deal or adds a project task. The gateway reads the names with
  * the access of the member (`card.change`), so the card shows the deal, the stage and the project by name, and the
  * old value beside the new one. Each of them is a value under the mark, never a part of the title.
@@ -40,7 +46,7 @@
 
 import { useEffect, useState } from "react";
 
-import CardFieldValue from "@/components/CardFieldValue";
+import AppRequestChange, { AppRequestRow } from "@/components/AppRequestChange";
 import { ARM_MS } from "@/components/ConfirmationCard";
 import Icon from "@/components/Icon";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
@@ -67,7 +73,6 @@ import {
   type AppRequest,
   type AppRequestDecision,
   type AppRequestState,
-  type PayloadRow,
   type RequestAsker,
 } from "@/lib/appRequest";
 import { useMemberZone } from "@/lib/shell/memberZone";
@@ -82,38 +87,6 @@ const STATE_TONE: Record<AppRequestState, BadgeTone> = {
   expired: "neutral",
   unknown: "warning",
 };
-
-/** BRAIN-8c. A text with more characters than this, or with a line break, stacks as "Was" and "Now". */
-const LONG_VALUE = 48;
-const isLong = (v: string) => v.length > LONG_VALUE || v.includes("\n");
-
-/**
- * BRAIN-8c. The old value and the new value, in the pattern of `CardFieldValue`: the old value muted, an arrow, the
- * new value. A long text stacks. Both show whole, as text.
- */
-function ChangeValues({ row }: { row: PayloadRow & { old: string } }) {
-  if (isLong(row.old) || isLong(row.value)) {
-    return (
-      <span className="flex min-w-0 flex-col gap-1.5">
-        <span className="text-muted-foreground">
-          <span className="block text-[11px]">Was</span>
-          <CardFieldValue value={row.old} fenced={false} />
-        </span>
-        <span>
-          <span className="block text-[11px] text-muted-foreground">Now</span>
-          <CardFieldValue value={row.value} fenced={false} />
-        </span>
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">
-      <span className="min-w-0 break-words text-muted-foreground">{row.old}</span>
-      <Icon name="ArrowRight" size={12} className="shrink-0 text-muted-foreground" aria-label="changes to" />
-      <CardFieldValue value={row.value} fenced={false} />
-    </span>
-  );
-}
 
 export interface AppRequestCardProps {
   request: AppRequest;
@@ -160,11 +133,12 @@ export function AppRequestCardView({
   armed,
 }: AppRequestCardProps & { armed: boolean }) {
   const open = canDecide(request, now);
-  // A Studio card hides the stamp of its record (`if_match`): the spend checks it, and a member cannot act on it.
   // BRAIN-8c: a change of a CRM deal or a new task shows by name, with the old values, in place of the raw call.
   const change = cardChange(request);
+  // Each other Studio request draws `AppRequestChange` and not these rows.
+  const inWords = request.source === "studio" && !change;
   const rows = change ? [...askingAppRow(request), ...changeRows(change, zone)]
-    : payloadRows(request.call, request.card.files, { version: request.source !== "studio" });
+    : inWords ? [] : payloadRows(request.call, request.card.files);
   // STU-FILE Q3 (verifier P2-B): a change that names a file of no upload of the member will be refused.
   const refused = refusedFiles(request);
   const hard = request.class === "C";
@@ -203,35 +177,12 @@ export function AppRequestCardView({
               <Icon name={ASKER_ICON[writer] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
               {askerMark(writer)}
             </p>
-            <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
-              {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
-              {rows.map((row) => (
-                <div key={row.key} className="flex gap-3 text-xs" data-app-request-field={row.key}>
-                  <dt className="w-24 shrink-0 pt-px text-muted-foreground">{row.label}</dt>
-                  <dd className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">
-                    {row.items ? (
-                      <ul className="space-y-0.5" data-app-request-files="">
-                        {row.items.map((item, i) => (
-                          <li key={i} className="flex min-w-0 gap-1.5">
-                            <span aria-hidden="true" className="text-muted-foreground">•</span>
-                            <span className="min-w-0 break-words">
-                              {item.words ? <span className="text-muted-foreground" data-app-request-words="">{item.words}</span> : null}
-                              {item.words && item.name ? " " : null}
-                              {item.name ? <CardFieldValue value={item.name} fenced={false} /> : null}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : row.old !== undefined ? (
-                      <ChangeValues row={{ ...row, old: row.old }} />
-                    ) : (
-                      <CardFieldValue value={row.value} fenced={false} />
-                    )}
-                    {row.hint ? <span className="mt-0.5 block text-[11px] text-muted-foreground">{row.hint}</span> : null}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            {inWords ? <AppRequestChange call={request.call} files={request.card.files} /> : (
+              <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
+                {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
+                {rows.map((row) => <AppRequestRow key={row.key} row={row} />)}
+              </dl>
+            )}
           </div>
 
           {open && change?.notes?.length ? (
