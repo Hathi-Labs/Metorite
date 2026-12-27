@@ -141,7 +141,7 @@ import { AgentStarting, useStartingClock } from "./AgentStarting";
 import { StoppedAgentsView, useStoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
 import { useHandoffWatch } from "./useHandoffWatch";
-import { useRunGone } from "./useRunGone";
+import { useRunGone, useRunReport } from "./useRunGone";
 import { AgentImageStrip } from "./AgentImageStrip";
 import { AgentPill } from "./AgentPill";
 import { PausedLimitChip } from "./AgentSessionCard";
@@ -185,6 +185,8 @@ interface Props {
    * task panel keeps it in its own state, for its pill. Optional.
    */
   onRunGone?: (taskId: string, gone: boolean) => void;
+  /** FORGE-10c. The agent of the run stopped before it finished. It reports as `onRunGone` does. */
+  onRunStopped?: (taskId: string, stopped: boolean) => void;
   /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
@@ -208,7 +210,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onCloseTask = null, taskDone = false }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -400,6 +402,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const stoppedAgents = useStoppedAgents({
     connectionId: mayStop ? seat.id : null,
     runId: run?.id ?? "",
+    actAt: run?.last_agent_activity_at,
     onReread: placesState.reload,
     onStarted: async (result) => {
       const from = run?.id;
@@ -414,6 +417,10 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       }
     },
   });
+  /** The machine said that this agent is gone, so nothing here may say that it works. */
+  const lost = isStopped(stoppedAgents.read, run?.id);
+  // The pill of the task panel reads this same fact.
+  useRunReport(task.id, lost, onRunStopped);
   const startingNow = useStartingClock(run?.status === "created", run?.created_at);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -790,8 +797,6 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   const blk = blockState(live, cardOpen);
   const asking = blk === "asks";
-  /** The machine said that this agent is gone, so nothing here may say that it works. */
-  const lost = isStopped(stoppedAgents.read, live.id);
   const place = placesState.places?.find((p) => p.id === live.connection_id) ?? null;
   const machine = machineNameOf(live, placesState.places);
   const elapsed = tookText(live.started_at ?? live.created_at, new Date().toISOString());
