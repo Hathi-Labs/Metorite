@@ -55,7 +55,7 @@ from typing import Any
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
-from acb_common.db import current_tenant
+from acb_common.db import current_tenant, statement_ms
 from acb_common.email_search_meaning_flag import (
     email_search_meaning_on,
     email_search_meaning_ready,
@@ -1104,7 +1104,7 @@ async def _bits_rows(
     try:
         # A savepoint, so a cancelled second read leaves the transaction whole.
         async with db.begin_nested():
-            await db.execute(text(_VECTOR_BITS_SQL), {"ms": str(max(1, left))})
+            await db.execute(text(_VECTOR_BITS_SQL), {"ms": statement_ms(left / 1000)})
             return list((await db.execute(text(vector_bits_sql(
                 where_sql, owned_sql, windowed=False, columns=columns)),
                 params)).fetchall())

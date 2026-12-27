@@ -127,3 +127,27 @@ test("a member who cannot manage reads the state and asks an admin", async ({ pa
     await expect(page.getByRole("button", { name: "Connect again" })).toHaveCount(0);
   }
 });
+
+// FLOW-4 (task 5243): the consent came back, and the gateway asks for a person.
+const HANDLE = "AbCdEfGhIjKlMnOpQrStUv";
+async function openPick(page: Page, choices: object[], previous: string | null, row: Keys) {
+  await setup(page, row);
+  await page.route("**/api/integrations/api/zoho_books?pick=**", (r) =>
+    r.fulfill({ json: { connected: row.status === "connected", card: null, ...row, choices, previous_organization_id: previous } }),
+  );
+  await page.goto(`/integrations?api_pick=${HANDLE}`);
+  return page.getByRole("dialog", { name: "Pick a Zoho Books organization" });
+}
+
+test("the pick sheet marks the organization in use, or says that the account does not have it", async ({ page }) => {
+  const choices = [{ id: "60001", name: "Acme India" }, { id: "60002", name: "Acme Global" }];
+  const live = await openPick(page, choices, "60002", LIVE);
+  const rows = live.getByRole("list", { name: "Zoho Books organizations" }).getByRole("listitem");
+  await expect(rows.filter({ hasText: "Acme Global" }).getByText("In use now")).toBeVisible();
+  await expect(rows.filter({ hasText: "Acme India" }).getByText("In use now")).toHaveCount(0);
+
+  const other = await openPick(page, choices.slice(0, 1), "70009", GONE);
+  await expect(other.getByText("Your Zoho account has 1 Zoho Books organization.", { exact: false })).toBeVisible();
+  await expect(other.getByText("used the organization with ID 70009", { exact: false })).toBeVisible();
+  await expect(other.getByRole("button", { name: "Use this one" })).toHaveCount(1);
+});

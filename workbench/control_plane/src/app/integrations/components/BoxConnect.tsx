@@ -72,7 +72,7 @@ import {
 import type { AgentConnection } from "../lib/agents";
 import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
 
-function useCopy(): (text: string, what: string, onCopied?: () => void) => void {
+export function useCopy(): (text: string, what: string, onCopied?: () => void) => void {
   const toast = useToast();
   return (text, what, onCopied) => {
     void navigator.clipboard
@@ -174,16 +174,27 @@ export function BoxSteps({ command, rotate = false }: { command: string | null; 
 }
 
 /** The token in a read-only field, with Copy and the two warnings. Used in each panel that shows a token. */
-function TokenField({ issued, holdRef }: { issued: IssuedBoxToken; holdRef?: MutableRefObject<boolean> }) {
+export function TokenField({
+  issued,
+  holdRef,
+  label,
+  onCopied,
+}: {
+  issued: IssuedBoxToken;
+  holdRef?: MutableRefObject<boolean>;
+  /** FORGE-8d-1: the name of this token, for a panel that shows two. */
+  label?: string;
+  onCopied?: () => void;
+}) {
   const copy = useCopy();
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-xs font-medium text-muted-foreground">Token for {issued.name}</span>
+      <span className="text-xs font-medium text-muted-foreground">{label ?? `Token for ${issued.name}`}</span>
       <div className="flex items-center gap-2">
         <Input
           readOnly
           value={issued.token}
-          aria-label="Box token"
+          aria-label={label ?? "Box token"}
           data-testid="box-token-value"
           autoComplete="off"
           spellCheck={false}
@@ -197,9 +208,10 @@ function TokenField({ issued, holdRef }: { issued: IssuedBoxToken; holdRef?: Mut
           onClick={() =>
             copy(issued.token, "Token", () => {
               if (holdRef) holdRef.current = false;
+              onCopied?.();
             })
           }
-          aria-label="Copy the token"
+          aria-label={label ? `Copy the ${label.toLowerCase()}` : "Copy the token"}
         >
           Copy
         </Button>
@@ -347,8 +359,9 @@ export const CLOSE_ASK_BODY = "You will not see this token again. Close anyway?"
 /**
  * Escape, an outside press and Done all ask first while a token is shown and
  * not yet copied. `holdRef` is set by `BoxTokenPanel`. Render `dialog` once.
+ * `body` is for a dialog that holds more than one token.
  */
-export function useTokenCloseGuard(close: () => void) {
+export function useTokenCloseGuard(close: () => void, body: string = CLOSE_ASK_BODY) {
   const holdRef = useRef(false);
   const [asking, setAsking] = useState(false);
   const request = () => {
@@ -359,7 +372,7 @@ export function useTokenCloseGuard(close: () => void) {
     <ConfirmDialog
       open={asking}
       title={CLOSE_ASK_TITLE}
-      body={CLOSE_ASK_BODY}
+      body={body}
       confirmLabel="Close anyway"
       confirmVariant="destructive"
       icon="TriangleAlert"

@@ -457,6 +457,38 @@ def test_r8_a_restore_names_an_export_that_an_older_install_gets(world, monkeypa
     assert _installs(world) == {"org": version}
 
 
+def test_r8_a_restore_names_a_role_right_that_an_older_install_gets(world, monkeypatch) -> None:  # noqa: F811
+    """Task 6901. Each version from the backup to the live one gives `hr` the salary, but the org stays on the
+    one that does not. The restore moves the org, so its members read the salary again. Mutation:
+    ``_opens`` compares ``revealed`` with the live version only -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def give(on: bool, first: bool = False) -> None:
+        def edit(d: Any) -> None:
+            if first:
+                _case(d)
+            _hr(d, on)
+        _ok(await _publish(world, await _draft(world, edit), None))
+
+    async def go() -> Any:
+        await give(True, first=True)
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        await give(False)
+        await _install(world, "org")
+        await give(True)
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        after = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        return early["restore"], done, after["restore"]
+
+    early, done, after = _run(world, go)
+    assert early["sync"]["revealed"] == done["sync"]["revealed"] == [["case", "hr", "pay"]]
+    assert early["sync"]["lowered"] == done["sync"]["lowered"] == []
+    assert after["sync"]["revealed"] == [], "each install has the right now"
+    assert _installs(world) == {"org": done["version"]["version"]}
+
+
 def test_r8_a_later_publish_takes_the_place_of_a_prepared_version(world) -> None:  # noqa: F811
     """S3f. The owner publishes the draft and not the prepared version. No press can publish that
     version any more, so the list stops to offer it. Mutation: the list gives each number -> red."""
