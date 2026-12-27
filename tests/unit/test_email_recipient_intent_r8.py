@@ -10,6 +10,7 @@ a phase-4-promoted catalog, in the world of ``test_email_contact_suggest_r8``:
   tenant's.
 * ``reply_card.USUAL_CC_SQL`` — the Cc of the member's own Sent mail to a
   domain, counted. Mutation: drop the From check → a planted mail counts.
+  At a free mail host the address counts and not the host (task 6903).
 * ``reply_card.RECENT_REPLY_SQL`` and ``reply_card.THREAD_DRAFT_PEOPLE_SQL``.
 
 Run (real Postgres)::
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,7 +130,7 @@ async def test_the_recipient_intent_sql_on_a_real_database(
         async def usual(db):
             return (await db.execute(text(rc.USUAL_CC_SQL), {
                 "uid": w.owner, "tid": thread, "aid": w.account,
-                "domains": [f"jain-{w.tag}.test"]})).fetchall()
+                "domains": [f"jain-{w.tag}.test"], "addresses": []})).fetchall()
 
         got = {r.addr: (int(r.n), bool(r.in_thread)) for r in await _run(w, usual)}
         assert got[w.kiran] == (2, False)
@@ -152,4 +154,62 @@ async def test_the_recipient_intent_sql_on_a_real_database(
             org_domains=doms))
         assert classes == {sagar: "sent", ananda: "thread"}
     finally:
+        w.purge()
+
+
+async def test_r8_a_free_host_gives_no_usual_cc_of_another_person(
+    promoted, app_engine,  # noqa: F811
+) -> None:
+    """Task 6903, through ``_usual_candidates``. The member copies Kiran on mail
+    to Ann at Gmail, and on mail to a company.
+
+    Mutations: leave the free hosts in ``:domains`` → Dana gets Kiran. Drop the
+    ``:addresses`` arm → Ann loses Kiran, and nothing says it. Drop "not in
+    mine" → the last block gets Kiran."""
+    _assert_non_priv(app_engine)
+    w = _World(promoted)
+    ann = f"ann-{w.tag}@gmail.com"
+    dana = f"dana-{w.tag}@gmail.com"
+    buyer, other = (f"{n}-{w.tag}@acme-{w.tag}.test" for n in ("buyer", "other"))
+    now = datetime.now(UTC)
+
+    async def usual(*people: str) -> list[str]:
+        mail = SimpleNamespace(thread_id="new-thread", account_id=w.account)
+        token = bind_tenant(w.p.org_b)
+        try:
+            async with tenant_engine_scope(
+                    w.p.app_url.render_as_string(hide_password=False)):
+                return (await rc._usual_candidates(w.owner, mail, people, skip=set()))[0]
+        finally:
+            release_tenant(token)
+
+    try:
+        w.seed()
+        with w.p.admin_engine.begin() as c:
+            for i in range(2):
+                _mail(c, w, folder="sent", frm=w.owner, to=[ann.replace("ann", "Ann")],
+                      cc=[w.kiran], thread=f"ann-{i}", when=now - timedelta(days=1 + i),
+                      tag=f"ann{i}")
+                _mail(c, w, folder="sent", frm=w.owner, to=[buyer], cc=[w.geo],
+                      thread=f"buyer-{i}", when=now - timedelta(days=1 + i), tag=f"buy{i}")
+        assert await usual(dana) == []
+        assert await usual(ann.replace("ann", "Ann").replace("gmail", "Gmail")) == [w.kiran]
+        # One card with both people: Ann is on it, so Kiran is.
+        assert await usual(dana, ann) == [w.kiran]
+        # A company is one party, as before.
+        assert await usual(other) == [w.geo]
+
+        # A mailbox of the member at Gmail: nobody is added, as before.
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO email_accounts (user_id, provider, email_address, "
+                "credentials_encrypted, organization_id) "
+                "VALUES (:u, 'gmail', :m, 'x', CAST(:o AS uuid))"),
+                {"u": w.owner, "m": f"me-{w.tag}@gmail.com", "o": w.p.org_b})
+        assert await usual(ann) == await usual(dana) == []
+        assert await usual(other) == [w.geo]
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM email_accounts WHERE user_id = :u "
+                           "AND email_address LIKE '%@gmail.com'"), {"u": w.owner})
         w.purge()

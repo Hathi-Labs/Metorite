@@ -95,7 +95,8 @@ BASE: dict[str, int] = {
     "connection_broken": 56,
     # LCJ-5: a connection of the org that needs an admin. It sits right after
     # `connection_broken` in KIND_ORDER, and it ties at 56, so the stable sort
-    # keeps that order. It gives no feed signal, so no card holds it today.
+    # keeps that order. The cards are the member's own mailbox and calendar
+    # (OB-16a). The row of the org gives no feed signal.
     "connection_attention": 56,
     # CSY-12: an MCP server that stopped answering the chat. It sits after
     # `connection_attention` and before `due_today`, as in KIND_ORDER. It gives
@@ -333,6 +334,7 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # CSY-12: an MCP server that stopped answering waits on its admin.
         # CRM-FORMS S8: a form task waits on the owner of the post.
         # LCJ-5: a connection that needs an admin waits on an admin of the org.
+        # OB-16a: the member's own mailbox or calendar waits on the member.
         # BRAIN-11: a late Studio record waits on the member that it names.
         return "needs_you"
     if kind in ("unblocked", "followup_offer"):

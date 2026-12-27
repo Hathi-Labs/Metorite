@@ -23,6 +23,7 @@ import { useEffect, useState } from "react";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import { isSecondPress } from "@/lib/repeatPress";
 
 import { HomeCard, moveFocusAfterLeave } from "./HomeCard";
 import {
@@ -120,7 +121,7 @@ export function TeamChatsView({
                         className={TOUCH}
                         data-row-act=""
                         aria-label={`Not needed: ${item.label}`}
-                        onClick={(e) => onNotNeeded(item, e.currentTarget)}
+                        onClick={(e) => { if (!isSecondPress(e)) onNotNeeded(item, e.currentTarget); }}
                       >
                         Not needed
                       </Button>

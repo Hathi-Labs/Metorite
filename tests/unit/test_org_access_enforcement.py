@@ -397,6 +397,15 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "route takes no member and no org from the request "
             "(`test_setup_status_r8.py`, `test_setup_status_source.py`)."
         ),
+        "/shell/connect": (
+            "OB-15a. `CONNECT_SURFACES_ORGS` off gives 404, and so does a signed "
+            "agent. Each surface checks its own features through "
+            "`user.can_use_feature`, so a member never sees a row of an app they "
+            "lack, and an org act needs `admin:access:manage`. The answer holds "
+            "states of the caller's own connections and of the org's, never an "
+            "owner or an address. The route takes no member and no org from the "
+            "request (`test_connect_surfaces.py`, `test_connect_surfaces_r8.py`)."
+        ),
         "/shell/waiting": (
             "WS-AP AP-1a. `WAITING_ORGS` answers 404 first, and a signed agent "
             "gets 404. Each provider in `waiting.PROVIDERS` checks the features "

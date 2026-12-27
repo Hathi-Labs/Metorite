@@ -158,6 +158,41 @@ describe("the read of the stopped agents", () => {
   });
 });
 
+describe("an agent that a person resumed by hand (FORGE-10c)", () => {
+  const T1 = "2026-12-26T10:00:00Z";
+  const T2 = "2026-12-26T10:05:00Z";
+
+  // Mutation caught: Stop and the reply box come back only with the next minute.
+  it("reads the list again at once when the agent acts, and one time only", async () => {
+    reads.mockImplementationOnce(jobs("a", "b")).mockImplementation(jobs("b"));
+    const hook = mount({ connectionId: "c", runId: "a", actAt: T1 });
+    await hook.step();
+    expect(reads).toHaveBeenCalledTimes(1);
+    await hook.show({ connectionId: "c", runId: "a", actAt: T2 });
+    await hook.step();
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(hook.now().read).toMatchObject({ agents: [{ runId: "b" }] });
+  });
+
+  it("does not repeat when the act does not free the agent", async () => {
+    reads.mockImplementation(jobs("a"));
+    const hook = mount({ connectionId: "c", runId: "a", actAt: T1 });
+    await hook.step();
+    await hook.show({ connectionId: "c", runId: "a", actAt: T2 });
+    await hook.step(STOPPED_REREAD_MS / 2);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads nothing more for an agent that works", async () => {
+    reads.mockImplementation(jobs("b"));
+    const hook = mount({ connectionId: "c", runId: "a", actAt: T1 });
+    await hook.step();
+    await hook.show({ connectionId: "c", runId: "a", actAt: T2 });
+    await hook.step();
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the press of a task card", () => {
   const open = async (after: () => Promise<Response>) => {
     reads.mockImplementationOnce(jobs("a", "b")).mockImplementation(after);
@@ -188,5 +223,18 @@ describe("the press of a task card", () => {
     expect(hook.now()).toMatchObject({ busy: false, said: null });
     expect(hook.now().error).toBeTruthy();
     expect(hook.now().read).toMatchObject({ agents: [{ runId: "a" }] });
+  });
+
+  // Mutation caught: a press that worked with a lost answer keeps "Could not start".
+  it("drops the reason of a failed press with the next read of the minute", async () => {
+    reads.mockImplementationOnce(jobs("a")).mockImplementation(jobs());
+    presses.mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+    const hook = mount({ connectionId: "c", runId: "a" });
+    await hook.step();
+    void hook.now().start(["a"]);
+    await hook.step();
+    expect(hook.now().error).toBeTruthy();
+    await hook.step(STOPPED_REREAD_MS + SLACK_MS);
+    expect(hook.now()).toMatchObject({ said: null, error: null });
   });
 });
