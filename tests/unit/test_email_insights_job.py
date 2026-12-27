@@ -4148,6 +4148,19 @@ class TestAnotherMailOnTheRow:
             assert persist.OTHER_MAIL_SQL in sql.text
 
 
+def test_the_stops_of_the_process_are_bounded(monkeypatch):
+    """``email-insights-job-slow-file``, with no database."""
+    monkeypatch.setattr(job, "_reader_stops", {})
+    for n in range(999):
+        job._note_stop(str(n))
+    job._note_stop("0")  # A new stop of an old file.
+    job._note_stop("full")
+    job._note_stop("new")
+    assert len(job._reader_stops) == 1_000
+    assert "1" not in job._reader_stops and {"0", "2", "full", "new"} <= set(job._reader_stops)
+
+
+@_DB_GATE
 class TestAFileThatTheReaderCouldNotFinish:
     """``email-insights-job-slow-file`` (WS-MIQ MIQ-9r, task 6910, D-EM-81). The
     parse is a fake here: a real stop needs a file that takes 20 seconds."""
@@ -4395,16 +4408,6 @@ class TestAFileThatTheReaderCouldNotFinish:
         assert (stats.stored_files, r.fetched) == (1, [fid])
         assert self._refs(r) == ["INV-204", "INV-300"]
         assert self._state(r, mid) == (True, 0, False)
-
-    def test_the_stops_of_the_process_are_bounded(self, monkeypatch):
-        monkeypatch.setattr(job, "_reader_stops", {})
-        for n in range(999):
-            job._note_stop(str(n))
-        job._note_stop("0")  # A new stop of an old file.
-        job._note_stop("full")
-        job._note_stop("new")
-        assert len(job._reader_stops) == 1_000
-        assert "1" not in job._reader_stops and {"0", "2", "full", "new"} <= set(job._reader_stops)
 
     @pytest.mark.parametrize("at", ["body", "close", "screen", "model"])
     async def test_an_error_at_the_end_of_the_wait_closes_nothing(self, r, monkeypatch, at):

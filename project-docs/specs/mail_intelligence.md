@@ -432,7 +432,7 @@ The limits of a late file:
 3. When the mail has waited 24 hours (`BUSY_LIMIT_HOURS`), the next batch that can read the file reads it one more time. It leaves out a file that stops again. It reads the body and the other files, and it stores their facts.
 4. The same commit closes the mail: the mark is set and the tries go to 3. So `gave_up` counts the mail.
 
-The pause of point 2 also holds at the end. So the body and the other files wait at most 25 hours, plus one cycle and the time of a batch. ⚠️ That is the time for a mailbox with no backlog. A mail that waits goes after each other mail of its group, so a long backlog comes first. The mail is in `waiting` until the job closes it.
+The pause of point 2 also holds at the end. So the body and the other files usually wait 24 to 25 hours, plus one cycle and the time of a batch. ⚠️ That is no upper limit. A mail that waits goes after each other mail of its group, so a long backlog comes first. A busy server makes the wait longer too (the limits, below). The mail is in `waiting` until the job closes it.
 
 | What the reader says | Why | The job |
 |---|---|---|
@@ -453,11 +453,13 @@ The pause of point 2 also holds at the end. So the body and the other files wait
 The limits of a slow file:
 
 - ⚠️ **A part of a PDF.** A PDF that stops after 200 characters or more gives its first pages, with the confidence 0.3. An order on a later page is lost, and no number says so.
+- ⚠️ The end can move by 1 hour, again and again. The wait is over, and file A stops again. Then file B finds no free reader, or the screen makes no call. The job cannot close the mail then, and file A has a new pause of 1 hour. On a server that stays busy, this repeats each hour. It is a delay and no loss, and the mail stays in `waiting`.
 - One clock serves each wait of a mail. A model that did not answer for a day, or a day in Junk, can use the clock up. The file then gets one read before the job leaves it out.
 - At the end, a screen or a model that fails adds a try and clears the clock, as before. The body then waits about 24 hours more. After 3 such tries the mail has no fact.
 - A provider fault keeps the old rule: 72 hours, and then the body is lost.
 - A restart forgets the dict. That costs one more read of each file. The backfill script has its own dict.
-- A second runner that is still on the first read stores its own facts after the close, as in MIQ-9l.
+- ⚠️ Two runners can read one mail at one time, the hook and the backfill script. When one closes the mail with a slow file, the other one still stores its own facts, as in MIQ-9l. Two answers of the model can differ, so one order can then have two rows. When the second runner has a newer version of the extractor, its write also deletes each older fact of the same source that its answer does not name (`_DELETE_OLDER_SQL`). An order that the first runner stored can then be lost. `gave_up` counts the mail in both cases.
+- A stored text that comes after the close is not read. No batch takes a mail with 3 tries.
 - A mail that is more than 24 hours old waits behind the whole backlog, and the job reads no backlog above 50 % of the daily calls. Each wait of a mail had this order before.
 - The batch reads the mail of the last 24 hours first. So 10 mails of today that wait can hold the backlog back until they are a day old. This order is the one of before.
 - The mails that the job marked before this slice stay marked. No row names them. A second read of old mail is OWNER-GATE, because it costs credits.
