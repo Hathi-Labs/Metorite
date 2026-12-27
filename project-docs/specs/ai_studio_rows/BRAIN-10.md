@@ -101,6 +101,7 @@ Status: open. 10a and 10b are BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`, 2
 - The first edit after a quiet time is found by meaning after the next tick. The next edits wait for about 12 minutes at most.
 - An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. The objects of one owner share one small request and take turns.
 - So with one busy object of three pages, an edit can wait for about 36 minutes. With two busy objects of one owner, a test measured 58 minutes. More objects or late scans make it longer.
+- Two refused owners in a row also hold the other owners for 15 minutes. The next try starts at another object, so each owner gets a turn.
 
 ## Not in scope
 
