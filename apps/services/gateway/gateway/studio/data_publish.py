@@ -30,7 +30,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from acb_common.db import tenant_session
+from acb_common.db import statement_ms, tenant_session
 from acb_common.studio_access import Viewer
 from acb_common.studio_fields import autonumber_fields
 from acb_common.studio_rules import LOOKUP
@@ -184,10 +184,10 @@ class Plan:
 
 async def limit_time(db: Any, deadline: float) -> None:
     """Give each statement of this transaction the time to *deadline*, a
-    ``time.monotonic``, and never less than the floor of the object store
-    (``objects_store.MIN_STATEMENT_MS``). The job ends at its own
+    ``time.monotonic``, and never less than the floor of the database seam
+    (``acb_common.db.MIN_STATEMENT_MS``). The job ends at its own
     ``asyncio.timeout``, so the floor never moves the deadline of the job."""
-    ms = objects_store.statement_ms(deadline - time.monotonic())
+    ms = statement_ms(deadline - time.monotonic())
     await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": ms})
 
 

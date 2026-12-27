@@ -26,17 +26,23 @@ import {
   watchBoxSeen,
   type BoxSeenState,
 } from "../lib/boxSeen";
+import type { AgentConnection } from "../lib/agents";
 
 /**
  * The state of the poll. It stops when the panel unmounts or the box connects.
  * The state carries the id it belongs to, so a panel that gets another
- * connection starts at "waiting" and never shows the last answer.
+ * connection starts at "waiting" and never shows the last answer. `isSeen` is a
+ * function of a module, so it never starts the poll again.
  */
-export function useBoxSeen(connectionId: string, rotate: boolean): BoxSeenState {
+export function useBoxSeen(
+  connectionId: string,
+  rotate: boolean,
+  isSeen?: (row: AgentConnection) => boolean,
+): BoxSeenState {
   const [seen, setSeen] = useState<{ id: string; state: BoxSeenState } | null>(null);
   useEffect(
-    () => watchBoxSeen({ connectionId, rotate, onState: (state) => setSeen({ id: connectionId, state }) }),
-    [connectionId, rotate],
+    () => watchBoxSeen({ connectionId, rotate, onState: (state) => setSeen({ id: connectionId, state }), isSeen }),
+    [connectionId, rotate, isSeen],
   );
   return seen && seen.id === connectionId ? seen.state : "waiting";
 }
@@ -53,17 +59,21 @@ export function BoxSeenStatus({
   state,
   rotate = false,
   now = false,
+  words,
 }: {
   state: BoxSeenState;
   rotate?: boolean;
   /** Rotate now: the old token is dead. */
   now?: boolean;
+  /** FORGE-8d-1: the words of another dialog. `note` shows with "connected". Absent: the words of a box. */
+  words?: Record<BoxSeenState | "note", string>;
 }) {
   const connected = state === "connected";
   const keep = connected && rotate && !now;
   const accent = connected && !keep ? statusAccent({ color: "green" }) : null;
-  const text =
-    state === "connected"
+  const text = words
+    ? words[state]
+    : state === "connected"
       ? keep
         ? BOX_KEEP_TEXT
         : BOX_CONNECTED_TEXT
@@ -72,7 +82,7 @@ export function BoxSeenStatus({
         : state === "stopped"
           ? BOX_STOPPED_TEXT
           : BOX_WAITING_TEXT;
-  const note = !connected ? null : keep ? BOX_KEEP_NOTE : rotate ? BOX_NOW_NOTE : BOX_CONNECTED_NOTE;
+  const note = !connected ? null : words ? words.note : keep ? BOX_KEEP_NOTE : rotate ? BOX_NOW_NOTE : BOX_CONNECTED_NOTE;
   const icon = connected && !keep ? "CircleCheck" : state === "waiting" ? "Loader2" : "Info";
   return (
     <div

@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MY_AGENTS_KEY, listMyAgents, type MyAgents } from "@/app/integrations/lib/agents";
 import { subscribe } from "@/lib/dataCache";
 
-import { type BlockPlace, type PickPlace, pickerPlaces, placesOf } from "../lib/agentBlock";
+import { type BlockPlace, type PickPlace, pickerPlaces, placesOf, withAliases } from "../lib/agentBlock";
 
 /** The part of the answer that the block reads. */
 type Held = Pick<MyAgents, "connections" | "cloudPlaces"> & Partial<Pick<MyAgents, "quickStart">>;
@@ -91,7 +91,8 @@ export function useAgentPlaces(active: boolean): PlacesState {
 export function placesState(rows: Held | null, failed: boolean, reload: () => void): PlacesState {
   const picker = rows === null ? null : pickerPlaces(rows.connections, rows.cloudPlaces);
   return {
-    places: rows === null ? null : placesOf(rows.connections),
+    // The picker gets no alias: its rows stay as they were (FORGE-8d-1).
+    places: rows === null ? null : withAliases(placesOf(rows.connections), rows.connections),
     picker,
     cloudOn: rows?.cloudPlaces !== undefined,
     forgeOn: rows?.quickStart === true,

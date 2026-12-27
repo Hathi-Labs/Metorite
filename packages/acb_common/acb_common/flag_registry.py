@@ -419,6 +419,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_reload.py, tests/unit/test_flag_flip.py.
     api_discovery_orgs: str = ""
 
+    # `api_reconnect_orgs` (WS-54 FLOW-4, task 5243, 2026-12-27) lists the
+    # organization ids whose reconnect of Zoho Books takes the organization
+    # of the row with no pick sheet and keeps the grant of the row
+    # (`api_connections.md` §2.11), in the grammar of `crm_orgs`, or `*`.
+    # Default empty means NO organization: each consent works as before. The
+    # routes also need `api_connections_orgs`. The one reader is
+    # `acb_common.api_connections_flag.api_reconnect_allowed`. A `*_ORGS`
+    # key, so a SIGHUP reload applies it (`docs/flag_reload.md`). The owner
+    # approves the flip after the preview (D218). Fences:
+    # tests/unit/test_api_connect_reconnect.py, tests/unit/test_flag_reload.py.
+    api_reconnect_orgs: str = ""
+
     # ── App Home (navigation_shell.md §4.6, D253, AH-1 task 5128) ───────────
     #
     # `app_home_orgs` lists the organization ids whose sidebar opens an app
@@ -4249,6 +4261,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_places_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
+    api_reconnect_orgs
     app_home_orgs
     app_owner_root_orgs
     app_requests_orgs
