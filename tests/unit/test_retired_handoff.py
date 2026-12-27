@@ -138,22 +138,50 @@ async def test_a_run_with_no_verified_member_reads_nothing(room: Any) -> None:
 async def test_the_fold_uses_the_chat_at_the_top_of_the_chain(room: Any) -> None:
     """A batch sub-run of a room has a thread of its own, with no participant. Mutation:
     fold on ``session_id`` -> the typer alone decides -> red."""
+    bound = mt._bind_memory_user_id(MEMBER)
     with artifact_context_scope():
         bind_artifact_context(run_id="r-2", session_id="worker:r-2", agent_name="worker",
                               member=MEMBER, workspace_root="/tmp/x",
                               deliver_to={"session_id": "t-room", "workspace_root": "/tmp/x"})
         await _call("call_agent", CRM)
+    mt._unbind_memory_user_id(bound)
     assert room.folds == [("t-room", MEMBER, True)]
 
 
-async def test_a_room_with_no_chat_reads_nothing(room: Any) -> None:
-    """``POST /copilot/chat`` binds the memory of the room and no artifact context.
-    Mutation: fold on no thread -> the typer alone decides -> red."""
+@pytest.mark.parametrize("session", ["", "worker:r-3"])
+async def test_the_memory_of_the_room_names_the_room(room: Any, session: str) -> None:
+    """``POST /copilot/chat`` binds the memory of the room and no artifact context, and a
+    child of that run has a thread of its own. Mutation: fold on the thread of the
+    context -> the typer alone decides -> red."""
+    room.features = set()
     with artifact_context_scope():
-        bind_artifact_context(run_id="r-3", session_id="", agent_name="orchestrator",
+        bind_artifact_context(run_id="r-3", session_id=session, agent_name="orchestrator",
                               member=MEMBER, workspace_root="/tmp/x")
         assert await _call("call_agent", CRM) == consult.HANDOFF_NOT_SHARED
-    assert room.folds == [] and room.asked == []
+    assert room.folds == [("t-room", MEMBER, True)] and room.asked == []
+
+
+async def test_a_run_with_a_record_keeps_the_rule_of_its_record(room: Any) -> None:
+    """A WhatsApp turn can keep ``email-assistant`` on its record. Mutation: drop the
+    record gate of ``handoff_retired`` -> that hand-off ends -> red."""
+    record = object.__new__(tp.PackRun)
+    with artifact_context_scope():
+        bind_artifact_context(run_id="r-4", session_id="t-room", agent_name="orchestrator",
+                              member=MEMBER, workspace_root="/tmp/x", **{tp.PACKS_KEY: record})
+        assert consult.handoff_retired(EA) is None
+    assert consult.handoff_retired(EA) == EA
+
+
+async def test_a_slow_consult_ends(room: Any, monkeypatch: Any) -> None:
+    """Mutation: drop the time limit of ``retired_handoff`` -> the test hangs -> red."""
+    async def slow(*_a: Any, **_k: Any) -> str:
+        await asyncio.sleep(30)
+        return "late"
+
+    monkeypatch.setattr(consult, "run_consult", slow)
+    monkeypatch.setattr(agent_tools, "_SUB_AGENT_TIMEOUT", 0.05)
+    said = await asyncio.wait_for(_call("stream", CRM), timeout=5)
+    assert said == consult.HANDOFF_FAILED
 
 
 @pytest.mark.parametrize("fail", [None, RuntimeError("model down")])

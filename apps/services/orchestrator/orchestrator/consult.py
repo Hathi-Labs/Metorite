@@ -206,18 +206,21 @@ def handoff_retired(agent_name: Any) -> str | None:
 async def _room_may_read(member: str, feature: str) -> bool:
     """True when each person who reads the calling chat holds *feature*.
 
-    The rule of ``groups_sessions_authority.md`` §3. The room is the chat at the top of
-    the chain (``executor._delegated_authority_thread``). The read is strict, so a fault
-    gives False. A run with the memory of a room and no chat gives False too. So neither
-    one reads with the access of the typer alone."""
+    The rule of ``groups_sessions_authority.md`` §3. Each run inside a room keeps the
+    memory id ``room:<thread>`` (task 6876), so that id names the room, also for a child
+    with a thread of its own. With no such id, the room is the chat at the top of the
+    chain (``executor._delegated_authority_thread``). The read is strict, so a fault
+    gives False and never the access of the typer alone."""
     from acb_auth import resolve_session_access
     from acb_skills.memory_tools import _get_memory_user_id
     from acb_skills.write_artifact import artifact_context
     from orchestrator.executor import _delegated_authority_thread
 
-    thread = _delegated_authority_thread(artifact_context() or {})
-    if not thread and _get_memory_user_id().startswith("room:"):
-        return False
+    in_room, _, room = _get_memory_user_id().partition("room:")
+    if room and not in_room:
+        thread: str | None = room
+    else:
+        thread = _delegated_authority_thread(artifact_context() or {})
     try:
         access, _members = await resolve_session_access(thread, member, strict=True)
     except Exception as exc:  # the class only
