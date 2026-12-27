@@ -114,6 +114,15 @@ async def test_r8_off_stops_the_job_and_no_other_save_moves_it(
             assert on["insights_enabled"] is True
             await job.extract_insights(box.aid)
             assert len(_facts(p.admin_engine, box.aid)) == 1
+
+            # A stored ON stays ON through an ordinary save. The upsert binds
+            # false for a body with no marker, so this is where it could leak.
+            stamp = _stored(p.admin_engine, box.aid).insights_chosen_at
+            await _save(box, on, about="three")
+            kept = _stored(p.admin_engine, box.aid)
+            assert (kept.insights_enabled, kept.insights_chosen_at, kept.about) == (
+                True, stamp, "three")
+            assert (await _read(box))["insights_enabled"] is True
     finally:
         _purge(p.admin_engine, tag)
 
