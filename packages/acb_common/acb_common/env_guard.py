@@ -344,6 +344,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # template of their own. It opens an egress path to a host that an admin
     # gives, so only the operator writes it.
     "API_DISCOVERY_ORGS",
+    # api_connections.md §2.11, FLOW-4: the orgs whose reconnect of Zoho Books
+    # takes the organization of the row with no pick. The owner approves the
+    # flip, so only the operator writes it.
+    "API_RECONNECT_ORGS",
     # crm_connectors.md MIR-1b: the orgs whose admins may run the Salesforce
     # mirror. It reads a third party's records into Metorite and spends the
     # org's Salesforce API calls, so only the operator writes it.
