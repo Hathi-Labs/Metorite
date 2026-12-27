@@ -2450,7 +2450,7 @@ class TestTheStartOfTheImport:
         assert await s.starts() == [("a", "2025-04-03", "running")]
         # The part that it read already is complete.
         assert await s.starts(since="2025-04-03") is None
-        s.write(sched._HISTORY_DONE)
+        s.write(sched._HISTORY_DONE, floor=datetime(2024, 12, 1, tzinfo=UTC))
         assert await s.starts() is None
         # A Stop, and the end at the storage limit, keep the point that it reached.
         for cut in (hist._STOP_SQL + "true", sched._HISTORY_CUT):
@@ -2473,8 +2473,66 @@ class TestTheStartOfTheImport:
         assert await s.starts() == [("a", "2025-07-11", "running")]
         s.write(sched._IMPORT_LIMIT)
         assert await s.starts() == [("a", "2025-07-11", "limit")]
-        s.write(sched._IMPORT_DONE)
+        s.write(sched._IMPORT_DONE, floor=datetime(2020, 1, 1, tzinfo=UTC))
         assert await s.starts() is None
+
+    @pytest.mark.parametrize("history", [False, True])
+    async def test_an_end_after_a_standstill_names_the_true_start(self, s, history):
+        """EM-T6g (task 6929). The import stood still, and its floor moved past the date
+        that the member chose. The end names the day that it read to, or the point that
+        it reached when that is earlier."""
+        from email_ingestion import scheduler as sched
+
+        end = sched._HISTORY_DONE if history else sched._IMPORT_DONE
+        may, floor = datetime(2025, 5, 1, 9, tzinfo=UTC), datetime(2025, 7, 20, 9, tzinfo=UTC)
+        for reached, day in ((datetime(2025, 9, 1, 9, tzinfo=UTC), "2025-07-21"),
+                             (may, "2025-05-02")):
+            s.columns(s.box, import_since=datetime(2024, 12, 1, tzinfo=UTC),
+                      import_reached_at=reached, initial_sync_done=history,
+                      import_phase="history" if history else "importing")
+            s.write(end, floor=floor)
+            assert await s.starts() == [("a", day, "done")]
+
+    async def test_a_removal_above_a_gap_keeps_the_start_of_an_extend(self, s):
+        """HIST-4 (task 6928). The extend reached September, and the removal is before
+        July. The days between are not here yet. Then the end, or a Stop."""
+        from email_ingestion import scheduler as sched
+        from email_ingestion import storage
+        from gateway.routes.email.transport import import_history as hist
+
+        async def removal() -> None:
+            s.columns(s.box, import_since=datetime(2024, 12, 1, tzinfo=UTC),
+                      import_reached_at=datetime(2025, 9, 1, 9, tzinfo=UTC),
+                      import_phase="history", window_chosen_at=datetime.now(UTC))
+            async with _as_member(s.p, s.org), route._tenant_session() as db:
+                await storage.advance_import_since(db, _aid(s.box), JULY)
+                await db.commit()
+        await removal()
+        assert await s.starts() == [("a", "2025-09-02", "running")]
+        s.write(sched._HISTORY_DONE, floor=JULY)
+        assert await s.starts() == [("a", "2025-07-11", "done")]
+        await removal()
+        s.write(hist._STOP_SQL + "true")
+        assert await s.starts() == [("a", "2025-09-02", "done")]
+
+    async def test_a_removal_before_the_first_batch_keeps_a_day(self, s):
+        """HIST-4: a mailbox with no start, an extend, a removal and a Stop. The day is
+        never lost."""
+        from email_ingestion import storage
+        from gateway.routes.email.transport import import_history as hist
+
+        chosen = datetime(2025, 12, 1, 9, tzinfo=UTC)
+        day = (chosen - timedelta(days=180)).date() + timedelta(days=1)
+        s.columns(s.box, import_since=datetime(2024, 12, 1, tzinfo=UTC), import_phase="history",
+                  import_reached_at=None, window_chosen_at=chosen)
+        assert await s.starts() == [("a", None, "running")]
+        async with _as_member(s.p, s.org), route._tenant_session() as db:
+            await storage.advance_import_since(
+                db, _aid(s.box), datetime(2025, 2, 1, tzinfo=UTC))
+            await db.commit()
+        assert await s.starts() == [("a", day.isoformat(), "running")]
+        s.write(hist._STOP_SQL + "true")
+        assert await s.starts() == [("a", day.isoformat(), "done")]
 
     async def test_a_removal_moves_the_start(self, s):
         from email_ingestion import storage

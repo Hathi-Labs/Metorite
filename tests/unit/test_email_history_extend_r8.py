@@ -16,7 +16,8 @@ real SQL against the phase-4-promoted two-org catalog of
    The automatic rules skip it, and a row from before the first extend keeps
    its treatment. A purge Resync keeps the mark.
 5. The sweep inserts nothing below ``history_before``. A removal ends the
-   run. The one UPDATE of the extend keeps the marks.
+   run only when no gap is left (HIST-4, task 6928, D-EM-85). The one UPDATE
+   of the extend keeps the marks.
 
 Run (real Postgres)::
 
@@ -51,6 +52,7 @@ from sqlalchemy import text
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_import_floor import _window_flags
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _Store
+from tests.unit.test_gmail_import import gmail  # noqa: F401
 from tests.unit.test_gmail_send_and_drafts import _as_member, _dsn, _statements
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -533,6 +535,149 @@ async def test_removal_ends_the_history_run(
         assert row.import_phase == "done" and _near(row.import_since, _ago(10))
     finally:
         _drop(m)
+
+
+async def test_a_removal_above_a_gap_keeps_the_history_run(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """HIST-4 (task 6928). The extend reached 60 days, and the member removes
+    the mail before 120 days. The days between come in, the end is the date
+    of the removal, and no removed mail comes back."""
+    from gateway.routes.email.transport.storage import _remove_under_lock
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    _seed(m, "stray", _ago(150))  # a mail that Load older brought in
+    mail = {f"d-{d}": _ago(d) for d in range(35, 175, 10)}
+    box = _Mailbox(mail)
+    monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 3)
+    monkeypatch.setattr(sched, "RESUME_CYCLE_MAILS", 3)
+    try:
+        await _extend(m, months=6)
+        await _sync(m, monkeypatch, box)
+        reached = _row(m).import_reached_at
+        assert reached == mail["d-55"]
+        cutoff = _ago(120)
+        async with _as_member(m):
+            removed, _ = await _remove_under_lock(m.aid, m.org, cutoff)
+        row = _row(m)
+        assert removed == 1 and row.import_phase == "history", "a gap is left"
+        assert (row.import_since, row.import_reached_at) == (cutoff, reached)
+        for _ in range(8):
+            if _row(m).import_phase == "done":
+                break
+            await _sync(m, monkeypatch, box)
+        row = _row(m)
+        assert (row.import_phase, row.import_since) == ("done", cutoff)
+        assert set(_stored(m)) == {p for p, at in mail.items() if at >= cutoff}
+        with m.admin.connect() as c:
+            assert c.execute(text(
+                f"SELECT {import_window.history_cut_sql('ea')} FROM email_accounts ea "
+                "WHERE ea.id = CAST(:a AS uuid)"), {"a": m.aid}).scalar_one() is False
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize(("offset", "phase"), [(0, "history"), (1, "done"), (-1, "history")])
+async def test_a_removal_after_the_reached_point_ends_the_run(
+        promoted, app_engine, offset, phase):  # noqa: F811
+    """At the exact point, mails of that second can still be unread."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b)
+    try:
+        await _extend(m, months=6)
+        point = _row(m).import_reached_at
+        cutoff = point + timedelta(seconds=offset)
+        async with _as_member(m), core._tenant_session() as db:
+            await storage.advance_import_since(db, m.aid, cutoff)
+        row = _row(m)
+        assert (row.import_phase, row.import_since) == (phase, cutoff)
+        assert row.import_reached_at == point
+    finally:
+        _drop(m)
+
+
+@pytest.mark.parametrize("provider", ["gmail", "imap"])
+@pytest.mark.parametrize("rest", [0, 3])
+async def test_a_removal_at_a_second_that_a_share_left_open(
+        promoted, app_engine, monkeypatch, gmail, provider, rest):  # noqa: F811
+    """A share pauses inside the second S, and the member removes the mail
+    before S. The rest of S comes in, no older mail does, and the run ends in
+    one share, also when nothing is left of S."""
+    from email_ingestion.providers.gmail import GmailProvider
+
+    from tests.unit.test_email_imap_import import DatedImap
+    from tests.unit.test_email_imap_import import _provider as imap_provider
+    from tests.unit.test_gmail_import import _provider as gmail_provider
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    second = _ago(60).replace(microsecond=0)
+    kept = [_ago(40), _ago(50), _ago(55), *[second] * (1 + rest)]
+    dates = [*kept, *[_ago(70 + d) for d in range(5)]]
+    monkeypatch.setattr(sched, "IMPORT_BATCH_SIZE", 2)
+    monkeypatch.setattr(sched, "RESUME_CYCLE_MAILS", 4)
+    monkeypatch.setattr(GmailProvider, "IMPORT_CYCLE_MAILS", 4)
+    for n, at in enumerate(dates):
+        gmail.add(f"g-{n:03d}", at, "INBOX")
+    server = DatedImap(sorted(dates))
+
+    async def _signed_in() -> bool:
+        return True
+
+    def _make() -> Any:
+        box = gmail_provider() if provider == "gmail" else imap_provider(server)
+        box.authenticate = _signed_in
+        return box
+
+    try:
+        with m.admin.begin() as c:
+            c.execute(text("UPDATE email_accounts SET provider = :p "
+                           "WHERE id = CAST(:a AS uuid)"), {"a": m.aid, "p": provider})
+        await _extend(m, months=6)
+        await _sync(m, monkeypatch, _make())
+        row = _row(m)
+        assert (row.import_phase, row.import_reached_at) == ("history", second)
+        assert len(_stored(m)) == 4, "the share paused with S as its last mail"
+        async with _as_member(m), core._tenant_session() as db:
+            await storage.advance_import_since(db, m.aid, second)
+        assert _row(m).import_phase == "history", "the rest of S can be unread"
+        await _sync(m, monkeypatch, _make())
+        row = _row(m)
+        assert (row.import_phase, row.import_since) == ("done", second)
+        assert len(_stored(m)) == len(kept), "the rest of S, and no older mail"
+    finally:
+        _drop(m)
+
+
+async def test_a_removal_and_a_stop_before_the_first_batch_keep_a_start(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """HIST-4: a mailbox with no start holds 180 days. A removal before that
+    keeps the run, and a Stop then names the 180 days and never NULL. A
+    removal inside the 180 days ends the run."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
+    near = _box(promoted, promoted.org_b, since_days=None, synced=_ago(0.01))
+    try:
+        for box, days in ((m, 300), (near, 100)):
+            await _extend(box, months=12)
+            assert _row(box).import_reached_at is None
+            async with _as_member(box), core._tenant_session() as db:
+                await storage.advance_import_since(db, box.aid, _ago(days))
+        row = _row(m)
+        assert row.import_phase == "history" and _near(row.import_since, _ago(300))
+        assert _near(row.import_reached_at, _ago(180))
+        await _stop(m)
+        row = _row(m)
+        assert row.import_phase == "done" and _near(row.import_since, _ago(180))
+        await _sync(m, monkeypatch, _Mailbox(
+            {"in": _ago(170), "gap": _ago(250), "gone": _ago(330)}), deep=True)
+        assert set(_stored(m)) == {"in"}
+
+        row = _row(near)
+        assert row.import_phase == "done" and _near(row.import_since, _ago(100))
+        assert row.import_reached_at is None
+    finally:
+        _drop(m, near)
 
 
 async def test_resync_writes_no_progress_during_history(
