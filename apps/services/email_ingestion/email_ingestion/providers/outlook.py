@@ -2246,6 +2246,13 @@ class OutlookProvider(BaseEmailProvider):
                 break
             if read >= pages and not short:
                 break
+            if short and read == cap and catch_up is not None:
+                # A named limit (EM-T6i): the older mail of the pause stays
+                # out, because the next cycle has no resume point.
+                logger.warning(
+                    "outlook.catch_up_capped folder=%s count=%d",
+                    folder if folder in SWEEP_SYSTEM_FOLDERS else "user",
+                    len(out))
         return out
 
     async def _user_sweep_folder_list(self) -> tuple[list[tuple[str, str]], bool]:

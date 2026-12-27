@@ -538,6 +538,18 @@ It is also the kill switch of a late "Build it" in AI Studio (task 6012,
 `ai_studio_rows/G16.md`). That has no flag of its own. An org that leaves the
 list sees the plan card again after each late answer, as before.
 
+`CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` turns on the late Send of the forward card and
+of the draft card (`email_app_master_plan.md` §18.9.2, task 5668). For each listed
+org, the email tool records what the card sends before the card. A late `APPROVE`
+of that parked card then sends the record once. It needs `CHAT_DURABLE_ASKS`, and
+it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. `*` lists every org, and the default
+is empty. Empty means that both cards are as before.
+
+Each of the two flags turns on the sent-mail mark (`transport/sent_mark.py`). The
+one reader of this flag is `acb_skills.reply_card.late_forward_draft_send_on`. A
+reload applies at once. The flip stays OWNER-GATE (`enforcement-flip`), because the
+flag sends mail.
+
 `CHAT_LATE_PLAIN_SEND_ORGS` turns on the late Send of the plain send card
 (`email_app_master_plan.md` §18.9.2, task 6226). For each listed org, the email
 tool records the exact mail of the plain card "Send this email?" before the
@@ -546,8 +558,9 @@ also needs `CHAT_DURABLE_ASKS`. `*` lists every org, and the default is empty.
 Empty means the card is as before: the tool records nothing, and a late
 `APPROVE` takes the old path.
 
-With the flag on, each send of the email app also writes the member's sent-mail
-mark (`transport/sent_mark.py`). Off, no send path writes it.
+With this flag or `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` on, each send of the email app
+also writes the member's sent-mail mark (`transport/sent_mark.py`). With both off, no
+send path writes it.
 
 Its one reader is `acb_skills.reply_card.late_plain_send_on`. The tool asks it
 before each plain card. The gateway asks it at each record, at each send and at
@@ -2429,6 +2442,21 @@ gives a pack. `*` lists every org, and the default is empty. Its one reader is
 the start of each run, so a reload applies to the next run. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`SEAT_WAITING_ORGS` gives a person with no free seat the waiting card at sign-in
+(`signin_and_joining.md` §3.2, SGN-7). For each listed org, the landing answers
+`seat-waiting` when the Console says `seat_cap_exceeded`, and it writes one row
+that the admins of the org read. No session starts. `*` lists every org, and the
+default is empty. Empty means that the person reads `AccessDenied` as before, and
+no row is written. Write the id of the tenant org, never a slug.
+
+Turn it on together with `SIGNIN_LANDING_ENABLED`, or before it. Without the
+landing, `SEAT_WAITING_ORGS` changes nothing for a person, because the old
+sign-in path knows no org. With the landing alone, a member with no seat,
+in a full company, reads "Ask your admin for an invite". The one reader is
+`acb_auth.seat_waiting.seat_waiting_allowed`. A reload applies a change. The flip
+is owner-only (`work_plan.md` §6 D4): Ishaan for Aroh, the owner for Metorite.
+Read the report of `signin_and_joining.md` §4.8 first.
+
 `SECRET_STARTUP_CHECK` sets what a service does at start when a secret that
 it needs is empty or public (task 574, `docs/secrets_drop.md` §6). `shadow`
 is the default, and `enforce` refuses the start. It is not a `*_ORGS` or
@@ -2490,6 +2518,9 @@ asks it at the start of each run, so a reload applies to the next run. The route
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
+hand-off in a shared chat, a delegated run or a batch run does the same for the CRM and
+Projects, and it runs no other retired assistant. A WhatsApp run of an org off
+`CHAT_PACKS_BATCH_ORGS` keeps its hand-off. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
 tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
 pack is off, its module does not load, a covered org, or the member has an MCP server or an API

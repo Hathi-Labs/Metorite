@@ -232,7 +232,7 @@ test.describe("start focus from anywhere (CC-4)", () => {
     await page.getByTestId("now-start").click();
     await page.getByTestId("now-open-room").click();
     await page.getByRole("button", { name: "Capture a thought" }).click();
-    await expect(page.getByLabel("Capture to my task inbox")).toBeVisible();
+    await expect(page.getByLabel("Capture to To sort")).toBeVisible();
     await page.getByRole("button", { name: "Close", exact: true }).click();
     // Minimize, then go to Projects: the session is global, and so is capture.
     await page.getByRole("button", { name: "Minimize focus mode" }).click();
@@ -241,7 +241,7 @@ test.describe("start focus from anywhere (CC-4)", () => {
     await expect(dock(page)).toContainText("Send the quote");
     await dock(page).click();
     await page.getByRole("button", { name: "Capture a thought" }).click();
-    await expect(page.getByLabel("Capture to my task inbox")).toBeVisible();
+    await expect(page.getByLabel("Capture to To sort")).toBeVisible();
   });
 
   test("the Projects task panel starts the same session", async ({ page }) => {

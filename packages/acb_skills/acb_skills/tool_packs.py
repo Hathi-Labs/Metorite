@@ -1335,6 +1335,10 @@ _PROJECTS_WORDS = (
     "to-do", "to-do list", "todo", "my projects", "all projects",
     "project summary", "task board",
     "kanban board", "show the board", "draw a board",
+    # PF-1: the app calls the task inbox "To sort". "to sort" is also a plain
+    # verb ("fill it in to sort by vendor"), so each phrase names the list.
+    "my to sort", "the to sort list", "what is in to sort", "what's in to sort",
+    "clarify my inbox",
 )
 _PROJECTS_PLAN_WORDS = (
     "burndown", "velocity", "team capacity", "workload",
@@ -4694,9 +4698,11 @@ def seamless_any() -> bool:
 # covered. ``_tool_injection._apply_tool_packs`` decides the set ONCE for each
 # run and keeps it in :attr:`PackRun.retired`. :func:`packs_on` reads the flag too,
 # for :data:`CRM_SETUP_PACKS`. A run with no record (a shared room, a delegated
-# run, a run with no card, a batch run, an exit of the apply with None) keeps
-# each specialist, until RSA-3 moves those callers. Fence:
-# ``tests/unit/test_specialists_retired.py``.
+# run, a run with no card, a batch run, an exit of the apply with None) still
+# lists each specialist, but a hand-off starts none: ``orchestrator.consult.retired_handoff``
+# answers it (RSA-3 rows C and D). Only a WhatsApp run of an org off
+# ``CHAT_PACKS_BATCH_ORGS`` keeps its hand-off. Fences: ``tests/unit/test_specialists_retired.py`` and
+# ``tests/unit/test_retired_handoff.py``.
 #
 # RSA-3 built two rows. Row H: ``/agent/run`` and ``/agent/run/async`` refuse a run
 # of a retired owner. Row M: ``GET /agent`` marks it, so no picker offers it. Fence:
@@ -4809,7 +4815,7 @@ def retired_refusal(agent_name: Any, ctx: Mapping[str, Any] | None = None) -> st
 
     It reads only the record of the run (:attr:`PackRun.retired`), which the
     apply built from the bound tenant. So a run with no record and a delegated
-    run refuse nothing. A WhatsApp turn refuses each owner that it retired
+    run get None here, and ``orchestrator.consult.retired_handoff`` answers them. A WhatsApp turn refuses each owner that it retired
     (RSA-3 row E). :meth:`PackRun.refusal` holds
     the same rule for :func:`delegation_refusal`. The two seams that do not ask
     that rule call this one: ``agent_tools.call_agent_background`` and the
@@ -4997,7 +5003,7 @@ def packs_batch_on(org: object) -> bool:
     fault in the settings read each give False. It asks only its own
     setting. The caller holds the allowed packs of :func:`packs_on`. The
     caller passes the bound tenant of the run, never a value from request
-    input (R5). Its one caller is ``orchestrator.executor``.
+    input (R5). Its callers are ``orchestrator.executor`` and ``orchestrator.consult``.
     """
     org_id = str(org or "").strip().lower()
     if not org_id:

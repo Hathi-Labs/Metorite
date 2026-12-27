@@ -45,6 +45,7 @@ import { useState } from "react";
 import { MoveTasksDialog, type PromoteAnswers } from "@/app/projects/components/MoveTasksDialog";
 
 import { useCompanyTree } from "../lib/companyTree";
+import { type CaptureLineState, filingBody, filingWords } from "../lib/captureLine";
 import { promotePlan } from "../lib/promote";
 import { useTaskStore } from "../lib/taskStore";
 import type { MyTask } from "../lib/types";
@@ -65,14 +66,19 @@ export function PromoteDialog({
   item,
   onClose,
   initialDestination,
+  filing,
 }: {
   item: MyTask;
   onClose: () => void;
   /** S6g — the capture door opens the card on the `#Project` it named. */
   initialDestination?: string | null;
+  /** PF-3 — the capture line whose project needs a field. The dialog then sends
+   *  the ONE request of the filing, with the fields in it. */
+  filing?: CaptureLineState;
 }) {
   const promoteItem = useTaskStore((s) => s.promoteItem);
   const schedulePromote = useTaskStore((s) => s.schedulePromote);
+  const sendFiling = useTaskStore((s) => s.sendFiling);
   const reportSyncFailure = useTaskStore((s) => s.reportSyncFailure);
   const backend = useTaskStore((s) => s.backend);
 
@@ -109,6 +115,28 @@ export function PromoteDialog({
     }
     const name = nodeName(roots, destinationId) ?? "the project";
     onClose();
+    // PF-3 — a capture line files with its disposition, person and date. The
+    // person was picked in the line, so the dialog asks for no assignee. The
+    // member may pick another project here, and that wins.
+    if (filing) {
+      const { projectId, customFields } = plan.request;
+      const line: CaptureLineState = {
+        ...filing,
+        project: { id: destinationId, name, kind: "project" },
+        filed: filing.filed === "kept" && destinationId !== filing.project?.id ? "changed" : filing.filed,
+      };
+      const body = filingBody(line);
+      if (body) {
+        schedulePromote({
+          id: item.id,
+          projectName: name,
+          words: filingWords(line),
+          commit: () =>
+            sendFiling(item.id, name, { ...body, project_id: projectId, ...(customFields ? { custom_fields: customFields } : {}) }),
+        });
+        return;
+      }
+    }
     // S6g — the deferred commit. Nothing is sent for `PROMOTE_UNDO_MS`, and
     // the toast's Undo cancels it. After the send there is no Undo (D62).
     schedulePromote({
@@ -131,7 +159,7 @@ export function PromoteDialog({
       roots={roots}
       error={error ?? treeError}
       initialDestination={initialDestination ?? null}
-      promote={{ initialAssignees, due: item.dueAt ?? null }}
+      promote={{ initialAssignees, due: item.dueAt ?? null, showAssignees: !filing }}
       onClose={onClose}
       onConfirm={(destinationId, _statusMap, dropped, answers, includeSubtasks) =>
         confirm(destinationId, dropped, answers, includeSubtasks)

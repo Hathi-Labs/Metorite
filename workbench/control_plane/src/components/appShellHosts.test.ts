@@ -23,7 +23,7 @@ import { describe, expect, it } from "vitest";
 const SRC = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "AppShell.tsx"), "utf8");
 
 /** The hosts that hold state. Each draws once, in the shared list. */
-const HOSTS = ["GuideHost", "ModeQuestion", "WelcomeDialog", "FocusSession", "SubtaskPromptHost", "ConsentPanelHost", "RecordingDock", "LiveDock"];
+const HOSTS = ["GuideHost", "ModeQuestion", "WelcomeDialog", "FocusSession", "PromoteToast", "PromoteHost", "SyncFailureToast", "SubtaskPromptHost", "ConsentPanelHost", "RecordingDock", "LiveDock"];
 
 const from = SRC.indexOf("const hosts = (");
 const to = SRC.indexOf("const shell = (chrome");

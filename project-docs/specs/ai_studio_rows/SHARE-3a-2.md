@@ -2,26 +2,27 @@
 
 Tier: HIGH
 
-Gate: AGENT-SAFE. After SHARE-3a-1 and SHARE-1g. UI gate, D145 preview on task 6530
+Gate: AGENT-SAFE. After PR 5091. Verified against code on 2026-12-25
 
 ## What
 
-**The control (task 6700).** One dialog holds Everyone, Teams and People, for an owner with `studio:publish`. It reuses the parts of SHARE-1g.
+**The control (task 6700).** The audit split this row in two. Build from the parts.
 
-- It reads `GET /studio/packages/{id}/audience` of SHARE-3a-1. The people come in pages of 50. Send `next_after` as `?after=` until it is null. The words name the people of the page only, so show the words of the page on the screen.
-- A person with a share and no AI Studio has `can_use: false` and `hidden_reason: "no_studio"`. The dialog shows the sentence of the server about it.
-- After a 422 on `after`, the dialog starts again at the first page.
-- `not_checked` names the counts that do not read this right. Do not write that those people can use the app.
-- A person with `name: null` shows by the `email` field. `private_copies` counts copies that the owner did not share, so the dialog offers no remove for them.
-- The answer names no lost roles. The dialog reads the roles from `GET .../install/roles`.
-- Before a save it shows the audience after the act. To remove Everyone brings back the older team rows with their roles.
-- A new wide install starts with no roles. So the dialog says how many people lose a role.
-- A share needs a kept app. The dialog offers Keep first.
-- Each scope is one call. When one fails, the dialog names what was saved.
-- A member with no right reads "Ask an admin".
+- [SHARE-3a-2a](SHARE-3a-2a.md) (task 6861): people, in the window "Who can use this app".
+- [SHARE-3a-2b](SHARE-3a-2b.md) (task 6862): teams and Everyone.
 
-It shows only behind a flag that defaults to off. Verify: `npx tsc --noEmit && npx vitest run` in `workbench/control_plane`, and the suites of SHARE-3a-1.
+Both parts use one flag, `NEXT_PUBLIC_STUDIO_SHARE`, default off. It is a build switch of the web app. The flip is the owner's act, after 2b.
+
+**Decided on 2026-12-25.**
+
+- This row changes nothing for an admin who does not own the app. SHARE-3a-4 holds that question.
+- A share needs `studio:publish`, as D180.3 says.
+- The window has two tabs: "Who can open it" and "What they can do".
+- The window gives no count of the people who lose a role, because no route gives that count.
+- SHARE-3a-5 (task 6863) is the chat twin of the removal of an install. It goes with 2b.
+
+Out: a new route, a server change, a migration, the transfer, and the chat.
 
 ## Done when
 
-An owner adds and removes each kind, and each save writes the audit row of its route. The warning about lost roles shows before the save. The owner of Metorite approves the preview, in light and dark, at 1440 and 390
+SHARE-3a-2a and SHARE-3a-2b are on main, and the owner approves the captures on task 6530

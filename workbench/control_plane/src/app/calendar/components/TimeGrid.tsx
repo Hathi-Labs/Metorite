@@ -878,7 +878,7 @@ export function TimeGrid({
                       <Icon name="Bell" className="h-3 w-3 shrink-0" />
                       {!compact && <span className="shrink-0 tabular-nums">{clock}</span>}
                       {!compact && days.length === 1 && (
-                        <span className="min-w-0 truncate text-foreground">{row.title}</span>
+                        <span data-ux="member" className="min-w-0 truncate text-foreground">{row.title}</span>
                       )}
                     </button>
                   </div>
@@ -1144,7 +1144,7 @@ export function TimeGrid({
                         )}
                         {/* the title is a real button, so Tab reaches it. A click
                             bubbles to the card, which opens the task. */}
-                        <button type="button" className={titleCls}>
+                        <button data-ux="member" type="button" className={titleCls}>
                           {isOneThing && <span className="text-warning">★ </span>}
                           {b.item.title}
                         </button>
