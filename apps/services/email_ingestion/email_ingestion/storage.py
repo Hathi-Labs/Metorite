@@ -77,8 +77,6 @@ from typing import Any
 from acb_common.settings import get_settings
 from sqlalchemy import text
 
-from email_ingestion.import_window import CEILING_DAYS
-
 __all__ = [
     "ATTACHMENT_COLUMNS",
     "ATTACHMENT_TEXT_COLUMNS",
@@ -338,15 +336,12 @@ _DELETE_ORPHAN_AI_DRAFTS = text(
 #: to the new floor. Each other phase stays. At the exact point the run also
 #: goes on: a share can pause inside a second, and the mails of that second
 #: that it did not read are not older than ``before``. One short share ends it.
-#: Before the first batch, a mailbox that had no ``import_since`` has no point.
-#: It holds 180 days back from the day of the extend
-#: (``import_history.current_start``), so that day is the point. A run that
-#: stays open gets it in ``import_reached_at``, or a Stop would write
+#: Before the first batch, a mailbox that had no ``import_since`` has no point,
+#: and nobody knows what it holds. So the point is the day of the extend
+#: (task 6934), and the run reads the last 180 days again. A run that stays
+#: open gets that day in ``import_reached_at``, or a Stop would write
 #: ``import_since`` NULL and lose the floor of this removal.
-_HELD_POINT = (
-    "COALESCE(import_reached_at, "
-    f"window_chosen_at - make_interval(days => {CEILING_DAYS}))"
-)
+_HELD_POINT = "COALESCE(import_reached_at, window_chosen_at)"
 _ADVANCE_IMPORT_SINCE = text(
     f"""UPDATE email_accounts
           SET import_since = GREATEST(import_since, CAST(:before AS timestamptz)),
@@ -372,12 +367,14 @@ _ADVANCE_IMPORT_SINCE = text(
 #: phase ends only when no gap is left (review round 1). The import stopped
 #: at ``import_reached_at``, so mail between the floor and that point is not
 #: in Metorite. The first block moved ``import_since`` already, so the test
-#: reads the new floor.
+#: reads the new floor. At the exact point the phase stays too (task 6934):
+#: the limit can stop an import inside a second, and the mails of that second
+#: that it did not read are not older than ``before``. A resume reads them.
 _END_LIMIT_PHASE = text(
     """UPDATE email_accounts
           SET import_phase = 'done', updated_at = now()
         WHERE id = :aid AND import_phase = 'limit'
-          AND (import_reached_at IS NULL OR import_since >= import_reached_at)"""
+          AND (import_reached_at IS NULL OR import_since > import_reached_at)"""
 )
 
 #: The resume of an import that the limit stopped (EM-T6f). The import of

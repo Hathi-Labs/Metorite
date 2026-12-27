@@ -44,6 +44,15 @@ CH-TEAM-3d (task 6437, migration 795 ``team_channel_posts.digest_text``):
 | Clear | ``test_3d_the_run_report_clears_the_text``, ``test_3d_the_sweep_report_clears_the_text``, ``test_3d_a_failed_send_clears_the_text``, ``test_3d_a_failed_run_report_keeps_the_text_for_the_sweep`` |
 | Refused | ``test_3d_a_refused_standup_row_keeps_no_text`` |
 
+CH-TEAM-3e (task 6450, no migration): the sweep clears the text of a row
+older than the lookback.
+
+| # | Test |
+|---|---|
+| 1 | ``test_3e_dw1_a_row_older_than_the_lookback_loses_its_text`` |
+| 2 | ``test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report`` |
+| Dark | ``test_3e_an_org_off_the_lists_keeps_its_text`` |
+
 The standup of these tests is a second workflow of Asha with
 ``"digest": "standup"``. Its computation (``channel_post.compute_digest``)
 gives a fixed text, because ``test_workflow_channel_post_digest_r8.py``
@@ -877,3 +886,90 @@ async def test_3d_a_refused_standup_row_keeps_no_text(rw, monkeypatch) -> None:
     [row] = _posts(rw)
     assert (row.state, row.reason, row.level, row.digest_text) == (
         "refused", posts.PAUSED, "act_and_report", None)
+
+
+# ── CH-TEAM-3e: the text of a row older than the lookback (task 6450) ─────
+
+def _age_run(ws: Any, run_id: str, minutes: float, org: str | None = None) -> None:
+    """Move ``updated_at`` of the ledger row of *run_id* back *minutes*."""
+    _admin_sql(ws.p, org or ws.a,
+               "UPDATE team_channel_posts SET updated_at = now() - make_interval(secs => :s) "
+               "WHERE run_id = CAST(:r AS uuid)", s=float(minutes) * 60.0, r=run_id)
+
+
+def _seed_text(ws: Any, run_id: str, org: str | None = None) -> None:
+    _admin_sql(ws.p, org or ws.a,
+               "UPDATE team_channel_posts SET digest_text = :t WHERE run_id = CAST(:r AS uuid)",
+               t=STANDUP_TEXT, r=run_id)
+
+
+async def test_3e_dw1_a_row_older_than_the_lookback_loses_its_text(rw, monkeypatch) -> None:
+    """A standup sent at Act and report and lost its report. The row is 25 h
+    old, so the sweep files no report. One pass sets its text to NULL, and
+    it leaves ``updated_at``, the state and ``reported_at`` as they were.
+    Mutant F19 goes red here."""
+    await _lost_standup(rw, monkeypatch)
+    _age(rw, 25 * 60)
+    [before] = _posts(rw)
+    assert before.digest_text == STANDUP_TEXT
+    assert await _sweep(rw) == 0
+    [row] = _posts(rw)
+    assert row.digest_text is None, "the row older than the lookback kept its text"
+    assert (row.state, row.reported_at, row.updated_at) == (
+        before.state, None, before.updated_at)
+    assert _reports(rw, SENT_TITLE) == []
+    assert await _sweep(rw) == 0
+    assert _posts(rw)[0].digest_text is None
+
+
+async def test_3e_dw2_a_row_inside_the_lookback_keeps_its_text_for_the_report(
+    rw, monkeypatch,
+) -> None:
+    """Three open rows of one org, each with a text: one 5 min old (inside
+    the grace, so no report this pass), one 23 h old and one 25 h old. One
+    pass files the report of the 23 h row with its exact text, clears the
+    text of the 25 h row, and leaves the text of the 5 min row for the
+    report of a later pass. Mutant F18 goes red here, on the 5 min row."""
+    fresh = _seed_open(rw)
+    young = _seed_open(rw)
+    old = _seed_open(rw)
+    for run in (fresh, young, old):
+        _seed_text(rw, run)
+    _age_run(rw, fresh, 5)
+    _age_run(rw, young, 23 * 60)
+    _age_run(rw, old, 25 * 60)
+    texts: list[Any] = []
+    real = posts.open_reports
+
+    async def spy(db: Any, **kw: Any) -> list[Any]:
+        got = await real(db, **kw)
+        texts.extend((r.run_id, r.digest_text) for r in got)
+        return got
+
+    monkeypatch.setattr(posts, "open_reports", spy)
+    await _sweep(rw)
+    assert texts == [(young, STANDUP_TEXT)], "the sweep read the old row or lost the text"
+    by_run = {str(r.run_id): r for r in _posts(rw)}
+    assert by_run[old].digest_text is None and by_run[old].reported_at is None
+    assert by_run[young].reported_at is not None
+    assert by_run[young].digest_text is None, "the claim of the report kept the text"
+    assert (by_run[fresh].digest_text, by_run[fresh].reported_at) == (STANDUP_TEXT, None), \
+        "the clear took the text of a row inside the lookback"
+
+
+async def test_3e_an_org_off_the_lists_keeps_its_text(clean_b, monkeypatch) -> None:
+    """Only org A is on the lists. An old row of org B keeps its text,
+    because the sweep opens no session of org B. The old row of org A loses
+    its text in the same pass."""
+    rw = clean_b
+    run_b = _seed_open(rw, org=rw.b, channel=rw.ch_b, reader=BOB)
+    _seed_text(rw, run_b, org=rw.b)
+    _age(rw, 25 * 60, org=rw.b)
+    run_a = _seed_open(rw)
+    _seed_text(rw, run_a)
+    _age(rw, 25 * 60)
+    await _sweep(rw)
+    [row_b] = _rows_of(rw, rw.b)
+    assert row_b.digest_text == STANDUP_TEXT
+    [row_a] = _rows_of(rw, rw.a)
+    assert row_a.digest_text is None

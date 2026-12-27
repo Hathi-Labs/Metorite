@@ -32,6 +32,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { hasCapability } from "@/lib/access";
+import { askConsent } from "@/lib/consent";
 import { invalidate } from "@/lib/dataCache";
 import { formatBytes } from "@/lib/orgBranding";
 import { relativeTime } from "@/lib/taskCard";
@@ -116,9 +117,14 @@ export default function SourcesView() {
     return () => window.removeEventListener("pageshow", back);
   }, []);
 
-  const connect = useCallback(async () => {
+  const connect = useCallback(async (again = false) => {
     if (connectingRef.current) return;
     connectingRef.current = true;
+    // OB-16c: the plain panel comes before Google. A Reconnect stays one click.
+    if (!again && !(await askConsent("google_drive"))) {
+      connectingRef.current = false;
+      return;
+    }
     setConnecting(true);
     try {
       const target = connectTarget(await startConnect());
@@ -217,7 +223,7 @@ export default function SourcesView() {
                   connecting={connecting}
                   stalled={gaveUp}
                   onRefresh={read.refresh}
-                  onReconnect={() => void connect()}
+                  onReconnect={() => void connect(true)}
                   onDisconnect={() => setLeaving(source)}
                 />
               ))}

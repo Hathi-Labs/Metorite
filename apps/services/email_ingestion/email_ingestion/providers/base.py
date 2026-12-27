@@ -1004,6 +1004,12 @@ class BaseEmailProvider(ABC):
     #: floor of a mailbox with no chosen window.
     window_max_days: int = CEILING_DAYS
 
+    #: The day of the choice, for an import that is not finished (WS-17 EM-T6g
+    #: part A). The scheduler sets it from ``import_window.choice_anchor``
+    #: before each sync, and a provider that clamps its floor again passes it
+    #: to ``import_window.sync_floor``. None for each other sync.
+    import_anchor: datetime | None = None
+
     #: The floor that the last :meth:`import_batches` really read to, when it
     #: is not the ``since`` that the call gave (WS-17 EM-T6g). Only a provider
     #: that clamps its floor again sets it, such as IMAP. The end of an import

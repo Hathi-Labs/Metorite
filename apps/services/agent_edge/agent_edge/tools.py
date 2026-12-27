@@ -1573,7 +1573,7 @@ MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
                           "record_problems", "problem_count", "stale_views", "stale_workflows",
                           "revealed", "lowered", "chat_readers"})
 
-#: BRAIN-9d and BRAIN-9c. The outputs of ``studio_publish`` that name what other apps can
+#: BRAIN-9d and BRAIN-9c. The outputs of a publish and of a restore that name what other apps can
 #: read now, and what they can keep a copy of now.
 EXPORTED_KEYS = ("exported", "copied")
 
@@ -10756,7 +10756,7 @@ def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _exported_out(ctx: Context, sync: Mapping[str, Any]) -> dict[str, Any]:
-    """:data:`EXPORTED_KEYS` of a publish. No key when it gives nothing new, or while the
+    """:data:`EXPORTED_KEYS` of a publish or a restore. No key when it gives nothing new, or while the
     flag is off, because no app can read an export then."""
     if not agent_oauth.studio_exports_allowed(ctx.caller.lookup.organization_id):
         return {}
