@@ -235,6 +235,8 @@ describe("containFocus (task 4909)", () => {
       "app/settings/organization/SeatsTab.tsx",
       // BRAIN-5d-2 (task 6774): "Fixed value" of the list is the one way back, so Tab must reach it.
       "app/workflows/components/RecordValues.tsx",
+      // BRAIN-5f-2 (task 6847): the field and the value of a trigger condition, in the same way.
+      "app/workflows/components/StudioCondition.tsx",
       "components/ui/SelectButton.tsx",
     ]);
   });

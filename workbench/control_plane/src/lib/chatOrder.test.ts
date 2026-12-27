@@ -314,6 +314,13 @@ describe("a hidden reply follows the server on each read (task 6875)", () => {
     expect(JSON.stringify(row)).not.toContain("4 crore");
   });
 
+  it("shows a second notice, although its words are on screen already", () => {
+    const q2 = msg("u2", "user");
+    const second = { ...stub, id: "a2" };
+    const rows = mergePolledRows([msg("u1", "user"), stub, q2], [msg("u1", "user"), stub, q2, second]);
+    expect(ids(rows)).toEqual(["u1", "a1", "u2", "a2"]);
+  });
+
   it("sees the change in both directions, and only for a row it holds", () => {
     expect(redactionChanged([full], [stub])).toBe(true);
     expect(redactionChanged([stub], [full])).toBe(true);

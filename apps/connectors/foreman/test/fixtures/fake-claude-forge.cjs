@@ -26,6 +26,12 @@ process.stdin.on('end', () => {
   if (mode === 'stubborn' || mode === 'polite') {
     grandchild = cp.spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' }).pid;
   }
-  if (process.env.FAKE_PIDS) fs.writeFileSync(path.join(process.env.FAKE_PIDS, `${process.pid}.json`), JSON.stringify({ child: process.pid, grandchild }));
+  if (process.env.FAKE_PIDS) {
+    // A test reads this folder while the job starts. A rename puts the whole
+    // file there at once, so no reader sees it empty.
+    const part = `${process.env.FAKE_PIDS}.${process.pid}.part`;
+    fs.writeFileSync(part, JSON.stringify({ child: process.pid, grandchild }));
+    fs.renameSync(part, path.join(process.env.FAKE_PIDS, `${process.pid}.json`));
+  }
   setInterval(() => {}, 1000);
 });

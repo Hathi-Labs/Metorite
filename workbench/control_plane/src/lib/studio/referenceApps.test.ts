@@ -57,6 +57,9 @@ const sparesData = import.meta.glob<{ movedOn: (message: string | undefined) => 
 const shipmentsData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/shipments/screens/shipments/data.ts", { eager: true },
 );
+const deskData = import.meta.glob<{ placeTaken: (message: string | undefined) => boolean }>(
+  "../../../../../packages/acb_common/acb_common/studio_templates/helpdesk/screens/tickets/data.ts", { eager: true },
+);
 const visitsData = import.meta.glob<{ movedOn: (message: string | undefined) => boolean }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/visits/screens/visits/data.ts", { eager: true },
 );
@@ -270,6 +273,15 @@ describe("one save makes one record (task 6499)", () => {
     expect(await sendOnce(no, new Map(), "new-1", create(CLAIM), KEYS, [])).toEqual({ ok: false, message: "The member declined this change." });
     expect(w.reads).toEqual([]);
   });
+});
+
+// Task 6735. A lost reply of the Support desk and its second try name one place, and the store refuses the second.
+it("the Support desk knows a taken place by the words of its rule", () => {
+  const manifest = JSON.parse(readFileSync(path.join(TEMPLATES, "helpdesk.json"), "utf8")) as { objects: { name: string; rules?: { name: string; message: string }[] }[] };
+  const rule = manifest.objects.find((o) => o.name === "ticket_reply")!.rules!.find((r) => r.name === "one_entry_at_a_time")!;
+  const body = { detail: { code: "rule_refused", rule: rule.name, message: `Line 1 of \`replies\`: Rule \`${rule.name}\` of object \`ticket_reply\`: ${rule.message}`, fieldErrors: [] } };
+  const words = memberMessage("door_refused", askRefusalSentence({ ...mapAnswer(422, body), status: 422 }));
+  expect([words, Object.values(deskData)[0].placeTaken(words)]).toEqual([rule.message, true]);
 });
 
 // Tasks 6678, 6713 and 6730. The store refuses the second of two changes of one stock, of one shipment, or of one visit. The app then reads the part again, so it must know

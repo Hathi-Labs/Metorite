@@ -415,6 +415,22 @@ export const CHAT_REFUSAL_WORDS = {
     body: "Sign in with another address, or ask an admin to invite this one.",
     retry: false,
   },
+  /** `assert_can_run_agent_in_session` (task 6875): the member can open the
+   *  chat, and a rule of the shared chat stops the run. A retry changes nothing. */
+  roomSize: {
+    title: "Too many people can read this chat",
+    body:
+      "The assistant does not work in a chat that so many people can read. " +
+      "Start a new chat, or share this one with fewer people.",
+    retry: false,
+  },
+  roomAccess: {
+    title: "Someone in this chat cannot use this assistant",
+    body:
+      "Everyone in a shared chat reads the answer, so each person must have access " +
+      "to the assistant. Ask an admin for the access, or start a new chat.",
+    retry: false,
+  },
   /** The gateway's 410 `chat_deleted` (task 6075): another tab or device
    *  still shows the chat. Nothing failed, so it draws as a slim notice. */
   deleted: {
@@ -455,6 +471,8 @@ export function refusalWordsFor(view: RunErrorView): RunErrorWords | null {
   if (status === 410) return CHAT_REFUSAL_WORDS.deleted;
   if (status === 403) {
     if (/\bno_membership\b/.test(view.raw)) return CHAT_REFUSAL_WORDS.noMembership;
+    if (/people can read this chat, so no agent runs/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomSize;
+    if (/not runnable by every participant/.test(view.raw)) return CHAT_REFUSAL_WORDS.roomAccess;
     return view.code === "permission" && !isRoomRoleRefusal(view.raw) ? CHAT_REFUSAL_WORDS.forbidden : null;
   }
   if (status === 503) return view.code === "connection" ? CHAT_REFUSAL_WORDS.unavailable : null;

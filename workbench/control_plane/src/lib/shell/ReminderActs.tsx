@@ -13,6 +13,7 @@ import { useRef, useState } from "react";
 import { ContextMenu, type CtxItem } from "@/components/ContextMenu";
 import { themedIcon } from "@/components/Icon";
 import Button from "@/components/ui/Button";
+import { isSecondPress } from "@/lib/repeatPress";
 
 import { useMemberZone } from "./memberZone";
 import { snoozeChoices, snoozeZone } from "./reminderBand";
@@ -65,7 +66,7 @@ export default function ReminderActs({
         loading={busy}
         data-reminder-done=""
         aria-label={`Mark ${row.title} done`}
-        onClick={() => void acts.done(row)}
+        onClick={(e) => { if (!isSecondPress(e)) void acts.done(row); }}
         className="min-h-9"
       >
         {/* Below `sm` the word goes, as Snooze's does, so the row's text

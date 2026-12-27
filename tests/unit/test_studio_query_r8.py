@@ -71,9 +71,9 @@ m. Count, sum and average, with no group and by each group type. A select
   check ``AND r.data ->> ... = ...`` and keep the test of ``v_text``.
   ``test_r8_a_long_text_match_is_checked_against_data`` goes red. In
   ``_q_contains``, drop the second branch: the same test goes red.
-* Q5. ``objects_store._Timed.execute``: drop the ``set_config`` of the
-  timeout.
-  ``test_r8_a_query_past_the_timeout_stops_with_query_timeout`` goes red.
+* Q5. ``objects_store._Timed.arm``: drop the ``set_config`` of the timeout.
+  ``test_r8_a_query_past_the_timeout_stops_with_query_timeout`` goes red. The
+  lock of the test has a bound, so the test does not hang.
 * Q6. ``objects_store._time_limit``: drop ``begin_nested()``, or drop the
   restore in ``finally``. ``test_r8_a_query_past_the_timeout_stops_with_query_timeout``
   or ``test_r8_the_old_timeout_is_back_after_a_query`` goes red.
@@ -141,6 +141,7 @@ from acb_common.studio_query import QueryError
 from gateway.studio import objects_store as store
 from sqlalchemy import text
 
+from tests.unit._held_lock import LIMIT_MS, held_lock
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -663,16 +664,18 @@ async def _timeout(db: Any) -> str:
 
 
 def test_r8_a_query_past_the_timeout_stops_with_query_timeout(world, monkeypatch) -> None:
-    """At 1 ms, a scan of 50,000 hot rows stops. The clock stands still, so
-    the store gives the statement its 1 ms and Postgres cancels it. The
-    caller's transaction stays usable, and its own timeout is back."""
-    monkeypatch.setattr(studio_query, "TIMEOUT_MS", 1)
+    """Another session holds a lock on the hot rows, so the page statement
+    waits. The clock stands still, so the store gives the statement its limit
+    and Postgres cancels it. The caller's transaction stays usable, and its
+    own timeout is back."""
+    monkeypatch.setattr(studio_query, "TIMEOUT_MS", LIMIT_MS)
     monkeypatch.setattr(store, "_clock", lambda: 0.0)
 
     async def go() -> tuple[str, Any, str]:
         async with tenant_session(world.b) as db:
             await db.execute(text("SELECT set_config('statement_timeout', '42s', true)"))
-            with pytest.raises(QueryError) as stopped:
+            with held_lock(world.p.admin_engine, "studio_record_hot"), \
+                    pytest.raises(QueryError) as stopped:
                 await store.query_records(db, package_id=world.pkg_b, object_id=world.big.id,
                                           filter=[{"field": "t", "op": "contains", "value": "zzz"}], viewer=_VIEWER)
             rec = await store.get_record(db, world.visit_b.id, world.b_ids["r1"],
@@ -1825,13 +1828,14 @@ def test_r8_a_filtered_aggregate_reads_the_hot_time_index(world) -> None:
 
 
 def test_r8_an_aggregate_past_the_timeout_stops_with_query_timeout(world, monkeypatch) -> None:
-    monkeypatch.setattr(studio_query, "TIMEOUT_MS", 1)
+    monkeypatch.setattr(studio_query, "TIMEOUT_MS", LIMIT_MS)
     monkeypatch.setattr(store, "_clock", lambda: 0.0)
 
     async def go() -> tuple[str, Any, str]:
         async with tenant_session(world.b) as db:
             await db.execute(text("SELECT set_config('statement_timeout', '42s', true)"))
-            with pytest.raises(QueryError) as stopped:
+            with held_lock(world.p.admin_engine, "studio_record_hot"), \
+                    pytest.raises(QueryError) as stopped:
                 await store.aggregate_records(db, package_id=world.pkg_b, object_id=world.big.id,
                                               group_by={"field": "t"}, viewer=_VIEWER)
             rec = await store.get_record(db, world.visit_b.id, world.b_ids["r1"],
