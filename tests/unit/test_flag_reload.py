@@ -382,6 +382,7 @@ _READERS = {
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
+    "OWN_RECONNECT_ORGS": ("gateway.own_reconnect", "own_reconnect_on"),
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PLAIN_FLOW_ORGS": ("gateway.routes.projects.flags", "plain_flow_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),

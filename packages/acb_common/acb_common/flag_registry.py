@@ -2906,6 +2906,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_outlook_all_mail_webhook.py.
     outlook_all_mail_webhook_orgs: str = ""
 
+    # ── Reconnect on My Day (onboarding.md §12.5 OB-16a, task 1357) ─────────
+    #
+    # `own_reconnect_orgs` lists the organization ids whose members get a row on
+    # My Day and in the bell for each own mailbox or calendar that needs a new
+    # sign-in, or `*` for each one. Empty means off: the two needs sources read
+    # `absent` and send no SQL. The one reader is
+    # `gateway.own_reconnect.own_reconnect_on`. A SIGHUP applies a change at the
+    # next call. The owner approves the flip (D218).
+    # Fence: tests/unit/test_own_reconnect.py.
+    own_reconnect_orgs: str = ""
+
     # WS-PKG PKG-5b: PACKAGE_HOST_ORGS lists the org ids that may read the
     # resolved shell manifest (GET /shell/manifest). `*` opens every org.
     # Empty opens none. Reader:
@@ -4292,6 +4303,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
+    own_reconnect_orgs
     proactive_kind_modes
     project_members_orgs
     project_rules_orgs
