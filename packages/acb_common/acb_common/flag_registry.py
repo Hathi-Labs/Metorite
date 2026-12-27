@@ -3271,6 +3271,16 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
+    # Console before they spend on speech-to-text. `*` lists every org. Empty,
+    # the default, asks nothing. On, a recording needs a clear yes, and the
+    # browser captions stop only on a clear "closed". Reader:
+    # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
+    # §6A.10d.
+    stt_lifecycle_orgs: str = ""
+
     # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
     # a Studio app reads the records that another Studio app exports
     # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses

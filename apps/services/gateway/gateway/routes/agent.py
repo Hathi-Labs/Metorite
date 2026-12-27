@@ -4397,6 +4397,7 @@ async def run_agent_stream_endpoint(
         # from the server's room and never the body. A room of one that
         # other members can read (visibility org or people) is not solo.
         solo_room=room_is_solo(room),
+        org_room=room_is_org_readable(room),
         # PZ-39: the ids of this turn's own rows, so the greeting gap leaves
         # them out. The request supplies both ids (`user_message_id` and
         # `assistant_message_id`). A client can only skip rows of its own

@@ -378,7 +378,135 @@ function flushPendingPurge(
  */
 function purgeSoftDeleted(snap: UndoSnapshot, scope: RemovalScope): void {
   const { allowed } = purgeable(snap.softDeletedIds ?? [], snap.items, scope);
-  sync(Promise.all(allowed.map((id) => apiPurgeItem(id).catch(() => {}))));
+  sync(
+    Promise.all(
+      allowed.map(async (id) => {
+        // A refused delete is back on the member's list. Never purge it.
+        if (await trashLanded(id)) await apiPurgeItem(id).catch(() => {});
+      }),
+    ),
+  );
+}
+
+/** One soft delete of one id: did it reach the server, and did its Undo run? */
+interface Trashed {
+  landed: Promise<boolean>;
+  undone: boolean;
+}
+
+/** The newest soft delete of each id. */
+const _trash = new Map<string, Trashed>();
+
+/** Wait for the soft delete of `id`. True when the server holds it as TRASH. */
+function trashLanded(id: string): Promise<boolean> {
+  return _trash.get(id)?.landed ?? Promise.resolve(true);
+}
+
+/** The words of a delete, on the Undo toast. */
+function removalReceipt(mine: number, board: number): string {
+  if (board === 0) return mine === 1 ? "Deleted" : `Deleted ${mine} items`;
+  if (mine === 0) return `Removed ${board === 1 ? "it" : `${board} tasks`} from your lists`;
+  return `Deleted ${mine}, removed ${board} from your lists`;
+}
+
+/**
+ * The live half of a soft delete (task 6726). A refused write is never silent.
+ *
+ * The row comes back on the list, it leaves the Undo, and the member reads
+ * that it was not deleted. The purge waits for this answer (`trashLanded`),
+ * so it cannot delete a task that the member still sees.
+ *
+ * An error does not prove a refusal: the write can land and its answer be
+ * lost. So the server's own row decides. With no answer, the delete counts as
+ * refused, because a row too many is safe and a lost row is not. A 404 says
+ * that the task is gone, so there is nothing to bring back.
+ *
+ * The lists cannot decide. The server's list leaves out the done tasks too, and
+ * a re-read can put a refused row back on the screen before its answer.
+ */
+function trashLive(set: Setter, get: Getter, ids: string[], snap: UndoSnapshot | null): void {
+  const acts = new Map<string, Trashed>();
+  const refused = Promise.allSettled(ids.map((id) => apiDeleteItem(id))).then(async (writes) => {
+    const failed = ids.filter((_, i) => writes[i].status === "rejected");
+    if (!failed.length) return new Set<string>();
+    const before = new Map((snap?.items ?? []).map((i) => [i.id, i]));
+    const read = await Promise.all(
+      failed.map((id) =>
+        lensGetItem(id).catch((err: unknown) =>
+          err instanceof ProjectsApiError && err.status === 404 ? undefined : before.get(id),
+        ),
+      ),
+    );
+    const rows = read.filter((r): r is MyTask => !!r && r.disposition !== "TRASH");
+    const back = rows.map((r) => r.id);
+    // An Undo can be first. The member has the rows, so there is no news.
+    const lost = back.filter((id) => !acts.get(id)?.undone);
+    if (lost.length) {
+      putBack(set, rows, snap);
+      const one = lost.length === 1;
+      get().reportSyncFailure(
+        `Could not delete ${one ? "the task. It is" : `${lost.length} tasks. They are`} still in your list.`,
+        () => get().deleteItems(lost),
+      );
+    }
+    return new Set(back);
+  });
+  for (const id of ids) {
+    const act = { landed: refused.then((back) => !back.has(id)), undone: false };
+    acts.set(id, act);
+    _trash.set(id, act);
+  }
+}
+
+/**
+ * The live half of an Undo of a soft delete. It waits for the delete, so the
+ * two writes cannot land in the wrong order. A refused restore is never
+ * silent: the screen shows the task, and the server still holds it as TRASH.
+ */
+function restoreLive(
+  get: Getter,
+  ids: string[],
+  prior: (id: string) => Disposition | null | undefined,
+): void {
+  for (const id of ids) {
+    const act = _trash.get(id);
+    if (act) act.undone = true;
+  }
+  const writes = ids.map((id) => trashLanded(id).then(() => apiRestoreItem(id, prior(id))));
+  void Promise.allSettled(writes).then((done) => {
+    const failed = ids.filter((_, i) => done[i].status === "rejected");
+    if (!failed.length) return;
+    get().reportSyncFailure(
+      `Could not bring back ${failed.length === 1 ? "the task" : `${failed.length} tasks`}. Retry before you leave this page.`,
+      () => restoreLive(get, failed, prior),
+    );
+  });
+}
+
+/** Draw refused rows again, and take them out of the Undo of their delete. */
+function putBack(set: Setter, rows: MyTask[], snap: UndoSnapshot | null): void {
+  const back = new Set(rows.map((r) => r.id));
+  const missing = (items: MyTask[]) => {
+    const held = new Set(items.map((i) => i.id));
+    return [...items, ...rows.filter((r) => !held.has(r.id))];
+  };
+  set((s) => {
+    const items = missing(s.items);
+    const current = s.undoSnapshot;
+    // An Undo got there first, or a later act holds the toast. That act must
+    // not take the rows away again when it is undone.
+    if (!current || current !== snap) {
+      if (current) current.items = missing(current.items);
+      return { items };
+    }
+    const mine = (current.softDeletedIds ?? []).filter((id) => !back.has(id));
+    const board = current.removedIds?.length ?? 0;
+    if (!mine.length && !board) return { items, undoSnapshot: null };
+    return {
+      items,
+      undoSnapshot: { ...current, softDeletedIds: mine, label: removalReceipt(mine.length, board) },
+    };
+  });
 }
 
 /** My root and my Areas, as the purge rule reads them. */
@@ -2064,7 +2192,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
                     matchSource: c.matchSource,
                   },
                 }));
-                apiDeleteItem(server.id).catch(() => {});
+                sync(apiDeleteItem(server.id));
               } else {
                 set({
                   dupNotice: {
@@ -2137,7 +2265,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       // The user confirmed it's the same item — remove the new copy.
       const id = n.itemId;
       set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
-      if (get().backend === "live") sync(apiDeleteItem(id).catch(() => {}));
+      if (get().backend === "live") sync(apiDeleteItem(id));
     } else if (action === "rename") {
       // The new capture's title is clearer — rename the existing match to it
       // (back-syncs for a SYNCED match), then drop the new copy if it's still
@@ -2155,7 +2283,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         if (n.itemId) {
           const id = n.itemId;
           set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
-          if (get().backend === "live") sync(apiDeleteItem(id).catch(() => {}));
+          if (get().backend === "live") sync(apiDeleteItem(id));
         }
       }
     }
@@ -2264,7 +2392,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       lastCaptureIds: [],
     }));
     if (get().backend === "live") {
-      sync(Promise.all(ids.map((id) => apiDeleteItem(id).catch(() => {}))));
+      sync(Promise.all(ids.map((id) => apiDeleteItem(id))));
     }
   },
 
@@ -3413,7 +3541,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       items: s.items.map((i) => (i.id === updated.id ? updated : i)),
     }));
     // Then drop the absorbed capture.
-    await apiDeleteItem(captureId).catch(() => {});
+    sync(apiDeleteItem(captureId));
   },
 
   fileUnderParent: async (id, parentId) => {
@@ -3491,14 +3619,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const mine = targets.filter((t) => canPurge(t, scope)).map((t) => t.id);
     const board = targets.filter((t) => !canPurge(t, scope)).map((t) => t.id);
     flushPendingPurge(get().undoSnapshot, get().backend, scope);
-    const label =
-      board.length === 0
-        ? mine.length === 1
-          ? "Deleted"
-          : `Deleted ${mine.length} items`
-        : mine.length === 0
-          ? `Removed ${board.length === 1 ? "it" : `${board.length} tasks`} from your lists`
-          : `Deleted ${mine.length}, removed ${board.length} from your lists`;
+    const label = removalReceipt(mine.length, board.length);
     set((s) => ({
       items: s.items.filter((i) => !remove.has(i.id)),
       selectedItemId:
@@ -3521,7 +3642,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       },
     }));
     if (get().backend === "live") {
-      if (mine.length) sync(Promise.all(mine.map((id) => apiDeleteItem(id).catch(() => {}))));
+      if (mine.length) trashLive(set, get, mine, get().undoSnapshot);
       // The overlay write, the one-tap dispose's own path (`tasks/bulk`,
       // action `personal`). It touches my overlay and nothing the team sees.
       if (board.length) get().markTriaged(board, disposeLive(set, get, board, "TRASH"));
@@ -3921,15 +4042,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       // snapshot, so a reload agrees with the screen. An untriaged row is
       // cleared (null), never given a triage the member did not make.
       const before = new Map(items.map((i) => [i.id, i]));
-      sync(
-        Promise.all(
-          softDeletedIds.map((id) => {
-            const p = before.get(id);
-            const prior = p ? (p.isTriaged === false ? null : p.disposition) : undefined;
-            return apiRestoreItem(id, prior).catch(() => {});
-          }),
-        ),
-      );
+      restoreLive(get, softDeletedIds, (id) => {
+        const p = before.get(id);
+        return p ? (p.isTriaged === false ? null : p.disposition) : undefined;
+      });
     } else if (deletedItems?.length) {
       // Undo a HARD delete: the row is gone server-side, so re-create it (a
       // new id) and swap the restored local placeholder to the server row so

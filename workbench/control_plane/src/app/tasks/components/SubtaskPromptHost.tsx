@@ -24,10 +24,10 @@ import { useEffect, useState } from "react";
 
 import { CompleteSubtasksDialog, IncludeSubtasksBox } from "@/components/SubtaskCascade";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { isRepeatPress, type Press } from "@/lib/repeatPress";
 import { CASCADE_DEFAULTS } from "@/lib/subtaskCascade";
 
 import { useTaskStore } from "../lib/taskStore";
-import { isRepeatPress, type Press } from "./InboxDoneButton";
 
 const PRESS_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click"];
 const TOUCH_EVENTS = ["touchstart", "touchend"];

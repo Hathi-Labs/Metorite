@@ -310,6 +310,19 @@ NOT_OWN_CHAT = ("A member's own memory is read only in that member's own chat, "
                 "and this run is not one. Nothing was read.")
 
 
+#: Task 6171: the answer of ``save_memory`` in a run that a project task started.
+NOT_IN_TASK_RUN = ("Other members write in a project task, so nothing from it goes "
+                   "into one member's own memory. Nothing was saved.")
+
+
+def _in_task_run() -> bool:
+    """True in a run that the assignment of a project task started, and in each
+    run inside it. Only that sink binds ``acb_common.settings.RUN_AGENT``."""
+    from acb_common.settings import RUN_AGENT
+
+    return bool(RUN_AGENT.get())
+
+
 def _own_chat() -> bool:
     """True when the run is the member's own chat (``home_tools._solo_run``,
     the one answer of ``executor.run_is_solo``). A run that cannot say reads
@@ -386,6 +399,24 @@ async def recall_timeline(entity_name: str, query: str) -> str:
 MEMORY_OFF = "(memory is off — nothing was saved)"
 
 
+#: Task 6172: the answer of a write into a shared store, from a chat that not
+#: every member of the organization may read.
+NOT_OPEN_CHAT = ("This store is shared with the whole organization, and not "
+                 "everyone may read this chat. Nothing was saved.")
+
+
+def _open_chat() -> bool:
+    """True when every member of the organization may read the chat of this run
+    (``executor.run_is_org_readable``). A run that cannot say reads False.
+    Fence: ``tests/unit/test_chat_episode_audience_r8.py``."""
+    try:
+        from orchestrator.executor import run_is_org_readable
+
+        return run_is_org_readable() is True
+    except Exception:
+        return False
+
+
 def _mem0_on() -> bool:
     """True when Mem0 is on. The same switch that ``MemoryClient._get_client``
     reads, so the tool and the client cannot disagree."""
@@ -428,6 +459,11 @@ async def save_memory(fact: str) -> str:
         if not user_id:
             _log.debug("memory_tools.save_memory_no_user_id")
             return "(cannot save memory — no user context)"
+        # The run acts for the assigner, and the words of the task can be of
+        # another member. Fence: tests/unit/test_task_run_memory_r8.py.
+        if _in_task_run():
+            _log.info("memory_tools.save_memory_refused_task_run")
+            return NOT_IN_TASK_RUN
 
         # Mem0 expects message-format input for fact extraction.
         messages = [
@@ -468,6 +504,11 @@ async def save_episode(
         source:  Origin label, e.g. "agent-sales", "agent-delivery".
                  Defaults to "agent".
     """
+    # Every member's ``recall_timeline`` searches this store, so it takes only
+    # what they may all read, as the write at the run end does (task 6098).
+    if not _open_chat():
+        _log.info("memory_tools.save_episode_refused_audience")
+        return NOT_OPEN_CHAT
     try:
         from acb_memory import add_episode  # noqa: PLC0415
 
@@ -560,6 +601,10 @@ async def save_agent_memory(fact: str) -> str:
         if not _mem0_on():
             _log.info("memory_tools.save_agent_memory_skipped_mem0_off")
             return MEMORY_OFF
+        # Every member who runs this agent reads the store (task 6172).
+        if not _open_chat():
+            _log.info("memory_tools.save_agent_memory_refused_audience")
+            return NOT_OPEN_CHAT
         messages = [
             {"role": "user", "content": f"Remember this for your work: {fact}"},
             {"role": "assistant", "content": f"Saved to agent memory: {fact}"},
@@ -649,6 +694,11 @@ async def save_org_memory(fact: str) -> str:
         if not _mem0_on():
             _log.info("memory_tools.save_org_memory_skipped_mem0_off")
             return MEMORY_OFF
+        # The permission says who may write, and never what they may share
+        # (task 6172).
+        if not _open_chat():
+            _log.info("memory_tools.save_org_memory_refused_audience")
+            return NOT_OPEN_CHAT
         messages = [
             {"role": "user", "content": f"Remember this company-wide fact: {fact}"},
             {"role": "assistant", "content": f"Saved to organisation memory: {fact}"},
