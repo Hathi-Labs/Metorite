@@ -155,7 +155,7 @@ export default function SidePanelEditor({
   if (hideWhenEmpty && docs.length === 0) return null;
   if (!open || collapsed) {
     return (
-      <aside className="flex w-10 shrink-0 flex-col border-r border-border bg-card/40">
+      <aside aria-label={railLabel} className="flex w-10 shrink-0 flex-col border-r border-border bg-card/40">
         <button
           onClick={togglePanel}
           className="flex w-full flex-1 cursor-pointer flex-col items-center py-2.5 text-muted-foreground hover:bg-secondary/60 hover:text-foreground transition-colors"
@@ -185,6 +185,7 @@ export default function SidePanelEditor({
 
   return (
     <aside
+      aria-label={railLabel}
       className="relative flex shrink-0 flex-col border-r border-border bg-card/20"
       style={{ width }}
     >

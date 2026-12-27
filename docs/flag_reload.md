@@ -255,6 +255,17 @@ reader is `acb_common.api_connections_flag.api_discovery_allowed`.
 A reload applies a change to `API_DISCOVERY_ORGS`. The flip is owner-only
 until the owner approves the walk of S6 (D218).
 
+`API_RECONNECT_ORGS` makes a reconnect of Zoho Books one click
+(`api_connections.md` §2.11, FLOW-4). The callback takes the organization of
+the connection with no pick sheet, and the save keeps the grant of the
+connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+and the default is empty. Empty keeps each consent as before. Its one reader
+is `acb_common.api_connections_flag.api_reconnect_allowed`.
+
+A reload applies a change at the next consent. ⚠️ The flip needs the console
+half of FLOW-4 first, because the pick sheet must name the old organization.
+The owner approves the flip after the preview (D218).
+
 `APP_HOME_ORGS` lets the sidebar of each listed org open an app with a Home
 on that Home (`navigation_shell.md` §4.6, D253, AH-1). `*` lists every org,
 and the default is empty. Empty opens each app on its old first page. The
@@ -2276,6 +2287,10 @@ server, and the answer names each call that did not run. "Always
 confirm" on a server revokes its grant. `*` lists every org, and the default is
 empty. Empty keeps each rule as it was.
 
+Task 6815 (item 38): in the member's own WhatsApp turn, the reads of mail and of a
+connected system work together. Each change stays blocked there. It needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`.
+
 PERM-1b (item 35) extends the flag across the app. A platform read runs with no
 card after the chat read outside content. A member's `no_egress` run that such
 content holds keeps its platform reads. A covered run keeps its whole hold, and
@@ -2467,8 +2482,10 @@ hand-off in a shared chat, a delegated run or a batch run does the same for the 
 Projects, and it runs no other retired assistant. A WhatsApp run of an org off
 `CHAT_PACKS_BATCH_ORGS` keeps its hand-off. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
-tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant only where the email
-pack is off, or where the member has an MCP server or an API connection. Any
+tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
+pack is off, its module does not load, a covered org, or the member has an MCP server or an API
+connection. A check of the last case that fails counts as yes. With `PERM_READ_GRANT_ORGS`
+and `WHATSAPP_ASSISTANT_NATIVE_UI` on too, the last case does not keep it (task 6815). Any
 value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
@@ -3034,6 +3051,12 @@ it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
+
+The sweep of the vectors asks it too, each 120 seconds
+(`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
+text of each named field to the vendor of the embeddings. An org that leaves the
+list, or one of the other three lists, sends nothing from the next tick. After 10
+minutes it loses its vectors. A restart starts the 10 minutes again.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the

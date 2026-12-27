@@ -6296,9 +6296,18 @@ async def _batch_mail_open(
     (:func:`_mcp_may_attach`), and no API or dataset tool can attach
     (:func:`_api_may_attach`). Both lookaheads fail closed. A run that reads the
     mail of strangers holds none of those tools (OA-7b), and the member must not
-    lose them, so the turn then keeps the email assistant."""
+    lose them, so the turn then keeps the email assistant.
+
+    Task 6815: where ``tool_packs.mail_joins_connected`` is True for the bound
+    tenant, the turn keeps the reads of its connected systems beside the mail.
+    Then neither lookahead runs, and no connected system keeps the assistant."""
     if "email" not in allow or _pack_owner_module("email-assistant") is None:
         return False
+    from acb_common.db import current_tenant
+    from acb_skills.tool_packs import mail_joins_connected
+
+    if mail_joins_connected(current_tenant(), run_ctx):
+        return True
     if await _mcp_may_attach(
             agent, agent_name, no_egress=bool(run_ctx.get("no_egress")),
             is_authorized=is_authorized, held_untrusted=False):
@@ -8501,7 +8510,9 @@ def _mail_servers_open(agent: Any, organization_id: str | None, member_present: 
       server's stamp) or the run binding, never the payload (R5);
     * the agent is a native MAF agent, and ``MAF_MCP_ORGS`` names the org;
     * a verified member started the run (*member_present*), a person watches
-      it, and it is not a run that refuses cards (a WhatsApp run).
+      it, and it is not a run that refuses cards. Task 6815: the member's own
+      WhatsApp turn passes too (``egress.own_whatsapp_reads``). Its gate then
+      runs the reads and refuses each write.
 
     An agent of ``UNTRUSTED_INPUT_AGENTS`` and a ``no_egress`` run never reach
     here. A fault reads as False, so the run keeps OA-7b."""
@@ -8514,7 +8525,8 @@ def _mail_servers_open(agent: Any, organization_id: str | None, member_present: 
         return bool(
             member_present is True and org and read_grant_on(org)
             and _maf_mcp.is_native_maf_agent(agent) and _maf_mcp.maf_mcp_org_allowed(org)
-            and _maf_mcp._person_present() and not _maf_mcp._refuses_cards())
+            and _maf_mcp._person_present()
+            and (not _maf_mcp._refuses_cards() or _maf_mcp._own_whatsapp_reads(str(org))))
     except Exception as exc:  # the class only
         _log.warning("mcp.mail_reads_check_failed", error=type(exc).__name__)
         return False
@@ -8523,15 +8535,17 @@ def _mail_servers_open(agent: Any, organization_id: str | None, member_present: 
 def _api_mail_reads_open(organization_id: str | None) -> bool:
     """PERM-1 (task 5527): True when a run that holds the email pack may get
     the API tools, which only read. ``PERM_READ_GRANT_ORGS`` names the org of
-    the run, and the run does not refuse cards. :func:`_api_run_gate` checks
-    the member, the person and the rest. A fault reads as False."""
+    the run, and the run does not refuse cards, or it is the member's own
+    WhatsApp turn (task 6815). :func:`_api_run_gate` checks the member, the
+    person and the rest. A fault reads as False."""
     try:
         from acb_skills.permission_policy import read_grant_on
 
         from orchestrator import _maf_mcp
 
         org = organization_id or _run_org_or_none()
-        return bool(org and read_grant_on(org) and not _maf_mcp._refuses_cards())
+        return bool(org and read_grant_on(org) and (
+            not _maf_mcp._refuses_cards() or _maf_mcp._own_whatsapp_reads(str(org))))
     except Exception as exc:  # the class only
         _log.warning("api.mail_reads_check_failed", error=type(exc).__name__)
         return False

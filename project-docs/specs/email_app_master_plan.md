@@ -10,6 +10,8 @@
 
 > **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** S1 is merged (PR 5140). S2, the status writers, is merged (PR 5189). Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
 
+> **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** BUILT, NOT MERGED, on branch `miq-6929-from-choice`. No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10. It replaces the last sentence of the HIST-4 note above, and PR 5213 merged that note on 2026-12-27.
+
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
 
 > The column `email_messages.labels` holds the label set of the last honest provider read: ids for Gmail, category names for Outlook. Only `persist` writes it, and never from a write of Metorite.
@@ -1575,7 +1577,7 @@ or API client to create a pattern by hand.
 | **D-EM-7** | **Every email triage decision goes through the `decide` task on `tier-decide`, and no member can change it** (owner, 2026-10-02). The decisions are the rule match (one rule and multi-rule), the thread status, the cold check and the sender pin. Settings and the email agent lose the rules-model choice. Text work stays on the LLM tiers: drafts, compose, the digest brief, the voice profile, template fill, rule generation and chat. **Amended by D-EM-61 (owner, 2026-10-09):** no member chooses the tier of that text work either. Our code chooses it (§10.4.16). |
 | **D-EM-8** | **No fallback model** (owner, 2026-10-02, revised the same day). When `decide` gives no answer, the email stays undecided. No rule applies, `rules_processed_at` stays NULL, and the next cycle asks again. The log line is `decide.unavailable` with the reason. Resilience is a backup step in the Router chain of `tier-decide`, which an operator binds. For email, this replaces adoption rules 2 and 3 of `customer_console.md` §6A.14. |
 | **D-EM-9** | **The owner approves residency for email triage** (owner, 2026-10-02). Tenant mail content may go to TypeSafe and to AI/ML API for the D-EM-7 decisions. This answers H-166 item 3 for email, and for no other app. **Widened by D100 (owner, 2026-10-13) to every app.** `DECIDE_ENABLED` stays an owner act (`work_plan.md` §6.1 WS-31 (i)). |
-| **D-EM-10** | **The import never reaches back more than 6 months.** No sync path writes a message older than 6 months. The code counts a month as 30 days, so the ceiling is 180 days. (Owner, 2026-10-02.) **Amended by D-EM-54 and D-EM-55 (2026-10-07).** §14.4.5 holds the window of each mailbox, at most 24 months. |
+| **D-EM-10** | **The import never reaches back more than 6 months.** No sync path writes a message older than 6 months. The code counts a month as 30 days, so the ceiling is 180 days. (Owner, 2026-10-02.) **Amended by D-EM-54 and D-EM-55 (2026-10-07).** §14.4.5 holds the window of each mailbox, at most 24 months. **Amended 2026-12-27 (owner, answer `61e5f429` on task 6929):** the 6 months count from the day of the choice, and not from today. So an import that is not finished can write a mail that is older than 6 months today (EM-T6g part A, D-EM-83). |
 | **D-EM-11** | **The member chooses the import range at the first connect.** The choices are 0 to 6 months, and the default is 1 month. A choice of 0 imports no old mail, only the mail that arrives after the connect. (Owner, 2026-10-02.) **Amended by D-EM-54 and D-EM-55 (2026-10-07).** The choices are 1, 3, 6 or 12 months or a custom start date, and the default is 3 (§14.4.5). |
 | **D-EM-12** | **The import goes from the newest mail to the oldest, across all folders.** When the storage limit stops it, the newest mail is present and the gap is at the old end. (Owner, 2026-10-02.) |
 | **D-EM-13** | **A sync after a pause continues from the last sync point.** A pause is sync turned off, a token that failed, or a reconnect. The next sync gets the mail since the last sync point. It does not import the range again. (Owner, 2026-10-02.) |
@@ -2591,7 +2593,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). 🔨 EM-T4a-4 slice 3 BUILT (task 599, 2026-12-26). Its other slices are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). 🔨 EM-T4a-4 slice 4a BUILT (task 599, 2026-12-26). Its other slices are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -3677,14 +3679,17 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). 🔨 Slice 3 (a send, a forward and the pasted files) is BUILT on branch `em-t4a4-send` (task 599, 2026-12-26), not merged. No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). 🔨 Slice 4a (the thank-you mail and the limit of the token store) is BUILT on branch `em-t4a4-drafts` (task 599, 2026-12-26), not merged. No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
 | 1 | The readers of an attachment (item 5) | ✅ Merged |
 | 2 | The folder list, the folder create, the label list, the label colour and the label restore | ✅ Merged |
-| 3 | `POST /email/send`, `POST /email/forward` and the pasted files of a draft save | 🔨 Built |
-| 4 | The draft save paths: the provider draft calls of `upsert_draft`, and `send_plain_as_owner` with `send_plain_to_many_as_owner` | Not built |
+| 3 | `POST /email/send`, `POST /email/forward` and the pasted files of a draft save | ✅ Merged |
+| 4a | `send_plain_as_owner`, the one send of the thank-you job, and the limit of the token store of `core.signed_in_provider` | 🔨 Built |
+| 4b | `upsert_draft`: the provider draft calls of a draft save | Not built |
+| 4c | The reply drafts and the card reads: `draft_reply_smart`, `reply_card._read_reply_to`, `reply_card_discard` and `held_card.seal_of` | Not built |
+| 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -3730,6 +3735,23 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - R8: a mailbox, a mail or a file of another member or of another organization gives 404 and no send.
 - One request makes one send call, with no retry.
 
+**Slice 4a, as built (2026-12-26).** The thank-you job holds no session while a mail provider takes a mail.
+
+- `send_plain_as_owner` takes no `db`. It loads the mailbox with the owner in a short block. Then it signs in and sends through `core.signed_in_provider`.
+- `form_mail_job._send` opens no session for the send. `_prepare` commits the claim first, as before. So the crash rule does not change: the sweep ends a stuck `sending` row as `failed`, and it never sends it again.
+- `core.signed_in_provider` stops its token store after 35 seconds (`TOKEN_STORE_LIMIT_S`). A background job can wait 30 seconds for a database slot.
+  So a shorter limit can drop a rotated token.
+- Before, a failed token store after the send ended the row `failed`, and the mail had gone. Now the row ends `sent`.
+- A failed send now stores a rotated token too.
+
+**Slice 4a accepts when.**
+
+- R8: the sign-in and the send see zero open sessions. A companion test proves that the fence can fail.
+- R8: a token store that fails or hangs after the send gives `sent`, with one send. The log names the class of the error only.
+- A failed load or a failed sign-in raises `PlainSendNotStarted`, and the job holds the row.
+- R8: a raise after the send starts ends the row `failed`, and no code sends it again.
+- R8: a mailbox of another member or of another organization sends nothing.
+
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
 **Done when.**
@@ -3765,6 +3787,18 @@ uv run pytest -q tests/unit/test_email_attachment_no_session_r8.py \
   tests/unit/test_email_imap_files_source.py tests/unit/test_email_thread_changed.py \
   tests/unit/test_email_multi_inbox.py tests/unit/test_email_sent_mark.py \
   tests/unit/test_email_owner_scope_fence.py tests/unit/test_member_action_writer.py
+```
+
+**Verify with** (slice 4a, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q tests/unit/test_crm_thank_you_send.py \
+  tests/unit/test_crm_thank_you_send_r8.py tests/unit/test_crm_thank_you_queue.py \
+  tests/unit/test_email_provider_401_retry.py \
+  tests/unit/test_email_attachment_no_session_r8.py tests/unit/test_sent_anyway_r8.py \
+  tests/unit/test_email_sent_mark.py tests/unit/test_email_owner_scope_fence.py \
+  tests/unit/test_db_engine_seam.py
 ```
 
 ⚠️ **Cost note.** EM-T4a-0 turns these jobs on. "Process past emails" keeps its own ceiling in the
@@ -5182,27 +5216,42 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **The fences.** `tests/unit/test_email_storage_limit.py`: `email-storage-t6f-rule`, `-resume`, `-stays`, `-once`, `-no-flap`, `-pace`, `-meter-bound`, `-cap` and `-margin`. `emailConnections.test.ts` holds the words of the admin tile. The R8 half ran on a private pgvector database with the full ladder. Ten mutants each turn a fence red: no phase test (rule and SQL), no meter test, no null test, a resume from now, no gap, a resume outside the loop, no bound of the full meters, no cap and no margin.
   - **Open points.** A mailbox whose guided setup is still open shows the stage `importing` again until the import ends. Each share of a resume counts the mail below its point again (the estimate of the provider), and the banner shows `counting` for a moment. Measure the full meter on the box (R-4).
 - **EM-T6g, an import tells the truth about its start (backend, task 6929).** STANDARD, R8, no flag, no migration, AGENT-SAFE. It has two parts.
-  - **Status.** Part B is BUILT, NOT MERGED (2026-12-27, branch `miq-6929-import-true-start`). Part A is OPEN. It waits for an answer of the owner.
-  - **The fault.** The floor of a sync also holds "now less 180 days", and now moves. An import can stand still for weeks: a lost sign-in, a paused sync, or the storage limit. When it goes on, it reads less far down than the member chose. It then ended as `done`, and `import_since` still named the chosen day.
+  - **Status.** Part B: Merged 2026-12-27 (PR 5213). Part A: BUILT, NOT MERGED (2026-12-27, branch `miq-6929-from-choice`).
+  - **The fault, before this slice.** The floor of a sync also held "now less 180 days", and now moves. An import can stand still for weeks: a lost sign-in, a paused sync, or the storage limit. When it went on, it read less far down than the member chose. It then ended as `done`, and `import_since` still named the chosen day.
   - **The rule.** `done` means "read with no gap down to `import_since`".
   - **Part B, the end tells the truth (D-EM-83).** The end of a first import and the end of an extend get the floor that the run used. When that floor is later than `import_since`, the end moves `import_since` up. The new start is the earlier of the floor and `import_reached_at`, because the mailbox holds each mail down to that point. An `import_since` of NULL stays NULL, so the guided setup stays closed.
   - **The floor of the provider.** Gmail and Outlook read down to the floor that the scheduler gives. IMAP counts its floor again, some moments later. So a provider reports the floor that it read to in `import_floor`, and the end uses the later of the two.
-  - **The chosen window keeps its length.** `window_policy.window_max_days` counts the days from `import_since` to `window_chosen_at`. So the end moves `window_chosen_at` by the same time, and never past now. Without it, a window of 12 months gets shorter, and the next Resync reads less far than before.
-  - **A normal import moves the start too.** A choice of 6 months sits on the limit of 180 days. So the start moves by the time that the import took, from seconds to hours.
+  - **The chosen window keeps its length.** `window_policy.window_max_days` counts the days from `import_since` to `window_chosen_at`. So the end moves `window_chosen_at` by the same time, and never past now. Without it, a window of 12 months gets shorter, and the next Resync reads less far than before. A later extend writes `window_chosen_at = now()`.
   - **The guard: a share must move.** A share pauses after 400 mails (Gmail), 500 mails (IMAP) or 1,000 mails (an import that goes on from a point). The next share starts at the second of the reached point. When one second holds more mails than a share, that point did not move, and each cycle read the same mails again. Now a share pauses only after the reached point moved to an earlier second. A mail that adds no row, such as an empty shell, does not move the point.
   - ⚠️ **The cost of the guard.** Such a share holds the mailbox lock until it is past that second. A Gmail mail takes 0.75 seconds, so 4,000 mails of one second take about 50 minutes. New mail waits for that time. The log says `sync.import_share_goes_on`.
   - ⚠️ **No resume point inside that second.** A fault or a restart during such a share starts that second again.
   - ⚠️ **One lane for each process.** A long history share holds the one history lane, so the extends of the other mailboxes wait.
-  - ⚠️ **The exact point at the storage limit.** A first import can stop inside a second. A removal at exactly that point still ends the phase `limit` (`storage._END_LIMIT_PHASE`), and the rest of that second stays out. An open phase there could wait for room in the meter for a long time, so this rule did not change.
-  - **Part A, OPEN: does "6 months" count from the day of the choice?** Today it counts from now, so an import that stood still never reads the first days. Part B says so, and it does not bring them in. When the owner answers yes, the floor of an import that is not finished counts from the day of the choice.
+  - **The exact point at the storage limit (task 6934).** A first import can stop at the limit inside a second. A removal at exactly that point now keeps the phase `limit`, and a resume reads the rest of that second. A mailbox with less than 20 MB of room keeps the phase, and that is true: a part of that second is not here.
+  - **Part A, the months count from the day of the choice (owner, 2026-12-27, answer `61e5f429` on task 6929).** An import that is not finished is a first import, its resume after the storage limit, or an extend. Its floor is the later of `import_since` and "the day of the choice, less `max_days`, less 1 day". Example: a member chooses 6 months on 30 June, and the import stands still for 60 days. It now ends at 1 January, with January and February.
+    - **The day of the choice** is `window_chosen_at`, else `created_at`. The code never takes a day in the future. A mailbox with `import_since` NULL made no choice, so it keeps the floor that rolls.
+    - **The 1 day of margin.** The code counts the start a moment before the database writes the day of the choice. A custom start is a whole day, so it can be up to 1 day longer than its count of days.
+    - **What still binds.** `import_since` always binds, so no import reads before the start that the member chose. `max_days` binds too. When `EMAIL_SYNC_WINDOW_CHOICE` goes off during an extend of 12 months, the run ends 181 days before the choice, and part B names that day.
+    - **What still rolls.** The recurring sweep, a mailbox whose import ended, a plain Resync, Process past emails and Clean older mail keep "now less `max_days`".
+    - **One rule.** `import_window.sync_floor` takes an `anchor`. The scheduler and the IMAP import both pass the anchor of `import_window.choice_anchor`, so the second clamp of IMAP gives the same floor.
+    - **A long pause before the first batch.** The import then reads each mail from now down to the chosen start. That is more than the chosen months, because the mail of the pause is new. The storage limit still stops it. The first share of an Outlook import has no cap, so that share holds the mailbox lock for the whole time.
+    - **A pause of more than 180 days (task 6937).** The catch-up of new mail counts from today, so it goes back 180 days at most. The first months of such a pause never come in, and `done` does not say so. This gap is older than this change.
+    - **An old `created_at` with no choice.** A first import never ended and has no `import_since`. A removal then writes a start of more than 180 days ago. The next import reads down to that start, and the member chose no such window. The storage limit stops it.
+    - ⚠️ **A plain Resync or a Hard resync reads 180 days back only, or the chosen window.** A Hard resync deletes the older mail first and does not bring it back (task 6919).
   - **Non-goals.** No repair of a mailbox that ended with a wrong start before this change. No change to the page limits of a provider, to the gap at the new end, or to a Hard resync (task 6919).
+  - **Acceptance of part A.** Each one is R8.
+    1. A 6-month import stops at 90 days and goes on 60 days later. The mail of the first month is stored, for Gmail, Outlook and IMAP.
+    2. The same for a resume in the phase `limit`, and for an extend.
+    3. A connect with 6 months reads down to exactly `import_since`.
+    4. Normal cycles and a Resync after the end keep each mail that the import brought in.
+    5. The sweep, a member act and a mailbox with no choice keep the floor that rolls.
+    6. A mailbox that paused for a year reads nothing before its chosen start. A smaller `max_days` still cuts the run.
   - **Acceptance of part B.**
     1. A first import and an extend that stood still end with the true start, for the floor of Gmail and Outlook, and for the floor of IMAP. R8.
     2. When the floor is newer than the reached point, the start is the reached point. R8.
     3. A NULL start stays NULL. A start that is not cut stays as it is. R8.
     4. A chosen window of 12 months keeps its length, and `window_chosen_at` is never in the future. R8.
     5. An import whose first share fits in one second ends, and it stores each mail one time, for Gmail and for IMAP. A share of empty shells ends too.
-  - **Verify with:** `uv run pytest tests/unit/test_email_import_true_start_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_share.py tests/unit/test_email_import_floor.py tests/unit/test_email_import_batches.py tests/unit/test_email_imap_import.py`.
+  - **Verify with:** `uv run pytest tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_import_true_start_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_share.py tests/unit/test_email_import_floor.py tests/unit/test_email_import_batches.py tests/unit/test_email_imap_import.py`.
 
 ##### Recorded risks (EM-T6)
 
@@ -18917,7 +18966,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-80** | **The sender of a forward is not the vendor** (tasks 6793 and 6571, MIQ-9p). For a mail of a colleague at an own domain, the vendor is the ONE outside party in the headers of the forwarded text. With none, with two, or with a header that has no address, the vendor is not known. A SPLIT needs two proofs: two known vendors that differ, and two names that do not agree. A JOIN across two senders needs two known and equal vendors, with an equal type, number, amount, currency and direction, and no two different names. It is never for a `payment_confirmation` or a `credit_note`. Each other case is as before. When the code is not sure, it shows the double. A new key comes only on a proven collision, and it ends with a hash of the vendor. The vendor of a header only compares two rows. No log, no answer, no `counterpart_email` and no CRM link holds it. A forward by a person outside the own domains stays a limit. `mail_intelligence.md` §6.2 holds the tables, the acceptance and the wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-25). The owner can reverse it.* |
 | **D-EM-81** | **A file that the reader could not finish makes the mail wait, and it never costs the other sources** (task 6910, MIQ-9r). A stop at the time limit, a reader that ended and a fault of our own code say nothing sure about the file. So the mail waits with no try, and the job reads the file again after 1 hour. After 24 hours the job leaves the file out, stores the facts of the body and of the other files, and closes the mail in one commit. `gave_up` counts it. A refusal that is of the file, such as a password, stays a skip. `mail_intelligence.md` §5.1a holds the rule, the acceptance and the limits. It amends §13.5 items 4 and 8. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 | **D-EM-82** | **The answer of a period names the start of the imported mail** (task 6572, MIQ-9s). The start is the point down to which the import read with no gap. While an import is not finished, that is the point it reached and never the date that was asked for. A day that the import holds in part counts as not held. The words say "can be missing", because Metorite does not know if older mail exists. A question with no dates gets no such line. `mail_intelligence.md` §6.2 holds the states, the acceptance and the limits. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
-| **D-EM-83** | **An import that ends above its start moves the start** (task 6929, EM-T6g part B). `done` means "read with no gap down to `import_since`". The end of a first import or an extend writes the floor that it really read to, when that floor is later than `import_since`. So the member sees the true start, and can ask for the older mail again. `window_chosen_at` moves by the same time, so the window keeps its length. A NULL start stays NULL. Open: whether the 180 days count from the day of the choice (task 6929, part A). The owner has not answered. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-83** | **An import that ends above its start moves the start** (task 6929, EM-T6g part B). `done` means "read with no gap down to `import_since`". The end of a first import or an extend writes the floor that it really read to, when that floor is later than `import_since`. So the member sees the true start, and can ask for the older mail again. `window_chosen_at` moves by the same time, so the window keeps its length. A NULL start stays NULL. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* **Extended by the owner (2026-12-27, answer `61e5f429` on task 6929, part A):** the months count from the day of the choice, and not from today. An import that is not finished reads down to the chosen start, whatever time it stood still. It amends D-EM-10. |
 | **D-EM-85** | **A removal of older mail keeps an extend open while a gap is left** (task 6928, HIST-4). The extend ends as `done` only when the date of the removal is after the point that the extend reached. Else it goes on down to that date. The member removed the mail before the date, and did not cancel the mail after it. It amends end 4 of the history run in §14.4.5b. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 
 ### 13.3 The fact table
@@ -20632,6 +20681,9 @@ text.
    `MAX_WINDOW_DAYS = 730`. `CEILING_DAYS` no longer comes from `MAX_IMPORT_MONTHS`.
    - `sync_floor` gains an argument, `max_days`. The floor is the later of `since` (or
      `import_since`) and `now - max_days`. So the floor still rolls, as it does today.
+   - *Amended 2026-12-27 (owner answer `61e5f429`, EM-T6g part A).* For an import that is not
+     finished, `max_days` counts from the day of the choice, and not from now. The floor of a
+     mailbox whose import ended still rolls, and so does the floor of each member act.
    - `import_window.py` does not import `html_tier.py`, and `html_tier.py` does not import
      `import_window.py` (§14.4.1).
    - The choice "Only new mail" leaves the list, because the owner named the choices. A custom
@@ -20758,12 +20810,14 @@ Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inb
 - A removal of older mail ends the run only when no gap is left (HIST-4, see the list below).
 - It ends in one of four ways, and each one writes `import_phase = 'done'`:
   1. **The date.** The run read down to `import_since`, or to its floor when that is later (EM-T6g).
-  2. **Stop.** `POST /email/accounts/{id}/import/stop` checks the owner. It takes no lock, so it works during a share. It writes `import_since = import_reached_at`. When `import_reached_at` is NULL, it keeps `history_before`.
+  2. **Stop.** `POST /email/accounts/{id}/import/stop` checks the owner. It takes no lock, so it works during a share. It writes `import_since = import_reached_at`. When `import_reached_at` is NULL, it keeps `history_before`. Stop answers 404 while `EMAIL_HISTORY_EXTEND` is off.
   3. **The storage limit** (D-EM-14). The run writes `import_since = import_reached_at`. It never writes the phase `limit`, because the resume of EM-T6f sets `initial_sync_done` to false.
   4. **A removal of older mail, when no gap is left.** The removal writes `done`, and not the run. `storage.advance_import_since` moves `import_since` later. The same UPDATE writes `import_phase = 'done'` when the phase is `history` and the new `import_since` is after the point that the run reached. At the exact point the run goes on for one short share, because a share can pause inside a second. *Amended by HIST-4 (D-EM-85, 2026-12-27).* Before, it wrote `done` at each removal.
-- **A removal that leaves a gap keeps the run open (HIST-4).** The phase stays `history`, and the next share reads down to the new `import_since`. The removed mail is before that date, so no share brings it back.
-- **A removal before the first batch.** `import_reached_at` is NULL for a mailbox that had no `import_since`. The run counts such a mailbox as holding 180 days back from the day of the extend (`current_start`). The removal compares with that day. When the run stays open, the removal also writes that day to `import_reached_at`. So a later Stop gives `import_since` a day, and not NULL.
-- ⚠️ In that one case, the run does not read the 180 days again. "It holds 180 days" can be false for an IMAP mailbox from before task 5225, because that import read the newest 100 INBOX mails only. The repair is a plain Resync, which reads the 180 days again.
+- **A removal that leaves a gap keeps the run open (HIST-4).** The phase stays `history`, and the next shares read down to the date of the removal, also when the extend stood still before (EM-T6g part A). The removed mail is before that date, so no share brings it back.
+- **A removal before the first batch (task 6934).** `import_reached_at` is NULL for a mailbox that had no `import_since`. Nobody knows what such a mailbox holds. So the point is the day of the extend (`window_chosen_at`), and the removal writes it to `import_reached_at`. The run then reads from that day down to the date of the removal, the last 180 days too.
+- ⚠️ A Stop after that removal, and before the first batch, writes the day of the extend as the start. "Mail history: since" then shows that day, and a plain Resync reads no older mail. The older mail that the mailbox holds stays. The member can extend again.
+- ⚠️ The same Stop on a mailbox whose sync stood still leaves out the mail between the last sync and the day of the extend. The catch-up does not go below the start. By reading, a second extend brings that mail in, as history. The repair is task 6937.
+- ⚠️ **The flag goes off during an extend (task 6934).** The run stands still, and it goes on when `EMAIL_HISTORY_EXTEND` is on again. No act ends it before that, because Stop answers 404, and a removal above a gap keeps it open. The sync banner can stay for that time. Nothing false is stored: the phase says `history`, and the start of the mail is the reached point. This is a limit on purpose. An end by the code would cancel a wish that the member did not cancel.
 - After Stop or the limit, the window says what Metorite holds. The member can extend again.
 
 **What counts as history (one predicate).** A message is history when both of these are true.
@@ -20826,7 +20880,7 @@ The history run also marks no calendar invite and runs no label learner. Search 
 | **HIST-2** | 5263 · ✅ MERGED 2026-12-06, `9862e4d1c9` | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
 | **HIST-2b** | 5363 · ✅ MERGED as `834da0bb04` (#3919) | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
 | **HIST-2c** | 5400 · ✅ MERGED 2026-12-08, `b3ea6e6a62` (#4073) | STANDARD, R8, no migration, under the same flag | HIST-3 | The follow-up scan skips a thread whose latest message is history. A second extend after a Stop with no point reached keeps the first mark. See "HIST-2c as built" |
-| **HIST-4** | 6928 · 🔨 BUILT 2026-12-27, branch `miq-6929-import-true-start`, not merged | STANDARD, R8, no migration, under the same flag, AGENT-SAFE. Rung 0 | EM-T6g part A | A removal ends an extend only when no gap is left (D-EM-85). (1) A removal older than the reached point keeps `history`, the next share reads the days between, and the end is `done` at the date of the removal. (2) A removal after the point writes `done`. At the exact point, one short share reads the rest of that second, and then the run ends. (3) A removal and then a Stop, before the first batch, never leaves `import_since` NULL. (4) No later share brings back the removed mail. Fence: `tests/unit/test_email_history_extend_r8.py` |
+| **HIST-4** | 6928 · ✅ Merged 2026-12-27 (PR 5213) | STANDARD, R8, no migration, under the same flag, AGENT-SAFE. Rung 0 | EM-T6g part A | A removal ends an extend only when no gap is left (D-EM-85). (1) A removal older than the reached point keeps `history`, the next share reads the days between, and the end is `done` at the date of the removal. (2) A removal after the point writes `done`. At the exact point, one short share reads the rest of that second, and then the run ends. (3) A removal and then a Stop, before the first batch, never leaves `import_since` NULL. (4) No later share brings back the removed mail. Fence: `tests/unit/test_email_history_extend_r8.py` |
 | **HIST-3** | 5264 · ✅ MERGED 2026-12-06, `91820e42fc`. Chat tools: 5383 (HIST-3b) 🔨 BUILT, branch `hist3b`, not merged | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
 | **HIST-1** | 5262 · ✅ MERGED 2026-12-05, `1c42641eed` | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
@@ -21111,7 +21165,7 @@ section touches WhatsApp.
 | 11 | **The first-sync surfaces** (`lib/onboarding.ts:119-129`) draw in the mail pane for a first import only, and `FirstSyncBanner` shows no count | One header row shows each import with its progress, in view or not (D-EM-58). EM-S9 covers the first import, and EM-S9b adds the Resync |
 | 12 | **The client mirror of the range** (`lib/connect.ts:176`, `:240`) and the check of the OAuth state (`transport/signing.py:127-134`) | They follow `import_window.py`. The OAuth state keeps reading `import_months` from an old state |
 | 13 | **WhatsApp W10** (`wa_embeddings.py:1-12`) embeds each message | D-EM-51: embed summaries. WS-20 owns it |
-| 14 | **The ceiling of the floor is 180 days for each mailbox** (`import_window.py:98-116`) | `window_policy.window_max_days(row)` sets it: the chosen window, at least 180 and at most 730 days. The floor still rolls. Each mailbox with `window_chosen_at` NULL keeps 180 days (§14.4.5 item 1) |
+| 14 | **The ceiling of the floor is 180 days for each mailbox** (`import_window.py:98-116`) | `window_policy.window_max_days(row)` sets it: the chosen window, at least 180 and at most 730 days. The floor still rolls for a mailbox whose import ended. An import that is not finished counts from the day of the choice (EM-T6g part A). Each mailbox with `window_chosen_at` NULL keeps 180 days (§14.4.5 item 1) |
 | 15 | **The first import starts whenever `initial_sync_done` is false** (`scheduler.py:1455`) | The Python test also needs a phase other than `awaiting_range` (§14.4.5 item 2) |
 | 16 | **A Resync writes no progress** (`scheduler.py:891-898`, `:1467`) | EM-S9b writes `import_phase = 'resyncing'`, `import_count` and `import_estimate`, so the banner shows |
 | 17 | **§14.4.2 item 1 as first written:** the HTML route calls `provider.get_message` through `provider_session` | EM-S1 fix round 1. The route holds no session across the provider call (item 1, item 6). It calls the new `get_message_body` of the provider base, whose default reads `get_message`. Outlook overrides it with `$select=id,body` and no `$expand`, because `get_message` (`outlook.py:1013-1020`) sends `$expand=attachments` and Graph then sends the bytes of each file. The open keeps `get_message`, because it needs `has_attachments` |
@@ -25810,8 +25864,8 @@ no migration). SG-5c, the composers ask by kind, is MERGED as `84492fb68b` (task
 no migration). SG-3d, the earlier signatures, is MERGED as `068f3e21b5`
 (task 2498, PR 4995, migration 845).
 SG-3e, the earlier pasted signatures, is BUILT (task 6757, no migration), dark behind
-`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, SG-3c,
-SG-4 and SG-6 to SG-9 are not built.**
+`EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, the form, is BUILT (task 2496, no migration),
+behind the flag of SG-2. SG-3c, SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -26312,6 +26366,12 @@ holds items a, b and d.
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
 | No `people` row for the member | The form starts the name from the session name, else the mailbox address. Each other profile field starts empty |
+| The settings do not load | "Your signature did not load. Try again." with a "Try again" button |
+| The flag is off | The window of before SG-3b, after one request |
+
+SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
+and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
+save treat a `data:` image as before SG-3b.
 
 #### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
 
@@ -26349,12 +26409,14 @@ already holds each column and CHECK.
 - The form reads the profile through `GET /people/me` (`routes/people/selfservice.py`), and the
   company name through `GET /me` (`routes/admin/me.py`). It needs no new profile route.
 - `people.links` is a JSON object, such as `{"linkedin": "..."}`. The renderer wants a list of
-  `{label, url}`. The form maps the first four keys, and the key becomes the label.
+  `{label, url}`. The form maps the first four that open as a link. The key becomes the label, and
+  the form writes "LinkedIn" and "GitHub" as the brands do.
 - `people.phone` is one column in the private tier. It starts the Phone field only. Mobile
   starts empty. SG-Q3 (answered): the form leaves Phone empty, with a "Use my profile phone"
   button.
 - "Edit as HTML" saves the HTML through `PUT /email/assistant/settings` first. Only then does it
-  set `custom`. A cancel then loses no layout signature.
+  set `custom`. A cancel then loses no STORED signature. An edit that is not saved ends with the
+  window.
 - For a `custom` row, the `html` of the SG-3a PUT answer is the render of the kept layout. The
   send uses the stored HTML. So the form must not show that `html` as the live signature of a
   `custom` row.
@@ -26450,7 +26512,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-2** | The renderer, the five layouts, the signature table (mode, layout, fields, `reply_mode`), the resolver at each reader of 23.3.3, the grep fence, the preview route | HIGH (migration, the send path) | AGENT-SAFE, dark | SG-1 | 2178, merged (`623948e7f`) |
 | **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
-| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496 |
+| **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496, built |
 | **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-3e** | The same for an edit of a pasted signature: `{html}` entries in the list | HIGH (the send path) | AGENT-SAFE, dark behind its own flag | SG-3d | 6757, built |
@@ -26548,11 +26610,65 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   can refuse a map that passes the size rule. The writer maps 23514 to 422.
 - The writer maps 40P01, 40001 and 55P03 to 409, a class 22 error to 422, and 23503 to 404.
   23503 means that a disconnect removed the mailbox during the save.
-- The UI sends no request to the two routes yet, so `chat_parity.py` needs no row. SG-3b adds
-  the UI calls and the rows.
+- SG-3a added no UI call, so it added no row to `chat_parity.py`. SG-3b added both.
 - Fences: `test_email_signature_writer.py`, `test_email_signature_settings_r8.py`
   (`TestTheWriterOnRealSql`), and a case each in `test_email_owner_scope_fence.py` and
   `test_email_account_ref.py`. 14 mutations went red (first build).
+
+**SG-3b as built (2026-12-26): the form.** These points narrow 23.3.1, 23.3.9 and 23.3.10:
+
+- `SignatureSetup.tsx` is the window, and `SignatureForm.tsx` holds its parts. `signatureForm.ts`
+  holds the logic with no DOM. The editor is the same `SignatureEditor` as before.
+- No answer of today names the flag. So the window sends `GET /email/signature/settings` when it
+  opens, and it shows "Loading your signature…" until the answer. A 404 draws the window of before,
+  after that one request. A member who may not send from
+  the mailbox gets the same 404, and the same window.
+- The gallery draws a grey box for a logo or a photo that the member did not add. Without it, three
+  layouts look the same. The box is in the gallery only, and no save sends it.
+- A mailbox with an own signature opens in the editor, with "Try a layout". A new layout signature
+  starts with Short for replies. A mailbox that has a signature keeps its choice (SG-Q2).
+- For free HTML the reply choice shows Full and None. The free HTML has no short form, so the server
+  sends the full one for `short`.
+- "Edit as HTML" starts from the drawn layout. The editor cannot hold each style of a layout, so an
+  edit can change the spacing and the colours. With no edit, the
+  form sends the drawn HTML unchanged. The server then cleans it, as each HTML save. The clean adds
+  spaces in `style` and removes `role="presentation"`, so the stored bytes differ from the drawing.
+- The line above the editor says what the mail carries now, by the stored mode, and what a save does.
+  When a free signature exists, it says that Save replaces it, and offers "Use my earlier signature".
+- "Dark" is an estimate. It inverts the colours and keeps the pictures, as some mail apps do.
+- The editor dropped `width` and `height` of an image at load, because DOMPurify held each attribute
+  to the list of schemes. SG-3b repaired that. The repair also runs with the flag off.
+- The flag reads `*` in the snapshot of 23.5. So the form can be live at the release, and not dark.
+
+**SG-3b fix round 1 (2026-12-26).** The diff review found these points:
+
+- `signatureWindow.ts` holds the steps of the window as pure functions. A change of a field builds on
+  the state of now, so an upload that ends late erases no text. The uploads live above the form, so a
+  change of the layout loses neither the picture nor its error. Save waits for an
+  upload of the form. A line says so, or shows the error, where the picture has no row.
+- The saved view draws and saves the stored signature only. When the member leaves changes in the
+  form, the view says so, keeps them for Edit, and offers "Drop my changes". A save of the reply
+  choice there keeps the window open while such changes exist.
+- The member's own text and the text drawn from a layout are two drafts. Back brings the own text
+  back. When a changed detail replaces an edit of the drawing, the window says so.
+- During a save, and while a drawing loads, the window locks its fields and its steps. Only the close
+  works then.
+- A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
+  not the open changes of the form.
+- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
+  An image that arrives after the save is not in the signature.
+- "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
+  signature.
+- After a save of the HTML, the window has no layout view to go back to.
+- A drag of an image in the editor writes the width and a height that keeps the ratio. This repair
+  also runs with the flag off.
+- A member who may only send from a shared mailbox reads the next step at a save of the HTML too.
+- A save drops the forms of the composer first, and then reads them again. A read that began before
+  the save does not put the old forms back. The settings page takes the signature only from that
+  read.
+- `compact` draws Mobile when Phone is empty, so its form shows both fields and says so.
+- **Known limit.** Escape, the close button and a click outside the window end an edit that is not
+  saved. The shared `Modal` does this in each window of the assistant.
 
 **SG-3a fix round 1 (2026-11-22).** The verifier and the diff review found these points:
 
@@ -27020,6 +27136,11 @@ person who flips it names the flag and the box in the same message.
 | A save keeps the old signature under the lock of the row, at most three, with no two of one text. Old code keeps the list | `tests/unit/test_email_signature_writer.py` section 6b, `tests/unit/test_email_signature_settings_r8.py` (SG-3d, R8) |
 | A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q16 |
 | Each writer of `email_assistant_settings.signature` calls `keep_pasted`. One function reads the flag | `tests/unit/test_email_signature_resolver.py` section 14 and `test_templates_on_is_the_one_reader_of_the_flag` (SG-3e) |
+| With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
+| The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
+| The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
+| The editor keeps the size of an image when it loads the HTML, and its ratio after a drag | `src/app/email/components/SignatureEditor.test.ts` (SG-3b) |
 | With the flag off and no row, each reader sends the bytes of main (rule 7) | `tests/unit/test_email_signature_resolver.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-2) |
 | `email_signature_settings` has FORCE RLS and one policy. Organization B cannot read a row of A, and WITH CHECK refuses a row of another org. The CHECKs hold the modes, and a row goes with its mailbox | `tests/unit/test_email_signature_settings_r8.py` (SG-2, R8), `tests/unit/test_tenant_coverage.py` |
 | The preview route answers 404 with the flag off, renders with the renderer of the send, and writes nothing | `tests/unit/test_email_signature_resolver.py` (SG-2) |
@@ -27108,7 +27229,7 @@ decision.
 | **SG-Q3** | `people.phone` is private. A signature goes to people outside the company. Should the form fill Phone from the profile? | No. Leave Phone empty, with a "Use my profile phone" button | SG-3b |
 | **SG-Q4** | A draft written before a signature edit gets two signatures at the send. Fix it now in SG-3d (one migration), or in SG-5? | SG-3d, before any flip of the flag | SG-3d |
 | **SG-Q5** | Warn on a dark logo when 10% or more of it is clear and 50% or more of it is dark? | Yes. The owner may tune the numbers later | SG-3c |
-| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update" | SG-3b |
+| **SG-Q6** | Until SG-5, `short` and `none` change only the reply card and a forward with no signature. Should the form show the reply choice with a note, or hide it until SG-5? | Show it, with the note "Replies use this from the next update". The note was for the time before SG-5. SG-5a to SG-5c merged first, and a reply follows the choice now. So SG-3b shows the choice with no note | SG-3b |
 
 ---
 

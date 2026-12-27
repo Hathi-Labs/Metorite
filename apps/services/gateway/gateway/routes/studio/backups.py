@@ -36,6 +36,7 @@ from acb_common.db import mark_background, release_background
 from acb_common.studio_consent import consent as consent_of
 from acb_common.studio_consent import consent_hash, widens
 from acb_common.studio_sensitivity import (
+    as_installed,
     closed_objects,
     raw_chat_opened,
     raw_more_roles,
@@ -230,17 +231,28 @@ def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[st
     """S3f. What a restore opens and closes, in the shape of the prepared version: from the manifest
     *live* over the rows *was* to the manifest *after* over the rows *now*. The sync cannot say it,
     because the old ``access`` is on the rows before the sync runs. ``exported`` and ``copied`` are what
-    other apps can read and keep a copy of again (BRAIN-9f), also against the versions *installed*
-    (:func:`_installed`). Pure. ⚠️ Run it in a thread."""
-    old, new = with_levels(live, _stored_levels(was)), with_levels(after, _stored_levels(now))
-    revealed, lowered = raw_opened(old, new)
+    other apps can read and keep a copy of again (BRAIN-9f). They, ``revealed`` and ``more_roles``
+    compare with the versions *installed* too (:func:`_installed`): a member of an older install reads
+    less than one of the live version (``as_installed``, task 6901). The other lists need only the live
+    version. A level is on the row, and a table that the door refuses to an older install closes no
+    record and no chat. Pure. ⚠️ Run it in a thread."""
+    held, new = _stored_levels(was), with_levels(after, _stored_levels(now))
+    old = with_levels(live, held)
+    olds, gave = [old], [old]
+    for m in installed:
+        if (reads := as_installed(old, m)) not in olds:
+            olds.append(reads)
+        # Another app reads the exports of the installed version, by the same door (task 6927).
+        gave.append(reads and {**reads, "exports": m.get("exports")})
+    revealed = sorted({row for o in olds for row in raw_opened(o, new)[0]})
+    lowered = raw_opened(old, new)[1]
     # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
     labels = {o["name"]: o.get("label") or o["name"]
               for m in (after, live) for o in (m or {}).get("objects") or []}
     return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
                      "chat_readers": [list(r) for r in raw_chat_opened(old, new)],
-                     **app_exports.newly_open([old, *installed], new, history)},
-            "more_roles": _more_roles(old, new),
+                     **app_exports.newly_open(gave, new, history)},
+            "more_roles": [list(row) for row in sorted({r for o in olds for r in raw_more_roles(o, new)})],
             "closed_objects": closed_objects(old, new), "labels": labels}
 
 
@@ -554,7 +566,7 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                    tree: str | None, seen: int | None, deadline: float) -> None:
     """The whole restore, in one transaction. The lock order is the ``apps`` row, then
     the org, then the backup. *seen* is the live version that the owner read the opened fields
-    of (:func:`_restore_opens`). Only a publish changes a right or a level, so it is enough."""
+    of (:func:`_restore_opens`). An install that changes between the read and the press can add a line to the answer."""
     pid, via = backup.package_id, _agent_via(user) or None
     known, held = await _catalog(user), await _studio_held(user)
     async with _tenant_session() as db:

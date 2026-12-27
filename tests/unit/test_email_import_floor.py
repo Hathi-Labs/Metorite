@@ -1198,6 +1198,59 @@ def test_sync_floor_rolls_with_max_days() -> None:
         NOW - timedelta(days=MAX_WINDOW_DAYS))
 
 
+def test_the_days_of_an_open_import_count_from_the_choice() -> None:
+    """EM-T6g part A. ``NOW`` rolls, and the floor of an open import does not."""
+    chosen = NOW - timedelta(days=60)
+    start = chosen - timedelta(days=CEILING_DAYS)
+    row = SimpleNamespace(import_since=start, window_chosen_at=chosen,
+                          created_at=NOW - timedelta(days=900))
+    anchor = import_window.choice_anchor(row, NOW)
+    assert anchor == chosen
+
+    def floor(since, anchor):
+        return import_window.sync_floor(
+            since=None, import_since=since, now=NOW, anchor=anchor)
+
+    assert floor(start, anchor) == start
+    assert floor(start, None) == NOW - timedelta(days=CEILING_DAYS), "the sweep"
+    # The bound still binds: 180 days and the day of margin before the choice.
+    assert floor(start - timedelta(days=99), anchor) == start - timedelta(days=1)
+
+
+def test_the_day_of_the_choice() -> None:
+    day = NOW - timedelta(days=50)
+    old = NOW - timedelta(days=900)
+
+    def anchor(**cols):
+        return import_window.choice_anchor(SimpleNamespace(**cols), NOW)
+
+    assert anchor(import_since=old, window_chosen_at=None, created_at=day) == day
+    assert anchor(import_since=old, window_chosen_at=day, created_at=old) == day
+    # No choice, or no day: the floor rolls.
+    assert anchor(import_since=None, window_chosen_at=None, created_at=old) is None
+    assert anchor(import_since=None, window_chosen_at=day, created_at=old) is None
+    assert anchor(import_since=old) is None
+    # Never in the future.
+    assert anchor(import_since=old, window_chosen_at=NOW + timedelta(days=9)) == NOW
+    # A new range of an IMAP mailbox writes ``import_since`` only (task 5225).
+    # Its old day opens nothing, because the chosen start binds.
+    start = NOW - timedelta(days=CEILING_DAYS)
+    assert import_window.sync_floor(
+        since=None, import_since=start, now=NOW,
+        anchor=anchor(import_since=start, created_at=old)) == start
+
+
+def test_only_the_scheduler_gives_the_day_of_the_choice() -> None:
+    callers = {path.name for path in _email_sources()
+               if list(_calls(path, "choice_anchor"))}
+    assert callers == {"scheduler.py"}
+    # A caller that passes ``anchor`` opens its floor.
+    passers = {path.name for path in _email_sources()
+               for call in _calls(path, "sync_floor")
+               if any(kw.arg == "anchor" for kw in call.keywords)}
+    assert passers == {"scheduler.py", "imap.py"}
+
+
 def test_window_max_days_is_the_ceiling_while_hot_only_is_false(monkeypatch) -> None:
     _window_flags(monkeypatch, choice=True, hot=False)
     assert window_policy.window_max_days(_chosen(12)) == CEILING_DAYS
