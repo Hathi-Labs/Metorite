@@ -26,7 +26,7 @@ Gate: AGENT-SAFE. After SHARE-1a
 
 **What the cut covers.** The output of the trigger step is a copy of the payload. The graph that the run pinned names that step. When that graph cannot be read, the output of each step takes the cut.
 
-A later step can hold a copy too, because an output step can answer `{{trigger}}`. A copy that equals the payload takes the cut, at any depth. A live event over 8000 characters shows no preview, unless the payload hides nothing.
+A later step can hold a copy too, because an output step can answer `{{trigger}}`. A copy that equals the payload takes the cut, at any depth. The marks that `record_loss` adds to the stored payload after the run do not count. A live event over 8000 characters shows no preview, unless the payload hides nothing.
 
 **The stream.** It reads the run row before its first event, also for a live run. So a run of another org gets `run not found`.
 

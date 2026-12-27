@@ -1021,6 +1021,32 @@ def test_r8_a_run_again_copies_no_more_than_the_member_may_read(w) -> None:
     assert _read_run(w, _run_again(w, owners, E1), OWNER_A) == short
 
 
+@pytest.mark.parametrize("marks", [
+    ("not_started",), ("no_card_since",), ("not_started", "told_at", "no_card_since")])
+def test_r8_a_mark_on_the_stored_payload_does_not_open_its_copies(w, marks) -> None:
+    """``record_loss`` marks the payload after the run. The copies in the later steps have
+    no mark, and they take the cut all the same. In a copy of the owner they have one."""
+    from gateway.routes.workflows import record_loss
+
+    assert set(marks) <= record_loss.MARKS
+    payload = {**_FULL, "package_id": w.pkg.id}
+    short = {k: v for k, v in payload.items() if k not in ("record_id", "actor", "changed")}
+    run_id = _stored_run(w, payload, by="event:studio", link=w.pkg.id)
+    with w.admin_engine.begin() as conn:
+        conn.execute(text("UPDATE workflow_runs SET trigger_payload = trigger_payload || "
+                          "CAST(:m AS jsonb) WHERE id = CAST(:r AS uuid)"),
+                     {"m": json.dumps(dict.fromkeys(marks, "full")), "r": run_id})
+    for live in (False, True):
+        found = _read_all(w, run_id, E1, live=live)
+        assert _outputs(found) == (_steps(short), _steps(short))
+        assert _is_short(payload, found)
+    told = _by_chat(w, run_id, E1)
+    assert _is_short(payload, told) and "hidden" in told
+    again = _run_again(w, run_id, OWNER_A)
+    assert _is_short(payload, _read_all(w, again, E1))
+    assert _is_short(payload, _by_chat(w, again, E1))
+
+
 def test_r8_the_row_of_a_lost_change_names_the_record_to_the_owner_only(w) -> None:
     """``triggers._record_skip`` names the record of a change that got no run."""
     payload = {"source": "studio", "event_type": "studio.record.updated",

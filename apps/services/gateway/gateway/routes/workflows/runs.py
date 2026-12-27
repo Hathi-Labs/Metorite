@@ -28,7 +28,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from gateway.routes.workflows import conversation, human_step, triggers, unattended
+from gateway.routes.workflows import conversation, human_step, record_loss, triggers, unattended
 from gateway.routes.workflows.core import (
     MAX_RUN_STEPS,
     MAX_RUNS_PAGE,
@@ -264,11 +264,17 @@ def _short(value: Any) -> dict[str, Any]:
             **triggers.shared_payload(stored)}
 
 
+def _event_of(value: dict[str, Any]) -> dict[str, Any]:
+    """*value* with no mark of ``record_loss``. That module marks the stored payload
+    after the run, and a step output that copied the payload before has no mark."""
+    return {k: v for k, v in value.items() if k not in record_loss.MARKS}
+
+
 @dataclass(frozen=True)
 class _RunCut:
     """The cut of a Studio event run for a reader who does not own the app
     (SHARE-1e). *steps* holds the ids of the trigger steps, whose output is a
-    copy of *payload*, the stored one. ``None`` means that the graph is unknown,
+    copy of *payload*, the stored one with no mark (:func:`_event_of`). ``None`` means that the graph is unknown,
     and then the output of EACH step takes the cut. A piece of the payload in a
     later step, such as one id in a text, stays a gap of C8d."""
 
@@ -279,7 +285,7 @@ class _RunCut:
         """*value* with each copy that equals the payload cut, at any depth. An
         output step can answer ``{{trigger}}``. It changes nothing in place."""
         if isinstance(value, dict):
-            if value == self.payload:
+            if _event_of(value) == self.payload:
                 return _short(value)
             return {k: self.copies(v) for k, v in value.items()}
         return [self.copies(v) for v in value] if isinstance(value, list) else value
@@ -343,7 +349,7 @@ async def _cut_for(row: Any, reader: str) -> _RunCut | None:
     except Exception as exc:  # fail closed
         _log.warning("workflows.run_payload_check_failed", run_id=str(row.id),
                      error=type(exc).__name__)
-    return _RunCut(steps or None, stored)
+    return _RunCut(steps or None, _event_of(stored))
 
 
 def _reader(user: UserContext) -> str:
