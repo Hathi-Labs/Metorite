@@ -183,6 +183,7 @@ from customer_console.handlers import (
 from customer_console.image_sniff import sniff_image
 from customer_console.keys import (
     ENV_DISCOUNT,
+    MintedKey,
     is_discount_code,
     mint_key,
     split_key,
@@ -5880,6 +5881,153 @@ def placed_orgs(caller: ProvisionCaller) -> dict[str, Any]:
     }
 
 
+#: The one refusal of the deployment-key arm of ``POST /orgs/provision``.
+_SLUG_UNAVAILABLE = "slug unavailable"
+
+
+def _refuse_existing_org(
+    conn, req: ProvisionRequest, caller: Any, *,
+    org_id: str, state: str, deployment_id: str,
+) -> None:
+    """Refuse a provision of a slug that exists, or return (SGN-8, task 6621).
+
+    It runs before the first write, so a refusal leaves no row.
+
+    **Both arms** refuse an organization whose state is not
+    ``can_be_provisioned``: a ``cancelled`` or ``deleted`` customer has left,
+    and a create must not write a membership, a seat or a key for one.
+
+    **The operator arm** is cross-org staff BY DESIGN, so it names the cause.
+    Provisioning never MOVES a placement: a move is a separate operator act
+    (D46.6 item 4). And a create never ADDS an owner. Before SGN-8 a second
+    address became a co-owner in silence.
+
+    **The deployment-key arm** CREATES an org, it never JOINS one (WS-31 CP-2c
+    slice 1, R11). A per-box ``provision`` key is driven by a USER-supplied
+    slug from a signup form, so a second address must not become a co-owner of
+    a stranger's org. Its three causes collapse to ONE refusal that reveals
+    nothing: no placement, no owner, no state and no deployment. A split
+    answer is an existence oracle over the GLOBAL slug namespace, which
+    ``customer_console.md`` §5 forbids. An org with NO owner yet is not a
+    conflict, so the same ``owner_email`` may complete it after a crash.
+
+    ⚠️ Agent-proposed default (D16/D17 class), recorded in
+    ``customer_console.md`` CP-2c slice 1. The residual is that slug
+    AVAILABILITY stays observable at any signup door.
+    """
+    may_provision = capabilities_of(state).can_be_provisioned
+    placed_on = store.current_placement(conn, org_id=org_id)
+    placed_elsewhere = placed_on is not None and placed_on != deployment_id
+
+    if caller is not None:
+        if (
+            not may_provision
+            or placed_elsewhere
+            or store.org_owned_by_other(conn, org_id=org_id, owner_email=req.owner_email)
+        ):
+            raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE)
+        return
+
+    if not may_provision:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{req.slug!r} is {state!r}, and a create never opens a "
+                f"{state} organization again. Nothing was changed."
+            ),
+        )
+    if placed_elsewhere:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{req.slug!r} is already placed on another "
+                f"deployment; provisioning never moves a placement — "
+                f"moving it to {req.deployment_label!r} is a separate "
+                f"operator act (saas_multitenancy.md §11 MT-1j "
+                f"slice 4)"
+            ),
+        )
+    if store.org_has_only_other_owners(conn, org_id=org_id, owner_email=req.owner_email):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{req.slug!r} already has an owner, and this address is not one. "
+                "A create never adds an owner. Nothing was changed."
+            ),
+        )
+
+
+def _seat_the_owner(
+    conn, *, org_id: str, identity_id: str, state: str, operator_arm: bool
+) -> None:
+    """Give the new owner a seat through the ONE seat path (SGN-8).
+
+    :func:`_allocate_member_seat` asks ``decide_assignment``, so a full pool
+    refuses here as it does at a sign-in. Before SGN-8 this step called
+    ``try_assign_seat`` with no cap check. A ``removed`` or ``suspended``
+    membership takes no seat: an admin made that decision.
+
+    A 409 rolls the whole transaction back. The operator arm relays the payload
+    of the seat doors. The deployment-key arm gives its one bare refusal,
+    because its caller is a signup form.
+    """
+    if store.membership_status(conn, org_id=org_id, identity_id=identity_id) in (
+        "removed", "suspended",
+    ):
+        return
+    try:
+        _allocate_member_seat(
+            conn, org_id=org_id, identity_id=identity_id,
+            seats_locked=not capabilities_of(state).can_write_seats,
+        )
+    except HTTPException:
+        if operator_arm:
+            raise
+        raise HTTPException(status_code=409, detail=_SLUG_UNAVAILABLE) from None
+
+
+def _mint_missing_key(conn, *, org_id: str, actor: str) -> MintedKey | None:
+    """Mint the organization key when the org holds no LIVE one, else None.
+
+    ⚠️ The secret exists once, in the answer of the caller. The audit row
+    records the PREFIX under the act name of ``POST /keys``, never the token.
+    """
+    if store.has_live_key(conn, org_id=org_id):
+        return None
+    minted = mint_key()
+    store.issue_key(
+        conn,
+        org_id=org_id,
+        prefix=minted.prefix,
+        key_hash=minted.key_hash,
+        label="provisioned",
+        created_by="operator",
+    )
+    _audit(
+        conn,
+        org_id,
+        "key.issue",
+        {"prefix": minted.prefix, "label": "provisioned", "source": "provision"},
+        actor=actor,
+    )
+    return minted
+
+
+def _provision_answer(
+    org_id: str, slug: str, *, created: bool, minted: MintedKey | None
+) -> dict[str, Any]:
+    """The 200 body of both arms. ``created`` says if THIS call made the org.
+
+    ⚠️ **The key is shown once and never again.** Only the hash is stored, so
+    this is the only moment the secret exists anywhere. A re-provision answers
+    with no `key` at all rather than a second one.
+    """
+    body: dict[str, Any] = {"organization_id": org_id, "slug": slug, "created": created}
+    if minted is not None:
+        body["key"] = {"prefix": minted.prefix, "token": minted.token}
+    return body
+
+
 @app.post("/orgs/provision")
 def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) -> dict[str, Any]:
     """Create an organization, its owner and its Core seats. Idempotent.
@@ -5920,14 +6068,19 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
       is cross-org by design, so telling it what it asked about is not an
       existence oracle (``customer_console.md`` CP-9 clause 7 — "the contrast,
       not the precedent").
+    * **409** — the organization has left (``cancelled`` or ``deleted``), or it
+      has an owner and the typed address is not one, or its seats are full
+      (SGN-8, task 6621). Under the key each of these is the bare refusal below.
     * **409** — the organization is already placed on a *different*
       deployment. Provisioning never MOVES a placement (D46.6 item 4); a move
       is a separate operator act with its own semantics and its own ticket.
       **Both arms**, and it matters more under the key: the caller there is a
       box rather than a human who might notice a 200 that changed nothing.
 
-    Re-running against the SAME deployment is a no-op on the placement row —
-    ``moved_at`` is untouched — exactly like every other step here.
+    Re-running against the SAME deployment writes NOTHING when the organization
+    is complete and holds a live key (SGN-8): no audit row, no ``updated_at``
+    and no ``moved_at``. The body then says ``created: false``. An organization
+    that an earlier run left half made is completed.
 
     **The deployment-key arm CREATES an org, it never JOINS one** (WS-31 CP-2c
     slice 1 repair, R11). ``ensure_organization`` is idempotent on the slug, so
@@ -5995,6 +6148,33 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 )
             deployment_id = caller.deployment_id
 
+        # The staff member on the operator arm, "deployment" on self-serve.
+        # CP-12e: `auth._stash` put the operator identity on the request, and
+        # the deployment arm never sets one.
+        actor = "deployment" if caller is not None else request.state.staff.actor
+
+        # SGN-8 (task 6621): one create of a slug at a time. The second one
+        # reads what the first one committed, so it finds a complete org.
+        store.lock_org_provision(conn, slug=req.slug)
+        existing = store.org_for_provision(conn, slug=req.slug)
+        if existing is not None:
+            # Each refusal comes BEFORE the first write, so none leaves a row.
+            _refuse_existing_org(
+                conn, req, caller,
+                org_id=existing[0], state=existing[1], deployment_id=deployment_id,
+            )
+            if store.provision_is_complete(
+                conn, org_id=existing[0], slug=req.slug, deployment_id=deployment_id,
+                owner_email=req.owner_email, plan_slug=CORE_PLAN_SLUG,
+            ):
+                # A repeat writes nothing: no audit row, no `updated_at`. The
+                # one thing it may still owe is a live key (operator arm).
+                return _provision_answer(
+                    existing[0], req.slug, created=False,
+                    minted=None if caller is not None
+                    else _mint_missing_key(conn, org_id=existing[0], actor=actor),
+                )
+
         org_id = store.ensure_organization(
             conn,
             slug=req.slug,
@@ -6006,60 +6186,6 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # Placement lands before seats and membership: where an organization
         # lives is the most fundamental fact about it, and an org that has
         # seats but no placement is the shape this slice exists to remove.
-        placed_on = store.current_placement(conn, org_id=org_id)
-        placed_elsewhere = placed_on is not None and placed_on != deployment_id
-
-        if caller is None:
-            # ── Operator arm — UNCHANGED from slice 4. ──────────────────────
-            # Cross-org staff BY DESIGN, so it names the target back in the
-            # operator's own vocabulary. Provisioning never MOVES a placement;
-            # a move is a separate operator act with its own ticket (D46.6
-            # item 4). The operator is a human who might otherwise believe a
-            # 200 moved a customer, so the refusal is explicit and legible.
-            if placed_elsewhere:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"{req.slug!r} is already placed on another "
-                        f"deployment; provisioning never moves a placement — "
-                        f"moving it to {req.deployment_label!r} is a separate "
-                        f"operator act (saas_multitenancy.md §11 MT-1j "
-                        f"slice 4)"
-                    ),
-                )
-        else:
-            # ── Deployment-key arm — it CREATES an org, it never JOINS one. ──
-            # Two causes, ONE refusal that reveals NOTHING an oracle could read:
-            #   * the slug is placed on ANOTHER box (never move — inherited); or
-            #   * the slug already has an owner who is not this request's
-            #     `owner_email` (R11 — a per-box `provision` key is driven in
-            #     slice 2 by a USER-supplied slug from an unauthenticated signup
-            #     form, so making its caller a co-owner of a stranger's org must
-            #     be refused at THIS door, not the gateway).
-            # Both collapse to a bare 409 "slug unavailable": no placement, no
-            # owner, no deployment id, no label, no distinction between "taken
-            # here" / "taken elsewhere" / "owned by someone else". The old split
-            # (409 naming the box when placed elsewhere, a 200 that JOINED
-            # otherwise) was BOTH a hijack and an existence oracle over the
-            # GLOBAL slug namespace — the exact thing `customer_console.md` §5
-            # forbids ("never the existence of an organization this deployment
-            # does not serve"). Refused BEFORE any write (placement, membership,
-            # seat, audit), so the transaction rolls back having committed
-            # nothing.
-            #
-            # ⚠️ Agent-proposed default (D16/D17 class), recorded for owner
-            # ratification in `customer_console.md` CP-2c slice 1. Residual,
-            # flagged honestly there: slug AVAILABILITY stays observable at any
-            # signup-provision door because global-unique-slug is a hard
-            # constraint a form must report — this narrows the oracle to "slug
-            # taken: yes/no" and removes the placement/ownership discrimination;
-            # the residual is inherent, not closed here. The no-owner-yet resume
-            # case (org created, crash before membership) is NOT a conflict, so
-            # the same `owner_email` may complete it.
-            if placed_elsewhere or store.org_owned_by_other(
-                conn, org_id=org_id, owner_email=req.owner_email
-            ):
-                raise HTTPException(status_code=409, detail="slug unavailable")
         store.place_organization(conn, org_id=org_id, deployment_id=deployment_id)
 
         identity_id = store.ensure_identity(conn, email=req.owner_email)
@@ -6086,12 +6212,12 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             ),
             {"org": org_id, "identity": identity_id},
         )
-        store.try_assign_seat(
+        _seat_the_owner(
             conn,
             org_id=org_id,
-            plan_slug=CORE_PLAN_SLUG,
             identity_id=identity_id,
-            source="core",
+            state=_org_state(conn, org_id),
+            operator_arm=caller is None,
         )
         # The trial subscription. Without this row an org has seats and no
         # commercial state at all, and every billing surface has to invent a
@@ -6125,11 +6251,7 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 org_id=org_id,
                 # The SAME actor the `org.provision` row names below: a staff
                 # member on the operator arm, "deployment" on self-serve.
-                actor=(
-                    getattr(getattr(request, "state", None), "staff", None).actor
-                    if caller is None
-                    else "deployment"
-                ),
+                actor=actor,
                 # The one-grant-per-email limit keys on the verified owner.
                 owner_email=req.owner_email,
             )
@@ -6191,13 +6313,7 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
             # door, so `caller is None` means the operator arm ran —
             # and `auth._stash` put that arm's identity on the request.
-            # `getattr` rather than a bare attribute because the
-            # deployment arm never sets it.
-            actor=(
-                getattr(getattr(request, "state", None), "staff", None).actor
-                if caller is None
-                else "deployment"
-            ),
+            actor=actor,
         )
 
         # ── The organization key, minted HERE so nobody has to remember to ──
@@ -6231,40 +6347,14 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # seats (D-SEAT-4) — recorded as a handoff, not faked here.
         #
         # ⚠️ Idempotent on LIVE keys, because provisioning is re-run by design.
-        minted_token: str | None = None
-        minted_prefix: str | None = None
-        if caller is None and not store.has_live_key(conn, org_id=org_id):
-            minted = mint_key()
-            store.issue_key(
-                conn,
-                org_id=org_id,
-                prefix=minted.prefix,
-                key_hash=minted.key_hash,
-                label="provisioned",
-                created_by="operator",
-            )
-            minted_token, minted_prefix = minted.token, minted.prefix
-            # The SAME act name `POST /keys` writes, so the key trail is one
-            # story rather than two. The audit row records the PREFIX, never
-            # the token.
-            _audit(
-                conn,
-                org_id,
-                "key.issue",
-                {"prefix": minted.prefix, "label": "provisioned",
-                 "source": "provision"},
-                actor=getattr(
-                    getattr(request, "state", None), "staff", None
-                ).actor,
-            )
+        minted = (
+            None if caller is not None
+            else _mint_missing_key(conn, org_id=org_id, actor=actor)
+        )
 
-    body: dict[str, Any] = {"organization_id": org_id, "slug": req.slug}
-    if minted_token is not None:
-        # ⚠️ **Shown once and never again.** Only the hash is stored, so this
-        # is the only moment the secret exists anywhere. A re-provision answers
-        # with no `key` at all rather than a second one.
-        body["key"] = {"prefix": minted_prefix, "token": minted_token}
-    return body
+    return _provision_answer(
+        org_id, req.slug, created=existing is None, minted=minted
+    )
 
 
 #: The steps of taking a public form down (task 5900), and their audit actions.

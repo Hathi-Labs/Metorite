@@ -24,6 +24,8 @@
 #                                          (default acb-gateway), SINCE like 6h
 #   bash deploy/gcp/infra.sh sql TEMPLATE  one fixed read-only query
 #                                          (agent_run_timings, agent_run_summary)
+#   bash deploy/gcp/infra.sh report NAME   one fixed read-only report, counts and org ids
+#                                          only (signin_landing, task 6733)
 #   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
 #   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
@@ -104,6 +106,9 @@ AROH_OUTLOOK_CONNECT="${AROH_OUTLOOK_CONNECT:-}"
 # Public self-serve signup (task 6336): `on` renders SELF_SERVE_SIGNUP_ENABLED=true
 # for the workbench and the gateway.
 AROH_SELF_SIGNUP="${AROH_SELF_SIGNUP:-}"
+# The sign-in landing (task 6733): `on` renders SIGNIN_LANDING_ENABLED as true
+# for the workbench and the gateway. Unset is off.
+AROH_SIGNIN_LANDING="${AROH_SIGNIN_LANDING:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -153,6 +158,7 @@ case "$AROH_WA_LINK" in ""|on|off) ;; *) fail "AROH_WA_LINK must be on or off" ;
 case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must be on or off" ;; esac
 case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
+case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
 case "$AROH_CC_DEPLOYMENT_KEY" in ""|on|off) ;; *) fail "AROH_CC_DEPLOYMENT_KEY must be on or off" ;; esac
 case "$AROH_GMAIL_CONNECT" in ""|members|all) ;; *) fail "AROH_GMAIL_CONNECT must be members or all" ;; esac
 [ -z "$AROH_CC_ARM_ORG" ] || [[ "$AROH_CC_ARM_ORG" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
@@ -325,6 +331,8 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-outlook-connect=${AROH_OUTLOOK_CONNECT:-off}"
   # Public signup (task 6336). Always written: `off` clears an old `on`.
   m="$m,aroh-self-signup=${AROH_SELF_SIGNUP:-off}"
+  # The sign-in landing (task 6733). Always written: `off` clears an old `on`.
+  m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -1037,6 +1045,9 @@ ops() {
     sql)
       [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings, agent_run_summary, member_changes, router_steps or router_usage_summary"
       fields=",\"template\":\"$2\"" ;;
+    report)
+      [ "${2:-}" = signin_landing ] || fail "report NAME: signin_landing"
+      fields=",\"report\":\"$2\"" ;;
     restart)
       [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"
       fields=",\"unit\":\"$2\"" ;;
@@ -1076,7 +1087,8 @@ case "$cmd" in
   rollback) rollback ;;
   logs)     ops logs "${1:-}" "${2:-}" ;;
   sql)      ops sql "${1:-}" ;;
+  report)   ops report "${1:-}" ;;
   restart)  ops restart "${1:-}" ;;
   flags)    ops flags ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, report, restart or flags." ;;
 esac

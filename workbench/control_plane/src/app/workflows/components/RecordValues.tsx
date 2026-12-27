@@ -21,6 +21,7 @@ import type { Drafts } from "@/lib/studio/formModel";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
+  LINK_READERS,
   REMOVE_FIELD,
   activeSource,
   closedTarget,
@@ -28,12 +29,15 @@ import {
   emptyNote,
   focusLostList,
   gives,
+  linkKind,
+  linkNote,
   noPickerReason,
   offeredFields,
   otherStarts,
   pickNote,
   readSourceApps,
   sameSource,
+  sameWords,
   sourceName,
   sourceOf,
   sourceView,
@@ -163,6 +167,7 @@ export function useTakenValues(
   };
 
   const any = Object.keys(taken).length > 0;
+  const linked = shown.some((f) => taken[f.key] && !problems[f.key] && linkKind(f, ctx.rules));
   const lines = [
     noPickerReason(ctx.triggers),
     offersPicker && view?.problem ? `${view.problem} So each new value here is fixed.` : null,
@@ -172,7 +177,7 @@ export function useTakenValues(
       ? `Records of more than one kind start this workflow, and a step takes values from one of them: ${sourceName(view)}. To take them from another one, use fixed values first.`
       : "Records of more than one kind start this workflow. A step takes values from one of them.") : null,
   ].filter((l) => l !== null);
-  const warnings = any ? [whoReads(ctx.target, view && !view.problem ? view.app : undefined), otherStarts(ctx.triggers, active)].filter((l) => l !== null) : [];
+  const warnings = any ? [whoReads(ctx.target, view && !view.problem ? view.app : undefined) + (linked ? ` ${LINK_READERS}` : ""), otherStarts(ctx.triggers, active)].filter((l) => l !== null) : [];
 
   const header = (
     <div className="space-y-1.5" data-record-values="">
@@ -205,6 +210,11 @@ export function useTakenValues(
   const picker = (f: FieldSpec) => {
     const from = offers(f);
     if (from.length === 0) return null;
+    /** The list says before the choice what a link gives. */
+    const same = (o: (typeof from)[number]) => {
+      const words = sameWords(o.spec, ctx.rules);
+      return words && `T${words.slice(1)}. The card shows the name${o.spec?.many ? "s" : ""}.`;
+    };
     const twice = (label: string) => from.filter((o) => o.label === label).length > 1;
     const value = taken[f.key];
     return (
@@ -216,6 +226,7 @@ export function useTakenValues(
           { value: "", label: "Fixed value" },
           ...from.map((o) => ({
             value: o.key, label: o.label, group: view ? `From the ${sourceName(view)}` : undefined,
+            ...(same(o) ? { description: same(o)! } : {}),
             ...(twice(o.label) ? { hint: o.key } : {}),
           })),
         ]}
@@ -242,8 +253,8 @@ export function useTakenValues(
         </div>
       );
     }
-    const words = takenWords(one, viewOf(one.source));
-    const empty = problems[f.key] ? null : emptyNote(f, one, viewOf(one.source));
+    const words = takenWords(one, viewOf(one.source), f, ctx.rules);
+    const notes = problems[f.key] ? [] : [linkNote(f, ctx.rules), emptyNote(f, one, viewOf(one.source))].filter((n) => n !== null);
     return (
       <div className="space-y-1.5" data-taken-value="">
         <div id={id} role="group" tabIndex={-1} aria-label={`${labelOf(f)}: ${words.title}. ${words.from}`} aria-describedby={errorId}
@@ -251,7 +262,7 @@ export function useTakenValues(
           {words.title}
           {words.from && <span className="block text-[10px] text-muted-foreground">{words.from}</span>}
         </div>
-        {empty && <p className={NOTE}>{empty}</p>}
+        {notes.map((n) => <p key={n} className={NOTE}>{n}</p>)}
         {/* The list beside the label holds "Fixed value". The button stands only where there is no list. */}
         {offers(f).length === 0 && !(shut && ctx.into.verb === "update") && (
           <Button type="button" variant="secondary" size="sm" aria-label={`${shut ? "Leave out" : "Use a fixed value for"} ${labelOf(f)}`}

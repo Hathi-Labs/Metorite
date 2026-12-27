@@ -17,14 +17,14 @@ Task: 6885
 `app_exports.newly_open` is the one rule, for a publish, a prepared version and a restore. `_opens` of `routes/studio/backups.py` gives it the manifest that the restore writes, with the stored levels. So a field that is sensitive now is never named.
 
 - **A copy follows the door.** `copied` asks `CopyTerms.allows` with the history of the app (`packages_store.copy_history`). So it names no field while an older version still blocks each copy. It names each field of an entry that opens again. This closes point 3 of BRAIN-9e (task 6872) for a publish too.
-- **An older install.** A restore moves the installs of the org and of the groups. So `exported` and `copied` also compare with each version that they have now (`_installed`).
+- **An older install.** A restore moves the installs of the org and of the groups. So `exported` and `copied` also compare with each version that they have now (`_installed`), by the rule of the door. An install whose table has another `access` than the live one gives other apps nothing of it now (task 6927).
 
 ## Limits
 
-- The restore card of the chat (STU-MCP S5, lane `stu-mcp`) reads the same answer. It needs its own line for the two keys.
-- `revealed` and `lowered` of a restore still compare with the live version only (S3f). An org on an older version can get a role right back with no line. That is a task of lane `stu-mcp`.
+- The restore card of the chat (STU-MCP S5) reads the same answer. It has one line for each table (task 6900).
+- `revealed` and `more_roles` of a restore compare with the installed versions too (task 6901). `lowered`, `chat_readers` and `closed_objects` need only the live version, because a member of an older install never reads more than one of the live version.
 - The words name an export also while the flag is off, as BRAIN-9d does.
-- The audit row of a restore does not name an export, as the one of a publish does not. The version holds the manifest.
+- The audit row of a restore and of a publish names `exported` and `copied` (task 6900). A publish that changes only its exports has a row too.
 
 ## Done when
 

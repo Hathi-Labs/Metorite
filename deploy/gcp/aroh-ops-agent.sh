@@ -25,6 +25,8 @@
 #                           events and their numeric fields (ops_logs.py)
 #          sql TEMPLATE     one fixed read-only template of ops_sql/, as acb
 #                           (ops_sql.sh)
+#          report NAME      one fixed read-only report of the live release, as
+#                           acb: counts and org ids only (ops_report.sh)
 #
 # ⚠️ Project VIEWERS read the serial port and the guest attributes. So every
 # byte goes through redact(): no e-mail address, no token, no secret value.
@@ -181,10 +183,10 @@ run_req() {  # ID CMD SHA BACKUP
       done
       rc="${PIPESTATUS[0]}"
       rm -f "$copy" ;;
-    logs|sql|restart|flags)
+    logs|sql|restart|flags|report)
       # $3 and $4 are the checked slots of release_request.py: the seconds
-      # and the unit for logs, the template for sql, the unit for restart.
-      # Rows go to port 2 only. logs and sql end after OPS_TIMEOUT (rc 124).
+      # and the unit for logs, the template for sql, the name for report, the unit for restart.
+      # Rows go to port 2 only. logs, sql and report end after OPS_TIMEOUT (rc 124).
       case "$cmd" in
         logs)
           timeout "$OPS_TIMEOUT" "$JOURNALCTL" -u "$4.service" --since "@$(( $(date +%s) - $3 ))" -o cat --no-pager 2>/dev/null \
@@ -192,6 +194,9 @@ run_req() {  # ID CMD SHA BACKUP
           ps=("${PIPESTATUS[@]}"); rc=$(( ps[0] | ps[1] )) ;;
         sql)
           timeout "$OPS_TIMEOUT" bash "$LIB/ops_sql.sh" "$3" > "$RUN/ops.out"
+          rc=$? ;;
+        report)
+          timeout "$OPS_TIMEOUT" bash "$LIB/ops_report.sh" "$3" > "$RUN/ops.out"
           rc=$? ;;
         restart)
           do_restart "$3" > "$RUN/ops.out" 2>&1

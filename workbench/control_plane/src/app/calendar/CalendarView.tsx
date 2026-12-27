@@ -808,7 +808,7 @@ export function CalendarView() {
       id: "reconnect",
       text: signIn.error ?? ended.text,
       action: direct
-        ? { label: "Reconnect", onClick: () => void signIn.connect(direct) }
+        ? { label: "Reconnect", onClick: () => void signIn.connect(direct, undefined, true) }
         : {
             label: "Open settings",
             onClick: () => {

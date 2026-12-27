@@ -39,7 +39,9 @@ export function useDataBackups(pkg: string) {
   return { list, load, shown, fresh };
 }
 
-type Asked = { act: "restore" | "delete"; row: DataBackup; key: string };
+type Asked = { act: "restore" | "delete"; row: DataBackup; key: string;
+  /** A press with this key got no result, so its job may run or be done. */
+  ran?: boolean };
 
 export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, load, onRestored }: {
   open: boolean; phone: boolean; onClose: () => void; pkg: string;
@@ -106,7 +108,7 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
       await load();
       return;
     }
-    const end = await restoreBackup(pkg, press, asked.key, { signal: run.signal });
+    const end = await restoreBackup(pkg, press, asked.key, { signal: run.signal, ran: asked.ran });
     if (run.signal.aborted) return;
     setBusy(false);
     if (end.kind === "done") {
@@ -119,10 +121,14 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
     setProblem({ message: end.message, lines: end.kind === "refused" ? end.problems : [] });
     // The refused job is over, so the next press starts a new one.
     if (end.kind === "refused") {
-      setAsked({ ...asked, key: crypto.randomUUID() });
+      setAsked({ ...asked, key: crypto.randomUUID(), ran: false });
       // The app can differ now, so the box reads the change again.
       void check(asked.row, true);
       // A refusal can keep the backup, so its expiry changes.
+      await load();
+    } else {
+      // The key stays. The list shows the copy that the restore made first, when it ran.
+      setAsked({ ...asked, ran: true });
       await load();
     }
   }
@@ -174,6 +180,11 @@ export default function BackupsSheet({ open, phone, onClose, pkg, dirty, list, l
         defaultFocus="cancel" busy={busy} confirmDisabled={checking}
         onCancel={() => { if (!busy) close(); }} onConfirm={() => { void confirm(); }}>
         {checking ? <p role="status" className="text-xs text-muted-foreground">Checking what this restore opens.</p> : null}
+        {restore && change && change.ends.length > 0 ? (
+          <ul aria-label="What the undo does not bring back" className="max-h-40 space-y-1 overflow-y-auto text-xs text-foreground" data-restore-ends>
+            {change.ends.map((line) => <li key={line} className="break-words">{line}</li>)}
+          </ul>
+        ) : null}
         {restore && change && change.opens.length + change.closes.length > 0 ? (
           <section aria-label="Who sees what after this restore" className="text-xs text-foreground" data-restore-opens>
             <h3 className="mb-1 font-medium">Who sees what after this restore</h3>

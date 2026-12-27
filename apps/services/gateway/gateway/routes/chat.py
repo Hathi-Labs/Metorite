@@ -2196,6 +2196,69 @@ async def hidden_reply_chats(session_ids: list[str], user: UserContext) -> set[s
         return set(session_ids)
 
 
+def _reply_labels(session_id: str, organization_id: str | None) -> list[dict[str, Any]]:
+    """The label of each reply of the chat that has one of ``v`` 2."""
+    from acb_graph import tenant_session  # noqa: PLC0415
+    from sqlalchemy import text  # noqa: PLC0415
+
+    with tenant_session(organization_id) as s:
+        return [r.authority for r in s.execute(text(
+            "SELECT DISTINCT authority FROM chat_message WHERE session_id = :sid "
+            "AND authority->>'v' = '2'"), {"sid": session_id}).fetchall()]
+
+
+#: Read by the member, and matched in ``runErrors.ts`` (``hiddenReply``).
+HIDDEN_REPLY_REFUSAL = (
+    "This chat holds a reply that a person in it may not read, so no agent runs "
+    "in it. Start a new chat."
+)
+
+
+async def refuse_if_a_reply_is_hidden(
+    session_id: str | None, user: UserContext,
+) -> dict[str, Any] | None:
+    """Refuse a run in a chat with a reply that one of its people may not read.
+
+    Task 6875. Everybody in the chat reads the answer of a run. The reply is in
+    the history, and what it made is in the files, the memory of the room and
+    the parked cards. A run could repeat each of these, so no run starts. A
+    reply counts as readable when everybody who is there now was in its run, or
+    when the access that they all hold covers its label. So a person who is alone
+    in the chat and was not in the run needs that access too. Nothing is refused
+    while :func:`reply_label_on` is off. A fault answers 503. A labelled row
+    with no text counts too, because its run could make files.
+
+    Returns the label for the reply of the run that starts now, from the SAME
+    read of the people. So a person who joins after the check is not in it.
+    None in a chat of one, and while the flag is off.
+    Fence: ``tests/unit/test_room_hidden_reply_r8.py``.
+    """
+    if not session_id or not reply_label_on(user.organization_id):
+        return None
+    try:
+        labels = await asyncio.to_thread(_reply_labels, session_id, user.organization_id)
+        from acb_auth import resolve_session_access
+
+        from gateway.chat_fold import label_for
+
+        folded, members = await resolve_session_access(
+            session_id, user.email or "", strict=True)
+        here = {m.strip().lower() for m in members}
+        hidden = any(
+            not here <= set(label.get("members") or [])
+            and _label_gap(label, "", None, folded, True) for label in labels)
+    except Exception as exc:  # the class only
+        _log.warning("chat.hidden_reply_read_failed", error_type=type(exc).__name__)
+        raise HTTPException(
+            status_code=503, headers={"Retry-After": "2"},
+            detail="We could not check who may read this chat just now. "
+                   "Please try again in a moment.",
+        ) from None
+    if hidden:
+        raise HTTPException(status_code=403, detail=HIDDEN_REPLY_REFUSAL)
+    return label_for(folded, members)
+
+
 async def _held_permissions(
     user: UserContext, room: RoomAccess,
 ) -> frozenset[str] | None:
