@@ -2016,12 +2016,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const dates = line.day ? { dueAt: dueInstantForDay(line.day), isHardDate: true } : undefined;
     const body = filingBody(line);
     if (!title) return false;
+    // A task that no organize request files says its log word at the capture.
+    const said = { ...dates, filed: line.filed };
     if (!project) {
-      get().capture(title, attachments, dates);
+      get().capture(title, attachments, said);
       return false;
     }
     if (!body || get().backend !== "live") {
-      await get().captureTo(title, project, attachments, dates);
+      await get().captureTo(title, project, attachments, said);
       return false;
     }
     let server: MyTask;

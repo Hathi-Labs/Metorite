@@ -294,6 +294,8 @@ export interface CaptureDates {
   /** a deadline (ISO); pairs with isHardDate so it shows on the Calendar. */
   dueAt?: string;
   isHardDate?: boolean;
+  /** PF-3 — what the member did with the guess of a capture line. The gateway logs it. */
+  filed?: import("./captureLine").Filed;
 }
 
 export async function apiCapture(
@@ -572,6 +574,8 @@ export interface OrganizeBody {
   custom_fields?: Record<string, unknown>;
   /** D-PM-38 decision 4 (S5) — a promote takes the task's subtasks along. */
   include_subtasks?: boolean;
+  /** PF-3 — see `CaptureDates.filed`. */
+  filed?: import("./captureLine").Filed;
 }
 
 export async function apiOrganize(id: string, body: OrganizeBody): Promise<MyTask> {

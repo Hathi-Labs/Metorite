@@ -12,6 +12,7 @@ import {
   GUESS_LIMIT_MS,
   GUESS_WAIT_MS,
   askGuess,
+  dayChoices,
   dayInWords,
   dayLabel,
   filingBody,
@@ -60,6 +61,19 @@ describe("where the task goes", () => {
     expect(line({ guess: g, pick: { project: ops } }).project).toEqual(ops);
     expect(line({ guess: g, hash: { ...HR, kind: "project" }, pick: { project: null } })).toMatchObject({ project: null, offers: [] });
     expect(line({ guess: g, hash: { ...HR, kind: "project" } }).project?.id).toBe("p3");
+  });
+
+  it("the log word says what the member did with a strong guess", () => {
+    const g = { text: "fix the site", answer: guess() };
+    const ops = { ...OPS, kind: "project" as const };
+    expect(line({ guess: g }).filed).toBe("kept");
+    expect(line({ guess: g, pick: { project: { ...SITE, kind: "project" } } }).filed).toBe("kept");
+    expect(line({ guess: g, pick: { project: ops } }).filed).toBe("changed");
+    expect(line({ guess: g, pick: { project: null } }).filed).toBe("changed");
+    // The text changed after the pick, so the guess is gone. The pick still counts.
+    expect(line({ pick: { project: ops, overruled: true } }).filed).toBe("changed");
+    expect(line({ pick: { project: ops } }).filed).toBe("none");
+    expect(line({ guess: { text: "fix the site", answer: guess({ strength: "weak" }) } }).filed).toBe("none");
   });
 
   it("the guess reads 500 characters", () => {
@@ -153,6 +167,11 @@ describe("the date", () => {
   it.each(["every Monday", "last Friday", "the Monday.com export", "move Friday to Monday", "Sundays", "no date"])(
     "%s names no day", (text) => expect(dayInWords(text, NOW)).toBeNull());
 
+  it("offers each day once, also on a Sunday", () => {
+    expect(dayChoices(NOW).map((c) => [c.label, c.day])).toEqual([["Today", "2026-12-30"], ["Tomorrow", "2026-12-31"], ["Next week", "2027-01-04"]]);
+    expect(dayChoices(new Date(2026, 11, 27)).map((c) => c.label)).toEqual(["Today", "Tomorrow"]);
+  });
+
   it("a pick wins over the words, also a pick of no date", () => {
     expect(line({ title: "ship it today" }).day).toBe("2026-12-30");
     expect(line({ title: "ship it today", pick: { day: null } }).day).toBeNull();
@@ -165,9 +184,9 @@ describe("the request and its words", () => {
   const at = { project: { ...SITE, kind: "project" as const } };
 
   it("my task is Next, and a task for another person is Waiting (D274)", () => {
-    expect(filingBody(line({ pick: at }))).toEqual({ kind: "next", next_action: "fix the site", project_id: "p1" });
+    expect(filingBody(line({ pick: at }))).toEqual({ kind: "next", next_action: "fix the site", project_id: "p1", filed: "none" });
     expect(filingBody(line({ pick: { ...at, person: RAVI, day: "2027-01-01" } }))).toEqual({
-      kind: "delegate", next_action: "fix the site", project_id: "p1",
+      kind: "delegate", next_action: "fix the site", project_id: "p1", filed: "none",
       due_at: dueInstantForDay("2027-01-01"), assignee: { name: "Ravi Kumar", email: "ravi@x.test" },
     });
   });

@@ -156,7 +156,9 @@ export function useCaptureLine({ text, setText }: {
     setOpen,
     hashQuery,
     setPick: (patch) => {
-      setPickState((p) => ({ ...p, ...patch }));
+      const strong = guess?.text === asked && guess.answer.strength === "strong" ? guess.answer.project?.id : undefined;
+      const overruled = patch.project !== undefined && strong !== undefined && patch.project?.id !== strong;
+      setPickState((p) => ({ ...p, ...patch, ...(overruled ? { overruled } : {}) }));
       // A pick made while `#…` is typed takes the fragment out of the title.
       if (patch.project !== undefined && hashQuery !== null) setText(stripOpenHash(text));
       setPart(null);

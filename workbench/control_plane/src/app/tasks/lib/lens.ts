@@ -691,7 +691,7 @@ export async function lensCapture(
   title: string,
   notes?: string,
   attachments?: TaskAttachment[],
-  dates?: { deferUntil?: string; dueAt?: string; isHardDate?: boolean },
+  dates?: import("./api").CaptureDates,
 ): Promise<MyTask> {
   // A pasted link has no row of its own under one store (`pm_task_attachments`
   // is the FILE registry), so it rides in the notes — which is where "keep it
@@ -707,6 +707,7 @@ export async function lensCapture(
     title,
     notes: body || null,
     due_at: dates?.dueAt ?? null,
+    ...(dates?.filed ? { filed: dates.filed } : {}),
   });
   const id = String(created.id ?? "");
   const overlay: Record<string, unknown> = {};

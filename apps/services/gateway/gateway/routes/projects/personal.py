@@ -40,7 +40,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
@@ -221,6 +221,18 @@ class PersonalIn(BaseModel):
     focus_on: str | None = None
 
 
+#: PF-3 (`one_projects_app.md` §9f.5 item 7). What the member did with the guess
+#: of a capture line: kept it, changed it, or had no strong guess. It is a count
+#: for the flip of `PLAIN_FLOW_ORGS`. It goes to the log and to no table.
+Filed = Literal["kept", "changed", "none"]
+
+
+def _log_filing(filed: str | None) -> None:
+    """One line for each task that a capture line made. It holds no text."""
+    if filed:
+        _log.info("projects.filing", guess=filed)
+
+
 class CaptureIn(BaseModel):
     title: str
     next_action: str | None = None
@@ -238,6 +250,8 @@ class CaptureIn(BaseModel):
     #: task (D52-D54), so "block 8:30 to 10:30" is a capture with a block.
     scheduled_start: str | None = None
     scheduled_end: str | None = None
+    #: PF-3 — see :data:`Filed`. A capture that stays in To sort sends it.
+    filed: Filed | None = None
 
 
 #: How many captures one batch request may carry. The Tasks app's multi-line
@@ -295,6 +309,8 @@ class OrganizeIn(BaseModel):
     #: move seam (`MoveTask.include_subtasks`). FALSE by default, so the chat
     #: tool's organize and every old caller move one task.
     include_subtasks: bool = False
+    #: PF-3 — see :data:`Filed`. Only the capture line sends it.
+    filed: Filed | None = None
 
 
 #: A clarify `kind` → the overlay disposition it states. The vocabulary
@@ -725,6 +741,7 @@ async def capture(
                 "source": acting_task_source(user, "manual"),
             }, overlay)
         result = await task_row(db, await resolve_visibility(db, user), task)
+    _log_filing(payload.filed)
     # WS-57 TR-5 — the captured title and notes, after the commit.
     await link_from_text(user, [(str(task.id), [(title, False, None), (payload.notes, True, None)])])
     return result
@@ -3483,6 +3500,7 @@ async def organize_my_task(
         if members_added:
             # PJM-4 (rule 10): the client says who joined the project.
             result["members_added"] = members_added
+    _log_filing(payload.filed)
     queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
     # way `POST /tasks/{id}/move` does. Automations bound to "Task moved"

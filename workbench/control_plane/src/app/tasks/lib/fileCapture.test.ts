@@ -33,7 +33,7 @@ const task = (over: Partial<MyTask> = {}): MyTask => ({
 });
 const line = (over: Partial<CaptureLineState> = {}): CaptureLineState => ({
   title: "Fix the site", project: { id: "p1", name: "Website redesign", kind: "project" }, offers: [],
-  person: null, day: null, waitingPerson: null, ...over,
+  person: null, day: null, waitingPerson: null, filed: "kept", ...over,
 });
 const store = () => useTaskStore.getState();
 const ids = () => store().items.map((i) => i.id);
@@ -63,7 +63,7 @@ describe("fileCapture", () => {
     await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
     expect(apiOrganize).toHaveBeenCalledTimes(1);
     expect(apiOrganize).toHaveBeenCalledWith("t1", {
-      kind: "next", next_action: "Fix the site", project_id: "p1", due_at: dueInstantForDay("2027-01-04"),
+      kind: "next", next_action: "Fix the site", project_id: "p1", filed: "kept", due_at: dueInstantForDay("2027-01-04"),
     });
     expect(apiMoveTask).not.toHaveBeenCalled();
     expect(store().items[0].disposition).toBe("NEXT");
@@ -105,10 +105,10 @@ describe("fileCapture", () => {
   });
 
   it("no project is a plain capture with its date, and an Area is a move in my tree", async () => {
-    expect(await store().fileCapture(line({ project: null, day: "2027-01-04" }))).toBe(false);
+    expect(await store().fileCapture(line({ project: null, day: "2027-01-04", filed: "changed" }))).toBe(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(apiCapture).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(apiCapture).mock.calls[0]).toContainEqual({ dueAt: dueInstantForDay("2027-01-04"), isHardDate: true });
+    expect(vi.mocked(apiCapture).mock.calls[0]).toContainEqual({ dueAt: dueInstantForDay("2027-01-04"), isHardDate: true, filed: "changed" });
     expect(projectsApi.previewMove).not.toHaveBeenCalled();
     vi.mocked(apiMoveTask).mockResolvedValue(undefined as never);
     await store().fileCapture(line({ project: { id: "a1", name: "Home", kind: "area" } }));

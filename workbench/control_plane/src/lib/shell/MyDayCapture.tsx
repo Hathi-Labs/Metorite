@@ -216,7 +216,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
               else void file();
             }}
             placeholder="Capture a task, a note or a reminder…"
-            aria-label={`Capture on My Day to ${VIEW_TITLES.inbox}`}
+            aria-label={goes.on ? "Capture on My Day" : `Capture on My Day to ${VIEW_TITLES.inbox}`}
             aria-describedby="my-day-capture-hint"
             enterKeyHint="send"
             className="w-full"
@@ -246,7 +246,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
         <CaptureLine control={goes} onDone={() => boxRef.current?.querySelector("input")?.focus()} className="mt-1.5" />
       ) : null}
       <p id="my-day-capture-hint" className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground sm:block">
-        ↵ adds it{goes.on ? "" : ` to ${VIEW_TITLES.inbox}`} · ⇧↵ splits it with AI · a time such as “at 3 pm” also sets a reminder
+        {goes.on ? (value.trim() ? "" : "↵ adds it · ") : `↵ adds it to ${VIEW_TITLES.inbox} · `}⇧↵ splits it with AI · a time such as “at 3 pm” also sets a reminder
       </p>
       {error ? (
         <p role="alert" className="mt-1.5 px-1 text-xs text-destructive">

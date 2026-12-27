@@ -138,12 +138,13 @@ export function dayLabel(day: string, now: Date): string {
   });
 }
 
-/** The days that the date part offers. */
+/** The days that the date part offers. On a Sunday, "Next week" is tomorrow, so it does not show twice. */
 export function dayChoices(now: Date): { label: string; day: string }[] {
+  const toMonday = (8 - now.getDay()) % 7 || 7;
   return [
     { label: "Today", day: dayOf(now, 0) },
     { label: "Tomorrow", day: dayOf(now, 1) },
-    { label: "Next week", day: dayOf(now, (8 - now.getDay()) % 7 || 7) },
+    ...(toMonday > 1 ? [{ label: "Next week", day: dayOf(now, toMonday) }] : []),
   ];
 }
 
@@ -185,7 +186,12 @@ export interface LinePick {
   project?: CaptureDestination | null;
   person?: LinePerson | null;
   day?: string | null;
+  /** The pick took the place of a strong guess. It stays true when the text changes later. */
+  overruled?: boolean;
 }
+
+/** What the member did with the guess, for the log (§9f.5 item 7). */
+export type Filed = "kept" | "changed" | "none";
 
 export interface CaptureLineState {
   /** The title that Enter saves, with a `#` token taken out. */
@@ -200,6 +206,7 @@ export interface CaptureLineState {
   day: string | null;
   /** A named person who has no effect, because the task goes to no company project. */
   waitingPerson: LinePerson | null;
+  filed: Filed;
 }
 
 export interface LineInput {
@@ -240,6 +247,7 @@ export function lineOf(input: LineInput): CaptureLineState {
     person: shared ? someone : null,
     day: pick.day !== undefined ? pick.day : dayInWords(input.title, input.now),
     waitingPerson: shared ? null : someone,
+    filed: guessed && project?.id === guessed.id ? "kept" : guessed || pick.overruled ? "changed" : "none",
   };
 }
 
@@ -255,6 +263,7 @@ export function filingBody(line: CaptureLineState): OrganizeBody | null {
     kind: line.person ? "delegate" : "next",
     next_action: line.title,
     project_id: line.project.id,
+    filed: line.filed,
     ...(line.day ? { due_at: dueInstantForDay(line.day) } : {}),
     ...(line.person ? { assignee: { name: line.person.name, email: line.person.email } } : {}),
   };
