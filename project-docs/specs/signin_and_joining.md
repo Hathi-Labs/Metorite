@@ -369,6 +369,9 @@ waits for the person who decides (§7).
 - Each org that the Console would refuse.
 - The Console state and the end of the trial of each org, for the banner.
 
+On Aroh, `infra.sh report signin_landing` runs it with `--counts`: counts for
+each org id, and no address (`deploy/gcp/RELEASE.md` §11, task 6733).
+
 The report stops on an app box, because the resolve takes no seat there. Before
 the first flip on a box, Ishaan reads the report. He decides for each line, for
 example more seats for a company. No slice changes those companies. The flip

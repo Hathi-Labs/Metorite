@@ -24,6 +24,8 @@
 #                                          (default acb-gateway), SINCE like 6h
 #   bash deploy/gcp/infra.sh sql TEMPLATE  one fixed read-only query
 #                                          (agent_run_timings, agent_run_summary)
+#   bash deploy/gcp/infra.sh report NAME   one fixed read-only report, counts and org ids
+#                                          only (signin_landing, task 6733)
 #   bash deploy/gcp/infra.sh restart UNIT  restart one live acb-* unit, then wait for its health
 #   bash deploy/gcp/infra.sh flags         the flag NAMES of the app .env, on or off (never a value)
 #   bash deploy/gcp/infra.sh psc           make the PSC endpoint of the Cloud SQL instance
@@ -1037,6 +1039,9 @@ ops() {
     sql)
       [[ "${2:-}" =~ ^[a-z_]{1,64}$ ]] || fail "sql TEMPLATE: agent_run_timings, agent_run_summary, member_changes, router_steps or router_usage_summary"
       fields=",\"template\":\"$2\"" ;;
+    report)
+      [ "${2:-}" = signin_landing ] || fail "report NAME: signin_landing"
+      fields=",\"report\":\"$2\"" ;;
     restart)
       [[ "${2:-}" =~ ^(acb|acb-[a-z-]+)$ ]] || fail "restart UNIT: acb or an acb-* unit, such as acb-gateway"
       fields=",\"unit\":\"$2\"" ;;
@@ -1076,7 +1081,8 @@ case "$cmd" in
   rollback) rollback ;;
   logs)     ops logs "${1:-}" "${2:-}" ;;
   sql)      ops sql "${1:-}" ;;
+  report)   ops report "${1:-}" ;;
   restart)  ops restart "${1:-}" ;;
   flags)    ops flags ;;
-  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, restart or flags." ;;
+  *) fail "unknown command '$cmd'. Use plan, check, apply, secrets, github-app, dbuser, psc, vm, configure, status, redeploy, release, rollback, logs, sql, report, restart or flags." ;;
 esac
