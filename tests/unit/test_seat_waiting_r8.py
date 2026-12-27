@@ -52,7 +52,7 @@ from tests.unit.test_signin_landing_r8 import (  # noqa: F401
 
 _CC_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 _CC_GATE = pytest.mark.skipif(
-    not _CC_URL, reason="R8: CUSTOMER_CONSOLE_DATABASE_URL unset. A skip here is not a pass.")
+    not _CC_URL, reason="CUSTOMER_CONSOLE_DATABASE_URL unset. R8 needs a real Console. A skip is not a pass.")
 
 CARD = {"admit": False, "code": "seat-waiting", "source": "console-seat-cap",
         "signup_eligible": False, "landing": "refused"}
@@ -95,6 +95,28 @@ def test_a_flag_that_cannot_be_read_is_off(monkeypatch) -> None:
     (409, {}, False), (403, {"detail": {"reason": "seat_cap_exceeded"}}, False)])
 def test_only_the_nested_reason_of_a_409_is_the_cap(status, body, cap) -> None:
     assert _is_seat_cap(status, body) is cap
+
+
+class _Statements:
+    """A session that counts the statements that it gets."""
+
+    def __init__(self) -> None:
+        self.ran: list[str] = []
+
+    async def execute(self, statement, params=None):
+        self.ran.append(str(statement))
+
+
+@pytest.mark.parametrize(("raw", "ran"), [("", 0), ("b-2", 0), ("a-1", 1), ("*", 1)])
+async def test_the_drop_runs_no_statement_with_the_flag_off(monkeypatch, raw, ran) -> None:
+    monkeypatch.setenv("SEAT_WAITING_ORGS", raw)
+    get_settings.cache_clear()
+    db = _Statements()
+    try:
+        await seat_waiting.drop_waiting(db, org_id="a-1", user_id="u-1")
+    finally:
+        get_settings.cache_clear()
+    assert len(db.ran) == ran
 
 
 # ── The world ───────────────────────────────────────────────────────────────
@@ -310,6 +332,26 @@ async def test_a_failed_clear_never_refuses(seats, monkeypatch) -> None:
     assert (await seats.land(email))["landing"] == "open"
 
 
+@_DB_GATE
+async def test_a_failed_promotion_keeps_the_row(seats, monkeypatch) -> None:
+    """The person got a seat and is still not in, so the clear must not run."""
+    email = seats.person("invited")
+    seats.console.is_at_cap()
+    await seats.land(email)
+    seats.console.answers(_answer(SLUG_A))
+
+    async def promotes_nobody(**_kw) -> None:
+        return None
+
+    with monkeypatch.context() as m:
+        m.setattr(landing_mod, "promote_invited_member", promotes_nobody)
+        out = await seats.land(email)
+    assert (out["admit"], out["source"]) == (False, "promotion-failed")
+    assert (seats.status(email), len(_rows(seats, email))) == ("invited", 1)
+    assert (await seats.land(email))["landing"] == "open"
+    assert _rows(seats, email) == []
+
+
 @pytest.fixture
 def quiet(monkeypatch):
     """The hops of a status change that leave Postgres, and the rule that keeps
@@ -436,6 +478,15 @@ async def test_one_company_never_sees_who_waits_in_another(seats) -> None:
                       {"b": seats.org_b})
     finally:
         eng.dispose()
+
+
+@_DB_GATE
+def test_the_table_has_rls_enabled_and_forced(seats) -> None:
+    """The live catalog, after the ladder and the generated policies."""
+    with seats.ns.admin_engine.connect() as c:
+        assert c.execute(text(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+            "WHERE oid = 'seat_waiting'::regclass")).one() == (True, True)
 
 
 @_DB_GATE
