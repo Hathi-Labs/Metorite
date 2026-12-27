@@ -28,8 +28,11 @@ them. EQUAL means that the push did not finish.
 - ⚠️ A write of a transaction that began BEFORE the act and commits after it has
   an older time. The columns then read as a push that is whole: they judge a
   sync that started before that time, and no later one.
-- An automated write that keeps a Done is no new status, so an act that is
-  still open goes on (:func:`carry_sql`). A whole act ends there.
+- An automated write (a rule, the reply job, the backfill) moves an act that is
+  still open to its own time (:func:`carry_sql`). It can keep a Done, or write a
+  new status: the old label can still be at the mail server in both cases. A
+  whole act ends there. The label learner ends an open act too, and it repairs
+  the mail server itself (:func:`may_wear`).
 - ``labels_act_at`` is the time of the act (:func:`act_time_sql`). That write
   moves ``classified_at``, and the app must still know which mail came after the
   act. It counts only while the other two do.
@@ -219,39 +222,58 @@ async def before_act(
 def act_time_sql(s: str) -> str:
     """The time of the act of the status row *s* (task 6797): the mails that came
     after it wear no label that the act replaced. It counts while the act does.
-    ``classified_at`` is the time of the last WRITE, and a write that keeps a Done
-    moves it. NULL is an act from before the column, and then the two are one.
+    ``classified_at`` is the time of the last WRITE, and an automated write over an
+    open act moves it (:func:`carry_sql`). NULL is an act from before the column,
+    and then the two are one.
 
-    Only a Done is kept, so the column counts only on a Done. An older version of
-    the code writes an act and leaves the column: for each other status, that old
-    time then says nothing. ⚠️ For a Done nothing stored tells the two apart, so
-    the flag goes off before a rollback to such a version (§6.6)."""
-    return (f"CASE WHEN {s}.status = 'DONE' "
-            f"AND {s}.labels_pushed_at >= {s}.classified_at "
+    An older version of the code writes an act and leaves the column. ⚠️ Nothing
+    stored tells that act from one that a job carried, so the flag goes off
+    before a rollback to such a version (§6.6)."""
+    return (f"CASE WHEN {s}.labels_pushed_at >= {s}.classified_at "
             f"THEN COALESCE({s}.labels_act_at, {s}.classified_at) "
             f"ELSE {s}.classified_at END")
 
 
-def carry_sql(classified_expr: str) -> str:
-    """The SET clause of the status upsert of an automated write that may KEEP
-    a Done (``preserve_done``). Empty with the flag off.
+def carry_sql(status_expr: str, classified_expr: str) -> str:
+    """The SET clause of the status upsert of an automated write (the rules, the
+    backfill, the reply job). Empty with the flag off. *status_expr* and
+    *classified_expr* are what the statement stores.
 
-    That write is no new status. When it sets a new ``classified_at``
-    (*classified_expr*), that would end the act. So an act that is still open
+    The write sets a new ``classified_at``, and that would end the act. While the
+    act is open, the mail server can still show a label that it replaced, and no
+    sync may learn that label over the new status. So an act that is still open
     takes the same time in the same statement, and it stays open. It does not
     name ``labels_act_at``, so that is still the time of the act.
+
+    - A write that keeps the Done of the act changes the time only.
+    - A new status (task 6905) takes its own label out of the list, and "Follow-up"
+      when the thread waits for a reply, as :func:`before_act` does. When no label
+      is left, the act ends. The label step of the job then repairs the mail
+      server and closes it (``label_settle.push_carried``), or a later sweep does.
 
     A WHOLE act ends. The end of its push would be older than the new time, and
     a made-up later one would hide a label that the member set in the mail
     client since then. The cost: a sync that started before the end of the
-    push, and that stores after this write, still undoes the Done."""
+    push, and that stores after this write, still undoes the status."""
     if not stale_label_on():
         return ""
+    from gateway.routes.email.automation import mark_done
+
     s = "email_thread_status"
-    return (f",\n             labels_pushed_at = CASE WHEN {s}.status = 'DONE' "
-            f"AND EXCLUDED.status <> 'NEEDS_REPLY' "
-            f"AND {s}.labels_pushed_at = {s}.classified_at "
-            f"THEN {classified_expr} ELSE {s}.labels_pushed_at END")
+    whens = " ".join(
+        f"WHEN '{status}' THEN ARRAY['{label}'"
+        + (f", '{_FOLLOW_UP}']" if label == "Awaiting Reply" else "]")
+        for status, label in {**mark_done._RESTORE_LABELS, "DONE": "Done"}.items())
+    left = (f"ARRAY(SELECT lab FROM unnest({s}.labels_before) AS lab "
+            f"WHERE lab <> ALL(CASE ({status_expr}) {whens} ELSE '{{}}' END))")
+    opened = f"{s}.labels_pushed_at = {s}.classified_at"
+    kept = f"{s}.status = 'DONE' AND ({status_expr}) = 'DONE'"
+    return (f",\n             labels_pushed_at = CASE WHEN {opened} "
+            f"AND ({kept} OR cardinality({left}) > 0) "
+            f"THEN {classified_expr} ELSE {s}.labels_pushed_at END,"
+            f"\n             labels_before = CASE WHEN {opened} "
+            f"AND NOT ({kept}) AND cardinality({left}) > 0 "
+            f"THEN {left} ELSE {s}.labels_before END")
 
 
 @dataclass
@@ -352,7 +374,8 @@ async def open_again(account_id: str, act: Any, *, opened: Any = None) -> Any:
     - It reads the status under the lock, so it opens the newest one.
     - The label of the status now is not in the list, and no cleanup label is: a
       rule can have put it on since. "Follow-up" names no status. ⚠️ So a newer
-      act that was whole loses its cleanup labels (a known limit, §6.6).
+      act that was whole loses its cleanup labels (a known limit, §6.6). A status
+      that is open keeps its list, also one that a job carried on.
     - A label that the app still shows is not in the list. Its label step comes
       later than the sends of the caller, or the write brings no label at all
       (Auto-run off), and the app and the server then agree.
@@ -796,11 +819,19 @@ async def replace_each(
             await show_here(db, act, row, _low(add))
 
 
+def _new_status_over(act: Any) -> bool:
+    """True when a job wrote a new status over the open *act* (:func:`carry_sql`)
+    and not a Done that it kept. The time of the act is then older."""
+    return act.status != "DONE" and act.act_at != act.classified_at
+
+
 def _cleanup_of(act: Any) -> frozenset[str]:
     """The cleanup labels that the open *act* took off, and "Follow-up".
     ``converge`` takes them off at the mail server too, and it leaves a note of
-    them (``own_labels``)."""
-    if act is None or not act.open:
+    them (``own_labels``). None after a job wrote a new status over the act (task
+    6905): a rule can have put such a label on a newer mail, and ``converge``
+    asks no mail when it came."""
+    if act is None or not act.open or _new_status_over(act):
         return frozenset()
     return frozenset(act.labels_before or ()) & {*CLEANUP_CATEGORIES, _FOLLOW_UP}
 
@@ -823,7 +854,8 @@ async def settle_open(
 
     *each*: the caller sends to some messages only. The repair then leaves a mail
     that came after the act (:func:`replace_each`). A rule can have put a label
-    on it, and the mail server would not hear of a change here."""
+    on it, and the mail server would not hear of a change here. It is the same
+    after a job wrote a new status over the act (:func:`_new_status_over`)."""
     from gateway.routes.email.automation import mark_done
 
     act = await _act_of(db, account_id, thread_id)
@@ -840,7 +872,8 @@ async def settle_open(
                            for pmid, labs in worn.items()}, _cleanup_of(act))
         # A newer act can commit before this block has the rows.
         act = await _act_of(db, account_id, thread_id)
-        worn = (await repaired(db, account_id, thread_id, act, each=each)
+        worn = (await repaired(db, account_id, thread_id, act,
+                               each=each or _new_status_over(act))
                 if act is not None and act.open
                 else await _worn(db, account_id, thread_id))
     return (getattr(act, "classified_at", None),

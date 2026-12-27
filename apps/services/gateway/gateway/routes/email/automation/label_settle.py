@@ -193,9 +193,43 @@ async def settle_step(mailbox: Mailbox, step: LabelStep | None) -> None:
         await settle_thread(
             mailbox, step.thread_id, status=step.status, label=step.label,
             written_at=step.written_at)
+        await push_carried(
+            mailbox, step.thread_id, step.label, step.written_at)
     except Exception as exc:
         _log.warning("email.project_labels_failed",
                      account_id=mailbox.account_id, thread_id=step.thread_id,
+                     error_type=type(exc).__name__)
+
+
+async def push_carried(
+    mailbox: Mailbox, thread_id: str, label: str, written_at: Any,
+) -> None:
+    """After the label step of a job that wrote the status of *label* over an open
+    act (task 6905, ``stale_labels.carry_sql``). The label step sent what changed
+    in the app, and an old label at the mail server shows no difference there. So
+    this runs the sweep for the one thread now. It closes the act when each
+    message answers. Else the act stays open for a later sweep.
+
+    Nothing for a status that is not open, for a newer one, for a Done that the
+    write kept, and for an act that the hold kept: that one has a label job of its
+    own. It never raises. With the flag off it reads nothing."""
+    if mailbox.provider is None or not stale_labels.stale_label_on():
+        return
+    # The sweep imports this module too.
+    from gateway.routes.email.automation import label_sweep
+
+    try:
+        async with _tenant_session() as db:
+            act = await stale_labels._act_of(db, mailbox.account_id, thread_id)
+        if (act is not None and act.open and act.classified_at == written_at
+                and act.act_at != act.classified_at
+                and _STATUS_LABELS.get(act.status) == label):
+            await label_sweep._push_thread(
+                mailbox.provider, mailbox.account_id, act)
+            await mailbox.keep()
+    except Exception as exc:
+        _log.warning("email.label_carry_not_pushed",
+                     account_id=mailbox.account_id, thread_id=thread_id,
                      error_type=type(exc).__name__)
 
 
