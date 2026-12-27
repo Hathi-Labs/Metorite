@@ -343,6 +343,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
   /** PF-3b — the lines of a paste, one row for each. */
   const [pasted, setPasted] = useState<string[] | null>(null);
   const submit = () => {
+    goes.dropPaste();
     if (goes.on) {
       if (!value.trim()) return;
       void goes.file({ attachments: pendingAtts.length ? pendingAtts : undefined });

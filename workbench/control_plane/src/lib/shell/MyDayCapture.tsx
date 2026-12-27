@@ -144,6 +144,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
   async function file() {
     const text = value.trim();
     if (!text || busy) return;
+    goes.dropPaste();
     setBusy(true);
     setError("");
     const mine = ++turn.current;
@@ -208,6 +209,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
   async function split() {
     const text = value.trim();
     if (!text || busy) return;
+    goes.dropPaste();
     setBusy(true);
     setError("");
     try {

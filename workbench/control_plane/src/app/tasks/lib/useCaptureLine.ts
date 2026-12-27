@@ -88,6 +88,11 @@ export interface CaptureLineControl {
   setPick: (patch: LinePick, fromList?: boolean) => void;
   /** The `#` fragment that opened the project picker and filters it, or null. */
   hashQuery: string | null;
+  /**
+   * The host submits the box or takes its words away. A paste that still waits
+   * then makes no rows, or its lines would go in twice.
+   */
+  dropPaste: () => void;
   /** Tab opens the project picker. Answers true when it took the key. */
   onTab: (e: { key: string; shiftKey: boolean; preventDefault(): void }) => boolean;
   /** Save the line and file it, and clear the picks. `day` counts only when the line has none. */
@@ -118,6 +123,8 @@ export function useCaptureLine({ text, setText, ready }: {
 
   /** The words now, for an answer that comes later. */
   const latest = useRef(text);
+  /** The paste that waits for the route: its lines, and the one line in the box. */
+  const waiting = useRef<{ raw: string; flat: string } | null>(null);
   useEffect(() => {
     latest.current = text;
   }, [text]);
@@ -217,20 +224,29 @@ export function useCaptureLine({ text, setText, ready }: {
       const pasted = e.clipboardData.getData("text/plain");
       if (linesOf(pasted).length < 2) return;
       e.preventDefault();
-      const all = (mid: string) => value.slice(0, selectionStart ?? value.length) + mid + value.slice(selectionEnd ?? value.length);
+      // A second paste at the end of a waiting one keeps the lines of both.
+      const first = waiting.current?.flat === value && selectionStart === value.length ? `${waiting.current.raw}\n` : null;
+      const all = (mid: string) => (first ?? value.slice(0, selectionStart ?? value.length)) + mid + value.slice(selectionEnd ?? value.length);
       const rows = () => {
+        waiting.current = null;
         setKnown(true);
         take(linesOf(all(pasted)));
       };
       if (supported && live) return rows();
       // The words stay in sight while the route answers.
-      const flat = all(pasted.replace(/\s*[\r\n]+\s*/g, " "));
-      setText(flat);
+      const mine = { raw: all(pasted), flat: all(pasted).replace(/\s*[\r\n]+\s*/g, " ") };
+      waiting.current = mine;
+      setText(mine.flat);
       const flag = Promise.resolve(live ? undefined : ready?.()).then(() => supported ?? flagOn(linesOf(pasted)[0]));
       void flag.catch(() => false).then((yes) => {
-        // The member typed on, so the box is theirs.
-        if (yes && latest.current === flat) rows();
+        // The member typed on or submitted, so the words are theirs.
+        if (waiting.current !== mine) return;
+        if (yes && latest.current === mine.flat) rows();
+        else waiting.current = null;
       });
+    },
+    dropPaste: () => {
+      waiting.current = null;
     },
     onTab: (e) => {
       if (!on || e.key !== "Tab" || e.shiftKey || !text.trim()) return false;

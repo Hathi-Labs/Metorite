@@ -107,6 +107,7 @@ function QuickCapturePanel() {
   const rowsNow = useRef<RowsNow>({ lines: [], busy: false });
 
   const switchMode = (m: "single" | "sweep") => {
+    goes.dropPaste();
     // The rows of a paste are saved right now. A switch would show them again.
     if (rowsNow.current.busy) return;
     if (pasted && m === "sweep") {
@@ -235,6 +236,7 @@ function QuickCapturePanel() {
   };
 
   const submitSingle = () => {
+    goes.dropPaste();
     const t = value.trim();
     if (!t || verifying || remindSaving) return;
     // Multi-task detection only when it's worth it: live backend, no per-item
