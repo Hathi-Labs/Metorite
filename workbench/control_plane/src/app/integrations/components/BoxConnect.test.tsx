@@ -394,9 +394,15 @@ describe("revoke all", () => {
 describe("where the token may live", () => {
   const dir = join(__dirname, "..");
   // FORGE-8d-1: "Run agents on this machine" holds two tokens, so its two files are here too.
-  const sources = ["components/BoxConnect.tsx", "lib/box.ts", "components/RunAgentsHere.tsx", "lib/runAgents.ts"].map((p) =>
-    readFileSync(join(dir, p), "utf-8"),
-  );
+  // FORGE-8d-3: the new tokens of a rotation do too.
+  const sources = [
+    "components/BoxConnect.tsx",
+    "lib/box.ts",
+    "components/RunAgentsHere.tsx",
+    "lib/runAgents.ts",
+    "components/MachinePair.tsx",
+    "lib/machinePair.ts",
+  ].map((p) => readFileSync(join(dir, p), "utf-8"));
 
   it("is not stored, logged or put in a URL", () => {
     for (const src of sources) {

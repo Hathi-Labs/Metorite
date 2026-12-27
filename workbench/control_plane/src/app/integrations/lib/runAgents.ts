@@ -276,11 +276,17 @@ export function lostRows(rows: readonly AgentConnection[], left: Leftover, kind:
 const MINT_WINDOW_MS = 60_000;
 const MINT_SLACK_MS = 5_000;
 
+/** A time of the server, or `null`. One with no zone would read in the zone of this device. */
+export function serverStamp(at: string): number | null {
+  const t = /(?:Z|[+-]\d\d:?\d\d)$/.test(at) ? Date.parse(at) : NaN;
+  return Number.isNaN(t) ? null : t;
+}
+
 /** Was the row made at the time of the press? Both times are of the server. Unknown is no. */
 export function nearPress(row: AgentConnection, at: number | null): boolean {
-  // A time with no zone would read in the zone of this device.
-  if (at === null || !/(?:Z|[+-]\d\d:?\d\d)$/.test(row.created_at)) return false;
-  const made = Date.parse(row.created_at) - at;
+  const born = serverStamp(row.created_at);
+  if (at === null || born === null) return false;
+  const made = born - at;
   return made >= -MINT_SLACK_MS && made <= MINT_WINDOW_MS;
 }
 
