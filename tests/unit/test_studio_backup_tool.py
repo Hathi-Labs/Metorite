@@ -387,6 +387,27 @@ async def test_a_prepared_version_names_the_ai_chat_and_what_other_apps_can_read
     assert (await _call("prepared"))["ok"] is False
 
 
+@pytest.mark.parametrize(("rows", "words"), [
+    ([["visit", "site", "older", "waits"], ["visit", "title", "older", "waits"]],
+     "Other apps cannot keep a copy of the records in «Visits» («visit») yet, because an older version "
+     "also gave «site», «title»."),
+    ([["visit", "site", "older", "stops"]],
+     "New copies of the records in «Visits» («visit») stop, because an older version also gave «site»."),
+    ([["visit", "site", "older", "waits"], ["visit", "title", "level", "waits"]],
+     "Other apps cannot keep a copy of the records in «Visits» («visit»), because this app now protects «title»."),
+])
+async def test_the_tool_says_why_a_copy_is_blocked(gw, card, rows, words) -> None:
+    """BRAIN-9e. The words of ``copyBlocked.ts``. Mutation: no ``copy_blocked`` in ``_bkp_change`` -> red.
+    Mutation: no ``stops``, or no test of the level, in ``_bkp_blocked`` -> one case red."""
+    gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "copy_blocked": rows})
+    said = _block((await _call("prepared"))["prepared"])
+    assert words in said and said.count("because") == 1
+    # A cause or an effect that the tool does not know is a refusal, and not a missing line.
+    for bad in (["visit", "site", "moon", "waits"], ["visit", "site", "older", "moon"], ["visit", "site"]):
+        gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "copy_blocked": [bad]})
+        assert (await _call("prepared"))["ok"] is False
+
+
 def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
     """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
     key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""

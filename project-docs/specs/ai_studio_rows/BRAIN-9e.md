@@ -19,6 +19,7 @@ Task: 6872
 | `stops`: the live version allowed the copy until now | New copies of the records in «item» stop, because an older version also gave «cost». |
 
 - **Where.** The publish box after the publish, the box of a prepared version, the restore box, and both install screens. `copyBlocked.ts` holds the words.
+- **The chat.** The Backups tool of Mira says the same line on the restore card, after a restore and for a prepared version.
 - **The install.** The answer of the install consent holds `copy_blocked`. The consent hash does not bind it, because the installer agrees to no copy with it.
 - **An older install.** The press on a prepared version moves the installs of the org and of the groups. So `exported` and `copied` now compare with each version that they have, as a restore does.
 
@@ -26,7 +27,7 @@ Task: 6872
 
 ## Limits
 
-- The install card of the chat (`studio_install`) and the answer of an outside publish do not say `copy_blocked`. An outside publish names no field in `copied` while the door refuses it (BRAIN-9f).
+- The install card of the chat (`studio_install`), the publish of the chat (`studio_publish`) and the answer of an outside publish do not say `copy_blocked`. An outside publish names no field in `copied` while the door refuses it (BRAIN-9f).
 - The publish says the line each time while the mark gives no copy, not only the first time.
 - A field keeps the name that the server wrote, so no label can hide it.
 
