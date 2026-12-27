@@ -190,11 +190,20 @@ export interface CreatingDraft {
   name?: string;
   /** The chat or a filled link opened the row, with a name or with none (OB-5). */
   suggested?: boolean;
-  /** The name that the server refused. The row starts with it when the phone sheet opens again. */
+  /** The name of the last create that was sent. The row starts with it when the phone sheet opens again. */
   refused?: string;
+  /** Which press opened the row. It is in the key of the row (`draftKey`). */
+  opened?: number;
   /** The create of this row runs. The name is fixed until it answers. */
   busy?: boolean;
 }
+
+/**
+ * A new press of the member's own act starts a new, empty row, so the name of a
+ * refused create never stays to be sent again (task 6823). The same link of the
+ * chat keeps its row, so an edit of the filled name is not lost.
+ */
+const draftKey = (d: CreatingDraft) => (d.suggested ? `chat|${d.name ?? ""}` : `own|${d.opened ?? 0}`);
 
 /**
  * The row a node is being named ON, at the position it will occupy.
@@ -229,6 +238,10 @@ function DraftRow({
     const trimmed = name.trim();
     if (trimmed) onCommit(trimmed);
     else onCancel();
+  };
+  // Leaving a name that was sent and refused is no second try (task 6823). Enter is.
+  const leave = () => {
+    if (!name.trim() || name.trim() !== draft.refused) commit();
   };
   // OB-5: what the chat opens is a suggestion, never an act (navigation_shell.md
   // §6.4 rule 2). The row can open while the member types in the chat, so it takes
@@ -267,7 +280,7 @@ function DraftRow({
             aria-label={draft.label}
             className="min-w-0 flex-1"
             onChange={(e) => setName(e.target.value)}
-            onBlur={filled ? undefined : commit}
+            onBlur={filled ? undefined : leave}
             onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               // The substrate binds Escape on `document`, above React's
@@ -900,6 +913,7 @@ function Node({
           {/* LAST, so the new row lands where a new row lands. */}
           {draftHere && onCommitCreate && onCancelCreate ? (
             <DraftRow
+              key={draftKey(creating!)}
               draft={creating!}
               depth={depth + 1}
               onCommit={onCommitCreate}
@@ -1035,7 +1049,7 @@ export function ProjectTree({
       ))}
       {draftAtRoot && onCommitCreate && onCancelCreate ? (
         <DraftRow
-          key={`${creating!.suggested ? "chat" : "own"}|${creating!.name ?? ""}`}
+          key={draftKey(creating!)}
           draft={creating!}
           depth={0}
           onCommit={onCommitCreate}

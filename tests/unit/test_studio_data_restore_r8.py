@@ -1099,8 +1099,8 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch)
         return same, early, agent, done, undo
 
     same, early, agent, done, undo = _run(world, go)
-    opens = {"revealed": [["case", "hr", "pay"]], "lowered": []}
-    assert same["restore"]["sync"] == {"revealed": [], "lowered": []} and same["restore"]["closed_objects"] == []
+    opens = {"revealed": [["case", "hr", "pay"]], "lowered": [], "chat_readers": []}
+    assert same["restore"]["sync"] == {"revealed": [], "lowered": [], "chat_readers": []} and same["restore"]["closed_objects"] == []
     assert early["restore"]["sync"] == done["sync"] == opens
     assert early["restore"]["closed_objects"] == done["closed_objects"] == ["led"]
     assert early["restore"]["labels"]["case"] == "Case"
@@ -1109,6 +1109,80 @@ def test_r8_a_restore_says_who_reads_a_sensitive_field_again(world, monkeypatch)
     [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
                                 "AND detail->>'op' = 'package.data_restore'", p=world.pid)
     assert detail["revealed"] == ["case.hr.pay"]
+
+
+def test_r8_a_restore_says_who_reads_a_sensitive_field_in_the_chat(world, monkeypatch) -> None:  # noqa: F811
+    """Task 6886. `case` is open now, so each member reads the salary in the app, and no AI chat gets it. The
+    backup gives `hr` the ``reveal``, so the chat of `hr` gets it again. Mutation: no ``chat_readers`` -> red."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", world.a)
+
+    async def go() -> Any:
+        def first(d: Any) -> None:
+            _case(d)
+            _hr(d, True, "personal")
+        _ok(await _publish(world, await _draft(world, first), None))
+        bid = (await _export(world))["backup_id"]
+        _ok(await _publish(world, await _draft(world, lambda d: _object(d, "case").pop("access")), None))
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        return early["restore"], _ok(await _restore(world, bid, agent=False))
+
+    early, done = _run(world, go)
+    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": [], "chat_readers": [["case", "hr", "pay"]]}
+    [(detail,)] = _admin(world, "SELECT detail FROM app_audit WHERE app_id = CAST(:p AS uuid) "
+                                "AND detail->>'op' = 'package.data_restore'", p=world.pid)
+    assert detail["chat_readers"] == ["case.hr.pay"] and "revealed" not in detail
+
+
+def _gives(fields: list[str], copy: bool, *, first: bool = False) -> Any:
+    """Export *fields* of `case`. The draft of a later version has the tables."""
+    def edit(d: Any) -> None:
+        if first:
+            _case(d)
+        d["exports"] = [{"object": "case", "fields": fields, **({"copy": True} if copy else {})}]
+    return edit
+
+
+PAY, QTY = ["case", "pay"], ["case", "qty"]
+
+
+@pytest.mark.parametrize(("was", "now", "exported", "copied"), [
+    ((["pay", "qty"], True), (["qty"], False), [PAY], [PAY, QTY]),
+    # The entry of now leaves out `pay`, so no app copies `qty` until the restore.
+    ((["pay", "qty"], True), (["qty"], True), [PAY], [PAY, QTY]),
+    # The version of now gave `qty` too, and the entry of the backup leaves it out: no copy at all.
+    ((["pay"], True), (["pay", "qty"], False), None, None),
+], ids=["mark and field dropped", "field dropped", "no copy"])
+def test_r8_a_restore_says_what_other_apps_can_read_again(
+        world, monkeypatch, was, now, exported, copied) -> None:  # noqa: F811
+    """BRAIN-9f (task 6885). The backup gives back what a later version dropped. The owner reads it
+    before the press, the answer says the same, and the door of a copy (``CopyTerms.allows``) agrees.
+    Mutations: ``_opens`` leaves out ``newly_open``, or ``newly_open`` reads the mark and not the
+    history -> red."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)
+
+    async def read(bid: str) -> Any:
+        return (await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid))["restore"]["sync"]
+
+    async def door() -> bool:
+        async with tenant_session(world.a) as db:
+            terms = (await packages_store.copy_terms(db, {world.pid}))[world.pid]
+        return terms.allows(terms.live, "case")
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, _gives(*was, first=True)), None))
+        bid = (await _export(world))["backup_id"]
+        same = await read(bid)
+        _ok(await _publish(world, await _draft(world, _gives(*now)), None))
+        early, shut = await read(bid), await door()
+        done = _ok(await _restore(world, bid, agent=False))
+        return same, early, done["sync"], shut, await door()
+
+    same, early, done, shut, opened = _run(world, go)
+    nothing = {"revealed": [], "lowered": [], "chat_readers": []}
+    assert same == nothing
+    assert early == done == {**nothing, **({"exported": exported} if exported else {}),
+                             **({"copied": copied} if copied else {})}
+    assert (shut, opened) == (False, copied is not None)
 
 
 def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> None:  # noqa: F811
@@ -1149,7 +1223,7 @@ def test_r8_a_restore_says_what_two_roles_read_together(world, monkeypatch) -> N
 
     live, early, old, bad, done = _run(world, go)
     assert early["live_version"] == live
-    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": []}
+    assert early["sync"] == done["sync"] == {"revealed": [], "lowered": [], "chat_readers": []}
     assert early["more_roles"] == done["more_roles"] == [["wage", "total"]]
     _no(old, "app_changed")
     assert bad.status_code == 422
@@ -1196,7 +1270,7 @@ def test_r8_the_read_of_a_table_that_went_equals_the_restore(world, monkeypatch)
     assert [tuple(r) for r in _admin(
         world, "SELECT f.spec->>'sensitivity' FROM studio_object_fields f JOIN studio_objects o "
                "ON o.id = f.object_id WHERE o.name = 'case' AND f.key = 'pay'")] == [("personal",)]
-    assert early["sync"] == done["sync"] == {"revealed": [["case", "hr", "pay"]], "lowered": []}
+    assert early["sync"] == done["sync"] == {"revealed": [["case", "hr", "pay"]], "lowered": [], "chat_readers": []}
     assert early["closed_objects"] == done["closed_objects"] == ["case"]
 
 

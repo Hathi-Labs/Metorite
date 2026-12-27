@@ -183,9 +183,12 @@ class Plan:
 
 
 async def limit_time(db: Any, deadline: float) -> None:
-    """Stop each statement of this transaction at *deadline*, a ``time.monotonic``."""
-    left = max(1, int((deadline - time.monotonic()) * 1000))
-    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": str(left)})
+    """Give each statement of this transaction the time to *deadline*, a
+    ``time.monotonic``, and never less than the floor of the object store
+    (``objects_store.MIN_STATEMENT_MS``). The job ends at its own
+    ``asyncio.timeout``, so the floor never moves the deadline of the job."""
+    ms = objects_store.statement_ms(deadline - time.monotonic())
+    await db.execute(text("SELECT set_config('statement_timeout', :ms, true)"), {"ms": ms})
 
 
 def timed_out(exc: Exception) -> bool:

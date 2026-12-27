@@ -47,7 +47,8 @@ export interface StepCopy {
 /**
  * The steps whose slice has shipped. A step id that the server sends and this
  * table lacks stays out of the list. The `invite_team` act is the shared
- * `InviteForm` in the card (OB-1c). Its `href` stays as the fallback place.
+ * `InviteForm` in the card (OB-1c), and the `connect_surfaces` act is its panel
+ * (OB-15a). The `href` of the two stays as the fallback place.
  */
 export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
   connect_email: {
@@ -56,6 +57,13 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     act: "Connect email",
     href: "/email",
     icon: "Mail",
+  },
+  connect_surfaces: {
+    title: "Connect your work",
+    why: "Your calendar and your documents, in one place.",
+    act: "Choose",
+    href: "/integrations",
+    icon: "Plug",
   },
   invite_team: {
     title: "Invite your team",
@@ -102,9 +110,10 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
 };
 
 /**
- * The order of the card (D-OB-5, the founder's order). `company_context` and
- * `connect_surfaces` are not in the server registry yet. They hold their place
- * for the day they land, and `STEP_COPY` keeps them out until then.
+ * The order of the card (D-OB-5, the founder's order). `company_context` is not
+ * in the server registry yet. It holds its place for the day it lands, and
+ * `STEP_COPY` keeps it out until then. The server sends `connect_surfaces` only
+ * to an org that `CONNECT_SURFACES_ORGS` names (OB-15a).
  */
 export const STEP_ORDER: readonly string[] = [
   "company_context",
@@ -240,6 +249,9 @@ export const HIDE_TOAST = "Get started list hidden.";
 export const HIDE_TOAST_HELP = "Get started in the account menu opens it again.";
 /** The toast when Help asked for the list and a read of it failed (HLP-1). */
 export const OPEN_FAILED = "The Get started list did not load. Try again.";
+/** The toast when a link asked for "Connect your work" and the read of the steps failed (OB-15b). */
+export const CONNECT_FAILED = "Connect your work did not load.";
+export const TRY_AGAIN_LABEL = "Try again";
 /** The label of the one action of that toast. It brings the card back. */
 export const UNDO_LABEL = "Undo";
 

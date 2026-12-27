@@ -875,6 +875,17 @@ The one reader of `CONNECT_GUIDE_ORGS` is
 gateway reads it. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`), after the owner preview.
 
+`CONNECT_SURFACES_ORGS` turns on the step "Connect your work" in the Get
+started card of each listed org, and its panel (`onboarding.md` §12.4, OB-15a,
+task 1356). The panel shows the state of each surface from the connection
+registry, and it opens the connect page of the app. It connects nothing
+itself. `*` lists every org, and the default is empty. Off, `GET /shell/connect`
+answers 404 and the step is not in the list. Its one reader is
+`gateway.connect_surfaces.surfaces_on`, and a reload applies at the next call.
+The owner approves the flip (D218). The web build must have `NEXT_PUBLIC_MY_DAY`
+and `NEXT_PUBLIC_GET_STARTED_CARD` first, because the card draws the panel. Set
+`PROJECTS_IMPORT` and `NEXT_PUBLIC_PROJECTS_IMPORT` to the same value.
+
 `CORE_EVENTS_ORGS` turns on the events of the core apps on the one event bus
 (`ai_studio.md` §14 E12a). For each listed org, a person edit emits one
 `people.person.updated` event after the commit. `*` lists every org, and the
@@ -2240,6 +2251,15 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
+or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
+The row goes to the member who owns the account, and it opens the screen with
+the Reconnect button. `*` lists every org, and the default is empty. Off, the
+sources `own_mailboxes` and `own_calendars` read `absent` and send no SQL. The
+calendar rows also need `CALENDAR_SYNC_READ`. Its one reader is
+`gateway.own_reconnect.own_reconnect_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `PACKAGE_HOST_ORGS` opens `GET /shell/manifest` (`package_host.md` §10). It
 also selects the orgs where the daily expiry tick may delete installs
 (PKG-10b). A reload that widens it to `*` widens the delete to every org at
@@ -2418,7 +2438,9 @@ listed org (`onboarding.md`, OB-5, task 1346). The view names the open setup
 steps and the page of each, and it writes nothing. `*` lists every org, and
 the default is empty. It also needs `HOME_TOOLS_ORGS`. Its one reader is
 `acb_skills.home_tools.setup_view_on`, and a reload applies at the next call.
-The owner approves the flip (D218).
+The owner approves the flip (D218). The link `/?do=connect-work` of the view needs
+a web build with `NEXT_PUBLIC_MY_DAY` and `NEXT_PUBLIC_GET_STARTED_CARD`. Without
+them it opens a Home with no panel.
 
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
@@ -2995,6 +3017,19 @@ Before you flip `STUDIO_SEARCH_DEFAULT_ORGS`, each author publishes the
 `sensitivity` of each personal field. A level also binds the installs of an
 older version. An empty `shell.search` list works only for the installs that
 take the new version.
+
+`STUDIO_SEARCH_MEANING_ORGS` lets a publish opt an object of a Studio app in to
+the search by meaning (`ai_studio_rows/BRAIN-10.md`, task 6771). The key is
+`objects[].search`. With the org off the list, a publish with the key is
+refused. `*` lists every org, and the default is empty.
+
+The one reader of `STUDIO_SEARCH_MEANING_ORGS` is
+`acb_common.studio_flags.search_meaning_on`, and each publish with the key asks
+it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
+the conditions. A raise of the level of a field deletes its vectors with the
+flag on or off.
 
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the

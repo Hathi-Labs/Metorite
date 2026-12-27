@@ -37,6 +37,7 @@ from acb_common.studio_consent import consent as consent_of
 from acb_common.studio_consent import consent_hash, widens
 from acb_common.studio_sensitivity import (
     closed_objects,
+    raw_chat_opened,
     raw_more_roles,
     raw_opened,
     with_levels,
@@ -205,20 +206,41 @@ async def get_backup(package_id: str, backup_id: str,
         opens = (await _restore_opens(db, user, pid, backup)
                  if user.agent is None and backup.state == data_backups.READY
                  and flags.data_migrate_allowed(user.organization_id) else None)
-    return {**_out(backup), **({"restore": opens} if opens is not None else {})}
+        live = await store.live_version(db, pid) or 0
+    return {**_waits(backup, live), **({"restore": opens} if opens is not None else {})}
+
+
+def _waits(backup: data_backups.Backup, live: int) -> dict[str, Any]:
+    """:func:`_out`, with no ``prepared_version`` when a later publish took its place, because no
+    press can publish it then."""
+    out = _out(backup)
+    return {**out, "prepared_version": None} if (out["prepared_version"] or live) < live else out
+
+
+async def _installed(db: Any, user: UserContext, pid: str, live: int | None) -> list[Any]:
+    """BRAIN-9f. The manifest of each other version that the org or a group has installed. A
+    restore moves those installs, so their members can get an export that the live version has."""
+    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=live or 0)
+    found = [await store.get_version(db, user.email, pid, n)
+             for n in sorted({n for _, n in behind if n is not None})]
+    return [v.manifest for v in found if v is not None]
 
 
 def _opens(live: Mapping[str, Any] | None, was: Iterable[Any], after: Mapping[str, Any],
-           now: Iterable[Any]) -> dict[str, Any]:
+           now: Iterable[Any], installed: Sequence[Any], history: store.CopyTerms) -> dict[str, Any]:
     """S3f. What a restore opens and closes, in the shape of the prepared version: from the manifest
     *live* over the rows *was* to the manifest *after* over the rows *now*. The sync cannot say it,
-    because the old ``access`` is on the rows before the sync runs."""
+    because the old ``access`` is on the rows before the sync runs. ``exported`` and ``copied`` are what
+    other apps can read and keep a copy of again (BRAIN-9f), also against the versions *installed*
+    (:func:`_installed`). Pure. ⚠️ Run it in a thread."""
     old, new = with_levels(live, _stored_levels(was)), with_levels(after, _stored_levels(now))
     revealed, lowered = raw_opened(old, new)
     # The label of the live version wins, because the owner knows it (:func:`read_prepared`).
     labels = {o["name"]: o.get("label") or o["name"]
               for m in (after, live) for o in (m or {}).get("objects") or []}
-    return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered]},
+    return {"sync": {"revealed": [list(r) for r in revealed], "lowered": [list(r) for r in lowered],
+                     "chat_readers": [list(r) for r in raw_chat_opened(old, new)],
+                     **app_exports.newly_open([old, *installed], new, history)},
             "more_roles": _more_roles(old, new),
             "closed_objects": closed_objects(old, new), "labels": labels}
 
@@ -242,8 +264,22 @@ async def _restore_opens(db: Any, user: UserContext, pid: str,
             return None
         now = await objects_store.list_objects(db, pid)
         rows, stay = await objects_store.rows_after(db, now, backup.id)
+        ends = await data_backups.list_backups(db, pid)
+        moves = await _installed(db, user, pid, number) if number != backup.app_version else []
+        history = await store.copy_history(db, pid)
     fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
-    return {"live_version": number, **_opens(live and live.manifest, now, fitted.manifest, rows)}
+    # S5 (task 6734): the installs that move, and the draft that goes, for the card of the chat. With
+    # the version of the backup still live, no version is made, so no install and no draft moves.
+    made = number != backup.app_version
+    waits = {b.prepared["version"] for b in ends if b.prepared is not None and b.used_at is None}
+    behind, shared = (await host_store.reach_of_publish(db, app_id=pid, version=0) if made else ([], 0))
+    return {"live_version": number, "makes_version": made, "installs": [scope for scope, _ in behind],
+            # The new live version is above each version that waits now, so no press can publish one.
+            # With no new version, the restore can even give the data mark of that version back.
+            "ends_prepared": sorted(n for n in waits if n > (number or 0)) if made else [],
+            "shared_people": shared, "tree_sha": await store.read_tree_sha(db, user.email, pid),
+            **await asyncio.to_thread(
+                _opens, live and live.manifest, now, fitted.manifest, rows, moves, history)}
 
 
 def _objects_of(version: store.PackageVersion | None) -> Sequence[Any]:
@@ -544,6 +580,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
             fitted = objects_store.fit_to_rows(
                 old.manifest, _objects_of(live), await objects_store.list_objects(db, pid),
                 before, done.stay)
+            installed = await _installed(db, user, pid, package.live_version) if made else []
+            history = await store.copy_history(db, pid)
             try:
                 version = (await store.rollback(db, user.email, pid, was, catalog=known,
                                                 author=_draft_author(user), fitted=fitted.manifest,
@@ -584,8 +622,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                               for o, k in fitted.cold],
                 "stale_views": await views_store.stale_views(
                     db, user.email, package_id=pid, tables=keys),
-                **_opens(live and live.manifest, before, fitted.manifest,
-                         await objects_store.list_objects(db, pid)),
+                **await asyncio.to_thread(_opens, live and live.manifest, before, fitted.manifest,
+                                          await objects_store.list_objects(db, pid), installed, history),
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)
@@ -688,8 +726,10 @@ async def read_prepared(package_id: str, backup_id: str,
             "removed_objects": waits["remove_objects"],
             "migrated": waits["migrated"], "labels": {n: t or n for n, t in labels.items()},
             # SHARE-2c-2: what the press opens, as the answer of a publish names it (`exported`: BRAIN-9d).
-            "sync": {k: v for k, v in waits["answer"]["sync"].items()
-                     if k in ("revealed", "lowered", "exported", "copied")},
+            "sync": {**{k: v for k, v in waits["answer"]["sync"].items()
+                        if k in ("revealed", "lowered", "exported", "copied")},
+                     # Task 6886: computed now, because an older gateway stored no such list.
+                     "chat_readers": [list(r) for r in raw_chat_opened(*sides)]},
             # SHARE-2c-2c: an open table that takes roles. A person with no role loses its records.
             "closed_objects": closed_objects(*sides), "more_roles": _more_roles(*sides),
             "stale_views": waits["stale_views"],
@@ -749,9 +789,7 @@ async def list_backups(package_id: str,
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
         live = await store.live_version(db, pid) or 0
-    out = [_out(b) for b in rows]
-    return {"backups": [{**b, "prepared_version": None} if (b["prepared_version"] or live) < live else b
-                        for b in out],
+    return {"backups": [_waits(b, live) for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 
 

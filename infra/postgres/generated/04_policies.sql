@@ -1807,6 +1807,13 @@ CREATE POLICY studio_migration_rows_tenant_isolation ON studio_migration_rows
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE studio_record_vectors ENABLE ROW LEVEL SECURITY;
+ALTER TABLE studio_record_vectors FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS studio_record_vectors_tenant_isolation ON studio_record_vectors;
+CREATE POLICY studio_record_vectors_tenant_isolation ON studio_record_vectors
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_skills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_skills FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_skills_tenant_isolation ON studio_skills;

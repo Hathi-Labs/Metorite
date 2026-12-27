@@ -127,6 +127,8 @@ export interface TaskBodyProps {
   onChanged: (task: TaskRow) => void;
   /** SW-121e3. Nobody can answer the open question of the run. Optional. */
   onRunGone?: (taskId: string, gone: boolean) => void;
+  /** FORGE-10c. The agent of the run stopped before it finished, for the panel's pill. */
+  onRunStopped?: (taskId: string, stopped: boolean) => void;
   /**
    * Fired when this body adds a row the surrounding list does not know
    * about. `onChanged` merges one task; a new subtask is a task the board
@@ -375,6 +377,7 @@ export function TaskBody({
   statuses,
   onChanged,
   onRunGone,
+  onRunStopped,
   onTaskAdded,
   fields = [],
   tags = [],
@@ -1076,6 +1079,7 @@ export function TaskBody({
             personLabels={personLabels}
             onTaskChanged={onChanged}
             onRunGone={onRunGone}
+            onRunStopped={onRunStopped}
             onActivity={() => void reloadStreams()}
             taskDone={currentStatus?.category === "done"}
             onCloseTask={

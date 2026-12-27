@@ -18,7 +18,7 @@ import type { NavSection } from "@/lib/nav";
 
 import { suggestPin, type PinSuggestion } from "./pinSuggest";
 import { acceptPin, type PinAcceptInput } from "./pinSuggestAccept";
-import { answerCard } from "./pinSuggestCard";
+import { answerCard } from "./pinSuggestCardModel";
 import { hideSuggestion, readHidden, readOpens } from "./pinSuggestStore";
 import { starredHrefs, starrableHeld } from "./presets";
 

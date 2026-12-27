@@ -1158,6 +1158,18 @@ class FlagRegistry(BaseSettings):
     # the owner preview. Fence: tests/unit/test_connect_guide_flag.py.
     connect_guide_orgs: str = ""
 
+    # ── "Connect your work" (onboarding.md §12.4 OB-15a, task 1356) ─────────
+    #
+    # `connect_surfaces_orgs` lists the organization ids whose Get started card
+    # has the step "Connect your work" and its panel, or `*` for each one. The
+    # panel reads states and opens the connect page of each app. It connects
+    # nothing itself. Empty means off: the route answers 404 and the step is
+    # not in the list. The one reader is `gateway.connect_surfaces.surfaces_on`.
+    # A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_connect_surfaces.py.
+    connect_surfaces_orgs: str = ""
+
     # ── Connected systems in chat (WS-CSY, chat_connected_systems.md §3.2) ──
     #
     # `CONNECTED_SYSTEMS_ORGS` lists the organization ids whose chat gets the
@@ -2894,6 +2906,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_outlook_all_mail_webhook.py.
     outlook_all_mail_webhook_orgs: str = ""
 
+    # ── Reconnect on My Day (onboarding.md §12.5 OB-16a, task 1357) ─────────
+    #
+    # `own_reconnect_orgs` lists the organization ids whose members get a row on
+    # My Day and in the bell for each own mailbox or calendar that needs a new
+    # sign-in, or `*` for each one. Empty means off: the two needs sources read
+    # `absent` and send no SQL. The one reader is
+    # `gateway.own_reconnect.own_reconnect_on`. A SIGHUP applies a change at the
+    # next call. The owner approves the flip (D218).
+    # Fence: tests/unit/test_own_reconnect.py.
+    own_reconnect_orgs: str = ""
+
     # WS-PKG PKG-5b: PACKAGE_HOST_ORGS lists the org ids that may read the
     # resolved shell manifest (GET /shell/manifest). `*` opens every org.
     # Empty opens none. Reader:
@@ -3704,6 +3727,17 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-6.md.
     studio_search_default_orgs: str = ""
 
+    # BRAIN-10a (task 6771): STUDIO_SEARCH_MEANING_ORGS lists the org ids where
+    # a publish may opt an object in to the search by meaning (`search` of an
+    # object). The text of each named field then goes to the vendor of the
+    # embeddings. `*` opens every org. Empty opens none, and a publish with the
+    # key is refused. It also needs STUDIO_ORGS, STUDIO_SEARCH_ORGS and
+    # STUDIO_FIELD_SENSITIVITY_ORGS. Reader:
+    # `acb_common.studio_flags.search_meaning_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/BRAIN-10.md.
+    studio_search_meaning_orgs: str = ""
+
     # STU-C5a: STUDIO_SEARCH_ORGS lists the org ids where company search reads
     # the objects that an app names in `shell.search`, for the packages that the
     # member owns or has installed. `*` opens every org. Empty opens none, and
@@ -4229,6 +4263,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_pin_tool_orgs
     chat_reply_label_orgs
     chat_voice_orgs
+    connect_surfaces_orgs
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs
@@ -4268,6 +4303,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     module_run_orgs
     my_day_decide_orgs
     outlook_all_mail_webhook_orgs
+    own_reconnect_orgs
     proactive_kind_modes
     project_members_orgs
     project_rules_orgs

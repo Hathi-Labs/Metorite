@@ -257,6 +257,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # OB-15a (onboarding.md): the orgs whose Get started card has "Connect your
+    # work". The owner approves the flip, so only the operator writes it.
+    "CONNECT_SURFACES_ORGS",
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
@@ -409,6 +412,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-17 task 1966: the orgs whose Outlook push watches all mail. It changes
     # what Microsoft sends to the box, so only the operator writes it.
     "OUTLOOK_ALL_MAIL_WEBHOOK_ORGS",
+    # OB-16a (onboarding.md): the orgs whose members get the Reconnect rows on
+    # My Day. The owner approves the flip, so only the operator writes it.
+    "OWN_RECONNECT_ORGS",
     # WS-17 SG-2: the orgs whose mailboxes may use a layout signature. It
     # changes the signature of each send, so only the operator writes it. The
     # `EMAIL_` prefix covers it too, and the exact name keeps the fence if that
