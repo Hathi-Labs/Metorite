@@ -30,12 +30,14 @@ import { useToast } from "@/components/ui/Toast";
 import { productName } from "@/lib/brand";
 
 import { dayText, listMine } from "../lib/agents";
-import { BOX_NAME_MAX, MACHINE_OS_LABELS, MACHINE_OS_ORDER, type MachineOs } from "../lib/box";
+import { MACHINE_OS_LABELS, MACHINE_OS_ORDER, type MachineOs } from "../lib/box";
 import {
   DEFAULT_MACHINE_NAME,
+  MACHINE_NAME_MAX,
   MACHINE_SEEN_WORDS,
   REMOVE_COMMAND,
   allowCommand,
+  closedWords,
   freeName,
   installCommand,
   machineNameProblem,
@@ -178,24 +180,28 @@ export function RunAgentsSteps({
  * One optional project, with the picker of the Move dialog. It is drawn IN the
  * dialog: a panel outside it loses the caret of its search box to the focus trap.
  */
-function ProjectChoice({
+export function ProjectChoice({
   roots,
   value,
   disabled,
   onChange,
+  initialPicking = false,
 }: {
   /** `undefined` while the list loads, `null` when it did not load. */
   roots: readonly ProjectNode[] | null | undefined;
   value: string | null;
+  /** True while the tokens are made. It closes an open picker too, so the project cannot change. */
   disabled: boolean;
   onChange: (id: string | null) => void;
+  /** Starts with the picker open, for a render without a press. */
+  initialPicking?: boolean;
 }) {
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState(initialPicking);
   const node = value ? pickerNodes(roots ?? NO_ROOTS).find((n) => n.id === value) : undefined;
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-medium text-muted-foreground">Project (optional)</span>
-      {picking && roots ? (
+      {picking && roots && !disabled ? (
         // Enter in the search box picks a row. It never sends the form.
         <div onKeyDown={(e) => (e.key === "Enter" && e.target instanceof HTMLInputElement ? e.preventDefault() : undefined)}>
           <ProjectPicker
@@ -241,8 +247,8 @@ function ProjectChoice({
         {roots === null
           ? "Your projects did not load. You can go on, and the agents then see each team project that you can see."
           : node
-            ? "The agents on this machine see this project only."
-            : "Choose one, and the agents on this machine see that project only."}
+            ? "The agents on this machine see this project and the projects in it, and no other."
+            : "Choose one, and the agents on this machine see that project and the projects in it, and no other."}
       </span>
     </div>
   );
@@ -270,10 +276,13 @@ export function RunAgentsHere({
   const [projectId, setProjectId] = useState<string | null>(null);
   const [roots, setRoots] = useState<readonly ProjectNode[] | null | undefined>(undefined);
   const [blurred, setBlurred] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // The project of the press that runs now. The form shows it, whatever the choice holds.
+  const [pressed, setPressed] = useState<{ projectId: string | null } | null>(null);
+  const busy = pressed !== null;
   const [error, setError] = useState<string | null>(null);
   // The raw tokens. They live here only, and they go when this component unmounts.
-  const [pair, setPair] = useState<MachinePair | null>(null);
+  // The project beside them is the one that the agent token has.
+  const [made, setMade] = useState<{ pair: MachinePair; projectId: string | null } | null>(null);
   const left = useRef<readonly Leftover[]>([]);
   // The guard of a double press: a second one in the same tick sees it before the state paints.
   const pressing = useRef(false);
@@ -308,8 +317,8 @@ export function RunAgentsHere({
     };
   }, []);
 
-  if (pair) {
-    return <RunAgentsSteps pair={pair} projectId={projectId} onDone={onDone ?? onClose} holdRef={holdRef} />;
+  if (made) {
+    return <RunAgentsSteps pair={made.pair} projectId={made.projectId} onDone={onDone ?? onClose} holdRef={holdRef} />;
   }
 
   // The member did not type yet: the suggestion shows, and it can still move to a free name.
@@ -321,12 +330,13 @@ export function RunAgentsHere({
     if (problem || pressing.current) return;
     pressing.current = true;
     setName(shown);
-    setBusy(true);
+    const asked = { projectId };
+    setPressed(asked);
     setError(null);
-    const result = await makePair({ name: shown, projectId }, { left: left.current, closed: () => gone.current });
+    const result = await makePair({ name: shown, ...asked }, { left: left.current, closed: () => gone.current });
     pressing.current = false;
     if (result.ok) {
-      setPair(result.pair);
+      setMade({ pair: result.pair, ...asked });
       onMade();
       return;
     }
@@ -335,11 +345,11 @@ export function RunAgentsHere({
     if (gone.current) {
       // Nobody sees the form now. Speak only when a row can be left.
       if (result.left.length) {
-        toast.show({ key: "agents:run-here", variant: "error", title: "The setup stopped", description: result.message });
+        toast.show({ key: "agents:run-here", variant: "error", title: "The setup stopped", description: closedWords(result.left) });
       }
       return;
     }
-    setBusy(false);
+    setPressed(null);
     setError(result.message);
   }
 
@@ -359,7 +369,7 @@ export function RunAgentsHere({
         <span className="text-xs font-medium text-muted-foreground">Name of the machine</span>
         <Input
           value={shown}
-          maxLength={BOX_NAME_MAX}
+          maxLength={MACHINE_NAME_MAX}
           disabled={busy}
           aria-invalid={blurred && problem ? true : undefined}
           aria-describedby="run-agents-name-note"
@@ -375,7 +385,7 @@ export function RunAgentsHere({
           {(blurred && problem) || "You choose the machine by this name when you ask an agent."}
         </span>
       </label>
-      <ProjectChoice roots={roots} value={projectId} disabled={busy} onChange={setProjectId} />
+      <ProjectChoice roots={roots} value={pressed ? pressed.projectId : projectId} disabled={busy} onChange={setProjectId} />
       {error ? (
         <p data-testid="run-agents-error" role="alert" className="text-xs text-destructive">
           {error}

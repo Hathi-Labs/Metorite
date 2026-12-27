@@ -8,12 +8,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ProjectNode } from "@/app/projects/lib/tree";
+
 import type { IssuedBoxToken } from "../lib/box";
 import * as rules from "../lib/runAgents";
 import { MACHINE_SEEN_WORDS } from "../lib/runAgents";
 import { ConnectBoxButton } from "./BoxConnect";
 import { BoxSeenStatus } from "./BoxSeen";
-import { RunAgentsHere, RunAgentsRow, RunAgentsSteps } from "./RunAgentsHere";
+import { ProjectChoice, RunAgentsHere, RunAgentsRow, RunAgentsSteps } from "./RunAgentsHere";
 
 const noop = () => undefined;
 const PROJECT = "7f0c1b9e-0000-4000-8000-00000000000a";
@@ -95,7 +97,7 @@ describe("the form (D2 and D3)", () => {
     expect(words(form())).not.toMatch(inside);
     const said = Object.values(rules).filter((v): v is string => typeof v === "string" && !v.startsWith("/") && v !== rules.REMOVE_COMMAND);
     expect(said.length).toBeGreaterThan(8);
-    for (const text of [...said, rules.uncleanWords("x"), rules.maybeWords("x"), ...Object.values(MACHINE_SEEN_WORDS)]) {
+    for (const text of [...said, rules.uncleanWords("x"), rules.unsureWords("x"), rules.closedWords([]), rules.maybeWords("x"), ...Object.values(MACHINE_SEEN_WORDS)]) {
       expect(text).not.toMatch(inside);
     }
   });
@@ -163,6 +165,38 @@ describe("the steps (D8 to D11)", () => {
     const code = src("./RunAgentsHere.tsx");
     expect(code).toContain("useBoxSeen(pair.runner.connection_id, false, machineSeen)");
     expect(code).not.toMatch(/setInterval|setTimeout/);
+  });
+});
+
+describe("the project of the press", () => {
+  const ROOTS = [{ id: PROJECT, name: "Site", children: [] }] as unknown as ProjectNode[];
+  const choice = (over: Partial<Parameters<typeof ProjectChoice>[0]>) =>
+    renderToStaticMarkup(createElement(ProjectChoice, { roots: ROOTS, value: PROJECT, disabled: false, onChange: noop, initialPicking: true, ...over }));
+
+  it("an open picker closes while the tokens are made", () => {
+    // Mutation: draw the picker while `disabled`. A pick then changes the text and not the token.
+    expect(choice({})).toContain("Search projects");
+    const busy = choice({ disabled: true });
+    expect(busy).not.toContain("Search projects");
+    expect(busy).toContain("Site");
+    expect(busy).toMatch(/<button[^>]*disabled/);
+  });
+
+  it("the form and the steps read the project that the press sent", () => {
+    // Mutation: give `projectId` of the form to the steps.
+    const code = src("./RunAgentsHere.tsx");
+    expect(code).toContain("makePair({ name: shown, ...asked }");
+    expect(code).toContain("setMade({ pair: result.pair, ...asked });");
+    expect(code).toContain("projectId={made.projectId}");
+    expect(code).toContain("value={pressed ? pressed.projectId : projectId}");
+    expect(code).toContain("description: closedWords(result.left)");
+  });
+
+  it("says that a pin reaches the projects in it", () => {
+    // Mutation: "this project only". A pin reaches the child projects.
+    expect(choice({ initialPicking: false })).toContain("see this project and the projects in it");
+    expect(choice({ value: null })).toContain("see that project and the projects in it");
+    expect(src("./RunAgentsHere.tsx")).not.toContain("project only");
   });
 });
 

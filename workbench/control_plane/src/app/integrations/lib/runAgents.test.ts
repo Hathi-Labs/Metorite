@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { brandFor } from "@/lib/brand";
 
 import type { AgentConnection } from "./agents";
+import machineNames from "./machineNames.json";
 import {
   FULL,
   NAME_REFUSED,
@@ -15,14 +16,18 @@ import {
   NO_ANSWER,
   PROJECT_GONE,
   TAKEN,
+  MACHINE_NAME_MAX,
   allowCommand,
+  closedWords,
   freeName,
   installCommand,
   machineNameProblem,
   machineSeen,
   makePair,
   nameTaken,
+  nearPress,
   pairForms,
+  pairingName,
   runAgentsReady,
   type PairResult,
 } from "./runAgents";
@@ -54,7 +59,7 @@ const refused = (status: number, error: string) =>
   json(status, { detail: { error, error_description: "Words that say box token." } });
 
 /** What the n-th mint does. `lost` and `silent` make the row, and the answer never arrives. */
-type Mint = "ok" | "cap" | "unseen" | "name" | "500" | "lost" | "502-made" | "bad-body" | "down" | "late";
+type Mint = "ok" | "cap" | "unseen" | "writes" | "scope" | "name" | "500" | "lost" | "502-made" | "bad-body" | "down" | "late";
 
 class Server {
   rows: AgentConnection[] = [];
@@ -72,10 +77,15 @@ class Server {
   late: AgentConnection[] = [];
   made = 0;
   urls: string[] = [];
+  /** The clock of the server. Far from the clock of this machine, so a use of `Date.now()` fails. */
+  now = Date.parse("2031-05-05T10:00:00Z");
+  /** How long after the check a row is made. */
+  slow = 1_000;
+  noDate = false;
 
   private make(body: Record<string, unknown>): AgentConnection {
     this.made += 1;
-    return row({ id: `made-${this.made}`, client_name: String(body.name), scopes: body.scopes as string[] });
+    return row({ id: `made-${this.made}`, client_name: String(body.name), scopes: body.scopes as string[], created_at: new Date(this.now + this.slow).toISOString() });
   }
 
   fetch = async (input: unknown, init: RequestInit = {}): Promise<Response> => {
@@ -96,11 +106,17 @@ class Server {
       return new Response(null, { status: had ? 204 : 404 });
     }
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-    if (url.endsWith("/check")) return this.checks.shift() ?? json(200, { ticket: "T" });
+    if (url.endsWith("/check")) {
+      const answer = this.checks.shift() ?? json(200, { ticket: "T" });
+      if (!this.noDate) answer.headers.set("Date", new Date(this.now).toUTCString());
+      return answer;
+    }
     this.bodies.push(body);
     const act = this.mints.shift() ?? "ok";
     if (act === "cap") return refused(409, "box_member_cap");
     if (act === "unseen") return refused(422, "project_not_seen");
+    if (act === "writes") return refused(422, "writes_disabled");
+    if (act === "scope") return refused(422, "invalid_scope");
     if (act === "name") return json(422, { detail: [{ msg: "a box name holds a control character" }] });
     if (act === "500") return json(500, {});
     if (act === "down") throw new TypeError("Failed to fetch");
@@ -236,6 +252,22 @@ describe("D4, D5 and D6: what each mint sends", () => {
     expect(server.bodies).toEqual([]);
   });
 
+  it.each(["My\u200b PC", "My  PC", "My\u00a0PC", "\u202eMY PC"])(
+    "refuses %j too, because the server pairs it with My PC",
+    async (name) => {
+      // Mutation: compare the trimmed names only.
+      server.rows = [row({ client_name: "My PC" })];
+      expect(failed(await press({ name })).message).toBe(TAKEN);
+      expect(server.bodies).toEqual([]);
+    },
+  );
+
+  it("folds a name as the server does, and a long live name at 60", () => {
+    // The same cases run against `make_places` in `test_agent_place.py`.
+    for (const [name, paired] of machineNames) expect(pairingName(name)).toBe(paired);
+    expect(nameTaken("a".repeat(60), [row({ client_name: "a".repeat(90) })])).toBe(true);
+  });
+
   it("an editor sign-in with that name is no machine", () => {
     expect(nameTaken("home", [row({ credential: "oauth" })])).toBe(false);
     expect(nameTaken("home", [row()])).toBe(true);
@@ -255,7 +287,10 @@ describe("D4, D5 and D6: what each mint sends", () => {
     expect(freeName([])).toBe("My machine");
     expect(freeName([row({ client_name: "my machine" }), row({ client_name: "My machine 2" })])).toBe("My machine 3");
     expect(machineNameProblem("  ")).toBe("Give the machine a name.");
-    expect(machineNameProblem("a".repeat(101))).toContain("100");
+    expect(MACHINE_NAME_MAX).toBe(60);
+    expect(machineNameProblem("a".repeat(61))).toBe("Use 60 characters or fewer.");
+    expect(machineNameProblem("a".repeat(60))).toBeNull();
+    expect(machineNameProblem("\u200b")).toBe("Give the machine a name.");
     expect(machineNameProblem("My PC")).toBeNull();
   });
 });
@@ -265,6 +300,9 @@ describe("D7: no orphan", () => {
     ["cap", FULL],
     ["unseen", PROJECT_GONE],
     ["name", NAME_REFUSED],
+    // Mutation: read each 422 as a bad name.
+    ["writes", NOT_ON],
+    ["scope", NOT_ON],
   ])("the first mint is refused (%s): no row, no revoke", async (act, message) => {
     server.mints = [act];
     const out = failed(await press());
@@ -351,8 +389,80 @@ describe("D7: no orphan", () => {
     // The list before the press does not show the name, or the press stops. So the id is the mark.
     const { lostRows } = await import("./runAgents");
     const old = row({ id: "old", client_name: "My PC" });
-    const left = { name: "My PC", before: new Set(["old"]), ids: [], lost: ["agent"] as const };
-    expect(lostRows([old, row({ id: "new", client_name: "My PC" })], left).map((r) => r.id)).toEqual(["new"]);
+    const left = { name: "My PC", before: new Set(["old"]), ids: [], lost: ["agent"] as const, at: null };
+    expect(lostRows([old, row({ id: "new", client_name: "My PC" })], left, "agent").map((r) => r.id)).toEqual(["new"]);
+  });
+
+  /** Rows of another window that arrive while the lost mint runs. */
+  const beside = (...rows: AgentConnection[]) => {
+    const real = server.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/agent-access/box-tokens" && !server.rows.some((r) => r.id === rows[0].id)) {
+        server.rows = [...rows, ...server.rows];
+      }
+      return real(url, init);
+    });
+  };
+
+  it("two rows can be of the lost mint: it revokes none, and names them", async () => {
+    // Mutation: revoke each match.
+    server.mints = ["lost"];
+    beside(row({ id: "other-tab", client_name: "My PC", created_at: new Date(server.now).toISOString() }));
+    const out = failed(await press());
+    expect(server.revokes).toEqual([]);
+    expect(out.message).toContain("Check “My PC” under My connected agents");
+    expect(out.message).toContain("another window");
+    // The next press makes nothing while one of them can be left.
+    const next = failed(await press({ name: "Other" }, { left: out.left }));
+    expect(next.message).toContain("Check “My PC”");
+    expect(server.revokes).toEqual([]);
+    expect(server.bodies).toHaveLength(1);
+    // The member revoked one by hand. The other one is of the time of the press.
+    server.rows = [];
+    expect((await press({ name: "Other" }, { left: next.left })).ok).toBe(true);
+  });
+
+  it("the two rows of the runner token stay, and the agent token of this press goes", async () => {
+    server.mints = ["ok", "lost"];
+    beside(row({ id: "other-tab", client_name: "My PC", scopes: ["box:runner"], created_at: new Date(server.now).toISOString() }));
+    failed(await press());
+    expect(server.revokes).toEqual(["made-1"]);
+  });
+
+  it.each([
+    ["made long after the press", 10 * 60_000],
+    ["made before the press", -60_000],
+  ])("one row %s: it is not of this press, so it stays", async (_name, slow) => {
+    // Mutation: drop `nearPress` from the cleanup.
+    server.mints = ["lost"];
+    server.slow = slow;
+    const out = failed(await press());
+    expect(server.revokes).toEqual([]);
+    expect(out.message).toContain("Check “My PC” under My connected agents");
+  });
+
+  it("no time of the server: it revokes nothing, and names the row", async () => {
+    // Mutation: fall back to `Date.now()`.
+    server.mints = ["lost"];
+    server.noDate = true;
+    const out = failed(await press());
+    expect(server.revokes).toEqual([]);
+    expect(out.message).toContain("Check “My PC”");
+  });
+
+  it("reads a time with no zone as unknown", () => {
+    const at = Date.parse("2031-05-05T10:00:00Z");
+    expect(nearPress(row({ created_at: "2031-05-05T10:00:01.123456+00:00" }), at)).toBe(true);
+    expect(nearPress(row({ created_at: "2031-05-05T10:00:01" }), at)).toBe(false);
+    expect(nearPress(row({ created_at: "2031-05-05T10:00:01Z" }), null)).toBe(false);
+  });
+
+  it("the words after a close name each row once, and no button", () => {
+    // Mutation: show `message` in the toast. It says "press Try again".
+    const left = { name: "My PC", before: new Set<string>(), ids: ["x"], lost: [], at: null };
+    const words = closedWords([left, left, { ...left, name: "Mac" }]);
+    expect(words).toContain("“My PC” and “Mac”");
+    expect(words).not.toMatch(/try again|this dialog/i);
   });
 
   it("the cleanup fails too: it names the row, and never says that nothing is left", async () => {

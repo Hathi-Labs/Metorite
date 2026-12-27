@@ -602,6 +602,16 @@ export interface MintOutcome {
   status: number | null;
   /** The code of a refusal of the gateway, such as `project_not_seen`. */
   code: string | null;
+  /**
+   * The time of the server just before the mint, from the `Date` header of the
+   * check, or `null`. Never the clock of this device.
+   */
+  checkedAt: number | null;
+}
+
+function serverTime(res: Response): number | null {
+  const at = Date.parse(res.headers.get("date") ?? "");
+  return Number.isNaN(at) ? null : at;
 }
 
 function codeOf(json: Record<string, unknown>): string | null {
@@ -613,26 +623,28 @@ function codeOf(json: Record<string, unknown>): string | null {
 export async function mintBoxTokenOutcome(form: BoxForm): Promise<MintOutcome> {
   const body = boxBody(form);
   let sent = false;
+  let checkedAt: number | null = null;
   try {
     const check = await post("/api/agent-access/box-tokens/check", body);
+    checkedAt = serverTime(check.res);
     if (!check.res.ok) {
-      return { result: refusal(check.res, check.json, "mint"), lost: false, status: check.res.status, code: codeOf(check.json) };
+      return { result: refusal(check.res, check.json, "mint"), lost: false, status: check.res.status, code: codeOf(check.json), checkedAt };
     }
     if (typeof check.json.ticket !== "string") {
-      return { result: { ok: false, off: false, message: FAILED }, lost: false, status: check.res.status, code: null };
+      return { result: { ok: false, off: false, message: FAILED }, lost: false, status: check.res.status, code: null, checkedAt };
     }
     sent = true;
     const mint = await post("/api/agent-access/box-tokens", { ...body, ticket: check.json.ticket });
     if (!mint.res.ok) {
       const refused = mint.res.status >= 400 && mint.res.status < 500;
-      return { result: refusal(mint.res, mint.json, "mint"), lost: !refused, status: mint.res.status, code: codeOf(mint.json) };
+      return { result: refusal(mint.res, mint.json, "mint"), lost: !refused, status: mint.res.status, code: codeOf(mint.json), checkedAt };
     }
     if (!isIssued(mint.json)) {
-      return { result: { ok: false, off: false, message: FAILED }, lost: true, status: mint.res.status, code: null };
+      return { result: { ok: false, off: false, message: FAILED }, lost: true, status: mint.res.status, code: null, checkedAt };
     }
-    return { result: { ok: true, value: mint.json }, lost: false, status: mint.res.status, code: null };
+    return { result: { ok: true, value: mint.json }, lost: false, status: mint.res.status, code: null, checkedAt };
   } catch {
-    return { result: { ok: false, off: false, message: BOX_UNREACHABLE }, lost: sent, status: null, code: null };
+    return { result: { ok: false, off: false, message: BOX_UNREACHABLE }, lost: sent, status: null, code: null, checkedAt };
   }
 }
 

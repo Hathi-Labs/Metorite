@@ -271,6 +271,18 @@ class TestAMachineWithAForeman:
         assert {i for i, p in got.items() if "same_as" in p} == {"a"}
         assert not any("same_as" in p for p in places(rows).values()), "with no seats, as before"
 
+    def test_the_dialog_refuses_the_names_that_pair_here(self) -> None:
+        """FORGE-8d-1. ``pairingName`` of ``runAgents.ts`` copies the rule of the
+        name in ``make_places``. Both read these cases, so one that changes alone
+        fails. Mutation: change ``NAME_MAX``, ``_plain`` or ``_cut``."""
+        root = Path(__file__).resolve().parents[2]
+        cases = json.loads((root / "workbench/control_plane/src/app/integrations/lib"
+                            "/machineNames.json").read_text(encoding="utf-8"))
+        assert len(cases) > 10
+        for name, paired in cases:
+            row = box("s", name, ago(minutes=1), scopes=RUNNER)
+            assert places([row])["s"]["name"].lower() == paired, ascii(name)
+
     @pytest.mark.parametrize("agents", [frozenset(), frozenset("e")])
     def test_an_editor_sign_in_is_never_a_token_of_the_machine(self, agents) -> None:
         """FORGE-8d-1. An editor with the name of the seat, or with an id among

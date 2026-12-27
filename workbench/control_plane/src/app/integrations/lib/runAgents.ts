@@ -22,7 +22,6 @@ import { brand, productName, type Brand } from "@/lib/brand";
 import { listMine, revoke, type AgentConnection } from "./agents";
 import {
   BOX_DAYS_DEFAULT,
-  BOX_NAME_MAX,
   BOX_SIGNED_OUT,
   EMPTY_BOX_FORM,
   RUNNER_SCOPE,
@@ -96,11 +95,39 @@ export const REMOVE_COMMAND = "foreman uninstall";
 
 export const DEFAULT_MACHINE_NAME = "My machine";
 
-const fold = (name: string) => name.trim().toLowerCase();
+/** The longest name that a screen shows whole. `NAME_MAX` of `agent_places.py`. */
+export const MACHINE_NAME_MAX = 60;
 
-/** True when a live machine row of the member has this name, in any case. */
+// `_SPACE` and `_CONTROL` of `agent_places.py`. The `\s` of Python is not the one of JavaScript.
+const SPACE = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
+const HIDDEN = /[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+
+/** `_plain` of `agent_places.py`: one line, with no control and no hidden character. */
+const plain = (name: string) => name.replace(SPACE, " ").replace(HIDDEN, "").replace(SPACE, " ").replace(/^ | $/g, "");
+
+/** `_cut` of `agent_places.py`, in code points as Python counts: at a word when one fits. */
+function cut(name: string): string {
+  const chars = [...name];
+  if (chars.length <= MACHINE_NAME_MAX) return name;
+  const hard = chars.slice(0, MACHINE_NAME_MAX).join("");
+  const word = hard.lastIndexOf(" ");
+  const head = chars[MACHINE_NAME_MAX] !== " " && word > 0 ? hard.slice(0, word) : hard;
+  return head.replace(/[ ,.:;-]+$/, "") || hard;
+}
+
+/**
+ * The name by which the server pairs the two tokens of a machine
+ * (`make_places`). ⚠️ Keep it equal: a weaker rule here lets two machines read
+ * as one there. Fence: `runAgents.test.ts` and `test_agent_place.py` share the
+ * cases of `machineNames.json`.
+ */
+export function pairingName(name: string): string {
+  return (cut(plain(name)) || "Box").toLowerCase();
+}
+
+/** True when the server would read a live machine row of the member as this machine. */
 export function nameTaken(name: string, rows: readonly AgentConnection[]): boolean {
-  return rows.some((r) => isBox(r) && fold(r.client_name ?? "") === fold(name));
+  return rows.some((r) => isBox(r) && pairingName(r.client_name ?? "") === pairingName(name));
 }
 
 /** The first free default name: "My machine", then "My machine 2". */
@@ -112,8 +139,8 @@ export function freeName(rows: readonly AgentConnection[]): string {
 
 export function machineNameProblem(name: string): string | null {
   const n = name.trim();
-  if (n.length === 0) return "Give the machine a name.";
-  if (n.length > BOX_NAME_MAX) return `Use ${BOX_NAME_MAX} characters or fewer.`;
+  if (plain(n).length === 0) return "Give the machine a name.";
+  if ([...n].length > MACHINE_NAME_MAX) return `Use ${MACHINE_NAME_MAX} characters or fewer.`;
   return null;
 }
 
@@ -158,6 +185,8 @@ export interface Leftover {
   ids: readonly string[];
   /** Mints with no answer. Each one can have a row with no token shown. */
   lost: readonly Kind[];
+  /** The server time just before the lost mint, or `null` when no answer gave one. */
+  at: number | null;
 }
 
 export type PairResult =
@@ -186,7 +215,8 @@ export const CLOSED = "You closed the dialog before the setup was complete.";
 /** The words of a refused mint. The gateway says "box token", and this form does not. */
 function reasonOf({ status, code }: MintOutcome): string {
   if (code === "project_not_seen") return PROJECT_GONE;
-  if (status === 422) return NAME_REFUSED;
+  // Only the refusal of the name has no code. Each other one says what this server does not take.
+  if (status === 422) return code === null ? NAME_REFUSED : NOT_ON;
   if (status === 409) return FULL;
   if (status === 401) return BOX_SIGNED_OUT;
   if (status === 403 || status === 404) return NOT_ON;
@@ -196,6 +226,17 @@ function reasonOf({ status, code }: MintOutcome): string {
 /** The end of a message after a cleanup that failed. It names the row, and never says that nothing is left. */
 export function uncleanWords(name: string): string {
   return `A part of the setup can still be there. Revoke “${name}” under My connected agents, or press Try again.`;
+}
+
+/** The end of a message when a row can be of this press, or a good one of another window. */
+export function unsureWords(name: string): string {
+  return `A part of the setup can still be there. Check “${name}” under My connected agents. Revoke it if you did not set it up in another window, or close this dialog to keep it.`;
+}
+
+/** The words for a member who closed the dialog. No button of the form is there now. */
+export function closedWords(left: readonly Leftover[]): string {
+  const names = [...new Set(left.map((l) => `“${l.name}”`))].join(" and ");
+  return `A part of the setup can still be there. Look for ${names} under My connected agents, and revoke it if you do not use it.`;
 }
 
 /** The end of a message after a lost answer with no row in the list. */
@@ -218,24 +259,42 @@ function sameScopes(row: AgentConnection, kind: Kind): boolean {
   return row.scopes.length === want.length && want.every((s) => row.scopes.includes(s));
 }
 
-/** The rows that a lost mint can have made: all five marks, so no other row of the member is touched. */
-export function lostRows(rows: readonly AgentConnection[], left: Leftover): AgentConnection[] {
+/** The rows that a lost mint of *kind* can have made: all five marks, so no other row of the member is touched. */
+export function lostRows(rows: readonly AgentConnection[], left: Leftover, kind: Kind): AgentConnection[] {
   return rows.filter(
     (r) =>
       !left.before.has(r.id) &&
+      !left.ids.includes(r.id) &&
       isBox(r) &&
       r.client_name === left.name &&
       !r.last_used_at &&
-      left.lost.some((kind) => sameScopes(r, kind)),
+      sameScopes(r, kind),
   );
 }
 
+/** A mint follows its check at once. The slack is for the whole seconds of the header and two server clocks. */
+const MINT_WINDOW_MS = 60_000;
+const MINT_SLACK_MS = 5_000;
+
+/** Was the row made at the time of the press? Both times are of the server. Unknown is no. */
+export function nearPress(row: AgentConnection, at: number | null): boolean {
+  // A time with no zone would read in the zone of this device.
+  if (at === null || !/(?:Z|[+-]\d\d:?\d\d)$/.test(row.created_at)) return false;
+  const made = Date.parse(row.created_at) - at;
+  return made >= -MINT_SLACK_MS && made <= MINT_WINDOW_MS;
+}
+
+/** Why the cleanup is not whole: a revoke or a read failed, or a row can be a good one of another window. */
+type Unclean = "stuck" | "unsure" | null;
+
+const wordsOf = (why: Exclude<Unclean, null>, name: string) => (why === "stuck" ? uncleanWords(name) : unsureWords(name));
+
 /** Remove what a press left. `rest` is what is still there or not known, `null` when all is clean. */
-async function cleanUp(left: Leftover): Promise<{ rest: Leftover | null; unclean: boolean }> {
+async function cleanUp(left: Leftover): Promise<{ rest: Leftover | null; unclean: Unclean }> {
   const ids: string[] = [];
   for (const id of left.ids) if (!(await revoked(id))) ids.push(id);
   if (left.lost.length === 0) {
-    return ids.length ? { rest: { ...left, ids }, unclean: true } : { rest: null, unclean: false };
+    return ids.length ? { rest: { ...left, ids }, unclean: "stuck" } : { rest: null, unclean: null };
   }
   let rows: AgentConnection[] | null = null;
   try {
@@ -243,13 +302,23 @@ async function cleanUp(left: Leftover): Promise<{ rest: Leftover | null; unclean
   } catch {
     rows = null;
   }
-  if (rows === null) return { rest: { ...left, ids }, unclean: true };
-  const found = lostRows(rows, left).filter((r) => !left.ids.includes(r.id));
-  const lost = left.lost.filter((kind) => !found.some((r) => sameScopes(r, kind)));
-  for (const row of found) if (!(await revoked(row.id))) ids.push(row.id);
-  // A lost mint with no row can still arrive, so the next press looks again.
+  if (rows === null) return { rest: { ...left, ids }, unclean: "stuck" };
+  const lost: Kind[] = [];
+  let unsure = false;
+  for (const kind of left.lost) {
+    const found = lostRows(rows, left, kind);
+    if (found.length === 1 && nearPress(found[0], left.at)) {
+      if (!(await revoked(found[0].id))) ids.push(found[0].id);
+      continue;
+    }
+    // No row: a lost mint can still arrive, so the next press looks again.
+    // ⚠️ Two rows, or one of another time: one can be a good token of another
+    // window. Revoke none, and name it.
+    lost.push(kind);
+    unsure ||= found.length > 0;
+  }
   const rest = ids.length || lost.length ? { ...left, ids, lost } : null;
-  return { rest, unclean: ids.length > 0 };
+  return { rest, unclean: ids.length ? "stuck" : unsure ? "unsure" : null };
 }
 
 /**
@@ -271,7 +340,7 @@ export async function makePair(
     // Make nothing while a row of an old press can be live.
     if (unclean) {
       const others = opts.left!.slice(opts.left!.indexOf(old) + 1);
-      return { ok: false, message: uncleanWords(old.name), left: [...carried, ...others], changed: true };
+      return { ok: false, message: wordsOf(unclean, old.name), left: [...carried, ...others], changed: true };
     }
   }
   const fail = (message: string): PairResult => ({
@@ -294,20 +363,20 @@ export async function makePair(
   const forms = pairForms(name, ask.projectId);
 
   /** Undo what this press made, and say so in words that are true. */
-  async function undo(why: string, ids: string[], lost: Kind[]): Promise<PairResult> {
+  async function undo(why: string, ids: string[], lost: Kind[], at: number | null = null): Promise<PairResult> {
     if (ids.length === 0 && lost.length === 0) return fail(why);
-    const { rest, unclean } = await cleanUp({ name, before: known, ids, lost });
-    const more = unclean ? ` ${uncleanWords(name)}` : rest ? ` ${maybeWords(name)}` : "";
+    const { rest, unclean } = await cleanUp({ name, before: known, ids, lost, at });
+    const more = unclean ? ` ${wordsOf(unclean, name)}` : rest ? ` ${maybeWords(name)}` : "";
     return { ok: false, message: why + more, left: rest ? [...carried, rest] : carried, changed: true };
   }
 
   const agent = await mintBoxTokenOutcome(forms.agent);
-  if (!agent.result.ok) return undo(reasonOf(agent), [], agent.lost ? ["agent"] : []);
+  if (!agent.result.ok) return undo(reasonOf(agent), [], agent.lost ? ["agent"] : [], agent.checkedAt);
   const agentId = agent.result.value.connection_id;
   if (opts.closed?.()) return undo(CLOSED, [agentId], []);
 
   const runner = await mintBoxTokenOutcome(forms.runner);
-  if (!runner.result.ok) return undo(reasonOf(runner), [agentId], runner.lost ? ["runner"] : []);
+  if (!runner.result.ok) return undo(reasonOf(runner), [agentId], runner.lost ? ["runner"] : [], runner.checkedAt);
   if (opts.closed?.()) return undo(CLOSED, [agentId, runner.result.value.connection_id], []);
 
   return { ok: true, pair: { agent: agent.result.value, runner: runner.result.value } };
