@@ -153,7 +153,7 @@ def _db(*, settings=None, drafts: bool = False, sent: list[str] | None = None,
                 stamp = "2026-11-09T00:00:00Z"
             one, many = SimpleNamespace(
                 learned_writing_style="", auto_run=p.get("auto"),
-                auto_run_chosen_at=stamp), []
+                auto_run_chosen_at=stamp, draft_replies=p.get("dr")), []
         elif hits(s, "FROM email_assistant_settings"):
             one, many = settings, []
         elif hits(s, "FROM email_accounts"):

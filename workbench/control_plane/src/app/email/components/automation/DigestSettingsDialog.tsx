@@ -13,10 +13,13 @@
 
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   getAssistantSettings, listRules, saveAssistantSettings,
 } from "../../lib/api";
+import {
+  changedSettings, saveErrorText, settingNames, withoutAutoRunChoice, type SettingName,
+} from "../../lib/assistantSettings";
 import {
   AssistantSettings, DigestFrequency, WEEKDAYS,
 } from "../../lib/types";
@@ -33,9 +36,12 @@ export function DigestSettingsDialog({
 }: {
   accountId: string;
   onClose: () => void;
-  onSaved?: (next: AssistantSettings) => void;
+  /** The answer of the save, and the settings that the save changed. */
+  onSaved?: (next: AssistantSettings, changed: SettingName[]) => void;
 }) {
   const [s, setS] = useState<AssistantSettings | null>(null);
+  // The body that the dialog opened with. A save names what differs from it.
+  const opened = useRef<AssistantSettings | null>(null);
   const [ruleNames, setRuleNames] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -43,7 +49,11 @@ export function DigestSettingsDialog({
   useEffect(() => {
     let cancelled = false;
     getAssistantSettings(accountId)
-      .then((next) => !cancelled && setS(next))
+      .then((next) => {
+        if (cancelled) return;
+        opened.current = next;
+        setS(next);
+      })
       .catch(() => {});
     listRules(accountId)
       .then((rules) =>
@@ -58,15 +68,16 @@ export function DigestSettingsDialog({
     setS((prev) => (prev ? { ...prev, ...patch } : prev));
 
   const save = async () => {
-    if (!s) return;
+    if (!s || !opened.current) return;
+    const changed = settingNames(changedSettings(opened.current, s));
     setSaving(true);
     setErr(null);
     try {
-      const next = await saveAssistantSettings(s);
-      onSaved?.(next);
+      const next = await saveAssistantSettings({ ...withoutAutoRunChoice(s), changed });
+      onSaved?.(next, changed);
       onClose();
     } catch (e) {
-      setErr((e as Error).message || "Couldn't save.");
+      setErr(saveErrorText(e, (e as Error).message || "Couldn't save."));
     } finally {
       setSaving(false);
     }

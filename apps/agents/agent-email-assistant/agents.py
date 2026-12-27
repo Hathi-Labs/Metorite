@@ -7521,10 +7521,13 @@ async def update_assistant_settings(
         cur = await _get("/email/assistant/settings", {"account_id": account_id})
     body: dict[str, Any] = dict(cur)
     body["account_id"] = account_id
+    # Task 6954: the PUT writes only these, so it keeps each other change.
+    body["changed"] = changed = []
 
     def setif(key: str, val: Any) -> None:
         if val is not None:
             body[key] = val
+            changed.append(key)
 
     setif("about", about)
     setif("signature", signature)
@@ -7687,6 +7690,7 @@ async def apply_settings_to_mailboxes(
                 await _get("/email/assistant/settings", {"account_id": aid}))
             body.update(wanted)
             body["account_id"] = aid
+            body["changed"] = list(wanted)
             _mark_auto_run_choice(body, wanted.get("auto_run"))
             await _patch_settings(body)
             done.append(_mailbox_text(a))
@@ -7761,6 +7765,7 @@ async def _held_settings(account_id: str | None, wanted: dict[str, Any]) -> str:
         await _get("/email/assistant/settings", {"account_id": account_id}) or {})
     body["account_id"] = account_id
     body.update(values)
+    body["changed"] = list(values)
     _mark_auto_run_choice(body, values.get("auto_run"))
     await _patch_settings(body)
     return f"Assistant settings updated for {box}: " + "; ".join(

@@ -130,10 +130,13 @@ OWNER_FILES: dict[str, str] = {
 #: ``False``.
 #: Task 6941 (2026-12-27): ``_card_shows_mail`` reads the head of the card with
 #: ``_send_card_shows``. Both give a bool, so the entry stays as it was.
+#: Task 6954 (2026-12-27): ``update_assistant_settings`` and
+#: ``apply_settings_to_mailboxes`` name the changed settings in the PUT body.
+#: No answer changed, so both stay as they were classified.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
-            "b679ee247f107583b83cfcdf20cd1fc3bd5b9ac33b766718fe8eb9c7b1af057d",
+            "5d946de18d3b7e54bf17e69631d4c7fa9671af4a24a936fc8a893ca95ead7d97",
         (EA, "bulk_manage_inbox"):
             "b1e82e8bbdc3af9a8bafd75d3c461722868d765ea5b0f7ea262de1defceb6138",
         (EA, "cancel_scheduled_send"):
@@ -163,11 +166,11 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "update_account"):
             "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
         (EA, "update_assistant_settings"):
-            "8b7ff396c50009dca362735da9c8cf50a5ce4bf5a72d8a0d43e3889c4b643510",
+            "97c4a7b540c200ce753679667983ae4950a511902860c807442b385d9b354839",
     },
     (3, 13): {
         (EA, "apply_settings_to_mailboxes"):
-            "026229a726c2718119269aacc64ec9d043c87a95abd5755f2834685f7ea5ae69",
+            "451a41e193e666f87e6f4d53ce8c32a2ec2fe29aafda73173dcc84a96ac61398",
         (EA, "bulk_manage_inbox"):
             "3b03c9fe05cb96d0ca0a6663eb4cb37fd1a89b6514488de231ec710410732158",
         (EA, "cancel_scheduled_send"):
@@ -197,7 +200,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "update_account"):
             "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
         (EA, "update_assistant_settings"):
-            "0061be47eaa9908f9f6b88ba94cc8d413189dc406f1a7002af2dda8a544b7b01",
+            "baeb3351dc03e9f8b7de4127d64f012fa6dbcc26f734ca18da3a364a69cbeb79",
     },
 }
 
