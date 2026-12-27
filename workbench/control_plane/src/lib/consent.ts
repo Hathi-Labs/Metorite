@@ -43,7 +43,7 @@ export function consentWords(surface: ConsentSurface): ConsentWords {
         {
           id: "reads",
           label: `What ${us} reads`,
-          text: `The names of the files and folders that you can open in Drive, and who else can open them. An admin of Knowledge can see this list too. ${us} does not read the text in your files. Google has only a wider permission for this: "See and download all your Google Drive files".`,
+          text: `The names of the files and folders that you can open in Drive, and who else can open them. An admin of Knowledge can see this list too. ${us} does not read the text in your files. Google calls this permission "See and download all your Google Drive files". It allows more than ${us} reads.`,
         },
         { id: "never", label: "What it never does", text: `${us} never changes, moves, shares or deletes a file in your Drive.` },
         {
@@ -64,7 +64,7 @@ export function consentWords(surface: ConsentSurface): ConsentWords {
       {
         id: "reads",
         label: `What ${us} reads`,
-        text: `The events of your calendars: the title, the time, the place, the notes, the guests and the call link. Other members cannot open them in ${us}. The AI reads the title, the time and the place when it helps you with your calendar.`,
+        text: `The events of your calendars: the title, the time, the place, the notes, the guests and the call link. Other members cannot open them in ${us}. The AI reads the title, the time and the place when it helps you with your calendar. In a chat that you share, the others see its answer.`,
       },
       {
         id: "writes",
