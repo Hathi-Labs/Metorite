@@ -48,6 +48,7 @@ import {
   STATUS_READ_FAILED,
   planMineDrop,
   projectChipText,
+  addForChip,
   quickAddHome,
   stageDrop,
   stageGroups,
@@ -551,11 +552,43 @@ describe("a quick add of My tasks (item 10)", () => {
     }
   });
 
-  it("draws no per-group add on List, Board or Table, and a day add only with a home", () => {
+  it("draws no per-group add on List, Board or Table, and a day add only where an add can land", () => {
     const space = code("components/MyTasksSpace.tsx");
     expect(space.match(/canQuickAdd=\{false\}/g)).toHaveLength(3);
-    expect(space).toContain("canQuickAdd={home !== null}");
+    expect(space).toContain("canQuickAdd={adds !== null}");
     expect(space).not.toContain('personalRootId ?? ""');
+  });
+
+  // WS-64 MW-2, §9d.3 item 2 and Q-MW-3.
+  it("takes the chip on the screen, and never makes a capture", () => {
+    const today = "2026-12-27";
+    const where = (chip: MyTasksChip) => {
+      const add = addForChip(chip, today);
+      return add && [add.disposition, add.start_date, add.lands];
+    };
+    expect(where("today")).toEqual(["NEXT", today, "today"]);
+    expect(where("next")).toEqual(["NEXT", undefined, "next"]);
+    expect(where("waiting")).toEqual(["WAITING", undefined, "waiting"]);
+    expect(where("someday")).toEqual(["SOMEDAY", undefined, "someday"]);
+    expect(where("all")).toEqual(["NEXT", undefined, "all"]);
+    expect(where("new")).toEqual(["NEXT", undefined, "next"]);
+    expect(where("done")).toBeNull();
+    expect(where("archive")).toBeNull();
+  });
+
+  it("shows the new task in the chip that it names", () => {
+    const today = "2026-12-27";
+    for (const { id } of MY_TASKS_CHIPS) {
+      const add = addForChip(id, today);
+      if (!add) continue;
+      const row = { id: "t1", disposition: add.disposition, is_mine: true, is_new: false, start_date: add.start_date ?? null };
+      expect(inChip(row as never, add.lands, today)).toBe(true);
+    }
+  });
+
+  it("draws no project chip for a task in the personal root", () => {
+    expect(code("components/MyTasksSpace.tsx")).toContain("task.project_id === personalRootId ? [] : projectPath(task.project_id)");
+    expect(code("page.tsx")).toContain('label: "No project"');
   });
 });
 

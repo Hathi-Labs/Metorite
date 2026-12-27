@@ -1077,6 +1077,13 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-64 MW-2 (one_projects_app.md §9d.3 item 2): the list on the screen.
+    ("POST", "/projects/my/tasks"): {
+        "disposition": "The add row of My tasks sends the list on the screen. The chat has no "
+                       "list on a screen, and set_my_overlay.disposition moves a task to a list.",
+        "start_date": "The add row sends it under Today. In the chat, update_task sets the "
+                      "start date of a task.",
+    },
     # PJM-4 (one_projects_app.md §9g.3 rule 10).
     ("DELETE", "/projects/nodes/{project_id}/grants/{grant_id}"): {
         "only_if_unused": "The Undo of an assign in the app sends it. The chat has no Undo of "
@@ -1696,6 +1703,8 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.relations": "task_detail",
     "projectsApi.taskSubtree": "delete_task",
     "projectsApi.createTask": "create_task",
+    # WS-64 MW-2: the add row of My tasks.
+    "projectsApi.addMyTask": "create_personal_task",
     "projectsApi.patchTask": "update_task",
     "projectsApi.archiveTask": "archive_task",
     "projectsApi.unarchiveTask": "unarchive_task",

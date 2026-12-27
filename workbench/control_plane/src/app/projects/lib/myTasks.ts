@@ -612,6 +612,40 @@ export function quickAddHome(personalRootId: string | null | undefined): string 
   return id;
 }
 
+/** Where a task typed into the add row lands (WS-64 MW-2, §9d.3 item 2). */
+export interface MyTaskAdd {
+  disposition: "NEXT" | "WAITING" | "SOMEDAY";
+  /** Today starts today, so the task shows under Today at once. */
+  start_date?: string;
+  /** The label of the add row. */
+  label: string;
+  /** The chip that shows the new task. */
+  lands: MyTasksChip;
+}
+
+/**
+ * The add of the chip on the screen, or null where nobody adds work: Done and
+ * Archive. All and New make a Next task (Q-MW-3). An add never makes a capture.
+ */
+export function addForChip(chip: MyTasksChip, today: string): MyTaskAdd | null {
+  switch (chip) {
+    case "today":
+      return { disposition: "NEXT", start_date: today, label: "Add a task to Today", lands: "today" };
+    case "waiting":
+      return { disposition: "WAITING", label: "Add a task to Waiting", lands: "waiting" };
+    case "someday":
+      return { disposition: "SOMEDAY", label: "Add a task to Someday", lands: "someday" };
+    case "all":
+      return { disposition: "NEXT", label: "Add a task", lands: "all" };
+    case "new":
+    case "next":
+      return { disposition: "NEXT", label: "Add a task to Next", lands: "next" };
+    case "done":
+    case "archive":
+      return null;
+  }
+}
+
 /** The query of one page of the list over mine. */
 export function myTasksQuery(
   filterQuery: Record<string, string>,
