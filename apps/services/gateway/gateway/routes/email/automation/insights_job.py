@@ -153,6 +153,7 @@ __all__ = [
     "count_unread",
     "extract_insights",
     "job_ready",
+    "more_files",
     "run_batch",
 ]
 
@@ -1332,6 +1333,53 @@ async def count_unread(
         f"WHERE {_NOT_READ}{days}AND ({_SKIP_CASE}) IS NULL AND {_NO_TEXT}) AS gave_up"),
         binds)).one()
     return Unread(int(row.waiting), int(row.gave_up))
+
+
+#: The most mails that :func:`more_files` names (MIQ-9q).
+MAX_MORE_FILES = 5
+
+# The same test as ``ea.message_id = m.message_id``, one more time. ⚠️ Keep it, and keep
+# the ``LIMIT 1`` of ``em`` with its mailbox test outside. With no statistics, Postgres
+# sees no difference between the index of one mail and the one of the organization or the
+# mailbox. It then took the large one for each mail, and the read of 10,000 facts ran for
+# 2 to 30 s. In this form it takes the index of the mail. Advisory: no test measures it.
+# ``mail_intelligence.md`` §6.2 holds the times.
+_BY_THE_MAIL = "ea.message_id = ANY(ARRAY[m.message_id])"
+
+
+async def more_files(db: Any, folded: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The mails of the facts of *folded* with more files than one read takes
+    (WS-MIQ MIQ-9q), as ``{count, rows}``, with 0 for no such mail. ``count``
+    holds each mail, and ``rows`` the newest :data:`MAX_MORE_FILES` of them, each
+    with its id and the number of its files.
+
+    A file counts when a batch can read it (:data:`_READ_FILE`) and when its row is
+    not newer than the mark. A newer one waits, and :func:`count_unread` holds its
+    mail. ⚠️ No row says which files the job read. A mail whose files came in two
+    reads can have each file read, so the answer says "can be missing".
+
+    ⚠️ It checks no owner. *folded* is the finished SELECT of the route, with the
+    owner scope and each filter of the request, and *params* are its binds. A fault
+    raises, and never reads as "no such mail"."""
+    rows = (await db.execute(text(
+        f"WITH folded AS ({folded}), "
+        "m AS MATERIALIZED (SELECT DISTINCT f.account_id, f.message_id FROM folded f "
+        "WHERE f.state <> 'dismissed'), "
+        "n AS MATERIALIZED (SELECT m.*, a.dates FROM m CROSS JOIN LATERAL ("
+        "SELECT array_agg(ea.created_at) AS dates, count(*) AS files "
+        "FROM email_attachments ea WHERE ea.message_id = m.message_id "
+        f"AND {_BY_THE_MAIL} AND {_READ_FILE}) a WHERE a.files > :file_limit) "
+        "SELECT em.id, r.files, count(*) OVER () AS mails FROM n "
+        "CROSS JOIN LATERAL (SELECT e.id, e.account_id, e.received_at, e.insights_at "
+        "FROM email_messages e WHERE e.id = n.message_id LIMIT 1) em "
+        "CROSS JOIN LATERAL (SELECT count(*) AS files FROM unnest(n.dates) d "
+        "WHERE (d > em.insights_at) IS NOT TRUE) r WHERE r.files > :file_limit "
+        "AND em.insights_at IS NOT NULL AND em.account_id = n.account_id "
+        f"ORDER BY em.received_at DESC NULLS LAST, em.id LIMIT {MAX_MORE_FILES}"),
+        {**params, "suffixes": sorted(FILE_SUFFIXES),
+         "file_limit": insights_screen.FILE_LIMIT})).fetchall()
+    return {"count": int(rows[0].mails) if rows else 0, "rows": [
+        {"message_id": str(r.id), "files": int(r.files)} for r in rows]}
 
 
 async def _plan(

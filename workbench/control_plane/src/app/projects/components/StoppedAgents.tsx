@@ -145,15 +145,20 @@ const nothing = (scope: string): Facts => ({ scope, read: { kind: "loading" }, b
  * `onStarted` ends before the notice changes, so a task card shows no old agent.
  * `onReread` runs with each repeated read while an agent waits, so the host reads
  * again if the machine is on.
+ * `actAt` is the newest act of the agent of `runId`. The host reads it each 5
+ * seconds. A new act of an agent in the list reads the list again at once, so a
+ * session that a person resumed by hand gets its controls back (FORGE-10c).
  */
 export function useStoppedAgents({
   connectionId,
   runId,
+  actAt,
   onStarted,
   onReread,
 }: {
   connectionId: string | null;
   runId?: string;
+  actAt?: string | null;
   onStarted?: (result: StartAgainResult) => void | Promise<void>;
   onReread?: () => void;
 }) {
@@ -163,8 +168,12 @@ export function useStoppedAgents({
   const [tick, setTick] = useState(0);
   const scopeRef = useRef(scope);
   const rereadRef = useRef(onReread);
+  const actRef = useRef(actAt);
+  /** The act that the newest read already knew. */
+  const readActRef = useRef(actAt);
   useEffect(() => {
     scopeRef.current = scope;
+    actRef.current = actAt;
     rereadRef.current = onReread;
   });
   /** A late answer of another machine or task changes nothing. */
@@ -182,6 +191,7 @@ export function useStoppedAgents({
   useEffect(() => {
     if (connectionId === null) return undefined;
     let live = true;
+    readActRef.current = actRef.current;
     void readStopped(connectionId).then((next) => {
       if (live) change((f) => ({ read: afterStoppedRead(f.read, next) }));
     });
@@ -195,10 +205,14 @@ export function useStoppedAgents({
   const repeats = connectionId !== null && facts.read.kind !== "off" && !facts.busy;
   const waits = facts.read.kind === "ready" && shownAgents(facts.read.agents, runId).length > 0;
   useEffect(() => {
+    if (repeats && waits && readActRef.current !== actAt) reload();
+  }, [repeats, waits, actAt, reload]);
+  useEffect(() => {
     if (!repeats) return undefined;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      change(() => ({ said: null }));
+      // The error too: a press whose answer got lost can have worked.
+      change(() => ({ said: null, error: null }));
       reload();
       if (waits) rereadRef.current?.();
     }, STOPPED_REREAD_MS);
