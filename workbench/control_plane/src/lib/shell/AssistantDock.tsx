@@ -1445,7 +1445,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       data-shown={shown ? "" : undefined}
       data-moving={moving ? "" : undefined}
       // The page under the full view is inert, `<main>` too. So the view is the main area (QA-1).
-      role={assistantCovers(st) ? "main" : undefined}
+      // On a phone the page's `<main>` stays reachable, and a page has one main area.
+      role={!phone && assistantCovers(st) ? "main" : undefined}
       aria-label={`${ASSISTANT_NAME} assistant`}
       inert={phase === "closed"}
       className={`assistant-panel ${shape}`}

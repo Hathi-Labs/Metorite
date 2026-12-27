@@ -59,12 +59,25 @@ for (const theme of ["light", "dark"]) {
     await expect(address).toHaveAccessibleDescription(/Lowercase letters/);
     await expect(address).toHaveAttribute("aria-invalid", "true");
     expect(await axeFaults(page)).toEqual([]);
+    // A refusal is spoken: the box of the error is an alert.
+    await page.route("**/api/signup**", (r) => r.fulfill({ status: 409, json: { code: "SlugTaken" } }));
+    await page.getByLabel("Organization name").fill("Acme");
+    await address.fill("acme");
+    await page.getByLabel("Registered state", { exact: true }).focus();
+    await page.keyboard.type("Kerala");
+    await page.getByLabel("How many people will use Metorite?", { exact: true }).fill("5");
+    await page.getByRole("button", { name: "Create new organization" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: /\S/ }).first()).toBeVisible();
+    expect(await axeFaults(page), "a refused sign-up").toEqual([]);
   });
 
   test(`the shell and the chat pass axe (${theme})`, async ({ page }) => {
     test.setTimeout(300_000);
     await install(page, multiStep(true));
     await setup(page, theme, true);
+    await page.goto("/chat");
+    await expect(page.getByText("Try asking")).toBeVisible({ timeout: 90_000 });
+    expect(await axeFaults(page), "an empty chat").toEqual([]);
     await startTurn(page, "What price did Lutz quote?");
     await expect(page.locator("[data-step-lines] li")).toHaveCount(2, { timeout: 30_000 });
     expect(await axeFaults(page), "a turn that works").toEqual([]);
@@ -82,6 +95,31 @@ for (const theme of ["light", "dark"]) {
     expect(await axeFaults(page, role), "the command bar").toEqual([]);
   });
 }
+
+for (const theme of ["light", "dark"]) {
+  test(`the chat page with its own list passes axe (${theme})`, async ({ page }) => {
+    test.setTimeout(300_000);
+    await install(page, multiStep(true));
+    await setup(page, theme);
+    await startTurn(page, "What price did Lutz quote?");
+    await release(page);
+    await expect(page.getByText(ANSWER).first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator("[data-open-conversation]").first()).toBeVisible();
+    expect(await axeFaults(page), "the list and a finished turn").toEqual([]);
+  });
+}
+
+test("a phone has one main area with the assistant open", async ({ page }) => {
+  test.setTimeout(300_000);
+  await install(page, multiStep(true));
+  await setup(page, "light", true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Ask Metorite/ }).last().click({ timeout: 90_000 });
+  // The dev server builds the panel at its first use.
+  await expect(page.locator("[data-assistant=full]")).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByRole("main")).toHaveCount(1);
+});
 
 test("Tab reaches each field and act of sign-in and sign-up, in the order of the page", async ({ page }) => {
   test.setTimeout(300_000);

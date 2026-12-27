@@ -471,6 +471,8 @@ export default function Sidebar() {
     {peeking ? <div aria-hidden data-sidebar-peek-space="" className="w-14 shrink-0 glass:m-2" /> : null}
     <aside
       ref={asideRef}
+      // The chat page has side areas too, and a screen reader lists them all by name (QA-1).
+      aria-label="Sidebar"
       data-collapsed={collapsed ? "true" : "false"}
       // The design refresh (AROH-8 stage 8b): larger rows, scoped in globals.css.
       data-design-refresh={DESIGN_REFRESH ? "" : undefined}
@@ -1363,7 +1365,7 @@ export function NavLink({
           </span>
         </div>
         {!shellNav && (
-          <div className="ml-[26px] text-[11px] text-muted-foreground leading-tight mt-0.5">{pane.note}</div>
+          <div className={`ml-[26px] text-[11px] ${active ? "text-foreground/80" : "text-muted-foreground"} leading-tight mt-0.5`}>{pane.note}</div>
         )}
       </Link>
   );
