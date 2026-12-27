@@ -799,6 +799,11 @@ class TestTheLostMatchesOnARealDatabase:
         A burst of losses comes before the autovacuum, so old statistics must do too."""
         wid, many = self._wf(v), 1000
         _lose(v, monkeypatch, "full")
+        # 30 other workflows: a scan of them for each lost row always shows. With many more,
+        # the database takes the index, and the test finds nothing.
+        _sql(v, "INSERT INTO workflows (name, owner_email, organization_id) SELECT "
+                "'other ' || i, w.owner_email, w.organization_id FROM workflows w, "
+                "generate_series(1, 30) i WHERE w.id = CAST(:wid AS uuid)", wid=wid)
         analyze = "ANALYZE workflow_runs, workflow_run_pauses, workflows"
         tables = ("workflow_runs", "workflow_run_pauses")
         asks = {"wid": wid, "org": v.org_a, "apps": [v.intake[v.org_a][0]]}
