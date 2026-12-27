@@ -1158,6 +1158,18 @@ class FlagRegistry(BaseSettings):
     # the owner preview. Fence: tests/unit/test_connect_guide_flag.py.
     connect_guide_orgs: str = ""
 
+    # ── "Connect your work" (onboarding.md §12.4 OB-15a, task 1356) ─────────
+    #
+    # `connect_surfaces_orgs` lists the organization ids whose Get started card
+    # has the step "Connect your work" and its panel, or `*` for each one. The
+    # panel reads states and opens the connect page of each app. It connects
+    # nothing itself. Empty means off: the route answers 404 and the step is
+    # not in the list. The one reader is `gateway.connect_surfaces.surfaces_on`.
+    # A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_connect_surfaces.py.
+    connect_surfaces_orgs: str = ""
+
     # ── Connected systems in chat (WS-CSY, chat_connected_systems.md §3.2) ──
     #
     # `CONNECTED_SYSTEMS_ORGS` lists the organization ids whose chat gets the
@@ -4229,6 +4241,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_pin_tool_orgs
     chat_reply_label_orgs
     chat_voice_orgs
+    connect_surfaces_orgs
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs

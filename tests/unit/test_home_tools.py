@@ -119,6 +119,8 @@ class Gateway:
     pushes: int = 0
     feed_reads: int = 0
     setup: list[dict[str, Any]] = field(default_factory=list)
+    surfaces: list[dict[str, Any]] = field(default_factory=list)
+    surfaces_on: bool = True
     layout_reads: int = 0
     pref_reads: int = 0
     on_second_read: Any = None
@@ -226,7 +228,12 @@ def _app(gw: Gateway, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: C901  (o
     async def _setup(_org: str, _member: str, **_checks: Any) -> list[dict[str, Any]]:
         return copy.deepcopy(gw.setup)
 
+    async def _surfaces(_org: str, _user: Any) -> list[dict[str, Any]]:
+        return copy.deepcopy(gw.surfaces)
+
     monkeypatch.setattr(setup, "setup_status", _setup)
+    monkeypatch.setattr(setup, "connect_surfaces", _surfaces)
+    monkeypatch.setattr(setup, "surfaces_on", lambda _org: gw.surfaces_on)
     monkeypatch.setattr(feed, "feed_answer", _feed_answer)
     monkeypatch.setattr(my_day_loop, "mark_active", lambda _u: None)
     monkeypatch.setattr(needs, "needs_run", _needs_run)
@@ -575,11 +582,11 @@ async def test_the_setup_read_lists_the_steps_that_are_not_done(gw: Gateway, car
     gw.setup = _steps(connect_email="done", phone_push="skipped")
     with _run():
         got = await ht.home_read("setup")
-    assert gw.handlers() == ["get_setup"] and cards.shown == []
+    assert gw.handlers() == ["get_setup", "get_connect"] and cards.shown == []
     assert [(s["id"], s["status"]) for s in got["steps"]] == [
-        ("invite_team", "open"), ("first_project", "open"), ("ask_assistant", "open"),
-        ("org_profile", "open"), ("know_me", "open"), ("phone_push", "skipped")]
-    assert (got["open"], got["done"], got["total"]) == (5, 1, 7)
+        ("connect_surfaces", "open"), ("invite_team", "open"), ("first_project", "open"),
+        ("ask_assistant", "open"), ("org_profile", "open"), ("know_me", "open"), ("phone_push", "skipped")]
+    assert (got["open"], got["done"], got["total"]) == (6, 1, 8)
     assert "The member checks it and presses the button" in got["note"]
 
 
@@ -590,7 +597,42 @@ async def test_the_setup_read_with_nothing_open_and_with_a_step_it_does_not_know
     with _run():
         got = await ht.home_read("setup")
     assert got["steps"] == [] and got["note"] == ht.SETUP_DONE_NOTE
-    assert (got["open"], got["done"], got["total"]) == (0, 7, 7)
+    assert (got["open"], got["done"], got["total"]) == (0, 8, 8)
+
+
+async def test_the_setup_read_gives_the_rows_of_connect_your_work(gw: Gateway) -> None:
+    """OB-15a. Mutation: drop the page of a row, or fail the read on a 404 -> red."""
+    gw.setup = _steps()
+    gw.surfaces = [
+        {"id": "calendar", "who": "you", "state": "not_connected", "href": "/calendar?settings=1"},
+        {"id": "crm", "who": "admin", "state": "connected", "href": None},
+        {"id": "new_row", "who": "you", "state": "unknown", "href": "/x"}]
+
+    async def _rows() -> tuple[bool, Any]:
+        with _run():
+            got = await ht.home_read("setup")
+        step = next((s for s in got["steps"] if s["id"] == "connect_surfaces"), {})
+        return got["ok"], step.get("surfaces")
+
+    assert await _rows() == (True, [
+        {"title": "Calendar", "who": "you", "state": "not_connected", "open": "/calendar?settings=1"},
+        {"title": "Zoho CRM", "who": "admin", "state": "connected"}])
+    gw.surfaces_on = False
+    assert await _rows() == (True, None)
+    with _run():
+        steps = (await ht.home_read("setup"))["steps"]
+    assert "did not load" in next(s for s in steps if s["id"] == "connect_surfaces")["surfaces_note"]
+    gw.surfaces_on, gw.calls[:] = True, []
+    gw.setup = _steps(connect_surfaces="done")
+    assert await _rows() == (True, None)
+    assert gw.handlers() == ["get_setup"]
+
+
+def test_the_titles_of_connect_your_work_are_the_ones_of_the_panel() -> None:
+    src = (_REPO / "workbench/control_plane/src/lib/shell/connectWorkModel.ts").read_text(
+        encoding="utf-8")
+    part = src[src.index("export const SURFACE_COPY"):src.index("export const SURFACE_RANK")]
+    assert dict(re.findall(r'^  (\w+): \{ title: "([^"]+)"', part, re.MULTILINE)) == ht.SURFACE_TITLES
 
 
 def test_each_step_of_the_registry_has_its_words_in_the_order_of_the_card() -> None:
