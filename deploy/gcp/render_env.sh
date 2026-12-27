@@ -373,6 +373,16 @@ if [ "$self_signup" = true ] && [ "$cc_router_depl" != true ]; then
   self_signup=false
   note "aroh-self-signup is on, but the deployment-key arm is not armed. Signup stays off, so no stranger bills the org key."
 fi
+# The sign-in landing (SGN-1, task 6733). `on` renders SIGNIN_LANDING_ENABLED
+# as true in BOTH the workbench and the gateway env. A missing key is off.
+# The landing refuses every person on a box with no Console deployment key, so
+# it stays off until this boot proved the arm. Sign-in then works as before.
+signin_landing="$(md_key instance/attributes/aroh-signin-landing)" || exit 1
+case "${signin_landing:-off}" in on) signin_landing=true ;; off) signin_landing=false ;; *) fail "aroh-signin-landing must be on or off" ;; esac
+if [ "$signin_landing" = true ] && [ "$cc_router_depl" != true ]; then
+  signin_landing=false
+  note "aroh-signin-landing is on, but the deployment-key arm is not armed. The landing stays off, so nobody is locked out."
+fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -571,6 +581,7 @@ declare -A var=(
   [EMAIL_GMAIL_CONNECT_MEMBERS]="$gmail_members"
   [EMAIL_SYNC_ENABLED]="$email_sync"
   [SELF_SERVE_SIGNUP]="$self_signup"
+  [SIGNIN_LANDING]="${signin_landing:-false}"
   [ROUTER_SERVING_ENABLED]="$router_serving"
   [CC_DEPLOYMENT_KEY]="${cc_depl_key:-}"
   [CC_ROUTER_USES_DEPLOYMENT_KEY]="${cc_router_depl:-false}"
