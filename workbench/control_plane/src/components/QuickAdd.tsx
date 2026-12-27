@@ -17,7 +17,7 @@
 
 import Icon from "@/components/Icon";
 import { Input } from "@/components/ui/Input";
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 interface Props {
   /** Where the task will land, e.g. `Add to “In progress”`. Doubles as the
@@ -48,7 +48,7 @@ export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", c
   const [open, setOpen] = useState(startOpen);
   const own = useState("");
   const [title, setTitle] = words ?? own;
-  const form = useRef<HTMLFormElement>(null);
+  const [form, setForm] = useState<HTMLFormElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,7 +72,7 @@ export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", c
 
   return (
     <form
-      ref={form}
+      ref={setForm}
       className={className}
       // Keystrokes typed here belong to this box, not to the surface's
       // keyboard cursor behind it.
@@ -109,7 +109,7 @@ export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", c
         // next title should be typable the instant this one lands.
         readOnly={busy}
       />
-      {below?.(() => form.current?.querySelector("input")?.focus())}
+      {below?.(() => form?.querySelector("input")?.focus())}
       {error ? <p className="mt-1 text-xs text-destructive">{error}</p> : null}
     </form>
   );

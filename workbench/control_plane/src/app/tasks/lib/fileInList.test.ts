@@ -55,6 +55,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("a project that needs a field", () => {
+  it("gives the dialog the callback, so the list reloads after the filing", async () => {
+    vi.mocked(projectsApi.previewMove).mockResolvedValue({ required_missing: [{ field_key: "bay" }] } as never);
+    const filed = vi.fn();
+    expect(await store().fileCapture(line({ project: p1 }), { filed })).toBe("kept");
+    expect(store().promoteDialog?.filed).toBe(filed);
+    expect(filed).not.toHaveBeenCalled();
+  });
+});
+
 describe("a line with no project", () => {
   it("goes to the list on the screen, with its start", async () => {
     expect(await store().fileCapture(line())).toBe("kept");

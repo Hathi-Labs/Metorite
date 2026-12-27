@@ -1129,7 +1129,7 @@ async function fileOne(
     return "kept";
   }
   if ((plan.required_missing ?? []).length > 0) {
-    get().openPromote(id, project.id, line);
+    get().openPromote(id, project.id, line, opts.filed);
     return "kept";
   }
   get().schedulePromote({
@@ -1486,9 +1486,10 @@ interface TaskState {
    */
   fileSorted: (id: string, line: CaptureLineState) => Promise<FileResult>;
   /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). `filing` is the
-   *  PF-3 line whose project needs a field: the dialog then sends that request. */
-  promoteDialog: { id: string; destination?: string; filing?: CaptureLineState } | null;
-  openPromote: (id: string, destination?: string, filing?: CaptureLineState) => void;
+   *  PF-3 line whose project needs a field: the dialog then sends that request.
+   *  `filed` runs when the server took it. */
+  promoteDialog: { id: string; destination?: string; filing?: CaptureLineState; filed?: () => void } | null;
+  openPromote: (id: string, destination?: string, filing?: CaptureLineState, filed?: () => void) => void;
   closePromote: () => void;
   /** Skip the current item (leave it in the inbox to process later) and move on. */
   skipToNextInbox: () => void;
@@ -2142,8 +2143,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   promoteDialog: null,
-  openPromote: (id, destination, filing) =>
-    set({ promoteDialog: { id, destination, ...(filing ? { filing } : {}) } }),
+  openPromote: (id, destination, filing, filed) =>
+    set({ promoteDialog: { id, destination, ...(filing ? { filing } : {}), ...(filed ? { filed } : {}) } }),
   closePromote: () => set({ promoteDialog: null }),
 
   subtaskPrompt: null,

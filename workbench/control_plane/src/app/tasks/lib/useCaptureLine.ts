@@ -340,7 +340,12 @@ export function useCaptureLine({ text, setText, ready, saved, writtenAt, list }:
       setPickState({});
       setPart(null);
       setClosedHash(-1);
-      return useTaskStore.getState().fileCapture({ ...line, day: line.day ?? (pick.day === undefined ? opts?.day : null) ?? null }, opts);
+      const sent = useTaskStore.getState().fileCapture({ ...line, day: line.day ?? (pick.day === undefined ? opts?.day : null) ?? null }, opts);
+      // A save that failed keeps the words in the box of My tasks, so the picks come back with them.
+      void sent.then((result) => {
+        if (result === "failed" && latest.current === text) setPickState((now) => (Object.keys(now).length ? now : pick));
+      });
+      return sent;
     },
     targets,
     areas,
