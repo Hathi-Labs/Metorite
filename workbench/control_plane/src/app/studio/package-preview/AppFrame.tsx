@@ -142,7 +142,7 @@ const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
 
 /**
  * Does the app declare a read or a change of CRM or project data, or a read of what another app exports (BRAIN-9b)? A
- * code screen of it works with no role of this app. The server asks the same of the reads (`studio_manifest.reads_core`).
+ * code screen of it works with no role of this app. The server asks the same of the reads (`studio_manifest.outside_reads`).
  */
 const usesOutside = (actions: readonly DeclaredAction[]): boolean =>
   actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses));

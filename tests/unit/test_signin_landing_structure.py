@@ -56,6 +56,42 @@ def test_the_seat_words_are_the_words_of_the_console() -> None:
     assert {main._SEAT_ALLOCATED, main._SEAT_ALREADY_HELD} == console_resolve._SEATED
 
 
+# ── The seat limit (SGN-7) ──────────────────────────────────────────────────
+
+
+def test_the_page_has_copy_for_the_code_of_the_seat_limit() -> None:
+    copy = (ROOT / "workbench/control_plane/src/app/signin/errorCopy.ts").read_text(encoding="utf-8")
+    assert f'SEAT_WAITING_CODE = "{console_resolve.SEAT_WAITING}"' in copy
+    assert "case SEAT_WAITING_CODE:" in copy
+
+
+def test_the_card_names_the_real_limit_of_the_email_code() -> None:
+    from acb_auth import email_otp
+
+    ts = (ROOT / "workbench/control_plane/src/lib/emailOtp.ts").read_text(encoding="utf-8")
+    assert email_otp.SEND_WINDOW_S == 3600, "the card says 'in an hour'"
+    assert f"OTP_SENDS_PER_HOUR = {email_otp.SEND_MAX_PER_WINDOW};" in ts
+
+
+def test_one_module_writes_the_seat_waiting_table() -> None:
+    """The purge list of ``members.py`` names the table too, so this reads SQL."""
+    write = re.compile(r"(INSERT INTO|UPDATE|DELETE FROM)\s+seat_waiting\b")
+    found = {
+        path.relative_to(ROOT).as_posix()
+        for top in ("packages", "apps", "scripts") for path in (ROOT / top).rglob("*.py")
+        if write.search(path.read_text(encoding="utf-8", errors="ignore"))
+    }
+    assert found == {"packages/acb_auth/acb_auth/seat_waiting.py"}
+
+
+def test_no_env_template_turns_the_seat_card_on() -> None:
+    """The flip is an owner act (``work_plan.md`` §6 D4)."""
+    for path in [ROOT / ".env.example", *(ROOT / "deploy").rglob("*")]:
+        if path.is_file():
+            body = path.read_text(encoding="utf-8", errors="ignore")
+            assert not re.search(r"^SEAT_WAITING_ORGS=\S", body, re.M), path
+
+
 # ── The report and the alias ─────────────────────────────────────────────────
 
 

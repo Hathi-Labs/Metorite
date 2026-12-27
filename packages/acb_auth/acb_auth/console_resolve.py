@@ -108,7 +108,8 @@ A fifth outcome has to be named here, in :func:`resolve_for_signin`, and in
 ``test_the_four_resolve_outcomes_are_each_handled``. There is one today that
 the ticket did not name — the Console's ``409`` at the seat cap — and it is
 handled explicitly in :func:`resolve_for_signin` with its reasoning at the
-branch. ``registry_status`` is stored, and its ONLY use anywhere is the word a
+branch. It gives ``seat-waiting`` for a caller that asks for it (SGN-7), and
+``AccessDenied`` for each other caller. Nothing is cached either way. ``registry_status`` is stored, and its ONLY use anywhere is the word a
 person is shown; a box that read it and decided would be a second copy of the
 state machine spelled as an ``if``.
 
@@ -179,6 +180,7 @@ __all__ = [
     "RUN_SPEND_DOOR",
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
+    "SEAT_WAITING",
     "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
@@ -232,6 +234,10 @@ CONSOLE_UNAVAILABLE = "ConsoleUnavailable"
 WORKSPACE_CHOOSER_REQUIRED = "WorkspaceChooserRequired"
 #: The genuine not-authorized case, where the shipped copy is simply TRUE.
 ACCESS_DENIED = "AccessDenied"
+#: No seat is free for this person (SGN-7, ``signin_and_joining.md`` §3.2). It
+#: means the 409 ``seat_cap_exceeded`` of the Console and nothing else. Only the
+#: landing asks for it, for an org in ``SEAT_WAITING_ORGS``.
+SEAT_WAITING = "seat-waiting"
 
 #: How long a resolved record may be answered from THIS PROCESS's dict before
 #: the projection row is re-read. Deliberately the same 60s
@@ -546,6 +552,14 @@ async def _post_resolve(
         if not isinstance(body, dict):
             raise _Unreachable("a 200 body that is not an object")
         return 200, body
+    if response.status_code == 409:
+        # SGN-7: the one refusal whose body has a reason that a caller reads. A
+        # body that we cannot read is a 409 with no reason, never an outage.
+        try:
+            body = response.json()
+        except Exception:
+            body = None
+        return 409, body if isinstance(body, dict) else {}
     return response.status_code, {}
 
 
@@ -2673,9 +2687,25 @@ async def _landing_refusal(
     return None
 
 
+def _is_seat_cap(status_code: int, body: dict[str, Any]) -> bool:
+    """Did the Console refuse because no seat of the person's tier is free?
+
+    The real answer nests the reason under ``detail``, as FastAPI writes an
+    ``HTTPException``. Any other shape and any other reason are not the cap. The
+    tier is in ``buy_more.plan_slug``, and nothing here reads it: a full Pro
+    pool is the cap for a Pro person, also when Core has a free seat.
+    """
+    detail = body.get("detail")
+    return (
+        status_code == 409
+        and isinstance(detail, dict)
+        and detail.get("reason") == "seat_cap_exceeded"
+    )
+
+
 async def resolve_for_signin(
     email: str, display_name: str = "", *, tenant_org_id: str | None = None,
-    require_seat: bool = False,
+    require_seat: bool = False, tell_seat_cap: bool = False,
 ) -> ResolveDecision:
     """Decide whether a sign-in that is COMPLETING may proceed.
 
@@ -2694,6 +2724,9 @@ async def resolve_for_signin(
             ``signin_and_joining.md`` §4.1). None keeps the older behaviour.
         require_seat: refuse an answer that gave no seat (:func:`_has_no_seat`).
             The landing sets it. False keeps the older behaviour.
+        tell_seat_cap: answer ``seat-waiting`` when no seat is free, and forget
+            an older admission after a 409 (SGN-7). The landing sets it for an
+            org in ``SEAT_WAITING_ORGS``. False keeps the older behaviour.
     """
     if not is_wired():
         # Ships dark. No call, no query, no write — byte-identical to the
@@ -2784,11 +2817,17 @@ async def resolve_for_signin(
         # ANSWERED and the answer was not an admission (400, 404, 422 — a
         # request this box built wrong). It is a refusal — the Console did not
         # admit this person — and it caches NOTHING, because an answer we do
-        # not understand proves nothing worth recording. `AccessDenied` is the
-        # honest code of the three that exist: at the cap the person genuinely
-        # holds no seat and *"ask your admin"* is exactly the remedy. A third
-        # code is deliberately not minted here; the ticket names two and adding
-        # a third is a decision for the owner, not for a build.
+        # not understand proves nothing worth recording.
+        #
+        # SGN-7 (owner answer on task 6610, question 3): the cap has a code of
+        # its own, `seat-waiting`, for a caller that sets `tell_seat_cap`. Every
+        # other answer here stays `AccessDenied`: a 409 with another reason or a
+        # body that we cannot read, a 400, a 404 and a 422. With the keyword off
+        # the cap is `AccessDenied` too, as it always was.
+        #
+        # A 409 also means that the Console refused a person whom an older
+        # record admits. That record would let them in at the next outage, so
+        # the caller of SGN-7 forgets it, as `_landing_refusal` does.
         #
         # ⚠️ This branch no longer covers "any status this box cannot READ"
         # (P1-1, 2026-08-18): 5xx, 401, 408 and 429 never reach it, because
@@ -2796,6 +2835,12 @@ async def resolve_for_signin(
         # is an outage and takes the degrade-bounded path; only a decision
         # arrives here.
         _log.warning("console_resolve.refused", status_code=status_code)
+        if tell_seat_cap and status_code == 409:
+            await _forget_all(key)
+            if _is_seat_cap(status_code, body):
+                return ResolveDecision(
+                    admit=False, code=SEAT_WAITING, source="console-seat-cap"
+                )
         return ResolveDecision(
             admit=False, code=ACCESS_DENIED, source="console-error"
         )
