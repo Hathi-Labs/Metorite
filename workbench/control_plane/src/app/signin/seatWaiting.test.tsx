@@ -46,7 +46,7 @@ vi.mock("next-auth/react", () => ({
 import { OTP_EMAIL_STORAGE_KEY } from "@/lib/emailOtp";
 
 import SignInForm from "./SignInForm";
-import { CHECK_FAILED, SEAT_WAITING_TITLE, SeatWaitingActs } from "./SeatWaitingCard";
+import { CHECK_FAILED, ONLY_ADMIN_LINE, SEAT_WAITING_TITLE, SeatWaitingActs } from "./SeatWaitingCard";
 import { SEAT_WAITING_CODE, SEAT_WAITING_LINE, signInErrorMessage } from "./errorCopy";
 import {
   ASK_ACCOUNT_KEY,
@@ -121,6 +121,8 @@ describe.each([
     expect(words).toContain("Your company has no free seat for you yet. Your admins can see that you wait.");
     expect(buttons(html)).toEqual(["Check again", "Sign out"]);
     expect(html.match(/<h1/g)).toHaveLength(1);
+    // The only admin of a company has nobody to ask.
+    expect(words).toContain(ONLY_ADMIN_LINE);
     // Nothing of the plain page, and no word of an older error.
     expect(words).not.toMatch(/Continue with|New here|New to|isn't authorized|Sign-in failed|paid|suspend/i);
     // No other product name (decision 10).
@@ -131,6 +133,9 @@ describe.each([
     const html = draw("error=seat-waiting", { id: "resend", email: ME });
     expect(buttons(html)).toEqual(["Check again by email code", "Sign out"]);
     expect(text(html)).toContain(`We send a new code to ${ME}.`);
+    // The gateway sends no more than this, so the card says it before the press.
+    expect(text(html)).toContain("We can send 3 codes in an hour.");
+    expect(text(draw("error=seat-waiting", { id: "google" }))).not.toContain("in an hour");
   });
 
   it("holds Check again until the page read the tab", () => {
@@ -144,6 +149,7 @@ describe.each([
     const words = text(html);
     expect(words).toContain(SEAT_WAITING_LINE);
     expect(words).toContain("Sign in again to check.");
+    expect(words).toContain(ONLY_ADMIN_LINE);
     expect(buttons(html)).toEqual(ALL.map((p) => p.label));
   });
 
@@ -218,7 +224,7 @@ describe("Check again", () => {
     expect(h.signIn.mock.calls).toEqual([["resend", { email: ME, callbackUrl: "/tasks" }]]);
   });
 
-  it("says so when the browser is offline, and gives the acts back", async () => {
+  it("says so when signIn throws, and gives the acts back", async () => {
     h.signIn.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const [busy, error] = await press({ id: "google" }, "Check again");
     expect(busy).toEqual(["check", null]);

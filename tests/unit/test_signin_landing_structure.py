@@ -65,6 +65,14 @@ def test_the_page_has_copy_for_the_code_of_the_seat_limit() -> None:
     assert "case SEAT_WAITING_CODE:" in copy
 
 
+def test_the_card_names_the_real_limit_of_the_email_code() -> None:
+    from acb_auth import email_otp
+
+    ts = (ROOT / "workbench/control_plane/src/lib/emailOtp.ts").read_text(encoding="utf-8")
+    assert email_otp.SEND_WINDOW_S == 3600, "the card says 'in an hour'"
+    assert f"OTP_SENDS_PER_HOUR = {email_otp.SEND_MAX_PER_WINDOW};" in ts
+
+
 def test_one_module_writes_the_seat_waiting_table() -> None:
     """The purge list of ``members.py`` names the table too, so this reads SQL."""
     write = re.compile(r"(INSERT INTO|UPDATE|DELETE FROM)\s+seat_waiting\b")

@@ -28,11 +28,14 @@ import type { ConfiguredProvider } from "@/authPosture";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { ClassicCard, OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import { onboardingFrameOn } from "@/lib/designRefresh";
+import { OTP_SENDS_PER_HOUR } from "@/lib/emailOtp";
 
 import { SEAT_WAITING_LINE } from "./errorCopy";
 import { forgetSignIn, lastSignIn, type LastSignIn } from "./seatWaiting";
 
 export const SEAT_WAITING_TITLE = "You are waiting for a seat";
+/** A person who is the only admin has nobody to ask. It is true for everybody else too. */
+export const ONLY_ADMIN_LINE = "If you are the admin, contact support.";
 export const CHECK_FAILED = "Could not check again. Check your connection, then try again.";
 
 /**
@@ -93,7 +96,7 @@ export function SeatWaitingActs({ last, callbackUrl }: { last: LastSignIn | unde
       {/* The card gives the alignment: left in the frame, centred in the classic card. */}
       <p className="break-words pt-1 text-xs text-muted-foreground">
         {byMail
-          ? `We send a new code to ${byMail}. When a seat is free, the code signs you in.`
+          ? `We send a new code to ${byMail}. When a seat is free, the code signs you in. We can send ${OTP_SENDS_PER_HOUR} codes in an hour.`
           : "When a seat is free, Check again signs you in."}
       </p>
       {error && (
@@ -122,7 +125,12 @@ export function SeatWaitingCard({
       {unknown && <span className="block">Sign in again to check.</span>}
     </>
   );
-  const acts = unknown ? signInForm : <SeatWaitingActs last={last} callbackUrl={callbackUrl} />;
+  const acts = (
+    <>
+      {unknown ? signInForm : <SeatWaitingActs last={last} callbackUrl={callbackUrl} />}
+      <p className="mt-3 text-xs text-muted-foreground">{ONLY_ADMIN_LINE}</p>
+    </>
+  );
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame full scene="signin" heading={SEAT_WAITING_TITLE} lead={lead}>

@@ -12,6 +12,7 @@ import { Input, Select } from "@/components/ui/Input";
 import { RESERVED_LABELS, SLUG_RE, suggestSlug } from "@/lib/subdomain";
 
 import { signInErrorMessage } from "../signin/errorCopy";
+import { pressProvider } from "../signin/seatWaiting";
 import { arohLook, productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
@@ -422,7 +423,7 @@ function ClassicSignUpForm({
                 disabled={providerPending !== null}
                 onClick={() => {
                   setProviderPending(p.id);
-                  signIn(p.id, { callbackUrl: "/signup" });
+                  signIn(p.id, { callbackUrl: "/signup" }, pressProvider(p.id));
                 }}
               >
                 {p.label}
@@ -976,7 +977,7 @@ function ArohSignUpForm({
           pending={providerPending}
           onPick={(id) => {
             setProviderPending(id);
-            signIn(id, { callbackUrl: "/signup" });
+            signIn(id, { callbackUrl: "/signup" }, pressProvider(id));
           }}
         />
       ) : (
