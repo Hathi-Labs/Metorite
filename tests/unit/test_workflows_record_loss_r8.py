@@ -799,11 +799,6 @@ class TestTheLostMatchesOnARealDatabase:
         A burst of losses comes before the autovacuum, so old statistics must do too."""
         wid, many = self._wf(v), 1000
         _lose(v, monkeypatch, "full")
-        # 30 other workflows: a scan of them for each lost row always shows. With many more,
-        # the database takes the index, and the test finds nothing.
-        _sql(v, "INSERT INTO workflows (name, owner_email, organization_id) SELECT "
-                "'other ' || i, w.owner_email, w.organization_id FROM workflows w, "
-                "generate_series(1, 30) i WHERE w.id = CAST(:wid AS uuid)", wid=wid)
         analyze = "ANALYZE workflow_runs, workflow_run_pauses, workflows"
         tables = ("workflow_runs", "workflow_run_pauses")
         for table in tables:
@@ -825,19 +820,27 @@ class TestTheLostMatchesOnARealDatabase:
             _sql(v, analyze)
         asks = {"wid": wid, "org": v.org_a, "apps": [v.intake[v.org_a][0]]}
 
+        def loops(node: dict[str, Any]) -> float:
+            return max([float(node["Actual Loops"]), *map(loops, node.get("Plans", []))])
+
         def reads(node: dict[str, Any]) -> float:
             seen = sum(float(node.get(k, 0)) for k in (
                 "Actual Rows", "Rows Removed by Filter", "Rows Removed by Join Filter"))
             return max([seen * float(node["Actual Loops"]), *map(reads, node.get("Plans", []))])
 
+        again: dict[str, float] = {}
+
         async def plans() -> dict[str, float]:
-            out = {}
+            out: dict[str, float] = {}
             for name in ("_STAMP_SQL", "_DUE_SQL", "_APPS_SQL", "_TELL_SQL", "_CLOSE_SQL"):
                 async with record_loss._tenant_session(v.org_a) as db:
                     got = (await db.execute(text(
                         "EXPLAIN (ANALYZE, FORMAT JSON) " + getattr(record_loss, name)),
                         asks)).scalar()
                     out[name] = reads(got[0]["Plan"])
+                    # A scan or an index: a step for each lost row is wrong in both. With
+                    # few workflows it reads too much, and with many it hides behind the index.
+                    again[name] = loops(got[0]["Plan"])
                     await db.rollback()
             return out
 
@@ -845,6 +848,7 @@ class TestTheLostMatchesOnARealDatabase:
             got = _on_app_role(v, plans)
             assert all(n <= 10 * many for n in got.values()), got
             assert min(got.values()) > 0
+            assert max(again.values()) <= 10, again
         finally:
             _sql(v, "DELETE FROM workflow_runs")
             for table in tables:

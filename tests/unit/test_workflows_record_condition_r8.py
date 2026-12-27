@@ -22,7 +22,13 @@ from typing import Any
 import pytest
 from acb_common import get_settings
 from fastapi import HTTPException
-from gateway.routes.workflows import crud, record_condition, record_write, triggers
+from gateway.routes.workflows import (
+    crud,
+    record_condition,
+    record_loss,
+    record_write,
+    triggers,
+)
 from gateway.routes.workflows.engine.graph import compile_graph
 from sqlalchemy import event, text
 
@@ -562,10 +568,12 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             assert _run(v, run).status == "succeeded"
             return len(seen)
 
-        with_it = count()
-
         async def none(*_a: Any, **_k: Any) -> None:
             return None
+
+        # The sweep of 5f-3a has its own pace, so only the first count could hold it.
+        monkeypatch.setattr(record_loss, "scan", none)
+        with_it = count()
 
         monkeypatch.setattr(record_condition, "asked", lambda *_a: {})
         monkeypatch.setattr(record_condition, "refusal_at_write", none)
