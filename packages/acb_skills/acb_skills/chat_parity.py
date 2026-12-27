@@ -1584,6 +1584,18 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "health",
         "The probe that confirms a sign-out. It reads the browser's own session.",
     ),
+    # SGN-3 (task 6616): the control "Who can join" (signin_and_joining.md section 4.2).
+    "GET /api/admin/organization/domain-join": (
+        "member-only",
+        "The state of the switch below. Only an owner reads it, on Settings, beside the switch. "
+        "The gateway refuses an agent.",
+    ),
+    "PUT /api/admin/organization/domain-join": (
+        "member-only",
+        "The switch opens the company to each person with an address at its domain, with no more "
+        "approval. It decides who becomes a member, so an owner does it in person, and the "
+        "gateway refuses an agent.",
+    ),
     # ORG-USAGE-1 fix round 1 (task 6259): the check that draws the Usage tab.
     "GET /api/admin/usage/status": (
         "health",

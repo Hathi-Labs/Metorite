@@ -797,6 +797,10 @@ MEMBER_ONLY_ROWS = {
     # place. The gateway refuses a signed agent on both.
     "POST /api/agent-access/cloud-places": "integrations",
     "DELETE /api/agent-access/cloud-places/{}": "integrations",
+    # SGN-3 (task 6616, signin_and_joining.md section 4.2): an owner decides who can join
+    # the company by its mail domain. The gateway refuses an agent on both.
+    "GET /api/admin/organization/domain-join": "admin",
+    "PUT /api/admin/organization/domain-join": "admin",
 }
 
 
