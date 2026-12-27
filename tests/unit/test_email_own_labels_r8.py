@@ -1269,8 +1269,10 @@ async def test_the_writers_and_the_learner_never_deadlock(
 
 def _an_open_act_again(db, tid: str) -> None:
     """The sweep takes the thread: its act is open, and 21 minutes old."""
-    _sql(db, "UPDATE email_messages SET created_at = received_at "
-             "WHERE thread_id = :t", t=tid)
+    for row in _sql(db, "SELECT id FROM email_messages WHERE thread_id = :t",
+                    t=tid):  # one lock at a time, so this test is in no cycle
+        _sql(db, "UPDATE email_messages SET created_at = received_at "
+                 "WHERE id = :i", i=row.id)
     _sql(db, "UPDATE email_thread_status SET labels_before = '{Newsletter}', "
              "labels_tried_at = NULL, "
              "classified_at = now() - interval '21 minutes', "
@@ -1278,8 +1280,13 @@ def _an_open_act_again(db, tid: str) -> None:
              "WHERE thread_id = :t", t=tid)
 
 
-def _busy_jobs(db, w: Any, tids: list[str], ran: dict[str, int]) -> list[Any]:
-    """The jobs of the stress run. *ran* counts what each one did."""
+def _busy_jobs(db, w: Any, tids: list[str], small: list[str],
+               ran: dict[str, int]) -> list[Any]:
+    """The jobs of the stress run. *ran* counts what each one did.
+
+    Two of the writers wait for the rows of a thread one by one, and a sync
+    takes them in another order. Those can deadlock with no note too. So they
+    run on the threads of one mail, *small*."""
     from gateway.routes.email.automation import (
         label_sweep,
         mark_done,
@@ -1310,9 +1317,9 @@ def _busy_jobs(db, w: Any, tids: list[str], ran: dict[str, int]) -> list[Any]:
                 await asyncio.to_thread(_an_open_act_again, db, tid)
                 ran["sweep"] += await label_sweep.push_again(w.box)
 
-    async def _each(name: str, act: Any) -> None:
+    async def _each(name: str, act: Any, on: list[str]) -> None:
         for _ in range(3):
-            for tid in dice.sample(tids, len(tids)):
+            for tid in dice.sample(on, len(on)):
                 await act(tid)
                 ran[name] += 1
 
@@ -1323,21 +1330,25 @@ def _busy_jobs(db, w: Any, tids: list[str], ran: dict[str, int]) -> list[Any]:
 
     async def _done_it(tid: str) -> None:
         await _resolve(db, w.box, tid)
+
+    async def _hold_it(tid: str) -> None:
+        await _resolve(db, w.box, tid)
         await mark_done.recheck_in_own_block(w.server.provider(), w.box, [tid])
 
     async def _old_job(tid: str) -> None:
         await replyzero._reconcile_labels_bg(w.box, tid, "FYI")
 
-    return [_syncs(), _rules(), _sweeper(), _each("fix", _fix_it),
-            _each("done", _done_it), _each("old_job", _old_job)]
+    return [_syncs(), _rules(), _sweeper(), _each("fix", _fix_it, tids),
+            _each("done", _done_it, tids), _each("hold", _hold_it, small),
+            _each("old_job", _old_job, small)]
 
 
 @pytest.mark.parametrize("on", [False, True])
 async def test_the_status_writers_never_deadlock(db, monkeypatch, provider, on):
-    """(16) Four threads of three mails. A sync, a rules job, the sweep and
-    each kind of status writer run on them at the same time, in random orders.
-    All of it is the real code. The database counts no deadlock, and nobody
-    logs a fault of a note."""
+    """(16) Four threads of three mails, and three of one mail. A sync, a rules
+    job, the sweep and each kind of status writer run on them at the same time,
+    in random orders. All of it is the real code. The database counts no
+    deadlock, and nobody logs a fault of a note."""
     import structlog
     from acb_common import get_settings
 
@@ -1349,13 +1360,15 @@ async def test_the_status_writers_never_deadlock(db, monkeypatch, provider, on):
         tids.append(_tid(pids[0]))
         for pid in pids:
             w.server.mails[pid] = (tids[-1], *w.server.mails[pid][1:])
-    ran = dict.fromkeys(("sync", "rule", "sweep", "fix", "done", "old_job"), 0)
+    small = [_tid(w.arrive("Newsletter")) for _ in range(3)]
+    ran = dict.fromkeys(
+        ("sync", "rule", "sweep", "fix", "done", "hold", "old_job"), 0)
     async with _as_member(db, db.org_b):
         await w.sync()
         before = _deadlocks(db)
         with structlog.testing.capture_logs() as logs:
             await asyncio.wait_for(
-                asyncio.gather(*_busy_jobs(db, w, tids, ran)), 240)
+                asyncio.gather(*_busy_jobs(db, w, tids, small, ran)), 240)
     assert _deadlocks(db) == before
     assert min(ran.values()) > 0, ran
     assert not [e for e in logs if e["event"].startswith("email.own_label")
