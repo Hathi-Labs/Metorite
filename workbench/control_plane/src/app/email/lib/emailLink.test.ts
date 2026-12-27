@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { isInAppPath } from "@/components/ui/EntityPill";
-import { emailIdFromSearch, emailLink } from "./emailLink";
+import { accountToOpen, emailIdFromSearch, emailLink } from "./emailLink";
 
 const MAIL = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const BOX = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -44,6 +44,30 @@ describe("emailLink", () => {
     expect(emailIdFromSearch(new URLSearchParams(`email=${MAIL}&account=${BOX}`))).toBe(MAIL);
     expect(emailIdFromSearch(new URLSearchParams("email=nope"))).toBeNull();
     expect(emailIdFromSearch(null)).toBeNull();
+  });
+});
+
+describe("a link that names a mailbox and no mail (OB-16a)", () => {
+  const OTHER = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+  const view = (selectedAccountId: string | null, viewAll = false) => ({
+    accounts: [{ id: BOX }, { id: OTHER }], selectedAccountId, viewAll,
+  });
+  const q = (s: string) => new URLSearchParams(s);
+
+  it("moves to the mailbox of the link from another one, and from All inboxes", () => {
+    expect(accountToOpen(q(`account=${BOX}`), view(OTHER))).toBe(BOX);
+    expect(accountToOpen(q(`account=${BOX}`), view(BOX, true))).toBe(BOX);
+  });
+
+  it("does nothing when the mailbox is in view, or when the link names a mail", () => {
+    expect(accountToOpen(q(`account=${BOX}`), view(BOX))).toBeNull();
+    expect(accountToOpen(q(`account=${BOX}&email=${MAIL}`), view(OTHER))).toBeNull();
+  });
+
+  it("does nothing for All inboxes, for no name, and for a mailbox that is not mine", () => {
+    for (const s of ["account=all", "", "account=3f2504e0-4f89-41d3-9a0c-0305e82c3301"]) {
+      expect(accountToOpen(q(s), view(OTHER))).toBeNull();
+    }
   });
 });
 
