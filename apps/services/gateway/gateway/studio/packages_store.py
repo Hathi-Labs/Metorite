@@ -1879,9 +1879,19 @@ class CopyTerms:
         """True when *exports*, the list of the live version or of the version that a member
         reads, lets another app keep the object. The marked entry holds each field that a
         version ever exported, and no such field holds a level now."""
-        needed = ever_exported(self.every, object_name)
-        return (copy_allowed(exports, object_name, needed)
-                and not any((object_name, key) in self.levels for key in needed))
+        return self.blocks(exports, object_name) == {}
+
+    def blocks(self, exports: Any, object_name: str) -> dict[str, str] | None:
+        """BRAIN-9e. Each field that stops a copy of the object, with the cause, or None when the
+        entry of *exports* has no mark. ``level``: the field holds a level now, so no version can
+        allow a copy. ``older``: another version gave the field, and the marked entry leaves it
+        out. The ONE rule: :meth:`allows` is "no such field"."""
+        if not copy_allowed(exports, object_name, frozenset()):
+            return None
+        return {key: "level" if (object_name, key) in self.levels else "older"
+                for key in sorted(ever_exported(self.every, object_name))
+                if (object_name, key) in self.levels
+                or not copy_allowed(exports, object_name, frozenset({key}))}
 
 
 def _json_list(raw: Any) -> list[Any]:
