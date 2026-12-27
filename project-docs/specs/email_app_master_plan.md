@@ -6,11 +6,13 @@
 >
 > (2) The dialog "Import older mail" said that imported mail runs no Insights until the member asks. That was false since D-EM-76, because the Insights job reads the history. The dialog now says that Insights reads it when Insights is on, and that this can use AI credits. Fences: `tests/unit/test_email_learned_applies.py`, `learnedPreferences.test.tsx` and `mailHistory.test.ts`.
 
-> **Dated 2026-12-27, `done` means read with no gap down to the start (HIST-4, task 6928, and part B of EM-T6g, task 6929).** BUILT, NOT MERGED, on branch `miq-6929-import-true-start`. No flag of its own and no migration. A removal ends an extend only when no gap is left (§14.4.5b, D-EM-85). An import that ends above its start moves the start (§10.4.7, D-EM-83). Part A of EM-T6g waits for the owner.
+> **Dated 2026-12-27, `done` means read with no gap down to the start (HIST-4, task 6928, and part B of EM-T6g, task 6929).** Merged 2026-12-27 (PR 5213). No flag of its own and no migration. A removal ends an extend only when no gap is left (§14.4.5b, D-EM-85). An import that ends above its start moves the start (§10.4.7, D-EM-83). The owner answered part A on 2026-12-27, and it is merged too (PR 5220, the note further down).
 
 > **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** S1 is merged (PR 5140). S2, the status writers, is merged (PR 5189). Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
 
-> **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** BUILT, NOT MERGED, on branch `miq-6929-from-choice`. No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10. It replaces the last sentence of the HIST-4 note above, and PR 5213 merged that note on 2026-12-27.
+> **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
+
+> **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
 
@@ -5216,7 +5218,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **The fences.** `tests/unit/test_email_storage_limit.py`: `email-storage-t6f-rule`, `-resume`, `-stays`, `-once`, `-no-flap`, `-pace`, `-meter-bound`, `-cap` and `-margin`. `emailConnections.test.ts` holds the words of the admin tile. The R8 half ran on a private pgvector database with the full ladder. Ten mutants each turn a fence red: no phase test (rule and SQL), no meter test, no null test, a resume from now, no gap, a resume outside the loop, no bound of the full meters, no cap and no margin.
   - **Open points.** A mailbox whose guided setup is still open shows the stage `importing` again until the import ends. Each share of a resume counts the mail below its point again (the estimate of the provider), and the banner shows `counting` for a moment. Measure the full meter on the box (R-4).
 - **EM-T6g, an import tells the truth about its start (backend, task 6929).** STANDARD, R8, no flag, no migration, AGENT-SAFE. It has two parts.
-  - **Status.** Part B: Merged 2026-12-27 (PR 5213). Part A: BUILT, NOT MERGED (2026-12-27, branch `miq-6929-from-choice`).
+  - **Status.** Part B: Merged 2026-12-27 (PR 5213). Part A: Merged 2026-12-27 (PR 5220).
   - **The fault, before this slice.** The floor of a sync also held "now less 180 days", and now moves. An import can stand still for weeks: a lost sign-in, a paused sync, or the storage limit. When it went on, it read less far down than the member chose. It then ended as `done`, and `import_since` still named the chosen day.
   - **The rule.** `done` means "read with no gap down to `import_since`".
   - **Part B, the end tells the truth (D-EM-83).** The end of a first import and the end of an extend get the floor that the run used. When that floor is later than `import_since`, the end moves `import_since` up. The new start is the earlier of the floor and `import_reached_at`, because the mailbox holds each mail down to that point. An `import_since` of NULL stays NULL, so the guided setup stays closed.
@@ -5231,11 +5233,11 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - **The day of the choice** is `window_chosen_at`, else `created_at`. The code never takes a day in the future. A mailbox with `import_since` NULL made no choice, so it keeps the floor that rolls.
     - **The 1 day of margin.** The code counts the start a moment before the database writes the day of the choice. A custom start is a whole day, so it can be up to 1 day longer than its count of days.
     - **What still binds.** `import_since` always binds, so no import reads before the start that the member chose. `max_days` binds too. When `EMAIL_SYNC_WINDOW_CHOICE` goes off during an extend of 12 months, the run ends 181 days before the choice, and part B names that day.
-    - **What still rolls.** The recurring sweep, a mailbox whose import ended, a plain Resync, Process past emails and Clean older mail keep "now less `max_days`".
+    - **What still rolls.** A mailbox whose import ended, a plain Resync, Process past emails and Clean older mail keep "now less `max_days`". The recurring sweep keeps it too, and after a longer pause it goes back to the last good sync (EM-T6i).
     - **One rule.** `import_window.sync_floor` takes an `anchor`. The scheduler and the IMAP import both pass the anchor of `import_window.choice_anchor`, so the second clamp of IMAP gives the same floor.
     - **A long pause before the first batch.** The import then reads each mail from now down to the chosen start. That is more than the chosen months, because the mail of the pause is new. The storage limit still stops it. The first share of an Outlook import has no cap, so that share holds the mailbox lock for the whole time.
-    - **A pause of more than 180 days (task 6937).** The catch-up of new mail counts from today, so it goes back 180 days at most. The first months of such a pause never come in, and `done` does not say so. This gap is older than this change.
-    - **An old `created_at` with no choice.** A first import never ended and has no `import_since`. A removal then writes a start of more than 180 days ago. The next import reads down to that start, and the member chose no such window. The storage limit stops it.
+    - **A pause of more than 180 days (task 6937).** The import reads down from the point that it reached, so it never reads the mail of the pause. The recurring sweep reads it (EM-T6i, below).
+    - **An old `created_at` with no choice.** A first import never ended and has no `import_since`. A removal then writes a start of more than 180 days ago. The next import reads down to that start, and the member chose no such window. The bound still holds, so it never reads before 181 days before `created_at`. The storage limit stops it.
     - ⚠️ **A plain Resync or a Hard resync reads 180 days back only, or the chosen window.** A Hard resync deletes the older mail first and does not bring it back (task 6919).
   - **Non-goals.** No repair of a mailbox that ended with a wrong start before this change. No change to the page limits of a provider, to the gap at the new end, or to a Hard resync (task 6919).
   - **Acceptance of part A.** Each one is R8.
@@ -5252,6 +5254,38 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     4. A chosen window of 12 months keeps its length, and `window_chosen_at` is never in the future. R8.
     5. An import whose first share fits in one second ends, and it stores each mail one time, for Gmail and for IMAP. A share of empty shells ends too.
   - **Verify with:** `uv run pytest tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_import_true_start_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_share.py tests/unit/test_email_import_floor.py tests/unit/test_email_import_batches.py tests/unit/test_email_imap_import.py`.
+
+- **EM-T6i, a pause of more than 180 days loses no new mail (backend, task 6937).** STANDARD, R8, no flag, no migration, AGENT-SAFE. Rung 0. After EM-T6g.
+  - **Status.** BUILT, NOT MERGED (2026-12-27, branch `miq-6937-long-pause`).
+  - **The fault, before this slice.** The sweep went back 180 days at most, and never further. Example: a member connects on 1 January, and the sign-in is lost on 2 January. It comes back on 1 September. The mail of 2 January to 5 March never came in, and `done` did not say so.
+  - **A. The floor of the sweep (D-EM-86).** `import_window.sweep_floor` is the one owner. When the last good sync is newer than "now less `max_days`", nothing changes. Else the floor is the latest of the last good sync, "now less 730 days", `import_since` and `history_before`. The provider and the backstop `_drop_below_floor` take the same value.
+    - **The last good sync** is `last_synced_at` less 1 hour. For a mailbox that never ended a sync, it is `created_at`.
+    - A plain Resync and Process past emails also run a sweep, and that sweep moves the last good sync. So their sweep takes the same floor. The range of the act does not change.
+    - IMAP no longer clamps the floor of its sweep a second time.
+  - **B. IMAP keeps the last good sync until it caught up.** One cycle reads 500 new mails. When more are left, the result says `rate_limited`, as a Gmail share does. The cursor moves, the last good sync stays, and the loop comes back soon. After a rebuild of the INBOX, the sweep reads the lowest UIDs first, so it loses no mail of the pause.
+  - **C. A Stop keeps the held mail.** See §14.4.5b, ends 2 and 3 of the history run.
+  - **D. The old mail of a pause starts no rule.** A mail that this sweep inserts, and that is older than "now less `max_days`", gets `rules_held_back_at` in the same transaction. So no automatic rule and no auto-lead reads it, and it costs no credit there. Process past emails still reaches it. The newer mail of the pause runs as before.
+  - **E. Outlook at its cap** writes the log line `outlook.catch_up_capped`, with the kind of the folder and the count.
+  - **Named limits.**
+    - A pause of more than 730 days loses the mail before that.
+    - Outlook reads 200 pages of 100 mails for each folder. Older mail of the pause stays out, and only the log says so.
+    - The sweep of IMAP reads INBOX only. A plain Resync brings back 180 days of the sent mail.
+    - After 6 short cycles the loop gives up, and the note says so.
+    - The storage limit does not stop new mail, so a long pause can pass it.
+    - A mailbox that lost such mail before this slice gets no repair. No column proves the gap.
+  - **Non-goals.** No Hard resync (EM-T6h). No UI. No change of the 180 days for a normal cycle.
+  - **Acceptance.** Each one is R8, in `tests/unit/test_email_long_pause_r8.py`.
+    1. The example above: the mail of 2 January to 5 March is stored, for Gmail, Outlook and IMAP.
+    2. The same for a mailbox whose import ended long ago.
+    3. IMAP with 1,200 new mails stores all in three cycles, and the last good sync moves only at the end. The same after a rebuild of the INBOX.
+    4. A removal during the pause binds: no mail before its date comes in.
+    5. A Stop, or the storage limit, after a removal before the first batch keeps the mail of the pause. It never goes below the date of the removal.
+    6. A pause of 3 years reads 730 days.
+    7. A mail older than the window gets the hold mark, and the rules job does not take it. A mail of last week runs.
+    8. A mailbox with a fresh sync reads no more than before.
+    9. A Gmail sweep in shares keeps the rest of its range.
+    10. A second organization keeps its rows and marks.
+  - **Verify with:** `uv run pytest tests/unit/test_email_long_pause_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_import_from_choice_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_floor.py tests/unit/test_email_history_extend.py tests/unit/test_email_imap_import.py tests/unit/test_gmail_history_cursor.py`.
 
 ##### Recorded risks (EM-T6)
 
@@ -18968,6 +19002,7 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-82** | **The answer of a period names the start of the imported mail** (task 6572, MIQ-9s). The start is the point down to which the import read with no gap. While an import is not finished, that is the point it reached and never the date that was asked for. A day that the import holds in part counts as not held. The words say "can be missing", because Metorite does not know if older mail exists. A question with no dates gets no such line. `mail_intelligence.md` §6.2 holds the states, the acceptance and the limits. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 | **D-EM-83** | **An import that ends above its start moves the start** (task 6929, EM-T6g part B). `done` means "read with no gap down to `import_since`". The end of a first import or an extend writes the floor that it really read to, when that floor is later than `import_since`. So the member sees the true start, and can ask for the older mail again. `window_chosen_at` moves by the same time, so the window keeps its length. A NULL start stays NULL. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* **Extended by the owner (2026-12-27, answer `61e5f429` on task 6929, part A):** the months count from the day of the choice, and not from today. An import that is not finished reads down to the chosen start, whatever time it stood still. It amends D-EM-10. |
 | **D-EM-85** | **A removal of older mail keeps an extend open while a gap is left** (task 6928, HIST-4). The extend ends as `done` only when the date of the removal is after the point that the extend reached. Else it goes on down to that date. The member removed the mail before the date, and did not cancel the mail after it. It amends end 4 of the history run in §14.4.5b. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-86** | **New mail counts from the last good sync, 730 days at most** (task 6937, EM-T6i). A pause of more than 180 days loses no new mail. The mail that is older than the window of the mailbox starts no automatic rule. It applies D-EM-13, and it amends D-EM-10 for the catch-up. 730 days is the longest window (D-EM-56). *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -20810,13 +20845,12 @@ Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inb
 - A removal of older mail ends the run only when no gap is left (HIST-4, see the list below).
 - It ends in one of four ways, and each one writes `import_phase = 'done'`:
   1. **The date.** The run read down to `import_since`, or to its floor when that is later (EM-T6g).
-  2. **Stop.** `POST /email/accounts/{id}/import/stop` checks the owner. It takes no lock, so it works during a share. It writes `import_since = import_reached_at`. When `import_reached_at` is NULL, it keeps `history_before`. Stop answers 404 while `EMAIL_HISTORY_EXTEND` is off.
-  3. **The storage limit** (D-EM-14). The run writes `import_since = import_reached_at`. It never writes the phase `limit`, because the resume of EM-T6f sets `initial_sync_done` to false.
+  2. **Stop.** `POST /email/accounts/{id}/import/stop` checks the owner. It takes no lock, so it works during a share. It writes the earlier of `import_reached_at` and `history_before` to `import_since` and to `import_reached_at`. That value is never before the present `import_since`, so the date of a removal binds (`import_window.cut_start_sql`, EM-T6i). When `import_reached_at` is NULL, it keeps `history_before`. Stop answers 404 while `EMAIL_HISTORY_EXTEND` is off.
+  3. **The storage limit** (D-EM-14). The run writes the same start as Stop. It never writes the phase `limit`, because the resume of EM-T6f sets `initial_sync_done` to false.
   4. **A removal of older mail, when no gap is left.** The removal writes `done`, and not the run. `storage.advance_import_since` moves `import_since` later. The same UPDATE writes `import_phase = 'done'` when the phase is `history` and the new `import_since` is after the point that the run reached. At the exact point the run goes on for one short share, because a share can pause inside a second. *Amended by HIST-4 (D-EM-85, 2026-12-27).* Before, it wrote `done` at each removal.
 - **A removal that leaves a gap keeps the run open (HIST-4).** The phase stays `history`, and the next shares read down to the date of the removal, also when the extend stood still before (EM-T6g part A). The removed mail is before that date, so no share brings it back.
 - **A removal before the first batch (task 6934).** `import_reached_at` is NULL for a mailbox that had no `import_since`. Nobody knows what such a mailbox holds. So the point is the day of the extend (`window_chosen_at`), and the removal writes it to `import_reached_at`. The run then reads from that day down to the date of the removal, the last 180 days too.
-- ⚠️ A Stop after that removal, and before the first batch, writes the day of the extend as the start. "Mail history: since" then shows that day, and a plain Resync reads no older mail. The older mail that the mailbox holds stays. The member can extend again.
-- ⚠️ The same Stop on a mailbox whose sync stood still leaves out the mail between the last sync and the day of the extend. The catch-up does not go below the start. By reading, a second extend brings that mail in, as history. The repair is task 6937.
+- ⚠️ A Stop after that removal, and before the first batch, writes the last good sync before the extend (`history_before`). The sweep then brings in the mail since that time as new mail. "Mail history: since" shows that day, and a plain Resync reads no older mail. The older mail that the mailbox holds stays. The member can extend again.
 - ⚠️ **The flag goes off during an extend (task 6934).** The run stands still, and it goes on when `EMAIL_HISTORY_EXTEND` is on again. No act ends it before that, because Stop answers 404, and a removal above a gap keeps it open. The sync banner can stay for that time. Nothing false is stored: the phase says `history`, and the start of the mail is the reached point. This is a limit on purpose. An end by the code would cancel a wish that the member did not cancel.
 - After Stop or the limit, the window says what Metorite holds. The member can extend again.
 
