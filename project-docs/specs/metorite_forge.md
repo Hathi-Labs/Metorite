@@ -2167,6 +2167,9 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
 ### 20.8 Needs an update (CLI-4, task 6655)
 
+**Status (2026-12-27): CLI-4a is BUILT, dark behind `FORGE_CLI_ORGS`, on the branch
+`forge-cli4a`. CLI-4b is not built, so no Foreman sends the value yet.**
+
 **Decision (owner, 2026-12-27, answer `7b2fa491-594f-47cd-9920-5a3835b70db4`): "report".**
 After a start fails because the coding CLI is too old, Metorite shows "needs an update".
 It reads the needed version from the error. There is no model list and no picker.

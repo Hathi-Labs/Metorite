@@ -189,6 +189,7 @@ from gateway.no_echo import NoEchoRoute
 from gateway.routes.projects import limit_pause
 from gateway.routes.projects.forge_checks import (
     CLI_KEY_PATTERN,
+    CLI_NEEDS_UPDATE_PATTERN,
     cli_updates_open,
     forge_cli_allowed,
 )
@@ -1266,6 +1267,8 @@ def _accounts_out(value: Any) -> list[dict[str, Any]] | None:
 #: CLI-3a. The key of a CLI, and the number in its ``--version`` line.
 _CLI_KEY_RE = re.compile(CLI_KEY_PATTERN)
 _CLI_VERSION_RE = re.compile(r"\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?")
+#: CLI-4a. The stored ``needs_update`` of a CLI (§20.8).
+_CLI_NEEDS_UPDATE_RE = re.compile(CLI_NEEDS_UPDATE_PATTERN)
 
 
 def _cli_version(value: Any) -> str | None:
@@ -1292,14 +1295,19 @@ def _cli_version(value: Any) -> str | None:
 def _clis_out(value: Any) -> list[dict[str, Any]] | None:
     """CLI-3a (``metorite_forge.md`` §20.5). The CLIs that the Foreman of a box
     reported (``agents``): the key and the version of each, one time for each
-    key, at most ``FOREMAN_AGENTS_MAX``. ``None`` for no stored list."""
+    key, at most ``FOREMAN_AGENTS_MAX``. ``None`` for no stored list. CLI-4a
+    adds ``needs_update`` (§20.8), only when the stored value has its shape."""
     if not isinstance(value, list):
         return None
     out: dict[str, dict[str, Any]] = {}
     for item in value:
         key = item.get("agent") if isinstance(item, dict) else None
-        if isinstance(key, str) and _CLI_KEY_RE.fullmatch(key):
-            out.setdefault(key, {"agent": key, "version": _cli_version(item.get("version"))})
+        if not isinstance(key, str) or not _CLI_KEY_RE.fullmatch(key) or key in out:
+            continue
+        out[key] = {"agent": key, "version": _cli_version(item.get("version"))}
+        needs = item.get("needs_update")
+        if isinstance(needs, str) and _CLI_NEEDS_UPDATE_RE.fullmatch(needs):
+            out[key]["needs_update"] = needs
     return list(out.values())[:agent_oauth.FOREMAN_AGENTS_MAX]
 
 
