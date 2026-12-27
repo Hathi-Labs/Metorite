@@ -33,7 +33,7 @@ def env(tmp_path):
     meminfo(mem, 8 * GB)
     e = {**os.environ, "HEAVY_DIR": str(tmp_path / "slots"), "HEAVY_LOG": str(tmp_path / "heavy.tsv"),
          "HEAVY_MEMINFO": str(mem), "HEAVY_POLL_S": "0.2", "HEAVY_SYSTEMD_RUN": "0",
-         "HEAVY_CLEAN": "0",  # test_clean_pytest_tmp.py reads the clean-up of the real /tmp
+         "HEAVY_CLEAN": "0",  # no case here may clean the real /tmp
          # The box may run these cases inside a heavy.sh, under a real user limit.
          "HEAVY_NESTED": "0", "HEAVY_CGROUP_ROOT": str(tmp_path / "cgroup"), "HEAVY_CGROUP_PATH": "/none"}
     for k in ("HEAVY_SLOTS", "HEAVY_MEM_FLOOR_MB", "PREMERGE_HEAVY"):  # a lane may export these

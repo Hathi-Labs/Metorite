@@ -236,10 +236,13 @@ waiter="$DIR/wait.$(id -un).$$"
 : > "$waiter" 2>/dev/null
 trap 'rm -f "$waiter"' EXIT
 # Old pytest folders filled the disk of aroh-dev-1 on 2026-12-25 (task 4672). The clean-up
-# ends by itself. It runs beside this job, so it delays nothing and holds no descriptor.
+# ends by itself. It runs beside this job, so it delays nothing. It closes the descriptors of the caller.
 # HEAVY_CLEAN=0 is for the fence.
 cleaner="$(dirname "${BASH_SOURCE[0]}")/clean_pytest_tmp.sh"
-[ "${HEAVY_CLEAN:-1}" = 0 ] || [ ! -f "$cleaner" ] || bash "$cleaner" 30 </dev/null >/dev/null 2>&1 &
+# `if` and not `||`: a list in the background is one more shell, and it would hold the output.
+if [ "${HEAVY_CLEAN:-1}" != 0 ] && [ -f "$cleaner" ]; then
+  bash "$cleaner" 30 </dev/null >/dev/null 2>&1 &
+fi
 SLOT=""
 SLOT_FD=""
 unused=0
