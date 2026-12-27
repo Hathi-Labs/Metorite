@@ -1191,6 +1191,11 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
       s.visibility = r.visibility;
       s.isOwner = r.isOwner;
       s.participantCount = r.participantCount;
+      // Task 6875: no preview from the server for a chat that others read can
+      // mean that this member may not read its last reply.
+      if (r.lastPreview == null && ((r.participantCount ?? 0) > 1 || (r.visibility ?? "private") !== "private")) {
+        s.lastPreview = undefined;
+      }
       // CF-5: a member turn seen here stays true. The server's answer can
       // lag a save by one list, and the fact never goes back to false.
       if (r.hasUserMessage !== undefined) s.hasUserMessage = s.hasUserMessage || r.hasUserMessage;
@@ -1415,7 +1420,9 @@ export function saveMessages(sessionId: string, messages: PersistedMessage[]): v
   // exists.  Don't "fix" that by re-adding streaming-row writes — it
   // reintroduces the truncation race on the copilot/executor path (which IS
   // persisted server-side during the stream).
-  const forDb = settled.filter((m) => !(m.role === "assistant" && m.streaming));
+  // The notice of a hidden reply is what this reader sees, never what the reply
+  // says, so it stays in the cache.
+  const forDb = settled.filter((m) => !m.redacted && !(m.role === "assistant" && m.streaming));
   if (forDb.length === 0) return;
   const payload = forDb.map((m) => ({
     id: m.id,

@@ -109,6 +109,7 @@ from acb_skills.attachment_text import (
     Extracted,
     FontsRefused,
     ReaderBusy,
+    ReaderGaveUp,
     ReaderStopped,
     text_state,
     too_large_sentence,
@@ -124,6 +125,8 @@ __all__ = [
     "MAX_PARSES",
     "analyze_image",
     "chat_file_tools",
+    "image_gate",
+    "look_at_image",
     "parse_bounded",
     "parse_large_bounded",
     "read_attachment",
@@ -537,19 +540,23 @@ async def _await_parse(
     try:
         return await asyncio.wait_for(asyncio.shield(future), wait)
     except AttachmentRefused as exc:
-        return _OcrMayRead(exc) if isinstance(exc, FontsRefused) else str(exc)
+        if isinstance(exc, FontsRefused):
+            return _OcrMayRead(exc)
+        # The limit of the child and the kill both say this one sentence.
+        said = str(exc)
+        return ReaderGaveUp(said) if said == attachment_text._TOO_SLOW else said
     except ReaderUnavailable as exc:
         # No fault of the file: the next read can work, so no caller keeps it.
         return (ReaderStopped if isinstance(exc, ReaderEnded) else ReaderBusy)(exc)
     except TimeoutError:
         # The slot stays held until the worker ends.
-        return (
+        return ReaderGaveUp(
             "Reading this file took too long, so I stopped. Try again in a minute, "
             "or attach a shorter file."
         )
     except Exception as exc:  # a bug here is a refusal, never a crash
         _log.warning("attachment.parse_failed", kind=suffix, error=type(exc).__name__)
-        return "The file could not be read. Attach a PDF or a text copy of it."
+        return ReaderGaveUp("The file could not be read. Attach a PDF or a text copy of it.")
 
 
 def _render(name: str, got: Extracted, offset: int) -> str:
@@ -858,6 +865,27 @@ def _answer_text(resp: Any) -> str:
     return content.strip() if isinstance(content, str) else ""
 
 
+def image_gate() -> tuple[str, str] | str:
+    """The org and the member of a look at a picture, or the sentence that says
+    why this run gets none. It reads no file and spends nothing."""
+    from acb_llm.routed import routing_is_on
+
+    # Routing first (§31.5 VOX-3 item 3). With routing off the seam calls
+    # litellm directly, which bills nothing and can reach a model that does
+    # not see images.
+    if not routing_is_on():
+        return IMAGE_NOT_AVAILABLE
+    from acb_common.assistant_profile import image_analysis_for
+
+    org = _run_tenant()
+    if not image_analysis_for(org):
+        return IMAGE_OFF
+    member = _run_member()
+    if run_member_address(member) is None:
+        return IMAGE_NO_MEMBER
+    return org, member
+
+
 async def analyze_image(file_name: str, question: str) -> str:
     """Look at an image that the member attached in THIS chat, and answer one question about it.
 
@@ -877,25 +905,30 @@ async def analyze_image(file_name: str, question: str) -> str:
     Returns:
         The answer in a data block, or one sentence that says why there is none.
     """
-    from acb_llm.routed import routing_is_on
-
-    # Routing first (§31.5 VOX-3 item 3). With routing off the seam calls
-    # litellm directly, which bills nothing and can reach a model that does
-    # not see images.
-    if not routing_is_on():
-        return IMAGE_NOT_AVAILABLE
-    from acb_common.assistant_profile import image_analysis_for
-
-    org = _run_tenant()
-    if not image_analysis_for(org):
-        return IMAGE_OFF
-    member = _run_member()
-    if run_member_address(member) is None:
-        return IMAGE_NO_MEMBER
+    gate = image_gate()
+    if isinstance(gate, str):
+        return gate
     got = await read_attachment_bytes(file_name)
     if isinstance(got, str):
         return got
     name, data = got
+    return await look_at_image(name, data, question, _IMAGE_NOTE)
+
+
+async def look_at_image(
+    name: str, data: bytes, question: str, note: str, *,
+    clean: Callable[[str], str] | None = None,
+) -> str:
+    """The answer of the image model about *data*, in a data block after *note*,
+    or one sentence. :func:`analyze_image` and the file tool of the team chats
+    (``team_chats.md`` §7.15.7) share it. The member of the run pays. *name* can
+    stand outside the block, so a caller with a name from outside gives a label.
+    *clean* changes the text of the model before it goes in the block.
+    """
+    gate = image_gate()
+    if isinstance(gate, str):
+        return gate
+    org, member = gate
     if len(data) > MAX_IMAGE_BYTES:
         size_mb = len(data) / (1024 * 1024)
         return (
@@ -942,8 +975,8 @@ async def analyze_image(file_name: str, question: str) -> str:
     _log.info("attachment.image_analyzed", kind=mime, size=len(data), chars=len(text))
     # The file name goes inside the block, because the member chose it.
     frame = UntrustedFrame.new()
-    body = f"File: {name}\n\n{text}"
-    return f"{frame.note(_IMAGE_NOTE)}\n{frame.wrap(IMAGE_LABEL, body)}"
+    body = f"File: {name}\n\n{clean(text) if clean else text}"
+    return f"{frame.note(note)}\n{frame.wrap(IMAGE_LABEL, body)}"
 
 
 @dataclass(frozen=True)

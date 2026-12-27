@@ -40,7 +40,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from acb_common.db import bind_tenant, release_tenant
-from gateway.routes.workflows import park, record_values, unattended
+from gateway.routes.workflows import park, record_condition, record_values, unattended
 from gateway.routes.workflows.core import _log, _tenant_session, parse_jsonb, studio_write_on
 from gateway.routes.workflows.engine import record_refs
 from gateway.routes.workflows.engine.graph import runtime_gate_of
@@ -138,6 +138,7 @@ WORDS: dict[str, str] = {
     "record_values_changed": "A value of the record that started this run changed after the card, "
                              "so the yes does not cover this write.",
     **record_values.WORDS,
+    **record_condition.WORDS,
 }
 
 #: The row of a run that the cap skipped. The same text at the door and at the
@@ -225,15 +226,21 @@ def flag_refusal(org: str) -> str | None:
 
 # ── The stored facts ────────────────────────────────────────────────────────
 
+#: ``heard`` holds the event triggers of the workflow now, for the condition of
+#: 5f (``record_condition.refusal_at_write``). It rides here, so a run with no
+#: condition costs no statement more.
 _RUN_SQL = (
-    "SELECT trigger_kind, started_by, package_id, record_id, "
-    "       trigger_payload ->> 'event_type' AS event_type "
+    "SELECT trigger_kind, started_by, package_id, record_id, change_id, trigger_payload, "
+    "       trigger_payload ->> 'event_type' AS event_type, "
+    "       (SELECT jsonb_agg(t.config) FROM workflow_triggers t "
+    "         WHERE t.workflow_id = workflow_runs.workflow_id "
+    "           AND t.kind = 'event' AND t.enabled) AS heard "
     "  FROM workflow_runs WHERE id = CAST(:run AS uuid)"
 )
 
 
-async def _from_record_change(db: Any, run_id: str) -> bool:
-    """True when a record change started the run, from its stored row only.
+async def _from_record_change(db: Any, run_id: str) -> Any | None:
+    """The stored row of the run when a record change started it, else None.
 
     The record link is the proof. ``dispatch_event`` takes it from the emit of
     a write in ``studio/preview.py``, never from a payload. A signed webhook
@@ -243,10 +250,11 @@ async def _from_record_change(db: Any, run_id: str) -> bool:
     from gateway.studio.preview import RECORD_EVENT_SOURCE
 
     row = (await db.execute(text(_RUN_SQL), {"run": run_id})).fetchone()
-    return (row is not None and row.trigger_kind == "event"
-            and row.started_by == f"event:{RECORD_EVENT_SOURCE}"
-            and row.package_id is not None and row.record_id is not None
-            and row.event_type in RECORD_CAPPED_TYPES)
+    found = (row is not None and row.trigger_kind == "event"
+             and row.started_by == f"event:{RECORD_EVENT_SOURCE}"
+             and row.package_id is not None and row.record_id is not None
+             and row.event_type in RECORD_CAPPED_TYPES)
+    return row if found else None
 
 
 #: The lock of the row holds off a disable, a publish and a delete until the
@@ -448,6 +456,19 @@ async def _titles(card: _Card, field: Any, ids: list[str]) -> str:
     return ", ".join(out)
 
 
+def _copied_links(found: record_values.Found, field: Any) -> str:
+    """BRAIN-5g. Each link that the field copies from the record: the name and the hint
+    of the CRM record, as the owner reads them. ``prepare`` opened it, and no id shows."""
+    out: list[str] = []
+    for ref in found.links[field.key]:
+        linked = found.opened[ref]
+        if linked.title is None:
+            raise park.ParkRefused(record_values.LINK_NO_NAME, field.key)
+        hint = f" ({_quoted(linked.hint)})" if linked.hint else ""
+        out.append(_quoted(linked.title) + hint)
+    return ", ".join(out)
+
+
 def _file_words(card: _Card, key: str, where: tuple[str | None, int | None]) -> str:
     """What the write does with each file of the field *key*, by its name."""
     said = [_FILE_WORDS[e["change"]].format(_quoted(e["name"]) if e.get("name") else "a file")
@@ -477,6 +498,9 @@ async def _said(
         return _file_words(card, field.key, where)
     many = field.many or field.type == "multiSelect"
     items = kept if many else [kept]
+    if (card.values is not None and where == (None, None)
+            and field.key in card.values.links):
+        return _copied_links(card.values, field)
     if field.type == "relation":
         return await _titles(card, field, [str(v["id"]) for v in items])
     one = replace(field, many=False)
@@ -558,6 +582,8 @@ async def card_detail(
                                    _quoted(plan.title) if plan.title else NO_TITLE))
     data = plan.data if isinstance(plan.data, dict) else {}
     if values is not None:
+        if (closed := values.refused_link()) is not None:
+            raise park.ParkRefused(*closed)
         lines.append(
             f"Some values come from the record that changed, in {_quoted(values.listing)} of the "
             f"app {_quoted(values.app)}. Each person who can read {what} in the app "
@@ -633,7 +659,7 @@ async def hold(
         code = NOT_A_CHANGE
         if org:
             async with _tenant_session(org) as db:
-                if await _from_record_change(db, run_id):
+                if await _from_record_change(db, run_id) is not None:
                     code = flag_refusal(org)
         if code is not None:
             return _ended(code)
@@ -652,6 +678,8 @@ async def hold(
             return _ended("no_feature")
         if await _paused(org, workflow_id):
             return _ended(WORKFLOW_PAUSED)
+        # BRAIN-5g: the CRM reader opens its own sessions, so it runs before this one.
+        values = await record_values.prepared(config, org=org, run_id=run_id, member=owner)
         token = bind_tenant(org)
         try:
             async with session(organization_id) as db:
@@ -665,7 +693,7 @@ async def hold(
                 await park.park_with_decision(
                     db, organization_id=org, owner=owner, workflow_id=workflow_id,
                     workflow_name=workflow_name, run_id=run_id, node_id=node_id,
-                    node_label=node_label, snapshot=snapshot, record_write=True)
+                    node_label=node_label, snapshot=snapshot, record_write=True, values=values)
         finally:
             release_tenant(token)
     except asyncio.CancelledError:
@@ -712,13 +740,19 @@ async def refusal_at_write(
     claim is the last step."""
     if not studio_write_on(org):
         return NOT_A_CHANGE
-    if not await _from_record_change(db, run_id):
+    run = await _from_record_change(db, run_id)
+    if run is None:
         return NOT_A_CHANGE
     if not await park._owner_in_org(db, owner, org):
         return OWNER_GONE
     refused = await _workflow_refusal(
         db, _LOCK_WRITE, workflow_id=workflow_id, node_id=node_id, serialized=serialized,
         owner=owner)
+    if refused is None:
+        # BRAIN-5f: the field still has the value that started the run. Before
+        # the claim, so a refused write takes no mark.
+        refused = await record_condition.refusal_at_write(
+            db, org=org, owner=owner, run=run, run_id=run_id)
     if refused is not None:
         return refused
     return None if await _claim(db, pause_id=pause_id, run_id=run_id) else SPENT
@@ -741,6 +775,10 @@ async def before_write(
         return NOT_APPROVED, {}
 
     async def still(db: Any) -> str | None:
+        # BRAIN-5g: after the digest, so these links are the links of the card.
+        if (values is not None and values.found is not None
+                and (closed := values.found.refused_link()) is not None):
+            return closed[0]
         return await refusal_at_write(
             db, org=org, run_id=run_id, workflow_id=workflow_id, node_id=node_id,
             serialized=serialized, owner=owner, pause_id=pause_id)
@@ -748,7 +786,14 @@ async def before_write(
     config = _step(serialized, node_id)[0]
     if record_refs.problem(config) is not None:
         return NOT_FIXED, {}
-    values = record_values.of(config, org=org, run_id=run_id, member=owner)
+    try:
+        values = await record_values.prepared(config, org=org, run_id=run_id, member=owner)
+    except park.ParkRefused as exc:
+        return exc.reason, {}
+    except Exception as exc:
+        # A fault and no refusal. Its text can hold an id, and the run stores it.
+        _log.warning("workflows.record_write_unprepared", run_id=run_id, error=type(exc).__name__)
+        raise NodeExecutionError(words(WRITE_FAILED)) from None
     return None, {"expected_version": version, "still_allowed": still,
                   **({"resolve": values} if values is not None else {})}
 

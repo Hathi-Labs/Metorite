@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { NO_ACCESS, type Access } from "@/lib/access";
 import { starterPills, type StarterCard } from "@/lib/starterPills";
 
-import { FIRST_ASKS, GENERAL_ASKS, asksShowOnMyDay, asksState, firstAskPills, firstAsksFor } from "./firstAsks";
+import { FIRST_ASKS, GENERAL_ASKS, asksShowOnMyDay, asksState, firstAskPills, firstAsksFor } from "./firstAsksModel";
 import { PRESET_IDS } from "./presets";
 
 const holds = (...features: string[]): Access => ({ ...NO_ACCESS, authenticated: true, is_active: true, features });

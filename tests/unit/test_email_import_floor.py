@@ -19,6 +19,8 @@ R7 fences named here:
   owner predicate, and the account reads return the two new fields (R8).
 * ``email-import-migration``: the migration applies to a fresh ladder and to a
   promoted catalog, and a second run changes nothing (R8).
+* WS-MIQ MIQ-9s (task 6572): ``held_from`` is the one rule of how far back the
+  imported mail goes. An import that is not finished never counts as complete.
 * WS-17 HIST-1 (§14.6.6, task 5262), section 10: ``window_policy`` is the one
   owner of ``max_days``. A mailbox with ``window_chosen_at`` NULL keeps the
   rolling floor of 180 days, and a member act never reaches past the window
@@ -192,6 +194,50 @@ def test_a_naive_date_is_read_as_utc() -> None:
         NOW - timedelta(days=10))
     assert import_window.below_floor(naive, NOW)
     assert not import_window.below_floor(None, NOW)
+
+
+SINCE, REACHED, OLDEST = (NOW - timedelta(days=n) for n in (300, 90, 700))
+
+
+@pytest.mark.parametrize(("synced", "phase", "since", "reached", "want"), [
+    # An end: the date that was asked for is what the import read.
+    (True, "done", SINCE, REACHED, (SINCE, "done", False)),
+    (True, "done", SINCE, None, (SINCE, "done", False)),
+    (True, None, SINCE, None, (SINCE, "done", False)),
+    # From before ``import_since``: the oldest mail stands in.
+    (True, None, None, None, (OLDEST, "done", True)),
+    (True, "done", None, REACHED, (OLDEST, "done", True)),
+    # An extend that runs has the NEW date in ``import_since``.
+    (True, "history", SINCE, REACHED, (REACHED, "running", False)),
+    (True, "history", SINCE, None, (None, "running", False)),
+    # A first import, before and after its first batch.
+    (False, None, SINCE, None, (None, "running", False)),
+    (False, "counting", SINCE, None, (None, "running", False)),
+    (False, "importing", SINCE, REACHED, (REACHED, "running", False)),
+    (False, "importing", None, REACHED, (REACHED, "running", False)),
+    (False, "done", SINCE, REACHED, (REACHED, "running", False)),
+    (None, "done", SINCE, REACHED, (REACHED, "running", False)),
+    (True, "limit", SINCE, REACHED, (REACHED, "limit", False)),
+    (True, "limit", SINCE, None, (None, "limit", False)),
+    # A removal of older mail moved ``import_since`` past the point it reached.
+    (True, "limit", REACHED, SINCE, (REACHED, "limit", False)),
+    (False, "importing", REACHED, SINCE, (REACHED, "running", False)),
+    # A phase that this code does not know is not an end.
+    (True, "awaiting_range", SINCE, REACHED, (REACHED, "running", False)),
+    (True, "awaiting_range", SINCE, None, (None, "running", False)),
+    (True, "awaiting_range", None, None, (None, "running", False)),
+])
+def test_the_start_of_each_phase(synced, phase, since, reached, want) -> None:
+    """WS-MIQ MIQ-9s, D-EM-82."""
+    assert import_window.held_from(
+        initial_sync_done=synced, import_phase=phase, import_since=since,
+        import_reached_at=reached, oldest_mail=OLDEST) == want
+
+
+def test_an_ended_import_with_no_date_and_no_mail_has_no_start() -> None:
+    assert import_window.held_from(
+        initial_sync_done=True, import_phase=None, import_since=None,
+        import_reached_at=None, oldest_mail=None) == (None, "done", False)
 
 
 def test_no_initial_sync_days_remains() -> None:

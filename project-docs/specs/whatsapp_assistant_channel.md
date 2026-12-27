@@ -12,6 +12,8 @@
 
 **CH-TEAM-3c-1 is built on branch `ch-team-3c1` (2026-12-23, task 6436)**: the switch "Leave my line out of team standups" on My Profile, and the same key from the chat. It has no migration and no new flag. It is dark behind the three lists of `channel_post.org_allowed`. Task 6495 parks **CH-TEAM-3c-2**, the template.
 
+**The plain answer of FILES-5 is built (2026-12-24, PR 4974, task 6748)**: a linked member who sends a photo, a file or a voice note gets one plain answer (§5.4). Mira does not read the file yet. It has no migration and no flag.
+
 **FO-71b part 1 is built (2026-12-24, task 6168)**: a tag of Mira in a linked WhatsApp group comes in as data, with migration 834. It is dark behind `TEAM_CHATS_REPLY_ORGS`, and nothing answers a tag yet. Parts 2 to 6 are specified in §19.3.
 
 **FO-71b part 2 is built (2026-12-24, task 5110, FO-77)**: the people of a linked WhatsApp group, the match of an admin and the guest of one group, with migration 840. It has no screen, and it is dark behind the same flag.
@@ -2032,6 +2034,13 @@ act, and the member's Confirm button answers it.
    `whatsapp_acts.approving`. The turn names the call and its arguments. The
    first call whose tool and arguments equal the act runs. A call with other
    arguments parks again, so the member sees its own summary.
+   **The same call a second time (task 6852).** The approved call can come
+   again in one run, for example after a rate limit. It parks again, and it does
+   not run. The model reads `EGRESS_REPEAT_PARKED_TEXT`, which says that the first
+   run can have gone through. The summary starts its detail with
+   `EGRESS_REPEAT_NOTE`, so the member knows that Confirm runs the call again.
+   When another act waits already, nothing parks, and the model reads
+   `EGRESS_REPEAT_TEXT`. The rule is the same for a read and for a send.
 5. **The close.** `acts.finish` closes the act `done` when the call ran, and
    `void` with `unused` when it did not. The yes closes with the run.
 

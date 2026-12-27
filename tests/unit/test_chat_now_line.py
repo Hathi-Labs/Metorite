@@ -9,12 +9,15 @@ R7 fences:
   a real zone.
 * ``now-line-in-every-turn``: the context builder adds the line, in the zone
   that ``_member_zones`` reads.
+* ``prompt-clock-stands-still``: two prompts of one test read one minute.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from acb_common import today
 from acb_common.today import DEFAULT_ZONE, resolve_zone, today_line
 from orchestrator import executor as ex
 
@@ -68,3 +71,12 @@ def test_the_turn_context_carries_the_now_line_in_the_member_zone(monkeypatch) -
     assert "(Asia/Tokyo)" in now[0] and "JST" in now[0]
     assert "Never ask the member what time it is." in now[0]
     assert not any(p.startswith("Today is ") for p in parts)
+
+
+def test_the_clock_stands_still_inside_one_test() -> None:
+    """Task 6782: ``conftest._hold_the_prompt_clock`` holds it, so two prompts of
+    one test get the same minute. The real clock differs at each read."""
+    first = today.datetime.now(UTC)
+    time.sleep(0.002)
+    assert today.datetime.now(UTC) == first
+    assert abs(datetime.now(UTC) - first) < timedelta(minutes=5), "it holds the real time"

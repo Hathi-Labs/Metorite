@@ -26,7 +26,7 @@ What this file fences, in ``.github/workflows/deploy.yml``:
    ``github-actions[bot]`` counts.
 3. WAIT. A slot run that starts in the 30 min before a slot waits until 2
    min after it, and then picks. A person's rerun does not wait.
-4. HOLD. ``release-window`` holds a run that picked before the slot of its
+4. HOLD. ``release-gate`` holds a run that picked before the slot of its
    window, or that gives no pick time.
 5. The replay of 2026-11-13, and a day with one merge each 10 min: a slot
    ships the commit of the last green batch that ended before the slot.
@@ -150,7 +150,7 @@ def test_the_wait_matches_the_slots_and_the_windows(parsed: dict) -> None:
     from_crons = sorted(int(c.split()[1]) * 60 + int(c.split()[0]) for c in crons)
     assert [int(m) for m in wait["env"]["SLOTS"].split()] == from_crons == SLOT_MINUTES
     lead = int(wait["env"]["LEAD_SECONDS"])
-    windows = parsed["jobs"]["release-window"]["steps"][0]["env"]["WINDOWS"].split()
+    windows = _step(parsed, "release-gate", CLOCK_STEP)["env"]["WINDOWS"].split()
     opens = sorted(int(w.split("-")[0]) for w in windows)
     assert opens == sorted((m - lead // 60) % 1440 for m in SLOT_MINUTES), (
         "the wait covers the part of each window before its slot"
@@ -161,9 +161,8 @@ def test_the_wait_matches_the_slots_and_the_windows(parsed: dict) -> None:
 
 
 def test_the_window_reads_the_pick_time(parsed: dict) -> None:
-    job = parsed["jobs"]["release-window"]
-    assert "release-commit" in job["needs"]
-    assert job["steps"][0]["env"]["PICKED_AT"] == "${{ needs.release-commit.outputs.picked_at }}"
+    assert "release-commit" in parsed["jobs"]["release-gate"]["needs"]
+    assert _step(parsed, "release-gate", CLOCK_STEP)["env"]["PICKED_AT"] == "${{ needs.release-commit.outputs.picked_at }}"
 
 
 # ── The fake world ───────────────────────────────────────────────────────────
@@ -382,7 +381,7 @@ def _slot_run(parsed: dict, world: World, start: int) -> tuple[Result, int]:
 
 
 def _clock(parsed: dict, world: World, now: int, picked: str, attempt: str = "1") -> Result:
-    return _run(world, _step(parsed, "release-window", CLOCK_STEP), now,
+    return _run(world, _step(parsed, "release-gate", CLOCK_STEP), now,
                 {"PICKED_AT": picked, "GITHUB_RUN_ATTEMPT": attempt})
 
 
@@ -665,7 +664,7 @@ def test_the_replay_of_2026_11_13_ships_the_batch_that_ended_at_12_52(parsed: di
         assert picked == _utc("2026-11-13T13:32:00"), "no pick before the slot of the box"
         assert got.outputs["sha"] == _E9E, start
         assert "It leaves out 7 commit(s)" in got.summary
-        # Its release-window, after about 50 min of tests.
+        # Its release-gate, after about 50 min of tests.
         window = _clock(parsed, world, picked + 50 * 60, got.outputs["picked_at"])
         assert window.outputs["open"] == "true", window.out
 

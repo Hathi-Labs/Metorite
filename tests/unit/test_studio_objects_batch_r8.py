@@ -110,7 +110,7 @@ n. A stored rule that the checks cannot read refuses each write (fix round 1).
   ``test_r8_a_rule_on_a_cold_field_refuses_the_write`` goes red.
 * B18. ``studio_rules.check_group_sum``: compare with the float.
   ``test_a_float_floor_compares_by_its_digits`` goes red.
-* B19. ``objects_store._Timed.execute``: set no timeout.
+* B19. ``objects_store._Timed.arm``: set no timeout.
   ``test_r8_a_timeout_in_a_check_refuses_the_batch_and_keeps_the_session`` goes red.
 * B20. ``objects_store.BatchError``: keep the text of a database error.
   ``test_a_database_error_keeps_its_text_out_of_the_batch_error`` goes red.
@@ -218,6 +218,7 @@ from gateway.studio.objects_store import BatchError, Write
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from tests.unit._held_lock import LIMIT_MS, held_lock
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -1796,21 +1797,21 @@ def test_r8_a_positive_write_on_200000_rows_reads_no_sum(promoted) -> None:  # n
 
 
 def test_r8_a_timeout_in_a_check_refuses_the_batch_and_keeps_the_session(big, monkeypatch) -> None:
-    """At 1 ms, a check statement stops. The clock stands still, so the store
-    gives the statement its 1 ms and Postgres cancels it. The batch writes
-    nothing, the caller's row stays, and the old timeout is back.
+    """A check statement stops at its limit. The clock stands still, so the
+    store gives the statement that limit and Postgres cancels it. The batch
+    writes nothing, the caller's row stays, and the old timeout is back.
 
-    The sum statement waits 50 ms in Postgres first. A real sum of a new group
-    can end inside 1 ms on a fast machine, and then the rule refuses the write
-    with a ConstraintViolation and no timeout, so the test would depend on the
-    speed of the machine."""
-    monkeypatch.setattr(studio_query, "TIMEOUT_MS", 1)
+    The sum statement also reads ``pm_tasks``, and another session holds a lock
+    on it. The batch itself writes no row there, so it holds no lock that stops
+    the holder. A real sum can end inside any limit, and then the rule refuses
+    the write with a ConstraintViolation and no timeout."""
+    monkeypatch.setattr(studio_query, "TIMEOUT_MS", LIMIT_MS)
     monkeypatch.setattr(store, "_clock", lambda: 0.0)
     real_sum = store.build_group_sum
 
     def slow_sum(*args: Any, **kwargs: Any) -> tuple[str, dict[str, Any]]:
         sql, params = real_sum(*args, **kwargs)
-        return f"SELECT x.* FROM pg_sleep(0.05) CROSS JOIN ({sql}) x", params
+        return f"SELECT x.* FROM (SELECT count(*) FROM pm_tasks) g CROSS JOIN ({sql}) x", params
 
     monkeypatch.setattr(store, "build_group_sum", slow_sum)
     obj, plain = big.obj, big.plain
@@ -1820,7 +1821,7 @@ def test_r8_a_timeout_in_a_check_refuses_the_batch_and_keeps_the_session(big, mo
             await db.execute(text("SELECT set_config('statement_timeout', '42s', true)"))
             kept = await store.create_record(db, ANA, plain.id, {"sku": "kept"},
                                              package_id=plain.package_id, viewer=_VIEWER)
-            with pytest.raises(BatchError) as stopped:
+            with held_lock(big.p.admin_engine, "pm_tasks"), pytest.raises(BatchError) as stopped:
                 await store.apply_writes(db, ANA, package_id=obj.package_id, writes=[
                     Write("create", obj.id, data={"sku": "t", "site": "t", "bin": 3, "qty": -1})], viewer=_VIEWER)
             read = await store.get_record(db, plain.id, kept.id, package_id=plain.package_id, viewer=_VIEWER)

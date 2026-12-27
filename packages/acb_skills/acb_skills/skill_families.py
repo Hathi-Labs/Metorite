@@ -897,12 +897,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Coding agents",
         "summary": (
             "Start a coding agent on a machine of the member, see the agents "
-            "that work, and stop one."
+            "that work, stop one, and start the stopped ones again."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to start a coding "
             "agent on a machine of the member, to list the machines and the "
-            "agent sessions, and to stop a session. Each start and each stop "
+            "agent sessions, to stop a session, and to start the agents again "
+            "that stopped before they finished. Each start and each stop "
             "asks the member first. The pack is hidden until the organization "
             "is on AGENT_CHAT_START_ORGS. "
             "A run loads a pack only where tool packs are on, so until then "
@@ -913,6 +914,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_sessions",
             "start_agent",
             "stop_agent",
+            "stopped_agents",
+            "restart_agents",
         ),
         "owner": "projects-assistant",
         "core": False,
@@ -1458,19 +1461,22 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # app and restores one. A pack of the same owner, after studio-art and before studio-share.
     # It has no surface, and it is NOT in tool_packs.FOLLOWS, because a Studio turn is at its
     # tool cap. Only the owner's pack list turns it on. Fence: test_studio_revision_tool.py.
+    # STU-MCP S5 (task 6734): the data backups of an app too. Fence: test_studio_backup_tool.py.
     "studio-history": {
         "label": "AI Studio version history",
         "summary": (
-            "List the saved versions of the draft of a Studio app, or restore one."
+            "List the saved versions or the data backups of a Studio app, or restore one."
         ),
         "description": (
-            "A tool pack: the one tool that lists the saved versions of the draft of an app of "
-            "the member and restores one. A restore always shows one card first, and it never "
-            "changes the live app. A run loads a pack only where tool packs are on, so until "
+            "A tool pack: the tool that lists the saved versions of the draft of an app of the "
+            "member and restores one, and the tool that lists, restores and deletes the backups "
+            "of its records and files. A restore and a delete always show one card first. Only "
+            "the restore of a backup changes the live app. A run loads a pack only where tool packs are on, so until "
             "then this switch has no effect."
         ),
         "tools": (
             "studio_revisions",
+            "studio_backups",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1767,7 +1773,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the group chats of the company, for the main assistant to load "
             "when a turn asks what people said, promised, asked or decided in a group. "
-            "The four tools only read, and each member reads only the groups that an "
+            "The five tools only read, and each member reads only the groups that an "
             "admin named the member for. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1776,6 +1782,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "search_team_chats",
             "read_team_chat",
             "team_chats_day",
+            "open_team_chat_file",
         ),
         "owner": "org-admin",
         "core": False,
