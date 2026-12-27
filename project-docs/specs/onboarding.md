@@ -323,7 +323,7 @@ chat show three clickable asks for that answer. An empty box never greets a new
 member. The hello of §13 (D177) is the one greeting, and it carries its own
 three asks.
 
-**The rules of the asks** (`src/lib/shell/firstAsks.ts`).
+**The rules of the asks** (`src/lib/shell/firstAsksModel.ts`).
 
 1. A fixed table holds three asks for each preset. No model writes an ask.
 2. "Skip for now" gives the asks of the role's preset. The default layout of the

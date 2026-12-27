@@ -29,7 +29,7 @@ import Icon from "@/components/Icon";
 
 import { HomeCard } from "./HomeCard";
 import type { Feed } from "./FeedCard";
-import { BAND_HEADING, BAND_WRAP, type BandHold, bandStep } from "./todayBand";
+import { BAND_HEADING, BAND_WRAP, type BandHold, bandStep } from "./todayBandModel";
 
 export default function TodayBand({
   feed,
