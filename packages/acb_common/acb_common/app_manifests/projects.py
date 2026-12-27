@@ -381,7 +381,13 @@ _FORGE_START = (
     "seat, dark behind FORGE_ORGS. FORGE-9 (task 5962) builds the chat twin "
     "and the MCP tools start_job and stop_job. The route refuses an agent caller."
 )
-#: FORGE-10a (task 5963). The recover step of a restarted machine.
+#: FORGE-4c (task 6139). The job of a silent machine. FORGE-4c-2 builds the
+#: chat tool, and then moves the two routes out of class X.
+_FORGE_SILENT = (
+    "FORGE-4c (task 6139): a person starts the agent of a silent machine again "
+    "with the saved answer, dark behind FORGE_ORGS. FORGE-4c-2 builds the card "
+    "and the chat tool. The route refuses an agent caller."
+)
 #: FORGE-W8 (task 6065). The seen mark of the board card.
 _RUN_SEEN = (
     "FORGE-W8 (task 6065): a member marks the end of an agent run as seen, so "
@@ -1027,6 +1033,11 @@ PROJECTS_DOOR = App(
               off_door=LATER),
         Route("POST", "/projects/agent-seats/{connection_id}/lost-jobs", "restart_agents", "B",
               off_door=LATER),
+        # FORGE-4c (task 6139): the agents that a silent machine holds while a
+        # saved answer waits, and the press that starts one again.
+        Route("GET", "/projects/agent-seats/silent-jobs", "", "X", reason=_FORGE_SILENT),
+        Route("POST", "/projects/agent-runs/{run_id}/restart-silent", "", "X",
+              reason=_FORGE_SILENT),
         # FORGE-W8 (task 6065): a member marks the end of a run as seen.
         Route("POST", "/projects/agent-runs/{run_id}/seen", "", "X", reason=_RUN_SEEN),
         # WS-55 EA-6h (EA3-51). The ONE destructive pair of MCP_WRITE_ROUTES. It
