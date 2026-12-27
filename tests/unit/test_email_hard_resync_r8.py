@@ -266,11 +266,12 @@ async def test_a_hard_resync_resumes(
         if stop == "restart":
             _set(m, sync_status="syncing")
         if stop == "signin-60-days":
-            # The act was 60 days ago, and new mail came in since then.
-            _exec(m, "DELETE FROM email_messages WHERE account_id = CAST(:a AS uuid) "
-                     "AND received_at > :at", at=_ago(60))
+            # The act and its first batch were 60 days ago. New mail came since.
+            _exec(m, "DELETE FROM email_messages WHERE account_id = CAST(:a AS uuid)")
+            for day in (65, 85, 105):
+                _seed(m, f"m-{day}", mail[f"m-{day}"])
             _set(m, last_synced_at=_ago(60), history_set_at=_ago(60),
-                 import_reached_at=_ago(66), window_chosen_at=_ago(100))
+                 history_before=_ago(60.1), import_reached_at=mail["m-105"])
         await _loop(m, monkeypatch, lambda: _Box(mail))
         stored = _stored(m)
         assert set(stored) == set(mail) and set(stored.values()) == {1}
@@ -572,7 +573,7 @@ async def test_a_hard_resync_is_refused(
             seen = await sync_mod.hard_resync_preview(m.aid, user=m.me)
         if case == "busy":
             assert seen.allowed is True
-            async with sched.hold_mailbox(m.aid):
+            async with sched.hold_mailbox(m.aid, wait_secs=1):
                 assert await _refused(m, monkeypatch, box) == says
         else:
             assert (seen.allowed, seen.reason) == (False, says)
@@ -713,8 +714,8 @@ async def test_a_rule_run_that_waits_closes_with_its_mail(
         for mail_id, status in ((goes, "PENDING"), (goes, "APPLIED"), (stays, "PENDING")):
             _exec(m, "INSERT INTO email_executed_rules (account_id, message_id, "
                      "provider_message_id, status, organization_id) VALUES (CAST(:a AS "
-                     "uuid), CAST(:m AS uuid), :p, :s, CAST(:o AS uuid))",
-                  m=mail_id, p="goes" if mail_id == goes else "stays", s=status)
+                     "uuid), CAST(:mail AS uuid), :p, :s, CAST(:o AS uuid))",
+                  mail=mail_id, p="goes" if mail_id == goes else "stays", s=status)
         await _hard(m, monkeypatch, _Box({"goes": _ago(5)}))
         runs = _exec(m, "SELECT provider_message_id, status, message_id IS NULL "
                         "FROM email_executed_rules WHERE account_id = CAST(:a AS uuid) "
