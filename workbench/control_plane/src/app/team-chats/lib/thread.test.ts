@@ -43,6 +43,19 @@ describe("what a message shows", () => {
   });
 
   it.each([
+    // The live number sends the caption of the person, also when it names the file.
+    ["Please sign Offer.pdf by Friday", "Offer.pdf", "Please sign Offer.pdf by Friday"],
+    ["See Offer.pdf\nand call me", "Offer.pdf", "See Offer.pdf\nand call me"],
+    ["image omitted", null, "image omitted"],
+    ["Offer.pdf", "Offer.pdf", ""],
+    ["offer.pdf\nfinal price", "Offer.pdf", "final price"],
+    ["", "Offer.pdf", ""],
+  ])("a message with its file keeps the whole caption: %j", (body, media_name, text) => {
+    const file = { id: "f", state: "stored" as const, kind: "document" as const, mime: "application/pdf", size: 9 };
+    expect(messageView(msg({ kind: "media", body, media_name, file }))).toEqual({ quiet: null, icon: null, text });
+  });
+
+  it.each([
     [undefined, "", "Voice note, not brought in"],
     [null, "", "Voice note, not brought in"],
     ["working", "", "Voice note, not brought in"],
