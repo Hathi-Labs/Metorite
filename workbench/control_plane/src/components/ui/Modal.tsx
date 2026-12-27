@@ -208,9 +208,10 @@ const CALLER_SETS_MAX_HEIGHT = /(?:^|\s)(?:[\w-]+:)*max-h-/;
 
 /**
  * The landmark focus lands on when the opener is gone. First in document
- * order, which on every Metorite page is `AppShell`'s own `<main>`.
+ * order, which on every Metorite page is `AppShell`'s own `<main>`. Under the
+ * full chat view that one is inert and takes no focus, so the view gets it.
  */
-export const LANDMARK = "main, [role='main']";
+export const LANDMARK = "main:not([inert] *), [role='main']:not([inert] *)";
 
 /**
  * Focus a landmark that is not focusable, and leave the DOM as it was found.

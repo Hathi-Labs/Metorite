@@ -189,7 +189,7 @@ describe("THEME-1k: the active rail row takes the row's ink", () => {
  */
 describe("the note of the active rail row takes the accent ink (task 5639)", () => {
   const css = readFileSync(fileURLToPath(new URL("../app/globals.css", import.meta.url)), "utf8");
-  const NOTE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent .text-muted-foreground\\/60 {";
+  const NOTE = "html[data-refresh] aside[data-design-refresh] .glass\\:bg-sidebar-accent .text-foreground\\/80 {";
 
   /** [classes and attributes, elements] of one selector with no id. */
   const weight = (selector: string): [number, number] => {
@@ -202,6 +202,12 @@ describe("the note of the active rail row takes the accent ink (task 5639)", () 
     const at = css.indexOf(NOTE);
     expect(at).toBeGreaterThan(-1);
     expect(css.slice(at, css.indexOf("}", at))).toContain("color: var(--primary-foreground);");
+  });
+
+  it("names the class that the note of the active row draws", () => {
+    const rail = readFileSync(fileURLToPath(new URL("../components/Sidebar.tsx", import.meta.url)), "utf8");
+    const note = rail.split("\n").find((l) => l.includes("{pane.note}"))!;
+    expect(note).toContain('active ? "text-foreground/80"');
   });
 
   it("is more specific than the dim rule", () => {
