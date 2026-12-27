@@ -40,6 +40,8 @@ interface RecordingState {
   captions: Cap[];
   interim: Cap | null;
   liveOff: boolean;
+  /** Why the gateway refused the captions, in words for the member. */
+  liveRefusal: string | null;
   /** App is currently hidden (screen off / switched away) while recording. */
   hidden: boolean;
   /** Latched: the app was backgrounded at least once during this recording, so
@@ -69,6 +71,7 @@ const IDLE = {
   captions: [] as Cap[],
   interim: null as Cap | null,
   liveOff: false,
+  liveRefusal: null as string | null,
   hidden: false,
   wasBackgrounded: false,
 };
@@ -91,6 +94,8 @@ export const useRecordingStore = create<RecordingState>((set, get) => ({
       },
       onError: (m) => set({ error: m }),
       onCaption: (c) => {
+        // Captions can start late, such as when the copilot goes on. Show them then.
+        if (get().liveOff) set({ liveOff: false, liveRefusal: null });
         if (c.isFinal) {
           set((st) => ({
             captions: [...st.captions.slice(-60), { text: c.text, speaker: c.speaker }],
@@ -110,7 +115,8 @@ export const useRecordingStore = create<RecordingState>((set, get) => ({
           set({ interim: { text: c.text, speaker: c.speaker } });
         }
       },
-      onLiveUnavailable: () => set({ liveOff: true }),
+      onLiveUnavailable: (reason, refused) =>
+        set({ liveOff: true, liveRefusal: refused ? reason : null }),
       onVisibility: (hidden) =>
         set((st) => ({ hidden, wasBackgrounded: st.wasBackgrounded || hidden })),
     }, { deviceId });
