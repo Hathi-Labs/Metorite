@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 /**
- * OB-16b: `/calendar?settings=1` is the Reconnect link of the bell. It opens the settings sheet on
+ * OB-16a: `/calendar?settings=1` is the Reconnect link of the bell. It opens the settings sheet on
  * each click, also on a Calendar page that is open. Before, it worked once for each visit.
  */
 
