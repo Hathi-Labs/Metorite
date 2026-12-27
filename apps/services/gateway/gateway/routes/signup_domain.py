@@ -10,7 +10,9 @@ three flags, each read on the server on each call:
 
 * ``SIGNUP_DOMAIN_CLAIM_ENABLED``: this line.
 * ``SIGNIN_LANDING_ENABLED``: only the landing refuses a sign-in with no proof
-  of its address, and the claim trusts the address of the session.
+  of its address, and the claim trusts the address of the session. This reads
+  the flag of the gateway only. The control plane has the same flag, and the
+  two go on together (§7).
 * ``DOMAIN_JOIN_ORGS`` holds ``*``. A new company has an id that no list names.
   With a list of ids the switch would promise a join that nobody gets. The
   owner would also have no control in Settings to turn it off, and the claim
@@ -77,8 +79,9 @@ async def claim_founder_domain(org_id: str, slug: str, email: str, *, made_new: 
 
     *made_new* is the proof that this request made ``org_id``, and that the
     founder said yes (``signup._make_tenant_org``). Without it this writes
-    nothing, so no sign-up turns a join on for a company that existed. The write goes through the one writer of the
-    claims, bound to the new company under RLS, with the audit row of Settings.
+    nothing, so no sign-up turns a join on for a company that existed. The write
+    goes through the one writer of the claims, bound to the new company under
+    RLS, with the audit row of Settings.
     """
     if not made_new:
         return

@@ -112,7 +112,8 @@ async def test_a_new_company_is_open_to_the_domain_of_its_founder(world) -> None
         open_to = await access.companies_open_to_domain(f"arjun@{world.domain}")
     org = world.org(slug)
     assert world.claims() == [(slug, "on", "founder_address")]
-    assert open_to == [{"id": org, "name": "Acme Labs"}]
+    # SGN-4a adds the owner and the size to each entry. This test reads who it is.
+    assert [(c["id"], c["name"]) for c in open_to] == [(org, "Acme Labs")]
     assert world.audit == [(f"user:{email.upper()}", "org.domain_join_on", f"org:{slug}", org,
                             {"domain": world.domain, "via": "signup"})]
     # The old column stays empty: no second record of the claim.

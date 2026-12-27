@@ -457,6 +457,20 @@ async def _slug_has_a_tenant_org(slug: str) -> bool:
         return True
 
 
+def _claim_needs_proof(slug: str, choice: Any, existed: bool) -> bool:
+    """SGN-5: must step 1 prove that it makes the company? Only for a yes.
+
+    With *existed* the slug is taken, or its read failed. No proof is possible
+    then, and a line says that the founder's yes made no claim.
+    """
+    if not wants_claim(choice):
+        return False
+    if existed:
+        _log.info("signup.domain_claim_skipped", slug=slug,
+                  reason="no proof that the company is new")
+    return not existed
+
+
 async def _make_tenant_org(
     slug: str, display_name: str | None, email: str, *, prove_new: bool
 ) -> tuple[str, bool]:
@@ -630,7 +644,7 @@ async def provision_signup(
         org_id, made_new = await _make_tenant_org(
             slug, display_name or None, email,
             # SGN-5: the founder asked for the claim of their mail domain.
-            prove_new=not existed and wants_claim(raw.get("domain_join")),
+            prove_new=_claim_needs_proof(slug, raw.get("domain_join"), existed),
         )
     except OwnerBelongsElsewhere:
         # The rare TOCTOU race pre-flight 0a normally catches. Re-read

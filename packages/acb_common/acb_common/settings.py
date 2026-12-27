@@ -1289,7 +1289,8 @@ class Settings(FlagRegistry):
     # ⚠️ Turn it on LAST. The line promises a join. So `signin_landing_enabled`
     # is on, SGN-4 is live, and `DOMAIN_JOIN_ORGS` is `*`. The code checks the
     # two flags, because no list of ids can hold a company that does not exist
-    # yet. It cannot check SGN-4. A flip on a live box is OWNER-GATE
+    # yet. It cannot check SGN-4, nor that a colleague finds a free seat or the
+    # waiting card (SGN-6, SGN-7: §7 of the spec). A flip on a live box is OWNER-GATE
     # (`enforcement-flip`). The one reader is `gateway.routes.signup_domain`.
     signup_domain_claim_enabled: str = ""
 

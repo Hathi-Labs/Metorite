@@ -214,6 +214,23 @@ def test_a_company_that_existed_gets_no_claim(world) -> None:
     assert world.claims == []
 
 
+def test_a_yes_that_cannot_count_leaves_a_line(world, monkeypatch) -> None:
+    """The read of the slug fails closed, so the founder's yes makes no claim."""
+    lines = []
+    monkeypatch.setattr(route._log, "info", lambda event, **k: lines.append(event))
+
+    async def taken(slug: str) -> bool:
+        return True
+
+    monkeypatch.setattr(route, "_slug_has_a_tenant_org", taken)
+    assert world.post(domain_join=True).json()["admit"] is True
+    assert world.claims == []
+    assert "signup.domain_claim_skipped" in lines
+    lines.clear()
+    assert world.post(domain_join=False).json()["admit"] is True
+    assert "signup.domain_claim_skipped" not in lines, "a no is no news"
+
+
 def test_a_failed_claim_still_admits_and_leaves_an_error_line(world, monkeypatch) -> None:
     lines = []
     monkeypatch.setattr(claim._log, "error", lambda event, **k: lines.append((event, k)))

@@ -191,7 +191,7 @@ change.
 1. An operator opens the operator console and makes the customer: name, slug, the owner's address, the deployment. The seat field starts at 5.
 2. One act writes the Console org and the company in the app. The owner is an active member with the owner role, and holds a seat.
 3. The owner signs in, with a proof of the address. The landing is case 1.
-4. The owner turns on the join for the company domain in Settings. The operator can also set it in the create form (§6 question 1). Each colleague then signs in and gets case 6.
+4. The owner turns on the join for the company domain in Settings. The operator does not set it in the create form, because nobody proved the address that the operator types (SGN-5). Each colleague then signs in and gets case 6.
 5. **The operator makes no member.** The customer page shows who joined and who waits, read-only. It holds no "Assign seat to a person" and no "Make owner" (§6 question 4).
 
 An owner whose address already holds a row in another company cannot be the
@@ -535,7 +535,7 @@ names the effects of §4.8.
 |---|---|---|---|
 | `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
-| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. Each new claim also counts in the live request queue, so read risk 10 of §10 before the flip | The same |
+| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. ⚠️ **The seats go first too.** The classic form of Metorite starts with one seat, and the founder takes it. So SGN-6 is live and `SEAT_WAITING_ORGS` is `*` before this flip. Without them, the first colleague finds no free seat and gets a plain refusal. No code checks that. ⚠️ **This flag makes risk 10 of §10 the default.** A second company on one domain claims it with no deliberate act, and the request queue of the first company then stops. The founder is not told, because the words would name another customer. Read risk 10 before the flip | The same |
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
