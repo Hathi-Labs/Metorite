@@ -1210,6 +1210,8 @@ row below names the block that writes them, always before the push or in its blo
   and the mail server hears of it in `converge` only, and only for an open act.
 - The repair of a sync (`stale_labels._repair`) tells the mail server nothing, so it leaves no
   note. A label step with a refused sign-in leaves none either.
+- With this flag on, one known limit of §6.6 is closed: a newer act that loses its cleanup
+  labels teaches no false exclude. The note does not read `labels_before`.
 
 **The read.** The learner reads the open notes of the mails of the sync before it learns. It
 sends one SELECT, and one DELETE when a note ends.
