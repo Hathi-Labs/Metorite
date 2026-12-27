@@ -867,6 +867,8 @@ export interface LearnedPattern {
   scope_type?: string | null;
   /** The sender email / domain / topic keyword for non-global scopes. */
   scope_value?: string | null;
+  /** False when drafts do not use it: a DOMAIN memory of a free mail host. */
+  applies?: boolean;
 }
 
 /** A draft knowledge-base entry the assistant draws on when writing replies. */

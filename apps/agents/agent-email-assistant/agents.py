@@ -13254,7 +13254,15 @@ async def list_patterns(account_id: str, kind: str = "draft", offset: int = 0) -
     lines = ["Learned draft preferences:"]
     for p in page.items:
         scope = p.get("scope_value") or p.get("scope_type") or "global"
-        lines.append(f"• id={p.get('id')} [{scope}] {p.get('pattern')}")
+        line = f"• id={p.get('id')} [{scope}] {p.get('pattern')}"
+        if p.get("applies") is False:
+            # Task 6913: the drafter leaves a DOMAIN memory of a free mail
+            # host out. A preference still feeds the learned writing style.
+            line += f" (Drafts do not use this, because {scope} is a free mail service."
+            if p.get("kind") == "PREFERENCE":
+                line += " It can still shape your learned writing style."
+            line += ")"
+        lines.append(line)
     if page.line:
         lines.append(page.line)
     return "\n".join(lines)
