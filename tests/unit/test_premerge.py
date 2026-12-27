@@ -346,7 +346,7 @@ def test_a_long_selection_goes_through_an_argsfile_not_argv(repo):
     assert res.returncode == 0, res.stdout + res.stderr
     seen = []
     for k in range(1, int((repo.parent / "calls").read_text()) + 1):
-        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 1, "argv holds only the @file"
+        assert int((repo.parent / f"argc-{k}").read_text().strip()) == 4, "argv holds the @file and three words of flags"
         seen += (repo.parent / f"argsfile-{k}").read_text(encoding="utf-8").split()
     assert seen == paths
 

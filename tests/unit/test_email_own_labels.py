@@ -25,20 +25,25 @@ _NOTED = {
     ("email/automation/actions.py", "remove_label"): "mirror_removal",
     ("email/automation/runner.py", "undo_execution"): "mirror_removal",
     ("email/transport/messages.py", "update_message"): "note",
+    ("email/automation/replyzero.py", "_reconcile_thread_labels"): "note_all",
+    ("tasks/capture_email.py", "_tag_thread_task_category"): "note",
 }
+#: ``{(file, function): the function of the file that leaves the note}``. No
+#: session is open at the call, so the block right before it leaves the note.
+_NOTED_BEFORE = {
+    ("email/automation/label_settle.py", "_push_rounds"): "_mirror_step",
+    ("email/automation/label_sweep.py", "_send"): "_settle_here",
+    ("email/automation/followups.py", "_remind"): "_look_and_mirror",
+}
+#: ``_push_state`` touches no database either, and it has these two callers.
+#: ``settle_labels`` leaves the note of the second one.
+_STATE = ("email/automation/mark_done.py", "_push_state")
+_STATE_CALLERS = {"converge": "note_all", "recheck_after_io": "settle_labels",
+                  "settle_labels": "note_all"}
 _PUSH = ("email/automation/actions.py", "push_label")
 
-_S2 = "S2 of task 6680: a race there can still teach a false exclude pattern"
-_S2_ADD = "S2 of task 6680: it only adds, so a race can still teach a false include pattern"
-#: The writers with no note, and why. ``*`` is each function of the file: the
-#: sweep only sends labels, and PR 5110 moves its one call.
+#: The writers with no note, and why.
 _NO_NOTE = {
-    ("email/automation/replyzero.py", "_reconcile_thread_labels"): _S2,
-    ("email/automation/label_settle.py", "_push_rounds"): _S2,
-    ("email/automation/mark_done.py", "_push_state"): _S2,
-    ("email/automation/label_sweep.py", "*"): _S2,
-    ("email/automation/followups.py", "_remind"): _S2_ADD,
-    ("tasks/capture_email.py", "_tag_thread_task_category"): _S2_ADD,
     ("email/automation/stale_labels.py", "set_labels"):
         "a wrapper: it passes the call of its caller on, for the reconcile",
 }
@@ -92,8 +97,6 @@ def test_each_label_writer_leaves_a_note_or_has_a_reason() -> None:
         name = path.relative_to(_ROUTES).as_posix()
         for function, node in _functions(path):
             calls = _called(node)
-            if (name, "*") in _NO_NOTE:
-                function = "*"
             outside[name] += sum(
                 isinstance(n, ast.Attribute) and n.attr == "set_labels"
                 for n in ast.walk(node))
@@ -107,7 +110,8 @@ def test_each_label_writer_leaves_a_note_or_has_a_reason() -> None:
         total = sum(isinstance(n, ast.Attribute) and n.attr == "set_labels"
                     for n in ast.walk(ast.parse(body)))
         assert outside[name] == total, f"{name} writes a label in no function"
-    assert set(writers) == {*_NOTED, *_NO_NOTE, _PUSH}, (
+    assert set(writers) == {
+        *_NOTED, *_NOTED_BEFORE, *_NO_NOTE, _PUSH, _STATE}, (
         "A new label writer needs a note (own_labels.note), or a line in "
         "_NO_NOTE with a reason. A line of a writer that is gone must go too.")
     # A second call in a function of the list needs a look too.
@@ -115,25 +119,45 @@ def test_each_label_writer_leaves_a_note_or_has_a_reason() -> None:
     assert twice == {("email/automation/replyzero.py", "_reconcile_thread_labels")}
     for writer, helper in _NOTED.items():
         assert helper in writers[writer], f"{writer} leaves no note"
+    for (name, function), before in _NOTED_BEFORE.items():
+        calls = _called(dict(_functions(_ROUTES / name))[before])
+        assert calls & {"note", "note_all"}, f"{before} leaves no note"
+        assert function in {f for f, _ in _functions(_ROUTES / name)}
+    state = {f: _called(node) for f, node in _functions(_ROUTES / _STATE[0])}
+    assert {f for f, calls in state.items() if "_push_state" in calls} == {
+        "converge", "recheck_after_io"}, "a new caller of _push_state"
+    assert [p.relative_to(_ROUTES).as_posix() for p in _python_files()
+            if "_push_state" in p.read_text(encoding="utf-8")] == [_STATE[0]]
+    for function, helper in _STATE_CALLERS.items():
+        assert helper in state[function], f"{function} leaves no note"
     assert pushers, "nobody calls push_label"
     for pusher, calls in pushers.items():
         assert "mirror_label" in calls, f"{pusher} pushes a label with no note"
 
 
-def test_the_two_mirrors_leave_the_note_after_their_update() -> None:
+@pytest.mark.parametrize(("file", "function", "write"), [
+    ("actions.py", "mirror_label", "execute"),
+    ("actions.py", "mirror_removal", "execute"),
+    ("followups.py", "_look_and_mirror", "execute"),
+    ("label_settle.py", "_mirror_step", "_apply"),
+    ("label_sweep.py", "_settle_here", "_settle_row"),
+    ("mark_done.py", "converge", "settle_open"),
+    ("mark_done.py", "settle_labels", "execute"),
+])
+def test_the_note_comes_after_the_last_write_of_the_mail(
+    file, function, write,
+) -> None:
     """The note comes last, so a writer holds the row of the mail first. A
     note before the UPDATE can deadlock with a second writer of the mail."""
-    actions = _ROUTES / "email" / "automation" / "actions.py"
-    found = 0
-    for name, node in _functions(actions):
-        if name not in ("mirror_label", "mirror_removal"):
-            continue
-        found += 1
-        lines = {call.func.attr: call.lineno for call in ast.walk(node)
-                 if isinstance(call, ast.Call)
-                 and isinstance(call.func, ast.Attribute)}
-        assert lines["execute"] < lines["note"], name
-    assert found == 2
+    node = dict(_functions(_ROUTES / "email" / "automation" / file))[function]
+    lines: dict[str, list[int]] = defaultdict(list)
+    for call in ast.walk(node):
+        if isinstance(call, ast.Call):
+            lines[getattr(call.func, "attr", getattr(call.func, "id", ""))
+                  ].append(call.lineno)
+    notes = lines["note"] + lines["note_all"]
+    assert len(notes) == 1
+    assert max(lines[write]) < notes[0]
 
 
 @pytest.mark.parametrize(("value", "want"), [

@@ -41,6 +41,7 @@ from gateway.routes.notes.core import (
     _tenant_session,
     load_owned_meeting,
     media_dir,
+    notes_are_due,
     router,
     row_to_list_item,
     row_to_recording,
@@ -213,6 +214,7 @@ async def get_meeting(
         recordings=[row_to_recording(r) for r in recs],
         segments=[row_to_segment(s) for s in segs],
         runs=[row_to_run(r) for r in runs],
+        notes_due=notes_are_due(runs),
     )
 
 

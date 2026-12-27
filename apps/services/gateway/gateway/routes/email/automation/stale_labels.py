@@ -636,7 +636,7 @@ async def _repair(db: Any, account_id: str, thread_id: str, act: Any) -> None:
     if not label:
         return
     changes = await mark_done.settle_labels(
-        db, account_id, thread_id, label,
+        db, account_id, thread_id, label, told=False,
         follow_up=act.reason == mark_done.RESTORED_FOLLOW_UP_REASON)
     before = set(act.labels_before or ())
     for change in changes:
@@ -797,11 +797,12 @@ async def replace_each(
 
 
 def _cleanup_of(act: Any) -> frozenset[str]:
-    """The cleanup labels that the open *act* took off. ``converge`` takes them
-    off at the mail server too."""
+    """The cleanup labels that the open *act* took off, and "Follow-up".
+    ``converge`` takes them off at the mail server too, and it leaves a note of
+    them (``own_labels``)."""
     if act is None or not act.open:
         return frozenset()
-    return frozenset(act.labels_before or ()) & frozenset(CLEANUP_CATEGORIES)
+    return frozenset(act.labels_before or ()) & {*CLEANUP_CATEGORIES, _FOLLOW_UP}
 
 
 async def settle_open(
