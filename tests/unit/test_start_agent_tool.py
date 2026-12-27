@@ -790,6 +790,58 @@ def test_no_machine_named_takes_the_last_one_that_starts_now(monkeypatch) -> Non
     assert _posts(gw)[0][1]["connection_id"] == LAPTOP, "the last start of the member"
 
 
+SEAT_HOME, SEAT_VPS = str(uuid.uuid4()), str(uuid.uuid4())
+
+
+def _two_machines(**vps: Any) -> list[dict[str, Any]]:
+    """FORGE-8c. Two machines that run the Foreman, each with a runner token and
+    an agent token. The rows are the ones of the server's own function. *vps* is
+    over the row of the agent token of the second one."""
+    ap = pytest.importorskip("gateway.agent_places", reason="gateway not installed")
+    now = datetime.now(UTC)
+    rows = [SimpleNamespace(
+        id=i, client_name=name, credential="box", scopes=scopes,
+        created_at=now - timedelta(days=30), last_used_at=now - _JUST)
+        for i, name, scopes in (
+            (SEAT_HOME, "metorite-home", ("box:runner",)), (SEAT_VPS, "vps", ("box:runner",)),
+            (HOME, "metorite-home", ("projects:read", "projects:write")),
+            (VPS, "vps agents", ("projects:read", "projects:write")))]
+    places = ap.make_places(rows, {}, now, seats={
+        SEAT_HOME: ap.SeatUse(now - _JUST), SEAT_VPS: ap.SeatUse(now - 2 * _JUST, frozenset({VPS}))})
+    return [{**_conn(r.id, r.client_name), "scopes": list(r.scopes),
+             "include_personal": r.scopes != ("box:runner",),
+             **(vps if r.id == VPS else {}), "place": places[r.id]} for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("last", "seat"), [(HOME, SEAT_HOME), (VPS, SEAT_VPS), (SEAT_VPS, SEAT_VPS)],
+    ids=["the agent of the first", "the agent of the second", "the second itself"])
+def test_the_last_machine_holds_after_the_claim_of_its_agent(monkeypatch, last, seat) -> None:
+    """FORGE-8c (§11.5 C5). A claim moves the run from the machine to its agent
+    token, which the server hides. The chat still takes the last machine."""
+    gw = Gateway(monkeypatch, places=_two_machines(),
+                 runs=[_session(connection_id=last, started_by=MEMBER)])
+    approve(monkeypatch)
+    said = _run(skill_projects.agent_places())
+    marked = [part.split("place_id: ")[1].split()[0] for part in said.split("used last")[1:]]
+    assert marked == [seat]
+    _run(_start())
+    assert _posts(gw)[0][1]["connection_id"] == seat
+
+
+@pytest.mark.parametrize("personal_ok", [True, False])
+def test_the_reach_of_a_machine_is_the_one_of_its_agent(monkeypatch, personal_ok) -> None:
+    """FORGE-8c. A runner token opens no project. The agent token of the machine
+    decides if a personal task can start there."""
+    node = {"id": ROOT, "name": "Mine", "children": [{"id": PROJ, "name": "Line 2"}]}
+    gw = Gateway(monkeypatch, places=_two_machines(include_personal=personal_ok),
+                 tree={"rows": [], "personal": [node]})
+    approve(monkeypatch)
+    said = _run(_start(place="vps"))
+    assert ("may not open" in said) is not personal_ok
+    assert len(_posts(gw)) == int(personal_ok)
+
+
 def test_no_machine_named_takes_the_first_that_starts_now(monkeypatch) -> None:
     places = [_conn(LAPTOP, "ingenuity", "offline", order=2),
               _conn(HOME, "metorite-home", order=0)]

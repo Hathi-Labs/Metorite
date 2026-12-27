@@ -3511,7 +3511,8 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: with no count of the mail that waits. ``_insight_unread`` gives the count of
 #: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
 #: ``insights_store.SENT_AGAIN_DAYS``. Its last sentence is
-#: ``insights_screen.FILE_LIMIT``, because no count holds the files above it.
+#: ``insights_screen.FILE_LIMIT``. ``_insight_more_files`` names the mails that gave a
+#: fact and have more files. This sentence stays for the mails that gave none.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
@@ -3620,6 +3621,44 @@ def _insight_doubtful(data: dict[str, Any]) -> list[str]:
         f"its mail. Open the {'mail' if one else 'mails'} to check. Say so."]
 
 
+def _insight_more_files(data: dict[str, Any]) -> list[str]:
+    """The mails with more files than Insights reads at one time (MIQ-9q), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a number and the link of
+    a mail, and never a subject, a sender or the name of a file. The route names at most
+    five, with the count of all. It cannot say which files were read, so the text says
+    "can be missing". A count of None is a check that ran out of time, and the line then
+    says so. It is not "no such mail"."""
+    found = data.get("more_files")
+    if not isinstance(found, dict):
+        return []
+    count, rows = found.get("count", 0), found.get("rows")
+    if count is None:
+        return [
+            "Insights could not check in time which mails of these facts have more files than "
+            "it reads at one time. An order or invoice in such a mail can be missing, so a "
+            "total can be too low. Say so."]
+    if type(count) is not int or count < 1:
+        return []
+    named = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict):
+            files = r.get("files")
+            named.append(_md_link(f"mail with {files} files" if type(files) is int else "mail",
+                                  r.get("message_id")))
+    named = [link for link in named if link]  # A bad id gives no link.
+    which = f": {', '.join(named)}" if named else ""
+    if named and count > len(named):
+        which += f", and {count - len(named)} more"
+    one = count == 1
+    return [
+        f"{count} {'mail' if one else 'mails'} of these facts {'has' if one else 'have'} more "
+        f"files than Insights reads at one time{which}. An order or invoice in "
+        f"{'its' if one else 'their'} other files can be missing, so a total can be too low. "
+        f"Open the {'mail' if one else 'mails'} to check. Say so"
+        f"{', with the link' + ('' if one else 's') if named else ''}."]
+
+
 def _insight_doubt_numbers(data: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
     """The numbers of the scans in doubt that no row of the page shows. They go in
     the frame. With only the number wrong, the amount alone says nothing."""
@@ -3686,7 +3725,7 @@ def _frame_insights(
         lines.append("No total: only a scan gives an amount with a currency here.")
     else:
         lines.append("No total: no fact here has both an amount and a currency.")
-    lines += doubtful
+    lines += doubtful + _insight_more_files(data)
     lines += [
         frame.note(_INSIGHTS_DATA_NOTE),
         frame.wrap("INSIGHTS", "\n".join([
