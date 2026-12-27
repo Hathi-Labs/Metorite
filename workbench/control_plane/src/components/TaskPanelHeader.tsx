@@ -123,7 +123,7 @@ export function TaskHeaderRow({
         ) : where?.none ? (
           <div className="flex min-w-0 flex-wrap items-center gap-0.5 text-xs text-muted-foreground" data-no-project="">
             <span className="px-1">{where.none.label}</span>
-            <Button variant="text" size="none" icon="FolderInput" onClick={where.none.onMove}>
+            <Button variant="text" size="none" className="gap-1" icon="FolderInput" onClick={where.none.onMove}>
               {where.none.moveLabel}
             </Button>
             <Chevron />
