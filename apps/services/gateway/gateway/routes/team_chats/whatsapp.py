@@ -412,7 +412,7 @@ async def unlink_whatsapp_group(
 # ── Disconnect ──────────────────────────────────────────────────────────────
 
 async def _drop_files() -> None:
-    """Delete each photo and file of the org, after the device row forgot its
+    """Delete each photo and file that the number brought, after the device row forgot its
     JID (team_chats.md §7.15.4). No new file comes in after that commit.
 
     It is its own transaction, because the number is out already. A fault here

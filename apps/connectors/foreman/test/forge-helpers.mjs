@@ -82,9 +82,9 @@ export async function forge({ connected = true, extraEnv = {} } = {}) {
     add(r, activities = [press()]) { set({ runs: [...state.runs, r], activities: { ...state.activities, [r.id]: activities } }); return r; },
     calls: () => lines(callsFile),
     jobs: () => sb.run(['jobs', '--all', '--json']).json.jobs,
-    /** Start the CLI and do not wait. */
+    /** Start the CLI and do not wait. `group` gives it a process group of its own, so a test can send Ctrl+C as a terminal does. */
     start(args, o = {}) {
-      const c = spawn(process.execPath, [FOREMAN, ...args], { env: { ...sb.env, ...(o.env || {}) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      const c = spawn(process.execPath, [FOREMAN, ...args], { env: { ...sb.env, ...(o.env || {}) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: o.group === true });
       const p = { child: c, out: '', code: null, ended: null };
       c.stdout.on('data', (d) => { p.out += d; });
       c.stderr.on('data', (d) => { p.out += d; });

@@ -212,10 +212,17 @@ DELETE FROM team_channel_files f
    AND m.source_key = CAST(:key AS text)
 """
 
+#: The files of the live number only (D275 point 2). A person brought the ones
+#: of an export, and they stay with their messages.
 _DROP_CHANNELS_SQL = f"""
-DELETE FROM team_channel_files
- WHERE organization_id = {_BOUND_ORG}
-   AND (CAST(:cid AS uuid) IS NULL OR channel_id = CAST(:cid AS uuid))
+DELETE FROM team_channel_files f
+ USING team_channel_messages m
+ WHERE f.organization_id = {_BOUND_ORG}
+   AND (CAST(:cid AS uuid) IS NULL OR f.channel_id = CAST(:cid AS uuid))
+   AND m.organization_id = f.organization_id
+   AND m.channel_id = f.channel_id
+   AND m.id = f.message_id
+   AND m.source = 'trial'
 """
 
 #: The keys that a file names, or that wait as a drop. One statement reads both
@@ -415,13 +422,15 @@ async def lock_channel(db: Any, channel_id: str) -> None:
 
 
 async def drop_channel(db: Any, channel_id: str) -> int:
-    """Delete each file of one group. The messages stay."""
+    """Delete each file that the live number brought to one group. The messages
+    stay, and so does each file of an export."""
     return int((await _execute(db, _DROP_CHANNELS_SQL, {"cid": channel_id})).rowcount or 0)
 
 
 async def drop_all(db: Any) -> int:
-    """Delete each file of the bound org. The messages stay. The caller holds no
-    lock on the device row: an ingest may hold a file and wait for that row."""
+    """Delete each file that the live number brought to the bound org. The messages
+    stay, and so does each file of an export. The caller holds no lock on the
+    device row: an ingest may hold a file and wait for that row."""
     return int((await _execute(db, _DROP_CHANNELS_SQL, {"cid": None})).rowcount or 0)
 
 
