@@ -154,6 +154,9 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # the SAME capability. A key that may add a member to the registry may
     # take one off it. A separate capability would let the two planes drift.
     "/registry/members/remove": "member_admin",
+    # 2026-12-27, SGN-4b — the join by domain, on the NINTH capability. The one
+    # door where a deployment key names the org, so no other key may open it.
+    "/registry/members/domain-join": "domain_join",
     # 2026-10-27, CP-8 — the org-rename door, on the SAME capability. The
     # gateway's admin rename mirrors through it, and it adds no capability.
     "/registry/orgs/rename": "member_admin",

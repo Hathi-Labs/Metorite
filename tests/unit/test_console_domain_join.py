@@ -150,8 +150,9 @@ def test_the_body_holds_the_org_and_the_address_only(wire) -> None:
     (200, {"outcome": "added", "status": "invited"}, ("added", "invited", "")),
     (200, {"outcome": "already", "status": "invited"}, ("already", "invited", "")),
     (200, {"outcome": "already", "status": "active"}, ("already", "active", "")),
-    (409, {"detail": {"reason": "removed"}}, ("refused", "", "removed")),
-    (409, {"detail": {"reason": "suspended"}}, ("refused", "", "suspended")),
+    (409, {"detail": {"reason": "member_removed"}}, ("refused", "", "member_removed")),
+    (409, {"detail": {"reason": "member_suspended"}},
+     ("refused", "", "member_suspended")),
     (403, {"detail": {"reason": "org_locked"}}, ("refused", "", "org_locked")),
     (404, {"detail": {"reason": "unknown_org"}}, ("refused", "", "unknown_org")),
 ])
@@ -168,9 +169,12 @@ def test_each_verdict(wire, code, body, expected) -> None:
     (422, {"detail": [{"msg": "bad"}]}),
     # A success that this client cannot read is not a success.
     (200, {}),
-    (200, {"outcome": "added", "status": "active"}),
-    (200, {"outcome": "already", "status": "removed"}),
-    (409, {"detail": {"reason": ["removed"]}}),
+    (200, {"outcome": "added"}),
+    (200, {"outcome": "refused", "status": "removed"}),
+    (200, {"outcome": ["added"], "status": "invited"}),
+    (409, {"detail": {"reason": ["member_removed"]}}),
+    # A known word with the status of another refusal.
+    (404, {"detail": {"reason": "member_removed"}}),
     (500, {"outcome": "added", "status": "invited"}),
     (401, {"detail": "Invalid API key"}),
     (0, None),

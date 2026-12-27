@@ -6778,7 +6778,7 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 |---|---|---|
 | 200 `added`, status `invited` | The org has no row for the person | The row, with the role `member` and no seat, and one audit row |
 | 200 `already`, status `invited` or `active` | The org has the person already | Nothing |
-| 409, reason `removed` or `suspended` | An admin took the person out | Nothing. The join never moves the row back |
+| 409, reason `member_removed` or `member_suspended` | An admin took the person out | Nothing. The join never moves the row back |
 | 403, reason `org_locked` | The lifecycle state locks seat writes | Nothing |
 | 404, reason `unknown_org` | The org is unknown, or it is on another box | Nothing. The two cases have one answer |
 

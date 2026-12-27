@@ -1102,9 +1102,10 @@ class DomainJoinResult:
     """What the Console said about one join by domain (SGN-4b).
 
     * ``added``: the Console now lists the person as ``invited``.
-    * ``already``: it listed the person before. ``status`` says how.
-    * ``refused``: a verdict. ``reason`` is one word: ``removed``,
-      ``suspended``, ``org_locked`` or ``unknown_org``.
+    * ``already``: it listed the person before. ``status`` is the Console's
+      word for the row. It is for a log line, and nothing may branch on it.
+    * ``refused``: a verdict. ``reason`` is one word: ``member_removed``,
+      ``member_suspended``, ``org_locked`` or ``unknown_org``.
     * ``unavailable``: no verdict, so the caller may try again. ``reason`` is
       for a log line only.
     """
@@ -1114,14 +1115,10 @@ class DomainJoinResult:
     reason: str = ""
 
 
-#: Each refusal of the join door, with the HTTP status that carries it. Any
-#: other pair is not a verdict that this client knows.
-_DOMAIN_JOIN_REFUSALS = frozenset({
-    (404, "unknown_org"),
-    (403, "org_locked"),
-    (409, "removed"),
-    (409, "suspended"),
-})
+#: Each refusal of the join door: the HTTP status, and how its reason starts.
+#: Any other pair is not a verdict that this client knows. A 409 is about the
+#: person, and the Console owns the word after ``member_`` (§6(d)).
+_DOMAIN_JOIN_REFUSALS = {404: "unknown_org", 403: "org_locked", 409: "member_"}
 
 
 async def join_by_domain_on_console(
@@ -1163,18 +1160,20 @@ async def join_by_domain_on_console(
         return DomainJoinResult("unavailable", reason="no_answer")
 
     outcome, status = body.get("outcome"), body.get("status")
-    if code == 200 and (outcome, status) == ("added", "invited"):
-        return DomainJoinResult("added", status=status)
-    if code == 200 and outcome == "already" and status in ("invited", "active"):
-        return DomainJoinResult("already", status=status)
+    if code == 200 and outcome in ("added", "already") and isinstance(status, str):
+        return DomainJoinResult(outcome, status=status)
     detail = body.get("detail")
     reason = detail.get("reason") if isinstance(detail, dict) else None
-    if isinstance(reason, str) and (code, reason) in _DOMAIN_JOIN_REFUSALS:
+    refusal = _DOMAIN_JOIN_REFUSALS.get(code)
+    if refusal and isinstance(reason, str) and reason.startswith(refusal):
         return DomainJoinResult("refused", reason=reason)
     # A key without the capability lands here too: a setting of this box, and
     # never a fact about the person.
+    # Only a plain text goes to the log: a 422 list repeats the address.
     _log.error(
-        "domain_join.console_answer_unread", status_code=code, detail=str(detail)[:200]
+        "domain_join.console_answer_unread",
+        status_code=code,
+        detail=detail[:200] if isinstance(detail, str) else "",
     )
     return DomainJoinResult("unavailable", reason="unread_answer")
 

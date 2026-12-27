@@ -9325,7 +9325,7 @@ def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str
       the same transaction. The actor is the joiner, because no admin acted.
     * 200 ``{"outcome": "already", "status": "invited" | "active"}``. It writes
       nothing, and no audit row.
-    * 409 ``{"reason": "removed" | "suspended"}``. An admin took the person out,
+    * 409 ``{"reason": "member_removed" | "member_suspended"}``. An admin took the person out,
       so only an admin takes them back.
     * 403 ``{"reason": "org_locked"}`` when the lifecycle locks seat writes.
     * 404 ``{"reason": "unknown_org"}``.
@@ -9366,7 +9366,7 @@ def join_by_domain(req: DomainJoinRequest, caller: DomainJoinCaller) -> dict[str
                 "registry.domain_join_refused",
                 extra={"organization_id": org_id, "reason": status_now},
             )
-            raise HTTPException(status_code=409, detail={"reason": status_now})
+            raise HTTPException(status_code=409, detail={"reason": f"member_{status_now}"})
         if created:
             _audit(
                 conn,

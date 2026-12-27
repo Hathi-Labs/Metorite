@@ -348,7 +348,7 @@ class TestTheWrite:
         for _ in range(2):
             r = _join(client, key, org["slug"], who.upper())
             assert r.status_code == 409, r.text
-            assert r.json() == {"detail": {"reason": held}}
+            assert r.json() == {"detail": {"reason": f"member_{held}"}}
         assert [row[0] for row in _rows(db, org["id"], who)] == [held]
         assert _audits(db, org["id"]) == []
 
@@ -378,7 +378,7 @@ class TestTheWrite:
 
         monkeypatch.setattr(store, "ensure_identity", _late)
         r = _join(client, key, org["slug"], who)
-        assert (r.status_code, r.json()) == (409, {"detail": {"reason": "removed"}})
+        assert (r.status_code, r.json()) == (409, {"detail": {"reason": "member_removed"}})
         assert [row[0] for row in _rows(db, org["id"], who)] == ["removed"]
 
     def test_parallel_presses_make_one_row(self, client, db, key):
@@ -460,7 +460,7 @@ class TestTheRealClientSpeaksThisWire:
             person = _who(held)
             _hold(db, org["id"], person, held)
             out = press(org["slug"], person)
-            assert (out.outcome, out.reason) == ("refused", held)
+            assert (out.outcome, out.reason) == ("refused", f"member_{held}")
         out = press(f"no-such-{uuid.uuid4().hex[:8]}", gone)
         assert (out.outcome, out.reason) == ("refused", "unknown_org")
         _lifecycle(client, org["slug"], "suspended")
