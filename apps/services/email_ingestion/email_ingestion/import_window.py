@@ -207,8 +207,11 @@ def held_from(
 
     ⚠️ ``import_since`` is what was ASKED FOR. An extend writes the new, earlier
     date there before it reads one mail. So it is the start only after the end
-    of the import. Before that, the start is ``import_reached_at``, and None
-    before the first batch. Never fall back to ``import_since`` there.
+    of the import. Before that, the start is ``import_reached_at``. An extend
+    writes its old start there, so it has one before its first batch. A first
+    import has none before its first batch, and neither has an extend of a
+    mailbox with no ``import_since``: the start is then None. Never fall back
+    to ``import_since`` there.
 
     ⚠️ Only ``done`` is an end. A phase that this code does not know counts as
     not finished, because a start that is too early hides missing mail. A NULL
