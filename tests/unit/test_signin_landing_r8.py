@@ -39,6 +39,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -735,11 +736,13 @@ def box(world, console_db, monkeypatch):
             monkeypatch.setenv("GATEWAY_OPERATOR_ORG_ALIASES", ";".join(aliases))
         return slug
 
-    def run() -> list[str]:
+    def run(counts: bool = False) -> list[str]:
         out = io.StringIO()
         app = create_engine(world.ns.app_url, future=True)
         try:
-            _tool().report(console_db, app, deployment_label=label, out=out)
+            tool = _tool()
+            (tool.report_counts if counts else tool.report)(
+                console_db, app, deployment_label=label, out=out)
         finally:
             app.dispose()
         return out.getvalue().splitlines()
@@ -806,6 +809,50 @@ def test_the_report_lists_each_kind_and_writes_nothing(world, box) -> None:
     assert any(x.startswith(f"ORG org={SLUG_A} ") and "state=active" in x for x in lines)
     assert any(x.startswith(f"ORG org={SLUG_B} ") and "state=deleted" in x for x in lines)
     assert lines[-1].startswith("FINDINGS ")
+
+
+@_DB_GATE
+@_CC_GATE
+def test_the_counts_name_no_person_and_agree_with_the_report(world, box) -> None:
+    """Task 6733: project viewers read this form, so no address, no slug and no
+    company name may be in it. Each count is the count of the full report."""
+    seated, w1, w2 = (world.person("active") for _ in range(3))
+    invited, gone = world.person("invited"), world.person("removed")
+    b_member = world.person("active", org=world.org_b)
+    with world.ns.admin_engine.begin() as c:
+        c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": world.org_a})
+        c.execute(text("UPDATE app_user SET last_login_at = now() WHERE lower(email) = :e"),
+                  {"e": gone})
+    slug = box.org(world.org_a, seats=2, seated=(seated,), members={
+        seated: "active", w1: "active", w2: "active", invited: "invited", gone: "removed"})
+    box.org(world.org_b, seats=5, members={b_member: "active"}, status="deleted")
+
+    cc_tables = ("organization", "org_membership", "seat_assignment", "seat_grant", "user_identity")
+    t_tables = ("app_user", "org_membership", "user_identity", "organization")
+    before = _counts(box.db, cc_tables), _counts(world.ns.admin_engine, t_tables)
+    full, short = box.run(), box.run(counts=True)
+    assert (_counts(box.db, cc_tables), _counts(world.ns.admin_engine, t_tables)) == before
+
+    text_out = "\n".join(short)
+    for word in ("@", SLUG_A, SLUG_B, slug, seated, gone):
+        assert word not in text_out, word
+    for org, name in ((world.org_a, SLUG_A), (world.org_b, SLUG_B)):
+        for kind in ("WAITS", "NOT-LISTED", "MEMBER-REFUSED", "ORG-REFUSED"):
+            n = sum(x.startswith(f"{kind} org={name}") for x in full)
+            line = f"COUNT id={org} type={kind} n={n}"
+            assert (line in short) is (n > 0), line
+    assert f"SEATS id={world.org_a} tier=core unseated=3 free=1" in short
+    assert f"ORG id={world.org_b} state=deleted trial_ends_on=none" in short
+    left = [x for x in short if x.startswith(f"MEMBERS id={world.org_a} status=removed ")]
+    assert len(left) == 1 and int(left[0].rsplit("seen_30d=", 1)[1]) >= 1
+    assert short[-1] == full[-1]
+
+    # The filter of the ops channel keeps each line but the first. The label of
+    # this fixture is not aroh-*, and the box of Aroh is.
+    kept = subprocess.run(
+        ["bash", str(ROOT / "deploy/gcp/ops_report.sh"), "signin_landing", "--filter"],
+        input=text_out + "\n", capture_output=True, text=True, timeout=30).stdout.splitlines()
+    assert kept == short[1:]
 
 
 @_DB_GATE

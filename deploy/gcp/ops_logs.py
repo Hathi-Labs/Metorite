@@ -57,6 +57,9 @@ EVENTS = frozenset({
     # state, the size and the sha256 leave. The path is not one plain word, so it
     # goes; the AROH-STREET-MAP line of the release names it.
     "maps.street_map.file", "maps.street_map.missing",
+    # Task 6733: where a completed sign-in landed. Only the three fixed words of
+    # SIGNIN_FIELDS leave. The person and the company are not in the line.
+    "signin.landed",
 })
 # Text fields that the order names (task 6362 comment f8414acd), plus the
 # route words. The value must be a short plain word, or the field goes.
@@ -101,6 +104,15 @@ ROUTER_ERRORS = (
 # other number can leave as a ref. On each other event it goes.
 REF_EVENTS = frozenset({"run_error", "acb_llm.router_refused", "v1.router_stream_refused"})
 REF = re.compile(r"[0-9a-f]{8}")
+# Task 6733: the words of a `signin.landed` line (gateway/routes/signin.py `_land`).
+# Each is a constant of acb_auth (landing.py, console_resolve.py): lower-case
+# words with a hyphen, or the code of an error page. `source` leaves on no
+# other event.
+SIGNIN_FIELDS = {
+    "case": re.compile(r"[a-z]{1,16}(-[a-z]{1,16}){0,2}"),
+    "source": re.compile(r"[a-z]{1,16}(-[a-z]{1,16}){0,3}"),
+    "code": re.compile(r"[A-Z][A-Za-z]{1,39}"),
+}
 HTTP_ERROR = re.compile(r"HTTP ([1-5][0-9]{2})$")
 # Task 6420: the run line of a My Day feed provider (needs.py `_log_run`).
 # The gateway writes it through stdlib logging, so the journal holds the
@@ -257,6 +269,10 @@ def _pairs(key: str, value: object, event: str = "") -> list[str]:
         ok = (event in REF_EVENTS and isinstance(value, (str, int))
               and REF.fullmatch(str(value)))
         return [f"ref={value}"] if ok else []
+    if event == "signin.landed":
+        form = SIGNIN_FIELDS.get(key)
+        ok = form is not None and isinstance(value, str) and form.fullmatch(value) and value != "None"
+        return [f"{key}={value}"] if ok else []
     if key == "refusal":
         return []  # only REFUSALS makes this field
     if key == "router_detail":
