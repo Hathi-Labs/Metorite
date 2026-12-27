@@ -197,8 +197,19 @@ def _statements() -> Any:
 # ══ On a real database ══════════════════════════════════════════════════════
 
 
+#: The limit of the product for the reads of one event.
+_BUDGET_S = record_condition.BUDGET_S
+
+
 @_DB_GATE
 class TestTheConditionOfARecordTriggerOnARealDatabase:
+    @pytest.fixture(autouse=True)
+    def _time_enough(self, monkeypatch):
+        """A loaded machine needs more than the 1 s of the product, and then the
+        event reads as "could not be checked". No test here measures that
+        second. The tests of the deadline set their own limit."""
+        monkeypatch.setattr(record_condition, "BUDGET_S", 30.0)
+
     @pytest.fixture(autouse=True)
     def _a_personal_project(self, v):  # noqa: F811
         """The first card of a person makes the personal project. Two first cards at one
@@ -523,7 +534,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             assert time.monotonic() - at < 10
         assert [_statuses(v, x) for x in slow] == [["cancelled"]] * 3
         assert _statuses(v, plain) == ["paused"]
-        assert record_condition.BUDGET_S == 1.0
+        assert _BUDGET_S == 1.0
 
     def test_the_database_stops_the_reads_at_the_deadline_too(self, v, monkeypatch):  # noqa: F811
         """Each session of the reads has a ``statement_timeout`` of the time that is left."""
