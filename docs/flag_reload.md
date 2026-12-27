@@ -3005,6 +3005,19 @@ Before you flip `STUDIO_SEARCH_DEFAULT_ORGS`, each author publishes the
 older version. An empty `shell.search` list works only for the installs that
 take the new version.
 
+`STUDIO_SEARCH_MEANING_ORGS` lets a publish opt an object of a Studio app in to
+the search by meaning (`ai_studio_rows/BRAIN-10.md`, task 6771). The key is
+`objects[].search`. With the org off the list, a publish with the key is
+refused. `*` lists every org, and the default is empty.
+
+The one reader of `STUDIO_SEARCH_MEANING_ORGS` is
+`acb_common.studio_flags.search_meaning_on`, and each publish with the key asks
+it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
+`STUDIO_FIELD_SENSITIVITY_ORGS`. A reload applies a change, and the flip stays
+OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
+the conditions. A raise of the level of a field deletes its vectors with the
+flag on or off.
+
 `STUDIO_SEARCH_ORGS` opens the `studio` source of company search
 (`ai_studio.md` §14 C5a). For each listed org, `search_company` reads the
 objects that a package names in `shell.search`, for the packages that the
