@@ -392,9 +392,14 @@ member connected one surface beside mail. Fences: `test_connect_surfaces.py`,
 
 The setup read of the chat (`home_read`) names the same rows with their pages.
 
-**Left for OB-15b (task 6902).** "Ask my team to connect", with one nudge for
-each member inside the D110 limit. The panel opens from the chat, and from a
-step that is done.
+**Built, dark (OB-15b, task 6902).** The link `/?do=connect-work` opens the
+panel on My Day, and `home_read` gives that link to the chat. The done step has the
+act "Connect more". When the card is hidden or finished, the panel opens alone and the
+card stays away (D-OB-4). The import row also needs `NEXT_PUBLIC_PROJECTS_IMPORT`.
+
+**Left on task 6902.** "Ask my team to connect", with one nudge for each member
+inside the D110 limit. It waits for the one daily budget of the setup coach
+(PZ-17, task 311).
 
 **Two gates.** An admin enables an org-level connection. Each member connects
 their own mail and calendar. A member never sees an org-level act that they

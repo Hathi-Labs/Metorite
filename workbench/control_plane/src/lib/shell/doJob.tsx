@@ -28,6 +28,8 @@
  * `connect-tally` (LCJ-1e) is the second: the guide `integrations.connect-tally`
  * links to it, and the command bar has no row for it. The page mounts it only
  * when its Add menu holds Connect Tally, so that gate applies, not this flag.
+ * `connect-work` (OB-15b) is the third: the chat links to it, and My Day opens
+ * the panel "Connect your work". It saves nothing, and the step of the server gates it.
  *
  * Fence: `doJob.test.ts`.
  */

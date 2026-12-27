@@ -9,6 +9,10 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *      that the server names.
  *   3. A failed read says so, and "Try again" draws the rows.
  *   4. Close gives the focus back to the act of the step.
+ *
+ * OB-15b (task 6902): the link of the chat, `/?do=connect-work`, opens the panel
+ * with the card, with a hidden card and with a done step. An org with no step has no
+ * panel. The import row needs `NEXT_PUBLIC_PROJECTS_IMPORT`, which this build has off.
  */
 
 const member = (admin: boolean) => ({
@@ -26,7 +30,17 @@ const SURFACES = [
   { id: "import", who: "you", state: null, href: "/projects?app=settings" },
 ];
 
-async function setup(page: Page, held: { down: boolean } = { down: false }) {
+const HIDDEN = { setup: { hidden_at: "2099-01-01T00:00:00Z", done_seen_at: null, skipped: {} } };
+const LINK = "/?do=connect-work";
+
+interface Held {
+  down: boolean;
+  /** The status of the step, or null when the org has no step. */
+  step?: "open" | "done" | null;
+  prefs?: object;
+}
+
+async function stub(page: Page, held: Held) {
   await page.addInitScript(() => {
     for (const k of ["cc-shell-bar", "cc-shell-nav", "cc-my-day", "cc-get-started-card"]) localStorage.setItem(k, "1");
   });
@@ -39,10 +53,10 @@ async function setup(page: Page, held: { down: boolean } = { down: false }) {
     }
     if (path === "/api/shell/setup")
       return json({ steps: [
-        { id: "connect_surfaces", app: "settings", status: "open", done_at: null },
+        ...(held.step === null ? [] : [{ id: "connect_surfaces", app: "settings", status: held.step ?? "open", done_at: null }]),
         { id: "first_project", app: "projects", status: "open", done_at: null },
       ] });
-    if (path === "/api/shell/feed/prefs") return json({});
+    if (path === "/api/shell/feed/prefs") return json(held.prefs ?? {});
     if (path === "/api/brief/today") return json({ detail: "No brief." }, 404);
     if (path === "/api/shell/needs") return json({ count: 0, total: 0, items: [], sources: {}, totals: {}, capped: [] });
     if (path === "/api/auth/me/shell")
@@ -56,6 +70,10 @@ async function setup(page: Page, held: { down: boolean } = { down: false }) {
     if (/^\/api\/(notes|chat|agent|apps|agents|email\/accounts)\b/.test(path)) return json([]);
     return json({});
   });
+}
+
+async function setup(page: Page, held: Held = { down: false }) {
+  await stub(page, held);
   await page.goto("/");
   const act = page.getByTestId("get-started-act-connect_surfaces");
   await expect(act).toBeVisible({ timeout: 30_000 });
@@ -70,9 +88,9 @@ for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844
     await act.click();
     const panel = page.getByTestId("connect-work");
     const rows = panel.locator("li");
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(4);
     const ids = await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-    expect(ids).toEqual(["mail", "crm", "calendar", "documents", "import"].map((i) => `connect-work-${i}`));
+    expect(ids).toEqual(["mail", "crm", "calendar", "documents"].map((i) => `connect-work-${i}`));
     await expect(rows.nth(0)).toContainText("Connected");
     await expect(rows.nth(0).getByRole("link")).toHaveCount(0);
     await expect(rows.nth(1)).toContainText("Your admin connects this.");
@@ -96,6 +114,59 @@ test("a failed read says so, and Try again draws the rows", async ({ page }) => 
   await expect(panel.getByRole("alert")).toContainText("This list did not load.");
   held.down = false;
   await panel.getByRole("button", { name: "Try again" }).click();
-  await expect(panel.locator("li")).toHaveCount(5);
+  await expect(panel.locator("li")).toHaveCount(4);
   await expect(panel.getByRole("alert")).toHaveCount(0);
+});
+
+for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]] as const) {
+  test(`${where}: the link opens the panel in the card once, and takes itself out of the address`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height });
+    await stub(page, { down: false });
+    await page.goto(LINK);
+    const panel = page.getByTestId("get-started").getByTestId("connect-work");
+    await expect(panel.locator("li")).toHaveCount(4, { timeout: 30_000 });
+    await expect(panel).toBeInViewport();
+    expect(new URL(page.url()).search).toBe("");
+    await panel.getByRole("button", { name: "Close" }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("get-started-act-connect_surfaces")).toBeFocused();
+  });
+
+  test(`${where}: with a hidden card, the link opens the panel alone, and the card stays hidden`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height });
+    await stub(page, { down: false, prefs: HIDDEN });
+    await page.goto(LINK);
+    const alone = page.getByTestId("connect-work-alone");
+    await expect(alone.locator("li")).toHaveCount(4, { timeout: 30_000 });
+    await expect(page.getByTestId("get-started")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await alone.getByRole("button", { name: "Close" }).click();
+    await expect(alone).toHaveCount(0);
+    await expect(page.getByTestId("get-started")).toHaveCount(0);
+  });
+}
+
+test("a done step opens the panel again", async ({ page }) => {
+  test.setTimeout(120_000);
+  const act = await setup(page, { down: false, step: "done" });
+  await expect(act).toHaveText("Connect more");
+  await act.click();
+  await expect(page.getByTestId("get-started").getByTestId("connect-work").locator("li")).toHaveCount(4);
+  await act.click();
+  await expect(page.getByTestId("connect-work")).toHaveCount(0);
+  await expect(act).toBeFocused();
+});
+
+test("with no step from the server, the link opens nothing", async ({ page }) => {
+  test.setTimeout(120_000);
+  const asked: string[] = [];
+  page.on("request", (r) => asked.push(new URL(r.url()).pathname));
+  await stub(page, { down: false, step: null });
+  await page.goto(LINK);
+  await expect(page.getByTestId("get-started")).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => new URL(page.url()).search).toBe("");
+  await expect(page.getByTestId("connect-work")).toHaveCount(0);
+  expect(asked).not.toContain("/api/shell/connect");
 });

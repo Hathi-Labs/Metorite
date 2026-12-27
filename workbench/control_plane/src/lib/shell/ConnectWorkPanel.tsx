@@ -3,7 +3,7 @@
 /**
  * "Connect your work" (`onboarding.md` §12.4, OB-15a): one row for each surface,
  * in the order of the member's preset. The Get started card opens it under its
- * step. The rules live in `connectWorkModel.ts`. A row opens the app's own
+ * step, or alone for a link (OB-15b). The rules live in `connectWorkModel.ts`. A row opens the app's own
  * connect page, so this panel holds no connect flow.
  *
  * It reads `GET /api/shell/connect` when it opens, and again when the member
@@ -15,9 +15,11 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
+import { importEnabled } from "@/app/projects/lib/importFlow";
 
 import {
   SURFACE_COPY,
+  offeredRows,
   parseSurfaces,
   rankSurfaces,
   rowAct,
@@ -32,18 +34,25 @@ const URL = "/api/shell/connect";
 async function loadSurfaces(): Promise<SurfaceRow[] | null> {
   try {
     const res = await fetch(URL, { cache: "no-store" });
-    return res.ok ? parseSurfaces(await res.json()) : null;
+    return res.ok ? offeredRows(parseSurfaces(await res.json()), importEnabled()) : null;
   } catch {
     return null;
   }
 }
 
-export default function ConnectWorkPanel({ onClose }: { onClose: () => void }) {
+/** `asked` counts the links that opened the panel. Each one brings it into view. */
+export default function ConnectWorkPanel({ onClose, asked = 0 }: { onClose: () => void; asked?: number }) {
   const preset = useShellPrefs().layout.preset.id;
   const [rows, setRows] = useState<SurfaceRow[] | null>(null);
   const [failed, setFailed] = useState(false);
   const newest = useRef(0);
   const headingId = useId();
+  const root = useRef<HTMLElement | null>(null);
+  // Once for the link, and once more when the rows have their full height.
+  const drawn = rows !== null || failed;
+  useEffect(() => {
+    if (asked > 0) root.current?.scrollIntoView({ block: "nearest" });
+  }, [asked, drawn]);
 
   const read = useCallback(async () => {
     const mine = ++newest.current;
@@ -64,7 +73,7 @@ export default function ConnectWorkPanel({ onClose }: { onClose: () => void }) {
   }, [read]);
 
   return (
-    <section aria-labelledby={headingId} data-testid="connect-work">
+    <section ref={root} aria-labelledby={headingId} data-testid="connect-work">
       <div className="flex min-w-0 items-center gap-2">
         <h3 id={headingId} className="min-w-0 flex-1 text-sm font-semibold text-foreground">
           Connect your work
