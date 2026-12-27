@@ -59,6 +59,7 @@ import Icon, { themedIcon } from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
+import { isSecondPress } from "@/lib/repeatPress";
 import { accentForHue, type AccentHue } from "@/lib/statusAccent";
 import { onClear, read } from "@/lib/dataCache";
 import { useCachedResource } from "@/lib/useCachedResource";
@@ -1390,7 +1391,7 @@ export function FeedCard({
                 data-feed-quick-act=""
                 data-leaves-card={actLeavesCard(card, quick) ? "" : undefined}
                 aria-label={`${quick.label}: ${card.title}`}
-                onClick={(e) => onAct(quick, e.currentTarget)}
+                onClick={(e) => { if (!isSecondPress(e)) onAct(quick, e.currentTarget); }}
               />
             ) : null}
             {phoneMenu ? (
@@ -1422,7 +1423,7 @@ export function FeedCard({
                   data-row-act=""
                   data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
                   aria-label={`${a.label}: ${card.title}`}
-                  onClick={(e) => onAct(a, e.currentTarget)}
+                  onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
                 >
                   {a.label}
                 </Button>
@@ -1536,7 +1537,7 @@ export function FeedCard({
                 data-row-act=""
                 data-leaves-card={actLeavesCard(card, a) ? "" : undefined}
                 aria-label={`${a.label}: ${card.title}`}
-                onClick={(e) => onAct(a, e.currentTarget)}
+                onClick={(e) => { if (!isSecondPress(e)) onAct(a, e.currentTarget); }}
               >
                 {a.label}
               </Button>
