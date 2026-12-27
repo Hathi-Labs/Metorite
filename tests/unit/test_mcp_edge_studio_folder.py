@@ -147,10 +147,11 @@ def test_one_tool_publishes_and_none_installs_or_shares():
     of ``STUDIO_ROUTES``, and no pair of ``MCP_ROUTES`` approves, installs,
     shares, keeps, restores or writes the code files of a Studio app. STU-MCP
     S1 (§6.9) amends the rule: ``studio_publish`` is the ONE tool that
-    publishes, and the publish route is its only route."""
+    publishes a draft, and the publish route is its only route. S3c amends it again:
+    ``studio_restore_data`` puts back an older version of the member's own app."""
     reached: set[tuple[str, str]] = set()
     for name in ("studio_pull", "studio_check", "studio_push", "studio_publish",
-                 "studio_export_data", "studio_import_data"):
+                 "studio_export_data", "studio_import_data", "studio_restore_data"):
         tool = tools.TOOLS[name]
         pairs = {(tool.method, tool.route), *(("GET", r) for r in tool.routes),
                  *tool.alt_writes}
@@ -163,7 +164,10 @@ def test_one_tool_publishes_and_none_installs_or_shares():
     backup = "/studio/packages/{package_id}/backups/{backup_id}/files"
     reads = {("GET", backup), ("GET", backup + "/{file_id}")}
     assert reads <= studio
-    for _, path in studio - reads:
+    # STU-MCP S3c: it puts the member's own app back to a backup, after a backup of now.
+    back = {("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore")}
+    assert back <= studio
+    for _, path in studio - reads - back:
         assert not any(word in path for word in _NEVER), path
     publish = ("POST", "/studio/packages/{package_id}/versions")
     assert [p for p in sorted(studio) if "/versions" in p[1]] == [publish]
@@ -640,7 +644,8 @@ def test_the_check_routes_share_the_join_of_put_tree():
     savers = {name for name in routes if calls(tops[name], "save_draft_tree")}
     assert savers == {"save_draft_tree", "create_package_from_folder"}
     placed = {name for name, fn in tops.items() if calls(fn, "place_errors")}
-    assert placed == {"_join_checked", "_placed_save"}
+    # S3e (task 6739): the answer of a check places the views that name no object.
+    assert placed == {"_join_checked", "_placed_save", "_check_out"}
 
 
 def test_the_create_route_reuses_the_checks_of_create():

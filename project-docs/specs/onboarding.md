@@ -1,6 +1,6 @@
 # Onboarding — the first hour of a founder and of a member
 
-**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04.** Verified against code on 2026-11-02, at
+**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24. OB-5 is built dark, 2026-12-25.** Verified against code on 2026-11-02, at
 `origin/main` `a5cbbdee2`. Board row: **WS-OB** (`work_plan.md` §2). Metorite:
 the Onboarding project, epics 669 and 1351. The owner accepted §9 on 2026-11-02,
 recorded as **D150**. The owner accepted §12.10 the same day, recorded as
@@ -136,8 +136,17 @@ the open setup items" of `personalization.md` §12.5. It is not a second card.
 not hidden it. When the last step is done, it says "You're set up" once, and
 then it goes away for good.
 
-**Hide.** "Hide this list" hides it at once (P3). One toast says that Help →
-Get started opens it again (OB-3).
+**Hide.** "Hide this list" hides it at once (P3). One toast says that
+"Get started" in the account menu opens it again.
+
+**Help (HLP-1).** Help is a group of the account menu. It
+draws only while My Day draws the card, and "Take the tour" is in it then. The
+card clears `hidden_at` itself, because it is the one writer of the `setup`
+key. The phone menu is one list, so the row has no Help heading there. With no
+open step, the card says "You're set up".
+
+With an open step, the list shows, even after the member read that line once.
+D-OB-4 still holds: the card never comes back by itself.
 
 **The coach's limits.** D110 (D-PZ-13) limits the questions that the coach
 ASKS: one a day, and 14 days after a dismiss. The card asks nothing, so those
@@ -158,8 +167,8 @@ defect.
   seam, so RLS binds it (R5).
 - The answer per step is `done`, `open` or `skipped`, with `done_at` from the
   real row where the row has a timestamp.
-- The gateway serves it at `GET /shell/setup`. The chat reads the same
-  function as a tool (OB-5).
+- The gateway serves it at `GET /shell/setup`. The chat reads the same route
+  through `home_read`, view `setup` (OB-5).
 
 ### 7.2 The member's choices
 
@@ -185,14 +194,19 @@ already per member and per org (`239_user_settings_per_org.sql`).
 | **OB-1a** | `setup_status` and `GET /shell/setup`, with the steps of §4 and §5 | A test per step shows `open`, then `done` after its row lands. R8: a real database | AGENT-SAFE · MEDIUM |
 | **OB-1b** | The Get started card on My Day (§6), and the `setup` prefs key (§7.2) | A vitest test per rule of §6. An e2e test: hide, reload, still hidden | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1342). `setup` is in `PREF_KEYS`. The card steps are the ids of `setup_status.REGISTRY`, and `company_context` and `connect_surfaces` join when their slices ship |
 | **OB-1c** | Invite on the card. One `InviteForm`, moved out of `OrganizationAdmin.tsx`, serves the card and Settings | One component in both places, with `lib/inviteSeat.ts` unchanged. An e2e test sends from the card | AGENT-SAFE · MEDIUM. BUILT 2026-12-04, dark behind `NEXT_PUBLIC_GET_STARTED_CARD` (task 1343). `InviteForm` is in `src/components/`. The card sends one call for each address through the same code as Settings, and `lib/inviteSeat.ts` is unchanged. A refusal or a failed mail keeps the form on the card until the member presses Close |
-| **OB-4** | One welcome dialog (F2, M2). The invite step leaves it, because the card does that now | A founder sees one dialog, then My Day with the card. The welcome e2e cases change in the same PR | AGENT-SAFE · LOW |
-| **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW |
+| **OB-4** | One welcome dialog (F2, M2). The invite step leaves it, because the card does that now | A founder sees one dialog, then My Day with the card. The welcome e2e cases change in the same PR | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1344), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs My Day and the shell nav (`oneWelcome`). The founder of an Aroh build keeps "Your company is ready", the only dialog that person sees. "Show me around" leaves with the invite step, and GD-5b (task 1493) added it to the new dialog, 2026-12-25. Fences: `welcomeSteps.test.ts` and `e2e/shell-presets.spec.ts`, "one welcome dialog (OB-4)" |
+| **HLP-1** | Help → Get started opens the card again. It is part of task 673 | Clears `hidden_at`. One e2e test | AGENT-SAFE · LOW. BUILT 2026-12-24, dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. Fences: `getStartedOpen.test.ts`, `shellNav.test.ts` and `e2e/get-started-card.spec.ts`. The other Help rows of task 673 (guides, what is new, report, contact) wait for their pages and a support address |
 | **OB-2** | One useful answer after the first mail sync (§12.4). Task 671 | A new member who finishes the first sync sees one answer built from that mail | AGENT-SAFE · MEDIUM |
 | **OB-3** | The empty state of each live app teaches (P8), through `components/EmptyState.tsx`. Task 672 | Each live pane has one first act and one "Ask the assistant how". A source test lists the panes | AGENT-SAFE · LOW |
-| **OB-5** | The chat reads `setup_status`, and opens each step's form filled | A tool test per step. The chat never sends an invite itself (D89 jobs, D-PM-40) | AGENT-SAFE · MEDIUM |
+| **OB-5** | The chat reads `setup_status`, and opens each step's form filled | A tool test per step. The chat never sends an invite itself (D89 jobs, D-PM-40) | AGENT-SAFE · MEDIUM. BUILT 2026-12-25 (task 1346), dark behind `SETUP_CHAT_ORGS`, which also needs `HOME_TOOLS_ORGS`. `home_read` has the view `setup`, which calls `GET /shell/setup`. Each step names its page, and `show_in_app` opens it. The jobs `invite` and `new-project` read `fill.` values, as `compose` does, with the shell bar flag. Each filled form says "Filled by AI", takes no focus, and saves only when the member presses its button or Enter in it. It never saves on blur. The space link of the chat says `fill.by=chat`, so a link with no name keeps the same rule. Each filled address shows on its own line, and the button counts them. The chat lists the steps when the member asks for them, so it asks no coach question (§6). `know_me` runs `profile_interview` in the chat. Fences: `test_home_tools.py` and `e2e/shell-jobs.spec.ts` |
 | **OB-6** | `connect_calendar` joins the registry | Waits on CE-10 | AGENT-SAFE · LOW |
 | **OB-7** | An admin sees which members have open steps. It joins SH-8 (task 953) | Waits on SH-8 | AGENT-SAFE · MEDIUM |
-| **OB-10 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
+| **OB-10** | Three first asks from the welcome answer, on My Day and in the empty chat (§12.2) | A test for each preset shows three asks. A click sends the ask. No ask needs a connection | AGENT-SAFE · LOW. BUILT 2026-12-24 (task 1345), dark behind `NEXT_PUBLIC_GET_STARTED_CARD`. It also needs `NEXT_PUBLIC_CHAT_FIRST`. Fences: `firstAsks.test.ts` and `e2e/first-asks.spec.ts` |
+| **OB-16a** | Reconnect on My Day and in the bell, for each own mailbox and calendar (§12.5) | An account that needs a new sign-in gives its owner one row on the next read. A reconnect removes it, within one minute on My Day. A colleague, another org and a 429 give none | AGENT-SAFE · MEDIUM. BUILT 2026-12-26 (task 1357), dark behind `OWN_RECONNECT_ORGS`. Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` |
+| **OB-16b** | Each failed connect of a calendar or of Drive is logged by cause: declined, admin-blocked, abandoned, expired | A test for each cause shows its log line. An abandoned try shows a start with no end | AGENT-SAFE · MEDIUM. BUILT 2026-12-27 (task 1357), logs only, so no flag. Fence: `test_connect_cause.py` |
+| **OB-16c** | The plain panel before each provider screen | The owner reads the words in the preview | AGENT-SAFE · MEDIUM |
+| **OB-16d** | Metorite tells the member when their Microsoft admin approved | Needs a design first | AGENT-SAFE · MEDIUM |
+| **OB-11 to OB-26** | The AI-led layer. §12.7 holds the order | Each task holds its own test | Mixed. OB-26 is OWNER-GATE |
 
 **Metorite tasks.** OB-0 is 1337, OB-0b is 1339, OB-0c is 1340 and OB-0d is
 1350. OB-1 is 670, with OB-1a 1341, OB-1b 1342 and OB-1c 1343. OB-2 is 671 and
@@ -251,6 +265,13 @@ OB-1c adds:
 cd workbench/control_plane
 npx vitest run src/components/inviteAddresses.test.ts src/components/inviteForm.fence.test.ts
 npx playwright test e2e/get-started-card.spec.ts --project=chromium
+```
+
+OB-16a adds:
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest tests/unit/test_own_reconnect.py tests/unit/test_own_reconnect_r8.py -q -rs
 ```
 
 Each later slice adds its own command here, in the same PR.
@@ -313,6 +334,20 @@ chat show three clickable asks for that answer. An empty box never greets a new
 member. The hello of §13 (D177) is the one greeting, and it carries its own
 three asks.
 
+**The rules of the asks** (`src/lib/shell/firstAsksModel.ts`).
+
+1. A fixed table holds three asks for each preset. No model writes an ask.
+2. "Skip for now" gives the asks of the role's preset. The default layout of the
+   company wins over the role, as it does for the layout.
+3. No ask needs a mailbox, a calendar or an integration. An ask that reads work
+   says what to do when there is none.
+4. A member who cannot open the app of an ask gets a general ask in its place.
+5. A feed card that makes a pill takes the place of the asks. On My Day an open
+   chat hides them too, because it shows the same three.
+6. On My Day the asks leave when the member first writes to the assistant. The
+   server holds that mark (`chat_first_message_at`). In the empty chat they stay
+   the fixed list.
+
 ### 12.3 The new organization: company context
 
 **D257 (2026-12-05).** The company profile feeds the seed of the company model (`company_model.md` §4.1, ONT-1d).
@@ -350,6 +385,35 @@ answer. Each row says what it unlocks, who connects it and its live state. The
 state comes from the one connection registry (D96). A row opens the app's own
 connect flow.
 
+**Built, dark (OB-15a, task 1356).** `CONNECT_SURFACES_ORGS` turns on the step
+`connect_surfaces` and `GET /shell/connect`. `gateway.connect_surfaces` answers
+who connects each row, its state and its page. The states come from
+`integrations_connections.build_rows`, and the pages from `setup_href_for`. A
+member reads their own connections and those of the org only.
+
+A row shows when the connect flow of its app is on for the org. An org in the
+CRM of Metorite has no CRM row. A member whom the access rule of the CRM
+refuses has no CRM row (`require_crm_access`). The import has no state, and only a member who
+may import sees it. No row connects the WhatsApp of a person (D241.14).
+
+The rank of each preset is in `connectWorkModel.ts`. The step ticks when the
+member connected one surface beside mail. Fences: `test_connect_surfaces.py`,
+`test_connect_surfaces_r8.py`, `connectWorkModel.test.ts` and
+`e2e/connect-work.spec.ts`.
+
+The setup read of the chat (`home_read`) names the same rows with their pages.
+
+**Built, dark (OB-15b, task 6902).** The link `/?do=connect-work` opens the
+panel on My Day, and `home_read` gives that link to the chat. The done step has the
+act "Connect more". When the card is hidden or finished, the panel opens alone and the
+card stays away (D-OB-4). The import row also needs `NEXT_PUBLIC_PROJECTS_IMPORT`.
+A failed read says so, with "Try again". On a phone, the chat does not open on top of
+the page that a job link opened.
+
+**Left on task 6902.** "Ask my team to connect", with one nudge for each member
+inside the D110 limit. It waits for the one daily budget of the setup coach
+(PZ-17, task 311).
+
 **Two gates.** An admin enables an org-level connection. Each member connects
 their own mail and calendar. A member never sees an org-level act that they
 cannot do.
@@ -378,6 +442,48 @@ weekly, and OB-16 shows one-click Reconnect. A Microsoft tenant that needs admin
 consent gets a ready consent link that the member sends. OB-26 removes the
 "Unverified" label. Each failure is logged by cause, because no public data on
 consent drop-off exists.
+
+**Reconnect on My Day (OB-16a).** Each own account that needs a new sign-in
+gives one row in the bell and one card on My Day. Two needs sources hold them:
+
+- `own_mailboxes`, with `feature:email`: the private mailboxes of the member.
+  `is_auth_failure` decides, the rule under the banner of the Email page. So a
+  429 or a 503 gives no row. The row opens `/email?account=<id>`, and the page
+  moves to that mailbox (`EmailDeepLink`).
+- `own_calendars`, with `feature:tasks`: the calendar accounts of the member
+  with the status `needs_reconnect`. The row opens `/calendar?settings=1`. It
+  also needs `CALENDAR_SYNC_READ`, because the Reconnect button does.
+
+Each click works, also on a page that is open. The bell announces the click
+(`cc-in-app-link`), and the Email page leaves an open scene for its inbox. The
+Calendar page opens the sheet again after the member closed it. Fences:
+`e2e/email-deep-link.spec.ts`, `e2e/shell-bell.spec.ts` and
+`e2e/calendar-settings-link.spec.ts`.
+
+The rows never open the page of the provider, and they never hold the stored
+error. A shared mailbox gives no row, because a reader cannot sign in for it.
+The rows stay in the app: no push and no WhatsApp. The chat brief may name the
+card, with the address of the account. The bell drops the row on the next read
+after the sign-in. A card on My Day can stay for one minute, because the feed
+keeps its answer that long. `OWN_RECONNECT_ORGS`
+gates both sources, and the owner approves the flip after the preview (D218).
+
+**Failures by cause (OB-16b).** The calendar and the Drive connects log
+`connect.started`, then `connect.finished` or `connect.failed`. A failed line has a
+`cause`: `declined`, `admin_blocked`, `expired` or `failed`. `reason` holds the plain
+code, and a fault on our side has the reason `internal_error`. The module adds no
+address, no token and no state to a line. The log context of the request names the
+signed-in member, as on each line of the gateway. `gateway.connect_cause` owns the map.
+
+An abandoned try has no line of its own, because the provider sends nobody back.
+Google also shows an admin block on its own page. So count an `attempt` with a start
+and no end after ten minutes as abandoned. The mail connect keeps its own line,
+`email.oauth_bounced`.
+
+Count one end for each `attempt`, and let `finished` win. A second load of the callback
+adds a `failed` line. A late return turns an abandoned try into an `expired` one.
+For Outlook, `declined` also holds some admin blocks. A member who leaves the page
+"Need admin approval" comes back with a plain `access_denied`.
 
 ### 12.6 The urge (OB-19)
 

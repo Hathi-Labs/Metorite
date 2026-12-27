@@ -347,7 +347,7 @@ class Gateway:
             store._expect(p["manifest"], expected)
             self._files_expect(p, sent.get("files_based_on"))
             if not p["trust"]:
-                store._check_publishable(p["manifest"], CLASSES)
+                store._check_publishable(p["manifest"], CLASSES, str(p["id"]))
             if self.problems is not None:
                 raise objects_store.ObjectsOutOfSync(
                     [objects_store.SyncProblem(**q) for q in self.problems])
@@ -2373,7 +2373,7 @@ def lgw(monkeypatch, mark, card, redis, who):
 
     async def get_package(db, member, pid, **kw):
         p = gateway.packages.get(pid)
-        return p if p and p["owner"] == member else None
+        return SimpleNamespace(live_version=None) if p and p["owner"] == member else None
 
     async def get_version(db, member, pid, number):
         found = gateway.manifests.get((pid, number))

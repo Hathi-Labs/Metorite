@@ -1,4 +1,4 @@
-"""Register the Metorite GitHub App from a manifest (WS-54 GH-0, GH-1).
+"""Register the GitHub App of one environment from a manifest (WS-54 GH-0, GH-1).
 
 Spec: ``project-docs/specs/github_integration.md`` §13.2, §14 and §15.
 
@@ -9,6 +9,7 @@ repository.
 
     uv run python scripts/github_app_manifest.py --env staging --owner <org>
     uv run python scripts/github_app_manifest.py --env production --owner <org>
+    uv run python scripts/github_app_manifest.py --env aroh --owner <org>
 
 What it does, in order (§15):
 
@@ -18,8 +19,8 @@ What it does, in order (§15):
    the local page with a ``code`` and the ``state``.
 3. The script refuses a wrong ``state``. Then it calls ``POST
    /app-manifests/{code}/conversions``, which must happen within one hour.
-4. It writes ``github-app[-staging].env`` and ``github-app[-staging].pem``. It
-   refuses to overwrite a file that exists.
+4. It writes ``<file_stem>.env`` and ``<file_stem>.pem`` (:data:`ENVIRONMENTS`).
+   It refuses to overwrite a file that exists.
 5. It stops after one exchange, or after 15 minutes.
 
 It prints the App name and the two file names, and never a value.
@@ -29,6 +30,10 @@ The env file holds the eight settings of §14. Five come from GitHub
 ``_WEBHOOK_SECRET``). Three are fixed for the environment:
 ``GITHUB_APP_ENABLED=false``, the key path on the box and ``APP_PUBLIC_URL``.
 So the push of GH-0 step 5 lands the flag OFF.
+
+``--env aroh`` is the App of ``aroh.si`` (task 6868). Its files go to Secret
+Manager with ``infra.sh github-app``, and never through ``scripts/secrets.sh``.
+Runbook: ``deploy/gcp/GITHUB_APP.md``.
 """
 
 from __future__ import annotations
@@ -62,6 +67,15 @@ GITHUB_WEB = "https://github.com"
 #: write the PEM file here.
 BOX_KEY_PATH = "/opt/acb/github-app.pem"
 
+#: The key path on an Aroh VM. ``deploy/gcp/render_env.sh`` writes the file.
+AROH_KEY_PATH = "/etc/aroh/github-app.pem"
+
+#: The text that a customer reads on the install page of a Metorite App.
+METORITE_DESCRIPTION = (
+    "Metorite reads the state of pull requests and checks, so a task "
+    "shows its pull request. It writes nothing to GitHub."
+)
+
 #: §13.2: the least privilege. One permission is `write`: Issues. SF-8 posts one
 #: status comment for each step and closes the issue on Live (D237, task 4313).
 #: `vulnerability_alerts` is GitHub's key for Dependabot alerts (read).
@@ -92,6 +106,10 @@ class Environment:
     app_public_url: str
     public: bool
     file_stem: str
+    description: str = METORITE_DESCRIPTION
+    key_path: str = BOX_KEY_PATH
+    #: The command that the header of the env file names.
+    push_with: str = "scripts/secrets.sh"
 
 
 ENVIRONMENTS: dict[str, Environment] = {
@@ -114,6 +132,27 @@ ENVIRONMENTS: dict[str, Environment] = {
         app_public_url="https://app.metorite.com",
         public=True,
         file_stem="github-app",
+    ),
+    # The hosts are those of AROH_BASE_HOST in deploy/gcp/gcp.prod.conf.
+    # Fence: tests/unit/test_aroh_github_app.py.
+    "aroh": Environment(
+        key="aroh",
+        app_name="Aroh",
+        homepage="https://aroh.si",
+        webhook_url="https://api.aroh.si/webhooks/github",
+        callback_url="https://app.aroh.si/api/integrations/github/callback",
+        app_public_url="https://app.aroh.si",
+        public=True,
+        file_stem="github-app-aroh",
+        # True to §13.2: Issues is the one write permission.
+        description=(
+            "Aroh reads the state of pull requests, checks and issues, so a task "
+            "shows them. It also reads organization members and security "
+            "alerts. It can comment on an issue and close it. It writes "
+            "nothing else to GitHub."
+        ),
+        key_path=AROH_KEY_PATH,
+        push_with="deploy/gcp/infra.sh github-app",
     ),
 }
 
@@ -142,10 +181,7 @@ def build_manifest(env: Environment, redirect_url: str) -> dict[str, Any]:
     return {
         "name": env.app_name,
         "url": env.homepage,
-        "description": (
-            "Metorite reads the state of pull requests and checks, so a task "
-            "shows its pull request. It writes nothing to GitHub."
-        ),
+        "description": env.description,
         "hook_attributes": {"url": env.webhook_url, "active": True},
         "redirect_url": redirect_url,
         "callback_urls": [env.callback_url],
@@ -191,7 +227,7 @@ def env_lines(env: Environment, conversion: dict[str, Any]) -> str:
         "GITHUB_APP_CLIENT_ID": str(conversion.get("client_id") or ""),
         "GITHUB_APP_CLIENT_SECRET": str(conversion.get("client_secret") or ""),
         "GITHUB_APP_WEBHOOK_SECRET": str(conversion.get("webhook_secret") or ""),
-        "GITHUB_APP_PRIVATE_KEY_PATH": BOX_KEY_PATH,
+        "GITHUB_APP_PRIVATE_KEY_PATH": env.key_path,
         "APP_PUBLIC_URL": env.app_public_url,
     }
     missing = [k for k, v in values.items() if not v]
@@ -202,7 +238,7 @@ def env_lines(env: Environment, conversion: dict[str, Any]) -> str:
             raise ManifestError(f"the value of {key} is not one plain line")
     header = (
         f"# The {env.app_name} GitHub App. Written by scripts/github_app_manifest.py.\n"
-        "# Push it with scripts/secrets.sh. Never commit this file.\n"
+        f"# Push it with {env.push_with}. Never commit this file.\n"
     )
     return header + "".join(f"{k}={values[k]}\n" for k in ENV_KEYS)
 

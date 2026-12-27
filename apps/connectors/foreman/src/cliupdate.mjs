@@ -2,8 +2,9 @@
 /**
  * `foreman agents update claude` (metorite_forge.md §20.4, CLI-2): run the vendor's own
  * updater, check the new program, and go back to the version before when a check fails.
- * Only `foreman.mjs` imports this file. A person starts it, and no wire, chat, job or
- * screen path reaches it. Foreman gets no program itself, and it stops no session.
+ * Only `foreman.mjs` imports this file. A person starts it, or the daily check that a
+ * person turned on (§20.7). No wire, chat, job or screen path reaches it. Foreman gets no
+ * program itself, and it stops no session.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,8 +15,8 @@ import { cliFacts } from './clis.mjs';
 import { redact } from './connection.mjs';
 import { findProgram, launchable } from './resolve.mjs';
 import { scrubEnv, withoutTokens } from './safety.mjs';
-import { homeDir, testNumber } from './store.mjs';
-import { endAfterExit, endTree, matchProcess, politeEnd, procStart } from './tree.mjs';
+import { homeDir, testNumber, updateLockFile } from './store.mjs';
+import { alive, endAfterExit, endTree, politeEnd, procStart, readHolder } from './tree.mjs';
 
 /** The limit of `update` and of `install`. */
 const longMs = () => testNumber('FOREMAN_UPDATE_MS') ?? 10 * 60000;
@@ -47,6 +48,38 @@ function versionOf(r) {
   return m ? m[1] : null;
 }
 
+/** An error with a word that §20.7 may save. The sentence stays on this machine. @param {string} code @param {string} text */
+const refuse = (code, text) => Object.assign(new Error(text), { code });
+const busy = () => refuse('busy', 'Another update runs now. Wait until it ends, then run the command again.');
+
+/** The program that the update runs now. Only the holder of the lock writes or reads it. */
+const childFile = () => path.join(homeDir(), 'agents-update.child');
+const forgetChild = () => { try { fs.unlinkSync(childFile()); } catch { /* gone */ } };
+
+/**
+ * End the program that an update command left behind when something killed it (§20.7 C8).
+ * It ends only the process with the saved id AND the saved start time. When the id lives and
+ * its start time is not known, nothing ends and this update is refused, so two updaters never
+ * run together. The caller holds the lock.
+ */
+async function endOrphan() {
+  const left = readHolder(childFile());
+  if (left && left.match !== 'different') {
+    if (left.match === 'unknown') throw busy();
+    const gone = async (ms) => {
+      for (const end = performance.now() + ms; alive(left.pid);) {
+        if (performance.now() > end) return false;
+        await new Promise((r) => { setTimeout(r, 50); });
+      }
+      return true;
+    };
+    politeEnd(left.pid);
+    if (await gone(graceMs())) endAfterExit(left.pid);
+    else { endTree(left.pid); if (!await gone(5000)) throw busy(); }
+  }
+  forgetChild();
+}
+
 /** Runs one program at a time, and ends it when a person or a signal stops Foreman. */
 function makeRunner() {
   /** @type {null|(() => void)} */
@@ -55,7 +88,7 @@ function makeRunner() {
   const onSignal = () => { stopped = true; if (endNow) endNow(); };
   const signals = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']);
   for (const s of signals) process.on(s, onSignal);
-  const wasStopped = () => { if (stopped) throw new Error('The update was stopped before its checks ended. Run: foreman agents'); };
+  const wasStopped = () => { if (stopped) throw refuse('stopped', 'The update was stopped before its checks ended. Run: foreman agents'); };
   return {
     close() { for (const s of signals) process.off(s, onSignal); },
     /** @param {string} program @param {string[]} args @param {number} limit @returns {Promise<Ran>} */
@@ -69,8 +102,12 @@ function makeRunner() {
         let child;
         /** @type {NodeJS.Timeout[]} */
         const timers = [];
+        let over = false;
         const done = (code) => {
+          if (over) return; // `close` can come after the short wait, when the next program runs
+          over = true;
           endNow = null;
+          forgetChild();
           for (const t of timers) clearTimeout(t);
           if (child) { child.stdout.destroy(); child.stderr.destroy(); }
           resolve({ code, timedOut, first: (out.split(/\r?\n/).find((l) => l.trim()) || '').trim(), lines: lastLines(all, cut) });
@@ -80,6 +117,8 @@ function makeRunner() {
           // A process group of its own, so a limit ends the whole tree of the updater.
           child = spawn(command, [...prefix, ...args], { shell: false, windowsHide: true, detached: true, env: withoutTokens(scrubEnv(process.env)), stdio: ['ignore', 'pipe', 'pipe'] });
         } catch { done(-1); return; }
+        // On disk at once, so the next update finds this program when something kills this command.
+        if (child.pid) { try { fs.writeFileSync(childFile(), `${child.pid}\n${procStart(child.pid) ?? ''}\n`, { mode: 0o600 }); } catch { /* the disk is full: the update goes on */ } }
         const take = (text) => {
           all += text;
           if (all.length > KEEP_CHARS) { all = all.slice(-KEEP_CHARS); cut = true; }
@@ -110,14 +149,6 @@ function makeRunner() {
   };
 }
 
-/** Read a lock: the text, and if the process that it names still lives. @param {string} file */
-function readLock(file) {
-  let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  const [pid, start] = text.split('\n');
-  return { text, held: /^\d+$/.test(pid) && matchProcess(Number(pid), start) !== 'different' };
-}
-
 /**
  * Take the lock of the update. It is a file of its own, because the lock of the store
  * goes stale in seconds and an update takes minutes. It holds the process id and the
@@ -125,10 +156,9 @@ function readLock(file) {
  * `link` makes the file with its text in one step. @returns {() => void} the release
  */
 function takeLock() {
-  const file = path.join(homeDir(), 'agents-update.lock');
+  const file = updateLockFile();
   const mine = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
   const text = `${process.pid}\n${procStart(process.pid) ?? ''}\n`;
-  const busy = () => new Error('Another update runs now. Wait until it ends, then run the command again.');
   fs.writeFileSync(mine, text, { mode: 0o600 });
   try {
     for (let i = 0; i < 5; i++) {
@@ -136,14 +166,14 @@ function takeLock() {
         fs.linkSync(mine, file);
         return () => { try { if (fs.readFileSync(file, 'utf8') === text) fs.unlinkSync(file); } catch { /* gone */ } };
       } catch (e) { if (e.code !== 'EEXIST') throw e; }
-      const lock = readLock(file);
+      const lock = readHolder(file);
       if (!lock) continue;
-      if (lock.held) throw busy();
+      if (lock.match !== 'different') throw busy();
       // Two commands can see the same dead lock. The one that moves a live lock puts it back.
       const old = `${mine}.old`;
       try { fs.renameSync(file, old); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
       try {
-        if (readLock(old)?.held) { try { fs.linkSync(old, file); } catch { /* another command took it */ } throw busy(); }
+        if ((readHolder(old)?.match ?? 'different') !== 'different') { try { fs.linkSync(old, file); } catch { /* another command took it */ } throw busy(); }
       } finally { fs.unlinkSync(old); }
     }
     throw busy();
@@ -168,8 +198,9 @@ export async function updateCli(id, { say = () => {} } = {}) {
   const release = takeLock();
   const runner = makeRunner();
   try {
+    await endOrphan();
     const before = versionOf(await runner.run(program, ['--version'], checkMs()));
-    if (!before) throw new Error('Foreman could not read the version of Claude Code, so it did not start an update. Run: claude --version');
+    if (!before) throw refuse('no_version', 'Foreman could not read the version of Claude Code, so it did not start an update. Run: claude --version');
     // The program file of this version. The updater can move the launcher to a program that does not start.
     const oldProgram = fs.realpathSync(program);
 

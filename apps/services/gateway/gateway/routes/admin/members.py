@@ -748,17 +748,20 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
     # WS-17 SG-2 adds `email_signature_settings`, the signature mode of the
     # mailbox. WS-MIQ MIQ-2 adds `email_attachment_texts`, the stored text of
     # each file. MIQ-9a adds `email_thread_counterparts`, the customer of
-    # each thread.
+    # each thread. Task 6214 adds `email_embedding_bits`, the copy of each mail
+    # vector for the search. It hangs off `email_embeddings`. Task 6680 adds
+    # `email_own_label_changes`, the notes of our own label writes. It hangs
+    # off `email_messages`.
     "email_accounts": (
         "crm_auto_lead_cursors",
         "email_actions", "email_ai_drafts", "email_assistant_settings",
         "email_attachment_texts", "email_attachments", "email_cold_senders",
         "email_contacts",
-        "email_embeddings", "email_executed_rules", "email_folders",
-        "email_insights", "email_knowledge", "email_learned_patterns",
+        "email_embedding_bits", "email_embeddings", "email_executed_rules",
+        "email_folders", "email_insights", "email_knowledge", "email_learned_patterns",
         "email_mailbox_grants", "email_mailbox_member_prefs", "email_messages",
-        "email_newsletters", "email_rule_guidance", "email_rule_patterns",
-        "email_rules", "email_scheduled_sends", "email_send_log", "email_senders",
+        "email_newsletters", "email_own_label_changes", "email_rule_guidance",
+        "email_rule_patterns", "email_rules", "email_scheduled_sends", "email_send_log", "email_senders",
         "email_signature_settings", "email_sync_log", "email_thread_assignments",
         "email_thread_counterparts", "email_thread_status", "email_voice_profiles",
     ),
@@ -823,6 +826,10 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # for. The table cascades from `app_user` too. The messages stay, because
     # the history of a group belongs to the org.
     _PersonRows("team_chat_readers", "team_channel_readers",
+                "user_id = CAST(:uid AS uuid)"),
+    # FO-77 (whatsapp_assistant_channel.md §19.3): the phone and the id of the
+    # member that an admin matched. Mira then knows the person no more.
+    _PersonRows("team_chat_matches", "team_chat_member_matches",
                 "user_id = CAST(:uid AS uuid)"),
     # Access grants keyed by address. `chat_session_participant.subject` and
     # `app_grants.subject` share one vocabulary (email | group:<slug> | org),
@@ -1578,6 +1585,9 @@ async def purge_member_rows(
     # goes last, and its key would clear them too.
     from gateway.team_channels import wa_link
     await wa_link.forget_member(db, uid)
+    # FO-77: the matches and the guests that this member set stay.
+    from gateway.team_channels import people as team_chat_people
+    await team_chat_people.forget_member(db, uid)
     if knowledge_revokes is not None:
         knowledge_revokes.extend(revokes)
     # WS-63 PZ-9: the settings row went above, so the executor must read the

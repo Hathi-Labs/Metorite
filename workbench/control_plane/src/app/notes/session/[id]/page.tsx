@@ -44,6 +44,7 @@ export default function SessionPage({
   const captions = useRecordingStore((s) => s.captions);
   const interim = useRecordingStore((s) => s.interim);
   const liveOff = useRecordingStore((s) => s.liveOff);
+  const liveRefusal = useRecordingStore((s) => s.liveRefusal);
   const wasBackgrounded = useRecordingStore((s) => s.wasBackgrounded);
   const startRec = useRecordingStore((s) => s.start);
   const pauseRec = useRecordingStore((s) => s.pause);
@@ -270,6 +271,16 @@ export default function SessionPage({
                 On mobile, keep this app open and the screen on — recording
                 pauses if you switch apps or lock the phone.
               </p>
+            )}
+
+            {liveRefusal && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning max-w-md"
+              >
+                <Icon name="AlertTriangle" className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span className="text-left">{liveRefusal}</span>
+              </div>
             )}
 
             {!liveOff && (captions.length > 0 || interim) && (

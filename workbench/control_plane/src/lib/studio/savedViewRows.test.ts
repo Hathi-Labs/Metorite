@@ -244,9 +244,9 @@ describe("droppedNote", () => {
   it("says the count in the plural", () => {
     expect(droppedNote(2, true)).toBe("2 conditions do not apply to you");
   });
-  it("shows nothing to an owner", () => {
-    expect(droppedNote(1, false)).toBeNull();
-    expect(droppedNote(5, false)).toBeNull();
+  it("tells the owner that a filter does not work now (SHARE-2c-2)", () => {
+    expect(droppedNote(1, false)).toBe("1 filter of this view does not work now, because its field is sensitive or gone");
+    expect(droppedNote(5, false)).toMatch(/^5 filters of this view do not work now/);
   });
   it("shows nothing for a bad count", () => {
     expect(droppedNote(-1, true)).toBeNull();

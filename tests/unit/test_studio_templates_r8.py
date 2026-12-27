@@ -53,7 +53,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_auth import UserContext, UserRole, build_access
+from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common import studio_templates as reg
 from acb_common.db import bind_tenant, release_tenant, tenant_session
@@ -100,7 +100,7 @@ async def _call(route: str, org: str, email: str, payload: Any = None,
     kwargs: dict[str, Any] = {"user": _user(org, email)}
     if pid is not None:
         kwargs["package_id"] = pid
-    if route == "create_from_template":
+    if route in ("create_from_template", "create_package", "publish"):
         kwargs["request"] = _Request(payload)
     token = bind_tenant(org)
     try:
@@ -629,7 +629,7 @@ def test_r8_a_reference_app_is_a_private_draft_of_its_member_in_its_org_only(wor
     assert ben_get[0] == 404 and ben_files[0] == 404 and ben_tree[0] == 404
 
 
-# --- Tasks 6415, 6419, 6422, 6445 and 6678 (STU-CF-EX-3 to 6, and 9): a reference app replaces a block template --
+# --- Tasks 6415, 6419, 6422, 6445, 6678, 6713 and 6730 (STU-CF-EX-3 to 6, 9, 11 and 12): a reference app replaces a block
 # M11: serve a replaced block template to a code-first org. The 422 case goes red.
 # M12: ask `_template_listed` in the publish. The republish case goes red.
 
@@ -638,7 +638,9 @@ HEIRS: dict[str, list[str]] = {"purchasing": ["request", "request_item", "vendor
                                "expenses": ["claim", "expense_line"],
                                "helpdesk": ["ticket", "ticket_reply"],
                                "recruiting": ["candidate", "candidate_note", "opening"],
-                               "spare-parts": ["part", "part_move"]}
+                               "spare-parts": ["part", "part_move"],
+                               "shipments": ["shipment", "shipment_event"],
+                               "visits": ["visit", "visit_line"]}
 
 
 @pytest.mark.parametrize("heir", sorted(HEIRS))
@@ -665,7 +667,7 @@ def test_r8_a_code_first_org_cannot_install_the_replaced_template(world, monkeyp
 @pytest.mark.parametrize("replaced", sorted(reg.REPLACED_BY))
 def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(world, monkeypatch, replaced: str) -> None:
     """Off the flag, org A installs the block template as before. After the flag flip, the
-    owner still publishes that package: the publish asks `_template_served`, not
+    owner still publishes that package: the publish asks `_publish_served`, not
     `_template_listed`, so the answer is never 422 `template_off`."""
     status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": replaced}))
     assert status == 200, got
@@ -685,6 +687,91 @@ def test_r8_a_package_of_the_replaced_template_still_publishes_after_the_flag(wo
     status, again = _run(world, republish)
     assert status == 200, again
     assert _versions(world, pid) == [1, 2]
+
+
+# --- Task 6770: the id of an own app is free, also when a reference app has the same id -------------
+# M15: ask `_template_served` in the publish. Each case of the first test goes red.
+# M16: let `_publish_served` answer True for each id. `test_ops_listings_r8` goes red.
+
+
+def _own_app(app_id: str) -> dict[str, Any]:
+    """An app that a member made. Its id is only a word that the member chose."""
+    return {"studio": 1, "id": app_id, "name": "My list", "purpose": "Keep my own list.",
+            "objects": [{"name": "item", "fields": [{"key": "title", "type": "text"}]}]}
+
+
+@pytest.mark.parametrize("app_id", sorted(reg.CODE_TEMPLATE_IDS))
+def test_r8_off_the_flag_an_own_app_with_the_id_of_a_reference_app_publishes(world, app_id: str) -> None:
+    """The gate hides the reference app in the gallery and at the install. It never blocks an app of the member."""
+    assert get_settings().studio_code_first_orgs == ""
+
+    async def make() -> str:
+        status, got = await _call("create_package", world.a, ANA, payload=_own_app(app_id))
+        assert status in (200, 201), got
+        return str(got["package"]["id"])
+
+    pid = _run(world, make)
+    for version in (1, 2):
+        status, got = _run(world, lambda: _call("publish", world.a, ANA, {}, pid))
+        assert status == 200, got
+        assert got["version"]["version"] == version
+    # The reference app itself stays closed.
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": app_id}))
+    assert status == 422, got
+    assert len(_apps(world)) == 1
+
+
+# --- Task 6735: a lost reply of the Support desk and its second try never both land ----------------
+# Mutation: drop the rule `one_entry_at_a_time` of `ticket_reply`. The test goes red.
+
+
+def test_r8_one_reply_of_a_ticket_is_stored_once(world, monkeypatch) -> None:
+    """The app names `<ticket id>:<place>` in each new reply. The write that comes second is refused as a whole:
+    no reply, no count and no status. A reply from before the rule holds no slot, so many of them stay."""
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "helpdesk"}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ticket = await objects_store.get_object_by_name(db, "ticket", package_id=pid)
+            line = await objects_store.get_object_by_name(db, "ticket_reply", package_id=pid)
+            who = Viewer(ANA)
+
+            async def save(*writes: Any) -> Any:
+                return await objects_store.apply_writes(db, ANA, package_id=pid, writes=writes, viewer=who)
+
+            async def reply(rid: str, place: int, count: int, state: str = "open", **more: Any) -> Any:
+                return await save(
+                    objects_store.Write(op="update", object_id=ticket.id, record_id=rid,
+                                        data={"reply_count": count, "status": state}),
+                    objects_store.Write(op="create", object_id=line.id, parent=0, data={
+                        "kind": "reply", "body": "Done.", "position": place, **more}))
+
+            async def shown(rid: str) -> tuple[Any, Any, int]:
+                t = await objects_store.get_record(db, ticket.id, rid, package_id=pid, viewer=who)
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=line.id, viewer=who, limit=100, offset=0,
+                    filter=[{"field": "ticket", "op": "eq", "value": rid}])
+                return t.data["reply_count"], t.data["status"], len(page.records)
+
+            one, two = [(await save(objects_store.Write(op="create", object_id=ticket.id, data={
+                "number": f"TKT-2026-000{n}", "subject": "S", "status": "new", "reply_count": 0})))[0].id
+                for n in (1, 2)]
+            await reply(one, 1, 1)
+            await reply(one, 2, 2)
+            assert await shown(one) == (2, "open", 2)
+            await reply(one, 3, 3, slot=f"{one}:3")
+            with pytest.raises(objects_store.BatchError) as caught:
+                await reply(one, 3, 4, "solved", slot=f"{one}:3")
+            assert caught.value.cause.rule == "one_entry_at_a_time"
+            assert await shown(one) == (3, "open", 3)
+            await reply(one, 4, 4, slot=f"{one}:4")
+            await reply(two, 3, 1, slot=f"{two}:3")
+            assert (await shown(one), await shown(two)) == ((4, "open", 4), (1, "open", 1))
+
+    _run(world, go)
 
 
 # --- Task 6678 (STU-CF-EX-9): the stock of a part and its history never disagree ------------------
@@ -802,3 +889,587 @@ def test_r8_a_part_whose_line_count_is_too_low_takes_the_next_change(world, monk
             assert [await use(rid) for _ in range(2)] == [(5, 4), (4, 5)]
 
     _run(world, go)
+
+
+# --- Task 6713 (STU-CF-EX-11): the shipments app ----------------------------------------------------
+# The app saves the change of a shipment and its line in one write, and each line names its slot.
+# M15: drop the rule `one_change_at_a_time` of `shipment_event`. The race cases go red.
+# M16: drop the rule `delivered_has_a_receiver`. The receiver case goes red.
+# M17: drop `hot` of `shipment.due` or of `shipment.work`. The due case goes red.
+
+
+def _shipments(world: Any, monkeypatch: Any) -> str:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "shipments"}))
+    assert status == 200, got
+    return got["package"]["id"]
+
+
+async def _ship_objects(db: Any, pid: str) -> tuple[str, str]:
+    ship = await objects_store.get_object_by_name(db, "shipment", package_id=pid)
+    event = await objects_store.get_object_by_name(db, "shipment_event", package_id=pid)
+    return ship.id, event.id
+
+
+def _new_ship(oid: str, reference: str, **more: Any) -> Any:
+    return objects_store.Write(op="create", object_id=oid, data={
+        "reference": reference, "customer": "Lotus", "packages": 1, "stage": "booked", "due": "2026-12-23", "event_count": 1, **more})
+
+
+def _ship_change(ids: tuple[str, str], rid: str, place: int, data: dict[str, Any], email: str = ANA) -> tuple[Any, ...]:
+    return (objects_store.Write(op="update", object_id=ids[0], record_id=rid, data={**data, "event_count": place}),
+            objects_store.Write(op="create", object_id=ids[1], parent=0, data={
+                "kind": "moved", "stage": data.get("stage", "booked"), "position": place, "slot": f"{rid}:{place}", "author_email": email}))
+
+
+async def _ship_save(db: Any, pid: str, *writes: Any, who: str = ANA) -> Any:
+    return await objects_store.apply_writes(db, who, package_id=pid, writes=writes, viewer=Viewer(ANA))
+
+
+async def _ship_refused(call: Any) -> str:
+    with pytest.raises(objects_store.BatchError) as caught:
+        await call
+    return str(caught.value.cause.rule)
+
+
+async def _ship_door(world: Any, pid: str, payload: Any, query: dict[str, str] | None = None) -> tuple[int, Any]:
+    """The door of `shipment_update` for Ana: a click with its proof, or a card with its *query*."""
+    from fastapi.responses import JSONResponse
+    from gateway.routes.studio import invoke
+
+    path = f"/studio/apps/{pid}/actions/shipment_update"
+    request = _Request(payload)
+    request.url = SimpleNamespace(path=path)
+    request.query_params = query or {}  # type: ignore[attr-defined]
+    if query is None:
+        request.headers = {direct_proof.HEADER: direct_proof.sign(get_settings().studio_direct_key, ANA, "POST", path)}
+    invoke._IN_FLIGHT.clear()
+    token = bind_tenant(world.a)
+    try:
+        got = await invoke.invoke_action(pid, "shipment_update", request=request, user=_user(world.a, ANA))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+    return (got.status_code, json.loads(got.body)) if isinstance(got, JSONResponse) else (200, got)
+
+
+def test_r8_two_members_move_one_shipment_at_once_and_one_lands(world, monkeypatch) -> None:
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+
+        async def press(stage: str, email: str) -> str:
+            # Each member has a session of their own, so the two writes meet in the store.
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(db, pid, *_ship_change(ids, rid, 2, {"stage": stage}, email), who=email)
+                    return stage
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press("picked up", ANA), press("customs", BEN))
+        assert "one_change_at_a_time" in ends, ends
+        won = next(e for e in ends if e != "one_change_at_a_time")
+        async with tenant_session(world.a) as db:
+            record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                     filter=[{"field": "shipment", "op": "eq", "value": rid}])
+        # The stage is the stage of the one line that landed.
+        assert record.data["stage"] == won and [r.data["stage"] for r in page.records] == [won]
+
+    _run(world, go)
+
+
+def test_r8_two_members_give_one_shipment_a_new_day_and_the_history_agrees(world, monkeypatch) -> None:
+    """An update writes the place, the day and its line in one write. Two at once: the day of the shipment is the day of
+    the one line that landed, and that line holds the day before it. M18: drop the option `updated`. This case goes red."""
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1", due="2026-12-20")))[0].id
+
+        async def press(day: str, place: str, email: str) -> str:
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(
+                        db, pid,
+                        objects_store.Write(op="update", object_id=ids[0], record_id=rid,
+                                            data={"due": day, "last_place": place, "event_count": 2}),
+                        objects_store.Write(op="create", object_id=ids[1], parent=0, data={
+                            "kind": "updated", "stage": "booked", "due": day, "due_before": "2026-12-20", "place": place,
+                            "position": 2, "slot": f"{rid}:2", "author_email": email}), who=email)
+                    return day
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press("2026-12-26", "Vapi", ANA), press("2026-12-28", "Surat", BEN))
+        assert ends.count("one_change_at_a_time") == 1, ends
+        won = next(e for e in ends if e != "one_change_at_a_time")
+        async with tenant_session(world.a) as db:
+            record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                     filter=[{"field": "shipment", "op": "eq", "value": rid}])
+            late = await objects_store.query_records(db, package_id=pid, object_id=ids[0], viewer=Viewer(ANA),
+                                                     filter=[{"field": "due", "op": "lt", "value": "2026-12-23"}])
+        lines = [(r.data["due"], r.data["due_before"], r.data["place"]) for r in page.records]
+        assert lines == [(won, "2026-12-20", record.data["last_place"])] and record.data["due"] == won
+        assert len(late.records) == 0
+
+    _run(world, go)
+
+
+def test_r8_a_card_of_an_old_shipment_is_refused_after_approve(world, monkeypatch) -> None:
+    """Ana presses, and her card waits. Ben moves the shipment. Then Ana approves. The card names `files`, so the door
+    answers 409 ``record_changed``, and only the line of Ben is stored."""
+    from gateway import app_requests
+
+    pid = _shipments(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+
+    async def door(payload: Any, request_id: str | None = None) -> tuple[int, Any]:
+        return await _ship_door(world, pid, payload, {"ask": "1"} if request_id is None else {"request_id": request_id})
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+
+        async def ask(place: int, stage: str) -> str:
+            status, asked = await door({"id": rid, "data": {
+                "stage": stage, "files": [], "event_count": place,
+                "events": [{"data": {"kind": "moved", "stage": stage, "position": place, "slot": f"{rid}:{place}"}}]}})
+            assert status == 202, asked
+            return str(asked["request_id"])
+
+        async def approve(request_id: str) -> tuple[int, Any]:
+            async with tenant_session(world.a) as db:
+                await app_requests.decide(db, org=world.a, member=ANA, request_id=request_id, decision="approve",
+                                          idempotency_key=uuid.uuid4().hex)
+            return await door(None, request_id)
+
+        async def stages() -> tuple[Any, list[Any]]:
+            async with tenant_session(world.a) as db:
+                record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+                page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                         filter=[{"field": "shipment", "op": "eq", "value": rid}],
+                                                         sort={"field": "position", "dir": "asc"})
+            return record.data["stage"], [r.data["stage"] for r in page.records]
+
+        held = await ask(2, "picked up")
+        async with tenant_session(world.a) as db:
+            await _ship_save(db, pid, *_ship_change(ids, rid, 2, {"stage": "customs"}, BEN), who=BEN)
+        status, detail = await approve(held)
+        assert (status, detail["code"]) == (409, "record_changed"), detail
+        assert await stages() == ("customs", ["customs"])
+        # A card that rests on the shipment as it is lands whole.
+        status, done = await approve(await ask(3, "in transit"))
+        assert status == 200, done
+        assert await stages() == ("in transit", ["customs", "in transit"])
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
+
+
+@pytest.mark.parametrize("path", ["click", "card"])
+def test_r8_a_proof_stays_through_an_opening_again_and_a_second_delivery(world, monkeypatch, path) -> None:
+    """The writes of `changePlan`: deliver with a file, open again, deliver with a second file. The store ties a file to one
+    field of one record, so the opening again leaves `proof` alone. M19: send the proof in `files` on an opening again."""
+    from gateway import app_requests
+    from gateway.studio import files_store
+
+    pid = _shipments(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_direct_key", "k" * 48)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+
+        async def upload(field: str = "proof") -> str:
+            async with tenant_session(world.a) as db:
+                return await files_store.stage_file(
+                    db, ANA, package_id=pid, object_id=ids[0], field_key=field, name="sign.pdf", mime="application/pdf", size_bytes=4,
+                    object_key=f"{world.a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}", sha256="0" * 64)
+
+        async def save(place: int, **data: Any) -> tuple[int, Any]:
+            kind, stage = ("delivered", "delivered") if data["stage"] == "delivered" else ("opened again", data["stage"])
+            payload = {"id": rid, "data": {**data, "event_count": place, "events": [
+                {"data": {"kind": kind, "stage": stage, "position": place, "slot": f"{rid}:{place}"}}]}}
+            if path == "click":
+                return await _ship_door(world, pid, payload)
+            status, asked = await _ship_door(world, pid, payload, {"ask": "1"})
+            if status != 202:
+                return status, asked
+            async with tenant_session(world.a) as db:
+                await app_requests.decide(db, org=world.a, member=ANA, request_id=str(asked["request_id"]), decision="approve",
+                                          idempotency_key=uuid.uuid4().hex)
+            return await _ship_door(world, pid, None, {"request_id": str(asked["request_id"])})
+
+        async def held(*files: str) -> bool:
+            async with tenant_session(world.a) as db:
+                record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+                wanted = [("proof", f) for f in files]
+                got = await files_store.held_files(db, package_id=pid, object_id=ids[0], record_id=rid, wanted=wanted)
+            return got == set(wanted) and [f["id"] for f in record.data["proof"]] == list(files)
+
+        first, second = await upload(), await upload()
+        status, out = await save(2, stage="delivered", receiver="Farah", proof=[{"id": first}], earlier_proof=None, files=[])
+        assert status == 200, out
+        # The write of before this fix: the id of a proof in the documents. The store refuses it.
+        status, out = await save(3, stage="customs", receiver=None, proof=[], files=[{"id": first}])
+        assert status == 422 and "takes a file that you uploaded to this field" in json.dumps(out), out
+        status, out = await save(3, stage="customs", receiver=None, delivered_at=None, files=[])
+        assert status == 200, out
+        assert await held(first)
+        status, out = await save(4, stage="delivered", receiver="Rohan", proof=[{"id": first}, {"id": second}], earlier_proof=first, files=[])
+        assert status == 200, out
+        assert await held(first, second)
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})
+
+
+def test_r8_the_store_holds_the_rules_of_a_shipment_from_each_door(world, monkeypatch) -> None:
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+
+            async def set_to(rid: str, **data: Any) -> Any:
+                return await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=rid, data=data))
+
+            async def work(rid: str) -> Any:
+                return (await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))).data["work"]
+
+            rid = (await _ship_save(db, pid, _new_ship(ids[0], "SO-1")))[0].id
+            assert await _ship_refused(_ship_save(db, pid, _new_ship(ids[0], "SO-1"))) == "one_shipment_per_reference"
+            for count in (0, -1):
+                assert await _ship_refused(_ship_save(db, pid, _new_ship(ids[0], "SO-2", packages=count))) == "at_least_one_package"
+            assert await _ship_refused(_ship_save(db, pid, _new_ship(ids[0], "SO-3", stage="delivered"))) == "delivered_has_a_receiver"
+            assert await _ship_refused(set_to(rid, stage="delivered")) == "delivered_has_a_receiver"
+            assert await work(rid) == "open"
+            await set_to(rid, stage="delivered", receiver="Farah Shaikh")
+            assert await work(rid) == "done"
+            # The rule holds later too, and not only on the move.
+            assert await _ship_refused(set_to(rid, receiver=None)) == "delivered_has_a_receiver"
+            await set_to(rid, problem="One box is wet")
+            assert await work(rid) == "open"
+            await set_to(rid, problem=None)
+            assert await work(rid) == "done"
+            await set_to(rid, stage="out for delivery", receiver=None)
+            assert await work(rid) == "open"
+
+    _run(world, go)
+
+
+def test_r8_a_long_history_opens_and_the_due_day_has_a_sharp_edge(world, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    pid = _shipments(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _ship_objects(db, pid)
+
+            async def read(oid: str, **args: Any) -> list[Any]:
+                return (await objects_store.query_records(db, package_id=pid, object_id=oid, viewer=Viewer(ANA), **args)).records
+
+            made = {}
+            for reference, due in (("A", "2026-12-22"), ("B", "2026-12-23"), ("C", "2026-12-24"), ("D", None)):
+                made[reference] = (await _ship_save(db, pid, _new_ship(ids[0], reference, due=due)))[0].id
+            for place in range(2, 122):
+                await _ship_save(db, pid, *_ship_change(ids, made["A"], place, {"stage": "in transit" if place % 2 else "customs"}))
+            await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=made["C"], data={
+                "stage": "delivered", "receiver": "Farah", "delivered_at": "2026-12-23T10:00:00Z"}))
+            # Past the limit of a cold filter, each read of the page still answers.
+            monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
+            of_a = {"filter": [{"field": "shipment", "op": "eq", "value": made["A"]}], "sort": {"field": "position", "dir": "desc"}, "limit": 100}
+            newest, older = await read(ids[1], **of_a, offset=0), await read(ids[1], **of_a, offset=100)
+            assert [r.data["position"] for r in newest + older] == list(range(121, 1, -1))
+
+            async def due(op: str, day: str) -> list[str]:
+                return [r.data["reference"] for r in await read(ids[0], filter=[
+                    {"field": "work", "op": "eq", "value": "open"}, {"field": "due", "op": op, "value": day}], sort={"field": "due", "dir": "asc"})]
+
+            # Late is before today, and today itself is not late. C is delivered.
+            assert [await due("lt", "2026-12-23"), await due("eq", "2026-12-23"), await due("lt", "2026-12-24")] == [["A"], ["B"], ["A", "B"]]
+            # The list of the page: the due day first, and a shipment with no day last.
+            rows = await read(ids[0], filter=[{"field": "work", "op": "eq", "value": "open"}], sort={"field": "due", "dir": "asc"}, limit=100, offset=0)
+            assert [r.data["reference"] for r in rows] == ["A", "B", "D"]
+            rows = await read(ids[0], filter=[{"field": "tracking", "op": "in", "value": ["X"]}], limit=100, offset=0)
+            assert len(rows) == 0
+
+    _run(world, go)
+
+
+# --- Task 6730 (STU-CF-EX-12): the field visits app --------------------------------------------------
+# The app saves a step of a visit and its line in one write, and each line names its slot.
+# M20: drop the rule `one_change_at_a_time` of `visit_line`. The race case goes red.
+# M21: drop a rule of `visit`, or a move of `steps_in_order`. The case of the rules goes red.
+# M22: drop `hot` of `visit.starts_at`, `work`, `asks_follow_up` or `follows`. The case of the lists goes red.
+
+
+def _visits(world: Any, monkeypatch: Any) -> str:
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "visits"}))
+    assert status == 200, got
+    return got["package"]["id"]
+
+
+async def _visit_objects(db: Any, pid: str) -> tuple[str, str]:
+    visit = await objects_store.get_object_by_name(db, "visit", package_id=pid)
+    line = await objects_store.get_object_by_name(db, "visit_line", package_id=pid)
+    return visit.id, line.id
+
+
+def _new_visit(oid: str, code: str, **more: Any) -> Any:
+    return objects_store.Write(op="create", object_id=oid, data={
+        "code": code, "customer": "Lotus", "engineer": ANA, "starts_at": "2026-12-23T05:30:00Z", "minutes": 60, "status": "planned",
+        "line_count": 1, **more})
+
+
+def _visit_change(ids: tuple[str, str], rid: str, place: int, data: dict[str, Any], email: str = ANA) -> tuple[Any, ...]:
+    return (objects_store.Write(op="update", object_id=ids[0], record_id=rid, data={**data, "line_count": place}),
+            objects_store.Write(op="create", object_id=ids[1], parent=0, data={
+                "kind": "plan changed", "status": data.get("status", "planned"), "position": place, "slot": f"{rid}:{place}", "author_email": email}))
+
+
+async def _visit_door(world: Any, pid: str, action: str, payload: Any, query: dict[str, str] | None = None) -> tuple[int, Any]:
+    """The door of a write for Ana: a click with its proof, or a card with its *query*."""
+    from fastapi.responses import JSONResponse
+    from gateway.routes.studio import invoke
+
+    path = f"/studio/apps/{pid}/actions/{action}"
+    request = _Request(payload)
+    request.url = SimpleNamespace(path=path)
+    request.query_params = query or {}  # type: ignore[attr-defined]
+    if query is None:
+        request.headers = {direct_proof.HEADER: direct_proof.sign(get_settings().studio_direct_key, ANA, "POST", path)}
+    invoke._IN_FLIGHT.clear()
+    token = bind_tenant(world.a)
+    try:
+        got = await invoke.invoke_action(pid, action, request=request, user=_user(world.a, ANA))
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    finally:
+        release_tenant(token)
+    return (got.status_code, json.loads(got.body)) if isinstance(got, JSONResponse) else (200, got)
+
+
+def test_r8_two_members_change_one_visit_at_once_and_one_lands(world, monkeypatch) -> None:
+    pid = _visits(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+            rid = (await _ship_save(db, pid, _new_visit(ids[0], "V-AAAA2")))[0].id
+
+        async def press(data: dict[str, Any], email: str) -> str:
+            # Each member has a session of their own, so the two writes meet in the store.
+            async with tenant_session(world.a) as db:
+                try:
+                    await _ship_save(db, pid, *_visit_change(ids, rid, 2, data, email), who=email)
+                    return str(data["status"])
+                except objects_store.BatchError as exc:
+                    return str(exc.cause.rule)
+
+        ends = await asyncio.gather(press({"status": "on the way"}, ANA), press({"status": "cancelled", "why": "Fixed"}, BEN))
+        assert ends.count("one_change_at_a_time") == 1, ends
+        won = next(e for e in ends if e != "one_change_at_a_time")
+        async with tenant_session(world.a) as db:
+            record = await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))
+            page = await objects_store.query_records(db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA),
+                                                     filter=[{"field": "visit", "op": "eq", "value": rid}])
+        assert record.data["status"] == won and [r.data["status"] for r in page.records] == [won]
+
+    _run(world, go)
+
+
+def test_r8_the_store_holds_the_steps_and_the_rules_of_a_visit_from_each_door(world, monkeypatch) -> None:
+    pid = _visits(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+
+            async def set_to(rid: str, **data: Any) -> Any:
+                return await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=rid, data=data))
+
+            async def reads(rid: str) -> tuple[Any, Any]:
+                data = (await objects_store.get_record(db, ids[0], rid, package_id=pid, viewer=Viewer(ANA))).data
+                return data["work"], data["asks_follow_up"]
+
+            async def make(code: str, **more: Any) -> str:
+                return (await _ship_save(db, pid, _new_visit(ids[0], code, **more)))[0].id
+
+            rid = await make("V-AAAA2")
+            assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-AAAA2"))) == "one_visit_per_number"
+            for minutes in (0, 4, 1441):
+                assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-BBBB2", minutes=minutes))) == "a_visit_has_a_length"
+            assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-BBBB2", status="done", work_done="x"))) == "steps_in_order"
+            # A step out of order, a report that is missing, and a reason that is missing.
+            assert await _ship_refused(set_to(rid, status="done", work_done="All of it")) == "steps_in_order"
+            assert await _ship_refused(set_to(rid, status="missed")) == "missed_has_a_reason"
+            await set_to(rid, status="on the way")
+            assert await _ship_refused(set_to(rid, engineer=None)) == "started_has_an_engineer"
+            await set_to(rid, status="on site")
+            assert await _ship_refused(set_to(rid, status="done")) == "done_has_a_report"
+            assert await reads(rid) == ("open", "no")
+            await set_to(rid, status="done", work_done="Changed the heater", follow_up="Replace the rail")
+            assert await reads(rid) == ("closed", "yes")
+            # The rules hold later too: a correction cannot empty the report, and a done visit stays done.
+            assert await _ship_refused(set_to(rid, work_done=None)) == "done_has_a_report"
+            assert await _ship_refused(set_to(rid, status="planned")) == "steps_in_order"
+            await set_to(rid, follow_up=None)
+            assert await reads(rid) == ("closed", "no")
+            # One visit follows a report, and a visit that follows none never clashes.
+            await make("V-CCCC2", follows={"id": rid})
+            assert await _ship_refused(_ship_save(db, pid, _new_visit(ids[0], "V-DDDD2", follows={"id": rid}))) == "one_follow_up_visit"
+            free = await make("V-DDDD2", engineer=None)
+            assert await _ship_refused(set_to(free, status="on the way")) == "started_has_an_engineer"
+            await set_to(free, status="cancelled", why="Fixed")
+            assert await reads(free) == ("closed", "no")
+            await set_to(free, status="planned", why=None)
+            assert await reads(free) == ("open", "no")
+
+    _run(world, go)
+
+
+def test_r8_the_lists_of_the_visits_have_a_sharp_edge_past_the_cold_limit(world, monkeypatch) -> None:
+    from acb_common import studio_query
+
+    pid = _visits(world, monkeypatch)
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+
+            async def codes(*filters: tuple[str, str, Any], way: str = "asc") -> list[str]:
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=ids[0], viewer=Viewer(ANA), sort={"field": "starts_at", "dir": way}, limit=100, offset=0,
+                    filter=[{"field": f, "op": op, "value": v} for f, op, v in filters])
+                return [r.data["code"] for r in page.records]
+
+            made = {}
+            # The week of a member in India, from Monday 00:00 to the next Monday 00:00, in UTC.
+            first, last = "2026-12-20T18:30:00Z", "2026-12-27T18:30:00Z"
+            for code, start in (("A", "2026-12-20T18:29:59Z"), ("B", first), ("C", "2026-12-27T18:29:59Z"), ("D", last)):
+                made[code] = (await _ship_save(db, pid, _new_visit(ids[0], code, starts_at=start)))[0].id
+            for step in ({"status": "on site"}, {"status": "done", "work_done": "All", "follow_up": "More"}):
+                await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=made["B"], data=step))
+            await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=made["D"], data={"follows": {"id": made["B"]}}))
+            for place in range(2, 122):
+                await _ship_save(db, pid, *_visit_change(ids, made["A"], place, {"minutes": 30 + place % 2}))
+            monkeypatch.setattr(studio_query, "SMALL_OBJECT", 3)
+            assert await codes(("starts_at", "gte", first), ("starts_at", "lt", last)) == ["B", "C"]
+            assert [await codes(("work", "eq", "open")), await codes(("work", "eq", "closed"), way="desc"), await codes(("asks_follow_up", "eq", "yes"))] == [["A", "C", "D"], ["B"], ["B"]]
+            assert [await codes(("follows", "in", [made["B"], made["C"]])), await codes(("code", "eq", "C"))] == [["D"], ["C"]]
+            got = []
+            for offset in (0, 100):
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=ids[1], viewer=Viewer(ANA), filter=[{"field": "visit", "op": "eq", "value": made["A"]}],
+                    sort={"field": "position", "dir": "desc"}, limit=100, offset=offset)
+                got += [r.data["position"] for r in page.records]
+            assert got == list(range(121, 1, -1))
+
+    _run(world, go)
+
+
+@pytest.mark.parametrize("path", ["click", "card"])
+def test_r8_a_visit_runs_from_the_plan_to_the_follow_up_through_the_door(world, monkeypatch, path) -> None:
+    """The writes of `savePlan` and `changePlan` in one row, as a click and as a card: plan, on the way, on site, a draft
+    with a photo, done, a correction, and the follow-up. A card of an old visit answers 409 ``record_changed``."""
+    from gateway import app_requests
+    from gateway.studio import files_store
+
+    pid = _visits(world, monkeypatch)
+    monkeypatch.setattr(get_settings(), "app_requests_orgs", "*")
+    monkeypatch.setattr(get_settings(), "studio_direct_key", "k" * 48)
+
+    async def save(action: str, payload: Any, between: Any = None) -> tuple[int, Any]:
+        if path == "click":
+            return await _visit_door(world, pid, action, payload)
+        status, asked = await _visit_door(world, pid, action, payload, {"ask": "1"})
+        if status != 202:
+            return status, asked
+        async with tenant_session(world.a) as db:
+            await app_requests.decide(db, org=world.a, member=ANA, request_id=str(asked["request_id"]), decision="approve",
+                                      idempotency_key=uuid.uuid4().hex)
+        if between:
+            await between()
+        return await _visit_door(world, pid, action, None, {"request_id": str(asked["request_id"])})
+
+    def new(code: str, **more: Any) -> dict[str, Any]:
+        return {"data": {"code": code, "customer": "Lotus", "address": "Pune", "job": "Service", "starts_at": "2026-12-23T05:30:00Z", "minutes": 60,
+                         "engineer": ANA, "engineer_name": "Ana", "status": "planned", "line_count": 1, "added_by_email": ANA,
+                         "lines": [{"data": {"kind": "planned", "status": "planned", "position": 1, "starts_at": "2026-12-23T05:30:00Z"}}], **more}}
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ids = await _visit_objects(db, pid)
+        status, out = await save("visit_create", new("V-AAAA2"))
+        assert status == 200, out
+
+        async def by_code(code: str) -> Any:
+            async with tenant_session(world.a) as db:
+                page = await objects_store.query_records(db, package_id=pid, object_id=ids[0], viewer=Viewer(ANA),
+                                                         filter=[{"field": "code", "op": "eq", "value": code}])
+            return page.records[0]
+
+        rid = (await by_code("V-AAAA2")).id
+        async with tenant_session(world.a) as db:
+            photo = await files_store.stage_file(
+                db, ANA, package_id=pid, object_id=ids[0], field_key="photos", name="heater.png", mime="image/png", size_bytes=4,
+                object_key=f"{world.a}/{files_store.UPLOAD_SLUG}/{uuid.uuid4().hex}", sha256="0" * 64)
+
+        async def step(place: int, kind: str, after: str, between: Any = None, **data: Any) -> tuple[int, Any]:
+            return await save("visit_update", {"id": rid, "data": {"photos": [], **data, "line_count": place, "lines": [
+                {"data": {"kind": kind, "status": after, "position": place, "slot": f"{rid}:{place}"}}]}}, between)
+
+        held = [{"id": photo}]
+        for place, kind, after, data in (
+            (2, "on the way", "on the way", {"status": "on the way"}), (3, "on site", "on site", {"status": "on site", "arrived_at": "2026-12-23T05:45:00Z"}),
+            (4, "draft saved", "on site", {"parts_used": "1 heater", "photos": held}),
+            (5, "done", "done", {"status": "done", "work_done": "Changed it", "follow_up": "More", "closed_at": "2026-12-23T07:00:00Z", "photos": held}),
+            (6, "report corrected", "done", {"work_done": "Changed it twice", "photos": held}),
+        ):
+            status, out = await step(place, kind, after, **data)
+            assert status == 200, (kind, out)
+        got = (await by_code("V-AAAA2")).data
+        # Mutation: drop the field `arrived_at` of the manifest. The step on site is refused.
+        assert got["arrived_at"].startswith("2026-12-23T05:45:00"), got["arrived_at"]
+        assert [got["status"], got["work_done"], got["parts_used"], [f["id"] for f in got["photos"]]] == ["done", "Changed it twice", "1 heater", [photo]]
+        # The words of the store reach the page: a place that is taken, and a second follow-up.
+        status, out = await step(6, "report corrected", "done", photos=held)
+        assert status == 422 and out["rule"] == "one_change_at_a_time", out
+        status, out = await save("visit_create", new("V-BBBB2", follows={"id": rid}))
+        assert status == 200, out
+        status, out = await save("visit_create", new("V-CCCC2", follows={"id": rid}))
+        assert status == 422 and out["rule"] == "one_follow_up_visit", out
+        if path == "card":
+            async def other() -> None:
+                async with tenant_session(world.a) as db:
+                    await _ship_save(db, pid, objects_store.Write(op="update", object_id=ids[0], record_id=rid, data={"phone": "1"}), who=BEN)
+
+            status, out = await step(7, "report corrected", "done", other, photos=held)
+            assert (status, out["code"]) == (409, "record_changed"), out
+
+    try:
+        _run(world, go)
+    finally:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM pm_agent_runs WHERE app = 'studio' AND member_email = ANY(:o)"), {"o": [ANA, BEN]})

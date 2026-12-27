@@ -119,6 +119,13 @@ def history_sync_deadline(created_at: Any) -> datetime | None:
     return created_at + HISTORY_SYNC_WINDOW
 
 
+class ConnectedAccountModel(WhatsAppAccountModel):
+    """The answer of the manual connect. ``reconnected`` is true for a number
+    of this member that Meta refused before (WS-20 WA-C4b), as in the answer
+    of Embedded Signup. The page then never says that older chats are gone."""
+    reconnected: bool = False
+
+
 def _account_model(row: Any) -> WhatsAppAccountModel:
     from gateway.routes.whatsapp.transport.connect import history_sync_enabled
     from whatsapp_ingestion.providers.factory import retired_reason
@@ -148,6 +155,7 @@ def _account_model(row: Any) -> WhatsAppAccountModel:
         history_sync_deadline=(
             deadline.isoformat() if state is not None and deadline else None),
         history_sync_available=history_sync_enabled(),
+        needs_reconnect=_reauth.needs_reconnect(row),
     )
 
 
@@ -449,7 +457,7 @@ async def persist_account(
             RETURNING {_ACCOUNT_COLUMNS}""", params)
 
 
-@router.post("/accounts", response_model=WhatsAppAccountModel, status_code=201)
+@router.post("/accounts", response_model=ConnectedAccountModel, status_code=201)
 async def create_account(
     req: CreateAccountRequest, user: UserContext = Depends(get_current_user),
 ):
@@ -464,6 +472,7 @@ async def create_account(
             db, user_id=user.email or "anonymous",
             phone_number_id=req.phone_number_id, waba_id=req.waba_id,
             credentials=req.credentials)
+        reconnected = row is not None
         if row is None:
             row = await persist_account(
                 db, user_id=user.email or "anonymous",
@@ -473,7 +482,8 @@ async def create_account(
                 webhook_verify_token=req.webhook_verify_token,
                 verified_profile=profile,
             )
-        return _account_model(row)
+        return ConnectedAccountModel(
+            **_account_model(row).model_dump(), reconnected=reconnected)
 
 
 @router.delete("/accounts/{account_id}", status_code=204)

@@ -22,6 +22,10 @@ The rules:
 * **Dark.** :func:`reauth_enabled` is the one reader of
   ``WHATSAPP_REAUTH_ORGS``. Off, nothing is marked and no call is refused.
   The two connect statements that clear a mark do not read the flag.
+* **The bell and the screens** (WA-C4b, task 6693). :func:`marked_numbers` is
+  the one read of the bell, and ``shell/needs.py`` calls it behind the flag.
+  :func:`needs_reconnect` is the one test of a row for a screen. It reads no
+  flag, so a number that is marked shows it after a flip back too.
 * **No text of Meta.** No line, answer or column gets a token, a ciphertext or
   the text of Meta. A line holds the account id, two numbers and the outcome.
 
@@ -37,6 +41,7 @@ from fastapi import HTTPException
 from gateway.db import current_tenant, tenant_session
 from sqlalchemy import text
 from whatsapp_ingestion.providers.base import AccountRef
+from whatsapp_ingestion.providers.factory import retired_reason
 from whatsapp_ingestion.providers.failure import TokenRefusal, token_refusal
 
 _log = get_logger("gateway.whatsapp.reauth")
@@ -103,6 +108,14 @@ def is_held(row: Any) -> bool:
             and reauth_enabled(str(getattr(row, "organization_id", None) or "")))
 
 
+def needs_reconnect(row: Any) -> bool:
+    """True when a screen must say that this number needs a new sign-in.
+    A retired number (FO-70d) says that it is retired and not this. *row* has
+    ``sync_status`` and ``provider``."""
+    return (getattr(row, "sync_status", None) == REAUTH_NEEDED
+            and retired_reason(getattr(row, "provider", None)) is None)
+
+
 def new_token_words(exc: BaseException) -> str | None:
     """The fixed words when Meta refuses a NEW token in a connect of an org of
     the flag, else None. It marks nothing: a new token is not stored."""
@@ -162,3 +175,30 @@ async def note_refusal(exc: BaseException, source: Any) -> str:
     outcome = STALE if row is None else MARKED
     _log.warning("whatsapp.reauth.refused", outcome=outcome, **ids)
     return outcome
+
+
+# ── The bell (WA-C4b) ───────────────────────────────────────────────────────
+
+# `updated_at` is the time of the first mark, so a second read gives the same
+# row. The provider is the one that the mark writes, so a retired number gives
+# no row. RLS holds the org.
+_MARKED_SQL = f"""SELECT id, owner_kind, display_name, phone_number, updated_at
+    FROM wa_accounts
+   WHERE sync_status = '{REAUTH_NEEDED}' AND provider = 'cloud_api'
+     AND ((owner_kind = 'member' AND user_id = :me)
+          OR (owner_kind = 'org' AND CAST(:company AS boolean)))
+   ORDER BY updated_at, id
+   LIMIT :limit"""
+
+
+async def marked_numbers(organization_id: str, *, email: str, company: bool,
+                         limit: int) -> list[Any]:
+    """The marked numbers of the org that *email* must hear of, the oldest
+    mark first: the member's own numbers, and the company numbers only when
+    *company* is true. The number of another member is never in it.
+
+    The caller checks :func:`reauth_enabled` first, so an org that is off the
+    flag sends no SQL."""
+    async with tenant_session(organization_id) as db:
+        return list((await db.execute(text(_MARKED_SQL), {
+            "me": email, "company": company, "limit": limit})).fetchall())

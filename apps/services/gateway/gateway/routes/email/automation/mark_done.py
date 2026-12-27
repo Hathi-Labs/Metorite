@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -445,22 +446,29 @@ async def _mirror_state(
         for r in rows}
 
 
-async def _push_state(provider: Any, state: dict[str, frozenset[str]]) -> int:
-    """Send each message its whole set of conversation labels: the ones it
-    has, and the removal of the rest. Best effort for each message. Returns
-    how many messages refused."""
+async def _push_state(
+    provider: Any, state: dict[str, frozenset[str]],
+    cleanup: Iterable[str] = (), talk: Iterable[str] = _CONVERSATION_LABELS,
+) -> int:
+    """Send each message its whole set of the labels *talk*: the ones it
+    has, and the removal of the rest, and of *cleanup*. Best effort for each
+    message. Returns how many messages refused."""
     refused = 0
     for pmid, labels in sorted(state.items()):
         try:
             await provider.set_labels(
                 pmid, add=sorted(labels),
-                remove=[lab for lab in _CONVERSATION_LABELS if lab not in labels])
+                remove=[*(lab for lab in talk
+                          if lab not in labels), *sorted(cleanup)])
         except Exception:
             refused += 1
     return refused
 
 
-async def converge(provider: Any, account_id: str, thread_id: str) -> None:
+async def converge(
+    provider: Any, account_id: str, thread_id: str,
+    only: tuple[set[str], set[str]] | None = None,
+) -> bool:
     """Make the provider show the COMMITTED local labels of the thread.
 
     It reads them in a block of its own, sends them with no block open, and
@@ -473,26 +481,41 @@ async def converge(provider: Any, account_id: str, thread_id: str) -> None:
     A push that no message refused is stored on the status row that it read
     BEFORE the labels (``stale_labels.mark_pushed``, task 6501). A label that an
     open act replaced is a stale one here, and it does not go out
-    (``stale_labels.settle_open``). Each label
+    (``stale_labels.settle_open``). The push also takes off the cleanup labels
+    that an open act took off, such as Newsletter. Each label
     that no message wears is gone, because the push names every one.
+
+    *only* holds messages, by provider id, and labels: it sends these messages
+    these labels and nothing else. The rest can be a new choice of the member
+    that no sync read yet (``stale_labels.may_wear``), or a label that a rule put
+    on now (the label sweep). Such a push proves nothing about an act, so it
+    marks none.
+
+    True when no message refused, and no other writer held a row of an open act.
     """
     sent: dict[str, frozenset[str]] | None = None
     stamp, refused = None, 0
+    cleanup: frozenset[str] = frozenset()
     for _ in range(_CONVERGE_ROUNDS):
         async with _tenant_session() as db:
             if stale_labels.stale_label_on():
-                stamp, state = await stale_labels.settle_open(
-                    db, account_id, thread_id)
+                stamp, state, cleanup = await stale_labels.settle_open(
+                    db, account_id, thread_id, each=only is not None)
             else:  # the one read of before task 6501
                 state = await _mirror_state(db, account_id, thread_id)
+        if only is not None:
+            state = {p: labs & only[1] for p, labs in state.items() if p in only[0]}
         if state == sent:
             break
-        refused = await _push_state(provider, state)
+        refused = await (
+            _push_state(provider, state, cleanup) if only is None
+            else _push_state(provider, state, (), sorted(only[1])))
         sent = state
-    if not refused:
+    if only is None and not refused:
         await stale_labels.mark_pushed(
             account_id, thread_id, stamp,
             set(_CONVERSATION_LABELS).difference(*(sent or {}).values()))
+    return not refused and stamp is not None
 
 
 # ── The writers: ask the hold again after the I/O ────────────────────────────
@@ -539,7 +562,10 @@ async def recheck_in_own_block(
 
 # ── The label job of the member ──────────────────────────────────────────────
 
-async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
+async def open_mailbox(account_id: str) -> tuple[Any, Any] | None:
+    """The provider of the mailbox, NOT signed in yet, and the key store. None
+    when the mailbox is gone. The label sweep uses it too, so the credentials
+    are read in one place."""
     async with _tenant_session() as db:
         acc = (await db.execute(text(
             "SELECT provider, credentials_encrypted FROM email_accounts "
@@ -551,7 +577,14 @@ async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
 
     store = get_key_store()
     creds = json.loads(store.decrypt(acc.credentials_encrypted))
-    provider = _instantiate_provider(acc.provider, creds)
+    return _instantiate_provider(acc.provider, creds), store
+
+
+async def _provider_for(account_id: str) -> tuple[Any, Any] | None:
+    opened = await open_mailbox(account_id)
+    if opened is None:
+        return None
+    provider, store = opened
     try:
         authed = await provider.authenticate()
     except ProviderSignInUnchecked:  # task 4211: no answer, as before

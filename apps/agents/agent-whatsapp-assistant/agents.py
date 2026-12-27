@@ -202,6 +202,17 @@ async def _default_account_id() -> str | None:
 
 # ── Read / triage tools ───────────────────────────────────────────────────────
 
+def _account_state(account: dict[str, Any]) -> str:
+    """The state of a number in plain words. A stored word such as
+    ``reauth_needed`` never reaches the member (WS-20 WA-C4b)."""
+    if account.get("needs_reconnect"):
+        return "not connected: WhatsApp needs a new sign-in"
+    return {
+        "live": "connected", "importing": "connected", "idle": "connected",
+        "disconnected": "not connected", "error": "connected, but the last sync failed",
+    }.get(str(account.get("sync_status") or "idle"), "state not known")
+
+
 @_annotate_risk(open_world=False)
 async def list_whatsapp_accounts() -> str:
     """List the founder's connected WhatsApp Business numbers (id, number, name,
@@ -213,8 +224,7 @@ async def list_whatsapp_accounts() -> str:
     for a in accts:
         lines.append(
             f"• {a.get('display_name') or a.get('phone_number')} "
-            f"({a.get('phone_number')}) — id={a.get('id')}, "
-            f"sync={a.get('sync_status', 'idle')}"
+            f"({a.get('phone_number')}) — id={a.get('id')}, {_account_state(a)}"
         )
     return "\n".join(lines)
 

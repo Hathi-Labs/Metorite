@@ -9,11 +9,14 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Insight, TeamChat } from "../lib/api";
+import type { ChatFile, ChatMessage, Insight, TeamChat } from "../lib/api";
 import { MAX_FILE_BYTES, refuseFile } from "../lib/fileName";
+import { FileLoader } from "../lib/files";
 import { CREDITS_LINE } from "../lib/words";
+import MessageFile, { type FileWorld } from "./MessageFile";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
 import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
+import { Hit } from "./SearchResults";
 import { Item } from "./WhatHappened";
 
 const read = (file: string) =>
@@ -92,9 +95,77 @@ describe("an item of What happened (team_chats.md §7.7)", () => {
   });
 });
 
+describe("the file of a message (team_chats.md §7.15.8)", () => {
+  const world: FileWorld = { chatId: "c1", loader: new FileLoader("c1"), root: { current: null }, shown: true };
+  const html = (file: Partial<ChatFile>, media_name: string | null = "Offer.pdf") => {
+    const message: ChatMessage = {
+      id: "m1", sent_at: "2026-12-09T12:00:00Z", kind: "media", sender: "Arun", body: "", media_name, edited: false,
+    };
+    const whole: ChatFile = { id: "f1", state: "stored", kind: "document", mime: "application/pdf", size: 2048, ...file };
+    return renderToStaticMarkup(<MessageFile world={world} message={message} file={whole} />);
+  };
+
+  it("a photo is a box of one size, and no picture has the address of the route", () => {
+    const out = html({ kind: "image", mime: "image/jpeg" }, null);
+    expect(out).toContain("size-60");
+    expect(out).not.toContain("/api/team-chats");
+  });
+
+  it("a PDF is a link to a new tab, with its name and its size", () => {
+    const out = html({});
+    expect(out).toMatch(/^<span[^>]*><a\b/);
+    for (const part of [
+      'href="/api/team-chats/c1/files/f1/content"', 'target="_blank"', 'rel="noopener noreferrer"',
+      'aria-label="Open Offer.pdf in a new tab"', "Offer.pdf", "2 KB",
+    ]) expect(out).toContain(part);
+  });
+
+  it("each other type downloads, with a word for a file that has no name", () => {
+    const heic = html({ kind: "image", mime: "image/heic" }, null);
+    expect(heic).toContain('aria-label="Download Photo"');
+    expect(html({ mime: "application/msword" }, "Rates.doc")).toContain('aria-label="Download Rates.doc"');
+    expect(html({ kind: "video", mime: "video/mp4" }, null)).toContain('aria-label="Download Video"');
+    expect(heic).not.toContain("href=");
+  });
+
+  it("a file that did not come has its line, and no button", () => {
+    for (const state of ["too_large", "org_full", "failed"] as const) {
+      const out = html({ state, kind: null, mime: null, size: null });
+      expect(out).toContain("WhatsApp.");
+      expect(out).not.toMatch(/<(?:button|a)\b/);
+    }
+    const lost = { state: "failed", kind: null, mime: null, size: null } as const;
+    expect(html(lost, "Film.mp4")).toContain("Film.mp4: This file did not arrive.");
+    expect(html(lost, null)).toContain(">This file did not arrive.");
+  });
+
+  it("a search result names a file that has no caption, and shows a caption alone", () => {
+    const hit = (media_name: string | null, body: string) => {
+      const file: ChatFile = { id: "f1", state: "stored", kind: "image", mime: "image/jpeg", size: 9 };
+      const message: ChatMessage = {
+        id: "m1", sent_at: "2026-12-09T12:00:00Z", kind: "media", sender: "Arun", body, media_name, edited: false, file,
+      };
+      return renderToStaticMarkup(<Hit message={message} words="zz" onPick={() => {}} />);
+    };
+    expect(hit("Offer.pdf", "")).toContain(">Offer.pdf<");
+    expect(hit(null, "")).toContain(">Photo<");
+    expect(hit("Offer.pdf", "sign this")).toContain(">sign this<");
+    expect(hit("Offer.pdf", "sign this")).not.toContain("Offer.pdf");
+  });
+
+  it("a message with no file keeps its label, and a hidden tab loads no photo", () => {
+    expect(read("MessageThread.tsx")).toMatch(/\{file \? \(\s*<MessageFile[^>]*\/>\s*\) : view\.quiet \? \(/);
+    expect(read("GroupPane.tsx")).toContain('shown={!showResults && view === "messages"}');
+  });
+});
+
 describe("the tab What happened", () => {
   it("gives way to a link to a message", () => {
     expect(read("TeamChats.tsx")).toContain('const happened = messageId === null && query.get("view") === "happened";');
+  });
+
+  it("the tab Files gives way to it too", () => {
+    expect(read("TeamChats.tsx")).toContain('const inFiles = messageId === null && query.get("view") === "files";');
   });
 
   it("leaves the screen when the person may not read the group any more", () => {

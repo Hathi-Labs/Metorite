@@ -769,10 +769,17 @@ async def test_r8_a_new_stop_ends_a_run_that_reads_past_an_old_one(box, monkeypa
     assert got.calls == ["f0", "f1"]
 
 
+def _end_at_its_date(w: Any) -> None:
+    """The real end of an extend that read down to its date (EM-T6g)."""
+    [[since]] = h.rows(w.p, "SELECT import_since FROM email_accounts "
+                       "WHERE id = CAST(:a AS uuid)", a=w.aid)
+    h.seed(w.p, scheduler._HISTORY_DONE.text, id=w.aid, floor=since)
+
+
 async def test_r8_a_history_that_ended_at_its_date_is_read(box, monkeypatch) -> None:
     w = box
     _history(w)
-    h.seed(w.p, scheduler._HISTORY_DONE.text, id=w.aid)
+    _end_at_its_date(w)
     ids, _got = _files(w, monkeypatch, 2)
     await _go(w)
     assert _status(w, *ids) == ["done", "done"]
@@ -865,7 +872,7 @@ async def test_r8_a_removal_after_a_stop_keeps_the_mailbox_cut(box, monkeypatch,
     assert got.calls == [] and "ended=cut" in capsys.readouterr().out
     # A run that ended at its date is no Stop, and a removal below it is none.
     _reopen(w)
-    h.seed(w.p, scheduler._HISTORY_DONE.text, id=w.aid)
+    _end_at_its_date(w)
     _remove(40)
     await _go(w)
     assert _status(w, *ids) == ["done"]

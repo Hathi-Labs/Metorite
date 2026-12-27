@@ -9,14 +9,13 @@
 
 import type { ReactNode } from "react";
 
-import { providerLabel } from "../lib/providerLabel";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { EmptyState } from "@/components/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { statusAccent } from "@/lib/statusAccent";
 
-import { ASK_ADMIN_LINE, RECONNECT_LABEL, reconnectOffer } from "../lib/apiConnect";
+import { ASK_ADMIN_LINE, RECONNECT_LABEL, actOffer, rowAct, sourceName, type Chip } from "../lib/connectionActs";
 import { linkReconnectOffer } from "../lib/connectGuide";
 import { isLinkRow, linkStateLine } from "../lib/connectorLink";
 import { programName } from "../lib/connectorPairing";
@@ -29,7 +28,6 @@ import {
   TEST_STATE_COLOR,
   TEST_STATE_LABEL,
   actsAsLine,
-  approvalLine,
   errorMessage,
   healthLine,
   lastSyncLabel,
@@ -60,7 +58,7 @@ const KIND_ICON: Record<ConnectionKind, string> = {
  */
 /** The first word of a row subtitle. A computer that the program links reads as the program, not as "MCP" (LCJ-2c, task 5869). */
 export function subtitleProvider(row: Connection): string {
-  return isLinkRow(row) ? programName() : providerLabel(row.provider);
+  return isLinkRow(row) ? programName() : sourceName(row.provider);
 }
 
 /** What a row is, once per word. This app is not named in its own list (INT-SHAPE). */
@@ -109,6 +107,17 @@ export function HealthLine({ row, now }: { row: Connection; now?: number }) {
   );
 }
 
+/** The state chip of an API connection, from the one table (FLOW-3). */
+export function ActChip({ chip }: { chip: Chip }) {
+  const accent = statusAccent({ color: chip.color });
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${accent.chip}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${accent.dot}`} aria-hidden />
+      {chip.label}
+    </span>
+  );
+}
+
 export default function ConnectionList({
   rows,
   total,
@@ -125,6 +134,8 @@ export default function ConnectionList({
   guideOn = false,
   onLinkReconnect,
   onMcpReconnect,
+  numberToReconnect,
+  onNumberReconnect,
 }: {
   rows: Connection[];
   /** Rows before the filters. Zero means there are none at all. */
@@ -145,6 +156,10 @@ export default function ConnectionList({
   onLinkReconnect?: (row: Connection) => void;
   /** INT-SHAPE: open the sign-in of an MCP row that needs it again. */
   onMcpReconnect?: (row: Connection) => void;
+  /** WS-20 WA-C4b: the account id of a company WhatsApp number that this person may connect again. */
+  numberToReconnect?: (row: Connection) => string | null;
+  /** WS-20 WA-C4b: open the token dialog of that number. */
+  onNumberReconnect?: (row: Connection) => void;
   onClearFilters?: () => void;
   rowExtra?: (row: Connection) => ReactNode;
   footer?: ReactNode;
@@ -187,15 +202,15 @@ export default function ConnectionList({
         {rows.map((row) => {
           // LNK-4: a local connector row says its state in plain words.
           const linkLine = linkStateLine(row, now);
-          const approve = approvalLine(row);
-          const error = linkLine || approve ? "" : errorMessage(row.last_error) || testStateLine(row);
+          const act = rowAct(row);
+          const error = linkLine || act ? "" : errorMessage(row.last_error) || testStateLine(row);
           // IN-8c (D98): who an OAuth MCP connection acts as. React draws it
           // as text, so a name with markup in it stays text.
           const actsAs = actsAsLine(row);
           // INT-RECON: outside the row button, because a button holds no button.
           // LCJ-5: a link row that needs an admin offers the same act, through the guide dialog.
           const link = isLinkRow(row);
-          const offer = link ? linkReconnectOffer(row, canManage, guideOn) : reconnectOffer(row, canManage);
+          const offer = link ? linkReconnectOffer(row, canManage, guideOn) : actOffer(row, canManage);
           // A server with a stored key has no sign-in to repeat (`can_connect`).
           const mcpAgain =
             !link && row.kind === "mcp" && row.can_connect === true && row.status === "needs_reconnect" && canManage && onMcpReconnect !== undefined;
@@ -223,15 +238,19 @@ export default function ConnectionList({
                       {linkLine}
                     </span>
                   ) : null}
-                  {approve ? (
-                    <span className="block break-words text-xs text-muted-foreground" data-approve-again="">
-                      {approve}
+                  {act?.line ? (
+                    <span className="block break-words text-xs text-muted-foreground" data-act-line="">
+                      {act.line}
                     </span>
                   ) : null}
                   {error ? <span className="block break-words text-xs text-destructive">{error}</span> : null}
                   <HealthLine row={row} now={now} />
                 </span>
-                <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
+                {act?.chip ? (
+                  <ActChip chip={act.chip} />
+                ) : (
+                  <ConnectionState status={row.status} test={mcpTestState(row)} down={mcpDown(row)} />
+                )}
                 <span className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground sm:block">
                   {lastSyncLabel(row.last_sync_at, now)}
                 </span>
@@ -251,7 +270,7 @@ export default function ConnectionList({
                       disabled={reconnecting !== null}
                       onClick={() => (link ? onLinkReconnect?.(row) : onApiReconnect?.(row))}
                     >
-                      {RECONNECT_LABEL}
+                      {act?.label ?? RECONNECT_LABEL}
                     </Button>
                   ) : (
                     <p className="text-xs text-muted-foreground">{ASK_ADMIN_LINE}</p>
@@ -262,6 +281,13 @@ export default function ConnectionList({
                 <div className="px-4 pb-2.5 pl-11 pt-1" data-mcp-reconnect="">
                   <Button variant="primary" size="sm" icon="LogIn" onClick={() => onMcpReconnect?.(row)}>
                     Reconnect
+                  </Button>
+                </div>
+              ) : null}
+              {onNumberReconnect && numberToReconnect?.(row) ? (
+                <div className="px-4 pb-2.5 pl-11 pt-1" data-number-reconnect="">
+                  <Button variant="primary" size="sm" icon="RefreshCw" onClick={() => onNumberReconnect(row)}>
+                    {RECONNECT_LABEL}
                   </Button>
                 </div>
               ) : null}

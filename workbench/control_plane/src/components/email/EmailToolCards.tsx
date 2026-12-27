@@ -50,7 +50,7 @@ import { useContext, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import {
-  saveDraftText, sendDraft, deleteRule, listRules, updateRule,
+  replyWentOut, saveDraftText, sendDraft, SENT_DRAFT_STAYS, deleteRule, listRules, updateRule,
   fetchFullBody, updateEmail as patchEmail, updateEmailLabels, getEmail, listThread,
   deleteLearnedPattern, deleteRulePattern,
   type FullBodyResponse,
@@ -619,13 +619,23 @@ function CardHead({
 // and `emailCards.test.ts` holds each request by value. The browser twin is
 // `e2e/email-chat-cards.spec.ts`, which ran green on `main` first.
 
+/** The words for a reply that did not go, because one to the same mail went before. */
+export const REPLY_STOPPED =
+  "Not sent. A reply to this email went out before, and it still shows in Drafts. To send one more, press Save to Drafts, and send it from the Email app.";
+
 /** Send a draft reply: save the text as the draft, then send that draft.
- *  "saved" when the save named no draft id, so the draft stays in Drafts. */
-export async function sendDraftReply(accountId: string, messageId: string, body: string): Promise<"sent" | "saved"> {
+ *  "saved" when the save named no draft id, so the draft stays in Drafts.
+ *  "stays" when the reply went out and Drafts still shows it (task 6779).
+ *  "stopped" when a reply to this mail went out before in that way: nothing is saved
+ *  and nothing goes. */
+export async function sendDraftReply(
+  accountId: string, messageId: string, body: string,
+): Promise<"sent" | "saved" | "stays" | "stopped"> {
+  if (replyWentOut(messageId)) return "stopped";
   const res = await saveDraftText(accountId, messageId, body);
   if (!res?.id) return "saved";
-  await sendDraft(accountId, res.id);
-  return "sent";
+  const out = await sendDraft(accountId, res.id);
+  return out?.recorded === false ? "stays" : "sent";
 }
 
 /** Turn a rule on or off: read the account's rules, and write the whole
@@ -688,7 +698,7 @@ function DraftResultCard({
   const [body, setBody] = useState(initial);
   // A draft that the tool saved after a yes on its card starts saved
   // (EM-G11c1b), so its Save cannot make a second provider draft.
-  const [state, setState] = useState<"idle" | "saving" | "saved" | "sending" | "sent" | "error">(
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "sending" | "sent" | "stays" | "stopped" | "error">(
     () => draftCardStart(raw),
   );
 
@@ -720,7 +730,7 @@ function DraftResultCard({
     }
   };
 
-  const done = state === "saved" || state === "sent";
+  const done = state === "saved" || state === "sent" || state === "stays";
   const acting = state === "saving" || state === "sending";
 
   // The draft waits on the member until it is saved or sent, so it never
@@ -742,6 +752,11 @@ function DraftResultCard({
       <div className="flex flex-wrap items-center gap-2 mt-1.5">
         {state === "sent" ? (
           <Badge tone="success" icon="Send">Sent</Badge>
+        ) : state === "stays" ? (
+          <>
+            <Badge tone="success" icon="Send">Sent</Badge>
+            <span role="status" className="text-[11px] text-muted-foreground">{SENT_DRAFT_STAYS}</span>
+          </>
         ) : state === "saved" ? (
           <Badge tone="success" icon="CheckCircle2">Saved to Drafts</Badge>
         ) : (
@@ -773,6 +788,9 @@ function DraftResultCard({
         )}
         {state === "error" && (
           <span className="text-[10px] text-destructive">Something went wrong.</span>
+        )}
+        {state === "stopped" && (
+          <span role="alert" className="text-[11px] text-destructive">{REPLY_STOPPED}</span>
         )}
         {!targetId && (
           <span className="text-[10px] text-muted-foreground">Open the email to enable saving.</span>

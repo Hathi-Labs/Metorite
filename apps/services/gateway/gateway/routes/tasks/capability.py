@@ -24,8 +24,9 @@ import hashlib
 from typing import Any
 
 from acb_auth import UserContext, get_current_user
-from acb_common import get_logger
+from acb_common import bind_run_context, get_logger, get_run_context, run_context_scope
 from fastapi import Depends
+from gateway.kb_index import embed as embed_door
 from gateway.routes.tasks.core import _tenant_session, require_people_write, router
 from sqlalchemy import text
 
@@ -35,6 +36,10 @@ _log = get_logger("gateway.tasks.capability")
 # role + skills + the summary head. Keeps the embed request small.
 _MAX_CHARS = 4000
 
+#: Seconds that the vector of a QUESTION may take. A person waits for it, and
+#: word matching is the answer after it.
+_QUERY_TIMEOUT_S = 2.0
+
 
 def _semantic_enabled() -> bool:
     try:
@@ -42,14 +47,6 @@ def _semantic_enabled() -> bool:
         return bool(get_settings().task_semantic_match_enabled)
     except Exception:
         return False
-
-
-def _embedding_model() -> str:
-    try:
-        from acb_common import get_settings
-        return get_settings().email_embedding_model  # one embedder for the app
-    except Exception:
-        return "text-embedding-3-small"
 
 
 def capability_text(p: dict[str, Any]) -> str:
@@ -77,30 +74,32 @@ def _hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
 
 
-async def _embed(texts: list[str]) -> list[list[float]] | None:
-    """Embed a batch through the LiteLLM gateway (same /v1/embeddings path the
-    email embeddings + mem0 use — no OPENAI_API_KEY needed). None on any failure
-    so every caller degrades to keyword matching."""
+async def _embed(
+    texts: list[str], *, app: str = "people", timeout: float = embed_door.TIMEOUT_S,
+) -> list[list[float]] | None:
+    """One vector for each text, or ``None``, so each caller keeps word matching.
+
+    PLN-6c (task 6801). It calls the embed door, which asks the AI Router in
+    process as the member of the run. The old call went to the gateway's own
+    ``/v1/embeddings`` with the LLM key, and that route refuses the key with 401.
+    The door checks the size (1536) and refuses a zero vector. A box with no
+    Router gets ``None`` too.
+
+    ``app`` is the app that the usage row names when the run binds none. With no
+    name, the door reports Knowledge.
+    """
     if not texts:
         return None
-    try:
-        import litellm  # noqa: PLC0415
-        from acb_common.settings import get_settings as _gs  # noqa: PLC0415
-        litellm.drop_params = True
-        settings = _gs()
-        resp = await litellm.aembedding(
-            model=_embedding_model(),
-            input=texts,
-            api_base=settings.litellm_base_url.rstrip("/") + "/v1",
-            api_key=settings.litellm_master_key,
-            custom_llm_provider="openai",
-        )
-        data = resp["data"] if isinstance(resp, dict) else resp.data
-        return [d["embedding"] if isinstance(d, dict) else d.embedding
-                for d in data]
-    except Exception as exc:  # noqa: BLE001
-        _log.warning("tasks.capability.embed_failed", error=str(exc)[:160])
+    with run_context_scope():
+        bound = get_run_context()
+        if not (bound.get("app") or bound.get("source")):
+            bind_run_context(app=app)
+        vectors = await embed_door.embed(texts, timeout=timeout)
+    got = [v for v in vectors if v is not None]
+    if len(got) != len(texts):
+        _log.warning("tasks.capability.embed_failed", asked=len(texts), got=len(got))
         return None
+    return got
 
 
 def _vec_literal(vec: list[float]) -> str:
@@ -193,15 +192,19 @@ async def embed_pending_people(db: Any, *, batch: int = 64) -> int:
     return embedded
 
 
-async def semantic_scores(db: Any, task_text: str) -> dict[str, float]:
+async def semantic_scores(
+    db: Any, task_text: str, *, app: str = "tasks",
+) -> dict[str, float]:
     """Cosine similarity of a task against every active person with an embedding.
     Returns {lowercased_name: score in [0,1]} — empty when the flag is off, the
     task text is empty, nobody is embedded, or the embed fails (→ caller keeps
-    the keyword order). Names are the join key the clarify people-briefs use."""
+    the keyword order). Names are the join key the clarify people-briefs use.
+    ``app`` names the caller in the usage report."""
     if not _semantic_enabled() or not (task_text or "").strip():
         return {}
     try:
-        vecs = await _embed([task_text.strip()[:_MAX_CHARS]])
+        vecs = await _embed(
+            [task_text.strip()[:_MAX_CHARS]], app=app, timeout=_QUERY_TIMEOUT_S)
         if not vecs:
             return {}
         rows = (await db.execute(text(

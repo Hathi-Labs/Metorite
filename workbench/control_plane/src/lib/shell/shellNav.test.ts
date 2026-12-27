@@ -11,6 +11,7 @@ import {
   ASSISTANT_LINK,
   CHANGE_LAYOUT_ITEM,
   MY_ACCESS,
+  GET_STARTED_ITEM,
   TAKE_TOUR_ITEM,
   TEAM_GROUPS,
   HOME_PANE,
@@ -299,6 +300,21 @@ describe("accountMenu: the account, You, Settings and sign-out, from one list", 
     // An admin gets the same row as a member: it is for every member.
     const admin = accountMenu(visibleSections(ALL, true), { layout: true, switcher: false, others: 0, tour: true });
     expect(admin.flatMap((x) => x.items)).toContainEqual(TAKE_TOUR_ITEM);
+  });
+
+  it("HLP-1: Help holds Get started and the tour, only while My Day draws the card", () => {
+    const opts = { layout: true, switcher: false, others: 0 };
+    const on = rows(accountMenu(member, { ...opts, tour: true, getStarted: true }));
+    expect(on.find(([id]) => id === "help")).toEqual(["help", ["get-started", "take-tour"]]);
+    expect(on.find(([id]) => id === "settings")![1]).not.toContain("take-tour");
+    expect(rows(accountMenu(member, { ...opts, getStarted: true })).find(([id]) => id === "help")).toEqual(["help", ["get-started"]]);
+    // Off: no group, and the tour stays where it was.
+    const off = accountMenu(member, { ...opts, tour: true });
+    expect(off.map((g) => g.id)).not.toContain("help");
+    expect(off.flatMap((g) => g.items)).not.toContainEqual(GET_STARTED_ITEM);
+    expect(rows(off).find(([id]) => id === "settings")![1]).toContain("take-tour");
+    // A person with no organization has no My Day.
+    expect(accountMenu(member, { ...opts, pages: false, getStarted: true }).map((g) => g.id)).not.toContain("help");
   });
 
   it("with no sections (the shell nav off, or an unresolved viewer): no You, and Settings is the colour mode", () => {

@@ -6,7 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { scrubEnv } from './safety.mjs';
 
 const WIN = process.platform === 'win32';
@@ -72,4 +72,23 @@ export function runShort(program, args, timeoutMs = 15000) {
   } catch {
     return { ok: false, code: -1, stdout: '' };
   }
+}
+
+/**
+ * The same as `runShort`, and the caller goes on while it runs. Returns the
+ * stdout, or '' after a failure. It never throws.
+ * @param {string} program @param {string[]} args @param {number} [timeoutMs] @returns {Promise<string>}
+ */
+export function runShortLater(program, args, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    try {
+      const { command, prefix } = launchable(program);
+      const p = spawn(command, [...prefix, ...args], { timeout: timeoutMs, windowsHide: true, shell: false, env: scrubEnv(process.env), stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = '';
+      p.stdout.on('data', (d) => { if (out.length < 1024 * 1024) out += d; });
+      p.on('error', () => resolve(''));
+      // A child of the program can hold the pipe open after the program ended.
+      p.on('exit', () => setTimeout(() => { p.stdout.destroy(); resolve(out); }, 200));
+    } catch { resolve(''); }
+  });
 }

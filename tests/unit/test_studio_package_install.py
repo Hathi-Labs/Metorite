@@ -68,6 +68,7 @@ from fastapi.testclient import TestClient
 from gateway.package_host import store as host_store
 from gateway.package_host import studio_app
 from gateway.routes.studio import actions, packages
+from gateway.studio import objects_store
 from gateway.studio import packages_store as store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +119,10 @@ class _World:
         self.self_calls: list[dict[str, Any]] = []
 
 
+async def _no_objects(db: Any, package_id: str) -> list[Any]:
+    return []  # no field has a level
+
+
 def _self_fakes(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """STU-CF-1a: the files hash read of the consent, and the self move."""
 
@@ -143,6 +148,11 @@ def _self_fakes(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(store, "version_files_sha256", version_files_sha256)
     monkeypatch.setattr(store, "self_approve_for_org", self_approve_for_org)
+
+
+async def _no_levels(_db: Any, _member: str, _pid: str, _version: int) -> dict[str, Any]:
+    """No app of this file has a level. ``test_studio_package_routes_r8.py`` reads the real ones."""
+    return {}
 
 
 @pytest.fixture
@@ -176,8 +186,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             review_status=w.review)
 
     async def install_at_scope(db: Any, *, app_id: str, scope_kind: str,
-                               scope_subject: str) -> Any:
-        w.calls.append("at_scope")
+                               scope_subject: str, lock: bool = True) -> Any:
+        # The read before the lock (SHARE-2c-2c) writes nothing and decides nothing.
+        w.calls += ["at_scope"] * lock
         if w.installed is None:
             return None
         return host_store.Install(
@@ -215,6 +226,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.audits.append(kw)
 
     monkeypatch.setattr(packages, "_tenant_session", session)
+    monkeypatch.setattr(objects_store, "list_objects", _no_objects)
     monkeypatch.setattr(packages, "record_app_audit_in", audit_in)
     monkeypatch.setattr(store, "get_package", get_package)
     monkeypatch.setattr(store, "lock_for_install", lock_for_install)
@@ -223,6 +235,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     _self_fakes(w, monkeypatch)
     monkeypatch.setattr(host_store, "group_exists", group_exists)
     monkeypatch.setattr(host_store, "install_at_scope", install_at_scope)
+    monkeypatch.setattr(store, "declared_levels", _no_levels)
     monkeypatch.setattr(host_store, "read_run_as", read_run_as)
     monkeypatch.setattr(studio_app, "keep_scope_install", keep)
     monkeypatch.setattr(get_settings(), "studio_orgs", "*")
@@ -697,7 +710,7 @@ def test_the_consent_read_answers_the_consent_the_hash_and_the_run_as(world: _Wo
         "scope_kind": "org", "scope": "org", "version": 3, "installed_version": 2,
         "consent": consent(WIDER, run_as="sam@pkg8b.test"),
         "consent_hash": consent_hash(WIDER), "widens": widens(LIVE, WIDER),
-        "files_sha256": None}
+        "files_sha256": None, "apps": {}}
     assert world.audits == []
 
 

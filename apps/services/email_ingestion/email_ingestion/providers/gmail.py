@@ -2689,8 +2689,11 @@ class GmailProvider(BaseEmailProvider):
     IMPORT_MAX_PAGES = 5000
     #: The mail that one cycle reads before it gives the mailbox lock back
     #: (EM-G4b-f3). At the paced rate this is about 5 minutes. A read stops at
-    #: its next page or label after that, so a cycle stays under
-    #: ``SYNC_LOCK_WAIT_SECS``. The next cycle goes on from there.
+    #: its next page or label after that, so a cycle normally stays under
+    #: ``SYNC_LOCK_WAIT_SECS``. The next cycle goes on from there. ⚠️ An import
+    #: share goes on past this cap while its reached point has not moved
+    #: (``import_window.share_moved``, WS-17 EM-T6g). With thousands of mails
+    #: in one second, such a cycle can hold the lock for longer.
     IMPORT_CYCLE_MAILS = 400
     #: The import reads all mail back to the floor, so the deep sync of a
     #: member act reconciles the deletions from it (WS-17 EM-G5b item 7).
@@ -3402,6 +3405,28 @@ class GmailProvider(BaseEmailProvider):
                 if _transient(exc):
                     raise
                 return None
+
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """See the base. One read with ``format=minimal``, so no body comes
+        back. None only for a 404 that says ``notFound``, as in
+        :meth:`message_gone`. A label id with no name could be a label that the
+        member just made, so it reads the label list again. When the id stays
+        unknown, this raises."""
+        if not _GMAIL_MESSAGE_ID.fullmatch(provider_message_id or ""):
+            raise ValueError("the read takes a Gmail message id only")
+        await self._label_name_id_map()
+        client = await self._get_client()
+        resp = await client.get(f"/users/me/messages/{provider_message_id}",
+                                params={"format": "minimal"})
+        if resp.status_code == 404 and _says_not_found(resp):
+            return None
+        resp.raise_for_status()
+        raw = resp.json()
+        ids = raw.get("labelIds") or []
+        await self._learn_new_labels(raw)
+        if self._unknown_label_ids(ids):
+            raise LookupError("a label of the message has no name")
+        return {name for i in ids if (name := self.label_name(i))}
 
     async def message_gone(self, provider_message_id: str) -> bool:
         """True when Gmail deleted the message *provider_message_id* (WS-17

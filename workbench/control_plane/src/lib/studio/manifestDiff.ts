@@ -11,10 +11,12 @@
  * characters, loses « and », and stops at 36 characters (the rule of the chat card names).
  */
 import { stableJson } from "./dataDoor";
+import { chatOpenedOf, closedOf, EVERY, type Levels, MORE, moreRolesOf, openedOf, packageLevels, rankOf, readersOf } from "./packageLevels";
 
 export type ChangeKind =
   | "app-name" | "app-purpose"
-  | "object-add" | "object-remove" | "object-label" | "object-rules"
+  | "reveal-add" | "chat-add" | "more-roles" | "level-down" | "object-closes"
+  | "object-add" | "object-remove" | "object-label" | "object-rules" | "object-access"
   | "field-add" | "field-remove" | "field-label" | "field-type" | "field-required" | "field-optional"
   | "field-options" | "field-other"
   | "view-add" | "view-remove" | "view-title" | "view-object" | "view-block" | "view-other"
@@ -22,6 +24,7 @@ export type ChangeKind =
   | "page-add" | "page-remove" | "page-other"
   | "workflow-add" | "workflow-remove" | "workflow-other"
   | "order" | "other-parts"
+  | "export-add" | "export-remove" | "copy-add" | "copy-remove"
   | "part";
 
 export interface Change {
@@ -35,17 +38,21 @@ export interface Change {
   to?: string;
   /** The record actions that one line folds: list, get, create, update, delete. */
   verbs?: string[];
+  /** The fields that one line of an export names. */
+  fields?: string[];
 }
 
 export const MAX_NAME = 36;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀]/gu;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}­͏ᅟᅠㅤﾠ⠀\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]/gu;
 
-/** A name for a line: no hidden characters, no « or », one line, at most 36 characters. */
-export function cleanName(raw: unknown): string {
+/** A name for a line: no hidden characters, no « or », one line, at most 36 characters. One parameter: callers map it. */
+export const cleanName = (raw: unknown): string => cutName(raw, MAX_NAME);
+
+function cutName(raw: unknown, max: number): string {
   const text = typeof raw === "string" ? raw : typeof raw === "number" ? String(raw) : "";
   const flat = text.replace(/\s+/g, " ").replace(HIDDEN, "").replace(/[«»]/g, "").trim();
   const chars = [...flat];
-  return chars.length > MAX_NAME ? `${chars.slice(0, MAX_NAME - 1).join("")}…` : flat;
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : flat;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -63,12 +70,24 @@ function byKey(items: Record<string, unknown>[], key: string): Map<string, Recor
   return out;
 }
 
-/** What shows for a record or a field: its label, else its key. */
-const shown = (item: Record<string, unknown>, key: string): string => cleanName(str(item.label) || str(item[key]));
+/** What shows for a record or a field: its label, else its key. A label of hidden characters is no label. */
+const shown = (item: Record<string, unknown>, key: string): string => cleanName(item.label) || cleanName(item[key]);
+
+/**
+ * {@link shown}, with the full key after it when another item of `items` shows the same label or has that label as its
+ * key. So the owner can tell the two apart in a line that opens data.
+ */
+function told(items: Record<string, unknown>[], item: Record<string, unknown>, key: string): string {
+  const word = shown(item, key);
+  const full = cutName(item[key], 99);
+  const same = (w: string) => w.toLowerCase() === word.toLowerCase();
+  const twin = items.some((o) => str(o[key]) !== str(item[key]) && (same(shown(o, key)) || same(cleanName(o[key]))));
+  return twin && word !== full ? `${word} (${full})` : word;
+}
 const viewShown = (v: Record<string, unknown>): string => cleanName(str(v.title) || str(v.id));
 const actionShown = (a: Record<string, unknown>): string => cleanName(str(a.title) || str(a.id));
 
-const HANDLED = new Set(["studio", "kind", "id", "name", "purpose", "objects", "actions", "views", "pages", "workflows"]);
+const HANDLED = new Set(["studio", "kind", "id", "name", "purpose", "objects", "actions", "views", "pages", "workflows", "exports"]);
 const PART_WORDS: Record<string, string> = {
   connections: "connections", team: "team", skill: "skill of the app", shell: "shell settings",
   contributes: "contributions", extends: "base app", slots: "slots", needs: "needs", overrides: "overrides", nav: "rail",
@@ -121,6 +140,82 @@ function diffFields(out: Change[], obj: string, before: unknown, after: unknown)
   });
 }
 
+/**
+ * SHARE-2c-2. What a publish opens: each new right to a sensitive field, and each level that goes down. The twin of
+ * `raw_opened` of `studio_sensitivity.py`. It compares the rights and not the text of the grants, so a record type that
+ * loses its `access` and a `hide` that goes show too. The lines come first, so no cut hides one.
+ */
+function diffOpened(before: unknown, after: unknown, stored?: Levels): Change[] {
+  const was = packageLevels(before, stored);
+  const now = packageLevels(after, was);
+  const could = readersOf(before, was);
+  const can = readersOf(after, now);
+  const chat = chatOpenedOf(before, was, after, now);
+  // No single line can name a member who reads a computed field only with two roles together.
+  const more: Change[] = moreRolesOf(before, was, after, now).size > 0 ? [{ kind: "more-roles", name: "" }] : [];
+  // A loss too (SHARE-2c-2c): a member with no role no longer sees the records of an open record type that closes.
+  const byName = byKey(list(after), "name");
+  for (const name of closedOf(before, was, after, now)) more.push({ kind: "object-closes", name: shown(byName.get(name)!, "name") });
+  return [...byKey(list(after), "name")].flatMap(([name, o]) => {
+    const fields = byKey(list(o.fields), "key");
+    const word = (k: string) => shown(fields.get(k) ?? { key: k }, "key");
+    const reveals = openedOf(could.get(name) ?? [], can.get(name) ?? [])
+      .map((p): Change => ({ kind: "reveal-add", name: word(p.key), in: shown(o, "name"), ...(p.role === EVERY ? {} : { to: cleanName(p.role) }) }));
+    const lower = Object.entries(now[name]).filter(([k, level]) => rankOf(level) < rankOf(was[name]?.[k]))
+      .map(([k, level]): Change => ({ kind: "level-down", name: word(k), in: shown(o, "name"), from: was[name][k], to: level }));
+    // Task 6886. The role read the field in the app before. Now its AI chat reads it too.
+    const chats = (chat.get(name) ?? [])
+      .map((p): Change => ({ kind: "chat-add", name: word(p.key), in: shown(o, "name"), ...(p.role === MORE ? {} : { to: cleanName(p.role) }) }));
+    return [...reveals, ...lower, ...chats];
+  }).concat(more);
+}
+
+/** The part line of an export that changed in another way than its fields. */
+const EXPORT_PART = "list of what other apps can read";
+
+/**
+ * BRAIN-9d. What the app gives to other apps: one line for each record type, with each field that comes or goes, and one
+ * for the fields that they can keep a copy of (`copy: true`, BRAIN-9c). These
+ * lines stand with the ones of `diffOpened`, before the rest, and no cut hides a new one (`OPENS`). The twin on an install is
+ * `_export_lines` of `studio_consent.py`.
+ */
+function diffExports(before: Record<string, unknown> | null, after: Record<string, unknown>): Change[] {
+  const given = (m: Record<string, unknown> | null, copy = false) => {
+    const out = new Map<string, Set<string>>();
+    for (const e of list(m?.exports)) {
+      if (copy && e.copy !== true) continue;
+      const held = out.get(str(e.object)) ?? new Set<string>();
+      for (const k of Array.isArray(e.fields) ? e.fields : []) held.add(str(k));
+      out.set(str(e.object), held);
+    }
+    return out;
+  };
+  const was = given(before);
+  const now = given(after);
+  /** A line for the fields of `one` that `other` does not hold, with the labels of `m`. */
+  const lines = (kind: "export-add" | "export-remove" | "copy-add" | "copy-remove", one: typeof was, other: typeof was, m: Record<string, unknown> | null): Change[] =>
+    [...one].flatMap(([object, keys]) => {
+      const fresh = [...keys].filter((k) => !other.get(object)?.has(k));
+      if (fresh.length === 0) return [];
+      const objects = list(m?.objects);
+      const o = byKey(objects, "name").get(object) ?? { name: object };
+      const fields = list(o.fields);
+      const held = byKey(fields, "key");
+      return [{ kind, name: told(objects, o, "name"), fields: fresh.map((k) => told(fields, held.get(k) ?? { key: k }, "key")) }];
+    });
+  const kept = given(before, true);
+  const keeps = given(after, true);
+  /** The copy that ends for a field that other apps still read. For a field that goes, `export-remove` says it. */
+  const ends = new Map([...kept].map(([o, keys]) => [o, new Set([...keys].filter((k) => now.get(o)?.has(k)))] as const));
+  const out = [...lines("export-add", now, was, after), ...lines("copy-add", keeps, kept, after),
+    ...lines("export-remove", was, now, before), ...lines("copy-remove", ends, keeps, before)];
+  // Another property of an export that both hold.
+  const rest = (m: Record<string, unknown> | null, held: typeof was) =>
+    list(m?.exports).filter((e) => held.has(str(e.object))).map((e) => ({ ...e, fields: 0, copy: e.copy === true ? undefined : e.copy }));
+  if (before && !same(rest(before, now), rest(after, was))) out.push({ kind: "part", name: EXPORT_PART });
+  return out;
+}
+
 function diffObjects(out: Change[], before: unknown, after: unknown): void {
   compareKeyed(list(before), list(after), "name", {
     add: (o) => out.push({ kind: "object-add", name: shown(o, "name") }),
@@ -131,6 +226,7 @@ function diffObjects(out: Change[], before: unknown, after: unknown): void {
       diffFields(out, name, b.fields, a.fields);
       if (reordered(b.fields, a.fields, "key")) out.push({ kind: "order", name: `the fields of ${q(name)}` });
       if (!same(b.rules, a.rules)) out.push({ kind: "object-rules", name });
+      if (!same(b.access, a.access)) out.push({ kind: "object-access", name });
     },
   });
 }
@@ -202,11 +298,16 @@ function diffSimple(out: Change[], before: unknown, after: unknown, key: "page" 
   });
 }
 
-/** The changes from `before` to `after`. `before` null is a first version: every record, view and action is an add. */
-export function diffManifests(before: unknown, after: unknown): Change[] {
+/**
+ * The changes from `before` to `after`. `before` null is a first version: every record, view and action is an add.
+ * `levels` holds the stored field levels of `before`, because a manifest can leave out a level that the server keeps.
+ */
+export function diffManifests(before: unknown, after: unknown, levels?: Levels): Change[] {
   const out: Change[] = [];
   const a = isObject(after) ? after : {};
   const b = isObject(before) ? before : null;
+  out.push(...diffOpened(b?.objects, a.objects, levels));
+  out.push(...diffExports(b, a));
   if (!b) {
     for (const o of list(a.objects)) out.push({ kind: "object-add", name: shown(o, "name") });
     for (const v of list(a.views)) out.push({ kind: "view-add", name: viewShown(v) });
@@ -234,6 +335,11 @@ export function diffManifests(before: unknown, after: unknown): Change[] {
 }
 
 const q = (s: string) => `«${s}»`;
+/** `MORE_ROLES` of `studio_sensitivity.py` as an item of the list: a new right that only two roles together give. */
+export const MORE_ROLES = "a member with more than one role can read more";
+
+/** The words of `NO_ROLE_LOSES` of `studio_sensitivity.py`, after the name of a record type that closes. */
+export const NO_ROLE_LOSES = "a person with no role for it no longer sees its records";
 
 /** One change as a plain line, with no capital and no full stop. */
 export function changeLine(c: Change, first = false): string {
@@ -242,10 +348,17 @@ export function changeLine(c: Change, first = false): string {
   switch (c.kind) {
     case "app-name": return `renames the app from ${q(c.from ?? "")} to ${q(c.to ?? "")}`;
     case "app-purpose": return "changes the purpose of the app";
+    case "reveal-add": return c.to === undefined ? `lets every member who reaches the app read the sensitive field ${n}${inn}`
+      : `lets the role ${q(c.to)} read the sensitive field ${n}${inn}`;
+    case "chat-add": return `lets ${c.to === undefined ? "a member with more than one role" : `the role ${q(c.to)}`} read the sensitive field ${n}${inn} in the AI chat too`;
+    case "more-roles": return MORE_ROLES;
+    case "object-closes": return `closes ${n}: ${NO_ROLE_LOSES}`;
+    case "level-down": return `protects ${n}${inn} less: it goes from ${c.from} to ${c.to}`;
     case "object-add": return first ? `makes the record type ${n}` : `adds the record type ${n}`;
     case "object-remove": return `removes the record type ${n}`;
     case "object-label": return `renames the record type ${q(c.from ?? "")} to ${q(c.to ?? "")}`;
     case "object-rules": return `changes the rules of ${n}`;
+    case "object-access": return `changes who can see ${n}`;
     case "field-add": return `adds the field ${n} to ${q(c.in ?? "")}`;
     case "field-remove": return `removes the field ${n} from ${q(c.in ?? "")}`;
     case "field-label": return `renames the field ${q(c.from ?? "")} to ${q(c.to ?? "")}${inn}`;
@@ -273,13 +386,27 @@ export function changeLine(c: Change, first = false): string {
     case "record-actions-remove": return `removes the record actions of ${n} (${(c.verbs ?? []).map((v) => VERB_WORDS[v] ?? v).join(", ")})`;
     case "order": return `changes the order of ${c.name}`;
     case "other-parts": return "changes other parts of the app";
+    case "export-add": return `lets other apps read ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
+    case "export-remove": return `stops other apps from reading ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
+    case "copy-add": return `lets other apps keep a copy of ${(c.fields ?? []).map(q).join(", ")} in ${n}`;
+    case "copy-remove": return `stops new copies of ${(c.fields ?? []).map(q).join(", ")} in ${n} by other apps`;
     case "part": return `changes the ${c.name}`;
   }
 }
 
-/** At most `limit` lines, then "and N more changes". `first` words a first version ("makes ..."). */
+/** The changes that can let somebody read more. {@link shownCount} hides none of them. Add each new kind that opens data. */
+const OPENS: ReadonlySet<ChangeKind> = new Set<ChangeKind>(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"]);
+
+/** How many changes `diffLines` shows: `limit`, or more when a change that opens data stands after it. */
+export const shownCount = (changes: Change[], limit: number): number =>
+  Math.min(changes.length, changes.reduce((n, c, i) => (OPENS.has(c.kind) ? Math.max(n, i + 1) : n), limit));
+
+/**
+ * At most `limit` lines, then "and N more changes". Each change that opens data shows, past `limit` too. `first` words a
+ * first version ("makes ...").
+ */
 export function diffLines(changes: Change[], limit = 12, first = false): string[] {
-  const lines = changes.slice(0, limit).map((c) => changeLine(c, first));
+  const lines = changes.slice(0, shownCount(changes, limit)).map((c) => changeLine(c, first));
   const more = changes.length - lines.length;
   if (more > 0) lines.push(`and ${more} more change${more === 1 ? "" : "s"}`);
   return lines;

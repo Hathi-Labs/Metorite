@@ -528,6 +528,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "group_memberships": 2,
         # TC-2a: her one named read of a team chat. The chat stays.
         "team_chat_readers": 1,
+        # FO-77: the fake holds no matched phone of the member.
+        "team_chat_matches": 0,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,
@@ -1011,7 +1013,7 @@ def test_the_private_saved_views_go_and_the_shared_ones_stay() -> None:
 
 _STUDIO_OBJECT_TABLES = frozenset({
     "studio_objects", "studio_object_fields", "studio_records", "studio_record_hot",
-    "studio_record_changes"})
+    "studio_record_changes", "studio_record_vectors"})
 
 
 def test_the_records_of_studio_objects_stay() -> None:

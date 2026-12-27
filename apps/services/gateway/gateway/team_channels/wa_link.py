@@ -42,9 +42,10 @@ from typing import Any
 from acb_common import get_logger
 from sqlalchemy import text
 
-from gateway.team_channels import store
+from gateway.team_channels import files, store
 from gateway.team_channels.store import (
     _BOUND_ORG,
+    TeamChannel,
     TeamChannelError,
     _channel_uuid,
     _execute,
@@ -227,7 +228,46 @@ SELECT 1
    AND device_jid = :device
 """
 
+_IS_LINKED_SQL = f"""
+SELECT 1
+  FROM team_chat_wa_links
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND unlinked_at IS NULL
+"""
+_PAUSE_ANSWERS_SQL = f"""
+UPDATE team_chat_wa_devices
+   SET answers_paused_at = CASE WHEN CAST(:paused AS boolean) THEN now() END
+ WHERE organization_id = {_BOUND_ORG}
+   AND (answers_paused_at IS NOT NULL) <> CAST(:paused AS boolean)
+RETURNING id
+"""
+
 #: The channel of an open link, when the channel is active.
+#: The time of an ask is always after the last one, also when the clock steps back.
+_PEOPLE_ASK_SQL = f"""
+SELECT l.group_jid,
+       GREATEST(clock_timestamp(), l.linked_at,
+                l.people_asked_at + interval '1 microsecond') AS at
+  FROM team_chat_wa_links l
+  JOIN team_channels c
+    ON c.organization_id = l.organization_id
+   AND c.id = l.channel_id
+ WHERE l.organization_id = {_BOUND_ORG}
+   AND l.channel_id = CAST(:cid AS uuid)
+   AND l.unlinked_at IS NULL
+   AND c.state = 'active'
+"""
+_PEOPLE_HEARD_SQL = f"""
+UPDATE team_chat_wa_links
+   SET people_asked_at = :at, people_whole = :whole
+ WHERE organization_id = {_BOUND_ORG}
+   AND channel_id = CAST(:cid AS uuid)
+   AND unlinked_at IS NULL
+   AND linked_at <= :at
+   AND (people_asked_at IS NULL OR people_asked_at < :at)
+RETURNING id
+"""
 _LINKED_SQL = f"""
 SELECT l.channel_id::text
   FROM team_chat_wa_links l
@@ -238,6 +278,11 @@ SELECT l.channel_id::text
    AND l.unlinked_at IS NULL
    AND c.state = 'active'
 """
+
+#: The channel and the open link of one group (FILES-1a, §7.15.3).
+_OPEN_LINK_SQL = _LINKED_SQL.replace(
+    "SELECT l.channel_id::text", "SELECT l.channel_id::text, l.id::text", 1
+) + " AND l.group_jid = :jid"
 
 _WAL_OF_ORG = f"'{store.WAL_PREFIX}' || {_BOUND_ORG}::text || ':'"
 _KEPT_SQL = f"""
@@ -268,7 +313,7 @@ UPDATE team_chat_wa_links
  WHERE organization_id = {_BOUND_ORG}
    AND group_jid = :jid
    AND unlinked_at IS NULL
-RETURNING id
+RETURNING channel_id::text
 """
 
 _OPEN_GAPS_SQL = f"""
@@ -399,11 +444,13 @@ async def apply_event(db: Any, device: str, event: str, name: str | None = None)
     return changed is not None
 
 
-async def device_is(db: Any, device: str) -> bool:
-    """True when *device* is the JID of the device row of the bound org."""
+async def device_is(db: Any, device: str, *, lock: bool = False) -> bool:
+    """True when *device* is the JID of the device row of the bound org. With
+    *lock*, a Disconnect waits for the end of this transaction."""
     if not isinstance(device, str) or not device or len(device) > _MAX_DEVICE:
         return False
-    return (await db.execute(text(_DEVICE_IS_SQL), {"device": device})).first() is not None
+    sql = _DEVICE_IS_SQL + (" FOR SHARE" if lock else "")
+    return (await db.execute(text(sql), {"device": device})).first() is not None
 
 
 async def touch(db: Any, device: str) -> None:
@@ -414,7 +461,10 @@ async def touch(db: Any, device: str) -> None:
 async def set_disconnected(db: Any) -> bool:
     """Disconnect the device of the bound org: the state reads
     ``disconnected``, and the row forgets the JID. So no message of the old
-    device comes in after it. The history stays. True when a row changed."""
+    device comes in after it. The history stays. True when a row changed.
+
+    The caller deletes the files of the groups after the COMMIT of this one,
+    in a new transaction (``files.drop_all``, §7.15.4)."""
     return (await _execute(db, _DISCONNECT_SQL, {})).first() is not None
 
 
@@ -447,6 +497,17 @@ async def linked_channel(db: Any, jid: str) -> str | None:
         return None
     row = (await db.execute(text(_LINKED_SQL + " AND l.group_jid = :jid"), {"jid": jid})).first()
     return str(row[0]) if row is not None else None
+
+
+async def open_link(db: Any, jid: str, *, lock: bool = False) -> tuple[str, str] | None:
+    """The active channel and the id of the open link of the group *jid*, or
+    None. With *lock*, an unlink waits for the end of this transaction. The
+    caller then holds the lock of the channel already (``ingest.lock_open``)."""
+    if not isinstance(jid, str) or not jid:
+        return None
+    sql = _OPEN_LINK_SQL + (" FOR SHARE OF l" if lock else "")
+    row = (await db.execute(text(sql), {"jid": jid})).first()
+    return (str(row[0]), str(row[1])) if row is not None else None
 
 
 async def linked_groups(db: Any) -> set[str]:
@@ -519,11 +580,65 @@ async def link_group(
                   joined=joined, readers=len(names))
 
 
+async def is_linked(db: Any, channel: TeamChannel) -> bool | None:
+    """True for a WhatsApp group with an open link. None for a group of Team chats
+    with no open link: a link that ended, or a file that a person imported. Such a
+    channel has no way out. False for each other channel."""
+    if channel.kind != "whatsapp_group":
+        return False
+    if (await db.execute(text(_IS_LINKED_SQL), {"cid": channel.id})).first() is not None:
+        return True
+    ours = str(channel.provider_id or "").startswith((store.WAL_PREFIX, store.IMPORT_PREFIX))
+    return None if ours else False
+
+
+async def device_phone(db: Any) -> str | None:
+    """The digits of the number of the org, from the JID of its device."""
+    row = await _row(db)
+    raw = str((row["device_jid"] if row is not None else "") or "")
+    user, _, server = raw.partition("@")
+    digits = user.partition(":")[0]
+    return digits if server == "s.whatsapp.net" and digits.isdigit() else None
+
+
+async def set_answers_paused(db: Any, *, paused: bool) -> bool:
+    """Pause the answers of Mira in each group of the org, or end the pause
+    (FO-71b). True when that changed something. An org with no number has no row
+    to change."""
+    return (await db.execute(text(_PAUSE_ANSWERS_SQL), {"paused": paused})).first() is not None
+
+
+async def people_ask(db: Any, channel_id: Any) -> tuple[str, Any] | None:
+    """The group JID of the open link of the channel, and the time of the
+    database now. None when the channel has no open link in the bound org."""
+    cid = _channel_uuid(channel_id)
+    if cid is None:
+        return None
+    row = (await db.execute(text(_PEOPLE_ASK_SQL), {"cid": cid})).first()
+    return None if row is None else (row._mapping["group_jid"], row._mapping["at"])
+
+
+async def people_heard(db: Any, channel_id: str, asked_at: Any, *, whole: bool) -> bool:
+    """Keep if the list of the people that the gateway asked for at *asked_at*
+    was whole. False when a later ask has its answer already, or when the link
+    is over: the caller then keeps nothing of the list."""
+    return (await db.execute(text(_PEOPLE_HEARD_SQL), {
+        "cid": channel_id, "at": asked_at, "whole": whole})).first() is not None
+
+
 async def unlink_group(db: Any, jid: str) -> bool:
-    """End the open link of the group *jid*. The channel and its history stay.
-    True when a link ended."""
+    """End the open link of the group *jid*. The channel and its history stay,
+    and each photo and file of the group goes (§7.15.4). True when a link
+    ended."""
     group = store.group_jid(jid)
-    return (await _execute(db, _UNLINK_SQL, {"jid": group})).first() is not None
+    link = await open_link(db, group)
+    if link is not None:
+        await files.lock_channel(db, link[0])
+    row = (await _execute(db, _UNLINK_SQL, {"jid": group})).first()
+    if row is None:
+        return False
+    await files.drop_channel(db, str(row[0]))
+    return True
 
 
 def record_link(actor: str, linked: Linked, keep_days: int | None) -> None:
@@ -545,6 +660,7 @@ async def forget_member(db: Any, user_id: Any) -> int:
     if uid is None:
         return 0
     done = 0
-    for sql in (_FORGET_DEVICE_SQL, _FORGET_LINKS_SQL):
+    # The link comes before the device, as in each writer of the two.
+    for sql in (_FORGET_LINKS_SQL, _FORGET_DEVICE_SQL):
         done += int((await db.execute(text(sql), {"uid": uid})).rowcount or 0)
     return done

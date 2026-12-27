@@ -1,8 +1,8 @@
 """WhatsApp semantic search (W10) — embed messages for hybrid vector ranking.
 
 Mirrors ``email_ingestion.email_embeddings``: a BOUNDED batch of not-yet-embedded
-messages is embedded via the LiteLLM gateway (the same ``/v1/embeddings`` path
-mem0 + email already use — no new infra, no ``OPENAI_API_KEY`` needed) and stored
+messages is embedded through the one embed door (``gateway.kb_index.embed``,
+KG-2, so no vendor call happens here) and stored
 in ``wa_message_embeddings`` (migration 111). The ``/whatsapp/search`` hybrid path
 then blends cosine similarity with the full-text rank.
 
@@ -57,33 +57,21 @@ def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
 
 
-async def _embed_batch(texts: list[str], model: str) -> list[list[float]] | None:
-    """Embed a batch through the LiteLLM gateway (same route mem0 + email use).
-    Returns one vector per input, or None on any failure (caller skips this
-    tick — never fails the sweep)."""
+async def _embed_batch(texts: list[str]) -> list[list[float] | None] | None:
+    """Embed a batch through the one embed door (``gateway.kb_index.embed``,
+    KG-2). Returns one vector or ``None`` per input, or None when no text got a
+    vector (the caller skips this tick, and never fails the sweep)."""
     try:
-        import litellm
-        from acb_common.settings import get_settings
-        litellm.drop_params = True
-        settings = get_settings()
-        resp = await litellm.aembedding(
-            model=model,
-            input=texts,
-            api_base=settings.litellm_base_url.rstrip("/") + "/v1",
-            api_key=settings.litellm_master_key,
-            custom_llm_provider="openai",
-        )
+        from gateway.kb_index.embed import embed
+
+        vectors = await embed(texts)
     except Exception as exc:
-        logger.warning("wa_embed.batch_failed model=%s err=%s",
-                       model, str(exc)[:160])
+        logger.warning("wa_embed.batch_failed err=%s", type(exc).__name__)
         return None
-    try:
-        data = resp["data"] if isinstance(resp, dict) else resp.data
-        return [d["embedding"] if isinstance(d, dict) else d.embedding
-                for d in data]
-    except Exception as exc:
-        logger.warning("wa_embed.parse_failed err=%s", str(exc)[:160])
+    if len(vectors) != len(texts) or not any(v is not None for v in vectors):
+        logger.warning("wa_embed.batch_failed err=no_vector")
         return None
+    return vectors
 
 
 async def embed_query(query: str) -> list[float] | None:
@@ -94,8 +82,7 @@ async def embed_query(query: str) -> list[float] | None:
     settings = get_settings()
     if not settings.whatsapp_semantic_search_enabled or not query.strip():
         return None
-    vecs = await _embed_batch([query.strip()[:_MAX_EMBED_CHARS]],
-                              settings.email_embedding_model)
+    vecs = await _embed_batch([query.strip()[:_MAX_EMBED_CHARS]])
     return vecs[0] if vecs else None
 
 
@@ -110,7 +97,6 @@ async def embed_pending_messages(
     settings = get_settings()
     if not settings.whatsapp_semantic_search_enabled:
         return 0
-    model = settings.email_embedding_model
 
     # Candidates: messages with body OR transcript text, but no current embedding
     # (or a stale content_hash because the text changed — e.g. a voice note was
@@ -137,13 +123,28 @@ async def embed_pending_messages(
     hashes = [_content_hash(_hash_source(r.body_text, r.transcript_text))
               for r in rows]
     texts = [_embed_text(r.body_text, r.transcript_text) for r in rows]
-    vectors = await _embed_batch(texts, model)
-    if vectors is None or len(vectors) != len(rows):
+    # H-152: a background job binds the member who owns the account, or the
+    # Router refuses the call. ``app="whatsapp"`` makes the usage rows
+    # separable. The read rides the session of the sweep, as the group
+    # summaries do (``routes/whatsapp/automation/groups.py``).
+    from acb_common import job_member_scope
+    from gateway.kb_index.embed import EMBED_MODEL
+
+    owner = (await db.execute(
+        text("SELECT user_id FROM wa_accounts WHERE id = :aid"),
+        {"aid": account_id},
+    )).scalar()
+    with job_member_scope(str(owner) if owner else None, app="whatsapp",
+                          agent="whatsapp.automation"):
+        vectors = await _embed_batch(texts)
+    if vectors is None:
         return 0
 
     embedded = 0
     # lengths are guaranteed equal above (hashes from rows, vectors len-checked).
     for r, vec, h in zip(rows, vectors, hashes, strict=True):
+        if vec is None:
+            continue  # this text got no vector; the next tick tries it again
         vec_literal = "[" + ",".join(f"{x:.7f}" for x in vec) + "]"
         await db.execute(text(
             """INSERT INTO wa_message_embeddings
@@ -155,7 +156,7 @@ async def embed_pending_messages(
                        content_hash = EXCLUDED.content_hash,
                        updated_at = now()"""),
             {"mid": str(r.id), "aid": account_id, "emb": vec_literal,
-             "model": model, "hash": h},
+             "model": EMBED_MODEL, "hash": h},
         )
         embedded += 1
 

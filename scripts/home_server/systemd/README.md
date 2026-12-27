@@ -97,7 +97,8 @@ machines. The fence is `test_one_box_sends_one_report_when_machine_health_env_ex
   lanes, stop the daemon and start a lane through box.sh or the keeper. That
   stops every lane for a moment, so plan it with the orchestrator.
 - **The io controller is not delegated to the user**, so disk priority cannot
-  be set per job. The slot queue of `heavy.sh` (3 slots, a 4 GB memory floor)
+  be set per job. The slot queue of `heavy.sh` (3 slots, a 4 GB memory floor.
+  With a memory limit on the user: 2 slots, 6 GB)
   limits the disk load instead.
 - **dev_up on the box** starts a NEW Postgres on tmpfs, with `fsync`,
   `synchronous_commit` and `full_page_writes` off. It runs at most 2 stacks,

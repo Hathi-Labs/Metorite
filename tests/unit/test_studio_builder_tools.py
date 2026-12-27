@@ -59,6 +59,11 @@ class _Fake:
             raise self.error
         return httpx.Response(self.status, json=self.body, request=httpx.Request("GET", url))
 
+    async def request(self, method, url, headers=None, json=None):
+        """SHARE-2c-2. The plan asks for the apps of the member. This member has none."""
+        assert (method, json) == ("GET", None), (method, url)
+        return httpx.Response(200, json={"packages": []}, request=httpx.Request("GET", url))
+
 
 def _serve(monkeypatch, status=200, body=None, error=None):
     _Fake.calls = []

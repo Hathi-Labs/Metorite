@@ -29,7 +29,7 @@ def test_runs():
 def test_ladder_gate():
     pass
 
-@pytest.mark.skip(reason="AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — no Redis")
+@pytest.mark.skip(reason="SOME_OTHER_URL or TENANT_LADDER_DATABASE_URL unset — no Redis")
 def test_redis_gate():
     pass
 
@@ -109,7 +109,7 @@ def test_the_required_check_name_is_the_aggregator() -> None:
     assert named == ["unit-tests"]
     # `changes` joins `needs` so the guard knows a selection run (CIV-3).
     assert jobs["unit-tests"]["needs"] == ["test", "changes"]
-    assert jobs["unit-tests"]["if"] == "always()"
+    assert jobs["unit-tests"]["if"] == "${{ !cancelled() }}"
     run = "\n".join(s.get("run", "") for s in jobs["unit-tests"]["steps"])
     assert "scripts/ci_unit_guard.py check" in run
     # CIV-33c-2: the disarmed reasons are the `r8` key of tests/fences.json.
@@ -684,9 +684,7 @@ def test_r8_covered_passes_when_every_r8_skip_is_listed(tmp_path: Path, capsys) 
 @pytest.mark.parametrize(
     "reason",
     [
-        "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — no Redis",
-        "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — this class "
-        "runs the nonce and the cap on a REAL Redis 7.",
+        "SOME_OTHER_URL or TENANT_LADDER_DATABASE_URL unset — no server",
         "Windows only",
         "requires docker",
         "gateway not installed",
@@ -695,6 +693,22 @@ def test_r8_covered_passes_when_every_r8_skip_is_listed(tmp_path: Path, capsys) 
 def test_r8_covered_ignores_a_skip_of_another_reason(tmp_path: Path, reason: str) -> None:
     junit = _junit(tmp_path, _case(A, "test_x", _LADDER), _case(B, "test_y", reason))
     assert guard.r8_covered(junit, _list(tmp_path, A)) == []
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — this class runs the cap.",
+        "SEND_ONCE_REDIS_URL unset: this suite needs a PRIVATE real Redis.",
+    ],
+)
+def test_a_redis_skip_must_be_in_the_list_too(tmp_path: Path, reason: str) -> None:
+    """Task 1856: CI has a Redis, so a Redis suite outside the list runs nowhere."""
+    junit = _junit(tmp_path, _case(A, "test_x", _LADDER), _case(B, "test_y", reason))
+    problems = guard.r8_covered(junit, _list(tmp_path, A))
+    assert len(problems) == 1 and B in problems[0], problems
+    assert guard.r8_covered(junit, _list(tmp_path, A, B)) == []
+    assert any(p.startswith("R8 gate disarmed") for p in guard.check(junit, [], []))
 
 
 def test_r8_covered_counts_a_module_skipped_at_collection(tmp_path: Path) -> None:

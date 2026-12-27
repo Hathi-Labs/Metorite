@@ -612,7 +612,39 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
         # Task 6395: why a run failed. The code and the class leave, the ids go.
         ("2026-12-17T14:57:31Z [warning  ] run_error code=permission ref=ab12cd34 "
          "run_id=r-9 error_type=PermissionDeniedError where=stream user_id=4",
-         "2026-12-17T14:57:31Z run_error code=permission error_type=PermissionDeniedError where=stream"),
+         "2026-12-17T14:57:31Z run_error code=permission ref=ab12cd34 "
+         "error_type=PermissionDeniedError where=stream"),
+        # Task 6818: the reference leaves in its one form, on three events only.
+        ('{"event":"acb_llm.router_refused","timestamp":"2026-12-17T14:57:31Z","router_status":403,'
+         '"router_detail":"this member holds no aroh seat","ref":"01234567"}',
+         "2026-12-17T14:57:31Z acb_llm.router_refused router_status=403 refusal=app_unseated ref=01234567"),
+        ("\x1b[2m2026-12-17T14:57:31Z\x1b[0m [\x1b[32m\x1b[1minfo     \x1b[0m] "
+         "\x1b[1mv1.router_stream_refused      \x1b[0m \x1b[36mref\x1b[0m=\x1b[35m12345678\x1b[0m "
+         "\x1b[36mstatus\x1b[0m=\x1b[35m403\x1b[0m",
+         "2026-12-17T14:57:31Z v1.router_stream_refused ref=12345678 status=403"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=jo@example.com",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=6f1c2b9e-4d1a-4c55-9f0e-1a2b3c4d5e6f",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=ab12cd345",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=AB12CD34",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref='ab12cd34 jo'",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=\"'ab12cd34'\"",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        # A phone number is a number, and it is no reference.
+        ("2026-12-17T14:57:31Z [warning  ] run_error code=no_seat ref=9876543210",
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ('{"event":"run_error","timestamp":"2026-12-17T14:57:31Z","code":"no_seat","ref":9876543210}',
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ('{"event":"run_error","timestamp":"2026-12-17T14:57:31Z","code":"no_seat","ref":"ab12cd34\\n"}',
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ('{"event":"run_error","timestamp":"2026-12-17T14:57:31Z","code":"no_seat","ref":["ab12cd34"]}',
+         "2026-12-17T14:57:31Z run_error code=no_seat"),
+        ("2026-12-17T14:57:31Z [info     ] v1.router_served ref=ab12cd34 status=403",
+         "2026-12-17T14:57:31Z v1.router_served status=403"),
         # The free text of a Router refusal becomes one fixed slug.
         ("2026-12-17T14:57:31Z [warning  ] acb_llm.router_refused router_tier=chat "
          "router_status=403 router_detail='this member holds no aroh seat; take one first' stream=True",
@@ -659,6 +691,7 @@ def test_the_sql_helper_gives_psql_only_the_pg_names() -> None:
          "2026-12-17T19:00:00Z chat.spend_unpriced agent=orchestrator"),
         # Task 6395: a bare Console warning name leaves only from the fixed list.
         ("deployment_key.app_unseated", "- console.warning name=deployment_key.app_unseated"),
+        ("deployment_key.no_organization", "- console.warning name=deployment_key.no_organization"),
         ("router.run_ceiling_tripped", "- console.warning name=router.run_ceiling_tripped"),
         ("jo.smith", None),
         ("deployment_key.app_unseated jo@x.com", None),

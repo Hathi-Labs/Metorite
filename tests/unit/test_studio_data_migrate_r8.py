@@ -316,6 +316,35 @@ def test_r8_a_table_goes_and_its_record_moves_with_its_file(world) -> None:  # n
                          "CAST(:p AS uuid) AND name = 'ticket'", p=world.pid)[0][0] == 0
 
 
+def test_r8_a_migration_keeps_each_file_of_a_list_once(world) -> None:  # noqa: F811
+    """Task 6735. A sent list that names one file twice stores it once, and the staged row holds it once. A stored
+    double of a record that the agent does not send stays. Mutation: drop ``one_of_each_file`` from
+    ``data_migrate.py``, and the staged row goes red. Drop it from ``_compute``, and the record goes red, because
+    the test puts the double back in the staged row before the publish."""
+    async def go() -> Any:
+        a, b = [await _stage(world.a, OWEN, world.pid, world.inv, "photos", object_key=_key(world.a))
+                for _ in range(2)]
+        sent = await _record(world.a, OWEN, world.pid, "invoice", {"photos": [{"id": a}]})
+        left = await _record(world.a, OWEN, world.pid, "invoice", {"photos": [{"id": b}]})
+        _admin(world, "UPDATE studio_records SET data = jsonb_set(data, '{photos}', CAST(:v AS jsonb)) "
+                      "WHERE id = CAST(:r AS uuid)", r=left, v=json.dumps([{"id": b}, {"id": b}]))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].append(
+            {"key": "extra", "type": "text"}))
+        _ok(await _import(world, bid, sha, [
+            {"id": sent, "data": {"title": "S", "photos": [{"id": a}, {"id": a.upper()}]}}]))
+        staged = _admin(world, "SELECT data FROM studio_migration_rows WHERE record_id = CAST(:r AS uuid)", r=sent)
+        _admin(world, "UPDATE studio_migration_rows SET data = jsonb_set(data, '{photos}', CAST(:v AS jsonb)) "
+                      "WHERE record_id = CAST(:r AS uuid)", r=sent, v=json.dumps([{"id": a}, {"id": a}]))
+        return a, b, sent, left, staged, _ok(await _publish(world, sha, bid))
+
+    a, b, sent, left, staged, got = _run(world, go)
+    assert got["state"] == "done"
+    assert staged[0][0]["photos"] == [{"id": a}]
+    assert _data(world)[sent] == {"title": "S", "photos": [{"id": a}]}
+    assert _data(world)[left]["photos"] == [{"id": b}, {"id": b}]
+
+
 def test_r8_a_removed_record_that_another_names_stops_the_publish(world) -> None:  # noqa: F811
     async def go() -> Any:
         c = await _record(world.a, OWEN, world.pid, "claim", {"title": "C"})
@@ -804,7 +833,7 @@ def test_r8_a_revoke_stops_a_job_that_waits(world, monkeypatch, connection) -> N
     _run(world, go)
 
 
-def test_r8_an_install_of_the_org_and_a_late_fault_write_nothing(world, monkeypatch) -> None:  # noqa: F811
+def test_r8_a_late_fault_writes_nothing(world, monkeypatch) -> None:  # noqa: F811
     async def go() -> Any:
         bid = (await _export(world))["backup_id"]
         sha = await _draft(world, lambda d: _object(d, "invoice")["fields"].pop(0))
@@ -820,18 +849,11 @@ def test_r8_an_install_of_the_org_and_a_late_fault_write_nothing(world, monkeypa
             m.setattr(data_publish, "MAX_MIGRATE_BYTES", 5)
             large = _no(await _publish(world, sha, bid), "too_large")
         assert _state(world) == mark
+        return fault, large, _ok(await _publish(world, sha, bid))
 
-        async def behind(*a: Any, **kw: Any) -> Any:
-            return [("org", 1)], 0
-        with monkeypatch.context() as m:
-            m.setattr(packages.host_store, "reach_of_publish", behind)
-            org = _no(await _publish(world, sha, bid), "installs_behind")
-        assert _state(world) == mark
-        return fault, large, org, _ok(await _publish(world, sha, bid))
-
-    fault, large, org, _ = _run(world, go)
+    fault, large, _ = _run(world, go)
     assert "fault after" not in json.dumps(fault)
-    assert large["needed_bytes"] > large["limit_bytes"] == 5 and "org" in org["message"]
+    assert large["needed_bytes"] > large["limit_bytes"] == 5
 
 
 def test_r8_the_migration_file_is_additive(world) -> None:  # noqa: F811
@@ -839,3 +861,137 @@ def test_r8_the_migration_file_is_additive(world) -> None:  # noqa: F811
                          "table_name = 'studio_data_backups' AND column_name LIKE 'migrate_%'")
     assert {tuple(r) for r in rows} == {(f"migrate_{c}", "YES") for c in (
         "tree", "job", "state", "seen_at", "result")}
+
+
+#: SHARE-2c-2. The words of a sensitive value, and of the sum that a formula makes of it.
+_SECRET = ("770077", "1540154")
+
+
+def _pay(d: Any, level: str | None = "restricted", **more: Any) -> None:
+    """``invoice`` with a sensitive ``fee`` and ``twice``, a formula of it. *more* goes on ``fee``."""
+    o = _object(d, "invoice")
+    o["access"] = [{"role": "hr", "read": "all", "write": "all"}]
+    d["roles"] = sorted({*(d.get("roles") or []), "hr"})
+    o["fields"] = [*[f for f in o["fields"] if f["key"] not in ("fee", "pay", "twice")],
+                   {"key": "fee", "type": "number", **({"sensitivity": level} if level else {}), **more},
+                   {"key": "twice", "type": "number"}]
+    o["rules"] = [{"name": "t", "kind": "formula", "target": "twice", "rounding": "half_up",
+                   "expr": {"fn": "add", "args": [{"ref": "fee"}, {"ref": "fee"}]}}]
+
+
+def _stored_levels(w: Any) -> dict[str, str | None]:
+    return {k: v for k, v in _admin(w, "SELECT key, spec->>'sensitivity' FROM studio_object_fields WHERE "
+                                       "object_id = CAST(:o AS uuid) AND key IN ('fee', 'twice', 'pay')", o=w.inv)}
+
+
+def _pay_app(w: Any, monkeypatch: Any) -> Any:
+    """The app of :func:`_pay` live, with one filled record more. The first records of the world stay."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+
+    async def go() -> str:
+        bid = (await _export(w))["backup_id"]
+        _ok(await _publish(w, await _draft(w, _pay), bid))
+        return await _record(w.a, OWEN, w.pid, "invoice", {"title": "Paid", "fee": 770077})
+    return go
+
+
+def test_r8_a_migration_never_lowers_a_level(world, monkeypatch) -> None:  # noqa: F811
+    """⚠️ The migration lifts each record before the sync, so the sync finds an empty table. The change
+    history can be gone too. Mutations: pass no ``held`` to the sync, or read no ``held`` in
+    ``holds_values`` -> red. A table that held no record may lower its level, as in a plain publish."""
+    made = _pay_app(world, monkeypatch)
+
+    async def go() -> Any:
+        await made()
+        await asyncio.to_thread(_admin, world, "DELETE FROM studio_record_changes WHERE object_id = "
+                                               "CAST(:o AS uuid) RETURNING 1", o=world.inv)
+        bid = (await _export(world))["backup_id"]
+        mark, out = _state(world), []
+        for level in ("personal", "normal"):
+            sha = await _draft(world, lambda d, v=level: _pay(d, v, label=f"Fee {v}"))
+            out.append(await _publish(world, sha, bid))
+            assert _state(world) == mark
+        # The target of a dropped rule still holds the value, so it keeps the level too.
+        sha = await _draft(world, lambda d: (_pay(d), _object(d, "invoice").update(rules=[]),
+                                             _object(d, "invoice")["fields"].append({"key": "n", "type": "number"})))
+        got = _ok(await _publish(world, sha, bid))
+        return out, got
+
+    refused, got = _run(world, go)
+    for no in refused:
+        detail = _no(no, "objects_out_of_sync")
+        assert "fee" in {p["field"] for p in detail["problems"]}
+        assert not any(s in json.dumps(detail) for s in _SECRET)
+    assert got["state"] == "done" and "lowered" not in got["sync"]
+    assert _stored_levels(world) == {"fee": "restricted", "twice": "restricted"}
+
+
+def test_r8_a_migration_keeps_the_taint_and_shows_no_value(world, monkeypatch, capsys) -> None:  # noqa: F811
+    """A raise and a new formula in one migration taint the target. A rename and a type change of a sensitive
+    field are refused. No answer, stored answer, audit row, notice or log line holds the value."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+    made = _pay_app(world, monkeypatch)
+
+    async def go() -> Any:
+        rid = await made()
+        assert _data(world)[rid]["twice"] == 1540154
+        export = await _export(world)
+        bid, said = export["backup_id"], [export]
+        mark = _state(world)
+        # A rename to `pay`, a type change, and a type change that leaves the level out.
+        for change in (lambda d: _pay(d, key="pay"), lambda d: _pay(d, type="text"),
+                       lambda d: _pay(d, None, type="text")):
+            def shape(d: Any, f: Any = change) -> None:
+                f(d)
+                _object(d, "invoice")["rules"] = []
+            said.append(await _publish(world, await _draft(world, shape), bid))
+            assert isinstance(said[-1], HTTPException), said[-1]
+            assert _state(world) == mark
+        assert _stored_levels(world) == {"fee": "restricted", "twice": "restricted"}
+        # The next version leaves each level out, opens nothing and adds a field.
+        sha = await _draft(world, lambda d: (_pay(d, None), _object(d, "invoice")["fields"].append(
+            {"key": "n", "type": "number"})))
+        said.append(await _import(world, bid, sha, [{"id": rid, "data": {"title": "Paid", "n": 4}}]))
+        said.append(_ok(await _publish(world, sha, bid)))
+        # Then the owner opens it to a role, and the answer names the right.
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: (_object(d, "invoice")["access"][0].update(reveal=["fee", "twice"]),
+                                             _object(d, "invoice")["fields"].append({"key": "m", "type": "number"})))
+        said.append(_ok(await _publish(world, sha, bid)))
+        async with tenant_session(world.a) as db:
+            seen = [(await objects_store.get_record(
+                db, world.inv, rid, package_id=world.pid,
+                viewer=Viewer(who, frozenset({"hr"}), surface=surface))).data
+                for who in (ANA,) for surface in ("app", "chat")]
+        return rid, said, seen
+
+    rid, said, seen = _run(world, go)
+    assert _data(world)[rid] == {"title": "Paid", "fee": 770077, "twice": 1540154, "n": 4}
+    assert _stored_levels(world) == {"fee": "restricted", "twice": "restricted"}
+    assert "revealed" not in said[-2]["sync"] and "lowered" not in said[-2]["sync"]
+    assert sorted(said[-1]["sync"]["revealed"]) == [["invoice", "hr", "fee"], ["invoice", "hr", "twice"]]
+    assert seen[0]["twice"] == 1540154 and seen[1]["fee"] == seen[1]["twice"] == "[restricted]"
+    rows = _admin(world, "SELECT migrate_result::text FROM studio_data_backups") + _admin(
+        world, "SELECT detail::text FROM app_audit")
+    log = capsys.readouterr()
+    words = " ".join([*(str(getattr(s, "detail", s)) for s in said), *(str(r[0]) for r in rows), log.out, log.err])
+    assert not any(s in words for s in _SECRET)
+
+
+def test_r8_a_table_with_no_record_may_lower_its_level(world, monkeypatch) -> None:  # noqa: F811
+    """The pair of the rule above: ``held`` names a table with a record, and no other."""
+    monkeypatch.setattr(get_settings(), "studio_field_sensitivity_orgs", "*")
+
+    def level(d: Any, value: str) -> None:
+        o = _object(d, "ticket")
+        o["access"], d["roles"] = [{"role": "hr", "read": "all"}], sorted({*(d.get("roles") or []), "hr"})
+        o["fields"] = [*[f for f in o["fields"] if f["key"] != "fee"],
+                       {"key": "fee", "type": "number", "sensitivity": value}]
+
+    async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, lambda d: level(d, "restricted")), None))
+        bid = (await _export(world))["backup_id"]
+        sha = await _draft(world, lambda d: (level(d, "personal"), _object(d, "invoice")["fields"].append(
+            {"key": "n", "type": "number"})))
+        return _ok(await _publish(world, sha, bid))
+    assert _run(world, go)["sync"]["lowered"] == [["ticket", "fee", "restricted", "personal"]]

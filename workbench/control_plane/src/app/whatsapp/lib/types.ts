@@ -33,7 +33,14 @@ export type WaAccount = {
   /** True when this server runs the history sync (`WHATSAPP_HISTORY_SYNC`).
    *  While false, the UI offers no start and no reconnect advice. */
   history_sync_available?: boolean;
+  /** WS-20 WA-C4b: Meta refused the stored token of the number, so its owner
+   *  connects it again. Read this field and never the word of `sync_status`. */
+  needs_reconnect?: boolean;
 };
+
+/** `POST /whatsapp/accounts`. `reconnected` is true for a number that came
+ *  back in place with its chats (WS-20 WA-C4b). */
+export type WaConnectedAccount = WaAccount & { reconnected?: boolean };
 
 // Connect wizard (W11) + Embedded Signup (W12).
 export type WaConnectionInfo = {
@@ -54,6 +61,8 @@ export type WaEmbeddedResult = {
   subscribed: boolean;
   /** WS-20 WA-C3: null for a plain Cloud connect. */
   history_sync?: "requested" | "failed" | "pending" | null;
+  /** WS-20 WA-C4a: true for a number that came back in place, with its chats. */
+  reconnected?: boolean;
 };
 
 /** `POST /whatsapp/accounts/{id}/history-sync` (WS-20 WA-C3 P4). */

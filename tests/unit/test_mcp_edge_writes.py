@@ -20,8 +20,8 @@ the REAL ``TenantRedis``, so CI needs no Redis. It proves W1 to W7, the cap,
 the done refusal and the 503 of a Redis outage.
 
 **A real Redis 7 (optional).** :class:`TestOnARealRedis` runs the nonce and
-the cap on a real server when ``AGENT_WRITES_REDIS_URL`` names one. CI has no
-Redis service, so it skips there. A skip is not a pass.
+the cap on a real server when ``AGENT_WRITES_REDIS_URL`` names one, as
+CI does (task 1856). A skip is not a pass.
 
 Run::
 
@@ -60,6 +60,7 @@ from sqlalchemy.engine import make_url
 from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database  # noqa: E402
 from tests.unit._tenant_ladder import _LADDER_DIR, apply_ladder, tenant_engine_scope
 from tests.unit.r8_roles import alter_role
+from tests.unit._warm_gateway import warm
 
 _SNAPSHOT = os.environ.get("_ACB_TENANT_LADDER_URL_AT_LAUNCH")
 _URL = (
@@ -85,8 +86,8 @@ _REDIS_GATE = pytest.mark.skipif(
     not (_URL and _REDIS_URL),
     reason=(
         "AGENT_WRITES_REDIS_URL or TENANT_LADDER_DATABASE_URL unset — this class "
-        "runs the nonce and the cap on a REAL Redis 7. CI has no Redis service, "
-        "so it skips there. A skip is not a pass."
+        "runs the nonce and the cap on a REAL Redis 7. A skip "
+        "is not a pass."
     ),
 )
 
@@ -967,7 +968,7 @@ def live(monkeypatch, world, redis_fake):
     monkeypatch.setattr(access_module, "_tables_missing", False)
     invalidate_access()
     world.redis = redis_fake
-    with gateway_client.use_transport(httpx.ASGITransport(app=gateway_app)):
+    with gateway_client.use_transport(httpx.ASGITransport(app=warm(gateway_app))):
         try:
             yield world
         finally:

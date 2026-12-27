@@ -65,11 +65,14 @@ async function answer(res: Response, fallback: string): Promise<ArtResult> {
   return { ok: false, message: refusalText(body, fallback) };
 }
 
-async function send(url: string, init: RequestInit, fallback: string, fetchImpl: typeof fetch): Promise<ArtResult> {
+async function send(
+  url: string, init: RequestInit, fallback: string, fetchImpl: typeof fetch,
+  dropped: ArtResult = { ok: false, message: fallback },
+): Promise<ArtResult> {
   try {
     return await answer(await fetchImpl(url, init), fallback);
   } catch {
-    return { ok: false, message: fallback };
+    return dropped;
   }
 }
 
@@ -80,7 +83,8 @@ export function makeArt(
   return send(base(pkg, name), {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ kind, subject }),
-  }, ART_FAILED, fetchImpl);
+    // A dropped connection after the send: the gateway can still make, bill and keep the picture (task 6691).
+  }, ART_FAILED, fetchImpl, { ok: false, pending: true, message: ART_PENDING });
 }
 
 /** Keep an image of the member under a name. The body is the file's bytes. It is free. */

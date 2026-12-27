@@ -1004,6 +1004,12 @@ class BaseEmailProvider(ABC):
     #: floor of a mailbox with no chosen window.
     window_max_days: int = CEILING_DAYS
 
+    #: The floor that the last :meth:`import_batches` really read to, when it
+    #: is not the ``since`` that the call gave (WS-17 EM-T6g). Only a provider
+    #: that clamps its floor again sets it, such as IMAP. The end of an import
+    #: writes the later of the two (``scheduler._run_import``).
+    import_floor: datetime | None = None
+
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
     #: with ``getattr``.
@@ -1341,6 +1347,16 @@ class BaseEmailProvider(ABC):
         Default is a no-op so providers without labels degrade gracefully.
         """
         return None
+
+    async def message_labels(self, provider_message_id: str) -> set[str] | None:
+        """The label names that the message wears at the provider NOW, or None
+        when the provider says that the message does not exist. Any other
+        failure raises.
+
+        The sweep of refused labels asks this before it writes (task 6501), so
+        it never writes over a label that the member set in the mail client.
+        The default is for a provider with no labels: none are worn."""
+        return set()
 
     # True only where fetch_label_assignments below is really implemented.
     # Callers MUST branch on this rather than on an empty result: "{}" from a

@@ -260,7 +260,14 @@ def _keys(obj: Any) -> set[str]:
 async def test_the_tree_shows_after_the_callback_with_no_text(kc, app_engine) -> None:  # noqa: F811
     _assert_non_priv(app_engine)
     ana = _principal(_address("ana"), kc.org_a)
-    sid = await _connect(kc, ana, email="Ana@kc1a-g.test", account_id="A1")
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        sid = await _connect(kc, ana, email="Ana@kc1a-g.test", account_id="A1")
+    # OB-16b: the start and the end of the connect share one attempt.
+    start, end = [e for e in logs if str(e["event"]).startswith("connect.")]
+    assert [start["event"], end["event"]] == ["connect.started", "connect.finished"]
+    assert start["attempt"] == end["attempt"] and end["surface"] == "documents"
     listed = await _ok(kc, ana, "GET", "/knowledge/sources")
     [src] = listed["sources"]
     assert src["state"] == "ready" and src["node_count"] == 6, src

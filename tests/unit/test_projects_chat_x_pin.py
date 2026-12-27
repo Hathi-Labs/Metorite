@@ -250,11 +250,22 @@ def test_the_counts_the_spec_states() -> None:
     act on the board card: 43 stay, and 50 in all. FORGE-STEER (task 6526) added
     the session reach door of an agent: 44 stay, and 51 in all. PJM-3 (task
     6513) added the sidebar switch: 45 stay, and 52 in all. WS-64 PF-2 (task
-    6577) added the guess of the capture box: 46 stay, and 53 in all."""
+    6577) added the guess of the capture box: 46 stay, and 53 in all.
+    FORGE-10a (task 5963) added the read and the press of the lost jobs, which
+    waited for the chat twin of FORGE-10b: 46 stay, and 55 in all. FORGE-10b
+    (task 5963) built that twin, stopped_agents and restart_agents, and both
+    routes left class X: 46 stay, and 53 in all."""
     assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 7
     assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
+
+
+def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:
+    """FORGE-10b. The read has no card. The press has one."""
+    for verb, tool, cls in (("GET", "stopped_agents", "A"), ("POST", "restart_agents", "B")):
+        row = m.route_for(verb, "/projects/agent-seats/{connection_id}/lost-jobs")
+        assert row is not None and (row.tool, row.cls) == (tool, cls)
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

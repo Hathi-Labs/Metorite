@@ -15,6 +15,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from gateway.routes.email.automation import runner as r
 from gateway.routes.email.automation.drafting import _NO_FORMS
 
@@ -64,7 +65,7 @@ async def _run_apply(matches, **kw):
             apply=kw.get("apply", True), dry_run=kw.get("dry_run", False),
             about="", forms=_NO_FORMS, account_user="u", account_id="acc",
             log_no_match=kw.get("log_no_match", True),
-            cold_blocker=kw.get("cold_blocker"),
+            run=kw.get("run"),
         )
     return db, alm, cold
 
@@ -94,13 +95,39 @@ async def test_no_match_on_dry_run_logs_nothing() -> None:
     assert not any("SKIPPED" in s for s in _executed(db))
 
 
-async def test_cold_blocker_fires_for_a_real_policy() -> None:
-    _db, _alm, cold = await _run_apply([], cold_blocker="AUTO_ARCHIVE")
-    cold.assert_awaited_once()
+async def test_the_cold_blocker_looks_only_at_a_run_with_a_cold_check() -> None:
+    for cold_check in (None, object()):
+        run = SimpleNamespace(cold=cold_check, pmid="PMID", at_end=AsyncMock(),
+                              recheck_hold=AsyncMock())
+        _db, _alm, cold = await _run_apply([], run=run)
+        assert cold.await_count == (1 if cold_check else 0)
+    _db, _alm, cold = await _run_apply([])
+    cold.assert_not_awaited()
 
 
-async def test_cold_blocker_silent_when_off_or_absent() -> None:
-    _db, _alm, cold_off = await _run_apply([], cold_blocker="OFF")
-    cold_off.assert_not_awaited()
-    _db2, _alm2, cold_none = await _run_apply([])  # default None
-    cold_none.assert_not_awaited()
+@pytest.mark.parametrize(("policy", "apply", "matches", "asked"), [
+    ("LABEL", True, [], True), ("ARCHIVE", True, [], True),
+    ("OFF", True, [], False), (None, True, [], False),
+    ("LABEL", False, [], False),  # a preview, or no provider
+    ("LABEL", True, [{"rule": {}, "suppressed": "conversation"}], False),
+])
+async def test_the_cold_check_needs_a_real_policy_and_no_match(
+    policy, apply, matches, asked, monkeypatch,
+) -> None:
+    check = AsyncMock(return_value="check")
+    monkeypatch.setattr(r, "read_cold_check", check)
+    monkeypatch.setattr(r.mark_done, "thread_is_held", AsyncMock(return_value=False))
+    monkeypatch.setattr(r, "plan_run", AsyncMock(return_value=SimpleNamespace()))
+    run = await r._plan_split(
+        AsyncMock(), object(), "acc", _R, _EMAIL, matches, apply=apply,
+        cold_blocker=policy)
+    assert check.await_count == (1 if asked else 0)
+    assert (run is not None and run.cold == "check") is asked
+
+
+async def test_a_known_sender_keeps_the_one_block(monkeypatch) -> None:
+    monkeypatch.setattr(r, "read_cold_check", AsyncMock(return_value=None))
+    monkeypatch.setattr(r.mark_done, "thread_is_held", AsyncMock(return_value=False))
+    assert await r._plan_split(
+        AsyncMock(), object(), "acc", _R, _EMAIL, [], apply=True,
+        cold_blocker="LABEL") is None

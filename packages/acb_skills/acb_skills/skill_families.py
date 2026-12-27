@@ -570,7 +570,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Plan projects: analytics, team capacity, who fits a task, "
             "conflicts, a task table, a timeline, a plan from a goal, task "
-            "links, repeat rules, new projects and project settings."
+            "links, repeat rules and project settings."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to plan, for "
@@ -578,7 +578,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "It holds the five analytics reads, the team's capacity, who "
             "fits a task, plan conflicts, the task table, the "
             "timeline, a plan from a goal, links between tasks, repeat "
-            "rules, and a new project with its settings. It also lists the "
+            "rules, and the settings of a project with its GitHub "
+            "repository. It also lists the "
             "agent requests that wait for the member, and it takes back or "
             "changes the member's answer to an agent. The reports are in "
             "projects-reports. A run loads a pack "
@@ -596,7 +597,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             # beside the list of the agent requests. It takes the last room of
             # the pack in the sticky-pack case (test_projects_packs.py).
             "change_agent_answer",
-            "create_project",
             "edit_project",
             "find_conflicts",
             "fit_for_task",
@@ -609,6 +609,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "recurrence",
             "remove_task_ref",
             "render_timeline",
+            "set_project_github_repo",
             "set_recurrence",
             "task_dataset",
             "team_capacity",
@@ -673,7 +674,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "projects-bulk": {
         "label": "Projects bulk and guarded acts",
         "summary": (
-            "Many tasks at once, and the acts that are hard to undo: "
+            "New projects and sub-projects, many tasks at once, and the acts "
+            "that are hard to undo: "
             "create, file, merge or bulk-edit tasks, archive, restore, "
             "move or delete a task or a project, comments and attachments, "
             "a nudge, a revert, watch, and the edit forms."
@@ -681,7 +683,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the Projects Assistant's own tools for bulk work "
             "and for guarded acts, for the main assistant to load when a "
-            "turn needs them. It holds the tools to create, file, merge and "
+            "turn needs them. It holds the tool to make a space, a folder, a "
+            "project or a sub-project, and the tools to create, file, merge and "
             "bulk-edit tasks, to archive, restore, move and delete a task "
             "or a project, to edit or delete a comment or an attachment, "
             "a nudge, a revert, a watch, and the edit forms. "
@@ -694,6 +697,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "attach_to_task",
             "bulk_update",
             "convert_folder_to_project",
+            # Task 6857: beside create_tasks, so one pack makes a whole plan.
+            "create_project",
             "create_tasks",
             "delete_attachment",
             "delete_comment",
@@ -707,7 +712,6 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_led_projects",
             "nudge_task",
             "revert_activity",
-            "set_project_github_repo",
             "unarchive_project",
             "unarchive_task",
             "update_tasks",
@@ -893,12 +897,13 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Coding agents",
         "summary": (
             "Start a coding agent on a machine of the member, see the agents "
-            "that work, and stop one."
+            "that work, stop one, and start the stopped ones again."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools to start a coding "
             "agent on a machine of the member, to list the machines and the "
-            "agent sessions, and to stop a session. Each start and each stop "
+            "agent sessions, to stop a session, and to start the agents again "
+            "that stopped before they finished. Each start and each stop "
             "asks the member first. The pack is hidden until the organization "
             "is on AGENT_CHAT_START_ORGS. "
             "A run loads a pack only where tool packs are on, so until then "
@@ -909,6 +914,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "agent_sessions",
             "start_agent",
             "stop_agent",
+            "stopped_agents",
+            "restart_agents",
         ),
         "owner": "projects-assistant",
         "core": False,
@@ -1199,7 +1206,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "Ask for the approval of an app version for the organization, list the versions "
             "that wait, approve or reject one, install an app for the organization or a group, "
-            "and ask an admin to connect what an app needs."
+            "answer an app that asks to run as you, and ask an admin to connect what an app needs."
         ),
         "description": (
             "A tool pack: the approval and install tools of AI Studio, for the main assistant "
@@ -1432,16 +1439,18 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-art": {
         "label": "AI Studio app graphics",
         "summary": (
-            "Make a graphic of a Studio app with the picture service."
+            "Make or remove a graphic of a Studio app."
         ),
         "description": (
-            "A tool pack: the one tool that makes a graphic of an app of the member, such as "
-            "an icon or a banner, with the picture tier of the Console. Each picture is "
+            "A tool pack: one tool makes a graphic of an app of the member, such as an icon "
+            "or a banner, with the picture tier of the Console, and one removes it after "
+            "a card. Each picture is "
             "charged. A run loads a pack only where tool packs are on, so until then this "
             "switch has no effect."
         ),
         "tools": (
             "studio_image",
+            "studio_image_delete",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1452,19 +1461,45 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     # app and restores one. A pack of the same owner, after studio-art and before studio-share.
     # It has no surface, and it is NOT in tool_packs.FOLLOWS, because a Studio turn is at its
     # tool cap. Only the owner's pack list turns it on. Fence: test_studio_revision_tool.py.
+    # STU-MCP S5 (task 6734): the data backups of an app too. Fence: test_studio_backup_tool.py.
     "studio-history": {
         "label": "AI Studio version history",
         "summary": (
-            "List the saved versions of the draft of a Studio app, or restore one."
+            "List the saved versions or the data backups of a Studio app, or restore one."
         ),
         "description": (
-            "A tool pack: the one tool that lists the saved versions of the draft of an app of "
-            "the member and restores one. A restore always shows one card first, and it never "
-            "changes the live app. A run loads a pack only where tool packs are on, so until "
+            "A tool pack: the tool that lists the saved versions of the draft of an app of the "
+            "member and restores one, and the tool that lists, restores and deletes the backups "
+            "of its records and files. A restore and a delete always show one card first. Only "
+            "the restore of a backup changes the live app. A run loads a pack only where tool packs are on, so until "
             "then this switch has no effect."
         ),
         "tools": (
             "studio_revisions",
+            "studio_backups",
+        ),
+        "owner": "studio-builder",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # WS-STU SHARE-3a-3b (task 6701): the tool that lists who can use an app, and shares or
+    # unshares it with people. A pack of the same owner, after studio-history and before
+    # studio-share. It has no surface, and it is NOT in tool_packs.FOLLOWS: only the owner's
+    # pack list turns it on. Fence: test_studio_people_tool.py.
+    "studio-people": {
+        "label": "AI Studio app sharing",
+        "summary": (
+            "List who can use a Studio app of the member, or share or unshare it with people."
+        ),
+        "description": (
+            "A tool pack: the one tool that reads who can use an app of the member, and shares "
+            "or unshares it with named people of the organization. Each share and each unshare "
+            "shows one card first, and no message goes out. A run loads a pack only where tool "
+            "packs are on, so until then this switch has no effect."
+        ),
+        "tools": (
+            "studio_app_people",
         ),
         "owner": "studio-builder",
         "core": False,
@@ -1738,7 +1773,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the group chats of the company, for the main assistant to load "
             "when a turn asks what people said, promised, asked or decided in a group. "
-            "The four tools only read, and each member reads only the groups that an "
+            "The five tools only read, and each member reads only the groups that an "
             "admin named the member for. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
@@ -1747,6 +1782,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "search_team_chats",
             "read_team_chat",
             "team_chats_day",
+            "open_team_chat_file",
         ),
         "owner": "org-admin",
         "core": False,
@@ -1964,6 +2000,147 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "crm_change_price",
             "crm_list_prices",
             "crm_list_products",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    # RSA-2a (task 4564, one_assistant_context.md §10.7): the tools of the CRM assistant
+    # that no other pack holds. Four dark packs: ``tool_packs.packs_on`` adds them only for
+    # an org on SPECIALISTS_RETIRED_ORGS that already has ``crm-records``. Fence:
+    # test_crm_setup_packs.py.
+    "crm-setup": {
+        "label": "CRM set-up",
+        "summary": (
+            "The set-up of the CRM: stages, lost reasons, the fields of a form, business "
+            "rules and settings."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for the set-up of the CRM. It holds "
+            "the tools to set up the pipelines, to change the stages and the lost reasons, to "
+            "change the fields of a record form, and to read and change the business rules. "
+            "Each write asks the member first, and most need a CRM admin. A run loads a pack "
+            "only where tool packs are on, and this one only for a company whose chat has no "
+            "CRM Assistant."
+        ),
+        "tools": (
+            "crm_apply_setup",
+            "crm_conversion_mapping",
+            "crm_delete_field_section",
+            "crm_delete_lost_reason",
+            "crm_delete_rule",
+            "crm_delete_status",
+            "crm_edit_field",
+            "crm_edit_field_section",
+            "crm_edit_lost_reason",
+            "crm_edit_rule",
+            "crm_edit_status",
+            "crm_field_layout",
+            "crm_list_rules",
+            "crm_map_conversion_field",
+            "crm_order_fields",
+            "crm_order_statuses",
+            "crm_retire_field",
+            "crm_settings",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    "crm-mapping": {
+        "label": "CRM field map",
+        "summary": (
+            "The map of the Zoho fields, the AI analysis, the mapping plans and the set-up "
+            "questions of a CRM that mirrors Zoho."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for a CRM that mirrors Zoho. It holds "
+            "the tools to read and change the field map, the mapping plans and the AI "
+            "analysis, and to answer the set-up questions. Each write asks the member first. "
+            "A run loads a pack only where tool packs are on, and this one only for a company "
+            "whose chat has no CRM Assistant."
+        ),
+        "tools": (
+            "crm_accept_best_guesses",
+            "crm_analysis_status",
+            "crm_answer_setup_question",
+            "crm_approve_mapping_plan",
+            "crm_change_setup_answer",
+            "crm_check_question_sum",
+            "crm_clear_my_question_pick",
+            "crm_decide_suggestion",
+            "crm_dismiss_question",
+            "crm_draft_mapping_plan",
+            "crm_edit_field_rule",
+            "crm_field_map",
+            "crm_list_mapping_plans",
+            "crm_list_questions",
+            "crm_mapping_suggestions",
+            "crm_my_question_picks",
+            "crm_preview_suggestion",
+            "crm_rerun_analysis",
+            "crm_restore_mapping_plan",
+            "crm_undo_dismissal",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    "crm-sync": {
+        "label": "CRM Zoho sync",
+        "summary": (
+            branded("The Zoho connection of the CRM, its sync, and the move from Zoho to the CRM of "
+                    "Metorite.")
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's own tools for the Zoho sync. Five read the "
+            "connection, the last run, its health and the move away from Zoho. One starts a "
+            "sync, and one turns the sync of a module on or off. Each write asks the member "
+            "first. A run loads a pack only where tool packs are on, and this one only for a "
+            "company whose chat has no CRM Assistant."
+        ),
+        "tools": (
+            "crm_cutover_preview",
+            "crm_cutover_status",
+            "crm_set_module_sync",
+            "crm_sync_health",
+            "crm_sync_now",
+            "crm_sync_status",
+            "crm_zoho_connection",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
+    "crm-more": {
+        "label": "CRM views and records",
+        "summary": (
+            "The saved views, the weekly digests, a record delete, the contacts of a deal and "
+            "the records of a module."
+        ),
+        "description": (
+            "A tool pack: the CRM Assistant's other tools. It holds the saved views of a CRM "
+            "list, the weekly digests, the delete of a record, the contacts of a deal, the "
+            "change of a module record, the record counts and the names of the record types. "
+            "Each write asks the member first. A run loads a pack only where tool packs are "
+            "on, and this one only for a company whose chat has no CRM Assistant."
+        ),
+        "tools": (
+            "crm_add_deal_contact",
+            "crm_delete_record",
+            "crm_delete_view",
+            "crm_edit_view",
+            "crm_list_digests",
+            "crm_list_views",
+            "crm_module_timeline",
+            "crm_record_counts",
+            "crm_remove_deal_contact",
+            "crm_rename_records",
+            "crm_update_module_record",
         ),
         "owner": "crm-assistant",
         "core": False,

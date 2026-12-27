@@ -1,4 +1,4 @@
-// FORGE-7a (task 5960): the inputs of the sync, and no sync. The runner token, the
+// FORGE-7a (task 5960): the inputs of the sync. The commands of this file start nothing. The runner token, the
 // project of a folder, the number of the machine, and a report that Metorite cannot read.
 // Every home is a sandbox, every token is random text, and every machine number is made up.
 import test from 'node:test';
@@ -295,13 +295,12 @@ at('a 400, 413 or 422 is bad_body: it waits 900 seconds and stops no job. No rep
   fs.rmSync(jobDir(jobId), { recursive: true });
 });
 
-test('no command reaches the loop, and the commands of 7a start no job', () => {
+test('one file starts the loop, and only the loop starts a job from an order', () => {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   const names = ['foreman.mjs', ...fs.readdirSync(path.join(root, 'src'), { recursive: true }).map((n) => path.join('src', String(n))).filter((n) => n.endsWith('.mjs'))];
-  for (const n of names) {
-    if (n === path.join('src', 'forge.mjs')) continue;
-    const text = fs.readFileSync(path.join(root, n), 'utf8');
-    // metorite.mjs makes the syncer, and only forge.mjs uses it.
-    assert.doesNotMatch(text, n === path.join('src', 'metorite.mjs') ? /\b(?:runForeman|handleStart)\b/ : /\b(?:runForeman|handleStart|createSyncer)\b/, n);
-  }
+  const uses = (re, but) => names.filter((n) => !but.includes(path.basename(n)) && re.test(fs.readFileSync(path.join(root, n), 'utf8')));
+  assert.deepEqual(uses(/\brunForeman\b/, ['forge.mjs']), [path.join('src', 'sync.mjs')]);
+  assert.deepEqual(uses(/\bprepareSync\b/, ['sync.mjs']), [path.join('src', 'watch.mjs')]);
+  assert.deepEqual(uses(/\bhandleStart\b/, ['forge.mjs']), []);
+  assert.deepEqual(uses(/\bcreateSyncer\b/, ['forge.mjs', 'metorite.mjs']), []);
 });

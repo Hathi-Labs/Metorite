@@ -6,6 +6,14 @@ job that the door refused, a page larger than ``index.MAX_PENDING``. Every
 :data:`TICK_SECONDS` this loop indexes them, so the whole knowledge base can
 be found by meaning.
 
+**The pages with no chunks** (task 5717). A write makes the chunks of a
+page. So a page that was published before the index existed has none, until
+somebody edits it. Before the vectors, each tick reads at most
+:data:`MAX_PAGES` published pages with no chunk, for each org. It locks each
+page row and runs ``index.reindex_page``. A page that a write holds is left
+for the next tick. Each page gives one chunk at least, so no page comes back.
+The new chunks wait :data:`MIN_AGE_S` like all others.
+
 **One tick.**
 
 1. With no org on ``KNOWLEDGE_EMBED`` (``flags.knowledge_embed_named``), the
@@ -79,6 +87,9 @@ TICK_SECONDS = 120.0
 #: The most chunks of one org in one tick.
 MAX_CHUNKS = 128
 
+#: The most pages with no chunk that one tick chunks for one org.
+MAX_PAGES = 16
+
 #: The age a chunk must have before the sweep takes it. More than the
 #: longest request-time job: ``index.MAX_PENDING / embed.BATCH`` requests of
 #: ``embed.TIMEOUT_S`` each, so 80 s.
@@ -119,6 +130,7 @@ class TickResult:
     """What one tick did. A test reads it, and the log line prints it."""
 
     orgs: int = 0
+    chunked: int = 0
     chunks: int = 0
     written: int = 0
     no_member: int = 0
@@ -159,6 +171,31 @@ def _park(org: str, chunk_ids: list[int], now: float, wait: float = RETRY_AFTER_
 
 class _Unverified(Exception):
     """The identity read failed, so no member is proven or refused."""
+
+
+async def chunk_missing(org: str, limit: int) -> int:
+    """Chunk at most *limit* published pages of *org* that have no chunk.
+
+    An integrity write, listed in the visibility fence with its reason. The
+    rows stay in the database, and the answer is a count. ``FOR UPDATE SKIP
+    LOCKED`` keeps a page write and this pass apart: the write holds the page
+    row, so the pass never chunks a body that is being replaced.
+    """
+    async with tenant_session(org) as db:
+        pages = (await db.execute(
+            text("SELECT p.id, p.space_id, p.state, p.title, p.body_md "
+                 "FROM kb_pages p "
+                 "WHERE p.organization_id = CAST(:org AS uuid) "
+                 "AND p.state = 'published' "
+                 "AND NOT EXISTS (SELECT 1 FROM kb_chunks c "
+                 " WHERE c.organization_id = p.organization_id "
+                 " AND c.source_kind = 'page' AND c.source_id = p.id) "
+                 "ORDER BY p.id LIMIT :n FOR UPDATE OF p SKIP LOCKED"),
+            {"org": org, "n": int(limit)},
+        )).fetchall()
+        for page in pages:
+            await kb_index.reindex_page(db, page, organization_id=org)
+    return len(pages)
 
 
 async def select_waiting(org: str, limit: int, skip: list[int]) -> list[Waiting]:
@@ -240,6 +277,7 @@ async def run_org(org: str, result: TickResult) -> None:
     from acb_common._log import job_member_scope
 
     now = time.monotonic()
+    result.chunked += await chunk_missing(org, MAX_PAGES)
     found = await select_waiting(org, MAX_CHUNKS, _skipped(org, now))
     result.chunks += len(found)
     known: dict[str, bool | None] = {}
@@ -301,7 +339,8 @@ async def run_tick() -> TickResult:
             raise
         except Exception as exc:  # one org must not hide the others
             _log.warning("knowledge.embed_sweep.org_failed", error=type(exc).__name__)
-    _log.info("knowledge.embed_sweep.tick", orgs=result.orgs, chunks=result.chunks,
+    _log.info("knowledge.embed_sweep.tick", orgs=result.orgs, chunked=result.chunked,
+              chunks=result.chunks,
               written=result.written, no_member=result.no_member,
               unverified=result.unverified, refused=result.refused,
               outages=result.outages)
@@ -360,12 +399,14 @@ def loop_running() -> bool:
 __all__ = [
     "MAX_CHUNKS",
     "MAX_EMPTY_IN_A_ROW",
+    "MAX_PAGES",
     "MIN_AGE_S",
     "OUTAGE_BACKOFF_S",
     "RETRY_AFTER_S",
     "TICK_SECONDS",
     "TickResult",
     "Waiting",
+    "chunk_missing",
     "run_org",
     "run_tick",
     "select_waiting",

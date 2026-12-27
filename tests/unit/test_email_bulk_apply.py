@@ -306,6 +306,20 @@ async def test_failed_ids_are_reported_not_swallowed() -> None:
     assert failed == ["bad"]
 
 
+class _SignedIn:
+    """The sign-in half of a provider, with no rotated token."""
+
+    async def authenticate(self) -> bool:
+        return True
+
+    def credentials_dirty(self) -> bool:
+        return False
+
+
+def _loads(provider) -> AsyncMock:
+    return AsyncMock(return_value=(provider, MagicMock(), "me@x.test"))
+
+
 async def test_reconcile_retries_then_reverts_what_never_applied() -> None:
     """A provider archive that never lands must not leave the row claiming it
     did: the next sync takes the provider as authoritative for `folder` and
@@ -314,7 +328,7 @@ async def test_reconcile_retries_then_reverts_what_never_applied() -> None:
 
     calls: list[list[str]] = []
 
-    class _Provider:
+    class _Provider(_SignedIn):
         async def bulk_apply(self, pmids, action, failed_out=None):
             calls.append(list(pmids))
             if failed_out is not None:
@@ -331,16 +345,8 @@ async def test_reconcile_retries_then_reverts_what_never_applied() -> None:
         async def commit(self): ...
         async def close(self): ...
 
-    class _Sess:
-        authed = True
-        provider = _Provider()
-
-    class _Ctx:
-        async def __aenter__(self): return _Sess()
-        async def __aexit__(self, *a): return False
-
     with patch.object(s, "_tenant_session", bind_db(_DB())), \
-            patch.object(s, "provider_session", lambda *a, **k: _Ctx()), \
+            patch.object(s, "_provider_for_account_any", _loads(_Provider())), \
             patch.object(s.asyncio, "sleep", AsyncMock()):
         await s._bulk_reconcile_provider("a0000000-0000-4000-8000-000000000001", ["m1"], "archive")
 
@@ -355,7 +361,7 @@ async def test_reconcile_leaves_the_mirror_alone_when_it_succeeds() -> None:
     """The happy path must not touch folders — only failures are reverted."""
     from gateway.routes.email.automation import senders as s
 
-    class _Provider:
+    class _Provider(_SignedIn):
         async def bulk_apply(self, pmids, action, failed_out=None):
             return {}  # everything applied
 
@@ -369,16 +375,8 @@ async def test_reconcile_leaves_the_mirror_alone_when_it_succeeds() -> None:
         async def commit(self): ...
         async def close(self): ...
 
-    class _Sess:
-        authed = True
-        provider = _Provider()
-
-    class _Ctx:
-        async def __aenter__(self): return _Sess()
-        async def __aexit__(self, *a): return False
-
     with patch.object(s, "_tenant_session", bind_db(_DB())), \
-            patch.object(s, "provider_session", lambda *a, **k: _Ctx()):
+            patch.object(s, "_provider_for_account_any", _loads(_Provider())):
         await s._bulk_reconcile_provider("a0000000-0000-4000-8000-000000000001", ["m1"], "archive")
 
     assert not [q for q in statements if "SET folder = 'inbox'" in q]

@@ -108,6 +108,18 @@ afterEach(() => {
 });
 
 describe("the words of a refusal", () => {
+  // `assert_can_run_agent_in_session` in acb_auth/deps.py. The big room is
+  // fenced there too, by test_integration_access_r8.py.
+  it.each([
+    ["Forbidden: more than 200 people can read this chat, so no agent runs in it. Start a private chat.",
+      CHAT_REFUSAL_WORDS.roomSize],
+    ["Forbidden: agent 'orchestrator' is not runnable by every participant of this shared session.",
+      CHAT_REFUSAL_WORDS.roomAccess],
+  ])("names the rule of a shared chat, with no Retry: %s", (detail, words) => {
+    expect(refusalWordsFor(view(403, JSON.stringify({ detail })))).toBe(words);
+    expect(words.retry).toBe(false);
+  });
+
   // Mutation: change one word of a constant, and this fails.
   it("holds the owner's words, each in one constant", () => {
     expect(CHAT_REFUSAL_WORDS.forbidden.body).toBe(

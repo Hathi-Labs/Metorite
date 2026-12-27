@@ -43,9 +43,9 @@ export function computedKeys(rules: unknown): ReadonlySet<string> {
   return out;
 }
 
-/** Can this field edit in its cell? */
+/** Can this field edit in its cell? Not one that no write of the member sets (`closed`, SHARE-1f-2). */
 export function isInlineEditable(f: FieldSpec, computed: ReadonlySet<string>): boolean {
-  return INLINE_TYPES.has(f.type) && f.many !== true && !computed.has(f.key);
+  return INLINE_TYPES.has(f.type) && f.many !== true && !f.closed && !computed.has(f.key);
 }
 
 export interface EditState {

@@ -28,6 +28,9 @@ export const BAD_BODY_WAIT_S = 900;
 /** The start of the one answer that a runner token gets from each other tool: `TEXT_BOX_RUNNER_ONLY` in agent_edge/tools.py. Pinned by test/forge-wire.test.mjs. */
 export const RUNNER_TEXT = 'This is a runner token (the scope box:runner).';
 
+/** The start of the refusal of a report on a run that this connection does not hold: `TEXT_REACH_NOT_YOUR_RUN` in agent_edge/tools.py. Pinned by test/forge-wire.test.mjs. */
+export const NOT_YOUR_RUN_TEXT = 'That run belongs to another member or connection.';
+
 /**
  * kind: `signin` (401), `revoked` (401 with the body `{"error":"revoked"}`, on
  * the sync only), `refused` (403), `busy` (429, or a wait that the server
@@ -36,9 +39,12 @@ export const RUNNER_TEXT = 'This is a runner token (the scope box:runner).';
  * the sync: the same report gets the same answer, so the wait is long).
  */
 export class MetoriteError extends Error {
-  /** @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'|'bad_body'} kind @param {number} [retryAfterS] */
-  constructor(kind, retryAfterS) {
-    super({
+  /**
+   * @param {'signin'|'revoked'|'refused'|'busy'|'redirect'|'notyet'|'down'|'bad_body'} kind @param {number} [retryAfterS]
+   * @param {boolean} [ofRunner] the call used the runner token, so the sentence names its command
+   */
+  constructor(kind, retryAfterS, ofRunner = false) {
+    const text = {
       signin: 'Metorite did not accept this machine. Sign in again. Run: foreman connect',
       revoked: 'A person revoked the token of this machine in Metorite. Run: foreman connect',
       refused: 'Metorite refused this machine. Check its token in Metorite, under Integrations, AI agents.',
@@ -47,11 +53,16 @@ export class MetoriteError extends Error {
       notyet: 'Metorite does not show other machines yet.',
       down: 'Metorite does not answer. Foreman tries again by itself.',
       bad_body: 'Metorite did not accept the report of this machine. Foreman tries again in 15 minutes. Update Foreman if this line comes back.',
-    }[kind]);
+    }[kind];
+    super(!ofRunner ? text : kind === 'refused' ? `${text} To save a new runner token, run: foreman connect --runner` : text.replace(/foreman connect$/, 'foreman connect --runner'));
     this.kind = kind;
     this.retryAfterS = retryAfterS;
     /** True only when Metorite said that this token is a runner token. */
     this.runner = false;
+    /** True when a tool read the call and refused it. False when Metorite did not answer, is busy or did not know this machine. */
+    this.answered = false;
+    /** True only when the run of a report is not a run of this connection. */
+    this.notYours = false;
   }
 }
 
@@ -108,12 +119,12 @@ async function send(route, token, headers, body) {
 async function refuseStatus(res, route) {
   const s = res.status;
   if (s === 200 || s === 202) return;
-  if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked');
+  if (s === 401 && route === 'sync' && (await isRevoked(res))) throw new MetoriteError('revoked', undefined, true);
   await res.body?.cancel().catch(() => {});
   if (res.type === 'opaqueredirect' || (s >= 300 && s < 400)) throw new MetoriteError('redirect');
   if (s === 404 && route === 'map') throw new MetoriteError('notyet');
-  if (s === 401) throw new MetoriteError('signin');
-  if (s === 403) throw new MetoriteError('refused');
+  if (s === 401) throw new MetoriteError('signin', undefined, route === 'sync');
+  if (s === 403) throw new MetoriteError('refused', undefined, route === 'sync');
   if ((s === 400 || s === 413 || s === 422) && route === 'sync') throw new MetoriteError('bad_body', BAD_BODY_WAIT_S);
   if (s === 429) throw new MetoriteError('busy', seconds(res.headers.get('retry-after')));
   throw new MetoriteError('down', seconds(res.headers.get('retry-after')));
@@ -142,7 +153,7 @@ async function isRevoked(res) {
  * @param {string} token
  */
 export function createSyncer(token) {
-  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin');
+  if (!TOKEN_RE.test(token)) throw new MetoriteError('signin', undefined, true);
   return {
     /** @param {Record<string, unknown>} body @returns {Promise<any>} */
     async sync(body) {
@@ -236,6 +247,8 @@ export function createReader(token) {
       const error = new MetoriteError(wait ? 'busy' : 'down', wait);
       const said = Array.isArray(r.content) ? r.content[0]?.text : null;
       error.runner = typeof said === 'string' && said.startsWith(RUNNER_TEXT);
+      error.answered = !wait && !(typeof said === 'string' && / is busy\. /.test(said)); // `TEXT_BUSY` of the edge
+      error.notYours = typeof said === 'string' && said.startsWith(NOT_YOUR_RUN_TEXT);
       throw error;
     }
     if (!body) throw new MetoriteError('down');

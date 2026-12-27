@@ -165,7 +165,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -247,6 +247,10 @@ KIND_ORDER = {
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
 YIELDING_KINDS = frozenset({"approval", "connection_ask", "connection_attention"})
+#: The id prefix of the member's own dead sign-in (OB-16a). It shares the kind
+#: ``connection_attention`` with an admin's row, but it never yields: it is the
+#: member's own work, and no other person can do it.
+OWN_ACCOUNT = "own_account:"
 #: Within a kind: True is newest first, False is oldest first.
 NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "notification": True, "needs_reply": False,
@@ -1858,6 +1862,152 @@ async def _servers_down(user: UserContext) -> Found:
     return Found(shown, len(items), capped=len(items) > PER_APP)
 
 
+# ── WhatsApp: a number whose token Meta refused (WS-20 WA-C4b) ─────────────
+#
+# whatsapp_message_manager.md §12.4.2, task 6693. WA-C4a marks the number. This
+# source gives ONE row for each marked number, kind `connection_attention`, app
+# `integrations`:
+#   - a number of a member: to its owner only. An admin never sees it.
+#   - a company number: to each holder of `integrations:manage`.
+# The gate is `feature:whatsapp`, the gate of each route that connects a number
+# again. So a person without the app gets no row. The reconnect of a company
+# number also needs `WHATSAPP_BOTS_ORGS`. This source does not read that flag.
+#
+# The id is `whatsapp:reauth:<account id>`, and `at` is the time of the mark. So
+# each read gives the same row. A new token clears the mark, and the row goes.
+# The source writes no SQL: `reauth.marked_numbers` reads under its own
+# `tenant_session(org)`. The org comes from the session (R5).
+# `WHATSAPP_REAUTH_ORGS` gates it inside (SourceAbsent), before any SQL. It
+# gives no feed signal. Its Reach class is `none`: no mail and no push. The
+# client `NEEDS_SOURCE_APP` does not map it, and `countsByApp` leaves its rows
+# out, so it never changes the count of the `integrations` source.
+# Fence: `tests/unit/test_wa_reauth_bell.py`, and the bell part of
+# `tests/unit/test_wa_reauth_r8.py` (R8).
+
+WHATSAPP_REAUTH_TITLE = {
+    "member": "Reconnect your WhatsApp number",
+    "org": "Reconnect the company WhatsApp number",
+}
+WHATSAPP_REAUTH_HREF = {
+    "member": "/whatsapp/numbers",
+    "org": "/integrations?view=connections",
+}
+
+
+async def _whatsapp_numbers(user: UserContext) -> Found:
+    from gateway.routes.whatsapp import reauth
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not reauth.reauth_enabled(org):
+        raise SourceAbsent("WHATSAPP_REAUTH_ORGS does not hold the org")
+    me = str(getattr(user, "email", None) or "").strip()
+    if "@" not in me:
+        return Found([], 0, capped=False)
+    rows = await reauth.marked_numbers(
+        org, email=me, company=user.has_permission(CONNECT_RIGHT), limit=PER_APP + 1)
+    items = [
+        _item(id=f"whatsapp:reauth:{r.id}", app="integrations", kind="connection_attention",
+              title=WHATSAPP_REAUTH_TITLE[r.owner_kind],
+              # The name comes first, because the bell cuts a long line.
+              detail=f"{r.display_name or r.phone_number}: "
+                     "WhatsApp no longer accepts the sign-in.",
+              href=WHATSAPP_REAUTH_HREF[r.owner_kind], at=r.updated_at)
+        for r in rows
+    ]
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(shown), capped=len(items) > PER_APP)
+
+
+# ── The member's own mail and calendar that need a new sign-in (OB-16a) ─────
+#
+# onboarding.md §12.5, task 1357. Two sources behind one flag, one for each app,
+# so a member with one app gets the rows of that app, and a failed read of one
+# app keeps the rows of the other. The kind is `connection_attention`.
+#   - `own_mailboxes`, gate `feature:email`: the member's private mailboxes. A
+#     shared mailbox is never here, because a reader cannot sign in for it.
+#   - `own_calendars`, gate `feature:tasks`, the gate of the calendar routes. It
+#     also needs `CALENDAR_SYNC_READ`, as the Reconnect button does.
+#
+# The link opens the screen that holds the one-click Reconnect, never the page of
+# the provider. `at` is the last good sync, so a retry of the loop does not move
+# the row. This file writes no SQL. `OWN_RECONNECT_ORGS` gates both inside
+# (SourceAbsent), before any SQL.
+#
+# Each row is also a feed signal, so My Day has a card for it. The card has one
+# act, "Reconnect", which opens the same screen. Both use the id prefix
+# `own_account`, because an id `email:<account>:...` is a mail thread. The row goes
+# on the next read of the bell. The feed keeps an answer in its cache, and a sign-in
+# bumps no version. So `next_edge` ends that answer after 60 seconds while a card is
+# open. `waiting_since` is a state fact, so a dismissed card comes back when the
+# sign-in ends again after a good sync. The client `NEEDS_SOURCE_APP` does not map
+# the sources, so they change no count of an app. The rows never yield (`_fit`).
+# Fences: `test_own_reconnect.py` and `test_own_reconnect_r8.py` (R8).
+
+#: Seconds that the feed may keep an answer that holds a Reconnect card.
+OWN_RECONNECT_EDGE_S = 60
+OWN_RECONNECT_TITLE = {"email": "Reconnect your mailbox", "calendar": "Reconnect your calendar"}
+OWN_RECONNECT_WHY = {
+    "email": "The sign-in ended, so new mail does not arrive.",
+    "calendar": "The sign-in ended, so new events do not arrive.",
+}
+
+
+def _own_reconnect_found(app: str, rows: list[dict[str, Any]]) -> Found:
+    """The rows and the cards of one app. The address comes first in a row,
+    because the bell cuts a long line."""
+    items: list[Item] = []
+    signals: dict[str, Signal] = {}
+    title, why = OWN_RECONNECT_TITLE[app], OWN_RECONNECT_WHY[app]
+    for row in rows:
+        account, at = str(row["id"]).lower(), _iso(row.get("at"))
+        address = str(row.get("address") or "").strip()
+        href = ("/email?" + urlencode({"account": account}) if app == "email"
+                else "/calendar?settings=1")
+        signal = Signal(
+            signal_id=f"own_account:{app}:{account}", app=app, kind="connection_attention",
+            entity={"type": "connection", "id": account, "label": address or title},
+            title=f"{title}: {address}" if address else title,
+            facts={"own": app, "waiting_since": at}, href=href,
+            acts=(link("reconnect", "Reconnect", href),), at=at,
+        )
+        signals[signal.signal_id] = signal
+        items.append(_item(
+            id=signal.signal_id, app=app, kind=signal.kind, title=title,
+            detail=f"{address}: {why}" if address else why, href=href, at=at))
+    shown = _sort(items)[:PER_APP]
+    return Found(shown, len(items), capped=len(items) > PER_APP,
+                 signals=lambda: [signals[i["id"]] for i in shown],
+                 next_edge=_iso(_now() + timedelta(seconds=OWN_RECONNECT_EDGE_S))
+                 if items else None)
+
+
+def _own_reconnect_org(user: UserContext) -> str:
+    from gateway.own_reconnect import own_reconnect_on
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not own_reconnect_on(org):
+        raise SourceAbsent("OWN_RECONNECT_ORGS does not hold the org")
+    return org
+
+
+async def _own_mailboxes(user: UserContext) -> Found:
+    from gateway.routes.email.transport.accounts import dead_mailboxes
+
+    _own_reconnect_org(user)
+    return _own_reconnect_found("email", await dead_mailboxes(user))
+
+
+async def _own_calendars(user: UserContext) -> Found:
+    from gateway.calendar_sync.flags import read_allowed
+    from gateway.own_reconnect import dead_calendars
+
+    org = _own_reconnect_org(user)
+    me = str(getattr(user, "email", None) or "").strip().lower()
+    if not me or not read_allowed(org, me):
+        raise SourceAbsent("the calendar sync is off for the member")
+    return _own_reconnect_found("calendar", await dead_calendars(org, me))
+
+
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
 #
 # crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
@@ -2091,6 +2241,21 @@ register(Provider("studio_connections", ("studio",), _connection_breaks,
 # inside (SourceAbsent).
 register(Provider("mcp_health", ("integrations",), _servers_down, SERVER_DOWN_KINDS,
                   permission=CONNECT_RIGHT, app="integrations"))
+# WS-20 WA-C4b: the WhatsApp numbers that need a new sign-in register right
+# after the MCP servers. The gate is `feature:whatsapp`, with no permission,
+# because the owner of a number holds no admin right. `integrations:manage`
+# chooses the company rows inside the run, so it joins the cache key
+# (`hash_permission`). The flag lives inside (SourceAbsent).
+register(Provider("whatsapp_numbers", ("whatsapp",), _whatsapp_numbers,
+                  CONNECTION_ATTENTION_KINDS, hash_permission=CONNECT_RIGHT,
+                  app="integrations"))
+# OB-16a: the member's own mailboxes and calendars that need a new sign-in register
+# right after the WhatsApp numbers. No permission: each row is the member's own.
+# The flag lives inside (SourceAbsent).
+register(Provider("own_mailboxes", ("email",), _own_mailboxes,
+                  CONNECTION_ATTENTION_KINDS, app="email"))
+register(Provider("own_calendars", ("tasks",), _own_calendars,
+                  CONNECTION_ATTENTION_KINDS, app="calendar"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right
@@ -2418,7 +2583,10 @@ def _fit(items: list[Item], size: int) -> dict[str, Any]:
     when it shows 30 (NS-6). Each source gives ``PER_APP`` at most, so
     ``total`` is a floor, not a full count of what waits.
     """
-    own = _sort([i for i in items if i["kind"] not in YIELDING_KINDS])[:size]
-    rest = _sort([i for i in items if i["kind"] in YIELDING_KINDS])[:size - len(own)]
+    def yields(item: Item) -> bool:
+        return item["kind"] in YIELDING_KINDS and not item["id"].startswith(OWN_ACCOUNT)
+
+    own = _sort([i for i in items if not yields(i)])[:size]
+    rest = _sort([i for i in items if yields(i)])[:size - len(own)]
     feed = _sort(own + rest)
     return {"count": len(feed), "total": len(items), "items": feed}

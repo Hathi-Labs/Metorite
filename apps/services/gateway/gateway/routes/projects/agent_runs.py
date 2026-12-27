@@ -3626,7 +3626,8 @@ async def hand_run_to_seat(db: Any, run: Any, *, seat: str, via: str,
     ``pm_agent_runs_one_open_per_task`` is not deferrable. As in
     :func:`_take_over`, the open children end and the question bells close.
     *body* is the fixed system line on the old run. Only
-    ``agent_run_starts.start_answer_run`` calls it."""
+    ``agent_run_starts.start_answer_run`` calls it, for an answer and for
+    the recover step of a restarted machine (FORGE-10a)."""
     rid = str(run.id)
     ts = await _clock(db)
     to = transition(run.status, "abandon")

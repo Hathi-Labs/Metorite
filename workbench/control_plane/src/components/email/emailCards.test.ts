@@ -26,6 +26,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }), usePat
 const api = vi.hoisted(() => ({
   saveDraftText: vi.fn(),
   sendDraft: vi.fn(),
+  replyWentOut: vi.fn(),
   listRules: vi.fn(),
   updateRule: vi.fn(),
 }));
@@ -63,6 +64,18 @@ describe("the draft card sends what it sent before", () => {
     expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("sent");
     expect(api.saveDraftText.mock.calls).toEqual([["acct-1", "msg-1", "Hello there"]]);
     expect(api.sendDraft.mock.calls).toEqual([["acct-1", "draft-1"]]);
+  });
+
+  it("a reply that went out while its draft stays says so, and it is no failure", async () => {
+    api.saveDraftText.mockResolvedValue({ created: true, id: "draft-1" });
+    api.sendDraft.mockResolvedValue({ sent: true, recorded: false });
+    expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stays");
+    // A stopped press sends nothing, so it never reads "Sent".
+    api.replyWentOut.mockReturnValueOnce(true);
+    expect(await sendDraftReply("acct-1", "msg-1", "Hello there")).toBe("stopped");
+    expect(api.sendDraft).toHaveBeenCalledTimes(1);
+    api.sendDraft.mockRejectedValue(new Error("502"));
+    await expect(sendDraftReply("acct-1", "msg-1", "Hello there")).rejects.toThrow("502");
   });
 
   it("a save that names no draft sends nothing, and the draft stays in Drafts", async () => {

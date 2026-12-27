@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
@@ -202,6 +203,12 @@ func (f *fleet) relayFor(ctx context.Context, d *device, st *state) *relay {
 		ctx: ctx, org: d.org, gateway: f.gateway, store: d.store, state: st, log: f.log,
 		stopped: stopped, pause: f.pause, awayFrom: lastAway(st),
 		nameOf: func() string { return self.PushName },
+		mine: func() []types.JID {
+			if self.ID == nil {
+				return nil
+			}
+			return []types.JID{*self.ID, self.LID}
+		},
 	}
 	r.onConnected = func() {
 		d.mu.Lock()
@@ -533,25 +540,38 @@ func (f *fleet) status(org string) (int, any) {
 	return http.StatusOK, out
 }
 
-// groups lists the groups of the connected device of one org. The titles go
-// only into the sealed answer.
-func (f *fleet) groups(ctx context.Context, org string) (int, any) {
+// joined asks WhatsApp for the groups of the device of one org, and gives the
+// ids of that device. False: the org has no connected device, or no answer came.
+func (f *fleet) joined(ctx context.Context, org string) ([]*types.GroupInfo, []types.JID, bool) {
 	f.mu.Lock()
 	d := f.devices[org]
 	f.mu.Unlock()
-	notConnected := errorBody{Error: "not_connected"}
 	if d == nil {
-		return http.StatusConflict, notConnected
+		return nil, nil, false
 	}
 	d.mu.Lock()
 	client, r, p := d.client, d.relay, d.phase
 	d.mu.Unlock()
 	if p != phaseRunning || client == nil || r == nil || !r.state.isConnected() {
-		return http.StatusConflict, notConnected
+		return nil, nil, false
 	}
 	all, err := client.GetJoinedGroups(ctx)
 	if err != nil {
-		return http.StatusConflict, notConnected
+		return nil, nil, false
+	}
+	var mine []types.JID
+	if r.mine != nil {
+		mine = r.mine()
+	}
+	return all, mine, true
+}
+
+// groups lists the groups of the connected device of one org. The titles go
+// only into the sealed answer.
+func (f *fleet) groups(ctx context.Context, org string) (int, any) {
+	all, _, ok := f.joined(ctx, org)
+	if !ok {
+		return http.StatusConflict, errorBody{Error: "not_connected"}
 	}
 	out := groupsBody{Groups: []groupItem{}}
 	for _, g := range all {

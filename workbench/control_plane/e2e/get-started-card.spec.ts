@@ -44,7 +44,7 @@ type Held = { prefs: Record<string, unknown>; puts: unknown[] };
 async function setup(
   page: Page,
   held: Held,
-  opts: { slowPut?: boolean; slowFirstPut?: boolean; steps?: typeof STEPS } = {},
+  opts: { slowPut?: boolean; slowFirstPut?: boolean; holdGets?: () => Promise<void> | null; failPut?: boolean; steps?: typeof STEPS } = {},
 ) {
   await page.addInitScript(() => {
     localStorage.setItem("cc-shell-bar", "1");
@@ -63,10 +63,16 @@ async function setup(
       if (req.method() === "PUT") {
         const body = req.postDataJSON() as { key: string; value: unknown };
         held.puts.push(body);
+        if (opts.failPut) return json({ detail: "down" }, 500);
         // Only the first save is slow: a save that is not queued would arrive last.
         if (opts.slowFirstPut && held.puts.length === 1) await new Promise((r) => setTimeout(r, 2_500));
         if (opts.slowPut) await new Promise((r) => setTimeout(r, 3_000));
         held.prefs = { ...held.prefs, [body.key]: body.value };
+      } else {
+        // A held read answers late, with what the server held when it came.
+        const then = held.prefs;
+        await opts.holdGets?.();
+        return json(then);
       }
       return json(held.prefs);
     }
@@ -121,6 +127,100 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect.poll(() => (held.prefs.setup as { hidden_at?: string } | undefined)?.hidden_at ?? null, { timeout: 8_000 }).not.toBeNull();
     await page.reload();
     await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+  });
+
+  /** Hidden, and the member once read "You're set up". */
+  const HIDDEN = { hidden_at: "2026-11-02T10:00:00Z", done_seen_at: "2026-11-02T10:00:00Z", skipped: {} };
+  const pressHelp = async (page: Page) => {
+    await page.locator("[data-account-trigger]").click();
+    await page.getByRole("button", { name: "Get started", exact: true }).click();
+  };
+
+  const heldHidden = (held: Held) => (held.prefs.setup as { hidden_at: string | null }).hidden_at;
+
+  test("Help → Get started on My Day brings a hidden card back, and it stays after a reload (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held);
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    await pressHelp(page);
+    await expect(card(page)).toBeVisible();
+    await expect(card(page).getByRole("heading", { name: "Get started" })).toBeFocused();
+    await expect.poll(() => heldHidden(held)).toBeNull();
+    await page.reload();
+    await expect(card(page)).toBeVisible();
+  });
+
+  test("Help → Get started from another page opens My Day with the card (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held);
+    await page.goto("/people/me");
+    await pressHelp(page);
+    await expect(page).toHaveURL(/\/$/);
+    await expect(card(page)).toBeVisible();
+    await expect.poll(() => heldHidden(held)).toBeNull();
+  });
+
+  test("a failed read says so, and the list stays hidden (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held);
+    await page.route("**/api/shell/setup", (route) => route.fulfill({ status: 500, body: "{}" }));
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await pressHelp(page);
+    await expect(page.locator("h2", { hasText: "The Get started list did not load. Try again." })).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    expect(held.puts).toEqual([]);
+  });
+
+  test("a first read that answers last does not hide the card that Help opened (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    // Each read before the press waits. The dev server mounts twice, so the
+    // first read alone is not the read of the live card.
+    let hold = true;
+    let waiting = 0;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    await setup(page, held, {
+      holdGets: () => {
+        if (!hold) return null;
+        waiting += 1;
+        return gate;
+      },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await expect.poll(() => waiting).toBeGreaterThan(0);
+    hold = false;
+    await pressHelp(page);
+    // A step is open, so the list shows and not "You're set up".
+    await expect(card(page)).toBeVisible();
+    await expect.poll(() => held.puts.length).toBe(1);
+    release();
+    await page.waitForTimeout(700);
+    await expect(card(page)).toBeVisible();
+    await expect(page.getByTestId("get-started-set-up")).toHaveCount(0);
+  });
+
+  test("the card that Help opened stays when its save fails and the member comes back to the tab (HLP-1)", async ({ page }) => {
+    const held: Held = { prefs: { setup: HIDDEN }, puts: [] };
+    await setup(page, held, { failPut: true });
+    await page.goto("/");
+    await expect(page.getByTestId("my-day")).toBeVisible();
+    await pressHelp(page);
+    await expect(card(page)).toBeVisible();
+    await expect.poll(() => held.puts.length).toBe(1);
+    const read = page.waitForResponse((r) => r.url().includes("/api/shell/feed/prefs") && r.request().method() === "GET");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await read;
+    await page.waitForTimeout(300);
+    await expect(card(page)).toBeVisible();
+
+    // Another device skips a step and hides the list later. That word still joins.
+    held.prefs = { setup: { hidden_at: "2099-01-01T00:00:00Z", done_seen_at: null, skipped: { invite_team: "2099-01-01T00:00:00Z" } } };
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(card(page)).toHaveCount(0);
   });
 

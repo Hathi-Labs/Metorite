@@ -48,7 +48,7 @@ export interface SheetColumn {
 
 /**
  * The columns of a sheet: the fields of the line object, with no back-link and no lines field.
- * A cell edits only for the owner, only for a scalar type, and never for a computed key.
+ * A cell edits only for a member who may write, only for a scalar type, and never for a computed or a closed key.
  */
 export function sheetColumns(
   child: readonly FieldSpec[], back: string, computed: ReadonlySet<string>, canWrite: boolean,
@@ -102,7 +102,7 @@ export function fromStored(rows: readonly Row[]): SheetBuffer {
  * Join fresh stored rows to the buffer. An edit stays, unless the stored value now equals it. A
  * stored row that the buffer lacks joins at the end. A row with an id that is no longer stored
  * leaves, unless it holds edits. A saved new row leaves, because the stored row replaces it.
- * SHARE-2c-2: a sensitive value that the member cleared stays cleared when the fresh read hides it.
+ * SHARE-2c-2: a sensitive value that the member cleared stays cleared while each fresh read hides it.
  */
 export function syncStored(buf: SheetBuffer, stored: readonly Row[], fields: readonly FieldSpec[] = []): SheetBuffer {
   const sensitive = new Set(fields.filter(isSensitive).map((f) => f.key));
@@ -125,7 +125,7 @@ export function syncStored(buf: SheetBuffer, stored: readonly Row[], fields: rea
     void _id;
     const edits: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(row.edits)) {
-      const cleared = v === null && sensitive.has(k) && base[k] === undefined && row.base[k] != null;
+      const cleared = v === null && sensitive.has(k) && base[k] === undefined;
       if (cleared || !same(v, base[k])) edits[k] = v;
     }
     rows.push({ ...row, base, edits });

@@ -387,25 +387,29 @@ def test_the_check_answer_holds_the_import_problems():
     files = {"screens/visits/index.tsx": 'import pad from "left-pad";\nexport default () => pad;\n'}
     folder = {"pages/visits/index.tsx": files["screens/visits/index.tsx"]}
     record = {"added": [], "skipped": []}
-    out = asyncio.run(packages._check_out(folder, [], record, files, joined=True, code_first=True))
+    out = asyncio.run(packages._check_out(folder, [], record, files, manifest={}, code_first=True))
     assert out["ok"] is False
     assert out["problems"] == [{"file": "pages/visits/index.tsx", "line": 1, "path": None,
                                 "message": _why("left-pad")}]
-    good = asyncio.run(packages._check_out({}, [], record, {}, joined=True, code_first=True))
+    good = asyncio.run(packages._check_out({}, [], record, {}, manifest={}, code_first=True))
     assert good["ok"] is True and good["problems"] == []
     # P1-2: the arm of the org decides a library.
     lib = {"screens/v/index.tsx": 'import { format } from "date-fns";\nexport default () => format;\n'}
-    assert asyncio.run(packages._check_out({}, [], record, lib, joined=True, code_first=True))["ok"] is True
-    off = asyncio.run(packages._check_out({}, [], record, lib, joined=True, code_first=False))
+    assert asyncio.run(packages._check_out({}, [], record, lib, manifest={}, code_first=True))["ok"] is True
+    off = asyncio.run(packages._check_out({}, [], record, lib, manifest={}, code_first=False))
     assert [p["message"] for p in off["problems"]] == [refusal("date-fns", "index.tsx", {}, vendors=False)]
     # MAPS-4: so does the maps fact, and it is off by default.
     site = {"screens/v/index.tsx": 'import { MapView } from "@cc/ui/maps";\nexport default () => MapView;\n'}
-    on = asyncio.run(packages._check_out({}, [], record, site, joined=True, code_first=True, maps=True))
+    on = asyncio.run(packages._check_out({}, [], record, site, manifest={}, code_first=True, maps=True))
     assert on["ok"] is True
-    assert asyncio.run(packages._check_out({}, [], record, site, joined=True, code_first=True))["ok"] is False
+    assert asyncio.run(packages._check_out({}, [], record, site, manifest={}, code_first=True))["ok"] is False
+    # S3e (task 6739): a record view that names no object is a problem of the check.
+    bare = {"views": [{"id": "list", "block": "table"}]}
+    out = asyncio.run(packages._check_out({"app.json": json.dumps(bare)}, [], record, {}, manifest=bare, code_first=True))
+    assert out["ok"] is False and [p["path"] for p in out["problems"]] == ["$.views[0].object"]
     # A join that refused the folder: its problems stand alone, and the check reads no file.
     refused = [{"file": "app.json", "line": 1, "path": "$", "message": "The join refused it."}]
-    out = asyncio.run(packages._check_out(folder, refused, record, files, joined=False, code_first=True))
+    out = asyncio.run(packages._check_out(folder, refused, record, files, manifest=None, code_first=True))
     assert out["problems"] == refused
 
 
@@ -426,8 +430,8 @@ def test_both_check_routes_and_no_save_run_the_import_check():
         (call,) = calls(tops[name], "_check_out")
         assert [a.id for a in call.args if isinstance(a, ast.Name)][-1] == "files", name
         # P1-1: the check runs only on a folder that the join took.
-        (joined,) = [k.value for k in call.keywords if k.arg == "joined"]
-        assert ast.unparse(joined) == "_manifest is not None", name
+        (joined,) = [k.value for k in call.keywords if k.arg == "manifest"]
+        assert ast.unparse(joined) == "_manifest", name
         assert any(isinstance(a, ast.Await) and a.value is call for a in ast.walk(tops[name])), name
         # P1-2: the arm is the one reader of the flag, for the org of the session (R5).
         (code_first,) = [k.value for k in call.keywords if k.arg == "code_first"]

@@ -99,8 +99,9 @@ def studio_write_on(organization_id: str | None) -> bool:
     """True when ``WORKFLOW_STUDIO_WRITE_ORGS`` holds the org, or holds ``*``.
 
     The ONE reader of the flag (BRAIN-5, ``ai_studio_rows/BRAIN-5.md``).
-    Default OFF, and no org answers False. Today it turns on only the stop
-    limit of record events (``triggers._crm_event_storm``). It reads the
+    Default OFF, and no org answers False. It turns on the stop limit of record
+    events (``triggers._crm_event_storm``) and the Studio write of a run that a
+    record change started (``record_write.py``, BRAIN-5b). It reads the
     settings on each call, so a SIGHUP reload applies a flip. The org comes
     from the session or the bound tenant, never from request input (R5).
     """

@@ -33,6 +33,10 @@ for ``git diff BASE...HEAD``. It fails open: any error gives ``full: true``.
 It uses the standard library only, because the CI ``changes`` job has plain
 ``python3`` and no ``uv``.
 
+``--quick`` is the check before a push (task 2329). It does not run the picker. It
+takes the changed test files and tests/red_fences.txt, the cheap files that turned
+pr-check red lately (scripts/red_fences.py). A pass is not the gate.
+
 ``--r8`` prints the R8 files, one a line, without the process fences
 (CIV-4b). deploy.yml's R8 gate runs them on each release. ``r8_files()`` is
 the one rule for an R8 file, and ``--gate`` uses it for a migration change.
@@ -45,11 +49,13 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import hashlib
 import json
+import os
 import re
 import subprocess
-import tempfile
 import sys
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -433,6 +439,73 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     return {t for t, body in tests.items() if _has_scan_idiom(body) and _is_scanner(body)}
 
 
+# CIV-33f (task 6838, 2026-12-25). What each scanner read when scripts/scan_map.py ran it alone.
+# On that day a change of ONE test file selected 551 scanners, 86 minutes of recorded tests.
+SCAN_MAP = "tests/scan_map.json"
+
+
+def scan_map(root: Path = ROOT) -> dict[str, dict]:
+    """``tests/scan_map.json``. A file that is gone or does not parse is an empty map."""
+    try:
+        data = json.loads((root / SCAN_MAP).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def scan_signature(sources: list[str], root: Path = ROOT) -> str:
+    """One hash over the test, each repo file that did its listing, and each helper it names."""
+    h = hashlib.sha256()
+    for s in sources:
+        # splitlines: a checkout with CRLF gives the same hash.
+        body = "\n".join((root / s).read_text(encoding="utf-8", errors="replace").splitlines())
+        h.update(f"{s}\0{body}\0".encode())
+    return h.hexdigest()[:16]
+
+
+def scan_entry_counts(entry: object, root: Path = ROOT) -> bool:
+    """True when the entry has the known shape and none of its sources changed since."""
+    try:
+        lists = [entry[k] for k in ("scan", "files", "loads", "sources")]  # type: ignore[index]
+        if not all(isinstance(v, list) and all(isinstance(s, str) for s in v) for v in lists):
+            return False
+        return bool(lists[3]) and scan_signature(lists[3], root) == entry["sig"]  # type: ignore[index]
+    except (KeyError, TypeError, OSError):
+        return False
+
+
+def scan_hits(entry: dict, changed: list[str]) -> bool:
+    """True when a changed file is one that the test read, or is below a folder that it listed,
+    or is a Python file in the folder of a module that it loaded. ``files`` also holds each path
+    that the test looked for and did not find. That can be a folder."""
+    return any(
+        c in entry["files"]
+        or any(c.startswith(f"{f}/") for f in entry["files"])
+        or (c.endswith(".py") and os.path.dirname(c) in entry["loads"])
+        or any(d == "." or c.startswith(f"{d}/") for d in entry["scan"])
+        for c in changed
+    )
+
+
+def scanners_not_reached(scanners: set[str], changed: list[str], root: Path = ROOT) -> set[str]:
+    """The scanners that the pull request tier can leave out for this change.
+
+    It fails open. A scanner with no entry, with an entry of another shape, or with a
+    source that changed since the measurement always runs. A change to the map itself, or to the
+    code that makes it, leaves out nothing. So does a deleted file: Python reports no event when
+    a test asks if a file exists. Main's own batch runs every test, so a wrong entry shows there."""
+    if {SCAN_MAP, "scripts/scan_map.py", "scripts/scan_map_plugin.py"} & set(changed):
+        return set()
+    if not all((root / c).exists() for c in changed):
+        return set()
+    entries = scan_map(root)
+    return {
+        t for t in scanners
+        if t in entries and t not in changed
+        and scan_entry_counts(entries[t], root) and not scan_hits(entries[t], changed)
+    }
+
+
 # CIV-34 (task 4885, 2026-12-02). The scanners above follow a Python change
 # only. A test that walks `workbench/` for `.ts` files did not run for a
 # TypeScript-only diff, and main went red twice that way (TOUCH_OUT, task 3559,
@@ -599,6 +672,29 @@ GATE_FULL_PREFIXES = (
     ".github/actions/",
     "scripts/ci_pc/",
 )
+# Task 5471. These suites hold a hash of the system text of a whole chat turn, and
+# one of them a hash of its tool list. Any file at these paths can write a part of
+# that text, and the tests reach it through `_tool_injection`, a hub. So the import graph lost
+# them: a docstring edit passed the pull request and turned main red.
+# They run about 16 seconds together (.test_durations, 2026-12-26).
+CHAT_TEXT_PATHS = (
+    "packages/acb_skills/acb_skills/",
+    "apps/skills/",
+    "apps/agents/",
+    "apps/services/orchestrator/orchestrator/",
+    "packages/acb_llm/acb_llm/voice.py",  # the voice of the persona
+)
+CHAT_TEXT_GOLDENS = (
+    "tests/unit/test_specialists_retired.py",
+    "tests/unit/test_tool_search_off.py",
+)
+
+
+def chat_text_goldens(changed: list[str]) -> set[str]:
+    """The golden suites of the chat text, when a file of CHAT_TEXT_PATHS changed."""
+    return set(CHAT_TEXT_GOLDENS) if any(c.startswith(CHAT_TEXT_PATHS) for c in changed) else set()
+
+
 # CIV-33c-2. The R8 guard lists (`r8` key) and the fence tiers live here. A diff
 # that edits this file selects the test files it ADDS to a list, plus the
 # guard's own tests, and does not go FULL (see `fence_change`).
@@ -609,8 +705,8 @@ FENCE_GUARD_TESTS = (
     "tests/unit/test_deploy_pipeline.py",
     "tests/unit/test_green_pointer.py",
 )
-# CIV-33c-1. A diff that only ADDS flags to these two files selects the tests
-# that name each flag, and does not go FULL (see `_flag_additions`).
+# CIV-33c-1. A diff that only adds flags to these files, edits a comment or edits
+# a list of flag names selects the tests that name each flag, and does not go FULL (see `_flag_additions`).
 FLAG_FILES = (
     "packages/acb_common/acb_common/settings.py",
     # CIV-33 slice 3 (PR 2380): every `*_orgs` and `*_modes` field lives here now.
@@ -655,8 +751,8 @@ ACB_COMMON_SEAMS = frozenset({
     # The failure store writer (TOF-2b): a session of the DB seam for each org.
     "packages/acb_common/acb_common/failure_log.py",
 })
-# env_guard.py: `    "NAME",` or `    "A", "B",`. A settings.py field is read with `ast`.
-_GUARD_FLAG = re.compile(r'^    ((?:"[A-Z][A-Z0-9_]*",\s*)+)$')
+# A name in a PLATFORM_ENV_* literal of env_guard.py.
+_GUARD_FLAG = re.compile(r"[A-Z][A-Z0-9_]*")
 GATE_DB_MARK = "_DB_GATE"
 # An R8 suite is a test file that builds a real database from a ladder, or
 # names a database URL variable. 109 of 339 ladder suites carry no _DB_GATE.
@@ -673,29 +769,223 @@ R8_MARKS = (
 # A test file that names one of these variables, or imports a test helper
 # that names one, skips when the variable is unset. CI sets both.
 R8_VARS = ("CUSTOMER_CONSOLE_DATABASE_URL", "TENANT_LADDER_DATABASE_URL")
+# Task 1856. The same rule for the suites that need a real Redis.
+# tests/conftest.py fills the ones of its R8_REDIS_VARS from R8_REDIS_URL.
+R8_REDIS_VARS = (
+    "AGENT_WRITES_REDIS_URL",
+    "DOOR_R8_REDIS_URL",
+    "GITHUB_R8_REDIS_URL",
+    "HELD_R8_REDIS_URL",
+    "LINK_R8_REDIS_URL",
+    "SEND_ONCE_REDIS_URL",
+    "TENANT_KEYS_REDIS_URL",
+)
 
 
 def r8_files(root: Path = ROOT) -> list[str]:
-    """The unit test files that need a real database (R8).
+    """The unit test files that need a real database or a real Redis (R8).
 
     A file is an R8 file when its text holds ``_DB_GATE``, names an R8
-    variable, or names a ``tests/unit/_*.py`` helper that names one.
+    variable, or names a ``tests/unit/_*.py`` helper that names one. So is a
+    file that takes its skip from another test file (``_imported_gate_users``).
 
     Measured 2026-11-05 on a deploy.yml run with no database: 454 files
     skipped because an R8 variable was unset. ``_DB_GATE`` alone found 348
     of them. This rule found all 454. The helper today is ``_tenant_ladder``,
     which holds the gate for about 290 files that name no variable.
     """
+    shared = _texts(sorted((root / TESTS).glob("_*.py")), root)
     helpers = [
-        p.stem
-        for p in sorted((root / TESTS).glob("_*.py"))
-        if any(v in p.read_text(encoding="utf-8", errors="replace") for v in R8_VARS)
+        Path(p).stem for p, body in shared.items() if any(v in body for v in (*R8_VARS, *R8_REDIS_VARS))
     ]
-    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in R8_VARS)]
+    marks = [re.escape(GATE_DB_MARK), *(re.escape(v) for v in (*R8_VARS, *R8_REDIS_VARS))]
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
-    return sorted(t for t, body in tests.items() if found.search(body))
+    picked = {t for t, body in tests.items() if found.search(body)}
+    return sorted(picked | _imported_gate_users(tests, shared, picked, found))
+
+
+_SKIPS = re.compile(r"\bskip(?:if)?\(|\bmark\.skip")
+# A name of a test file: (path, name).
+_Name = tuple[str, str]
+
+
+def _statements(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements of a module, with the ones inside a top-level if or try."""
+    out: list[ast.stmt] = []
+    for node in body:
+        out.append(node)
+        for part in ("body", "orelse", "finalbody") if isinstance(node, (ast.If, ast.Try)) else ():
+            out += _statements(getattr(node, part, []))
+        for handler in getattr(node, "handlers", []):
+            out += _statements(handler.body)
+    return out
+
+
+class _Names:
+    """What one test file or test helper defines and imports."""
+
+    def __init__(self, body: str) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            try:
+                self.tree = ast.parse(body.lstrip(chr(0xFEFF)))
+            except (SyntaxError, ValueError):
+                self.tree = ast.Module(body=[], type_ignores=[])
+        self.lines = body.split("\n")  # Not splitlines(): ast counts the real newlines only.
+        self.defs: dict[str, list[ast.stmt]] = {}  # Two when an if or a try defines it twice.
+        self.names: dict[str, _Name] = {}  # Local name -> the name in the other file.
+        self.modules: dict[str, str] = {}  # Local name -> the path of a whole module.
+        for node in _statements(self.tree.body):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        self.defs.setdefault(t.id, []).append(node)
+            elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.defs.setdefault(node.name, []).append(node)
+            elif isinstance(node, ast.Import):
+                self.modules |= {
+                    a.asname: _test_path(a.name.rsplit(".", 1)[1])
+                    for a in node.names
+                    if a.asname and a.name.startswith("tests.unit.")
+                }
+            elif isinstance(node, ast.ImportFrom):
+                full = node.module or ""
+                if node.level:
+                    full = "tests.unit" + (f".{full}" if full else "")
+                if full == "tests.unit":
+                    self.modules |= {a.asname or a.name: _test_path(a.name) for a in node.names}
+                elif full.startswith("tests.unit."):
+                    path = _test_path(full.rsplit(".", 1)[1])
+                    self.names |= {a.asname or a.name: (path, a.name) for a in node.names}
+
+    def text(self, name: str) -> str:
+        out: list[str] = []
+        for node in self.defs.get(name, []):
+            first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+            out += self.lines[first - 1 : node.end_lineno]
+        return "\n".join(out)
+
+    def uses(self, node: ast.AST) -> tuple[set[str], set[_Name]]:
+        """The local names, and the names of other files, that *node* uses. A
+        fixture is a parameter, or a text (``usefixtures("world")``)."""
+        local: set[str] = set()
+        other: set[_Name] = set()
+        for x in ast.walk(node):
+            if isinstance(x, ast.Name):
+                local.add(x.id)
+            elif isinstance(x, ast.arg):
+                local.add(x.arg)
+            elif isinstance(x, ast.Constant) and isinstance(x.value, str):
+                local.add(x.value)
+            elif isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id in self.modules:
+                other.add((self.modules[x.value.id], x.attr))
+        return local, other | {self.names[n] for n in local if n in self.names}
+
+
+def _test_path(module: str) -> str:
+    return f"{TESTS.as_posix()}/{module}.py"
+
+
+class _Gates:
+    """Finds the names of the test files that skip for an R8 reason."""
+
+    def __init__(
+        self, tests: dict[str, str], shared: dict[str, str], picked: set[str], found: re.Pattern[str]
+    ) -> None:
+        self.texts = texts = {**shared, **tests}
+        self.found = found
+        self.files: dict[str, _Names] = {}
+        self.read: dict[_Name, tuple[bool, bool, set[_Name]]] = {}
+        # A file that names no R8 mark, and names no file that can hold a gate, holds none.
+        # Nobody parses it, because a parse of each test file is slow.
+        near_of = {
+            p: {_test_path(m) for m in re.findall(r"\btest_\w+|(?<=[. ])_\w+", body)} & texts.keys() - {p}
+            for p, body in texts.items()
+            if "tests.unit" in body or "from ." in body
+        }
+        self.may_hold = {p for p, body in texts.items() if p in picked or (p not in tests and found.search(body))}
+        while more := {p for p, near in near_of.items() if p not in self.may_hold and near & self.may_hold}:
+            self.may_hold |= more
+
+    def names_of(self, path: str) -> _Names:
+        if path not in self.files:
+            self.files[path] = _Names(self.texts[path])
+        return self.files[path]
+
+    def _read(self, key: _Name) -> tuple[bool, bool, set[_Name]]:
+        """(its text names an R8 mark, its text skips, the names that it uses)."""
+        if key not in self.read:
+            path, name = key
+            self.read[key] = (False, False, set())
+            mod = self.names_of(path) if path in self.may_hold else None
+            if mod and name in mod.defs:
+                text = mod.text(name)
+                below: set[_Name] = set()
+                for node in mod.defs[name]:
+                    local, other = mod.uses(node)
+                    below |= other | {(path, n) for n in local if n in mod.defs}
+                self.read[key] = (bool(self.found.search(text)), bool(_SKIPS.search(text)), below)
+            elif mod and name in mod.names:
+                self.read[key] = (False, False, {mod.names[name]})
+        return self.read[key]
+
+    def below(self, key: _Name) -> set[_Name]:
+        """*key* and each name that it reaches, over any number of files."""
+        seen, todo = {key}, [key]
+        while todo:
+            more = self._read(todo.pop())[2] - seen
+            seen |= more
+            todo += more
+        return seen
+
+    def is_gate(self, key: _Name) -> bool:
+        """True when *key* reaches a name that skips, and that name reaches an R8 mark."""
+        return any(self._read(k)[1] and any(self._read(m)[0] for m in self.below(k)) for k in self.below(key))
+
+    def used_by(self, path: str) -> bool:
+        """True when the file takes a gate from another file.
+
+        A mark, a test and an ``autouse`` fixture act when the file imports
+        them. Any other name acts only when the file uses it."""
+        if path not in self.may_hold:
+            return False
+        mod = self.names_of(path)
+        for alias, there in mod.modules.items():
+            attrs = set(re.findall(rf"\b{re.escape(alias)}\.(\w+)", self.texts[path]))
+            if any(self.is_gate((there, attr)) for attr in attrs):
+                return True
+        gates = {name: key for name, key in mod.names.items() if self.is_gate(key)}
+        if any(self._acts_alone(name, key) for name, key in gates.items()):
+            return True
+        return bool(gates) and bool(gates.keys() & mod.uses(mod.tree)[0])
+
+    def _acts_alone(self, name: str, key: _Name) -> bool:
+        if name == "pytestmark" or name.startswith(("test_", "Test")):
+            return True
+        return key[0] in self.may_hold and "autouse=True" in self.names_of(key[0]).text(key[1])
+
+
+def _imported_gate_users(
+    tests: dict[str, str], shared: dict[str, str], picked: set[str], found: re.Pattern[str]
+) -> set[str]:
+    """The test files that skip through a gate of ANOTHER test file (task 6892).
+
+    ``from tests.unit.test_x import pytestmark`` skips the whole file, and the
+    file names no R8 mark. On 2026-12-26 one such file was not in the list, so
+    each batch of main was red until a docstring named the variable.
+
+    A gate is a name that skips for an R8 reason: a ``skipif`` mark, a function
+    that calls ``pytest.skip``, or a class or a fixture that uses one of these.
+    A name that only holds text or a helper is no gate, so an import of it adds
+    nothing to the release. This follows an import over any number of files, and
+    through the ``tests/unit/_*.py`` helpers (*shared*). It reads no star import
+    and no ``import tests.unit.test_x`` without ``as``: the tree has none, and
+    ``ci_unit_guard.py r8-covered`` reports a skip that this misses."""
+    gates = _Gates(tests, shared, picked, found)
+    return {t for t in tests if t not in picked and gates.used_by(t)}
 
 
 def r8_gate_files(root: Path = ROOT) -> list[str]:
@@ -759,7 +1049,7 @@ def gate_flag_texts(base: str, root: Path = ROOT, head: str = "HEAD") -> dict[st
     mb = _git_text(["merge-base", base, head], root).strip()
     # `_show_or_empty`: a branch whose merge base predates flag_registry.py (PR 2380)
     # has no such file there, and `git show` would raise. The diff then shows the
-    # registry as a "new file", which `_added_lines` refuses, so the verdict is FULL.
+    # registry as a "new file", and `_flag_additions` refuses an empty text, so the verdict is FULL.
     out = {f: (_show_or_empty(mb, f, root), _show_or_empty(head, f, root)) for f in FLAG_FILES}
     out[FENCES_JSON] = (_show_or_empty(mb, FENCES_JSON, root), _show_or_empty(head, FENCES_JSON, root))
     return out
@@ -853,121 +1143,135 @@ def _plain_field(st: ast.AnnAssign) -> bool:
     return _literal(v)
 
 
-def _settings_fields(text: str) -> dict[str, tuple[int, int, bool]]:
-    """Field name -> (first line, last line, plain) of each annotated assignment
-    that sits directly in the body of ``class Settings`` or ``class FlagRegistry``.
-    See `_plain_field`."""
-    out: dict[str, tuple[int, int, bool]] = {}
-    for node in ast.parse(text).body:
-        # `FlagRegistry` holds the per-org flags that `Settings` extends (PR 2380).
-        if isinstance(node, ast.ClassDef) and node.name in ("Settings", "FlagRegistry"):
-            for st in node.body:
-                if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
-                    out[st.target.id] = (st.lineno, st.end_lineno or st.lineno, _plain_field(st))
-    return out
+# The lists of flag names in flag_registry.py. Each is one string of names (task 4086).
+_FLAG_LISTS = ("OWNER_ONLY_FLAGS", "NO_WILDCARD_FLAGS", "WILDCARD_OFF_UNDER_SIGNUP")
 
 
-def _guard_names(text: str) -> dict[int, list[str]]:
-    """Line -> the string literals that sit in a PLATFORM_ENV_* literal on that line."""
-    out: dict[int, list[str]] = {}
-    for node in ast.parse(text).body:
-        if isinstance(node, ast.AnnAssign | ast.Assign):
-            targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
-            if not any(isinstance(t, ast.Name) and t.id.startswith("PLATFORM_ENV_") for t in targets):
-                continue
-            for sub in ast.walk(node):
-                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                    out.setdefault(sub.lineno, []).append(sub.value)
-    return out
-
-
-def _added_lines(diff: str) -> dict[str, list[tuple[int, str]]] | None:
-    """File -> (new line number, text) of each added line. None for any other change."""
-    out: dict[str, list[tuple[int, str]]] = {}
-    current, new_no = "", 0
+def _changed_lines(diff: str) -> dict[str, tuple[list[int], list[int]]]:
+    """File -> (line numbers removed from the base, line numbers added in the head)."""
+    out: dict[str, tuple[list[int], list[int]]] = {}
+    current = ""
     for line in diff.splitlines():
         if line.startswith("diff --git"):
             current = line.rsplit(" b/", 1)[-1]
-            out.setdefault(current, [])
-        elif line.startswith(("new file", "deleted file", "rename", "old mode", "new mode")):
-            return None
-        elif line.startswith("@@"):
-            m = re.match(r"@@ -\S+ \+(\d+)", line)
-            if not m:
-                return None
-            new_no = int(m.group(1))
-        elif line.startswith(("index ", "--- ", "+++ ")):
-            continue
-        elif line.startswith("+"):
-            out[current].append((new_no, line[1:].rstrip()))
-            new_no += 1
-        elif line.strip():  # a removed line, or text that is not a diff
-            return None
+            out.setdefault(current, ([], []))
+        elif m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+            for side, no, count in zip(out[current], m.group(1, 3), m.group(2, 4), strict=True):
+                side += range(int(no), int(no) + int(count or 1))
     return out
 
 
-def _check_settings(added: list[tuple[int, str]], base: str, head: str) -> list[str] | None:
-    old, new = _settings_fields(base), _settings_fields(head)
-    needles: list[str] = []
-    for no, body in added:
-        if not body.strip() or body.lstrip().startswith("#"):
-            continue
-        owner = [n for n, (lo, hi, _) in new.items() if lo <= no <= hi]
-        # A new field only: not a field of the base file, not model_config, and
-        # with a default that runs no code.
-        if not owner or owner[0] in old or owner[0] == "model_config" or not new[owner[0]][2]:
-            return None
-        needles.append(owner[0])
-    return sorted(set(needles))
+def _flag_classes(tree: ast.Module) -> list[ast.ClassDef]:
+    # `FlagRegistry` holds the per-org flags that `Settings` extends (PR 2380).
+    return [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name in ("Settings", "FlagRegistry")]
 
 
-def _check_guard(added: list[tuple[int, str]], base: str, head: str) -> list[str] | None:
-    old = {n for names in _guard_names(base).values() for n in names}
-    new = _guard_names(head)
-    needles: list[str] = []
-    for no, body in added:
-        if not body.strip() or body.lstrip().startswith("#"):
-            continue
-        names = new.get(no, [])
-        if not names or not _GUARD_FLAG.match(body) or any(n in old for n in names):
-            return None
-        needles += names
-    return needles
+def _fields(tree: ast.Module) -> list[ast.AnnAssign]:
+    return [
+        st for c in _flag_classes(tree) for st in c.body
+        if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name)
+    ]
+
+
+def _cut_settings(base: ast.Module, head: ast.Module) -> list[str] | None:
+    """Cut from both trees what a flag change may differ in, and return the names of it:
+    each NEW plain field of the head, and each name in or out of a list of _FLAG_LISTS."""
+    old = {st.target.id for st in _fields(base)}
+    fresh = [st for st in _fields(head) if st.target.id not in old]
+    names = [st.target.id for st in fresh]
+    if len(set(names)) < len(names) or "model_config" in names or not all(map(_plain_field, fresh)):
+        return None
+    for c in _flag_classes(head):
+        c.body = [st for st in c.body if st not in fresh]
+    lists: list[dict[str, set[str]]] = []
+    for tree in (base, head):
+        found: dict[str, set[str]] = {}
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") in _FLAG_LISTS:
+                texts = [n for n in ast.walk(node) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                if len(texts) != 1:
+                    return None
+                found[node.target.id] = set(texts[0].value.split())
+                texts[0].value = ""
+        lists.append(found)
+    for name in lists[0].keys() & lists[1].keys():
+        names += lists[0][name] ^ lists[1][name]
+    return names
+
+
+def _cut_guard(base: ast.Module, head: ast.Module) -> list[str] | None:
+    """As `_cut_settings`, for each new name in a PLATFORM_ENV_* literal."""
+
+    def literals(tree: ast.Module) -> list[ast.Set | ast.Tuple | ast.List]:
+        return [
+            sub
+            for node in tree.body
+            if isinstance(node, ast.AnnAssign | ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id.startswith("PLATFORM_ENV_")
+                for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            )
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Set | ast.Tuple | ast.List)
+        ]
+
+    old = {e.value for s in literals(base) for e in s.elts if isinstance(e, ast.Constant)}
+    names: list[str] = []
+    for s in literals(head):
+        fresh = [
+            e for e in s.elts
+            if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            and e.value not in old and _GUARD_FLAG.fullmatch(e.value)
+        ]
+        names += [e.value for e in fresh]
+        s.elts = [e for e in s.elts if e not in fresh]
+    return names
+
+
+def _beside(lines: list[int], tree: ast.Module, guard: bool) -> set[str]:
+    """The flag that each changed line belongs to: the first one that ends on the line or
+    after it. A comment block of flag_registry.py sits above its field."""
+    if guard:
+        ends = [(n.end_lineno, n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                and isinstance(n.value, str) and _GUARD_FLAG.fullmatch(n.value)]
+    else:
+        ends = [(st.end_lineno, st.target.id) for st in _fields(tree)]
+    ends.sort()
+    return {name for no in lines for name in [next((n for end, n in ends if end >= no), None)] if name}
 
 
 def _flag_additions(
     changed: list[str], diff: str | None, texts: dict[str, tuple[str, str]] | None = None
-) -> list[str] | None:
-    """The needles of a flag-only diff, or None when the diff is anything else.
+) -> tuple[list[str], list[str]] | None:
+    """(the flags that changed, the flags with a changed comment) of a flag-only change of
+    FLAG_FILES, or None when the change is anything else.
 
-    A flag-only diff changes no file under packages/acb_common/ but the two of
-    FLAG_FILES. In settings.py and flag_registry.py each added line is a blank line, a comment, or part
-    of a NEW field of ``class Settings`` (not ``model_config``, not a field of the
-    base file). In env_guard.py each added line is a new string literal in a
-    PLATFORM_ENV_* constant. A removed line, a new or deleted file, a line that
-    this rule cannot classify, or a missing text gives None. The caller then goes
-    FULL as before.
+    The base and the head of each changed flag file must have the same syntax tree, but for:
+    - a NEW plain field of ``class Settings`` or ``class FlagRegistry`` (`_plain_field`),
+    - a name in or out of a list of `_FLAG_LISTS`,
+    - a new name in a PLATFORM_ENV_* literal of env_guard.py.
+    Another mode of a file goes FULL. A comment or a line break is not in the tree. It counts for the flag that it stands beside, because a
+    test can read the comment of a flag. No code does. A text that does not parse raises, and the gate goes
+    FULL. Another changed file does not matter here: it has its own rules (task 3073).
     """
     touched = [c for c in changed if c in FLAG_FILES]
-    if not diff or not touched or not texts:
+    if not diff or not touched or not texts or re.search(r"^old mode ", diff, re.MULTILINE):
         return None
-    if any(c.startswith(ACB_COMMON) and c not in FLAG_FILES for c in changed):
-        return None
-    added = _added_lines(diff)
-    if added is None or set(touched) - set(added) or set(added) - set(touched):
-        return None
-    needles: list[str] = []
-    for path, lines in added.items():
-        if path not in texts:
+    lines = _changed_lines(diff)
+    flags: set[str] = set()
+    notes: set[str] = set()
+    for path in touched:
+        if path not in texts or path not in lines or not all(texts[path]):
             return None
-        base, head = texts[path]
-        found = (_check_guard if path.endswith("env_guard.py") else _check_settings)(
-            lines, base, head
-        )
-        if found is None:
+        guard = path.endswith("env_guard.py")
+        base, head = (ast.parse(x) for x in texts[path])
+        beside = _beside(lines[path][0], base, guard) | _beside(lines[path][1], head, guard)
+        names = (_cut_guard if guard else _cut_settings)(base, head)
+        if names is None or ast.dump(base) != ast.dump(head):
             return None
-        needles += found
-    return needles
+        flags |= set(names)
+        notes |= beside
+    return sorted(flags), sorted(notes - flags)
 
 
 def _flag_tests(needles: list[str], tests: dict[str, str]) -> set[str]:
@@ -978,7 +1282,7 @@ def _flag_tests(needles: list[str], tests: dict[str, str]) -> set[str]:
         named = any(n in body or n.lower() in body or n.upper() in body for n in needles)
         # `model_fields`: a test that walks every Settings field.
         by_name = "settings" in stem or "env_guard" in stem or "flag_registry" in stem
-        if by_name or "env_guard" in body or "model_fields" in body or named:
+        if by_name or any(w in body for w in ("env_guard", "flag_registry", "model_fields")) or named:
             picked.add(t)
     return picked
 
@@ -1092,9 +1396,9 @@ def close_over_test_imports(
     return out - set(helpers)
 
 
-def static_reasons(changed: list[str], needles: list[str] | None) -> list[str]:
+def static_reasons(changed: list[str], needles: tuple[list[str], list[str]] | None) -> list[str]:
     """The FULL reasons that need no import index. A flag-only diff has no reason
-    for the two FLAG_FILES."""
+    for the FLAG_FILES."""
     return [
         r
         for c in changed
@@ -1489,13 +1793,15 @@ def _gate(
     # for a change that two tests import.
     floor = set(_safety_fences(root))
     if any(c.endswith(".py") for c in changed):
-        floor |= scanning_tests(tests)
+        scanners = scanning_tests(tests)
+        floor |= scanners - scanners_not_reached(scanners, changed, root)
     floor |= suffix_scanning_tests(changed, tests)
+    floor |= chat_text_goldens(changed)
     picked: set[str] = set(fence_tests)
     if needles is not None:
-        # The two files stay out of `select`: their 150 importers are not
+        # The flag files stay out of `select`: their 150 importers are not
         # affected by a new flag. The tests that name a flag are.
-        picked |= _flag_tests(needles, tests)
+        picked |= _flag_tests([*needles[0], *needles[1]], tests)
 
     py = [
         c
@@ -1516,11 +1822,11 @@ def _gate(
     # The changed modules, before the readers of a flag join. The conftest rule
     # reads these only, as the static rules do.
     own = {m for c in py for m in module_names(c, root)}
-    if needles:
+    if needles and needles[0]:
         # The code that reads an added flag joins the changed set, so that
         # `select` covers it, even when it reads the flag with `getattr`.
         sources = _texts(_source_files(root), root)
-        lows = [n.lower() for n in needles]
+        lows = [n.lower() for n in needles[0]]
         py += sorted(
             f
             for f, body in sources.items()
@@ -1555,7 +1861,7 @@ def _gate(
         # The app-entry rule replaces a FULL run of main's rules: a hub, or a
         # flag diff. Elsewhere main's rules select already, and the rule added
         # about 1,000 s to each such diff (24 main commits, 2026-11-13).
-        if needles is not None or any(len(test_users.get(m, ())) > HUB_LIMIT for m in mods):
+        if (needles and needles[0]) or any(len(test_users.get(m, ())) > HUB_LIMIT for m in mods):
             picked |= app_entry_tests(mods, sources, tests, root)
     # A file that is not Python: tests that name its path. No import tracing.
     for path in other:
@@ -1605,7 +1911,9 @@ def frontend_commands(frontend: list[str], limit: int = CMD_LIMIT) -> list[str]:
     out = []
     for app in FRONTEND_APPS:
         rel = [f[len(app) :] for f in frontend if f.startswith(app)]
-        head = f"cd {app.rstrip('/')} && npx tsc --noEmit && npx vitest related --run"
+        # The web app needs over 4 GB in one `tsc` (task 6684), so it has its own script.
+        check = "node scripts/typecheck.mjs" if app == "workbench/control_plane/" else "npx tsc --noEmit"
+        head = f"cd {app.rstrip('/')} && {check} && npx vitest related --run"
         chunk: list[str] = []
         size = len(head)
         for f in rel:
@@ -1652,6 +1960,49 @@ def drop_local_hangs(picked: list[str]) -> list[str]:
     return kept
 
 
+QUICK_WORKERS = 4
+
+
+def file_durations(root: Path = ROOT) -> dict[str, float]:
+    """Seconds for each test file, summed from .test_durations (CIV-33b keeps it fresh)."""
+    out: dict[str, float] = {}
+    for node, seconds in json.loads((root / ".test_durations").read_text(encoding="utf-8")).items():
+        name = node.split("::", 1)[0]
+        out[name] = out.get(name, 0.0) + seconds
+    return out
+
+
+def quick_selection(changed: list[str], root: Path = ROOT) -> list[str]:
+    """The changed tests/unit files and the files of tests/red_fences.txt."""
+    import red_fences  # scripts/red_fences.py, standard library only
+
+    own = {c for c in changed if c.startswith(TESTS.as_posix()) and Path(c).name.startswith("test_")}
+    listed = set(red_fences.read_list(root / "tests" / "red_fences.txt"))
+    return sorted(p for p in own | listed if p.endswith(".py") and (root / p).is_file())
+
+
+def quick_plan(changed: list[str], extra: list[str]) -> tuple[list[str], list[str]]:
+    """(files, pytest arguments) for --quick."""
+    # pyproject.toml sets -ra, so pytest itself names each skip and its reason.
+    print("quick: a skipped test is no check. Read the SKIPPED lines at the end for a missing database or Redis.")
+    if not any(a.startswith("--dist") for a in extra):
+        extra = ["--dist", "loadfile", *extra]  # one file on one worker, as in pr-check
+    if not any(a.startswith(("-n", "--numprocesses")) for a in extra):
+        extra = ["-n", str(QUICK_WORKERS), *extra]
+    return quick_selection(changed), extra
+
+
+def parse(ap: argparse.ArgumentParser, argv: list[str] | None) -> tuple[argparse.Namespace, list[str]]:
+    args, extra = ap.parse_known_args(argv)
+    if args.quick and args.files:
+        # A loose value replaces the git diff, and then the changed tests do not run.
+        ap.error(
+            f"--quick reads the git diff and takes no file: {' '.join(args.files)}. "
+            "Give a pytest option in one word, with no `--` before it: -n2, -x."
+        )
+    return args, extra
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default="origin/main")
@@ -1663,8 +2014,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--r8", action="store_true", help="print the R8 files of the release gate, one a line"
     )
+    ap.add_argument(
+        "--quick", action="store_true", help="the changed tests and the fences that went red lately"
+    )
     ap.add_argument("files", nargs="*", help="changed files (default: the diff against --base)")
-    args, extra = ap.parse_known_args(argv)
+    args, extra = parse(ap, argv)
 
     if args.r8:
         # No fail-open here. deploy.yml stops on an error or an empty list,
@@ -1687,7 +2041,10 @@ def main(argv: list[str] | None = None) -> int:
     changed = [f.replace("\\", "/") for f in args.files] or changed_files(args.base)
     # The same picker as pr-check (`--gate`), so local green means CI green.
     # Explicit file arguments have no BASE diff, so they keep the old selector.
-    if args.files:
+    if args.quick:
+        picked, extra = quick_plan(changed, extra)
+        full, frontend = [], [c for c in changed if c.startswith(FRONTEND_APPS)]
+    elif args.files:
         picked, full, frontend = select(changed)
     else:
         picked, full, frontend = local_selection(changed, args.base)

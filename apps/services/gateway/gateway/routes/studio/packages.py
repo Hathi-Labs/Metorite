@@ -42,6 +42,13 @@ router of ``actions.py``, as ``skills.py`` and ``invoke.py`` do, so
 ``POST /packages/{id}/keep``             keep the private install (200)
 ``POST /packages/{id}/restore``          restore the private install (200)
 ``GET /packages/{id}/lifetime``          the lifetime of the private install
+``GET /packages/{id}/install/roles``     the roles of one install, what each role
+                                         opens and who gets it (SHARE-1g-1)
+``PUT /packages/{id}/install/roles``     set the role map of one install
+``GET /packages/{id}/audience``          who can use the app, for its owner only
+                                         (WS-STU SHARE-3a-1)
+``POST /packages/{id}/share/check``      what a share or an unshare does, before
+                                         it happens (WS-STU SHARE-3a-3a)
 ``POST /packages/{id}/versions/{n}/``    the owner asks for the approval for
 ``approval``                             the org (202)
 ``GET /approvals?state=pending``         what waits for an approval (holders)
@@ -84,7 +91,8 @@ that names nothing get 404, so a holder learns nothing of a private package.
 Another state is 409 ``review_conflict``. The store writes the audit row in
 the same transaction. The chat twins of these four routes are J2b-3a
 (``studio_tools.studio_request_approval``, ``studio_list_approvals``,
-``studio_approve`` and ``studio_reject``). The twin of a share is J2b-3b.
+``studio_approve`` and ``studio_reject``). The twin of a share is
+SHARE-3a-3b.
 
 **The read of a member who is not the owner (WS-STU J2a).** ``GET
 /packages/{id}`` reads the owner first, and that answer does not change.
@@ -330,6 +338,15 @@ for an install that is not private, active and kept, 403 ``not_owner`` and
 404 ``install_not_found``. ``shared_by_another_owner`` is 409, because the
 list is good and the state of the org refuses it.
 
+**The check of a share (WS-STU SHARE-3a-3a,
+``ai_studio_rows/SHARE-3a-3.md``).** ``POST /packages/{id}/share/check`` finds
+people by name or address and gives a ``share_hash`` over all that it shows. It
+takes no lock and writes nothing. The share takes ``version`` and
+``share_hash`` back, and builds the same card under its locks. A difference is
+409 ``version_changed`` or ``consent_changed``, and nothing is written. An
+outside agent and a sandbox get 401 at the door. A dispatched run gets 404 on
+the check, the share and the unshare.
+
 **The per-person unshare (WS-STU J2b-5, ``ai_studio.md`` §14 J2b-5).**
 ``DELETE /packages/{id}/share/{email}`` takes the share back from one
 person, through ``promotion.unshare_person``. The order is the order of the
@@ -493,12 +510,13 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from acb_auth import UserContext, get_current_user
+from acb_auth.access import members_with_feature
 from acb_auth.agent_tokens import read_live_connection
 from acb_common import get_logger
 from acb_common import studio_templates as templates
@@ -515,15 +533,24 @@ from acb_common.studio_folder import (
     other_paths,
     place_errors,
     tree_sha,
+    unbound_views,
 )
 from acb_common.studio_limits import ERROR_CODES
 from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_common.studio_query import QueryError
+from acb_common.studio_sensitivity import field_reads
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from gateway.db import tenant_session as _tenant_session
-from gateway.package_host import promotion, studio_app, viewer
+from gateway.package_host import (
+    audience,
+    promotion,
+    role_facts,
+    share_check,
+    studio_app,
+    viewer,
+)
 from gateway.package_host import resolve as host_resolve
 from gateway.package_host import store as host_store
 from gateway.package_host.flags import package_host_allowed
@@ -535,6 +562,7 @@ from gateway.routes.studio.actions import NOT_FOUND, router
 from gateway.routes.studio.invoke import PACKAGE_PAUSED, PAUSED_STATUS, PAUSED_TEXT
 from gateway.studio import (
     account_approvals,
+    app_exports,
     app_index,
     data_backups,
     data_publish,
@@ -740,7 +768,7 @@ def _package_id(raw: str) -> str:
         raise _not_found() from None
 
 
-def _based_on(raw: object, path: str = "$.based_on") -> str | None:
+def _based_on(raw: object, path: str = "$.based_on", message: str = BAD_HASH) -> str | None:
     """The expected hash of the stored draft, or None when the caller sends
     none. Any other value than 64 hex digits is 422, and the error names
     *path*: ``$.based_on`` in a body, ``?based_on`` in a query. It says
@@ -749,7 +777,7 @@ def _based_on(raw: object, path: str = "$.based_on") -> str | None:
         return None
     if isinstance(raw, str) and _HASH.fullmatch(raw.strip().lower()):
         return raw.strip().lower()
-    raise _unprocessable(BAD_HASH, [{"path": path, "message": BAD_HASH}])
+    raise _unprocessable(message, [{"path": path, "message": message}])
 
 
 def _origin(raw: object) -> str:
@@ -895,7 +923,8 @@ async def _catalog(user: UserContext) -> Mapping[str, str]:
     (SBX-5b3, §12.6 decision 18). STU-I11a-f1: the MCP rows hold only the
     servers that the member may use (``actions.MemberClasses``)."""
     try:
-        return await studio_catalog.load_catalog(may_use=actions.member_check(user))
+        return await studio_catalog.load_catalog(may_use=actions.member_check(user),
+                                                 exports_for=str(user.email))
     except studio_catalog.CatalogUnavailable:
         raise HTTPException(status_code=503, detail={
             "code": CATALOG_UNAVAILABLE, "message": CATALOG_DOWN}) from None
@@ -939,10 +968,18 @@ def _object_out(obj: objects_store.StudioObject) -> dict[str, Any]:
             "conversions": f.stored_spec().get("conversions"),
             "format": f.format,
             # SHARE-2b. The stored level, for the title rule of the client. Absent when normal.
-            **({} if f.level == NORMAL else {"sensitivity": f.level})} for f in obj.fields],
+            **({} if f.level == NORMAL else {"sensitivity": f.level}),
+            # BRAIN-5d-2. The store fills the field, so no step sets it. Absent for each other field.
+            **({} if f.fill is None else {"fill": f.fill})} for f in obj.fields],
         "rules": [r.stored() for r in obj.constraints],
         "created_at": obj.created_at, "updated_at": obj.updated_at,
     }
+
+
+def _stored_levels(rows: Iterable[Any]) -> dict[str, dict[str, str]]:
+    """SHARE-2c-2. The stored level of each sensitive field of *rows*, by object and field."""
+    levels = {o.name: {f.key: f.level for f in o.fields if f.level != NORMAL} for o in rows}
+    return {name: own for name, own in levels.items() if own}
 
 
 def _version_out(version: store.PackageVersion) -> dict[str, Any]:
@@ -965,6 +1002,11 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         "options_set": list(result.options_set),
         # SHARE-2a: the levels that changed. With none, the answer of before.
         **({"levels_set": [list(row) for row in result.levels_set]} if result.levels_set else {}),
+        # SHARE-2c-2: what the publish opens, by name. With nothing, the answer of before.
+        **({"revealed": [list(row) for row in result.revealed]} if result.revealed else {}),
+        **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
+        # Task 6886: who reads a sensitive field in the AI chat now, and read it in the app before.
+        **({"chat_readers": [list(row) for row in result.chat_readers]} if result.chat_readers else {}),
     }
 
 
@@ -1005,6 +1047,11 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         # SHARE-2a: a level that changed, as the object, the field and the level.
         **({"levels": [".".join(row) for row in result.levels_set][:MAX_AUDIT_NAMES]}
            if result.levels_set else {}),
+        # SHARE-2c-2: who reads a sensitive field now, as the object, the role and the field.
+        **({"revealed": [".".join(row) for row in result.revealed][:MAX_AUDIT_NAMES]}
+           if result.revealed else {}),
+        **({"chat_readers": [".".join(row) for row in result.chat_readers][:MAX_AUDIT_NAMES]}
+           if result.chat_readers else {}),
     }
 
 
@@ -1137,12 +1184,26 @@ def _template_served(template_id: object, organization_id: str | None) -> bool:
     return flags.ops_apps_allowed(organization_id) and flags.logic_allowed(organization_id)
 
 
+def _publish_served(app_id: object, organization_id: str | None) -> bool:
+    """True when a draft with the manifest id *app_id* may publish (task 6770).
+
+    Only a listing of ``templates.OPS_TEMPLATE_IDS`` keeps its gate here. The id
+    of a reference app is no gate: a member chooses the id of their own app, and
+    ``expenses`` or ``visits`` is a plain word. An org off ``STUDIO_CODE_FIRST_ORGS``
+    still cannot see or install the reference app (:func:`_template_listed`), and a
+    draft with files still asks the code-right gate. The org comes from the
+    session (R5)."""
+    if isinstance(app_id, str) and app_id in templates.CODE_TEMPLATE_IDS:
+        return True
+    return _template_served(app_id, organization_id)
+
+
 def _template_listed(template_id: object, organization_id: str | None) -> bool:
     """True when the gallery shows *template_id* to the org, and the install
     takes it (task 6415). That is :func:`_template_served`, less a block
     template of ``templates.REPLACED_BY`` for an org on
     ``STUDIO_CODE_FIRST_ORGS``: that org sees the reference app in its place.
-    The publish asks :func:`_template_served` only, so a package that a member
+    The publish asks :func:`_publish_served` only, so a package that a member
     made from the block template before still publishes. The org comes from the
     session (R5)."""
     if not _template_served(template_id, organization_id):
@@ -1389,8 +1450,10 @@ async def get_package(
             rows = await objects_store.list_objects(db, pid)
             shown = [app.project(o) for o in rows if o.name in names]
             who = viewer.row_viewer(user.email, app, user.organization_id)
-            # With the roles flag off, ``can_do`` answers None and asks no version.
-            core = who.installed is not None and await viewer.core_app(db, app)
+            # With the roles flag off, ``can_do`` answers None. A viewer who writes no object
+            # gets no write verb, so neither one reads a version (BRAIN-9c).
+            core = (any(viewer.may_write(who, name) for name in names)
+                    and await viewer.core_app(db, app, user.email))
             can = viewer.can_do(app, who, rows, core)
             return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
         if live == "1":
@@ -1895,7 +1958,7 @@ IMPORT_CHECK_SLOTS = asyncio.Semaphore(2)
 
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
-                     joined: bool, code_first: bool, maps: bool = False) -> dict[str, Any]:
+                     manifest: Mapping[str, Any] | None, code_first: bool, maps: bool = False) -> dict[str, Any]:
     """The answer of a check route: ``ok``, ``problems``, ``other_paths`` and
     the record actions that a save would add.
 
@@ -1905,15 +1968,19 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     A save does not run it, as a save of the IDE does not.
 
     PR 4172 review P1-1: the check runs only when the join took the folder
-    (*joined*), so the store held the files to their cap first. It reads text
+    (*manifest* is not None), so the store held the files to their cap first. It reads text
     of the member, so it runs in a thread, and the loop serves the other
     requests meanwhile. The caller calls it after its session closes.
 
     P1-2: *code_first* is ``code_first_on`` of the org of the session (R5).
     Off, a curated library is refused, as the compile of the browser refuses it.
     STU-MAPS MAPS-4: *maps* is ``maps_on`` of the same org. Off, each map
-    import is refused."""
-    if joined:
+    import is refused.
+    STU-MCP S3e: a record view that names no object is a problem here, and a save takes it."""
+    if manifest is not None:
+        bare = unbound_views(manifest)[:MAX_PROBLEMS]
+        if bare:
+            problems = [*problems, *place_errors(folder, bare, manifest)]
         async with IMPORT_CHECK_SLOTS:
             found = await asyncio.to_thread(screen_import_check.screen_import_problems, files,
                                             code_first=code_first, maps=maps)
@@ -2027,7 +2094,7 @@ async def check_draft_tree(
                 refused = await store.tree_code_refusal(
                     db, user.email, files, current.files, whole=replace, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+    return await _check_out(folder, problems, record, files, manifest=_manifest,
                             code_first=code_first_on(user.organization_id),
                             maps=maps_on(user.organization_id))
 
@@ -2059,7 +2126,7 @@ async def check_folder(
             refused = await store.tree_code_refusal(
                 db, user.email, files, {}, studio_held=held)
         problems = _code_problems(refused, files, {})
-    return await _check_out(folder, problems, record, files, joined=_manifest is not None,
+    return await _check_out(folder, problems, record, files, manifest=_manifest,
                             code_first=code_first_on(user.organization_id),
                             maps=maps_on(user.organization_id))
 
@@ -2266,6 +2333,21 @@ async def get_layout_report(
     return {"based_on": sha, "report": report}
 
 
+async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
+                       version: store.PackageVersion) -> dict[str, Any]:
+    """BRAIN-9d. ``exported``: each field that the publish lets other apps read, and the
+    live version *before* did not. ``copied``: the same for the fields that other apps can keep
+    a copy of (BRAIN-9c). With none, the answer of before, and an app with no export costs no
+    read."""
+    manifest = version.manifest or {}
+    if not manifest.get("exports"):
+        return {}
+    old = None if before is None else await store.get_version(db, user.email, pid, before)
+    was = None if old is None else old.manifest
+    history = await store.copy_history(db, pid, skip=version.version)
+    return await asyncio.to_thread(app_exports.newly_open, [was], manifest, history)
+
+
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
                          origin: str, *, known: Mapping[str, str] | None = None,
                          first_of: str | None = None,
@@ -2287,7 +2369,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
     OPM-1: a draft whose manifest id is an Operations listing
     (``templates.OPS_TEMPLATE_IDS``) publishes only for an org on
     ``OPS_APPS_ORGS``. Else the answer is 422 :data:`TEMPLATE_OFF`, before
-    any write. So the publish route is no second door to the listing.
+    any write. So the publish route is no second door to the listing. The id
+    of a reference app is no gate here (:func:`_publish_served`, task 6770).
 
     G8b: the call asks ``members_holding_studio`` (``_studio_held``) BEFORE
     it opens its session, and the store asks the code-right gate only when
@@ -2315,7 +2398,7 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
             if current is None:
                 raise _not_found()
             draft_id = current.manifest.get("id") if isinstance(current.manifest, dict) else None
-            if not _template_served(draft_id, user.organization_id):
+            if not _publish_served(draft_id, user.organization_id):
                 raise _unprocessable(TEMPLATE_OFF, [{"path": "$.id", "message": TEMPLATE_OFF}])
             if first_of is not None:
                 if current.live_version is not None:
@@ -2335,7 +2418,8 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                             **await _reach_out(db, user, pid, named.live.version)}
                 expected, files_expected = named.manifest_hash, named.files_sha256
             # The row lock is held from here, so no other publish moves this number.
-            live_version = await store.live_version(db, pid) if migration is not None else None
+            live_version = (current.live_version if migration is None
+                            else await store.live_version(db, pid))
             version = await store.publish_version(db, user.email, pid, notes, catalog=known,
                                                   expected_hash=expected,
                                                   files_expected_hash=files_expected,
@@ -2343,26 +2427,62 @@ async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str 
                                                   studio_held=held)
             if version is None or version.manifest is None:
                 raise _not_found()
-            objects = version.manifest.get("objects") or []
-            plan = await _start_move(
-                db, user, pid, migration, objects, live_version, version.version)
-            result = await objects_store.sync_objects(
-                db, user.email, package_id=pid, objects=objects)
-            if result is None:
-                raise _not_found()
-            await _keep_install(db, user, pid, version, origin)
-            rows = await objects_store.list_objects(db, pid)
-            reach = ({} if tree is None
-                     else {"created": True, **await _reach_out(db, user, pid, version.version)})
-            answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
-                      "sync": _sync_out(result), **reach}
-            if plan is not None:
-                answer = await _end_move(db, user, migration, plan, objects, answer)
+            answer, result = await _land(db, user, pid, version, origin, reach=tree is not None,
+                                         migration=migration, live_version=live_version)
+    await _sync_audited(user, pid, version.version, result)
+    return answer
+
+
+async def _sync_audited(user: UserContext, pid: str, version: int,
+                        result: objects_store.SyncResult) -> None:
     if result.changed:
         await record_app_audit_bound(
             app_id=pid, user_email=user.email, kind="action",
-            app_version=version.version, detail=_sync_audit(version.version, result))
-    return answer
+            app_version=version, detail=_sync_audit(version, result))
+
+
+async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVersion, origin: str,
+                *, reach: bool, migration: Migration | None = None,
+                live_version: int | None = None) -> tuple[dict[str, Any], objects_store.SyncResult]:
+    """Bring the tables, the records and the installs to *version*, which is live in
+    this transaction. The one path of a publish and of the press on a prepared
+    version (S3d).
+
+    A migration of an app that the org or a group installed needs a person. With no
+    press, the whole migration runs, and then :class:`_Prepared` takes it back. So
+    the counts that the person reads are the counts of the real run."""
+    objects = (version.manifest or {}).get("objects") or []
+    behind = [] if migration is None else (
+        await host_store.reach_of_publish(db, app_id=pid, version=version.version))[0]
+    press = None if migration is None else migration.press
+    moves: list[_InstallMove] = []
+    if press is not None and dict(behind) != press.installs:
+        raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
+    if press is not None and behind:
+        # The org lock comes before the lock of the installs, as in each publish.
+        await objects_store.lock_org(db)
+        moves = await _open_installs(
+            db, user, pid, version, [s for s, _ in behind], press, live_version)
+    plan = await _start_move(db, pid, migration, objects, live_version)
+    result = await objects_store.sync_objects(
+        db, user.email, package_id=pid, objects=objects,
+        exports=(version.manifest or {}).get("exports"),
+        reads=field_reads((version.manifest or {}).get("views"), (version.manifest or {}).get("actions")),
+        held=data_publish.held(plan))
+    if result is None:
+        raise _not_found()
+    await _keep_install(db, user, pid, version, origin)
+    await _move_installs(db, user, pid, version, moves)
+    rows = await objects_store.list_objects(db, pid)
+    answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
+              "sync": {**_sync_out(result), **await _newly_given(
+                  db, user, pid, live_version, version)},
+              **({"created": True, **await _reach_out(db, user, pid, version.version)}
+                 if reach else {})}
+    if plan is not None:
+        answer = await _end_move(db, user, migration, plan, objects, answer,
+                                 dry=press is None and bool(behind))
+    return answer, result
 
 
 @dataclass(frozen=True)
@@ -2377,29 +2497,107 @@ class Migration:
     deadline: float
     #: The screens that no browser compiled (:func:`_tree_checks`), for the answer.
     unchecked: tuple[str, ...] = ()
+    #: S3d. What the person agreed to, or None for a publish.
+    press: Press | None = None
+
+
+@dataclass(frozen=True)
+class Press:
+    """STU-MCP S3d. The press of a person on a prepared version: what they read."""
+
+    version: int
+    files_sha256: str | None
+    #: The hash of the consent that the box showed, for each install. A restore has none.
+    consent: str | None
+    #: Each install that the box showed, with its version.
+    installs: Mapping[str, int | None]
+
+
+class _Prepared(Exception):
+    """The migration ran to its end, and a person must approve it (S3d). The raise
+    rolls the transaction back, so the app did not change."""
+
+    def __init__(self, answer: dict[str, Any], live_version: int | None) -> None:
+        super().__init__("prepared")
+        self.answer, self.live_version = answer, live_version
+
+
+class _InstallMove(NamedTuple):
+    kind: str
+    subject: str
+    consent: str
+    was: int | None
 
 
 DRAFT_IS_LIVE = ("This draft is live already, so nothing was published. Push the new version "
                  "first, then publish it with the backup.")
-INSTALLS_BEHIND = ("The organization or a group installed this app, and that install keeps the old "
-                   "version. An old version cannot run on the new tables, so nothing was "
-                   "published. The owner of the app can remove these installs in Studio first: "
-                   "{scopes}.")
+NEEDS_PERSON = ("The organization or a group installed this app ({scopes}), so a person restores it. "
+                "Open the app in Studio, and press Backups.")
+APPROVAL_NEEDED = ("Version {version} needs the approval of another holder of studio:publish first. "
+                   "Nothing changed.")
 
 
-async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration | None,
-                      objects: Sequence[Any], live_version: int | None,
-                      version: int) -> data_publish.Plan | None:
+async def _open_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
+                         scopes: Sequence[str], press: Press,
+                         levels_of: int | None) -> list[_InstallMove]:
+    """The gates of ``POST .../install`` for each install of the org and of a group,
+    before any table changes (S3d): the right, the consent and the approval.
+    *version* is live in this transaction, so the gates read it. *levels_of* is the version
+    that was live before: no sync ran yet, so the stored levels are of that one."""
+    if not user.has_permission(SHARE_RIGHT):
+        raise _forbidden(NO_SHARE_RIGHT)
+    moves: list[_InstallMove] = []
+    # The approval of the org comes first, because a group install of code needs it too.
+    for scope in sorted(scopes, key=lambda s: s != "org"):
+        kind, subject = studio_app.install_scope(scope)
+        was = await host_store.install_at_scope(
+            db, app_id=pid, scope_kind=kind, scope_subject=subject)
+        # An uninstall takes no ``apps`` row, so it can land after the read of the scopes.
+        if was is None or was.version != press.installs.get(scope):
+            raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
+        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest or {},
+                                      levels_of, press.consent)
+        target = await store.lock_for_install(db, user.email, pid)
+        if target is None:
+            raise _not_found()
+        if kind == "org":
+            now = await store.get_version(db, user.email, pid, version.version)
+            gate = await _org_gate(db, user, pid, target, now or version,
+                                   seen_version=press.version, files_sha256=press.files_sha256,
+                                   can_publish=True)
+            if gate.asked is not None:
+                raise data_publish.Refused(
+                    "approval_needed", APPROVAL_NEEDED.format(version=version.version))
+        else:
+            _approval_gate(pid, target)
+        moves.append(_InstallMove(kind, subject, agreed, was.version))
+    return moves
+
+
+async def _move_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
+                         moves: Sequence[_InstallMove]) -> None:
+    """Move each install to *version*, as ``POST .../install`` does, with its audit row."""
+    for m in moves:
+        try:
+            kept, made = await studio_app.keep_scope_install(
+                db, app_id=pid, version=version.version, scope_kind=m.kind,
+                scope_subject=m.subject, member=user.email, manifest=version.manifest or {})
+        except host_store.InstallError as exc:
+            raise _refused(user, exc) from None
+        await record_app_audit_in(
+            db, app_id=pid, user_email=user.email, kind="action", app_version=kept.version,
+            detail={"op": "package.install", "scope_kind": m.kind, "scope": m.subject,
+                    "version": kept.version, "created": made, "consent_hash": m.consent,
+                    "from_version": m.was})
+
+
+async def _start_move(db: Any, pid: str, migration: Migration | None, objects: Sequence[Any],
+                      live_version: int | None) -> data_publish.Plan | None:
     """The first half of a migration: the records are out, and the tables are
-    ready for the sync. S3d opens an app with an install of the org or a group.
-    None for a plain publish."""
+    ready for the sync. None for a plain publish."""
     if migration is None:
         return None
     await data_publish.limit_time(db, migration.deadline)
-    behind, _ = await host_store.reach_of_publish(db, app_id=pid, version=version)
-    if behind:
-        raise data_publish.Refused("installs_behind", INSTALLS_BEHIND.format(
-            scopes=", ".join(scope for scope, _ in behind[:20])))
     backup = await data_backups.read(db, pid, migration.backup_id)
     if backup is None or backup.state != data_backups.READY:
         raise data_publish.Refused("no_backup", "This app has no such backup that is ready.")
@@ -2409,9 +2607,11 @@ async def _start_move(db: Any, user: UserContext, pid: str, migration: Migration
 
 
 async def _end_move(db: Any, user: UserContext, migration: Migration | None, plan: data_publish.Plan,
-                    objects: Sequence[Any], answer: dict[str, Any]) -> dict[str, Any]:
+                    objects: Sequence[Any], answer: dict[str, Any], *,
+                    dry: bool = False) -> dict[str, Any]:
     """The second half: the records are back, and the backup is used. The answer
-    goes on the row of the backup, so a later call reads the same one."""
+    goes on the row of the backup, so a later call reads the same one. With *dry*
+    it raises :class:`_Prepared` in place of that."""
     assert migration is not None
     via = _agent_via(user)
     answer["migrated"] = await data_publish.finish(
@@ -2420,7 +2620,11 @@ async def _end_move(db: Any, user: UserContext, migration: Migration | None, pla
     keys = {str(o["name"]): {str(f["key"]) for f in o.get("fields") or []} for o in objects}
     answer["stale_views"] = await views_store.stale_views(
         db, user.email, package_id=plan.backup.package_id, tables=keys)
+    answer["stale_workflows"] = await data_publish.stale_triggers(
+        db, user.email, plan.backup.package_id, objects)
     done = jsonable_encoder({**answer, "unchecked_screens": list(migration.unchecked)})
+    if dry:
+        raise _Prepared(done, plan.live_version)
     await data_publish.use(db, migration.backup_id, migration.job, done)
     await data_publish.audit(db, user.email, plan, done, via=via or None)
     return done
@@ -2525,10 +2729,12 @@ def _migration_sent(user: UserContext, body: Mapping[str, Any]
 
 
 async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: str,
-                   backup_id: str, remove: tuple[str, ...]) -> dict[str, Any]:
+                   backup_id: str, remove: tuple[str, ...],
+                   press: Press | None = None) -> dict[str, Any]:
     """Run the migration as a job, or read the one that runs (STU-MCP S3b-2). The
     backup and *tree* name the job, so a repeat never starts a second one. The
-    answer is ``state`` ``running``, or the answer of the publish."""
+    answer is ``state`` ``running``, or the answer of the publish, or ``prepared``
+    when a person must approve the version first (S3d). *press* is that person."""
     async with _tenant_session() as db:
         with _store_errors():
             backup = await data_backups.read(db, pid, backup_id)
@@ -2539,6 +2745,12 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
             state, of_tree, result, used = await data_publish.state(db, backup_id)
     if used and of_tree == tree and isinstance(result, dict):
         return {**result, "state": data_publish.DONE}
+    waits = backup.prepared
+    if (press is None and not used and state != data_publish.RUNNING and waits is not None
+            and waits["tree"] == tree and waits["remove_objects"] == list(remove)):
+        # A press that failed keeps the version, and an approval of it. Its refusal is
+        # for the owner, so this call does not take it.
+        return {**waits["answer"], "state": data_publish.PREPARED}
     if used or backup.state != data_backups.READY:
         raise _move_refused(data_publish.Refused(
             "backup_used" if used else "backup_not_ready",
@@ -2551,12 +2763,12 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
     if state == data_publish.RUNNING:
         # The job holds the row of the app, and the checks below wait for it.
         return _move_runs(backup_id, of_tree == tree)
-    unchecked = await _tree_checks(user, pid, tree)
+    unchecked = [] if press is not None else await _tree_checks(user, pid, tree)
     async with _tenant_session() as db:
         job = await data_publish.claim(db, backup_id, tree)
     if job is not None:
         task = asyncio.get_running_loop().create_task(
-            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked),
+            _move_job(user, pid, tree, notes, origin, backup_id, job, remove, unchecked, press),
             name="studio-data-migrate")
         _MOVES.add(task)
         task.add_done_callback(_MOVES.discard)
@@ -2565,6 +2777,8 @@ async def _migrate(user: UserContext, pid: str, tree: str, notes: str, origin: s
         state, of_tree, result, used = await data_publish.state(db, backup_id)
     if used and of_tree == tree and isinstance(result, dict):
         return {**result, "state": data_publish.DONE}
+    if state == data_publish.PREPARED and of_tree == tree:
+        return {**result, "state": data_publish.PREPARED}
     failed = await _take_failure(backup_id, tree)
     if failed is not None:
         raise failed
@@ -2602,49 +2816,120 @@ async def _still_allowed(user: UserContext) -> None:
 
 async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: str,
                     backup_id: str, job: str, remove: tuple[str, ...],
-                    unchecked: list[str]) -> None:
+                    unchecked: list[str], press: Press | None = None) -> None:
     """The job. It runs in the context of the request, so the bound org is the
     org of the caller. It never raises, but for a cancel: a refusal goes on the
     row of the backup, and the next call reads it."""
     seconds = data_publish.MIGRATE_TIMEOUT_MS / 1000
-    slow = HTTPException(status_code=409, detail={
-        "code": "too_slow", "message": MOVE_SLOW.format(seconds=int(seconds))})
-    busy = HTTPException(status_code=503, detail={
-        "code": STORE_BUSY, "message": "The migration stopped, and nothing was published. "
-        "Try again."})
     token = mark_background()
     try:
         async with (data_publish.turn(str(user.organization_id), backup_id, job),
                     asyncio.timeout(seconds)):
             await _still_allowed(user)
-            await _publish_draft(user, pid, notes, None, origin, tree=tree, migration=Migration(
-                backup_id, job, remove, time.monotonic() + seconds, tuple(unchecked)))
+            migration = Migration(backup_id, job, remove, time.monotonic() + seconds,
+                                  tuple(unchecked), press)
+            if press is not None:
+                await _publish_prepared(user, pid, migration, press)
+                return
+            try:
+                await _publish_draft(
+                    user, pid, notes, None, origin, tree=tree, migration=migration)
+            except _Prepared as dry:
+                await _store_prepared(user, pid, tree, notes, migration, dry)
         return
     except data_backups.Lost:
         return  # another call took the job, or the backup went
-    except HTTPException as exc:
-        failed = exc
-    except data_publish.Refused as exc:
-        failed = _move_refused(exc)
-    except objects_store.MoveRefused as exc:
-        failed = HTTPException(status_code=409, detail={
-            "code": "records_do_not_fit", "message": MOVE_MISFIT, "problems": exc.problems,
-            "problem_count": exc.count})
-    except BackgroundSlotTimeout:
-        failed = busy
-    except (TimeoutError, QueryError):
-        failed = slow
-    except objects_store.ObjectStoreError as exc:
-        failed = HTTPException(status_code=409, detail={
-            "code": "not_published", "message": str(exc)})
     except Exception as exc:
-        _log.warning("studio.data_migrate.failed", backup=backup_id, error=type(exc).__name__)
-        failed = slow if data_publish.timed_out(exc) else busy
+        failed = _job_failed(exc, "migration", MOVE_SLOW, "nothing was published", backup_id)
     finally:
         release_background(token)
     async with _tenant_session() as db:
         await data_publish.fail(db, backup_id, job, {
             "status": failed.status_code, "detail": jsonable_encoder(failed.detail)})
+
+
+async def _store_prepared(user: UserContext, pid: str, tree: str, notes: str,
+                          migration: Migration, dry: _Prepared) -> None:
+    """Write the version that waits for a person (S3d). It is not live, and no table
+    and no record changed. The draft and the live version must be those of the dry
+    run."""
+    known = await _catalog(user)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            named = await store.name_draft_tree(db, user.email, pid, tree)
+            if named is None:
+                raise _not_found()
+            if await store.live_version(db, pid) != dry.live_version:
+                raise data_publish.Refused("data_changed", data_publish.DATA_CHANGED)
+            version = await store.publish_version(
+                db, user.email, pid, notes, catalog=known, expected_hash=named.manifest_hash,
+                files_expected_hash=named.files_sha256, via=_agent_via(user), live=False,
+                studio_held=held)
+            if version is None:
+                raise _not_found()
+            answer = jsonable_encoder({**dry.answer, "version": _version_out(version),
+                                       "created": False})
+            await data_publish.put_prepared(db, pid, migration.backup_id, migration.job, {
+                "version": version.version, "tree": tree,
+                "remove_objects": list(migration.remove_objects), "answer": answer,
+                **{k: answer[k] for k in ("migrated", "stale_views", "stale_workflows")}}, answer)
+
+
+async def _publish_prepared(user: UserContext, pid: str, migration: Migration,
+                            press: Press) -> None:
+    """The press of the owner on a prepared version (S3d): the version, the records
+    and each install move in one transaction."""
+    known = await _catalog(user)
+    held = await _studio_held(user)
+    async with _tenant_session() as db:
+        with _store_errors():
+            await data_publish.limit_time(db, migration.deadline)
+            package = await store.get_package(db, user.email, pid, for_update=True)
+            if package is None:
+                raise _not_found()
+            await objects_store.lock_org(db)
+            waits = await data_publish.lock_prepared(db, migration.backup_id)
+            if waits is None or waits["version"] != press.version:
+                raise data_publish.Refused("prepared_changed", PREPARED_CHANGED)
+            version = await store.make_live(
+                db, user.email, pid, press.version, catalog=known, studio_held=held)
+            if version is None:
+                raise _not_found()
+            _, result = await _land(db, user, pid, version, ORIGIN_IDE, reach=True,
+                                    migration=migration, live_version=package.live_version)
+    await _sync_audited(user, pid, press.version, result)
+
+
+PREPARED_CHANGED = ("The prepared version changed after you read it, so nothing was published. Read it "
+                    "again.")
+
+
+def _job_failed(exc: Exception, what: str, slow_text: str, outcome: str,
+                backup_id: str) -> HTTPException:
+    """The answer for a fault of the migration job or of the restore job. An unknown
+    fault goes to the log with its type, and its text goes nowhere."""
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, data_publish.Refused):
+        return _move_refused(exc)
+    if isinstance(exc, objects_store.MoveRefused):
+        return HTTPException(status_code=409, detail={
+            "code": "records_do_not_fit", "message": MOVE_MISFIT, "problems": exc.problems,
+            "problem_count": exc.count})
+    slow = isinstance(exc, TimeoutError | QueryError) or data_publish.timed_out(exc)
+    if slow and not isinstance(exc, BackgroundSlotTimeout):
+        return HTTPException(status_code=409, detail={
+            "code": "too_slow",
+            "message": slow_text.format(seconds=data_publish.MIGRATE_TIMEOUT_MS // 1000)})
+    if isinstance(exc, objects_store.ObjectStoreError):
+        return HTTPException(status_code=409, detail={
+            "code": "not_published", "message": str(exc)})
+    if not isinstance(exc, BackgroundSlotTimeout):
+        _log.warning("studio.data_job.failed", job=what, backup=backup_id,
+                     error=type(exc).__name__)
+    return HTTPException(status_code=503, detail={
+        "code": STORE_BUSY, "message": f"The {what} stopped, and {outcome}. Try again."})
 
 
 @router.post("/packages/{package_id}/versions", status_code=201)
@@ -2750,9 +3035,12 @@ async def get_version(
     if not (_DIGITS.fullmatch(version) and 1 <= int(version) <= store.MAX_VERSION):
         raise _unprocessable(BAD_VERSION, [{"path": "version", "message": BAD_VERSION}])
     async with _tenant_session() as db:
-        if await store.get_package(db, user.email, pid) is None:
+        package = await store.get_package(db, user.email, pid)
+        if package is None:
             raise _not_found()
         found = await store.get_version(db, user.email, pid, int(version))
+        levels = (_stored_levels(await objects_store.list_objects(db, pid))
+                  if found is not None and found.version == package.live_version else {})
         held = (await store.version_files(db, user.email, pid, int(version))
                 if files == "1" and found is not None else None)
         sha = (None if found is None
@@ -2766,6 +3054,10 @@ async def get_version(
                            "files_sha256": sha}
     if held is not None:
         out["files"] = held
+    if levels:
+        # SHARE-2c-2. The live version only. A manifest can leave out a level that the store keeps, so
+        # the publish dialog and the publish card compare the draft with these. With none, no key.
+        out["levels"] = levels
     return out
 
 
@@ -3157,6 +3449,7 @@ def _consent_sent(raw: object) -> str | None:
 
 async def _installed_consent(
     db: Any, user: UserContext, pid: str, kind: str, subject: str, live: dict[str, Any],
+    live_version: int | None, *, lock: bool = True,
 ) -> tuple[host_store.Install | None, list[str] | None]:
     """The install of *pid* at the scope, and what the *live* manifest adds
     to the manifest of its version (J6b-1). The lines are None when the
@@ -3165,19 +3458,41 @@ async def _installed_consent(
 
     It runs in the session of the caller. ``host_store.install_at_scope``
     takes the org lock, so the install that it finds stays until the end
-    of the transaction. A bad scope raises ``host_store.InstallError``."""
+    of the transaction. A bad scope raises ``host_store.InstallError``.
+
+    The levels of an older version are a read of each version up to it, so it
+    comes BEFORE the lock. A published manifest never changes. So the answer
+    stands when the install has the same version under the lock, and else the
+    read runs once more.
+
+    *live_version* is the version that the stored levels are of. A caller that only
+    reads passes *lock* False, and then a record write of the org does not wait."""
+    async def told(at: host_store.Install | None) -> tuple[int, dict[str, dict[str, str]]] | None:
+        if at is None or at.version is None or at.version == live_version:
+            return None
+        return at.version, await store.declared_levels(db, user.email, pid, at.version)
+
+    early = await told(await host_store.install_at_scope(
+        db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=False))
     installed = await host_store.install_at_scope(
-        db, app_id=pid, scope_kind=kind, scope_subject=subject)
+        db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=lock)
     if installed is None or installed.version is None:
         return installed, None
     old = await store.get_version(db, user.email, pid, installed.version)
     if old is None or old.manifest is None:
         return installed, None
-    return installed, widens(old.manifest, live)
+    # SHARE-2c-2. A version can leave out a level. The installed one has the levels that the versions up to
+    # it gave, and the live one has the stored levels, also of a version between the two. An install of the
+    # live version has the stored levels too. An older one always asks: a level that went down between the two
+    # is in no field now, so nothing else says it.
+    stored = _stored_levels(await objects_store.list_objects(db, pid))
+    late = early if early is not None and early[0] == installed.version else await told(installed)
+    levels = stored if late is None else late[1]
+    return installed, widens(old.manifest, live, levels, stored)
 
 
 async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subject: str,
-                         live: dict[str, Any], sent: str | None) -> str:
+                         live: dict[str, Any], live_version: int | None, sent: str | None) -> str:
     """The consent check of an install (J6b-1), in its session. Answers the
     hash of the live consent, which the audit row holds.
 
@@ -3186,7 +3501,7 @@ async def _check_consent(db: Any, user: UserContext, pid: str, kind: str, subjec
     ``consent_changed``. The 409 names what the live version adds, and no
     hash, so the caller reads the consent again with the GET."""
     try:
-        installed, lines = await _installed_consent(db, user, pid, kind, subject, live)
+        installed, lines = await _installed_consent(db, user, pid, kind, subject, live, live_version)
     except host_store.InstallError as exc:
         raise _refused(user, exc) from None
     agreed = consent_hash(live)
@@ -3360,7 +3675,7 @@ async def install_package(
                 raise _not_found()
         # J6b-1: the consent comes before the approval ask, so its 409 asks
         # for nothing and writes nothing.
-        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, sent)
+        agreed = await _check_consent(db, user, pid, kind, subject, version.manifest, version.version, sent)
         # STU-CF-1a: True only when the store made the self move in this call.
         self_approved = False
         if kind == "org":
@@ -3416,7 +3731,9 @@ async def install_consent(
     takes, and ``widens``: what the live version adds to the installed one,
     or null when the scope holds no install. STU-CF-1a: ``files_sha256`` is
     the hash of the files of the live version, or null for a version with no
-    files. The install sends it back. A read: no audit row."""
+    files. The install sends it back. BRAIN-9a: ``apps`` gives the name and the
+    owner of each other app that the version reads, by its UUID, when the caller
+    can open that app. The hash does not bind it. A read: no audit row."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
@@ -3447,17 +3764,21 @@ async def install_consent(
             files_sha = await store.version_files_sha256(db, user.email, pid, version.version)
         try:
             installed, lines = await _installed_consent(
-                db, user, pid, kind, subject, version.manifest)
+                db, user, pid, kind, subject, version.manifest, version.version)
             run_as = (None if installed is None
                       else await host_store.read_run_as(db, install_id=installed.id))
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
+        asked = consent(version.manifest)
+        apps = await app_exports.app_names(
+            db, member=user.email, org=user.organization_id,
+            ids=frozenset(str(r["app"]) for r in asked.get("app_reads", ())))
     member = None if run_as is None else run_as.run_as
     return {"scope_kind": kind, "scope": subject, "version": version.version,
             "installed_version": None if installed is None else installed.version,
             "consent": consent(version.manifest, run_as=member),
             "consent_hash": consent_hash(version.manifest), "widens": lines,
-            "files_sha256": files_sha}
+            "files_sha256": files_sha, "apps": apps}
 
 
 # ── The org and group uninstall (WS-PKG PKG-8e) ────────────────────────────
@@ -3838,6 +4159,48 @@ NO_PRIVATE_SHARE = ("A share with people starts from your own private install, a
                     "has none. Publish the app first.")
 
 
+#: SHARE-3a-3a: the 409 of a share whose card is not the card of now.
+SHARE_MOVED = ("The app or a person changed after you checked this share, so nothing was shared. "
+               "Check it again, then share it.")
+#: SHARE-3a-3a: the 422 of a share that names one of the two keys only.
+BAD_SHARE_KEYS = ("version and share_hash come together from the check of the share. Send both as "
+                  "they are, or leave both out.")
+BAD_ACT = "act is share or unshare. Send one of the two, or leave it out for a share."
+
+
+def _share_card_sent(body: Mapping[str, Any]) -> tuple[int, str] | None:
+    """The ``version`` and the ``share_hash`` that the member agreed to, or None
+    when the body holds neither key (SHARE-3a-3a). A null, a bad value or one
+    key alone is 422, so a broken caller never shares with no check."""
+    if "version" not in body and "share_hash" not in body:
+        return None
+    version, sent = body.get("version"), body.get("share_hash")
+    if (isinstance(version, int) and not isinstance(version, bool)
+            and 1 <= version <= store.MAX_VERSION
+            and isinstance(sent, str) and _HASH.fullmatch(sent)):
+        return version, sent
+    raise _unprocessable(BAD_SHARE_KEYS, [{"path": "$.share_hash", "message": BAD_SHARE_KEYS}])
+
+
+async def _share_card(db: Any, user: UserContext, pid: str, target: store.InstallTarget,
+                      install_id: str, act: str, people: object, *,
+                      locked: bool = False) -> dict[str, Any]:
+    """The ONE builder of a share card, for the check and for the share
+    (SHARE-3a-3a). It runs each refusal of the share, then
+    ``share_check.card``. *locked* is True in the share, which holds the
+    ``apps`` row and takes only addresses. A store refusal is
+    ``host_store.InstallError``."""
+    owner = user.email or ""
+    wanted = (share_check.addresses(people, owner) if locked
+              else share_check.asks(people, owner))
+    if act == share_check.SHARE:
+        _approval_gate(pid, target)
+    return await share_check.card(
+        db, act=act, app_id=pid, live_version=target.live_version, paused=target.paused,
+        install_id=install_id, owner=owner, wanted=wanted,
+        org=user.organization_id, locked=locked)
+
+
 def _share_refused(user: UserContext, exc: host_store.InstallError) -> HTTPException:
     """A refusal of the share store, as :func:`_refused` answers it, with one
     change: ``shared_by_another_owner`` is 409 and not 422."""
@@ -3856,10 +4219,16 @@ async def share_package(
 
     The body is ``{"people": [address, ...]}``. The share needs
     ``studio:publish`` (D180.3). The install stays private, and each person
-    reads the installed version as a viewer (J2a). 200 with the addresses."""
+    reads the installed version as a viewer (J2a). 200 with the addresses.
+
+    SHARE-3a-3a: the body can hold the ``version`` and the ``share_hash`` of
+    ``POST .../share/check``. The card is then built again under the locks, and
+    a difference is 409 with nothing written. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
@@ -3874,9 +4243,20 @@ async def share_package(
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        agreed = _share_card_sent(body)
+        if agreed is not None and agreed[0] != target.live_version:
+            raise HTTPException(status_code=409, detail={
+                "code": VERSION_CHANGED, "message": SHARE_MOVED,
+                "live_version": target.live_version})
         # SBX-6c: a code package goes to people only at an approved version.
         _approval_gate(pid, target)
         try:
+            if agreed is not None:
+                now = await _share_card(db, user, pid, target, install_id, share_check.SHARE,
+                                        body.get("people"), locked=True)
+                if now["share_hash"] != agreed[1]:
+                    raise HTTPException(status_code=409, detail={
+                        "code": CONSENT_CHANGED, "message": SHARE_MOVED})
             people = await promotion.share_with_people(
                 db, install_id=install_id, emails=body.get("people"), sharer=user.email or "")
         except host_store.InstallError as exc:
@@ -3894,6 +4274,53 @@ async def share_package(
     return {"people": list(people)}
 
 
+@router.post("/packages/{package_id}/share/check")
+async def check_share(
+    package_id: str,
+    request: Request,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """What a share or an unshare of a package of the caller does, before it
+    happens (``ai_studio_rows/SHARE-3a-3.md``, SHARE-3a-3a).
+
+    The body is ``{"people": [name or address, ...]}``, at most 10, with an
+    optional ``act``: ``share`` or ``unshare``. The gates and the refusals are
+    those of the act. ``asked`` holds one row for each entry: the person, the
+    people to choose from, or one text for nobody. It never repeats the entry.
+    ``share_hash`` is a text only when each entry names one person. A share says
+    who has the app now (``shared``, ``opens``) and how each person ``gets`` it after
+    the act. An unshare says what each person ``keeps``. ``roles``, ``can_save`` and
+    ``can_delete`` hold after the act. A 422 of one entry names its ``position``. The hash is no one-time approval (``share_check``).
+
+    A read: no lock, no write, no audit row, no message and no log line about a
+    person. The DELETE of the share takes no hash, because it only takes a
+    right away. A dispatched run gets 404."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
+        raise _not_found()
+    pid = _package_id(package_id)
+    # D180.3: the right of the share reads what a share does. Fail closed.
+    if not user.has_permission(SHARE_RIGHT):
+        raise _forbidden(NO_SHARE_PEOPLE_RIGHT)
+    raw = await _raw_body(request, MAX_SHARE_BODY_BYTES)
+    async with _tenant_session() as db:
+        target, install_id = await _owned_private_install(db, user, pid, lock=False)
+        body = _parse_json(raw)
+        act = body.get("act", share_check.SHARE)
+        if act not in share_check.ACTS:
+            raise _unprocessable(BAD_ACT, [{"path": "$.act", "message": BAD_ACT}])
+        if install_id is None:
+            raise HTTPException(status_code=409, detail={
+                "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        try:
+            return await _share_card(db, user, pid, target, install_id, act, body.get("people"))
+        except host_store.InstallError as exc:
+            raise _share_refused(user, exc) from None
+
+
 # ── The roles of an install (WS-STU SHARE-1a, task 6550) ───────────────────
 
 #: The most bytes of the body of a role map (96 KiB). It holds 200 subjects of
@@ -3903,24 +4330,28 @@ NO_ROLES_RIGHT = ("Only a holder of studio:publish gives roles in an app. "
                   "Ask the owner of your organization for that right.")
 NO_INSTALL_FOR_ROLES = "This app has no install at this scope, so install it first."
 NO_ROLE_MAP_KEY = "Send role_map: an object of roles and lists, or null to clear it."
+BAD_MAP_HASH = ("based_on is the map_hash of the roles that you read: 64 hexadecimal digits. "
+                "Send it, or leave it out.")
 
 
-async def _roles_install(db: Any, user: UserContext, pid: str,
-                         scope: object) -> tuple[host_store.Install, str, str]:
+async def _roles_install(db: Any, user: UserContext, pid: str, scope: object, *,
+                         lock: bool = True) -> tuple[host_store.Install, str, str]:
     """The install at *scope* of the package *pid* that the session member owns,
     with its scope kind and the scope as the wire names it.
 
     The apps row ``FOR KEY SHARE`` first, then the org lock of
     ``install_at_scope``: the lock order of a publish (``package_host.md``
-    §5.5). A package of another member or org is 404."""
+    §5.5). A package of another member or org is 404. The GET passes *lock*
+    False, because it writes nothing (SHARE-1g-1)."""
     with _store_errors():
-        target = await store.lock_for_install(db, user.email, pid)
+        target = await (store.lock_for_install(db, user.email, pid) if lock
+                        else store.read_install_target(db, user.email, pid))
     if target is None:
         raise _not_found()
     try:
         kind, subject = studio_app.roles_scope(scope, user.email or "")
         found = await host_store.install_at_scope(
-            db, app_id=pid, scope_kind=kind, scope_subject=subject)
+            db, app_id=pid, scope_kind=kind, scope_subject=subject, lock=lock)
         if found is None:
             raise host_store.InstallNotFound("install_not_found", NO_INSTALL_FOR_ROLES)
     except host_store.InstallError as exc:
@@ -3930,8 +4361,11 @@ async def _roles_install(db: Any, user: UserContext, pid: str,
 
 def _roles_gate(user: UserContext, package_id: str) -> str:
     """The two other switches, the id and the right of the roles routes (D180.3).
-    The handler checks ``STUDIO_ORGS`` first."""
+    The handler checks ``STUDIO_ORGS`` first. The answer names people, so a
+    dispatched run gets 404, as on the share routes (SHARE-1g-1)."""
     if not package_host_allowed(user.organization_id) or not app_roles_on(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     if not user.has_permission(SHARE_RIGHT):
@@ -3939,9 +4373,19 @@ def _roles_gate(user: UserContext, package_id: str) -> str:
     return pid
 
 
-def _roles_out(found: host_store.RoleMap, scope: str) -> dict[str, Any]:
+async def _role_facts(db: Any, user: UserContext, pid: str,
+                      found: host_store.RoleMap) -> dict[str, Any]:
+    """The facts beside the map *found*. *db* holds no lock."""
+    return await role_facts.facts(db, app_id=pid, owner=user.email or "",
+                                  org=user.organization_id, found=found)
+
+
+def _roles_out(found: host_store.RoleMap, scope: str, facts: dict[str, Any]) -> dict[str, Any]:
+    """The ONE answer of the two roles routes."""
     return {"scope": scope, "version": found.version, "roles": list(found.roles),
-            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()}}
+            "role_map": {role: list(subjects) for role, subjects in found.role_map.items()},
+            "map_hash": found.map_hash, "gone": list(found.gone),
+            **facts}
 
 
 @router.get("/packages/{package_id}/install/roles")
@@ -3954,16 +4398,27 @@ async def read_install_roles(
 
     *scope* is ``org``, ``group:<slug>`` or ``private``. The answer holds the
     ``version`` of the install, the ``roles`` that a map may name, and the
-    ``role_map``. A read: no audit row."""
+    ``role_map``.
+
+    SHARE-1g-1 (``ai_studio_rows/SHARE-1g-1.md``): ``map_hash`` is the value that
+    a save sends as ``based_on``. ``gone`` names the stored roles that the version
+    does not have. ``can`` says what each role opens on each object, with the
+    ``where`` field of its row rule. ``core`` true means that no role writes.
+    ``changed`` names the objects whose roles a newer version changed. ``reach``
+    says for each subject of the map if the role counts, and why not. For a team
+    and for ``org`` it counts the people.
+
+    A read: no lock, no audit row and no log line. ⚠️ A name is text of another
+    person, so show it as text. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     async with _tenant_session() as db:
-        install, _kind, name = await _roles_install(db, user, pid, scope)
+        install, _kind, name = await _roles_install(db, user, pid, scope, lock=False)
         found = await host_store.read_role_map(db, install_id=install.id)
-    if found is None:
-        raise _not_found()
-    return _roles_out(found, name)
+        if found is None:
+            raise _not_found()
+        return _roles_out(found, name, await _role_facts(db, user, pid, found))
 
 
 @router.put("/packages/{package_id}/install/roles")
@@ -3979,18 +4434,28 @@ async def set_install_roles(
     caller (R5). 200 with the same answer as the GET. The audit row names the
     roles and the counts of their subjects, and no address. SHARE-1f: a 422 of
     one subject also holds ``place``: its ``role``, and its ``position`` in the
-    list that the caller sent, from 1."""
+    list that the caller sent, from 1.
+
+    SHARE-1g-1: the body can hold ``based_on``, the ``map_hash`` of the read. The
+    store compares it under the row lock, before each other check. A difference is
+    409 ``roles_changed`` with nothing written. A null counts as a bad value, so a
+    broken caller never saves with no check. The answer reads its facts after the
+    commit, so no lock waits for them. When that read fails, the answer is still 200
+    with the map and its ``map_hash``, and ``can``, ``core``, ``changed`` and
+    ``reach`` are null. A dispatched run gets 404."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _roles_gate(user, package_id)
     body = _parse_json(await _raw_body(request, MAX_ROLES_BODY_BYTES))
     if "role_map" not in body:
         raise _unprocessable(NO_ROLE_MAP_KEY, [{"path": "$.role_map", "message": NO_ROLE_MAP_KEY}])
+    based_on = (_based_on(body["based_on"] or "", message=BAD_MAP_HASH)
+                if "based_on" in body else None)
     async with _tenant_session() as db:
         install, kind, name = await _roles_install(db, user, pid, body.get("scope"))
         try:
             found, was = await host_store.set_role_map(
-                db, install_id=install.id, role_map=body["role_map"])
+                db, install_id=install.id, role_map=body["role_map"], based_on=based_on)
         except host_store.InstallError as exc:
             raise _refused(user, exc) from None
         # The audit row commits with the map, or neither does.
@@ -4003,7 +4468,13 @@ async def set_install_roles(
     await _bump_my_day(user)
     _log.info("studio.packages.roles", package_id=pid, scope_kind=kind,
               roles=len(found.role_map))
-    return _roles_out(found, name)
+    try:
+        async with _tenant_session() as db:
+            facts = await _role_facts(db, user, pid, found)
+    except Exception as exc:  # The save stands, so an error here would be a false one.
+        _log.warning("studio.packages.roles_facts_failed", package_id=pid, error=type(exc).__name__)
+        facts = dict.fromkeys(role_facts.KEYS)
+    return _roles_out(found, name, facts)
 
 
 # ── The per-person unshare (WS-STU J2b-5) ──────────────────────────────────
@@ -4024,17 +4495,26 @@ async def unshare_package(
     The right is ``studio:publish`` (D180.3), as for the share. Only the
     share row that the caller made for that person goes. A consent row and
     a share of another member stay. A pause never blocks it. 200 with
-    ``{removed: bool}``: ``false`` when the person had no share row."""
+    ``{removed: bool}``: ``false`` when the person had no share row. An agent
+    gets 404 (SHARE-3a-3a).
+
+    SHARE-3a-3b: *email* can also be the ``user_id`` of the check of the unshare,
+    so a caller puts no address in a path that a server logs. An id that names no
+    member of the org answers ``removed: false``, as a person with no share does,
+    so it never says if the person exists."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
         raise _not_found()
     pid = _package_id(package_id)
     # D180.3: the share verb gates each share to others. Fail closed, before a session.
     if not user.has_permission(SHARE_RIGHT):
         raise _forbidden(NO_UNSHARE_RIGHT)
+    member = _member_id(email)
     try:
-        person = promotion.person_address(email, user.email or "")
+        person = None if member else promotion.person_address(email, user.email or "")
     except host_store.InstallError as exc:
         raise _share_refused(user, exc) from None
     async with _tenant_session() as db:
@@ -4044,6 +4524,10 @@ async def unshare_package(
         if install_id is None:
             raise HTTPException(status_code=409, detail={
                 "code": PRIVATE_ONLY, "message": NO_PRIVATE_SHARE})
+        if member is not None:
+            person = await host_store.member_address(db, member)
+        if person is None:
+            return {"removed": False}
         try:
             removed = await promotion.unshare_person(
                 db, install_id=install_id, email=person, sharer=user.email or "")
@@ -4056,7 +4540,9 @@ async def unshare_package(
             db, app_id=pid, user_email=user.email, kind="action",
             app_version=target.live_version,
             detail={"op": "package.unshare", "install_id": install_id,
-                    "removed": removed, "person": person})
+                    "removed": removed,
+                    # An id that took nothing names no person: the caller never named one.
+                    **({"person": person} if removed or member is None else {})})
     _log.info("studio.packages.unshared", package_id=pid, removed=removed)
     return {"removed": removed}
 
@@ -4064,8 +4550,8 @@ async def unshare_package(
 # ── Keep and Restore of the private install (WS-PKG PKG-10d) ───────────────
 
 
-async def _owned_private_install(db: Any, user: UserContext,
-                                 pid: str) -> tuple[store.InstallTarget, str | None]:
+async def _owned_private_install(db: Any, user: UserContext, pid: str, *, lock: bool = True,
+                                 ) -> tuple[store.InstallTarget, str | None]:
     """The ONE owner rule of the private install (PKG-10d, PKG-10e-1). It
     answers the package row that ``lock_for_install`` read, and the id of
     the private install of the session member for the package *pid*, in the
@@ -4077,9 +4563,11 @@ async def _owned_private_install(db: Any, user: UserContext,
     archived package, so each of them is 404 ``Not found``. Keep and Restore
     call it through :func:`_own_private_install`. The lifetime read and the
     unshare call it direct. The share with people reads the row for the
-    approval of SBX-6c (:func:`_approval_gate`)."""
+    approval of SBX-6c (:func:`_approval_gate`). The check of a share passes
+    *lock* False, because it writes nothing (SHARE-3a-3a)."""
     with _store_errors():
-        target = await store.lock_for_install(db, user.email, pid)
+        target = await (store.lock_for_install(db, user.email, pid) if lock
+                        else store.read_install_target(db, user.email, pid))
     if target is None:
         raise _not_found()
     found = await host_store.private_install_id(db, app_id=pid, member=user.email or "")
@@ -4197,6 +4685,74 @@ async def package_lifetime(
                         "archived_at": _iso(life.archived_at),
                         "restore_until": _iso(restore_until),
                         "now": datetime.now(UTC).isoformat()}}
+
+
+# ── The audience of an app (WS-STU SHARE-3a-1) ─────────────────────────────
+
+
+BAD_PERSON_CURSOR = ("after is the next_after value of the page before. Send it as it is, or "
+                     "leave it out for the first page.")
+
+
+def _member_id(raw: str) -> str | None:
+    """*raw* as the id of a member, or None for any other text."""
+    try:
+        return str(uuid.UUID(raw))
+    except ValueError:
+        return None
+
+
+def _person_cursor(raw: str | None) -> str | None:
+    """The ``after`` cursor of the audience: the id of a member, or None."""
+    if raw is None:
+        return None
+    if (found := _member_id(raw)) is None:
+        raise _unprocessable(BAD_PERSON_CURSOR, [
+            {"path": "after", "message": BAD_PERSON_CURSOR}])
+    return found
+
+
+@router.get("/packages/{package_id}/audience")
+async def package_audience(
+    package_id: str,
+    after: str | None = None,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Who can use a package of the caller (``ai_studio_rows/SHARE-3a-1.md``).
+
+    Only the owner reads it, and the owner needs no ``studio:publish``. The
+    answer holds the names and the addresses of people, so an agent, a
+    dispatched run and a sandbox get the 404 of an app that does not exist.
+    So do a viewer, an admin who does not own the app, and another org. The
+    handler takes no body. ``store.read_audience`` reads one snapshot, and
+    ``audience.audience_out`` gives the words. It is a read, so it writes no
+    audit row and no log line.
+
+    A second statement of the same session reads who of the page has AI Studio
+    (``acb_auth.access.members_with_feature``). So that right can be newer than
+    the installs by one statement.
+
+    ``after`` is the ``next_after`` of the page before: the ``user_id`` of a
+    person, and never an address, because a server logs the query. An ``after``
+    that is no id, or that names no member of the org, is 422."""
+    if not flags.studio_allowed(user.organization_id):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if not package_host_allowed(user.organization_id):
+        raise _not_found()
+    if _acting_agent(user):
+        raise _not_found()
+    pid = _package_id(package_id)
+    async with _tenant_session() as db:
+        try:
+            rows = await host_store.read_audience(
+                db, app_id=pid, owner=user.email or "", after=_person_cursor(after))
+        except host_store.AudienceCursorUnknown:
+            raise _unprocessable(BAD_PERSON_CURSOR, [
+                {"path": "after", "message": BAD_PERSON_CURSOR}]) from None
+        if rows is None:
+            raise _not_found()
+        studio = await members_with_feature(db, rows.page_emails(), "studio")
+    return {"package_id": pid, **audience.audience_out(rows, user.email or "", studio)}
 
 
 # ── The approval for the org (WS-STU J2b-1) ────────────────────────────────

@@ -5,7 +5,7 @@ import type { GuideAnchorId } from "@/lib/shell/anchors.generated";
 
 export type GuideStep =
   | { kind: "open"; say: string; path: string }
-  | { kind: "point"; say: string; anchor: GuideAnchorId }
+  | { kind: "point"; say: string; anchor: GuideAnchorId; also?: { anchor: GuideAnchorId; say: string } }
   | { kind: "fill"; say: string; form: string; values: Readonly<Record<string, string>> }
   | { kind: "say"; say: string };
 
@@ -237,7 +237,7 @@ export const GENERATED_GUIDES: readonly Guide[] = [
       { kind: "point", say: "Your apps live here. You see only the ones your company turned on.", anchor: "home.app-list" },
       { kind: "point", say: "Type here to find any app, any job, or to ask a question.", anchor: "home.ask" },
       { kind: "point", say: "Ask me how to do anything, or ask me to do it.", anchor: "chat.panel" },
-      { kind: "point", say: "Your day starts here.", anchor: "home.my-day" },
+      { kind: "point", say: "Your day starts here.", anchor: "home.my-day", also: { anchor: "home.get-started", say: "The card lists the setup steps left." } },
       { kind: "point", say: "Try it: ask 'How do I add a deal?'", anchor: "chat.message-field" },
     ],
     doTool: null,

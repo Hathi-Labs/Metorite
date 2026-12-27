@@ -37,10 +37,12 @@ from acb_auth.permissions import (
     AccessDecision,
     EffectiveAccess,
     InvalidPermission,
+    access_label,
     agent_run_permission,
     build_access,
     feature_permission,
     integration_use_permission,
+    label_missing,
     permission_matches,
     validate_permission,
 )
@@ -81,6 +83,8 @@ __all__ = [
     "feature_permission",
     "agent_run_permission",
     "integration_use_permission",
+    "access_label",
+    "label_missing",
     "permission_matches",
     "validate_permission",
     # resolution

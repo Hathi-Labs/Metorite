@@ -201,20 +201,34 @@ def _refuse(status: int, code: str, message: str) -> HTTPException:
 _HIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁠-⁤]")
 
 
+#: The classes of a character that no card shows: control, format, private
+#: use and unassigned. New words of a rule hold none of them (task 6483).
+_UNSEEN = frozenset({"Cc", "Cf", "Co", "Cn"})
+
+
 #: Each quote that a label on the confirm card drops: the straight ones, the
 #: curly and low ones, the angle ones and the backtick.
 _NO_QUOTES = dict.fromkeys(map(ord, "\"'`\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d"
                                    "\u201e\u201f\u2039\u203a\uff02\uff07"))
 
 
-def clean_body(raw: Any) -> str | None:
+def clean_body(raw: Any, *, stored: bool = False) -> str | None:
     """The words of a rule, or None when they are no rule: a string of 1 to
     :data:`BODY_MAX` characters after the spaces fold, with no control
-    character and no mark that hides text."""
+    character and no mark that hides text.
+
+    New words also hold no character of :data:`_UNSEEN` (task 6483):
+    ``member_said`` drops such a character before it compares, so a model
+    could add it to the words of the member. Words that are *stored* already
+    keep the older check, so the catalogue (``crm_sync.catalogue``) and an
+    Undo do not lose a text that holds a soft hyphen."""
     if not isinstance(raw, str):
         return None
     text_ = unicodedata.normalize("NFC", raw)
-    if _HIDDEN.search(text_.replace("\n", " ").replace("\t", " ")):
+    spaced = text_.replace("\n", " ").replace("\t", " ")
+    if _HIDDEN.search(spaced) or (
+            not stored and any(unicodedata.category(c) in _UNSEEN and not c.isspace()
+                               for c in spaced)):
         return None
     folded = " ".join(text_.split())
     return folded if 0 < len(folded) <= BODY_MAX else None
@@ -565,11 +579,12 @@ async def _via(request: Request | None) -> str:
     return await change_log.via_of(request) if request is not None else change_log.VIA_UI
 
 
-def _body_or_422(raw: Any) -> str:
-    body = clean_body(raw)
+def _body_or_422(raw: Any, *, stored: bool = False) -> str:
+    body = clean_body(raw, stored=stored)
     if body is None:
         raise _refuse(422, "bad_rule",
-                      f"A rule is plain text of 1 to {BODY_MAX} characters.")
+                      f"A rule is plain text of 1 to {BODY_MAX} characters, "
+                      "with no hidden mark.")
     return body
 
 
@@ -669,7 +684,7 @@ async def _undo_rule(db: Any, user: Any, logged: Logged) -> None:
             private_to=None if scope == SCOPE_ORG else str(row.member_email or ""),
         ), undoes=logged.id)
         return
-    body = _body_or_422((logged.before or {}).get("body"))
+    body = _body_or_422((logged.before or {}).get("body"), stored=True)
     await change_rule_in(db, org, user, rule_id, body, undoes=logged.id)
 
 

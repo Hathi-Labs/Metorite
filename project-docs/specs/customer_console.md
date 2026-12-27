@@ -11,6 +11,10 @@ path/env/package mapping is in D41.1.)*
 Console and in the app. The gateway act is opt-in. The block after the task
 6348 block is the contract.
 
+🆕 **A stopped stream has its own fault, `client_left` (task 3638), BUILT on
+branch `mt-931e347d-stopped-stream` (2026-12-26).** Console migration 046 adds
+the code. CP-4b done-when 3 holds the rule, and it has no flag.
+
 🆕 **CP-13 MINTED 2026-09-23 (D75): the `decide` task.** TypeSafe's Jev serves
 fast typed decisions through a new `POST /v1/decide` door. The Operator Console
 comes first, and the app layer follows. CP-13a to CP-13d are BUILT and on
@@ -1483,11 +1487,18 @@ provider call.
 2. **Exactly one `usage_event` per stream**, written after the final frame, with
    the token counts the stream reported. Fence:
    `test_one_stream_writes_one_usage_row`.
-3. **A client that disconnects mid-stream is still metered** for what the
-   provider actually delivered, and still writes exactly one row. Fence:
-   `test_an_abandoned_stream_is_metered_once`. (Dropping it is a revenue hole
-   that scales with flaky networks; writing it twice is the credibility event
-   `request_id UNIQUE` exists to prevent.)
+3. **A client that disconnects mid-stream still writes exactly one row**
+   (rewritten by task 3638, 2026-12-26). The counts that the provider reported
+   decide the bill, and we never estimate (`credit_pricing.md` §3.2a).
+   - The usage frame arrived before the client left. The call bills as usual.
+   - It did not arrive. The call bills zero, and the row says `client_left`.
+   - The provider ended or broke with no usage. The call bills zero, and the
+     row says `usage_unreadable`.
+
+   The first text of this clause said "metered for what the provider actually
+   delivered". The owner's rule of 2026-09-05 overrides it. Fences:
+   `test_an_abandoned_stream_is_metered_once` and
+   `test_customer_console_stream_left.py` (R8).
 4. **A stream that fails before its first frame writes NO usage row** — the
    phantom-row defect that produced the 501, restated as a permanent fence:
    `test_a_stream_that_never_starts_writes_no_usage_row`.
@@ -3272,7 +3283,7 @@ enforcement stays per-capability)* enforced as a dependency
 `infra/customer_console/006_deployment_key.sql`; and `POST /registry/resolve`
 answering **two schemes with two response shapes chosen by the credential**
 (`customer_console/main.py` — `_resolve_for_operator`,
-`_resolve_for_deployment`, `_allocate_core_seat`), with the visibility predicate
+`_resolve_for_deployment`, `_allocate_member_seat`), with the visibility predicate
 in `store.deployment_visible_orgs` and the key lookup in
 `store.resolve_deployment_key`; and — landed with the deployment half —
 `_capability_block` (`main.py:771`), which puts the three
@@ -3377,7 +3388,7 @@ recorded so the next reader does not discover them in a billing incident:
    landed (measured, 10 races on a real server). CP-2b adds
    `store.lock_seat_capacity` — `pg_advisory_xact_lock` on
    `(organization_id, plan_slug)`, taken before the count — and routes **both
-   arms of resolve** through the single `_allocate_core_seat` path that takes
+   arms of resolve** through the single `_allocate_member_seat` path that takes
    it, fenced by
    `test_two_concurrent_first_resolves_cannot_oversubscribe_the_cap`.
    ~~`POST /billing/seats` remains unserialised; closing it is one call and one
@@ -6274,12 +6285,12 @@ second dispatcher, not a new auth scheme.
   seat-assignable, so the word is stale rather than load-bearing. A status-write
   door is a separate ticket.)*
 - **No seat is burned here.** The membership row is not a seat: **Core-seat burn
-  stays at first resolve** (D19.3 / D32.5, `_allocate_core_seat`), unchanged. What
+  stays at first resolve** (D19.3 / D32.5, `_allocate_member_seat`), unchanged. What
   the row buys is that the seats grid can SEE the person and a *paid* seat can be
   assigned to them before they have ever signed in (D50.2).
 
 **What lands (the promotion, D50.3).** In `_resolve_for_deployment`'s
-**single-admissible-org** branch, beside `_allocate_core_seat`, a Console
+**single-admissible-org** branch, beside `_allocate_member_seat`, a Console
 membership whose status is exactly `invited` is promoted to `active` with
 `joined_at = COALESCE(joined_at, now())`. **The guard is structural**: it is the
 `AND status = 'invited'` in the UPDATE's own `WHERE`, so `suspended`, `removed`
@@ -6416,7 +6427,7 @@ it is a *notification*, D50.1 — no token, ever) · does NOT change the tenant
 plane's `app_user` write, which stays byte-identical · does NOT activate the
 tenant plane's `app_user.status` — `colleague_onboarding.md` §2 Step 1b is
 unchanged and remains N6b's open half, named rather than quietly claimed · does
-NOT accept or map a `role` · does NOT alter seat accounting, `_allocate_core_seat`
+NOT accept or map a `role` · does NOT alter seat accounting, `_allocate_member_seat`
 or D19.3 · does NOT filter `deployment_visible_orgs` on `status` (the recorded
 finding at `store.py:720-726` is untouched) · does NOT add a chooser · does NOT
 mint a migration.
@@ -8135,7 +8146,9 @@ What shipped, one layer per line:
   for. It returns `SeatOverviewView` = `SeatsView`'s `_seat_grid` plus
   `MembersView`'s `store.org_members` ⋈ `store.live_seats_by_email`, in ONE
   transaction — **two existing models composed, no new SQL, no second seat
-  vocabulary (D32.5), no migration**. POST rather than GET so the actor travels
+  vocabulary (D32.5), no migration**. *(PLN-5a, 2026-12-25, adds two lists beside
+  them: `tiers` and `tier_changes`. PLN-5b gives the same two lists to the operator
+  in `GET /billing/summary`. `seat_plans.md` §11.2 owns them.)* POST rather than GET so the actor travels
   in the body exactly as the sibling writes send it; a GET would need a header or
   a query string, i.e. a second way to say who is asking on the one axis where a
   second way turns a derivation into an assertion. A `suspended` org can still
@@ -9665,6 +9678,94 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 ```
 
 ---
+
+### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a AND 2b BUILT
+
+**Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
+largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
+cancelled or deleted organization still spent the money of the platform. A box now
+asks one yes-or-no question before it downloads or sends any audio.
+
+1. **The door is `POST /v1/ai/allowed`.** Its dependency is `ServingCaller`, and
+   that is the whole check. It answers 200 with `{"use_ai": true}`, or the 403 of
+   each door that serves AI. It writes no row, reads no balance and names no
+   organization.
+2. **The one gate is `acb_stt.stt_access()`.** It answers `open`, `closed` or
+   `unknown`. It never raises, has no cache and has no retry.
+3. **Only the fixed lifecycle 403 means `closed`.** A timeout, any other status and
+   a 403 with another text mean `unknown`. So an outage never tells a member that
+   their organization is closed.
+4. **A caller that is not live audio does not spend on `unknown`** (D57.7).
+5. **A box with no Console wiring is `open` only in dev**, as for a direct model
+   call (task 3554).
+6. **The caller binds the payer first** with `job_member_scope`. That member comes
+   from our own tables.
+
+**Which callers ask:**
+
+| Slice | Caller | State |
+|---|---|---|
+| 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
+| 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
+| 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
+| 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
+| 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Open. Gateway only, and the worker does not change |
+
+**The flag of Notes.** `STT_LIFECYCLE_ORGS`, default empty. The flip is OWNER-GATE
+(`enforcement-flip`), after slice 2b and the owner preview. The owner also needs the
+count of the meeting owners that the Console does not resolve to one organization.
+Transcription works for them today, and it would stop.
+
+**The payer in Notes.** `meeting.owner_email`. An old row with no owner takes the
+member who started the job. On the recording and bot paths, a payer who left the
+organization (`my_day_loop.departed`) gives `unknown`.
+
+**Done when (2a).** With the flag off, nothing asks the Console and nothing changes.
+With it on:
+
+- For a closed organization, a recording makes no vendor call. The run is `failed`
+  with the closed words, and the file and its row stay. A later re-transcribe works.
+- For a closed organization, `POST /notes/stt/live-token` answers 403 and mints
+  nothing.
+- For `unknown`, the live token is minted. The recording is not sent after three
+  asks, and its words do not say that the organization is closed.
+
+**Done when (2b).** A failed meeting that has a recording shows Re-transcribe, and a
+click starts a run. A meeting whose run stopped with a gateway restart shows it too,
+because no code repairs such a run. The recorder shows the words of the 403, because
+today it drops them and only hides the captions.
+
+**A stopped run (2b).** `core.run_is_stalled` names an active run that is older than two
+hours. A vendor call ends in about 40 minutes on the usual paths. The local speaker pass
+has no hard limit, so a shorter time could pay the vendor twice. Before that time,
+`POST /notes/meetings/{id}/retranscribe` answers 409. After it, the route closes the
+dead run and starts one new run.
+
+**Done when (3).** For a closed organization, `live/wanted` answers `wanted: false`. So
+the worker opens no stream, and it closes an open one at its next question. For
+`unknown`, a payer who left, or no payer, the answer does not change.
+
+**Non-goals.** This section adds no metering, no credits and no hold. The move of
+these calls to the metered door is a billing change, and the owner decides it
+(`projects_ai_chat.md` §31.8).
+
+**Done when.** For a closed organization, and for `unknown`, the button makes no
+download and no vendor call, and the note stays `pending`. A later click works.
+
+**Two limits.** Each Router call has them too.
+
+- A box with an ORG key gets an answer about the organization of the key. It is not
+  about the organization of the member. A box with two organizations needs the
+  deployment key and `CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY`, and no ORG key.
+- A member of two organizations on one box gets the Console's 409, and so `unknown`.
+  A new try does not help that member. A deleted organization does not count.
+
+**Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
+each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
+button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
+
+In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+`tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)
 
@@ -11471,7 +11572,7 @@ seed the binding.
 
 - The other embedding writers (`email_embeddings.py`, `wa_embeddings.py`,
   `capability.py`, mem0) stay on the gateway's own `/v1/embeddings`. WS-45 S5
-  item 2 moves them, one at a time.
+  item 2 moves them, one at a time. Task 6801 moved `capability.py` and mem0.
 - `infra/litellm/config.yaml` keeps its `text-embedding-3-small` route. This
   ticket marks it unused by `kb_index` and deletes nothing.
 - No change to the balance wall. See the owner question below.

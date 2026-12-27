@@ -55,6 +55,7 @@ from gateway.routes.projects.core import (
     require_organization_of,
     resolve_organization_id,
     resolve_visibility_for,
+    seed_order_board,
     status_owner_id,
 )
 from gateway.routes.projects.personal import (
@@ -564,6 +565,7 @@ class _PmLens(ItemSource):
             "organization_id": await require_organization_of(db, who),
         })
         project_id = str(project.id)
+        await seed_order_board(db, project_id, who)
         await db.execute(
             text(
                 "INSERT INTO pm_project_grants (project_id, subject, created_by) "

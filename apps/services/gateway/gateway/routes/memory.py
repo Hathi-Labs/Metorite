@@ -298,6 +298,58 @@ async def delete_memory(
     await client.delete(memory_id)
 
 
+#: One row when a member other than *me* wrote a message of the chat. A row
+#: with no author is older than the column, and it is the creator's.
+_OTHER_AUTHOR_SQL = (
+    "SELECT 1 FROM chat_message m JOIN chat_session s ON s.id = m.session_id "
+    "WHERE m.session_id = :sid AND m.role = 'user' "
+    "AND LOWER(COALESCE(NULLIF(TRIM(m.author_email), ''), TRIM(s.user_id), '')) <> :me LIMIT 1"
+)
+
+
+async def other_member_wrote(org: str | None, me: str, thread_id: str) -> bool:
+    """True when a member other than *me* wrote in the chat.
+
+    It holds a chat that was shared and is private again: the words of the
+    others are still in it. The run end asks it too
+    (``routes/agent.py::_extract_run_memory``). The org and the member are the
+    session's (R5). A fault is True, so nothing is kept (fail closed).
+    """
+    from gateway.db import tenant_session
+    from sqlalchemy import text
+
+    me = me.strip().lower()
+    if not me or not org:
+        return True
+    try:
+        async with tenant_session(org) as db:
+            return (await db.execute(
+                text(_OTHER_AUTHOR_SQL), {"sid": thread_id, "me": me})).first() is not None
+    except Exception as exc:  # the class only
+        _log.warning("memory.author_check_failed", error_type=type(exc).__name__)
+        return True
+
+
+async def _own_chat_only(user: UserContext, thread_id: str) -> bool:
+    """True when only *user* can read the chat *thread_id*, and each member
+    message in it is theirs. The room rule is ``rooms.room_is_solo``. A fault
+    is False, so the save is skipped (fail closed).
+    """
+    from gateway.rooms import resolve_room_access, room_is_solo
+
+    me = (user.email or "").strip().lower()
+    org = getattr(user, "organization_id", None)
+    if not me or not org:
+        return False
+    try:
+        room = await asyncio.to_thread(
+            resolve_room_access, thread_id, me, organization_id=org)
+    except Exception as exc:  # the class only
+        _log.warning("memory.room_check_failed", error_type=type(exc).__name__)
+        return False
+    return room_is_solo(room) and not await other_member_wrote(org, me, thread_id)
+
+
 @router.post("/{scope}/add", status_code=202, summary="Save a conversation to Mem0")
 async def add_memories(
     scope: str,
@@ -335,6 +387,14 @@ async def add_memories(
     if state != team_chat_mark.CLEAR:
         _log.info("memory.add_skipped_team_chat", state=state)
         return {"status": "skipped", "reason": _SKIPPED.get(state, "not_checked")}
+    # Task 6173: the memory of one member never keeps a chat that another
+    # member reads or wrote in. A room keeps its own memory at the run end.
+    # Fence: ``tests/unit/test_private_memory_in_rooms_r8.py``.
+    if req.thread_id and scope != f"{ROOM_SCOPE_PREFIX}{req.thread_id}" and not (
+        await _own_chat_only(user, req.thread_id)
+    ):
+        _log.info("memory.add_skipped_shared_room")
+        return {"status": "skipped", "reason": "shared_room"}
     client = _get_mem0()
     if client is None:
         return {"status": "mem0_disabled"}

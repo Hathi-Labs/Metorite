@@ -115,13 +115,19 @@ def embed(monkeypatch) -> _Embed:
     return fake
 
 
-@pytest.fixture(params=["exact", "index"])
+@pytest.fixture(params=["exact", "index", "bits"])
 def path(request, monkeypatch) -> str:
-    """Each filter test runs on both paths. The INDEX path takes any scope."""
+    """Each filter test runs on each path. The INDEX path takes any scope, and
+    the BITS path (task 6214) takes its place with its two flags on."""
     from gateway.routes.email.transport import search as email_search
 
-    if request.param == "index":
+    if request.param != "exact":
         monkeypatch.setattr(email_search, "VECTOR_EXACT_MAX", 0)
+    if request.param == "bits":
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "mail_search_vector_orgs", "*", raising=False)
+        monkeypatch.setattr(get_settings(), "mail_search_bits_orgs", "*", raising=False)
     return request.param
 
 

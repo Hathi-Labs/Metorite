@@ -30,7 +30,7 @@ import {
   FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
   sendsFilesDirect,
   DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
-  saveFailureText, sendFailureText, type DraftStatus,
+  isForwardSubject, saveFailureText, sendFailureText, type DraftStatus,
 } from "../lib/draftAutosave";
 import {
   fileToSendAttachment, listThread, type SendAttachment, type ArtifactAttachmentRef,
@@ -379,6 +379,10 @@ export function DraftCard({
   // A real inbound message to reply to (vs a from-scratch / compose draft) —
   // gates the Reply / Reply All toggle and the reply-all recipient maths.
   const hasReplyTarget = !!replyTo && replyTo.id !== draft.id;
+  // What the draft is, for the signature that "Draft with AI" gives and that a
+  // direct send adds (WS-17 SG-5c). A draft with no reply target here names
+  // none, and the gateway decides as before.
+  const draftKind = isForwardSubject(draft.subject) ? "forward" : hasReplyTarget ? "reply" : undefined;
   const draftTo = draft.to.map((t) => t.email).filter(Boolean);
   // REPLY-ALL recipients: the original sender + everyone on To, minus the
   // member; original Cc carried over. Falls back to what the draft has.
@@ -682,6 +686,7 @@ export function DraftCard({
             subject: draft.subject || "",
             bodyText: combinedBody(),
             replyToMessageId: answered,
+            kind: draftKind,
             attachments: attachments.length ? attachments : undefined,
             artifacts: artifacts.length ? artifacts : undefined,
           },
@@ -797,6 +802,7 @@ export function DraftCard({
         body,
         instruction,
         mode: replyTo ? "reply" : "new",
+        kind: draftKind,
         messageId: replyTo?.id,
         to: recipients(),
         subject: draft.subject || "",

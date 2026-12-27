@@ -20,14 +20,15 @@
 
 import { useId, useMemo, useState } from "react";
 
-import { FormView } from "@/components/studio/StudioForm";
+import { FormView, type RelationPick } from "@/components/studio/StudioForm";
 import { SelectButton } from "@/components/ui/SelectButton";
 import Button from "@/components/ui/Button";
-import { labelOf } from "@/lib/studio/blocks";
+import { labelOf, type RelationNames } from "@/lib/studio/blocks";
 import { joinPages, moreLine, rowsMeta, type Row, type StudioDataDoor, type StudioSource } from "@/lib/studio/dataDoor";
 import type { FieldSpec } from "@/lib/studio/fieldCheck";
 import { blurProblem, type Drafts } from "@/lib/studio/formModel";
 import { fieldSpecs, recordName } from "@/lib/studio/packagePreview";
+import { relationTargets } from "@/lib/studio/relationPick";
 import {
   createDoorKeeper,
   getLivePackage,
@@ -41,51 +42,72 @@ import { useCachedResource } from "@/lib/useCachedResource";
 
 import {
   GONE_RECORD_MESSAGE,
+  FIXED_VALUES_NOTE,
+  LITERAL_ONLY_MESSAGE,
   LOADING_ROLE_NOTE,
   NOT_OWNER_NOTE,
   NO_FIELD_LINE,
+  NO_START_NOTE,
+  NO_START_OTHER_NOTE,
   NO_RECORDS_LINE,
   RECORD_PAGE,
   SAVED_FAILED_MESSAGE,
-  STUDIO_WRITE_NOTES,
-  actionPatch,
   addField,
   addableFields,
+  blockedNote,
+  createSets,
   canGetRecord,
   dataDrafts,
   dataEdit,
   fieldsFor,
   initialAdded,
+  hiddenErrors,
   isRecordId,
   nextOffset,
   offerLabel,
-  packagePatch,
+  pickPatch,
   packageView,
+  readLinkNames,
   recordGetSource,
   recordListSource,
   recordOptions,
   recordPatch,
   recordReadKey,
   recordsFailedText,
+  refErrors,
+  referenceKey,
+  refProblem,
   removeField,
   savedRecordState,
   stepNote,
+  storedValueLinks,
   storedSummary,
   studioWriteShape,
   uneditableReason,
   unlistedLine,
   updateEdit,
+  writeNotes,
   type PackageView,
   type ShapeEdge,
   type ShapeNode,
   type WriterRole,
 } from "../lib/studioWrite";
+import { BAD_FORM, FIXED_RECORD_NOTE, REMOVE_FIELD, closedTarget, fixedData, targetFields, whoReads } from "../lib/recordValues";
+import type { RecordWrite, TriggerSpec } from "../lib/types";
+import { useTakenValues, useValueContext, type ValueContext } from "./RecordValues";
 
 const LABEL = "text-[10px] font-medium text-muted-foreground uppercase tracking-wide";
 const PACKAGES_KEY = "/api/studio/packages";
 const PACKAGE_ID = /^[0-9a-fA-F-]{36}$/;
 const SET_NOTE = "Values set on this step. Save the workflow to keep them.";
+const NO_TRIGGERS: TriggerSpec[] = [];
 const KEPT_NOTE = "The step keeps its old values until each field is right.";
+
+/** What a field that links a record needs (BRAIN-5c). Empty: the plain id box of before. */
+interface Relations {
+  pick?: RelationPick;
+  names?: RelationNames;
+}
 
 const textOf = (config: Record<string, unknown>, key: string): string =>
   typeof config[key] === "string" ? (config[key] as string) : "";
@@ -98,6 +120,9 @@ export default function StudioWriteForm({
   ownerEmail,
   nodes,
   edges,
+  recordWrite,
+  started = true,
+  triggers = NO_TRIGGERS,
 }: {
   nodeId: string;
   config: Record<string, unknown>;
@@ -106,6 +131,12 @@ export default function StudioWriteForm({
   ownerEmail: string;
   nodes: ShapeNode[];
   edges: ShapeEdge[];
+  /** BRAIN-5c: a record change can start the step. Absent: each text is the old one. */
+  recordWrite?: RecordWrite | null;
+  /** BRAIN-5c: a trigger of the workflow can start the step. */
+  started?: boolean;
+  /** BRAIN-5d-2: the triggers of the workflow, whose record can give values. */
+  triggers?: TriggerSpec[];
 }) {
   const isOwner = role === "owner";
   const packageId = textOf(config, "package_id");
@@ -123,7 +154,9 @@ export default function StudioWriteForm({
   );
   const offers = useMemo(() => (view && view.kind === "ready" ? view.offers : []), [view]);
   const offer = offers.find((o) => o.actionId === action) ?? null;
-  const fields = useMemo(() => (offer ? fieldsFor(offer) : null), [offer]);
+  const rules = recordWrite?.values;
+  const fields = useMemo(
+    () => (offer ? (rules ? targetFields(offer, config.data, rules) : fieldsFor(offer)) : null), [offer, rules, config.data]);
   const known = packages.data ? packages.data.some((p) => p.id === packageId) : undefined;
   const packageName = packages.data?.find((p) => p.id === packageId)?.name;
 
@@ -133,14 +166,47 @@ export default function StudioWriteForm({
   const owned = isOwner && view && view.kind === "ready" && detailRead.data ? detailRead.data : null;
   const door = owned ? keeper(packageId, readActions(owned.actions)) : null;
 
-  const reason = isOwner ? uneditableReason(config, packageId ? known : undefined, view, fields) : null;
+  const reason = isOwner ? uneditableReason(config, packageId ? known : undefined, view, fields, !!recordWrite?.values) : null;
   const shape = studioWriteShape(nodeId, nodes, edges);
-  const note = offer ? stepNote(offer.verb, config) : null;
+  // BRAIN-5d-2: a value of the record fills a field, and never the record that the step changes.
+  const refRecord = isOwner && !!recordWrite?.values && recordId.includes("{{");
+  const note = !offer ? null : refRecord && offer.verb === "update" ? FIXED_RECORD_NOTE : stepNote(offer.verb, config);
+
+  // BRAIN-5c: a field that links a record picks it by name, as in the app, and
+  // stores `{ id }` only. The names of the stored links come from the read door.
+  const pick = useMemo<RelationPick | undefined>(
+    () => (recordWrite && owned && door
+      ? { door, targets: relationTargets(owned.objects, owned.actions), declared: owned.objectNames } : undefined),
+    [recordWrite, owned, door],
+  );
+  const links = pick && fields ? storedValueLinks(fields, config.data, owned?.actions) : [];
+  const linkNames = useCachedResource<RelationNames>(
+    links.length > 0 ? `studio-write-links:${packageId}:${links.map((l) => `${l.to}/${l.id}`).join(",")}` : null,
+    () => (door && owned ? readLinkNames(door, owned.objects, links) : Promise.resolve({})),
+  ).data;
+  const relations = { pick, names: linkNames };
+  const values = useValueContext(isOwner, recordWrite, triggers, config, packageName ?? "", offer);
   const apply = (patch: Record<string, unknown>) => onConfig(patch);
+  const pickValue = (key: "package_id" | "action", value: string) => {
+    const patch = pickPatch(config, key, value);
+    if (patch) onConfig(patch);
+  };
+
+  const blocked = blockedNote(recordWrite, isOwner);
+  // Each line says why the step does not run today, so it stands above the form.
+  const alerts = recordWrite && (blocked || !started) && (
+    <div className="space-y-1">
+      {[blocked, started ? null : isOwner ? NO_START_NOTE : NO_START_OTHER_NOTE].map((line) => line && (
+        <p key={line} role="note" className="text-[10px] text-warning">
+          {line}
+        </p>
+      ))}
+    </div>
+  );
 
   const notes = (
     <div className="space-y-1">
-      {STUDIO_WRITE_NOTES.map((line) => (
+      {writeNotes(recordWrite, isOwner).map((line) => (
         <p key={line} className="text-[10px] text-muted-foreground">
           {line}
         </p>
@@ -159,17 +225,25 @@ export default function StudioWriteForm({
       </div>
     ) : (
       <p className="text-[10px] text-muted-foreground">
-        This step follows its own Human approval step, so the owner approves each record.
+        This step follows its own Human approval step, so {recordWrite && isOwner ? "you approve" : "the owner approves"} each record.
       </p>
     );
 
   if (!isOwner || reason) {
-    const lines = storedSummary(config, packageName);
+    const lines = storedSummary(config, packageName, !!recordWrite);
+    const takes = !!recordWrite?.values && storedTakes(config.data);
     return (
       <div className="space-y-3">
         <p role="note" className="text-[10px] text-muted-foreground">
           {role === "loading" ? LOADING_ROLE_NOTE : role === "other" ? ownerNote(ownerEmail) : reason}
         </p>
+        {/* Only a new read can help: a pick of the same package starts none. */}
+        {isOwner && recordWrite && detailKey && known !== false && detailRead.error && !detailRead.data && (
+          <Button variant="secondary" size="sm" loading={detailRead.loading} onClick={detailRead.refresh}>
+            Try again
+          </Button>
+        )}
+        {alerts}
         <dl className="space-y-1" aria-label="Values of this step">
           {lines.map((line) => (
             <div key={line.label}>
@@ -178,6 +252,7 @@ export default function StudioWriteForm({
             </div>
           ))}
         </dl>
+        {takes && <p role="note" className="text-[10px] text-warning">{whoReads(packageName ?? "")}</p>}
         {notes}
         {shapeNote}
       </div>
@@ -195,6 +270,7 @@ export default function StudioWriteForm({
 
   return (
     <div className="space-y-3">
+      {alerts}
       <div>
         <span className={LABEL}>Package</span>
         <div className="mt-1">
@@ -220,7 +296,7 @@ export default function StudioWriteForm({
               label="Package that gets the record"
               value={packageId}
               options={packageOptions}
-              onChange={(value) => onConfig(packagePatch(value))}
+              onChange={(value) => pickValue("package_id", value)}
               prompt="Pick a package"
               filterAbove={6}
               widthClass="w-full"
@@ -232,11 +308,6 @@ export default function StudioWriteForm({
       {detailKey && view === undefined && !detailRead.error && (
         <p role="status" className="text-[10px] text-muted-foreground">
           Loading the package…
-        </p>
-      )}
-      {detailKey && view === null && (
-        <p role="alert" className="text-[10px] text-destructive">
-          Could not read this package. Pick it again, or pick another.
         </p>
       )}
       {view && view.kind !== "ready" && (
@@ -258,7 +329,7 @@ export default function StudioWriteForm({
                 hint: o.actionId,
                 keywords: `${o.object.name} ${o.actionId}`,
               }))}
-              onChange={(value) => onConfig(actionPatch(value))}
+              onChange={(value) => pickValue("action", value)}
               prompt="Pick an action"
               widthClass="w-full"
             />
@@ -274,7 +345,7 @@ export default function StudioWriteForm({
           door={door}
           object={offer.object}
           canGet={canGetRecord(owned?.actions, offer.object.name)}
-          recordId={recordId}
+          recordId={refRecord ? "" : recordId}
           onPick={(value) => onConfig(recordPatch(value))}
         />
       )}
@@ -284,20 +355,31 @@ export default function StudioWriteForm({
         </p>
       )}
 
+      {recordWrite && !values && offer && fields && (
+        <p role="note" className="text-[10px] text-muted-foreground">
+          {FIXED_VALUES_NOTE}
+        </p>
+      )}
       {offer && fields && offer.verb === "update" && (
         <UpdateForm
-          key={`change:${packageId}:${action}`}
+          recordWrite={recordWrite}
+          relations={relations}
+          values={values}
+          config={config}
+          key={`change:${packageId}:${action}:${values ? "values" : ""}`}
           fields={fields}
-          data={config.data}
           title={`New values for the ${objectName}`}
           onApply={apply}
         />
       )}
       {offer && fields && offer.verb === "create" && (
         <DataForm
-          key={`create:${packageId}:${action}`}
+          recordWrite={recordWrite}
+          relations={relations}
+          values={values}
+          config={config}
+          key={`create:${packageId}:${action}:${values ? "values" : ""}`}
           fields={fields}
-          data={config.data}
           title={`Values for the new ${objectName}`}
           onApply={apply}
         />
@@ -308,6 +390,10 @@ export default function StudioWriteForm({
     </div>
   );
 }
+
+/** True when a stored value comes from the record that starts the workflow. */
+const storedTakes = (data: unknown): boolean =>
+  !!data && typeof data === "object" && Object.values(data).some((v) => referenceKey(v) !== null);
 
 function ownerNote(ownerEmail: string): string {
   return ownerEmail ? `${NOT_OWNER_NOTE} The owner is ${ownerEmail}.` : NOT_OWNER_NOTE;
@@ -445,24 +531,36 @@ function readThrough(door: StudioDataDoor | null, source: StudioSource | null): 
  */
 function UpdateForm({
   fields,
-  data,
+  config,
   title,
   onApply,
+  recordWrite,
+  relations,
+  values,
 }: {
+  relations: Relations;
+  /** BRAIN-5d-2: what the record that starts the workflow can give. Null: fixed values only. */
+  values: ValueContext | null;
+  /** The stored step, for the first state only. */
+  config: Record<string, unknown>;
+  /** BRAIN-5c: a `{{`, and a value that a card hides, show at the field at once. */
+  recordWrite?: RecordWrite | null;
   fields: readonly FieldSpec[];
-  data: unknown;
   title: string;
   onApply: (patch: Record<string, unknown>) => void;
 }) {
   const formId = useId().replace(/:/g, "");
-  const [added, setAdded] = useState<string[]>(() => initialAdded(fields, data));
-  const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const checkRefs = !!recordWrite;
+  const refText = values ? BAD_FORM : LITERAL_ONLY_MESSAGE;
+  const [added, setAdded] = useState<string[]>(() => initialAdded(fields, config.data));
+  const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, values ? fixedData(fields, config.data) : config.data));
+  const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts, refText) : {}));
+  const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key, refText) : null) ?? blurProblem(fields, now, key);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const keep = new Set(added);
   const shown = fields.filter((f) => keep.has(f.key));
-  const addable = addableFields(fields, added);
+  const addable = addableFields(fields, added).filter((f) => !values || !closedTarget(values.into, f.key, values.rules));
 
   const setError = (key: string, message: string | null) =>
     setErrors((prev) => {
@@ -472,8 +570,15 @@ function UpdateForm({
       return next;
     });
 
+  const record = useTakenValues(values, shown, () => ({ config, drafts, fields }), (key) => {
+    setError(key, null);
+    setStatus(null);
+  });
+
   const submit = () => {
-    const result = updateEdit(fields, added, drafts);
+    const fixed = record ? added.filter(record.fixed) : added;
+    const edit = fixed.length === 0 && added.length > 0 ? { ok: true as const, patch: { data: {} } } : updateEdit(fields, fixed, drafts);
+    const result = record ? record.save(edit) : edit;
     if (!result.ok) {
       setErrors(result.errors);
       setStatus({ ok: false, text: result.message ?? KEPT_NOTE });
@@ -484,6 +589,7 @@ function UpdateForm({
     onApply(result.patch);
   };
 
+  const said = { ...hiddenErrors(shown, recordWrite, () => REMOVE_FIELD), ...errors };
   return (
     <div className="space-y-2">
       <div>
@@ -506,35 +612,45 @@ function UpdateForm({
           )}
         </div>
       </div>
+      {record?.header}
       <FormView
         fields={shown}
         drafts={drafts}
-        errors={errors}
+        errors={record ? record.errors(said) : said}
+        fieldValue={record?.value}
+        {...relations}
         formId={formId}
         title={title}
         submitLabel="Use these values"
         status={status}
-        fieldAction={(f) => (
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="X"
-            aria-label={`Remove ${labelOf(f)} from this step`}
-            onClick={() => {
-              setAdded(removeField(added, f.key));
-              setError(f.key, null);
-              setStatus(null);
-            }}
-          >
-            Remove
-          </Button>
-        )}
+        fieldAction={(f) => {
+          const remove = (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              icon="X"
+              aria-label={`Remove ${labelOf(f)} from this step`}
+              onClick={() => {
+                setAdded(removeField(added, f.key));
+                record?.clear(f.key);
+                setError(f.key, null);
+                setStatus(null);
+              }}
+            >
+              Remove
+            </Button>
+          );
+          const picker = record?.picker(f);
+          return picker ? <div className="flex min-w-0 items-center gap-1">{picker}{remove}</div> : remove;
+        }}
         onDraft={(key, d) => {
           setDrafts((prev) => ({ ...prev, [key]: d }));
           setStatus(null);
-          if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+          const now = { ...drafts, [key]: d };
+          if (errors[key] || (checkRefs && refProblem(now, key))) setError(key, problem(now, key));
         }}
-        onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+        onBlur={(key) => setError(key, problem(drafts, key))}
         onSubmit={submit}
       />
     </div>
@@ -544,18 +660,30 @@ function UpdateForm({
 /** The data form of a create: drafts stay here until the owner presses the button. */
 function DataForm({
   fields,
-  data,
+  config,
   title,
   onApply,
+  recordWrite,
+  relations,
+  values,
 }: {
+  relations: Relations;
+  /** BRAIN-5d-2: what the record that starts the workflow can give. Null: fixed values only. */
+  values: ValueContext | null;
+  /** The stored step, for the first state only. */
+  config: Record<string, unknown>;
+  /** BRAIN-5c: as in `UpdateForm`. */
+  recordWrite?: RecordWrite | null;
   fields: readonly FieldSpec[];
-  data: unknown;
   title: string;
   onApply: (patch: Record<string, unknown>) => void;
 }) {
   const formId = useId().replace(/:/g, "");
-  const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, data));
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const checkRefs = !!recordWrite;
+  const refText = values ? BAD_FORM : LITERAL_ONLY_MESSAGE;
+  const [drafts, setDrafts] = useState<Drafts>(() => dataDrafts(fields, values ? fixedData(fields, config.data) : config.data));
+  const [errors, setErrors] = useState<Record<string, string>>(() => (checkRefs ? refErrors(fields, drafts, refText) : {}));
+  const problem = (now: Drafts, key: string) => (checkRefs ? refProblem(now, key, refText) : null) ?? blurProblem(fields, now, key);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
   const setError = (key: string, message: string | null) =>
@@ -566,11 +694,17 @@ function DataForm({
       return next;
     });
 
+  const record = useTakenValues(values, fields, () => ({ config, drafts, fields }), (key) => {
+    setError(key, null);
+    setStatus(null);
+  });
+
   const submit = () => {
-    const result = dataEdit(fields, drafts);
+    const edit = dataEdit(record ? fields.filter((f) => record.fixed(f.key)) : fields, drafts);
+    const result = record ? record.save(edit) : edit;
     if (!result.ok) {
       setErrors(result.errors);
-      setStatus({ ok: false, text: KEPT_NOTE });
+      setStatus({ ok: false, text: "message" in result && typeof result.message === "string" ? result.message : KEPT_NOTE });
       return;
     }
     setErrors({});
@@ -578,11 +712,17 @@ function DataForm({
     onApply(result.patch);
   };
 
-  return (
+  const sets = createSets(drafts);
+  const said = { ...hiddenErrors(fields, recordWrite, sets), ...errors };
+
+  const form = (
     <FormView
       fields={fields}
       drafts={drafts}
-      errors={errors}
+      errors={record ? record.errors(said) : said}
+      fieldAction={record?.picker}
+      fieldValue={record?.value}
+      {...relations}
       formId={formId}
       title={title}
       submitLabel="Use these values"
@@ -590,10 +730,12 @@ function DataForm({
       onDraft={(key, d) => {
         setDrafts((prev) => ({ ...prev, [key]: d }));
         setStatus(null);
-        if (errors[key]) setError(key, blurProblem(fields, { ...drafts, [key]: d }, key));
+        const now = { ...drafts, [key]: d };
+        if (errors[key] || (checkRefs && refProblem(now, key))) setError(key, problem(now, key));
       }}
-      onBlur={(key) => setError(key, blurProblem(fields, drafts, key))}
+      onBlur={(key) => setError(key, problem(drafts, key))}
       onSubmit={submit}
     />
   );
+  return record ? <div className="space-y-2">{record.header}{form}</div> : form;
 }

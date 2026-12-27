@@ -10,6 +10,8 @@
  * STU-RUN-2 (task 6019): a `disabled` segment carries `aria-disabled` and is dim, as the Draft / Live switch needs.
  * The two segmented cases of the fixture hold that. No tab bar of main set `disabled` on a segment.
  *
+ * Task 6747: each tab carries `type="button"`, so Enter in a form does not press a tab. The three tab cases hold that.
+ *
  * Mutation: change a class of `segmentClass`, or always write the `id` of a Switch. A case turns red.
  */
 import { readFileSync } from "node:fs";

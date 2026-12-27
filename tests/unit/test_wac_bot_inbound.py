@@ -163,6 +163,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(inbound, "tenant_session", w.session())
     monkeypatch.setattr(inbound, "_FAILED", {})
     monkeypatch.setattr(inbound, "_HANDLED", OrderedDict())
+    monkeypatch.setattr(inbound, "_UNREAD_SENT", {})
 
     from whatsapp_ingestion.providers import factory
 
@@ -290,6 +291,84 @@ def test_a_linked_phone_without_a_code_gets_no_fixed_reply_and_goes_to_the_run(
     assert res.status_code == 200
     assert world.sent == [] and world.sessions == 0
     assert recorded == [(world.phone_links, PHONE, "What is due today?")]
+
+
+# ── FILES-5: a photo, a file or a voice note is never met with silence ──────
+
+UNREAD_TEXT = ("I cannot read photos, files or voice notes on WhatsApp yet. "
+               "Type your question here, or add the photo or file to a chat in "
+               "Metorite.")
+
+
+def _file_message(mtype: str, *, sender: str = PHONE, **obj: Any) -> dict[str, Any]:
+    change = _message("", mtype=mtype, sender=sender)
+    change["value"]["messages"][0][mtype] = {
+        "id": "123", "mime_type": "application/octet-stream", **obj}
+    return change
+
+
+def _linked(world: _World, org: str = ORG_A) -> None:
+    world.phone_links = [{"organization_id": org, "member_email": MEMBER,
+                          "is_current": True}]
+
+
+@pytest.mark.parametrize(("mtype", "obj"), [
+    ("image", {}), ("image", {"caption": "What does this say?"}),
+    ("document", {"filename": "quote.pdf"}), ("audio", {"voice": True}),
+    ("audio", {}), ("video", {}),
+])
+def test_a_linked_phone_that_sends_a_file_gets_a_plain_answer(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mtype: str, obj: dict[str, Any],
+) -> None:
+    _linked(world)
+
+    async def _record(*_a, **_kw):
+        raise AssertionError("a file started a run")
+
+    monkeypatch.setattr(inbound.bot_run, "record_inbound", _record)
+    assert _post(_file_message(mtype, **obj)).status_code == 200
+    assert world.sent == [(PHONE, UNREAD_TEXT)]
+    assert world.sessions == 0
+
+
+def test_an_album_gets_one_answer_and_a_later_photo_gets_one_more(
+    world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _linked(world)
+    _post(*[_file_message("image") for _ in range(3)])
+    _post(_file_message("image"))
+    assert world.sent == [(PHONE, UNREAD_TEXT)]
+
+    monkeypatch.setattr(inbound, "_UNREAD_SENT", {
+        PHONE: inbound._UNREAD_SENT[PHONE] - inbound.UNREAD_QUIET_S - 1})
+    _post(_file_message("image"))
+    assert len(world.sent) == 2
+
+
+async def test_a_failed_answer_does_not_keep_the_next_one_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reply = inbound.Reply(PHONE, UNREAD_TEXT, "unread")
+
+    async def _fail(self, to: str, body: str) -> str:
+        raise RuntimeError("no network")
+
+    with monkeypatch.context() as m:
+        m.setattr(_Provider, "send_text", _fail)
+        await inbound.send_replies([reply])
+    await inbound.send_replies([reply])
+    assert world.sent == [(PHONE, UNREAD_TEXT)]
+
+
+def test_a_file_gets_no_answer_when_the_org_is_off_the_list(world: _World) -> None:
+    _linked(world, org="99999999-9999-4999-8999-999999999999")
+    assert _post(_file_message("image")).status_code == 200
+    assert world.sent == []
+
+
+def test_a_file_from_an_unlinked_phone_gets_the_fixed_reply(world: _World) -> None:
+    _post(_file_message("image"))
+    assert world.sent == [(PHONE, UNKNOWN_TEXT)]
 
 
 def test_a_button_tap_gets_no_action(world: _World) -> None:

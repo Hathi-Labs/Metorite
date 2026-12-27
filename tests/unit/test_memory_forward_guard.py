@@ -62,6 +62,13 @@ def wired(monkeypatch):
         return team_chat_mark.CLEAR
 
     monkeypatch.setattr(team_chat_mark, "chat_state", no_team_chat)
+
+    # Task 6173: then it asks who reads the chat. That check is R8-tested in
+    # ``test_private_memory_in_rooms_r8.py``, and here the chat is the member's own.
+    async def own_chat(_user: Any, _sid: str) -> bool:
+        return True
+
+    monkeypatch.setattr(memory, "_own_chat_only", own_chat)
     return SimpleNamespace(memory=memory, mem0=mem0, asked=asked, forwards=forwards)
 
 
@@ -154,6 +161,13 @@ def extraction(monkeypatch, wired):
 
     monkeypatch.setattr(acb_memory, "add_memories_background", record)
     monkeypatch.setattr(executor, "run_was_no_egress", lambda _rid: False)
+
+    # Task 6173: the author read needs a database. Its test is
+    # ``test_private_memory_in_rooms_r8.py``.
+    async def own_words(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("gateway.routes.memory.other_member_wrote", own_words)
 
     def run(thread_id: str, org: str | None = ORG) -> bool:
         return asyncio.run(routes_agent._extract_run_memory(

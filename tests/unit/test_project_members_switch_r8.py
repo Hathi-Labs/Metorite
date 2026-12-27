@@ -481,4 +481,4 @@ class TestNewProjects:
         writer = (m._ROOT / "apps/services/gateway/gateway/routes/projects/import_writer.py"
                   ).read_text(encoding="utf-8")
         after = writer.split('"subject": mapping.grant,', 1)[1]
-        assert "await grant_creator(db, organization_id, node_id, admin)" in after[:500]
+        assert "await _importer_runs_space(db, organization_id, node_id, admin)" in after[:500]

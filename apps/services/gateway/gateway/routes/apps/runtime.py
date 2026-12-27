@@ -20,6 +20,7 @@ from fastapi import Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from gateway.routes.apps._common import (
     MAX_AI_OUTPUT_TOKENS,
+    MAX_STORAGE_KEY_CHARS,
     MAX_STORAGE_ROWS_PER_APP,
     MAX_STORAGE_VALUE_BYTES,
     TABLE_NAME_RE,
@@ -41,9 +42,6 @@ from gateway.routes.apps._common import (
 )
 from pydantic import BaseModel
 from sqlalchemy import text
-
-_MAX_KEY_CHARS = 256
-
 
 # ── Models ───────────────────────────────────────────────────────────────────
 
@@ -201,7 +199,7 @@ async def put_storage_row(
     user: UserContext = Depends(require_app_viewer),
 ) -> StorageRow:
     _validate_table(table)
-    if not key or len(key) > _MAX_KEY_CHARS:
+    if not key or len(key) > MAX_STORAGE_KEY_CHARS:
         raise HTTPException(status_code=422, detail="Invalid key")
     if body.scope not in ("shared", "user"):
         raise HTTPException(status_code=422, detail="scope must be shared|user")

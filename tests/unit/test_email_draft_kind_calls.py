@@ -58,7 +58,7 @@ _EMAIL = ROOT / "apps/services/gateway/gateway/routes/email"
 #: The paths that sign with no kind of a draft row, and why.
 _NO_KIND = {
     "_signed_draft": "the one backstop. Its caller names the kind",
-    "_compose_draft": "Draft with AI. SG-5c makes the composer name the kind",
+    "_compose_draft": "Draft with AI. The step of the request takes the form of its kind (SG-5c)",
     "_nudge": "a follow-up writes no local row, so its send reads `new`",
 }
 #: The paths that take the ``new`` form by name, and why.
