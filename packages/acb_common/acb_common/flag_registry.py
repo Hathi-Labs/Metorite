@@ -859,6 +859,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_late_plain_card_send_r8.py.
     chat_late_plain_send_orgs: str = ""
 
+    # ── A late Approve of a forward or draft card (task 5668, email §18.9.2) ─
+    #
+    # CHAT_LATE_FORWARD_DRAFT_SEND_ORGS: a comma list of organization ids, or
+    # `*`. Empty: off, the default, and the cards "Forward this email?" and
+    # "Send this draft?" are as before. On, the tool records what the card
+    # sends before the card (`POST /email/send-card/*`), and a late APPROVE of
+    # the parked card sends that record once (`late_card.act_parked_card`).
+    # On, each send of the email app writes the member's sent-mail mark, as
+    # with CHAT_LATE_PLAIN_SEND_ORGS. It needs `CHAT_DURABLE_ASKS`, and it does
+    # not need CHAT_LATE_PLAIN_SEND_ORGS. The one reader is
+    # `acb_skills.reply_card.late_forward_draft_send_on`, and it fails closed.
+    # A SIGHUP applies a change with no restart. A value on a box is the gate
+    # `enforcement-flip`: it sends mail.
+    # Fences: tests/unit/test_late_forward_draft_send.py,
+    # tests/unit/test_late_forward_draft_send_r8.py.
+    chat_late_forward_draft_send_orgs: str = ""
+
     # ── Offer the move of a new request (chat_organization.md §7.4, CO-19b) ──
     #
     # `chat_move_offer_orgs` lists the organization ids where the chat shows

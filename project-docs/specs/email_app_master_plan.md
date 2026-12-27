@@ -44,6 +44,8 @@
 
 > **Dated 2026-12-21, approval asks in Needs Reply (AROH-APR, task 6421, §26).** PR 4722 merged APR-2 (task 6425) dark, with migration 789, 14 eval cases and 8 rule-match twins. PR 4727 (`1d6ab701ea`) merged APR-3 (task 6426) dark, and APR-4 (task 6427) is built dark on branch `aroh-apr4-mt-9a90e20a`, not merged. APR-5 is not done, and `EMAIL_APPROVAL_ASK_ORGS` (empty) keeps all of it dark. One boolean mark on a Needs Reply thread comes from the same `decide` request as the thread status, with no fifth status. Slices APR-1 to APR-5 are tasks 6424 to 6428.
 
+> **Dated 2026-12-27, a late Approve of a forward card or of a draft card sends its mail once (task 5668 slice C, Rung 0, §18.9.2).** Built on branch `late5668c`, not merged. It adds no migration. It ships dark behind the new per-org flag `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` (default empty, off). It needs `CHAT_DURABLE_ASKS`, and it does not need `CHAT_LATE_PLAIN_SEND_ORGS`. Fences: `tests/unit/test_late_forward_draft_send.py` and `tests/unit/test_late_forward_draft_send_r8.py` (R8).
+
 > **Dated 2026-12-12, a late Approve of the plain send card sends its mail once (task 6226, Rung 0, §18.9.2).** Merged as PR 4533 (`5183bdc308`). It adds no migration, and it ships dark behind the new per-org flag `CHAT_LATE_PLAIN_SEND_ORGS` (default empty, off). It also needs `CHAT_DURABLE_ASKS`, and no `EMAIL_EDIT_CARD_ORGS`. The plain card of a new mail records its exact mail, and a late `APPROVE` sends that record through `act_new_mail`, once. Fences: `tests/unit/test_late_plain_card_send.py`, `tests/unit/test_late_plain_card_send_r8.py` (R8).
 
 > **Dated 2026-12-11, no read shows or stores the text of another IMAP mail (task 6066, Rung 0, §10.4.12).** Built on branch `imap-uid-6066`, not merged. No flag and no migration. Fence: `tests/unit/test_email_imap_checked_read.py`.
@@ -23371,7 +23373,8 @@ Save made an orphan draft.
 
 **Status:** ✅ MERGED as PR 4084 (`8da3ce67dc`, Metorite task 5642). Rule 3a changed on
 2026-12-25: a fault of the twin read keeps the card. That is task 5668 slice A, ✅ MERGED as
-PR 5065 (`394dcca297`). Slice C, for the forward card and the draft card, is not built.
+PR 5065 (`394dcca297`). Slice C, for the forward card and the draft card, is built on branch
+`late5668c` and not merged. It is dark.
 No migration and no new flag. It acts where `CHAT_DURABLE_ASKS` is on. A new-mail card
 also needs `EMAIL_EDIT_CARD_ORGS`, as its act does.
 
@@ -23630,7 +23633,7 @@ Known gaps. Each one stays open, and the first one waits for an owner decision.
    a line there.
 
 **2026-12-27, task 5668 slice C: the forward card and the draft card, too.**
-**Status:** ACTIVE, not built. The owner answered on 2026-12-27 at 09:08 UTC: "Yes, send it
+**Status:** BUILT on branch `late5668c`, dark, not merged. The owner answered on 2026-12-27 at 09:08 UTC: "Yes, send it
 once (ship dark behind a flag)". The answer id is `d18f14c1-5a18-44fc-8af2-1b06cd05baab`, on
 task 5668. The build is AGENT-SAFE. The flag flip is OWNER-GATE (`enforcement-flip`),
 because the flag sends mail.
@@ -23639,12 +23642,12 @@ because the flag sends mail.
 |---|---|---|---|
 | A | Rung 0 | A database fault during a late press keeps the card. The next press sends the mail once | ✅ MERGED as PR 5065 (`394dcca297`) |
 | B | Not set here | This section does not define slice B. Metorite task 5668 holds it | Not in slice C |
-| C | Rung 0 | A late Approve of "Forward this email?" or "Send this draft?" sends that mail on the first press, once. No second card shows | Not built |
+| C | Rung 0 | A late Approve of "Forward this email?" or "Send this draft?" sends that mail on the first press, once. No second card shows | Built, dark, not merged |
 
 Rung 0 has no demo task (`orchestration_playbook.md` §6d). The captures and the test output
 of each slice go on task 5668.
 
-**Dark.** `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is a new per-org flag. It is a comma list of
+**Dark.** `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` is a per-org flag. It is a comma list of
 organization ids, or `*`. Its default is empty, which is off. It needs `CHAT_DURABLE_ASKS`.
 It does not need `CHAT_LATE_PLAIN_SEND_ORGS`. One reader fails closed, beside
 `reply_card.late_plain_send_on`. A SIGHUP applies a change (`docs/flag_reload.md`).
@@ -23704,9 +23707,10 @@ goes on that press, and the model draws a second card.
     9. The take of the record (`GETDEL`).
     10. The checks of the send route, before the provider call. For a draft, these are the
         advisory lock of rule 8, the recipients, the files and the text seal.
-21. **The sent-mail mark needs either flag.** Today only `CHAT_LATE_PLAIN_SEND_ORGS` turns the
-    mark on (`sent_mark.mark_on`). Slice C turns it on for an org that either flag names. If
-    not, an org with only the new flag has no mark to read.
+21. **The sent-mail mark needs either flag.** `sent_mark.mark_on` is true for an org that
+    `CHAT_LATE_PLAIN_SEND_ORGS` or `CHAT_LATE_FORWARD_DRAFT_SEND_ORGS` names. If not, an org
+    with only the new flag has no mark to read. The claim stores a bare `APPROVE`, so the late
+    send also writes the live mark of its card. An older card of another mail can then send.
 22. **The live path.** After the card returns with any answer, the tool spends the record, as
     in rule 13. An Approve, a decline and a close each spend it. The live Approve still
     sends the payload of the tool.
@@ -23777,7 +23781,8 @@ uv run pytest tests/unit/test_flag_reload.py tests/unit/test_email_owner_scope_f
   tests/unit/test_pack_outside_text_digest.py
 ```
 
-The build adds the two files of the first command. They are the fences of rules 17 to 22.
+The two files of the first command are the fences of rules 17 to 22. The records and the
+act are in `automation/send_card.py`. The checks and the claim stay in `late_card.py`.
 
 ### 18.10 One email card for a new mail (2026-11-03, owner)
 
