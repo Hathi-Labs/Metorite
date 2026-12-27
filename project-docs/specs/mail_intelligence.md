@@ -1188,8 +1188,10 @@ A period that ends before the day gets "after this whole period" beside the day.
 
 - A mailbox whose first mail ever came after the start of the import gets the line for a period before that start.
 - Process past emails can bring mail from before the start. The line then still comes.
-- ⚠️ A Resync that deletes the mail first reads back 180 days at most, or the chosen window. `import_since` does not move, so no line comes.
-- ⚠️ A removal of older mail ends an extend that runs. When the removed mail is older than the point that the extend reached, the months between the two are missing. The columns then look like an extend that ended at its date, so the day is too early.
+- The day covers the old end of the mail only. ⚠️ A gap at the new end gives no line. Examples are a mailbox with a lost sign-in, and a catch-up that the sync loop gave up.
+- ⚠️ A first import or an extend that stood still for a time (task 6929). A lost sign-in, a sync that is turned off, or the storage limit on a first import can cause it. The floor of the sync also holds "now less 180 days", or now less the chosen window, and now moves. So the import reads less far down when it goes on, and it still ends as `done`. The start stays `import_since`, and no line names the days that are missing. They can be months.
+- ⚠️ A Resync that deletes the mail first (task 6919). It writes no progress, so the columns still say `done` while it reads. It can also fail, stop at the storage limit, or end by a restart. The mailbox can then hold much less mail, also inside its window, and no line comes. A Resync that ends well reads back 180 days at most, or the chosen window, and `import_since` does not move.
+- ⚠️ A removal of older mail ends an extend that runs (task 6928). When the removed mail is older than the point that the extend reached, the months between the two are missing. The columns then look like an extend that ended at its date, so the day is too early.
 - A window that a flag cut during the import, and a provider that stopped at its page cap, give no line.
 - On a mailbox from before `import_since` existed, one old mail alone gives an early day, and it can hide a gap after it. A mail with a date before 1990 does not count, because that date is an error of its sender.
 - IMAP imports INBOX and Sent only. Outlook can skip Archive or a user folder. No date says so.

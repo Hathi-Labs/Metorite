@@ -357,8 +357,9 @@ def _of_period(
 
 #: The time of ONE side read, in ms: the count of the mail that waits, for all the
 #: mailboxes together, the read of the mails with more files (MIQ-9q), and the read of the
-#: start of the import (MIQ-9s). So the three take 6 seconds at most. The chat tool waits 30 seconds for the whole answer. With
-#: old statistics, such as right after a large import, each of them can be slow.
+#: start of the import (MIQ-9s). So the three take 6 seconds at most. The chat tool
+#: waits 30 seconds for the whole answer. With old statistics, such as right after a
+#: large import, each of them can be slow.
 UNREAD_BUDGET_MS = 2000
 
 #: LOCAL, so the limit ends with the transaction. ``set_config`` takes a bind.
@@ -382,7 +383,8 @@ async def _in_budget[T](
     before each statement: that gives the statement the time that is left.
 
     The one time limit of the three side reads: ``import_start``, ``unread`` and
-    ``more_files``. The time limit of the session comes back, so the reads of the facts keep their own.
+    ``more_files``. The time limit of the session comes back, so the reads of the facts
+    keep their own.
 
     ⚠️ It comes back INSIDE the savepoint. That statement runs in the time
     that the read left, so it can time out too. Then the savepoint rolls
