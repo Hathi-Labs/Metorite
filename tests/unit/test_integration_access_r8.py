@@ -607,6 +607,24 @@ async def test_acc_e_a_room_of_too_many_people_holds_nothing(ns, monkeypatch) ->
         folded, members = await _fold(ns, room, LISTED_B, ns.b)
         assert set(members) == {LISTED_B, MEMBER_B}
         assert not folded.is_active and not folded.has(_use("zoho-crm"))
+
+    # Task 6875: the refusal names the size, and not the access of a person.
+    # ``assert_can_run_agent_in_session`` reads the same limit.
+    from acb_auth import assert_can_run_agent_in_session
+    from acb_common.db import bind_tenant, release_tenant
+    from fastapi import HTTPException
+
+    user = _user(LISTED_B, await _resolve(ns, LISTED_B, ns.b), ns.b)
+    async with tenant_engine_scope(ns.dsn):
+        token = bind_tenant(ns.b)
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await assert_can_run_agent_in_session(user, "orchestrator", rooms[0])
+        finally:
+            release_tenant(token)
+    assert refused.value.status_code == 403
+    # The chat reads these words (`runErrors.ts` ``refusalWordsFor``).
+    assert "more than 1 people can read this chat, so no agent runs" in refused.value.detail
     folded, _ = await _fold(ns, _room(ns, LISTED_B, [], org=ns.b), LISTED_B, ns.b)
     assert folded.has(_use("zoho-crm")), "a chat of one"
 
