@@ -2758,7 +2758,7 @@ async def _mark_thread_replied(
             return
         await settle_thread(mailbox, thread_id, status=rz_status,
                             label=new_cat, written_at=written_at)
-        await push_carried(mailbox, thread_id, new_cat, written_at)
+        await push_carried(mailbox, thread_id, new_cat)
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.mark_thread_replied_failed", error=str(exc)[:160])
 

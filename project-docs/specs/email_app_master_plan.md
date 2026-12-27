@@ -762,7 +762,8 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 - Each status write sets a new `classified_at`, the start of its transaction. So a
   write that began after the act ends the two columns for the verdict, and does not
   name them. Only the rule about a gone cleanup label still reads them. That
-  holds for a rule, the learner, older code and a time with the flag off. A write
+  holds for the learner, for older code and for a time with the flag off. It holds for a job
+  or a rule only after a WHOLE act: these carry an open one (below). A write
   that began BEFORE the act has an older time. The columns then judge only a sync
   that started before that act or the end of its push.
 - An automated write that keeps a Done carries an open act: it moves
@@ -898,7 +899,8 @@ Limits that stay:
   before that ends its own try. The status stands in both cases.
 
 **The sweep that pushes again (part 2b).** ✅ MERGED (#4959), dark. The repair of its
-races (task 6797) is MERGED (#5110), and so is the repair of what was left (task 6778, #5158). `automation/label_sweep.py` owns it. The loop of each
+races (task 6797) is MERGED (#5110), and so is the repair of what was left (task 6778,
+#5158). `automation/label_sweep.py` owns it. The loop of each
 mailbox runs it once in each cycle, after the follow-up scan.
 With the flag off it opens no session.
 

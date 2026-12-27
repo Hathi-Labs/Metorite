@@ -108,8 +108,10 @@ Section 15, a job that writes a status over an open act (task 6905). Mutations:
   for ``preserve_done`` only -> ``test_a_reply_after_a_refused_fix_stands``;
 * ``label_settle.push_carried`` does nothing -> the same test, and
   ``test_a_label_by_hand_after_the_reply_is_learned``. It skips the test of the
-  stamp -> ``test_a_job_leaves_the_act_that_came_after_it``. It skips the test of
-  the time of the act -> ``test_a_job_with_no_open_act_reads_no_label_at_the_server``;
+  time of the act -> ``test_a_job_leaves_the_act_that_came_after_it`` and
+  ``test_a_job_with_no_open_act_reads_no_label_at_the_server``. It skips the test
+  of the label ->
+  ``test_a_job_that_keeps_a_done_leaves_the_repair_to_the_sweep``;
 * ``act_time_sql`` counts for a Done only ->
   ``test_a_label_by_hand_while_the_server_refuses_the_job``;
 * ``_new_status_over`` is False ->
@@ -9406,7 +9408,7 @@ async def test_a_job_with_no_open_act_reads_no_label_at_the_server(
         await _resolve(db, w.box, w.thread)
         w.server.refuse_labels = False
         stamp = _row(db, w.box, w.thread).classified_at
-        await _replies(monkeypatch, w)
+        await _replies(monkeypatch, w, "DONE")
         row = _row(db, w.box, w.thread)
         assert (row.status, row.classified_at) == ("DONE", stamp)
         assert w.server.reads == []
@@ -9414,8 +9416,8 @@ async def test_a_job_with_no_open_act_reads_no_label_at_the_server(
 
 async def test_a_job_leaves_the_act_that_came_after_it(db, monkeypatch):
     """(6905) The member makes a new Fix while the reply job tells the server its
-    labels, and that Fix is refused. The job reads nothing for it, and the Fix
-    stays open for its own label job."""
+    labels, and that Fix is refused. The job reads nothing for it, also when the
+    status is the same, and the Fix stays open for its own label job."""
     w = _fix_world(db, monkeypatch, flag="off", older=1)
     real = w.server.set_labels
 
@@ -9423,18 +9425,41 @@ async def test_a_job_leaves_the_act_that_came_after_it(db, monkeypatch):
         w.server.set_labels = real
         await real(pmid, add, remove)
         w.server.refuse_labels = True
-        await w.fix("DONE")
+        await w.fix("AWAITING_REPLY")
 
     async with _as_member(db, db.org_b):
         await _needs_reply_then_a_refused_fyi(db, w)
         w.server.set_labels = first
         await _replies(monkeypatch, w)
         w.server.refuse_labels = False
-        assert _row(db, w.box, w.thread).status == "DONE"
+        row = _row(db, w.box, w.thread)
+        assert (row.status, row.reason) == ("AWAITING", "Fix correction")
         assert w.server.reads == []
         assert "Needs Reply" in w.opinion()[0]
         await _stands(db, w)
-    assert _row(db, w.box, w.thread).status == "DONE"
+
+
+async def test_a_job_that_keeps_a_done_leaves_the_repair_to_the_sweep(
+    db, monkeypatch,
+):
+    """(6905) The tick was refused, and a rule writes FYI for a new mail. The Done
+    stands, and the label step puts "FYI" on the new mail. The job puts no "Done"
+    beside it on the old mail. The act stays open for the sweep, as before."""
+    from gateway.routes.email.automation import runner
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    async with _as_member(db, db.org_b):
+        race = _SendRace(db, monkeypatch, w, "rule_keeps", "never", "at_once")
+        await race.refused("DONE")
+        w.server.set_labels = race.real_send
+        new = _comes(db, w, minutes=0)
+        await runner._run_rules_job(w.box, 50, False, ME)
+        assert _row(db, w.box, w.thread).status == "DONE"
+        assert w.server.remote[_pmid(db, new)] == {"FYI"}
+        assert "Done" not in w.server.remote[w.pmid]
+        assert w.server.reads == []
+        assert w.opinion() == (["Needs Reply"], False)
+        await _stands(db, w)
 
 
 @pytest.mark.parametrize("read_between", [True, False])

@@ -193,26 +193,25 @@ async def settle_step(mailbox: Mailbox, step: LabelStep | None) -> None:
         await settle_thread(
             mailbox, step.thread_id, status=step.status, label=step.label,
             written_at=step.written_at)
-        await push_carried(
-            mailbox, step.thread_id, step.label, step.written_at)
+        await push_carried(mailbox, step.thread_id, step.label)
     except Exception as exc:
         _log.warning("email.project_labels_failed",
                      account_id=mailbox.account_id, thread_id=step.thread_id,
                      error_type=type(exc).__name__)
 
 
-async def push_carried(
-    mailbox: Mailbox, thread_id: str, label: str, written_at: Any,
-) -> None:
+async def push_carried(mailbox: Mailbox, thread_id: str, label: str) -> None:
     """After the label step of a job that wrote the status of *label* over an open
     act (task 6905, ``stale_labels.carry_sql``). The label step sent what changed
     in the app, and an old label at the mail server shows no difference there. So
     this runs the sweep for the one thread now. It closes the act when each
     message answers. Else the act stays open for a later sweep.
 
-    Nothing for a status that is not open, for a newer one, for a Done that the
-    write kept, and for an act that the hold kept: that one has a label job of its
-    own. It never raises. With the flag off it reads nothing."""
+    Nothing for a status that is not open. Nothing for an act that no job wrote
+    over, such as a newer one or a held one: it has a label job of its own. And
+    nothing for a Done that the write kept, while the label step put *label* on
+    the thread: the sweep does that one later, as before. It never raises. With
+    the flag off it reads nothing."""
     if mailbox.provider is None or not stale_labels.stale_label_on():
         return
     # The sweep imports this module too.
@@ -221,8 +220,7 @@ async def push_carried(
     try:
         async with _tenant_session() as db:
             act = await stale_labels._act_of(db, mailbox.account_id, thread_id)
-        if (act is not None and act.open and act.classified_at == written_at
-                and act.act_at != act.classified_at
+        if (act is not None and act.open and act.act_at != act.classified_at
                 and _STATUS_LABELS.get(act.status) == label):
             await label_sweep._push_thread(
                 mailbox.provider, mailbox.account_id, act)
