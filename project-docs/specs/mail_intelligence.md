@@ -432,7 +432,7 @@ The limits of a late file:
 3. When the mail has waited 24 hours (`BUSY_LIMIT_HOURS`), the next batch that can read the file reads it one more time. It leaves out a file that stops again. It reads the body and the other files, and it stores their facts.
 4. The same commit closes the mail: the mark is set and the tries go to 3. So `gave_up` counts the mail.
 
-The pause of point 2 also holds at the end. So the body and the other files wait at most 25 hours, plus one cycle and the time of a batch. The mail is in `waiting` until then.
+The pause of point 2 also holds at the end. So the body and the other files wait at most 25 hours, plus one cycle and the time of a batch. ⚠️ That is the time for a mailbox with no backlog. A mail that waits goes after each other mail of its group, so a long backlog comes first. The mail is in `waiting` until the job closes it.
 
 | What the reader says | Why | The job |
 |---|---|---|
@@ -458,6 +458,7 @@ The limits of a slow file:
 - A provider fault keeps the old rule: 72 hours, and then the body is lost.
 - A restart forgets the dict. That costs one more read of each file. The backfill script has its own dict.
 - A second runner that is still on the first read stores its own facts after the close, as in MIQ-9l.
+- A mail that is more than 24 hours old waits behind the whole backlog, and the job reads no backlog above 50 % of the daily calls. Each wait of a mail had this order before.
 - The batch reads the mail of the last 24 hours first. So 10 mails of today that wait can hold the backlog back until they are a day old. This order is the one of before.
 - The mails that the job marked before this slice stay marked. No row names them. A second read of old mail is OWNER-GATE, because it costs credits.
 - The Knowledge index has the same defect in its own reader. It is not in this slice.
