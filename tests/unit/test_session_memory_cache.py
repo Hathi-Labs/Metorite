@@ -454,3 +454,26 @@ async def test_the_guard_notes_a_fault_and_not_a_refusal(monkeypatch):
             assert faults == want
     finally:
         tenant_guard.reset_memory_tenancy()
+
+
+async def test_a_store_that_does_not_start_is_a_fault(monkeypatch):
+    """The database or Neo4j can be down at the first read of the process."""
+    from acb_memory import graphiti_client, mem0_client
+
+    async def ok() -> bool:
+        return True
+
+    def down(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("down")
+
+    settings = SimpleNamespace(
+        mem0_enabled=True, graphiti_enabled=True, neo4j_password="x", litellm_base_url="http://x",
+        litellm_master_key="x", database_url="postgresql://u:p@h:1/d")
+    for module in (mem0_client, graphiti_client):
+        monkeypatch.setattr(module, "get_settings", lambda: settings)
+        monkeypatch.setattr(module, "memory_tenancy_ok", ok)
+        monkeypatch.setattr(module, "gateway_only_env", down)
+    with collect_read_faults() as faults:
+        assert await mem0_client.MemoryClient().search("a@example.com", "q") == []
+        assert await graphiti_client.GraphitiClient().search("q", organization_id=ORG) == []
+    assert faults == ["mem0.start: ConnectionError", "graphiti.start: ConnectionError"]
