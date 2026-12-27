@@ -541,6 +541,13 @@ export interface AgentStateVisual {
 /** The key of the Done state of the Agents view in `AGENT_STATES` and `AGENT_MARKS`. */
 export const AGENT_DONE_KEY = "lens_done";
 
+/**
+ * FORGE-10c: the pill of an agent that stopped before it finished. ⚠️ The key is
+ * not a state of the server. The run still reads open, and the read of the
+ * stopped agents says that the agent is gone.
+ */
+export const AGENT_STOPPED_KEY = "agent_stopped";
+
 export const AGENT_STATES: Record<string, AgentStateVisual> = {
   awaiting: { hue: "amber", icon: "MessageCircleQuestion" },
   answered: { hue: "blue", icon: "CircleCheck" },
@@ -557,6 +564,8 @@ export const AGENT_STATES: Record<string, AgentStateVisual> = {
   // FORGE-W8: the Ready chip of a card (`AgentReady.tsx`) uses this look too.
   // Ready is a finished run, so it needs no new colour.
   [AGENT_DONE_KEY]: { hue: "green", icon: "CircleCheck" },
+  // The icon and the warning tone of the head of the run block.
+  [AGENT_STOPPED_KEY]: { hue: "amber", icon: "CircleAlert" },
 };
 
 /**

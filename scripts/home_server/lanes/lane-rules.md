@@ -188,6 +188,12 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
       frontend files, also run the type check and the `vitest related`
       command that it prints. The type check of `workbench/control_plane` is
       `node scripts/typecheck.mjs`. Rule 11 still applies.
+    - Never replace that run with tests that you pick by hand alone. When the
+      full list is too slow, run your own tests and
+      `timeout 1800 uv run python scripts/affected_tests.py --quick --run`. It
+      runs your changed files of `tests/unit` and the cheap fences that turned pr-check red
+      lately (task 2329). On the box, run it through `heavy.sh`, with the
+      `timeout` inside (rule 19).
     - Push only on a pass. Push once for each round of fixes, not once for
       each commit.
     - Do not push to "see what CI says". Run the test here.

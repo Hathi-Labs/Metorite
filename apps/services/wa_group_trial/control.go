@@ -11,10 +11,12 @@ import (
 	"net/netip"
 	"strconv"
 	"time"
+
+	"go.mau.fi/whatsmeow/types"
 )
 
 // The control address: the gateway calls it to pair, to read the status, to
-// list the groups, to cancel and to log out (rule 12). It listens on loopback
+// list the groups, to cancel, to log out and to post one answer (rule 12). It listens on loopback
 // only, it answers a loopback peer only, and each request is sealed and
 // signed. The org comes from the signed header, and never from a body.
 const (
@@ -23,6 +25,7 @@ const (
 	pathGroups = "/v2/groups"
 	pathCancel = "/v2/cancel"
 	pathLogout = "/v2/logout"
+	pathPeople = "/v2/people"
 
 	groupsWait = 14 * time.Second // the control client waits 15 seconds
 )
@@ -44,7 +47,7 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	switch req.URL.Path {
-	case pathPair, pathStatus, pathGroups, pathCancel, pathLogout:
+	case pathPair, pathStatus, pathGroups, pathCancel, pathLogout, pathPeople, pathAnswer:
 	default:
 		refuse(http.StatusNotFound)
 		return
@@ -61,7 +64,19 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	org := req.Header.Get("X-Metorite-Org")
 	signature := req.Header.Get("X-Metorite-Signature")
 	plain, err := c.keys.checkRequest(c.now(), req.Header.Get("X-Metorite-Time"), req.URL.Path, org, signature, env)
-	if err != nil || !emptyObject(plain) {
+	var group types.JID
+	var ask answerAsk
+	good := err == nil
+	switch {
+	case !good:
+	case req.URL.Path == pathPeople:
+		group, good = peopleOf(plain)
+	case req.URL.Path == pathAnswer:
+		ask, good = answerOf(plain)
+	default:
+		good = emptyObject(plain)
+	}
+	if !good {
 		// A 401 has no answer header (rule 7). The log has no value of it.
 		c.log.Print("the control address refused a request")
 		refuse(http.StatusUnauthorized)
@@ -77,6 +92,14 @@ func (c *control) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case pathGroups:
 		ctx, cancel := context.WithTimeout(req.Context(), groupsWait)
 		status, body = c.fleet.groups(ctx, org)
+		cancel()
+	case pathPeople:
+		ctx, cancel := context.WithTimeout(req.Context(), groupsWait)
+		status, body = c.fleet.people(ctx, org, group)
+		cancel()
+	case pathAnswer:
+		ctx, cancel := context.WithTimeout(req.Context(), answerWait)
+		status, body = c.fleet.answer(ctx, org, ask)
 		cancel()
 	case pathCancel:
 		status, body = c.fleet.cancel(org)

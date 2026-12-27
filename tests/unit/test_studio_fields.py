@@ -742,7 +742,7 @@ def test_a_create_drops_a_blank_text_of_an_optional_field() -> None:
         encoding="utf-8")
     create = src[src.index('    if step.op == "create":'):]
     assert re.search(r"step = replace\(step, data=drop_blank_texts\(held\.fields, step\.data\)\)\s+"
-                     r"_refuse_hidden_write\(held, step\.data, create=True\)", create)
+                     r"_refuse_hidden_write\(held, step\.data, create=True, lines=step\.lines\)", create)
 
 
 def test_an_update_drops_a_resent_blank_that_the_field_cannot_hold() -> None:
@@ -767,7 +767,7 @@ def test_an_update_drops_a_resent_blank_that_the_field_cannot_hold() -> None:
         encoding="utf-8")
     # The drop comes after the hidden-key and mark refusals, so a hidden key answers the same for every type
     # (review of PR 4929), and before the other refusals and the merge.
-    assert re.search(r"_refuse_hidden_write\(held, changes\)\s+refuse_mark\(held\.fields, changes\)\s+(#[^\n]*\s+)*"
+    assert re.search(r"_refuse_hidden_write\(held, changes, lines=step\.lines\)\s+refuse_mark\(held\.fields, changes\)\s+(#[^\n]*\s+)*"
                      r"changes = dict\(drop_unsaveable_blanks\(held\.fields, changes\)\)\s+"
                      r"_refuse_autonumber_keys\(held, changes\)", src)
 

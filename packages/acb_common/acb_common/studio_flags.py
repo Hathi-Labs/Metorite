@@ -52,6 +52,11 @@ the role map of an install names: :func:`app_roles_on`. The package host
 (``gateway/package_host/viewer.py``) reads it, and it imports no routes layer.
 Default OFF, and off means that a member who does not own an app only reads it.
 
+``STUDIO_APP_EXPORTS_ORGS`` (BRAIN-9a, task 6542) lets a Studio app read what another
+Studio app exports: :func:`app_exports_on`. The package host reads it too (BRAIN-9c,
+``viewer.core_app``), and it imports no routes layer. Default OFF, and off means that a
+member who does not own an app with such a read saves nothing in it.
+
 ``STUDIO_FIELD_SENSITIVITY_ORGS`` (SHARE-2a, task 6585) lets a publish give a
 field a new ``sensitivity``, or a grant a new ``reveal``:
 :func:`field_sensitivity_on`. The object store reads it. A stored level binds
@@ -222,3 +227,21 @@ def app_roles_on(organization_id: str | None) -> bool:
         return False
     listed = _parse_orgs(str(getattr(get_settings(), "studio_app_roles_orgs", "") or ""))
     return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def app_exports_on(organization_id: object) -> bool:
+    """True when ``STUDIO_APP_EXPORTS_ORGS`` holds the org, or holds ``*`` (BRAIN-9a).
+    Default OFF. The one reader of the setting: ``routes/studio/flags.app_exports_allowed``
+    calls it. The org comes from the session or the bound tenant, never from request
+    input (R5)."""
+    org = str(organization_id or "").strip().lower()
+    listed = _parse_orgs(str(getattr(get_settings(), "studio_app_exports_orgs", "") or ""))
+    return bool(org) and ("*" in listed or org in listed)
+
+
+def sensitive_words_on(organization_id: str | None) -> bool:
+    """True when Mira may teach the level of a field (SHARE-2c-2c, task 6729). It needs both
+    :func:`field_sensitivity_on` and :func:`app_roles_on`. With no roles, no grant gives a value to a person,
+    so only the owner reads a closed one, and "HR can read the salary" is false. The org is the bound
+    tenant, never request input (R5)."""
+    return field_sensitivity_on(organization_id) and app_roles_on(organization_id)

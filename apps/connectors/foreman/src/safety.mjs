@@ -70,6 +70,9 @@ export function withoutTokens(env) {
   return Object.fromEntries(Object.entries(env).filter(([, v]) => !/mbt_[A-Za-z0-9_-]{43}/.test(v || '')));
 }
 
+/** Only a person gives a right. An agent that a CLI runs has one of these in its environment. @param {NodeJS.ProcessEnv} [env] */
+export const inAgent = (env = process.env) => ['CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'GEMINI_CLI'].some((k) => env[k]);
+
 /** The one sentence of a job that may run commands, on a machine where the agent did not start in that mode. */
 export const MODE_ERROR = 'The agent could not start in the mode that checks each command, so the job ended: run "foreman allow <folder>" without --commands, or turn on auto mode in Claude Code.';
 

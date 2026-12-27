@@ -30,6 +30,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { auth, isAuthEnabled, isAuthConfigured } from "@/auth";
 import { isSlotCookieName } from "@/lib/accountSlots";
+import { FOREMAN_INSTALL_PATHS, foremanInstallEnabled, isForemanInstallArea } from "@/lib/foremanInstallNames";
 import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
 
 /** NextAuth's own endpoints, which must stay reachable to sign anybody in. */
@@ -109,6 +110,13 @@ const PUBLIC_PAGES = new Set([
   // request (`lib/machineHealthFiles.ts`). These exact paths only, from the
   // fixed allow-list. Fences: `proxy.test.ts` and `lib/machineHealthFiles.test.ts`.
   ...MACHINE_HEALTH_PATHS,
+  // FORGE-8b (task 6829): the installer of the Foreman and the program that it
+  // downloads. A terminal has no session. Fixed text of this build, from public
+  // repo code, with no member data and no value of the request
+  // (`lib/foremanInstallFiles.ts`). These exact paths only, from the fixed
+  // allow-list, and only while FORGE_INSTALL_ENABLED=true (`gate`). Fences:
+  // `proxy.test.ts` and `lib/foremanInstallFiles.test.ts`.
+  ...FOREMAN_INSTALL_PATHS,
 ]);
 
 /**
@@ -165,6 +173,16 @@ export async function proxy(req: NextRequest) {
 }
 
 async function gate(req: NextRequest): Promise<NextResponse> {
+  // FORGE-8b: the installer is dark until FORGE_INSTALL_ENABLED=true. The files
+  // are static, so this door is the one place that can ask at request time. It
+  // comes first, so a laptop and a signed-in member get the same 404.
+  if (!foremanInstallEnabled() && isForemanInstallArea(req.nextUrl.pathname)) {
+    return new NextResponse("Not found.\n", {
+      status: 404,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
   // The laptop case, and ONLY the laptop case, runs open. This used to be
   // `!isAuthEnabled` where that merely meant "no client id configured", so a
   // production box whose auth env went missing served every route to anyone

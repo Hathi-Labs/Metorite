@@ -41,3 +41,8 @@ workbench/control_plane/src/lib/maps/styles/*.json text eol=lf
 *.pmtiles binary
 # The worker copy and the asset files are hashed by `maps-styles.mjs --check`, so git keeps their bytes.
 workbench/control_plane/public/maps/** -text
+
+# The bytes of these two files are pinned by test_email_messages_no_expression_gin.py
+# (task 5835). The migration runner applies a file again when its bytes change.
+infra/postgres/17_email_accounts.sql text eol=lf
+infra/postgres/72_email_search_fts.sql text eol=lf

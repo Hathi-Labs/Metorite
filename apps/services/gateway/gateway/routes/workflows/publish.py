@@ -113,6 +113,7 @@ from gateway.routes.workflows.core import (
     load_workflow_or_404,
     parse_jsonb,
     router,
+    studio_write_on,
 )
 from gateway.routes.workflows.engine.graph import (
     GraphIssue,
@@ -570,6 +571,7 @@ async def publish_workflow(
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
                 retired_agents=retired_agent_names(),
+                record_values=studio_write_on(getattr(row, "organization_id", None)),
             )
         except GraphValidationError as exc:
             raise HTTPException(
@@ -714,6 +716,7 @@ async def rollback_workflow(
                 destructive_actions=destructive_action_names(),
                 tool_schemas=tool_arg_schemas(),
                 retired_agents=retired_agent_names(),
+                record_values=studio_write_on(getattr(row, "organization_id", None)),
             )
         ]
     except Exception:  # warnings are advisory — never fail a rollback over them

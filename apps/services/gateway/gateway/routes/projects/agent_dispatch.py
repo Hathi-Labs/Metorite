@@ -829,6 +829,14 @@ async def _record_outcome(
 RUN_CHECK_OK = "ok"
 RUN_CHECK_DENIED = "denied"
 RUN_CHECK_FAILED = "check_failed"
+RUN_CHECK_RETIRED = "agent_retired"
+
+#: RSA-3 row I. The row of an assignment to a retired specialist. The one
+#: assistant of chat does its work.
+RETIRED_BODY = (
+    "The run did not start. The agent {agent} is retired in your organization. "
+    "Ask the assistant in Chat to do this task."
+)
 
 #: The row a member reads when the check of the permission failed. It does not
 #: say the member may not run the agent: nobody knows that yet.
@@ -849,7 +857,17 @@ async def run_check(member: str, agent: str, organization_id: str) -> str:
 
     :data:`RUN_CHECK_OK`, :data:`RUN_CHECK_DENIED`, or
     :data:`RUN_CHECK_FAILED` when the read failed. Only OK starts a run.
+
+    RSA-3 row I: :data:`RUN_CHECK_RETIRED` for a specialist of
+    ``tool_packs.RETIRED_OWNERS`` when *organization_id*, the organization of
+    the event, is on ``SPECIALISTS_RETIRED_ORGS``. It comes before the access
+    check, so an admin gets it too. With the flag empty, nothing changes.
     """
+    from acb_skills import tool_packs as tp
+
+    if agent in tp.RETIRED_OWNERS and tp.specialists_retired_on(organization_id):
+        return RUN_CHECK_RETIRED
+
     from acb_auth import UserContext, UserRole, assert_can_run_agent
     from acb_auth.access import resolve_access_in_org
     from fastapi import HTTPException
@@ -875,10 +893,16 @@ def _refusal(member: str, agent: str, verdict: str) -> tuple[str, str, str]:
     if verdict == RUN_CHECK_DENIED:
         return ("refused", "agents:run",
                 REFUSED_BODY.format(member=member, agent=agent))
+    if verdict == RUN_CHECK_RETIRED:
+        return "refused", RUN_CHECK_RETIRED, RETIRED_BODY.format(agent=agent)
     return "not_started", RUN_CHECK_FAILED, CHECK_FAILED_BODY.format(agent=agent)
 
 
 def _log_refusal(task_id: str, agent: str, member: str, verdict: str) -> None:
+    if verdict == RUN_CHECK_RETIRED:
+        _log.warning("projects.agent_dispatch_retired",
+                     task_id=task_id, agent=agent, member=member)
+        return
     _log.warning(
         "projects.agent_dispatch_not_permitted" if verdict == RUN_CHECK_DENIED
         else "projects.agent_dispatch_check_failed",

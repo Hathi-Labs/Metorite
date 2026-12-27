@@ -48,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -56,7 +57,7 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -369,6 +370,8 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     task = asyncio.create_task(_feed_autosync(hours)) if hours else None
     # Always on. An abandoned hold is a customer's credits held for nothing.
     sweeper = asyncio.create_task(_hold_sweeper())
+    # Always on too. With no scheduled downgrade it reads one empty table.
+    tiers = asyncio.create_task(_tier_change_sweeper())
     watch = asyncio.create_task(_provider_watch(_provider_probe_minutes()))
     try:
         yield
@@ -376,6 +379,7 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         if task is not None:
             task.cancel()
         sweeper.cancel()
+        tiers.cancel()
         watch.cancel()
 
 
@@ -671,6 +675,19 @@ class SeatAdminRequest(AdminSchemeRequest):
     #: The seat's billing category. Never ``core`` — membership IS the Core seat
     #: (D19.3), so ``plan_slug='core'`` is refused outright below.
     source: str = "alacarte"
+
+
+class SeatTierCancelRequest(AdminSchemeRequest):
+    """The body of ``POST /registry/seats/tier/cancel`` (PLN-3b)."""
+
+    member_email: str
+
+
+class SeatTierRequest(SeatTierCancelRequest):
+    """The body of ``POST /registry/seats/tier`` (PLN-3)."""
+
+    #: The tier that the member must hold after the call: ``core``, ``pro``, ``max``.
+    seat_tier: str
 
 
 class MemberAdminRequest(AdminSchemeRequest):
@@ -1092,17 +1109,42 @@ class MembersView(BaseModel):
     members: list[MemberView]
 
 
+class SeatTierView(BaseModel):
+    """One seat tier: its plan slug, its name for a person, and its rank (1 is lowest)."""
+
+    plan_slug: str
+    display_name: str
+    rank: int
+
+
+class TierChangeView(BaseModel):
+    """A tier change that waits for one member (PLN-3b, ``seat_plans.md`` §5.4).
+
+    ``blocked`` says that the time has come and ``to_tier`` is full. ``to_name``
+    is here because ``tiers`` leaves out a tier that the org holds no seat of.
+    """
+
+    member_email: str
+    to_tier: str
+    to_name: str
+    effective_at: datetime
+    blocked: bool
+
+
 class SeatOverviewView(BaseModel):
     """The seat surface's whole answer, under the DEPLOYMENT-key door (CP-2h).
 
-    ⚠️ **Two existing views, composed — never a third shape.** ``plans`` is
-    exactly :class:`SeatsView`'s list (``_seat_grid`` → ``seat_counts``, the ONE
-    seat vocabulary, §3.3 / D32.5) and ``members`` is exactly
+    ⚠️ **``plans`` and ``members`` are two existing views, composed.** ``plans``
+    is exactly :class:`SeatsView`'s list (``_seat_grid`` → ``seat_counts``, the
+    ONE seat vocabulary, §3.3 / D32.5) and ``members`` is exactly
     :class:`MembersView`'s (``store.org_members`` zipped with
-    ``store.live_seats_by_email``). Nothing here adds a field, renames one, or
-    computes a count: an admin reading this and an admin reading
+    ``store.live_seats_by_email``). An admin reading this and an admin reading
     ``GET /me/seats`` + ``GET /me/members`` must never be shown two answers, and
     the way to guarantee that is to hand back the same two models.
+
+    **PLN-5a adds two lists beside them, and changes neither model.** ``tiers``
+    names the seat tiers of the grid, and ``tier_changes`` holds the changes that
+    wait. Neither list carries a count. An older client ignores both.
 
     It exists because the two customer-key reads it mirrors are unreachable on a
     SHARED deployment (**D-SEAT-4**): a ``cc_live_`` organization key is
@@ -1114,6 +1156,10 @@ class SeatOverviewView(BaseModel):
 
     plans: list[SeatPlanView]
     members: list[MemberView]
+    #: The seat tiers that ``plans`` has a row for, the lowest first.
+    tiers: list[SeatTierView]
+    #: One row per member whose tier change waits. A stale change is absent.
+    tier_changes: list[TierChangeView]
 
 
 class OrgSummaryView(BaseModel):
@@ -1389,8 +1435,8 @@ def _seat_grid(conn, org_id: str) -> list[SeatPlanView]:
 
     Both the operator's ``GET /billing/summary`` (cross-org, by ``org_slug``) and
     the customer's ``GET /me/seats`` (own org, from the credential) render exactly
-    this: every ACTIVE plan the org holds a grant or a live assignment on, in
-    ``sort_order``, folded through the one seat vocabulary — ``store.seat_rows``
+    this: every plan of ``store.seat_grid_plans`` (the active ones and every seat
+    tier) that the org holds a grant or a live assignment on, in ``sort_order``, folded through the one seat vocabulary — ``store.seat_rows``
     through ``seat_counts`` (§3.3, D32.5). ``available``'s zero-clamp and
     ``oversubscribed`` are ``seat_counts``'s, surfaced not recomputed, and a plan
     the org never touched is skipped, not emitted as a zero row.
@@ -1400,12 +1446,7 @@ def _seat_grid(conn, org_id: str) -> list[SeatPlanView]:
     in its ``organization_id``/``credit_balance`` envelope; ``my_seats`` returns
     it as a bare ``SeatsView``.
     """
-    plans = [
-        r[0]
-        for r in conn.execute(
-            text("SELECT slug FROM plan_catalog WHERE active ORDER BY sort_order")
-        )
-    ]
+    plans = [p["slug"] for p in store.seat_grid_plans(conn)]
     grid = []
     for plan in plans:
         grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=plan)
@@ -1422,6 +1463,21 @@ def _seat_grid(conn, org_id: str) -> list[SeatPlanView]:
             )
         )
     return grid
+
+
+def _tier_lists(
+    conn, org_id: str, plans: list[SeatPlanView]
+) -> tuple[list[SeatTierView], list[TierChangeView]]:
+    """The seat tiers that ``plans`` has a row for, and each change that waits.
+
+    ONE function for the customer's overview (PLN-5a) and the operator's summary
+    (PLN-5b), so the two pages cannot show two answers about one organization.
+    """
+    held = {p.plan_slug for p in plans}
+    return (
+        [SeatTierView(**t) for t in store.seat_tier_names(conn) if t["plan_slug"] in held],
+        [TierChangeView(**c) for c in store.waiting_tier_changes(conn, org_id=org_id)],
+    )
 
 
 #: Methods that CHANGE something. A refused GET is a permission probe or a
@@ -6338,9 +6394,12 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
 #: information_schema and pins DELETES union KEEPS_TABLES equal to it, so a
 #: new table cannot land in neither list silently.
 _ORG_PURGE_DELETES: tuple[str, ...] = (
+    # The membership first, then the waiting tier change (044), then the seat.
+    # The tier sweep locks in that order, and another order could deadlock.
+    "org_membership",
+    "seat_tier_change",
     "seat_assignment",
     "member_ai_cap",
-    "org_membership",
     "llm_api_key",
     "provider_credential",
     # Migration 038 (CP-APP). Per-org operational state, like the placement:
@@ -6561,7 +6620,7 @@ def resolve(
     caller: ResolveCaller,
     request: Request,
 ) -> dict[str, Any]:
-    """Resolve a person against the registry at sign-in, consuming a Core seat.
+    """Resolve a person against the registry at sign-in, consuming a seat of their tier.
 
     **This is what makes the seat cap real.** A person cannot become a user of
     an organization without the Customer Console allocating them a seat, because
@@ -6617,7 +6676,7 @@ def _resolve_for_operator(
         identity_id = store.ensure_identity(conn, email=req.email, display_name=req.display_name)
 
         # The SAME allocation path the deployment arm takes — one
-        # implementation of "may this person have a Core seat", so the two
+        # implementation of "may this person have a seat", so the two
         # schemes cannot drift on the answer that costs money. It also carries
         # the advisory lock that makes the cap hold under concurrency.
         #
@@ -6630,7 +6689,7 @@ def _resolve_for_operator(
         # behaviour change to a shipped surface, so CP-2b records it in the
         # spec rather than smuggling it into a refactor. The deployment arm
         # passes the real answer.
-        _allocate_core_seat(
+        _allocate_member_seat(
             conn,
             org_id=org_id,
             identity_id=identity_id,
@@ -6761,7 +6820,7 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             # at `invited` until they actually turn up; this is the turning up.
             # It runs before the seat allocation, and the ORDER is cosmetic
             # rather than semantic: both writes share this one transaction, so a
-            # seat-cap 409 (`_allocate_core_seat` raising) UNWINDS the promotion
+            # seat-cap 409 (`_allocate_member_seat` raising) UNWINDS the promotion
             # with it — measured on real PG (review round 1, finding 3): a
             # colleague refused a seat stays `invited` and no seat is burned.
             # That is the desirable behaviour — a person who cannot yet get in
@@ -6797,13 +6856,13 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
             # plane still refuses the person at its own gate. The outcome
-            # comes from `_allocate_core_seat`'s report-only arm, so the token
+            # comes from `_allocate_member_seat`'s report-only arm, so the token
             # is one the box already knows (`already_held` / `not_allocated`).
             membership_inert = store.membership_status(
                 conn, org_id=org["organization_id"], identity_id=identity_id
             ) in _SEATLESS_MEMBERSHIP_STATUSES
 
-            seat_outcomes[org["organization_id"]] = _allocate_core_seat(
+            seat_outcomes[org["organization_id"]] = _allocate_member_seat(
                 conn,
                 org_id=org["organization_id"],
                 identity_id=identity_id,
@@ -6830,11 +6889,8 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             for org in admissible:
                 seat_outcomes[org["organization_id"]] = (
                     _SEAT_ALREADY_HELD
-                    if store.has_live_seat(
-                        conn,
-                        org_id=org["organization_id"],
-                        plan_slug=CORE_PLAN_SLUG,
-                        identity_id=identity_id,
+                    if _holds_seat_tier(
+                        conn, org_id=org["organization_id"], identity_id=identity_id
                     )
                     else _SEAT_NOT_ALLOCATED
                 )
@@ -7020,8 +7076,39 @@ def _holds_another_tier() -> HTTPException:
     )
 
 
-def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
-    """Consume a Core seat for one person, idempotently. Raises 409 at the cap.
+def _member_seat_tier(conn, *, org_id: str, identity_id: str, for_update: bool = False) -> str:
+    """The one tier that this person's sign-in may take (PLN-2).
+
+    The tier that the invite named, else ``core``, the lowest one. This is the
+    one place that turns "no tier named" into a default, so PLN-4 adds the
+    default of a role or a group here.
+    """
+    return (
+        store.named_seat_tier(
+            conn, org_id=org_id, identity_id=identity_id, for_update=for_update
+        )
+        or CORE_PLAN_SLUG
+    )
+
+
+def _holds_seat_tier(conn, *, org_id: str, identity_id: str) -> bool:
+    """True when the person holds a live seat of ANY tier in this org.
+
+    A sign-in asks this before the cap. A full pool of one tier says nothing
+    about a member who already holds a seat of another.
+    """
+    # One statement on purpose. Two could read "no Standard seat" before a tier
+    # change commits and "no other tier" after it.
+    return store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id) is not None
+
+
+def _allocate_member_seat(conn, *, org_id: str, identity_id: str, seats_locked: bool) -> str:
+    """Consume one seat of the member's OWN tier, idempotently. 409 at its cap.
+
+    The tier comes from :func:`_member_seat_tier`. A full tier refuses and names
+    itself. It never falls back to another tier: a lower one gives less than the
+    admin chose, and a higher one costs more. A tier that is no longer on sale
+    still allocates, because its bought seats still count.
 
     **The one seat-allocation path both arms of resolve go through** — not two
     copies of the same four calls. Four surfaces recomputing "how many seats
@@ -7048,36 +7135,27 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
         # suspension locks the seat WRITER, it does not repossess seats — and
         # a member who holds none is simply not given one, rather than being
         # refused a login they are entitled to.
-        held = store.has_live_seat(
-            conn,
-            org_id=org_id,
-            plan_slug=CORE_PLAN_SLUG,
-            identity_id=identity_id,
-        ) or store.holds_another_tier(
-            conn,
-            org_id=org_id,
-            plan_slug=CORE_PLAN_SLUG,
-            identity_id=identity_id,
-        )
+        held = _holds_seat_tier(conn, org_id=org_id, identity_id=identity_id)
         return _SEAT_ALREADY_HELD if held else _SEAT_NOT_ALLOCATED
+
+    tier = _member_seat_tier(conn, org_id=org_id, identity_id=identity_id, for_update=True)
 
     # BEFORE the count, not between the count and the insert — see the
     # function's own note in `store.lock_seat_capacity`. Everything from here
     # to the INSERT is one serialised critical section per (org, plan).
-    store.lock_seat_capacity(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
+    #
+    # One tier lock per transaction, and the membership row comes first. PLN-3
+    # locks two tiers: it must take the membership row first and then the tiers
+    # by rising rank.
+    store.lock_seat_capacity(conn, org_id=org_id, plan_slug=tier)
 
-    # A member with a higher tier holds a seat. Without this, a full Core pool
-    # refuses that member's sign-in and asks the org to buy a seat it cannot use.
-    held = store.has_live_seat(
-        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
-    ) or store.holds_another_tier(
-        conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG, identity_id=identity_id
-    )
-    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=CORE_PLAN_SLUG)
+    held = _holds_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=tier)
     decision = decide_assignment(
-        seat_counts(CORE_PLAN_SLUG, grants, assigned),
+        seat_counts(tier, grants, assigned),
         already_assigned=held,
-        price_inr=store.plan_price(conn, plan_slug=CORE_PLAN_SLUG),
+        price_inr=store.plan_price(conn, plan_slug=tier),
+        plan_name=store.seat_label(conn, plan_slug=tier),
     )
     if not decision.allowed:
         # Byte-compatible with the shipped seats path, because a caller that
@@ -7087,14 +7165,17 @@ def _allocate_core_seat(conn, *, org_id: str, identity_id: str, seats_locked: bo
             detail={"reason": decision.reason, "buy_more": decision.buy_more},
         )
 
+    # A refusal above keeps the named tier, so the person can try again. From here
+    # the person holds a seat, and the name of the invite is spent.
+    store.spend_named_seat_tier(conn, org_id=org_id, identity_id=identity_id)
     if held:
         return _SEAT_ALREADY_HELD
     took = store.try_assign_seat(
         conn,
         org_id=org_id,
-        plan_slug=CORE_PLAN_SLUG,
+        plan_slug=tier,
         identity_id=identity_id,
-        source="core",
+        source="core" if tier == CORE_PLAN_SLUG else "plan",
     )
     # The lock is per plan, so another tier can land after the check above. False
     # then means that nothing was written, and "allocated" would be false.
@@ -7124,10 +7205,16 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
     The seat COUNTS remain ``_seat_grid`` → ``seat_counts``'s, the one seat
     vocabulary (§3.3, D32.5) — this route surfaces membership facts beside them,
     it does not compute a second set.
+
+    **``tiers`` and ``tier_changes`` (PLN-5b)** are the two lists of the
+    customer's own seat read, from the same :func:`_tier_lists`. **``tier_offers``**
+    is every seat tier with ``on_sale``, for the operator's seat count only.
     """
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug)
         seats = _seat_grid(conn, org_id)
+        tiers, tier_changes = _tier_lists(conn, org_id, seats)
+        tier_offers = store.seat_tier_offers(conn)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
         roster = store.org_members(conn, org_id=org_id)
         held = store.live_seats_by_email(conn, org_id=org_id)
@@ -7158,6 +7245,9 @@ def billing_summary(org_slug: str, _: Operator) -> dict[str, Any]:
             for lot in lots
         ],
         "members": [{**row, "seats": held.get(row["email"], [])} for row in roster],
+        "tiers": tiers,
+        "tier_changes": tier_changes,
+        "tier_offers": tier_offers,
     }
 
 
@@ -7429,10 +7519,12 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 status_code=403, detail=f"organization is {state}; seats are locked"
             )
 
+        # The identity row BEFORE the tier lock, the order of a sign-in. The
+        # reverse order deadlocks with the first sign-in of the same person.
+        identity_id = store.ensure_identity(conn, email=req.email)
         # Task 6348: BEFORE the count, as every other seat writer does. Two
         # operator presses at once could otherwise both pass the cap.
         store.lock_seat_capacity(conn, org_id=org_id, plan_slug=req.plan_slug)
-        identity_id = store.ensure_identity(conn, email=req.email)
         held = store.has_live_seat(
             conn, org_id=org_id, plan_slug=req.plan_slug, identity_id=identity_id
         )
@@ -7445,6 +7537,7 @@ def assign_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             seat_counts(req.plan_slug, grants, assigned),
             already_assigned=held,
             price_inr=store.plan_price(conn, plan_slug=req.plan_slug),
+            plan_name=store.seat_label(conn, plan_slug=req.plan_slug),
         )
         if not decision.allowed:
             raise HTTPException(
@@ -8384,6 +8477,7 @@ def assign_seat_admin(
             seat_counts(req.plan_slug, grants, assigned),
             already_assigned=held,
             price_inr=store.plan_price(conn, plan_slug=req.plan_slug),
+            plan_name=store.seat_label(conn, plan_slug=req.plan_slug),
         )
         if not decision.allowed:
             raise HTTPException(
@@ -8408,6 +8502,295 @@ def assign_seat_admin(
         )
 
     return {"assigned": True, "plan_slug": req.plan_slug}
+
+
+def _tier_refusal(reason: str, message: str) -> HTTPException:
+    """A 409 of the tier door. ``reason`` is for code and ``message`` for a person."""
+    return HTTPException(
+        status_code=409, detail={"reason": reason, "message": message, "buy_more": None}
+    )
+
+
+def _tier_door_target(
+    conn, req: SeatTierCancelRequest, caller: DeploymentCaller | None, request: Request
+) -> tuple[str, str, str]:
+    """``(org_id, actor, identity_id)`` for the two tier doors, or a refusal."""
+    if caller is not None and store.deployment_app(conn, deployment_id=caller.deployment_id):
+        raise HTTPException(status_code=400, detail="this box has no seat tiers")
+    org_id, actor = _admin_scheme_context(
+        conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
+    )
+    return org_id, actor, _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
+
+
+def _org_state(conn, org_id: str) -> str:
+    return conn.execute(
+        text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
+    ).scalar_one()
+
+
+@app.post("/registry/seats/tier")
+def change_seat_tier_admin(
+    req: SeatTierRequest,
+    caller: SeatAdminCaller,
+    request: Request,
+) -> dict[str, Any]:
+    """Move one member to another seat tier (PLN-3, ``seat_plans.md`` §5.4).
+
+    The same two schemes and the same role gate as :func:`assign_seat_admin`.
+
+    **Up applies now. Down waits for the end of the paid period**, and
+    ``effective_at`` in the answer is that time. With no paid time left, down
+    applies now too. ``changed`` says whether the seat moved in this call.
+    ``blocked`` says that the time has come and the lower tier is full, so the
+    change waits for a free seat. **The present tier means "keep it"**: it
+    cancels a change that waits.
+
+    **One transaction** releases the old seat and takes the new one, so nobody
+    reads two live tiers or none. A refusal raises, and the old seat stays.
+
+    **It moves no money and buys no seat.** The cap limits it to seats that the
+    org already holds. PLN-12 owns the checkout and the proration.
+    """
+    with get_engine().begin() as conn:
+        ranks = store.seat_tier_ranks(conn)
+        if req.seat_tier not in ranks:
+            raise HTTPException(status_code=400, detail="unknown seat tier")
+        org_id, actor, target_id = _tier_door_target(conn, req, caller, request)
+        state = _org_state(conn, org_id)
+        if not capabilities_of(state).can_write_seats:
+            raise HTTPException(
+                status_code=403, detail=f"organization is {state}; seats are locked"
+            )
+        status = store.lock_membership(conn, org_id=org_id, identity_id=target_id)
+        if status is None or status in _SEATLESS_MEMBERSHIP_STATUSES:
+            raise _tier_refusal("member_inactive", "This person is not an active member.")
+        before = _lock_tiers_and_read(conn, org_id=org_id, identity_id=target_id, ranks=ranks)
+        if before is None:
+            raise _tier_refusal(
+                "no_seat", "This person holds no seat yet. A seat is taken at the first sign-in."
+            )
+        said: dict[str, Any] = {
+            "changed": False,
+            "from_tier": before,
+            "seat_tier": req.seat_tier,
+            "effective_at": None,
+            "blocked": False,
+        }
+        if before == req.seat_tier:
+            _cancel_waiting_change(
+                conn, org_id=org_id, identity_id=target_id, email=req.member_email, actor=actor
+            )
+            return said
+        detail = {"email": req.member_email, "from": before, "to": req.seat_tier}
+
+        later = (
+            store.future_period_end(conn, org_id=org_id)
+            if ranks[req.seat_tier] < ranks[before]
+            else None
+        )
+        if later is None:
+            _refuse_a_full_tier(conn, org_id=org_id, tier=req.seat_tier)
+            _swap_seat(
+                conn, org_id=org_id, identity_id=target_id, present=before, to_tier=req.seat_tier
+            )
+            _audit(conn, org_id, "seat.tier_change", detail, actor=actor)
+            return {**said, "changed": True}
+
+        # A change that outlived an older seat must not answer for this one.
+        if not store.tier_change_is_current(conn, org_id=org_id, identity_id=target_id):
+            store.cancel_tier_change(conn, org_id=org_id, identity_id=target_id)
+        new = store.schedule_tier_change(
+            conn,
+            org_id=org_id,
+            identity_id=target_id,
+            from_tier=before,
+            to_tier=req.seat_tier,
+            effective_at=later,
+        )
+        if new is not None:
+            _audit(
+                conn,
+                org_id,
+                "seat.tier_schedule",
+                {**detail, "effective_at": new.isoformat()},
+                actor=actor,
+            )
+        waits = store.scheduled_tier_change(conn, org_id=org_id, identity_id=target_id)
+        assert waits is not None  # written above, and this transaction locks the row
+        return {
+            **said,
+            "effective_at": waits["effective_at"].isoformat(),
+            "blocked": waits["blocked_at"] is not None,
+        }
+
+
+@app.post("/registry/seats/tier/cancel")
+def cancel_seat_tier_change_admin(
+    req: SeatTierCancelRequest,
+    caller: SeatAdminCaller,
+    request: Request,
+) -> dict[str, Any]:
+    """Cancel the tier change that waits for one member (PLN-3b).
+
+    The member keeps the present seat. With nothing to cancel it answers
+    ``{cancelled: false}`` and writes no audit row. It works in a locked org too,
+    as a release does. Else the sweep could apply the change right after the org
+    opens again, before the admin can cancel it.
+    """
+    with get_engine().begin() as conn:
+        org_id, actor, target_id = _tier_door_target(conn, req, caller, request)
+        store.lock_membership(conn, org_id=org_id, identity_id=target_id)
+        dropped = _cancel_waiting_change(
+            conn, org_id=org_id, identity_id=target_id, email=req.member_email, actor=actor
+        )
+    return {"cancelled": dropped}
+
+
+def _cancel_waiting_change(
+    conn, *, org_id: str, identity_id: str, email: str, actor: str
+) -> bool:
+    dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+    if dropped is not None:
+        _audit(conn, org_id, "seat.tier_cancel", {"email": email, "to": dropped}, actor=actor)
+    return dropped is not None
+
+
+def _lock_tiers_and_read(
+    conn, *, org_id: str, identity_id: str, ranks: dict[str, int]
+) -> str | None:
+    """Lock EVERY tier of the org by rising rank, and return the member's live tier.
+
+    **The lock order of a tier change:** the membership row, then a waiting
+    change (the sweep only), then the tiers, then the seat row. All tiers,
+    because the present one is only known for sure under its lock. A sign-in
+    takes the membership row before its one tier, so the two never wait on each
+    other in a circle.
+    """
+    for tier in sorted(ranks, key=ranks.__getitem__):
+        store.lock_seat_capacity(conn, org_id=org_id, plan_slug=tier)
+    return store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+
+
+def _tier_capacity(conn, *, org_id: str, tier: str):
+    """The cap decision for one more seat of ``tier``. Call it under its lock."""
+    grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=tier)
+    return decide_assignment(
+        seat_counts(tier, grants, assigned),
+        price_inr=store.plan_price(conn, plan_slug=tier),
+        plan_name=store.seat_label(conn, plan_slug=tier),
+    )
+
+
+def _refuse_a_full_tier(conn, *, org_id: str, tier: str) -> None:
+    decision = _tier_capacity(conn, org_id=org_id, tier=tier)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=decision.status,
+            detail={"reason": decision.reason, "buy_more": decision.buy_more},
+        )
+
+
+def _swap_seat(conn, *, org_id: str, identity_id: str, present: str, to_tier: str) -> None:
+    """Release ``present`` and take ``to_tier``. The release drops a waiting change.
+
+    The release door takes no tier lock, so the seat can go between the read and
+    here. A False must raise: a return would keep half of the switch.
+    """
+    if not store.release_seat(
+        conn, org_id=org_id, plan_slug=present, identity_id=identity_id
+    ) or not store.try_assign_seat(
+        conn,
+        org_id=org_id,
+        plan_slug=to_tier,
+        identity_id=identity_id,
+        source="core" if to_tier == CORE_PLAN_SLUG else "plan",
+    ):
+        raise _tier_refusal(
+            "seat_changed", "The seat of this person changed at the same moment. Try again."
+        )
+    store.spend_named_seat_tier(conn, org_id=org_id, identity_id=identity_id)
+
+
+TIER_CHANGE_SWEEP_EVERY_SECONDS = 600
+
+
+def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -> str:
+    """Apply ONE scheduled change. Returns what happened, in one word.
+
+    ``gone``: another sweep or a door took it first. ``waits``: the org is
+    locked, or the lower tier is full, and the next pass tries again. The member
+    keeps the present seat, so nobody is ever without one. ``stale``: the member
+    holds another tier or a newer seat, so the row says nothing. ``applied``: the seat moved.
+    """
+    status = store.lock_membership(conn, org_id=org_id, identity_id=identity_id)
+    change = store.scheduled_tier_change(
+        conn, org_id=org_id, identity_id=identity_id, for_update=True
+    )
+    if change is None or not change["due"]:
+        return "gone"
+    if not capabilities_of(_org_state(conn, org_id)).can_write_seats:
+        return "waits"
+    present = _lock_tiers_and_read(
+        conn, org_id=org_id, identity_id=identity_id, ranks=store.seat_tier_ranks(conn)
+    )
+    if (
+        status is None
+        or present != change["from_tier"]
+        or not store.tier_change_is_current(conn, org_id=org_id, identity_id=identity_id)
+    ):
+        store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
+        dropped = {"email": email, "from": change["from_tier"], "to": change["to_tier"]}
+        _audit(conn, org_id, "seat.tier_dropped", dropped, actor="system")
+        return "stale"
+    detail = {"email": email, "from": present, "to": change["to_tier"]}
+    if not _tier_capacity(conn, org_id=org_id, tier=change["to_tier"]).allowed:
+        if store.block_tier_change(conn, org_id=org_id, identity_id=identity_id):
+            _audit(conn, org_id, "seat.tier_blocked", detail, actor="system")
+        return "waits"
+    _swap_seat(
+        conn,
+        org_id=org_id,
+        identity_id=identity_id,
+        present=present,
+        to_tier=change["to_tier"],
+    )
+    _audit(conn, org_id, "seat.tier_change", detail, actor="system")
+    return "applied"
+
+
+def _sweep_tier_changes_once() -> list[tuple[str, str]]:
+    """Apply each due change in its own transaction. Returns ``(org_id, what)``.
+
+    One change that fails is logged and stays for the next pass. It never stops
+    the changes behind it.
+    """
+    with get_engine().begin() as conn:
+        due = store.due_tier_changes(conn)
+    done: list[tuple[str, str]] = []
+    for org_id, identity_id, email in due:
+        try:
+            with get_engine().begin() as conn:
+                what = _apply_due_tier_change(
+                    conn, org_id=org_id, identity_id=identity_id, email=email
+                )
+        except Exception as exc:
+            _log.warning("seats.tier_change_failed org=%s error=%s", org_id, type(exc).__name__)
+            what = "failed"
+        done.append((org_id, what))
+    return done
+
+
+async def _tier_change_sweeper() -> None:
+    """Apply the scheduled downgrades. Runs for the process life."""
+    while True:
+        try:
+            for org_id, what in await asyncio.to_thread(_sweep_tier_changes_once):
+                if what in ("applied", "stale"):
+                    _log.info("seats.tier_change_swept org=%s result=%s", org_id, what)
+        except Exception as exc:  # the loop outlives any single failure
+            _log.warning("seats.tier_sweep_failed error=%s", type(exc).__name__)
+        await asyncio.sleep(TIER_CHANGE_SWEEP_EVERY_SECONDS)
 
 
 @app.post("/registry/seats/release")
@@ -8587,6 +8970,7 @@ def _assign_app_seat(
         already_assigned=held,
         # Nobody buys an app seat, so the upsell names no price.
         price_inr=None,
+        plan_name=store.seat_label(conn, plan_slug=app),
     )
     if not decision.allowed:
         raise HTTPException(
@@ -8690,8 +9074,8 @@ def seat_overview_admin(
     ``my_seats`` / ``billing_catalog`` reasoning (§9.3(5)), and the reason no
     ``can_write_seats`` gate appears on a read.
 
-    Both queries plus the grid run in ONE transaction, so the counts and the
-    roster are a consistent snapshot — ``my_members``'s argument, extended to the
+    Every query plus the grid runs in ONE transaction, so the counts, the roster
+    and the waiting changes are a consistent snapshot — ``my_members``'s argument, extended to the
     grid: a seat released between two connections would otherwise surface as a
     member holding a seat the counts no longer show.
     """
@@ -8699,9 +9083,13 @@ def seat_overview_admin(
         org_id, _actor = _admin_scheme_context(
             conn, req, caller, roles=_SEAT_ADMIN_ROLES, request=request
         )
+        plans = _seat_grid(conn, org_id)
+        tiers, changes = _tier_lists(conn, org_id, plans)
         return SeatOverviewView(
-            plans=_seat_grid(conn, org_id),
+            plans=plans,
             members=_member_rows(conn, org_id),
+            tiers=tiers,
+            tier_changes=changes,
         )
 
 
@@ -8746,7 +9134,7 @@ def add_member_admin(
     conflict is how two planes come to disagree without anybody noticing.
 
     **It allocates NO seat.** A membership row is not a seat: Core-seat burn stays
-    at first resolve (D19.3 / D32.5, :func:`_allocate_core_seat`). What the row
+    at first resolve (D19.3 / D32.5, :func:`_allocate_member_seat`). What the row
     buys is that the seats grid can SEE the person and a paid seat can be assigned
     to them before their first sign-in.
 
@@ -9798,8 +10186,9 @@ async def _hold_sweeper() -> None:
     🔴 `store.sweep_orphan_holds` existed and NOTHING called it (2026-09-28).
 
     ⚠️ **Every release is logged LOUDLY**, one line each. The route releases on
-    every exit it sees, so a hold that reaches here means a crash, or a stream
-    Starlette never started (§8.6). Each one is a defect report.
+    every exit it sees, and `_StreamedResponse` covers a stream that Starlette
+    never started (§8.6). So a hold that reaches here means a crash or a
+    stopped process. Each one is a defect report.
     """
     while True:
         try:
@@ -9894,6 +10283,7 @@ def _record_completion(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+    client_left: bool = False,
 ) -> None:
     """Write ONE usage row and draw the credits for it. Never raises.
 
@@ -9937,6 +10327,11 @@ def _record_completion(
     customer doing"*, and the price must read (chosen tier, ``chat``) or we
     charge them for a second call nobody made. Every other caller passes
     ``None``, the two names agree, and nothing changes.
+
+    ⚠️ **``client_left`` names the fault, and it never changes the bill**
+    (task 3638, `credit_pricing.md` §3.2a). It is read only when no usage
+    arrived. The row then says ``client_left`` and not ``usage_unreadable``.
+    Both bill zero. When the counts did arrive, the call bills as each other.
     """
     # 🔴 The partition, checked BEFORE anything prices it (`credit_pricing.md`
     # §3). `cached_tokens` must be a subset of `prompt_tokens`, and one of the
@@ -9991,10 +10386,17 @@ def _record_completion(
     # ⚠️ A prompt of zero is the signal, not a completion of zero. A provider
     # can legitimately return an empty completion. Nobody sends an empty
     # prompt — every chat call carries at least a system message.
+    #
+    # ⚠️ **A caller who stopped the stream is not a broken provider** (migration
+    # 046, task 3638). The usage frame comes last, so it never came. INFO and
+    # not ERROR, because each closed composer makes one. ⚠️ The Console sets no
+    # log level, so this INFO line reaches no journal. The row and
+    # `clientLeftCalls` are the evidence, and never the log.
     if metering_fault is None and quantity is None and usage.prompt_tokens == 0:
-        metering_fault = "usage_unreadable"
-        _log.error(
-            "router.usage_unreadable",
+        metering_fault = store.FAULT_CLIENT_LEFT if client_left else "usage_unreadable"
+        _log.log(
+            logging.INFO if client_left else logging.ERROR,
+            f"router.{metering_fault}",
             extra={
                 "router_org": org_id,
                 "router_client_ref": client_ref,
@@ -10118,6 +10520,7 @@ def _record_completion(
                 client_ref=client_ref,
                 billed_credits=billed,
                 user_email=caller.member,
+                member_proven=caller.member_proven,
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 run_id=caller.run_id,
@@ -10357,6 +10760,7 @@ def _record_refusal(
                 billed_credits=Decimal(0),
                 refusal_reason=reason,
                 user_email=caller.member,
+                member_proven=caller.member_proven,
                 agent=caller.agent,
                 module_slug=caller.module_slug,
                 # A `run_ceiling_exceeded` row without its run is not
@@ -10652,9 +11056,26 @@ def _stream_unavailable() -> HTTPException:
     return HTTPException(status_code=503, detail={"reason": STREAM_UNAVAILABLE})
 
 
-async def _streamed_completion(
-    head: list[Any],
-    source: Any,
+#: How long a response waits for the provider to close its stream. A bound on
+#: the WAIT, and not on the close: see :func:`_release_and_close`.
+STREAM_CLOSE_SECONDS = 5.0
+
+#: The closes that run now. The loop holds a task by a weak reference only, so
+#: a close that outlives its wait needs an owner here.
+_STREAM_CLOSES: set[asyncio.Task[None]] = set()
+
+
+def _stream_close_ended(task: asyncio.Task[None]) -> None:
+    """Drop a finished close, and read its error so asyncio prints none."""
+    _STREAM_CLOSES.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+def _meter_stream(
+    usage: ExtractedUsage,
+    started: bool,
+    client_left: bool,
     *,
     org_id: str,
     caller: Any,
@@ -10664,9 +11085,72 @@ async def _streamed_completion(
     declared_task: str | None = None,
     started_at: datetime | None = None,
     request_id: str | None = None,
+) -> None:
+    """Write the one row of a stream. A stream with no chunk writes none.
+
+    The two exits of a stream share it: the relay, and a body that never
+    started (:func:`_settle_unstarted_stream`).
+    """
+    if not started:
+        return
+    _record_completion(
+        usage,
+        org_id=org_id,
+        caller=caller,
+        resolved=resolved,
+        client_ref=client_ref,
+        byok=byok,
+        # A streamed `vision` call takes D-AI-2's lift exactly as a buffered
+        # one does, so its row says `vision` too (§8.5 clause 4).
+        declared_task=declared_task,
+        request_id=request_id,
+        # 🔴 The window follows the moment the request STARTED, not the moment
+        # the last frame arrived. A stream is exactly the call that can span a
+        # boundary, and the vendor charges the window it entered on
+        # (`credit_pricing.md` §4.1 clause 6).
+        started_at=started_at,
+        client_left=client_left,
+    )
+
+
+async def _release_and_close(source: Any, *, org_id: str, request_id: str | None) -> None:
+    """Give the hold back, then close the provider stream.
+
+    🔴 **The release comes FIRST.** A provider that is slow to close must never
+    keep a customer's credits.
+
+    🔴 **The close runs in a task of its own, and no cancel scope bounds it.**
+    ``CustomStreamWrapper.aclose`` of litellm opens its own shielded scope, so
+    an outer ``anyio.move_on_after`` cannot end it. ``asyncio.wait`` ends the
+    WAIT and leaves the task alone. A slow close then finishes later, and the
+    socket still goes back.
+
+    At a server shutdown, asyncio cancels each task that is left. That cancel
+    goes through an anyio shield, so a close that hangs does not hold the
+    process.
+    """
+    try:
+        if request_id:
+            await asyncio.to_thread(_release_call_hold, org_id, request_id)
+    finally:
+        closing = asyncio.create_task(router_mod.aclose_quietly(source))
+        _STREAM_CLOSES.add(closing)
+        closing.add_done_callback(_stream_close_ended)
+        await asyncio.wait({closing}, timeout=STREAM_CLOSE_SECONDS)
+
+
+async def _streamed_completion(
+    head: list[Any],
+    source: Any,
+    *,
+    org_id: str,
+    request_id: str | None = None,
     dsml_policy: DsmlPolicy | None = None,
-) -> AsyncIterator[bytes]:
+    **call: Any,
+) -> AsyncGenerator[bytes]:
     """Replay the first chunk, relay the rest, and meter the result once.
+
+    ``call`` is the rest of what :func:`_meter_stream` records.
 
     ⚠️ **The stream is ALREADY OPEN when this runs**, and its first chunk is
     already in hand. The route pulled it while walking the chain, because
@@ -10682,38 +11166,24 @@ async def _streamed_completion(
     phantom-row defect which produced the 501, closed by construction
     (done-when 4).
 
-    🔴 **The ``finally`` CLOSES THE WINNER, and the walk moving earlier is why
-    it has to.** Starlette 1.1.0 never calls ``aclose`` on a body iterator, and
-    a client that goes away leaves this generator to the loop's async-generator
-    finalizer. That raises ``GeneratorExit`` at the ``yield`` below, so the
-    ``finally`` runs and the provider socket is released. Without it an
-    abandoned stream held a connection until the process ended.
+    🔴 **The ``finally`` meters, gives the hold back and CLOSES THE WINNER, in
+    that order.** It runs on each exit: the last frame, a caller who left, a
+    provider that died. Starlette never calls ``aclose`` on a body iterator, so
+    :class:`_StreamedResponse` does it. Nothing waits for the loop's
+    async-generator finalizer any more.
 
-    ⚠️ **One window stays open, and no code here can close it.** If Starlette
-    never pulls a single item — the client vanishes between the route returning
-    and ``http.response.start`` — this generator never starts, so no
-    ``finally`` of ours exists to run. §8.6 records it.
+    🔴 **The ``finally`` is SHIELDED** (task 3638). Starlette cancels the
+    response task when the caller leaves, and anyio sends that cancel again at
+    each ``await``. Without the shield the first ``await`` below ends the
+    cleanup, and the hold can stay until the sweeper runs.
+
+    ⚠️ **If Starlette never pulls one item, no line of this runs.**
+    :class:`_StreamedResponse` settles that call (§8.6).
     """
 
-    def _on_finish(usage: ExtractedUsage, started: bool) -> None:
-        if not started:
-            return
-        _record_completion(
-            usage,
-            org_id=org_id,
-            caller=caller,
-            resolved=resolved,
-            client_ref=client_ref,
-            byok=byok,
-            # A streamed `vision` call takes D-AI-2's lift exactly as a
-            # buffered one does, so its row says `vision` too (§8.5 clause 4).
-            declared_task=declared_task,
-            request_id=request_id,
-            # 🔴 The window follows the moment the request STARTED, not the
-            # moment the last frame arrived. A stream is exactly the call that
-            # can span a boundary, and the vendor charges the window it
-            # entered on (`credit_pricing.md` §4.1 clause 6).
-            started_at=started_at,
+    def _on_finish(usage: ExtractedUsage, started: bool, client_left: bool) -> None:
+        _meter_stream(
+            usage, started, client_left, org_id=org_id, request_id=request_id, **call
         )
 
     async def _replayed() -> AsyncIterator[Any]:
@@ -10722,26 +11192,128 @@ async def _streamed_completion(
         async for chunk in source:
             yield chunk
 
+    # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
+    # tool-call text into `content`. `normalise_stream` turns it into
+    # real `tool_calls` deltas, and passes every other chunk unchanged.
+    relay = relay_stream(
+        normalise_stream(_replayed(), dsml_policy or DsmlPolicy()), on_finish=_on_finish
+    )
     try:
-        # 🔴 DSML (owner report, 2026-10-11): DeepSeek can write its native
-        # tool-call text into `content`. `normalise_stream` turns it into
-        # real `tool_calls` deltas, and passes every other chunk unchanged.
-        relayed = normalise_stream(_replayed(), dsml_policy or DsmlPolicy())
-        async for frame in relay_stream(relayed, on_finish=_on_finish):
+        async for frame in relay:
             yield frame
     finally:
-        # Every exit: the last frame, a client that left, a provider that
-        # died. `aclose_quietly` is the ONE close, shared with the walk's
-        # loser path, and it is safe on a stream that already finished.
-        await router_mod.aclose_quietly(source)
-        # 🔴 A stream that ends without settling gives its hold back here. On a
-        # clean end `relay_stream` has already settled, so this is a no-op. On
-        # a client disconnect the ORDER flips: this runs first, and the inner
-        # generator settles later through the loop's finalizer. The ledger is
-        # right either way, because a hold nets to zero against its one
-        # release and the usage row is separate (`store.record_usage`).
-        if request_id:
-            await asyncio.to_thread(_release_call_hold, org_id, request_id)
+        with anyio.CancelScope(shield=True):
+            # The row first. When the caller left at the `yield` above, this
+            # close is what tells the relay, and its `finally` writes the row.
+            # On each other exit the relay has ended, and this is a no-op.
+            await relay.aclose()
+            # The settle released the hold with the row, so the release is a
+            # no-op unless the stream wrote no row. `aclose_quietly` is the ONE
+            # close, shared with the walk's loser path, and it is safe on a
+            # stream that already finished.
+            await _release_and_close(source, org_id=org_id, request_id=request_id)
+
+
+async def _settle_unstarted_stream(
+    head: list[Any],
+    source: Any,
+    *,
+    org_id: str,
+    request_id: str | None = None,
+    **call: Any,
+) -> None:
+    """Settle a stream whose body never started: one row, one release, one close.
+
+    The caller left before Starlette pulled the first item. The provider had
+    already sent the chunk in ``head``, so the call served and it writes its
+    row. A ``head`` that holds the counts bills them, as each other call does.
+    An empty ``head`` writes no row, because the provider sent nothing.
+    """
+    try:
+        read = [router_mod.read_chunk(chunk) for chunk in head]
+        usage = ExtractedUsage()
+        for one in read:
+            if one.usage.prompt_tokens or one.usage.completion_tokens:
+                usage = one.usage
+        # The database call runs off the loop.
+        client_left = not any(one.done for one in read)
+        await asyncio.to_thread(
+            lambda: _meter_stream(
+                usage, bool(head), client_left,
+                org_id=org_id, request_id=request_id, **call,
+            )
+        )
+    finally:
+        # Also after a chunk that we cannot read.
+        await _release_and_close(source, org_id=org_id, request_id=request_id)
+
+
+class _StreamedResponse(StreamingResponse):
+    """A stream that always settles, also when its body never started (§8.6).
+
+    🔴 **Starlette closes no body iterator** (read in 1.7.0). Two exits leave
+    the body with no code of ours that runs:
+
+    * ASGI spec 2.4 and up: ``send`` raises ``OSError`` for a caller who left.
+      At ``http.response.start`` that is before the first item.
+    * Below 2.4: Starlette cancels the response task when it sees the
+      disconnect. A ``send`` of the start message that waits (a full socket
+      buffer) ends there, before the first item.
+
+    Then the provider stream stayed open, the hold stayed for 30 to 40 minutes
+    and no row existed. The ``finally`` here runs in both.
+
+    🔴 **Exactly one of the two settles, by the state of the generator.** A body
+    that is ``AGEN_CREATED`` has run no line. ``aclose`` on it runs no line and
+    makes it unable to start, so its own ``finally`` can never settle too. A
+    body in each other state settles itself, and ``aclose`` runs that now.
+    """
+
+    def __init__(
+        self,
+        body: AsyncGenerator[bytes],
+        *,
+        settle_unstarted: Callable[[], Awaitable[None]],
+        headers: dict[str, str],
+    ) -> None:
+        super().__init__(body, media_type="text/event-stream", headers=headers)
+        self._body = body
+        self._settle_unstarted = settle_unstarted
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                unstarted = inspect.getasyncgenstate(self._body) == inspect.AGEN_CREATED
+                await self._body.aclose()
+                if unstarted:
+                    await self._settle_unstarted()
+
+
+def _stream_response(
+    head: list[Any],
+    source: Any,
+    *,
+    dsml_policy: DsmlPolicy,
+    headers: dict[str, str],
+    **call: Any,
+) -> _StreamedResponse:
+    """The response of an open stream, with the one settle for each exit.
+
+    ⚠️ Both settles are plain CALLS here, and never a ``partial``. The money
+    fence in `test_customer_console_payments.py` reads the call graph, and a
+    ``partial`` would hide a ledger writer from it.
+    """
+
+    async def _settle_unstarted() -> None:
+        await _settle_unstarted_stream(head, source, **call)
+
+    return _StreamedResponse(
+        _streamed_completion(head, source, dsml_policy=dsml_policy, **call),
+        settle_unstarted=_settle_unstarted,
+        headers=headers,
+    )
 
 
 def _preflight_gates(
@@ -11129,25 +11701,24 @@ def chat_completions(req: CompletionRequest, caller: ServingCaller) -> Any:
             raise _stream_failure(opened)
         head, source, resolved = opened
 
-        return StreamingResponse(
-            _streamed_completion(
-                head,
-                source,
-                org_id=org_id,
-                caller=caller,
-                # The step that ANSWERED, so the row carries its `served_rank`
-                # and its BYOK bit — exactly as the buffered path does.
-                resolved=resolved,
-                client_ref=req.client_ref,
-                byok=_byok_served(resolved),
-                # What the CUSTOMER asked for. The bill follows `resolved`.
-                declared_task=req.task,
-                started_at=started_at,
-                request_id=request_id,
-                # What DSML text may run: offered tools, no echoed input.
-                dsml_policy=_dsml_policy(req),
-            ),
-            media_type="text/event-stream",
+        # ⚠️ The caller may have left during the walk. The route is `def`, so
+        # nothing told it. The response sees that, and it settles the call.
+        return _stream_response(
+            head,
+            source,
+            org_id=org_id,
+            caller=caller,
+            # The step that ANSWERED, so the row carries its `served_rank`
+            # and its BYOK bit — exactly as the buffered path does.
+            resolved=resolved,
+            client_ref=req.client_ref,
+            byok=_byok_served(resolved),
+            # What the CUSTOMER asked for. The bill follows `resolved`.
+            declared_task=req.task,
+            started_at=started_at,
+            request_id=request_id,
+            # What DSML text may run: offered tools, no echoed input.
+            dsml_policy=_dsml_policy(req),
             headers=headers,
         )
 
@@ -12450,6 +13021,20 @@ def _record_paid_failure(
     )
 
 
+@app.post("/v1/ai/allowed")
+def ai_allowed(_caller: ServingCaller) -> dict[str, bool]:
+    """May this organization use AI now? Task 6836.
+
+    For a call of a box that goes to a vendor directly, such as speech-to-text.
+    🔴 The dependency is the whole check: ``ServingCaller`` refuses a closed
+    organization with the same 403 as each door that serves AI. So there is one
+    rule (``capabilities_of(state).can_use_ai``) and no second one here.
+
+    It writes no usage row, reads no balance and places no hold. It names no
+    organization, and its answer is not a promise for a later call."""
+    return {"use_ai": True}
+
+
 @app.post("/v1/decide")
 def decide(req: DecideRequest, caller: ServingCaller) -> dict[str, Any]:
     """Answer typed questions about a state, gate the call, and meter tokens.
@@ -13637,6 +14222,10 @@ class OrgUsageRow(BaseModel):
     #: BY DEFINITION, so a large count beside a small token total is itself
     #: the signal that the provider's SHAPE broke and not our arithmetic.
     unbilledTokens: int = 0
+    #: Streams the caller stopped before the provider sent its usage (migration
+    #: 046). Billed zero, mostly normal traffic, and never in `unbilledCalls`. No
+    #: page draws it yet.
+    clientLeftCalls: int = 0
     #: 🔴 **What the customer PAID for, of the credits they spent** (migration
     #: 036, `operator_console_money.md` §3). Credits drawn from a purchase lot
     #: in the window, and their value at the price each lot was SOLD at.
@@ -13687,6 +14276,8 @@ class OrgUsageView(BaseModel):
     unbilledOrgs: int = 0
     unbilledCallsTotal: int = 0
     unbilledTokensTotal: int = 0
+    #: `clientLeftCalls` over every organization. ⚠️ Never part of an alarm.
+    clientLeftCallsTotal: int = 0
     #: WS-50 slice 7: the inclusive India dates of a chosen range, or NULL for
     #: the default "last windowDays days".
     rangeFrom: str | None = None
@@ -13817,6 +14408,7 @@ def admin_usage_by_org(
         unbilledOrgs=unbilled["orgs"],
         unbilledCallsTotal=unbilled["calls"],
         unbilledTokensTotal=unbilled["tokens"],
+        clientLeftCallsTotal=unbilled["client_left_calls"],
         drawsSince=draws["since"],
         inrPerCredit=None if price is None else str(price[0]),
         usdToInr=None if price is None else str(price[1]),
@@ -13837,6 +14429,7 @@ def admin_usage_by_org(
                 refusals=r["refusals"],
                 unbilledCalls=r["unbilled_calls"],
                 unbilledTokens=r["unbilled_tokens"],
+                clientLeftCalls=r["client_left_calls"],
                 **_draw_fields(draws["rows"].get(r["slug"], no_draws)),
                 creditsLast7Days=str(burn.get(r["slug"], Decimal(0))),
             )
@@ -14508,6 +15101,8 @@ def sandbox_step_record(
                     request_id=req.request_id,
                     billed_credits=billed,
                     user_email=step.member,
+                    # The admit door refuses a step with no proven member.
+                    member_proven=True,
                     run_id=step.run_id,
                     tier=SANDBOX_TIER,
                     task=SANDBOX_TASK,

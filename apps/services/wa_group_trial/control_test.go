@@ -46,9 +46,14 @@ type reply struct {
 // an answer that is not signed for this request.
 func (c *controlBench) call(t *testing.T, path, org string) reply {
 	t.Helper()
+	return c.callWith(t, path, org, "{}")
+}
+
+func (c *controlBench) callWith(t *testing.T, path, org, body string) reply {
+	t.Helper()
 	at := time.Now().Unix()
 	aad := requestText(at, path, org)
-	env, err := c.keys.sealBody([]byte("{}"), aad)
+	env, err := c.keys.sealBody([]byte(body), aad)
 	if err != nil {
 		t.Fatal(err)
 	}

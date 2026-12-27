@@ -1417,6 +1417,7 @@ PUBLIC_ROUTES: frozenset[str] = frozenset({
     "/internal/team-chats/ingest",
     "/internal/team-chats/wa-event",
     "/internal/team-chats/voice",
+    "/internal/team-chats/file",
 
     # Agent dispatch — HMAC-SHA256 over the raw body (X-CC-Signature), and it
     # fails closed when unconfigured. See routes/agent.verify_webhook_signature.
@@ -2052,11 +2053,32 @@ if _HAS_MAF:
             await _refuse_forward_thread(
                 input_data.get("thread_id") or input_data.get("threadId"),
                 _organization_id)
+            # Task 6173: the room rules of the other run doors. A caller who may
+            # not send in the chat gets no run in it. In a chat that others
+            # read, the memory tools get the memory of the room, and the run
+            # reads nothing of the member's own. Fence: tests/unit/test_private_memory_in_rooms_r8.py.
+            import asyncio
+
+            from acb_auth import assert_can_run_agent_in_session
+            from acb_memory import resolve_clearance
+
+            from gateway.rooms import room_reads_as_shared
+            from gateway.routes.agent import _guard_run_thread, _resolve_room
+
+            _room_thread = input_data.get("thread_id") or input_data.get("threadId")
+            await assert_can_run_agent_in_session(user, "orchestrator", _room_thread)
+            await _guard_run_thread(user, _room_thread, "orchestrator")
+            _shared_room = bool(_room_thread) and room_reads_as_shared(
+                await asyncio.to_thread(
+                    _resolve_room, _room_thread, user_id, _organization_id))
+            _memory_id = user_id if not _shared_room else resolve_clearance(
+                actor=user_id, agent_name="orchestrator", thread_id=_room_thread,
+                shared=True, organization_id=_organization_id).write
 
             # ── Set user context for memory tools (remember / save_memory / etc.) ──
             try:
                 from acb_skills.memory_tools import _set_memory_user_id
-                _set_memory_user_id(user_id)
+                _set_memory_user_id(_memory_id)
             except ImportError:
                 pass
 
@@ -2081,7 +2103,7 @@ if _HAS_MAF:
             ) or None  # type: ignore[assignment]
 
             # Inject Mem0 + Graphiti context into default_options (no-op if disabled)
-            if last_user_msg:
+            if last_user_msg and not _shared_room:
                 enriched = await enrich_instructions_with_memory(
                     agent, user_id, last_user_msg,
                     thread_id=_thread_id_for_mem,
@@ -2756,9 +2778,11 @@ except Exception:  # pragma: no cover
 
 try:
     # Task 6408 — the model call of the chat suggestions and the compaction,
-    # as the signed-in member, so a deployment-key box can bill it. Shares
-    # /chat's prefix, in its own module. The web app calls it only while its
-    # server flag CHAT_HELPER_VIA_GATEWAY is on.
+    # and of the direct chat mode (task 6800), as the signed-in member, so a
+    # deployment-key box can bill it. Shares /chat's prefix, in its own module.
+    # The web app calls it only while a server flag is on:
+    # CHAT_HELPER_VIA_GATEWAY for the first two, CHAT_DIRECT_VIA_GATEWAY for
+    # the direct mode.
     from gateway.routes.chat_helper import router as _chat_helper_router
 
     app.include_router(_chat_helper_router)
@@ -2884,6 +2908,16 @@ try:
     from gateway.routes.team_chats.whatsapp import router as _team_chats_whatsapp_router
 
     app.include_router(_team_chats_whatsapp_router)
+except Exception:  # pragma: no cover
+    pass
+
+try:
+    # FO-77 (task 5110): the people of the linked groups, for an admin. Before
+    # the router of /team-chats too. Dark behind TEAM_CHATS_REPLY_ORGS.
+    # `test_team_channel_unmatched_r8.py` fails if this mount is lost.
+    from gateway.routes.team_chats.people import router as _team_chats_people_router
+
+    app.include_router(_team_chats_people_router)
 except Exception:  # pragma: no cover
     pass
 

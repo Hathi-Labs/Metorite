@@ -28,7 +28,7 @@ from urllib.parse import urlsplit
 import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
-from acb_common.paging import bounds, page_line, paged, prefix_limit, prefix_page
+from acb_common.paging import bounds, first_names, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     PROVIDER_DID_NOT_ANSWER,
@@ -55,7 +55,7 @@ from acb_skills.ask_tools import (
     card_outcome_head,
     card_outcome_text,
 )
-from acb_skills.untrusted import UntrustedFrame
+from acb_skills.untrusted import UntrustedFrame, defang_trusted
 
 # H-236: every tool states ``open_world``, and a tool that omits it counts as
 # a send (``acb_skills.egress`` fails closed). A ``no_egress`` run keeps only
@@ -3173,6 +3173,16 @@ SLOW_SEARCH_TEXT = (
     "not repeat the same search."
 )
 
+#: What query_inbox answers when the folder count passes its time limit (task
+#: 4543). A count takes only account_id and folder, so SLOW_SEARCH_TEXT, which
+#: names filters, does not apply to it.
+SLOW_COUNTS_TEXT = (
+    "Nothing read: the count of this folder took too long and was stopped. "
+    "Nothing changed. Next: count one mailbox with account_id, or list the mail "
+    "with counts=false and a narrow filter such as days or unread_only. Do not "
+    "repeat the same call."
+)
+
 
 #: The time budget that query_inbox gives the route for a word search, in ms
 #: (FS-2, task 5829). The route reads the mail in windows of time, newest
@@ -3301,7 +3311,10 @@ async def query_inbox(
             return (f"Nothing read. counts=true cannot apply {', '.join(bad)}: it counts a "
                     "whole folder only. Call query_inbox again with counts=false and "
                     "the same filters, and read the total of that list.")
-        return await _folder_counts(account_id, folder)
+        try:
+            return await _folder_counts(account_id, folder)
+        except _READ_TIMEOUT:
+            return SLOW_COUNTS_TEXT
     start, size = _page_start(offset, max(1, min(int(limit or 25), 100)))
     params: dict[str, Any] = {
         "folder": folder, "sort": sort,
@@ -3498,7 +3511,8 @@ def _insight_line(n: int, row: dict[str, Any]) -> str:
 #: with no count of the mail that waits. ``_insight_unread`` gives the count of
 #: a period (MIQ-9d). The second line is the rule of MIQ-9e and MIQ-9j, and its number is
 #: ``insights_store.SENT_AGAIN_DAYS``. Its last sentence is
-#: ``insights_screen.FILE_LIMIT``, because no count holds the files above it.
+#: ``insights_screen.FILE_LIMIT``. ``_insight_more_files`` names the mails that gave a
+#: fact and have more files. This sentence stays for the mails that gave none.
 _INSIGHT_COVER = (
     "These facts cover only mail that Insights has read. Mail of this period can still "
     "wait, so a total can be too low, and an empty answer does not prove none. Say so.",
@@ -3557,6 +3571,52 @@ def _insight_unread(data: dict[str, Any]) -> list[str]:
             "give no facts."]
 
 
+#: The most mailboxes that the line of :func:`_insight_import_start` names. A member
+#: connects 5 at most, and shared mailboxes come on top.
+_INSIGHT_STARTS_MAX = 10
+
+
+def _insight_import_start(data: dict[str, Any]) -> list[str]:
+    """The mailboxes whose imported mail starts later than the period (MIQ-9s,
+    D-EM-82), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a day and the address
+    of a mailbox, and never its label. The text says "can be missing", because no
+    column says if the provider holds older mail. A None is a check that ran out of
+    time, and it is not "no such mailbox". A gateway from before the key gives no line."""
+    if "import_start" not in data:
+        return []
+    found = data["import_start"]
+    if found is None:
+        return ["Insights could not check how far back the imported mail goes. A total of "
+                "this period can be too low. Say so."]
+    until = _one_line((data.get("period") or {}).get("until"))
+    named, dated = [], False
+    for r in found if isinstance(found, list) else []:
+        address = defang_trusted(_one_line(r.get("address"))) if isinstance(r, dict) else ""
+        day = r.get("complete_from") if address else ""
+        if day is not None and not _INSIGHT_DAY.fullmatch(str(day)):
+            continue
+        parts = ["start not known"]
+        if day is not None:
+            dated = True
+            parts = [f"complete from {day}"]
+            if until and until < day:
+                parts.append("after this whole period")
+        state = {"running": "and the import is not finished",
+                 "limit": "and the import stopped at the storage limit"}.get(str(r.get("state")))
+        named.append(f"{address} ({', '.join([*parts, *([state] if state else [])])})")
+    if not named:
+        return []
+    shown, more = first_names(named, _INSIGHT_STARTS_MAX)
+    which = ", ".join(shown) + (f", and {more} more" if more else "")
+    return [
+        f"The imported mail starts later than this period: {which}. "
+        f"Mail {'before these days' if dated else 'of this period'} can be missing, so a "
+        "total can be too low, and an empty answer does not prove none. A mailbox can also "
+        f"have no older mail. Say so{', with the days' if dated else ''}."]
+
+
 def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]:
     """The lines that say which mail the totals cover (MIQ-9c).
 
@@ -3570,7 +3630,8 @@ def _insight_period(data: dict[str, Any], window: str, typed: bool) -> list[str]
         days = f"mail of {since} to {until}"
     else:
         days = f"mail from {since} on" if since else f"mail up to {until}"
-    lines = [f"Period: {days} ({zone}).", *_insight_unread(data), _INSIGHT_COVER[1]]
+    lines = [f"Period: {days} ({zone}).", *_insight_unread(data),
+             *_insight_import_start(data), _INSIGHT_COVER[1]]
     if data.get("undated"):
         lines.append(
             f"Facts whose mail has no date: {data['undated']}. No period holds them, so "
@@ -3605,6 +3666,44 @@ def _insight_doubtful(data: dict[str, Any]) -> list[str]:
         f"{'a scan' if one else 'scans'}: {named}{more}. "
         f"{'The scan reads' if one else 'Each scan reads'} another amount or number than "
         f"its mail. Open the {'mail' if one else 'mails'} to check. Say so."]
+
+
+def _insight_more_files(data: dict[str, Any]) -> list[str]:
+    """The mails with more files than Insights reads at one time (MIQ-9q), or no line.
+
+    ⚠️ The line is outside the frame. So it holds fixed words, a number and the link of
+    a mail, and never a subject, a sender or the name of a file. The route names at most
+    five, with the count of all. It cannot say which files were read, so the text says
+    "can be missing". A count of None is a check that ran out of time, and the line then
+    says so. It is not "no such mail"."""
+    found = data.get("more_files")
+    if not isinstance(found, dict):
+        return []
+    count, rows = found.get("count", 0), found.get("rows")
+    if count is None:
+        return [
+            "Insights could not check in time which mails of these facts have more files than "
+            "it reads at one time. An order or invoice in such a mail can be missing, so a "
+            "total can be too low. Say so."]
+    if type(count) is not int or count < 1:
+        return []
+    named = []
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict):
+            files = r.get("files")
+            named.append(_md_link(f"mail with {files} files" if type(files) is int else "mail",
+                                  r.get("message_id")))
+    named = [link for link in named if link]  # A bad id gives no link.
+    which = f": {', '.join(named)}" if named else ""
+    if named and count > len(named):
+        which += f", and {count - len(named)} more"
+    one = count == 1
+    return [
+        f"{count} {'mail' if one else 'mails'} of these facts {'has' if one else 'have'} more "
+        f"files than Insights reads at one time{which}. An order or invoice in "
+        f"{'its' if one else 'their'} other files can be missing, so a total can be too low. "
+        f"Open the {'mail' if one else 'mails'} to check. Say so"
+        f"{', with the link' + ('' if one else 's') if named else ''}."]
 
 
 def _insight_doubt_numbers(data: dict[str, Any], rows: list[dict[str, Any]]) -> list[str]:
@@ -3673,7 +3772,7 @@ def _frame_insights(
         lines.append("No total: only a scan gives an amount with a currency here.")
     else:
         lines.append("No total: no fact here has both an amount and a currency.")
-    lines += doubtful
+    lines += doubtful + _insight_more_files(data)
     lines += [
         frame.note(_INSIGHTS_DATA_NOTE),
         frame.wrap("INSIGHTS", "\n".join([

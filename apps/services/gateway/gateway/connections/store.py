@@ -99,6 +99,20 @@ from gateway.crm_sources.base import SourceCredential
 _log = get_logger("connections.store")
 
 
+#: OB-15a (``onboarding.md`` §12.4): how many things ``:m`` connected beside mail,
+#: and the time of the first one. A calendar or a Drive of their own counts, and so
+#: does the CRM that they connected for the org. The setup step
+#: ``connect_surfaces`` runs it inside its own session, so it names the bound org.
+CONNECTED_BY_MEMBER_SQL = (
+    "SELECT count(*) AS n, min(created_at) AS done_at "
+    "FROM integration_connections "
+    "WHERE organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "AND status <> 'disconnected' "
+    "AND ((scope_kind = 'member' AND lower(member_email) = lower(:m) "
+    "AND provider IN ('google_calendar', 'outlook_calendar', 'google_drive')) "
+    "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m)))")
+
+
 class Undecryptable(Exception):
     """The stored blob does not open.
 

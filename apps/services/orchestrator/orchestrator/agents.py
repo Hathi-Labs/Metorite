@@ -132,8 +132,16 @@ RETIRED_PERSONA_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
         ("named after it (e.g. crm_assistant, projects_assistant).", "named after it."),
     ),
     "projects-assistant": (),
-    # RSA-2c: no text of the persona or of the docstring names this agent.
+    # RSA-2c and RSA-2d: no text of the persona or of the docstring names these agents.
     "whatsapp-assistant": (),
+    "task-manager": (),
+    # RSA-2d: the one rule of ``agent-apis-config/instructions.md`` that no other text holds.
+    "apis-config": (
+        ("You have three categories of tools:",
+         "Never ask the member to paste a password, a key or a token into the chat. The member\n"
+         "types it on the screen that connects the service, such as Integrations.\n\n"
+         "You have three categories of tools:"),
+    ),
 }
 RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
     "email-assistant": (),
@@ -150,6 +158,8 @@ RETIRED_DELEGATE_SWAPS: dict[str, tuple[tuple[str, str], ...]] = {
          "Exact registered name."),
     ),
     "whatsapp-assistant": (),
+    "task-manager": (),
+    "apis-config": (),
 }
 
 _PULL_INSTRUCTIONS = """\
@@ -1104,13 +1114,15 @@ async def delegate_to_agent(agent_name: str, message: str) -> str:
         return _handoff
     try:
         from acb_skills.handoff import head_task
-        from orchestrator.executor import run_agent  # noqa: PLC0415
+        from orchestrator.executor import _resolve_sub_agent_org, run_agent  # noqa: PLC0415
         result = await run_agent(
             agent_name,
             # WS-67 OA-1: the batch path heads the task as the stream does.
             {"message": head_task(message), "mode": "chat"},
             run_id=run_id,
             model=_parent_model,
+            # R5: the sub-run acts in its parent's organization (task 4542).
+            organization_id=_resolve_sub_agent_org(),
         )
         text = result.get("result") or result.get("answer") or ""
         if isinstance(text, dict):

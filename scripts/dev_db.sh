@@ -34,6 +34,29 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 say() { printf '%s\n' "$*" >&2; }
 
+usage() {
+    cat <<'USAGE'
+Start the local scratch databases of the R8 tests, or remove them.
+
+  bash scripts/dev_db.sh            start, apply the migrations, print the DSNs
+  bash scripts/dev_db.sh --export   the same, as export lines for eval
+  bash scripts/dev_db.sh --down     remove both databases
+  bash scripts/dev_db.sh --help     this text. It starts nothing.
+
+METORITE_SCRATCH_SLOT=1 to 29 picks a database pair of its own.
+USAGE
+}
+
+# An unknown word STOPS here, before docker. On 2026-12-25 `--help` started the
+# databases, and applied an old schema to the slot of another lane (task 6837).
+[ "$#" -le 1 ] || { say "ERROR: dev_db.sh takes one option, not $#: $*"; exit 2; }
+# An empty word is unknown too: a caller can pass "$MODE" with no value.
+[ "$#" = 0 ] || case "$1" in
+    --export|--down) ;;
+    -h|--help) usage; exit 0 ;;
+    *) say "ERROR: dev_db.sh does not know '$1'. It takes --export, --down or --help. Nothing started."; exit 2 ;;
+esac
+
 # A bad slot STOPS here. A silent fall back to the default pair would put two
 # runs on one database, which is what a slot exists to prevent.
 SLOT="${METORITE_SCRATCH_SLOT:-}"

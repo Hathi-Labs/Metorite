@@ -1994,6 +1994,71 @@ async def members_with_feature(
     return frozenset(found)
 
 
+_BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+#: What decides the access of each ACTIVE member of the bound org: the ids of the
+#: roles and the overrides, as two ``text[]``, a type that asyncpg knows. Each part is one pass over a table, so
+#: 5,000 members cost no 15,000 lookups.
+_ACCESS_PARTS_SQL = f"""
+    SELECT lower(u.email) AS email, held.roles, own.overrides
+      FROM app_user u
+      LEFT JOIN (SELECT ur.user_id,
+                        array_agg(ur.role_id::text ORDER BY ur.role_id) AS roles
+                   FROM user_role ur GROUP BY ur.user_id) held ON held.user_id = u.id
+      LEFT JOIN (SELECT o.user_id,
+                        array_agg(o.permission || '=' || o.effect
+                                  ORDER BY o.permission, o.effect) AS overrides
+                   FROM user_permission_override o GROUP BY o.user_id) own ON own.user_id = u.id
+     WHERE u.organization_id = {_BOUND_ORG}
+       AND u.status = 'active'
+"""
+
+#: The slug and the permissions of each role that a member of the bound org holds.
+_ROLES_HELD_SQL = f"""
+    SELECT r.id::text AS id, r.slug, array_agg(rp.permission) AS permissions
+      FROM org_role r LEFT JOIN org_role_permission rp ON rp.role_id = r.id
+     WHERE r.id IN (SELECT ur.role_id FROM user_role ur JOIN app_user u ON u.id = ur.user_id
+                     WHERE u.organization_id = {_BOUND_ORG})
+     GROUP BY r.id, r.slug
+"""
+
+
+async def org_with_feature(session: object, slug: str) -> frozenset[str]:
+    """The folded address of EACH active member of the org of *session* who may
+    open the feature *slug* (WS-STU SHARE-1g-1).
+
+    The form of :func:`members_with_feature` for a count over the whole org, and
+    each word of its text holds here: a feature only, a statement of its own, never
+    cached, no gate, and an error reaches the caller. :func:`build_access` is the
+    only matcher. It runs once for each different set of roles and overrides, so
+    the cost follows these sets and not the members. Fence:
+    ``test_access_of_members_r8.py`` compares the two forms."""
+    from sqlalchemy import text
+
+    roles = {r["id"]: r for r in (
+        await session.execute(text(_ROLES_HELD_SQL))  # type: ignore[attr-defined]
+    ).mappings().all()}
+    opens: dict[tuple[tuple[str, ...], tuple[str, ...]], bool] = {}
+    found = set()
+    for row in (
+        await session.execute(text(_ACCESS_PARTS_SQL))  # type: ignore[attr-defined]
+    ).mappings().all():
+        parts = (tuple(row["roles"] or ()), tuple(row["overrides"] or ()))
+        if parts not in opens:
+            held = [roles[i] for i in parts[0] if i in roles]
+            split = [entry.rpartition("=") for entry in parts[1]]
+            opens[parts] = build_access(
+                [p for r in held for p in r["permissions"] if p],
+                [(perm, effect) for perm, _, effect in split
+                 if perm and effect in ("allow", "deny")],
+                roles=[r["slug"] for r in held],
+                is_active=True,
+            ).can_use_feature(slug)
+        if opens[parts]:
+            found.add(str(row["email"]))
+    return frozenset(found)
+
+
 #: The id of the organization with a given slug. ``organization`` carries no
 #: RLS policy (it is the tenant registry itself), so this read needs no bind.
 #: It finds the tenant that :data:`_ORG_OWNER_SQL` must then be bound to.
@@ -2158,11 +2223,21 @@ async def membership_of(email: str | None) -> tuple[str, str] | None:
 
 # ── Shared-session authority (groups_sessions_authority.md §3) ──────────────
 
-#: More per-session subjects than this is a data error, not a room.
+#: A room of more people than this gets no run: each person costs one resolve.
 _MAX_PARTICIPANT_EXPANSION = 200
 
+
+class _RoomTooLarge(ValueError):
+    """The room has more people than :data:`_MAX_PARTICIPANT_EXPANSION`."""
+
+
+#: Who reads the room. A room with the visibility ``org`` is open to every
+#: member of the organization with no participant row, so it adds the ``org``
+#: subject (task 6173). The fold then caps the room as the same row does.
 _PARTICIPANT_SQL = """
 SELECT subject FROM chat_session_participant WHERE session_id = :sid
+UNION
+SELECT 'org' FROM chat_session WHERE id = :sid AND visibility = 'org'
 """
 
 #: Both expansions are scoped to the actor's organization, joined in as `actor`.
@@ -2229,7 +2304,9 @@ async def resolve_session_access(
     * Each member resolves through :func:`resolve_access` (shared 60s cache);
       a suspended member resolves inactive, which zeroes the intersection —
       the room is capped until they are removed, which is the visible act.
-    * Fail-open to actor-only on any lookup error, matching
+    * A room of more people than :data:`_MAX_PARTICIPANT_EXPANSION` holds
+      nothing (task 6173).
+    * Fail-open to actor-only on any other lookup error, matching
       :func:`resolve_access`'s posture: the sharing feature must not become
       a new way for a solo run to lose its authority. (Pre-133 databases land
       here via the missing-table branch.)
@@ -2304,10 +2381,15 @@ async def resolve_session_access(
                 elif "@" in s:
                     emails.add(s.lower())
                 if len(emails) > _MAX_PARTICIPANT_EXPANSION:
-                    raise ValueError(
+                    raise _RoomTooLarge(
                         f"session {session_id!r} expands past "
                         f"{_MAX_PARTICIPANT_EXPANSION} members"
                     )
+    except _RoomTooLarge:
+        # Task 6173: it returned the actor's own access, so the largest rooms
+        # had no cap at all. Nobody resolved these people, so nothing is allowed.
+        _log.warning("session_access_room_too_large", session=session_id)
+        return EffectiveAccess(is_active=False), sorted(emails)
     except Exception as exc:
         message = str(exc).lower()
         if "does not exist" in message or "undefinedtable" in message:

@@ -731,6 +731,74 @@ async def test_the_sweep_skips_a_page_whose_members_left(
     assert not any(r.has_vector for r in _chunks(kb, page))
 
 
+def _drop_chunks(p: Any, page_id: str) -> None:
+    """A page as it was before the index existed: published, with no chunk."""
+    with p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM kb_chunks WHERE source_id = CAST(:p AS uuid)"),
+                  {"p": page_id})
+
+
+async def test_the_sweep_chunks_a_published_page_that_has_no_chunk(
+        kb, sweeping, app_engine, monkeypatch,  # noqa: F811
+) -> None:
+    """Task 5717: a page from before the index gets chunks, then vectors."""
+    _assert_non_priv(app_engine)
+    author = _r8_member(kb, kb.org_a, "author")
+    admin = _principal(author, kb.org_a, CAPABILITY)
+    space = await _space(kb, admin, "Old", [{"subject": "org", "level": "read"}])
+    page = await _page(kb, admin, space, "Old page", "The forklift key hangs by dock two.")
+    draft = await _page(kb, admin, space, "A draft", "Not published yet.", publish=False)
+    _drop_chunks(kb, page)
+    assert _chunks(kb, page) == []
+    admin_b = _principal(_address("admin-b"), kb.org_b, CAPABILITY)
+    space_b = await _space(kb, admin_b, "B", [{"subject": "org", "level": "read"}])
+    page_b = await _page(kb, admin_b, space_b, "Org B page", "Org B text.")
+    _drop_chunks(kb, page_b)
+
+    # The flag off: nothing is chunked. Then org A only.
+    await _bound(kb, None, sweeping.run_tick)
+    assert _chunks(kb, page) == []
+    embedder = _embed_on(monkeypatch, Embedder())
+    from acb_common import get_settings
+
+    monkeypatch.setattr(get_settings(), "knowledge_embed", kb.org_a, raising=False)
+    first = await _bound(kb, None, sweeping.run_tick)
+    assert first.chunked == 1
+    assert [r.has_vector for r in _chunks(kb, page)] == [False]
+    assert _chunks(kb, draft) == [] and _chunks(kb, page_b) == []
+    assert embedder.calls == [], "a new chunk waits MIN_AGE_S"
+
+    _age(kb, page)
+    second = await _bound(kb, None, sweeping.run_tick)
+    assert second.chunked == 0 and second.written == 1
+    assert all(r.has_vector for r in _chunks(kb, page))
+
+
+async def test_the_sweep_chunks_at_most_max_pages_and_skips_a_held_page(
+        kb, sweeping, app_engine, monkeypatch,  # noqa: F811
+) -> None:
+    _assert_non_priv(app_engine)
+    author = _r8_member(kb, kb.org_a, "author")
+    admin = _principal(author, kb.org_a, CAPABILITY)
+    space = await _space(kb, admin, "Many", [{"subject": "org", "level": "read"}])
+    pages = [await _page(kb, admin, space, f"Page {n}", f"Body {n}.") for n in range(3)]
+    for page in pages:
+        _drop_chunks(kb, page)
+    _embed_on(monkeypatch, Embedder())
+    monkeypatch.setattr(sweeping, "MAX_PAGES", 2)
+
+    # A write holds the first page: the pass leaves it and takes the others.
+    with kb.admin_engine.connect() as holder, holder.begin():
+        holder.execute(text("SELECT 1 FROM kb_pages WHERE id = CAST(:p AS uuid) FOR UPDATE"),
+                       {"p": pages[0]})
+        held = await _bound(kb, None, sweeping.run_tick)
+        assert held.chunked == 2
+        assert _chunks(kb, pages[0]) == []
+    assert (await _bound(kb, None, sweeping.run_tick)).chunked == 1
+    assert all(_chunks(kb, page) for page in pages)
+    assert (await _bound(kb, None, sweeping.run_tick)).chunked == 0
+
+
 # ── WS-61 CX-1: the review factor on the company path (company_context.md §4.2)
 
 async def test_a_page_past_its_review_date_ranks_below_a_current_one(

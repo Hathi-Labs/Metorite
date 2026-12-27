@@ -65,6 +65,7 @@ from gateway.routes.projects.analytics_capacity import (
     capacity_totals_sql,
 )
 from gateway.routes.projects.assignees import picker_scope
+from gateway.routes.projects.authority import removed_people
 from gateway.routes.projects.core import (
     STARTED_CATEGORY,
     _tenant_session,
@@ -471,6 +472,11 @@ async def task_candidates(
             ),
             {"task_id": str(task.id)},
         )).fetchall()
+        scope = await picker_scope(db, user, task.project_id)
+        exclude = {str(r.who) for r in rows if r.who}
+        if scope is not None:
+            # PJM-7: a removed person cannot join, so nothing suggests them.
+            exclude.update(await removed_people(db, user.organization_id))
         body = await candidates_body(
             db, vis,
             hr_visible=can_read_hr_fields(user),
@@ -478,9 +484,8 @@ async def task_candidates(
             tags=getattr(task, "tags", None) or [],
             description=getattr(task, "description", None),
             due_on=_due_of(task.due_at),
-            exclude={str(r.who) for r in rows if r.who},
+            exclude=exclude,
         )
-        scope = await picker_scope(db, user, task.project_id)
         if scope is not None and body.get("candidates"):
             # PJM-4 (rule 10): the picker greys a person the caller may not add.
             body["may_add"] = scope.may_add

@@ -48,6 +48,9 @@ type relay struct {
 	// can give the LID later than the pairing, so each message asks again.
 	mine func() []types.JID
 
+	heard     heardList  // the messages that Mira can answer (send.go)
+	answering sync.Mutex // one answer at a time
+
 	who     sync.Mutex
 	jid     string // the device JID, as "<phone>:<device>@s.whatsapp.net"
 	name    string
@@ -71,8 +74,9 @@ type relay struct {
 	stopped map[string]bool
 
 	notesMu sync.Mutex
-	notes   map[string]context.CancelFunc // the voice notes that wait or run
-	turn    chan struct{}                 // one entry for the note that runs
+	notes   map[string]context.CancelFunc // the voice notes and the files that wait or run
+	files   int                           // the files among them
+	turn    chan struct{}                 // one entry for the one that runs
 }
 
 // groupFacts is what the service must know of a group before a message of it
@@ -301,8 +305,13 @@ func (r *relay) onMessage(e *events.Message) bool {
 		msg.MentionsMe = tagged(e.Message, r.mine())
 	}
 	b := batch{GroupID: group, Messages: []message{msg}}
-	if msg.Op == "new" && msg.Kind == "voice" {
-		b.note = noteOf(msg.ID, e.Message)
+	if msg.Op == "new" {
+		switch msg.Kind {
+		case "voice":
+			b.note = noteOf(msg.ID, e.Message)
+		case "media":
+			b.note = fileOf(msg.ID, e.Message)
+		}
 	}
 	return r.deliver(b)
 }
@@ -398,6 +407,7 @@ func (r *relay) settleAway(from time.Time) {
 // away ends that time in the state file.
 func (r *relay) took(b batch, answer verdict, said stored) {
 	r.count(answer)
+	r.remember(b, said)
 	r.onAnswer(b, said)
 	if b.Gap != nil && b.Gap.Reason == "offline" {
 		r.mu.Lock()
@@ -541,7 +551,7 @@ func (r *relay) waitForGateway() {
 	}
 }
 
-// endHold lets the voice notes of a hold go. An event of the connection before
+// endHold lets the voice notes and the files of a hold go. An event of the connection before
 // the hold may come late, so a hold that still runs keeps them.
 func (r *relay) endHold() {
 	r.mu.Lock()

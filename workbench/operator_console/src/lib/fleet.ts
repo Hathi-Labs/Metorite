@@ -15,7 +15,7 @@
 // rather than printing ₹0 of AI cost for a customer who may be the biggest
 // spender we have not loaded.
 
-import type { OrgRow } from "./format";
+import { seatsOnOnePlan, type OrgRow } from "./format";
 import { customerMoney, priceFrom, type CustomerMoney, type Price } from "./money";
 import type { OrgUsageView } from "./usage";
 
@@ -68,14 +68,13 @@ export function fleetMoney(
   const rows: FleetRow[] = orgs.map((org) => {
     const row = bySlug.get(org.slug);
     if (!row) return { org, money: null };
-    const purchased = org.seats.reduce((n, s) => n + (s.purchased ?? 0), 0);
     return {
       org,
       money: customerMoney({
         row,
         price,
         seatsMonthlyInr: Number.isFinite(org.mrr_paise) ? org.mrr_paise / 100 : null,
-        seatsBought: purchased || null,
+        seatsBought: seatsOnOnePlan(org.seats),
         windowDays,
         drawsSince: view?.drawsSince ?? null,
         now,

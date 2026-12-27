@@ -9,9 +9,7 @@ import {
   addApiLabel,
   apiDisconnectCopy,
   chatLaterLine,
-  approveAgainLine,
   apiReturn,
-  apiRowState,
   connectErrorText,
   parseBooksStatus,
   pickErrorText,
@@ -75,14 +73,6 @@ describe("the T1 list", () => {
 });
 
 describe("the status", () => {
-  it("reads connected only from the gateway's own true", () => {
-    expect(apiRowState(null)).toBe("not_connected");
-    expect(apiRowState(parseBooksStatus({}))).toBe("not_connected");
-    expect(apiRowState(parseBooksStatus({ connected: "true", status: "connected" }))).toBe("not_connected");
-    expect(apiRowState(parseBooksStatus({ connected: true, status: "connected" }))).toBe("connected");
-    expect(apiRowState(parseBooksStatus({ connected: false, status: "needs_reconnect" }))).toBe("needs_reconnect");
-  });
-
   it("keeps the card of a connected row only, and drops a bad choice", () => {
     const s = parseBooksStatus({
       connected: false,
@@ -247,8 +237,10 @@ describe("used by, and the disconnect preview (IN-10)", () => {
     ...over,
   });
 
-  it("lists nothing for an API connection today, and says so", () => {
-    expect(usedBy(row())).toEqual({ names: [], line: "No app, workflow or chat tool uses this connection yet." });
+  it("says that the chat reads an API only when it does", () => {
+    expect(usedBy(row({ attention: "none" }))).toEqual({ names: [], line: "The chat can read this connection." });
+    expect(usedBy(row({ attention: "disconnected" }))).toBeNull();
+    expect(usedBy(row({ provider: SALESFORCE_PROVIDER }))).toEqual({ names: [], line: "No app, workflow or chat tool uses this connection yet." });
     expect(usedBy(row({ provider: "zoho" }))).toBeNull();
     expect(usedBy(row({ provider: "github" }))).toBeNull();
   });
@@ -258,7 +250,8 @@ describe("used by, and the disconnect preview (IN-10)", () => {
     expect(copy).toEqual(apiDisconnectCopy(row()));
     expect(copy.title).toBe("Disconnect Zoho Books?");
     expect(copy.body).toContain("revokes the sign-in at Zoho");
-    expect(copy.body).toContain("Nothing uses this connection now, so nothing stops.");
+    expect(copy.body).toContain("The chat then cannot read Zoho Books.");
+    expect(disconnectCopy(row({ provider: SALESFORCE_PROVIDER, label: "Salesforce" })).body).toContain("so nothing stops.");
     expect(copy.confirmLabel).toBe("Disconnect");
     expect(disconnectCopy(row({ provider: "zoho" })).title).toBe("Disconnect Zoho?");
   });
@@ -285,8 +278,6 @@ describe("Salesforce: the switch, the status and the form", () => {
     });
     expect(s).toMatchObject({ connected: true, domain: "acme.my.salesforce.com", choices: [] });
     expect(JSON.stringify(s)).not.toContain("never-read");
-    expect(apiRowState(s)).toBe("connected");
-    expect(apiRowState(parseSalesforceStatus({ status: "needs_reconnect" }))).toBe("needs_reconnect");
   });
 
   it("reads the Salesforce return, and only its own shape", () => {
@@ -320,27 +311,5 @@ describe("Salesforce: the switch, the status and the form", () => {
     expect(apiDisconnectCopy({ provider: SALESFORCE_PROVIDER, label: "Salesforce" }).body).toContain(
       "at Salesforce",
     );
-  });
-});
-
-describe("a template that gained ops (API-10a)", () => {
-  const changed = { connected: true, status: "connected", operations_changed: true };
-
-  it("asks the row to connect again, with one line", () => {
-    for (const status of [parseBooksStatus(changed), parseSalesforceStatus(changed)]) {
-      expect(apiRowState(status)).toBe("needs_reconnect");
-      expect(approveAgainLine(status, "Zoho Books")).toBe(
-        "Zoho Books has new reads. Connect again to approve them.",
-      );
-    }
-  });
-
-  it("says nothing when the ops did not change, or no connection holds", () => {
-    const same = parseBooksStatus({ ...changed, operations_changed: false });
-    expect(apiRowState(same)).toBe("connected");
-    expect(approveAgainLine(same, "Zoho Books")).toBe("");
-    expect(parseBooksStatus({ connected: true, operations_changed: "true" }).operations_changed).toBe(false);
-    expect(approveAgainLine(parseBooksStatus({ ...changed, connected: false }), "Zoho Books")).toBe("");
-    expect(approveAgainLine(null, "Zoho Books")).toBe("");
   });
 });

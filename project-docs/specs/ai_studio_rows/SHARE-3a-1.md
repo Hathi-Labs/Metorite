@@ -19,6 +19,7 @@ Gate: AGENT-SAFE
 **The rules after the review.**
 
 - **A repair pin is no share.** The owner never shared it, so it is in no list and in no sentence about a share. It still decides the version of that person. `private_copies` counts the people who use the app through a pin alone.
+- The card of a share (SHARE-3a-3a) is the one other reader. The owner types a name there, so it can name a person who holds only a pin. It then says `other`, with no version, and never `copy`.
 - The answer follows the sidebar and the open route. A tool run can differ, because `runnable_tool_files` lets a pin beat a wider install.
 - **The right to AI Studio.** `acb_auth.access.members_with_feature` reads it for the people of the page, in the same session. A person without it gets `can_use: false` and `hidden_reason: "no_studio"`, as the open route answers 403. The words say "Gus Guest has a share, but cannot open it without AI Studio."
 - ⚠️ This read is one statement after the installs, so the right can be newer by one statement. `not_checked` names the two counts with no such read: `people_more` and `private_copies`.

@@ -140,6 +140,9 @@ class ToolSpec:
 
 
 #: Deliberately EMPTY — see the module docstring. D52 retired the only entry.
+#: ⚠️ Before you add a ``read_only`` and ``open_world`` entry: the email assistant
+#: keeps such a tool, and its arguments leave the platform with no card. A mail of a
+#: stranger can steer them (``orchestrator/app_tools.py``, task 566).
 _TOOL_REGISTRY: dict[str, ToolSpec] = {}
 
 

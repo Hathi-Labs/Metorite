@@ -211,7 +211,7 @@ def _usage(db, org_id: str) -> list:
     with db.begin() as c:
         return list(c.execute(text(
             "SELECT request_id, task, unit, quantity, tier, billed_credits, "
-            "       refusal_reason, user_email, run_id "
+            "       refusal_reason, user_email, run_id, member_proven "
             "FROM usage_event WHERE organization_id = :o ORDER BY created_at"),
             {"o": org_id}))
 
@@ -303,6 +303,7 @@ class TestAnAbsorbedCard:
         assert Decimal(row.quantity) == 12
         assert row.refusal_reason is None
         assert row.user_email == org["owner"]
+        assert row.member_proven is True  # PLN-6a: the door refuses any other
         # No credit moved: no hold, no draw and no release. The org of the
         # step lives in `sandbox_step`, so no zero row reaches the ledger.
         assert _ledger(db, org["id"]) == []

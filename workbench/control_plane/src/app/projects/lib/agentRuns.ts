@@ -40,6 +40,7 @@ import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
 import type { HostSource } from "./agentPlace";
+import { STOPPED_COPY } from "./stoppedAgents";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -250,6 +251,8 @@ export interface AgentRun {
   ended_at?: string | null;
   external_link?: string | null;
   last_activity_at?: string | null;
+  /** The newest act of an AGENT. FORGE-10c: a new one tells that a stopped agent is back. */
+  last_agent_activity_at?: string | null;
   /**
    * The open elicitation, if any. ASSUMED key name: the spec says "the open
    * elicitation" and names no key, so both spellings are read.
@@ -871,6 +874,11 @@ export interface AgentPillFacts {
    * `ASK_AGAIN_TEXT`, neither "Needs you" nor "Waiting for <name>".
    */
   gone?: boolean;
+  /**
+   * FORGE-10c. The run panel read that the agent of this run stopped before it
+   * finished (`isStopped`). The open state of the run is then old.
+   */
+  stopped?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -934,6 +942,8 @@ export function agentPillText(
   facts: AgentPillFacts = {},
 ): AgentPillText {
   const client = clientName(facts.clientVia);
+  // Before the note: the last words of a stopped agent say that it works.
+  if (facts.stopped === true) return { text: `${client} stopped`, title: STOPPED_COPY.one(client) };
   const member = firstName(facts.memberEmail, facts.labels);
   const answer = pillText(state, facts, client, member);
   // The agent's newest line is the better hover than a sentence about the

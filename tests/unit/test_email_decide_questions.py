@@ -45,6 +45,8 @@ from gateway.routes.email.automation import replyzero as rz
 from gateway.routes.email.automation import rules as rules_mod
 from gateway.routes.email.automation import senders as snd
 
+from tests.unit._cold_gate import cold_gate
+
 ORG = "11111111-1111-1111-1111-111111111111"
 ACC = "acc-questions-1"
 MID = "msg-777"
@@ -1069,7 +1071,7 @@ async def test_the_cold_gate_passes_its_message_id(monkeypatch, tenant) -> None:
     db = AsyncMock()
     db.execute.return_value = MagicMock(fetchone=MagicMock(return_value=None))
     with structlog.testing.capture_logs() as caps:
-        await snd._maybe_block_cold(db, object(), ACC, "msg-5", "pm-5", EMAIL, "LABEL")
+        await cold_gate(db, object(), ACC, "msg-5", "pm-5", EMAIL, "LABEL")
     assert len(fake.calls) == 1
     assert _records(caps, "decide.shadow")[0]["message_id"] == "msg-5"
 

@@ -10,6 +10,7 @@ that a manifest alone can show. ``draftProblems.test.ts`` reads the same table.
 from __future__ import annotations
 
 import ast
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,10 +28,17 @@ from acb_common.studio_fields import (
 from acb_common.studio_manifest import validate_manifest
 from acb_common.studio_rules import parse_rules
 from acb_common.studio_sensitivity import (
+    MORE_ROLES,
+    NO_ROLE_LOSES,
     LevelObject,
+    closed_objects,
     field_reads,
     level_problems,
+    levels_over,
     package_levels,
+    raw_chat_opened,
+    raw_levels,
+    raw_more_roles,
     raw_readers,
     with_levels,
 )
@@ -49,7 +57,8 @@ def _field(key: str, level: str | None = None, kind: str = "number", **more: Any
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_a2_refuses_each_case_of_the_shared_table(case: dict[str, Any]) -> None:
-    found = validate_manifest({**HEAD, **{k: case[k] for k in ("objects", "actions", "views") if k in case}})
+    keys = ("objects", "actions", "views", "exports")
+    found = validate_manifest({**HEAD, **{k: case[k] for k in keys if k in case}})
     assert sorted({e.path for e in found}) == case["at"], [e.message for e in found]
     assert all(len(e.message.split()) <= 25 and not e.message.endswith("...") for e in found)
 
@@ -153,18 +162,27 @@ def test_the_mark_is_found_at_each_depth_and_no_other_text_is_one() -> None:
         assert sa.holds_mark(sent), sent
     for sent in (None, 1, "", "restricted", f"see {sa.MARK}", [], {sa.MARK: 1}):
         assert not sa.holds_mark(sent), sent
+    # Task 6776. A loop, so a very deep value gives an answer and no error.
+    for leaf, found in ((sa.MARK, True), ("x", False)):
+        deep: object = leaf
+        for n in range(20_000):
+            deep = [deep] if n % 2 else {"k": deep}
+        assert sa.holds_mark(deep) is found
 
 
 #: SHARE-2c. Each call that builds a viewer, by file and function, with the surface that it names.
 #: ⚠️ A new row is a new reader of values. Name its surface, or `none` for no sensitive value.
 GATEWAY = "apps/services/gateway/gateway"
 VIEWERS: dict[tuple[str, str], list[str]] = {
+    ("package_host/role_facts.py", "role_rights"): ["none"],
+    ("package_host/share_check.py", "_roles"): ["none"],
     ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
     ("routes/crm/form_module.py", ""): ["none"],
     ("routes/crm/own_modules.py", "_viewer"): ["none"],
     ("routes/crm/products.py", "_viewer"): ["none"],
     ("routes/studio/csv_import.py", "_run_chunk"): ["SURFACE_APP"],
     ("studio/data_publish.py", "finish"): ["none"],
+    ("studio/data_restore.py", "follow_ledgers"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
     ("routes/studio/invoke.py", "_check"): ["none"],
@@ -181,18 +199,26 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "workflow_titles"): ["none"],
     ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
+    ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
+    ("routes/workflows/record_values.py", "RecordValues"): ["none"],
+    ("routes/workflows/record_values.py", "open_source"): ["none"],
     ("studio/graph_records.py", "open_records"): ["none"],
+    ("studio/late_records.py", "_read_store"): ["none"],
+    ("studio/late_records.py", "_running_apps"): ["none"],
     ("studio/objects_store.py", ""): ["SURFACE_EXPORT"],
     ("studio/objects_store.py", "_check_cross_relations"): ["none"],
     ("studio/objects_store.py", "reader_hidden_keys"): ["SURFACE_EXPORT"],
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
-    ("packages/acb_common/acb_common/studio_sensitivity.py", "readers"): ["SURFACE_APP"],
+    ("packages/acb_common/acb_common/studio_sensitivity.py", "_needs"): ["surface"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.
-APP_PLACES = {("packages/acb_common/acb_common/studio_sensitivity.py", "readers"),  # it reads no record
-              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk")}
+APP_PLACES = {*(("packages/acb_common/acb_common/studio_sensitivity.py", f)  # they read no record
+                for f in ("readers", "reach", "more_roles", "raw_readers")),
+              ("routes/studio/invoke.py", "invoke_action"), ("routes/studio/csv_import.py", "_run_chunk"),
+              # SHARE-1f-2: it answers NAMES of keys for the screens of the app. It reads no record.
+              ("studio/objects_store.py", "unread_keys")}
 #: A call that builds a viewer, and the place of its positional surface.
 _BUILDERS = {"Viewer": 3, "_row_viewer": 3, "row_viewer": None}
 
@@ -306,7 +332,20 @@ def test_one_place_of_the_store_decides_the_right(call: str) -> None:
         bare = [ast.unparse(n) for _, n in found if "sensitive" not in {k.arg for k in n.keywords}]
         assert len(bare) == (2 if call == "scope_for" else 0), bare
     if call == "_View":
-        assert len(found) == 2, "`_build_view` and `_Held.view` build a view"
+        assert len(found) == 3, "`_build_view`, `_Held.view` and `unread_keys` build a view"
+
+
+def test_the_unread_keys_read_no_value() -> None:
+    """R7. SHARE-1f-2. `unread_keys` names the surface `app` with no proof of the BFF. So it takes no
+    session, and its answer is the set of names. Only the package read of a viewer calls it."""
+    fn = next(n for n in ast.parse(Path(store.__file__).read_text(encoding="utf-8")).body
+              if getattr(n, "name", "") == "unread_keys")
+    assert isinstance(fn, ast.FunctionDef) and ast.unparse(fn.returns) == "frozenset[str]"
+    assert [a.arg for a in fn.args.args] == ["obj", "scope", "rows", "sources"]
+    root = Path(store.__file__).parents[1]
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*.py")
+            if "unread_keys(" in p.read_text(encoding="utf-8")} == {
+        "studio/objects_store.py", "package_host/viewer.py"}
 
 
 def _pay(a: str | None, total: str | None = None, **more: Any) -> LevelObject:
@@ -471,8 +510,16 @@ def test_a_field_opens_with_no_new_reveal_too() -> None:
     assert shows(_doc([_hr("iban")]), opens) == [every]
     assert shows(_doc([_hr("iban", hide=("iban",))]), _doc([_hr("iban")])) == [role]  # (b)
     assert shows(closed, _doc([_hr("iban", hide=("iban",))])) == []
-    # Who had the right as a member of an open app gets nothing new.
-    assert shows(opens, _doc([_hr("iban")])) == shows(opens, opens) == []
+    # Who had the right as a member of an open app gets nothing new in the app. The AI chat of an open object
+    # gives no sensitive value, so there it is new (task 6886). A right that is new in both gets one line.
+    chat = "Shows the field `pay.iban` in the AI chat of the role `hr`."
+    assert shows(opens, _doc([_hr("iban")])) == [chat] and shows(opens, opens) == []
+    assert shows(closed, _doc([_hr("iban")])) == [role]
+    # A restricted value goes to no chat, so a lower level opens it there. An open object holds no restricted one.
+    top = _doc([_hr("iban")], "restricted")
+    assert shows(opens, top) == [] and shows(top, _doc([_hr("iban")])) == [chat]
+    # The consent that the member agreed to does not change, so no install asks again by itself.
+    assert "AI chat" not in str(consent(_doc([_hr("iban")])))
     # A `reveal` of a normal field is no right to a sensitive one.
     assert shows(closed, _doc([_hr("note")])) == [] and raw_readers(_doc([_hr("note")])) == []
     # The manifest leaves the level out, and the stored one says it.
@@ -496,6 +543,128 @@ def test_a_field_opens_with_no_new_reveal_too() -> None:
 def test_the_readers_of_the_shared_table(case: dict[str, Any]) -> None:
     """The twin of ``readersOf``. ``test_studio_readers_r8.py`` proves that ``readers`` equals the door."""
     assert [list(x) for x in raw_readers(case)] == case["readers"]
+    old = {"objects": case["before"]} if "before" in case else None
+    assert sorted(list(x) for x in raw_more_roles(old, case)) == case["more"]
+    assert raw_more_roles(case, case) == set()
+    # Mutations: ``SURFACE_APP`` in ``chat_opened``, or no ``both`` -> red.
+    assert [list(x) for x in raw_chat_opened(old, case)] == case["chat"]
+    assert raw_chat_opened(case, case) == [] and raw_chat_opened(None, case) == []
+
+
+def test_the_shared_table_holds_a_right_of_the_chat_alone() -> None:
+    found = [row for case in READERS for row in case["chat"]]
+    assert sum(r[1] == "+" for r in found) >= 2 and sum(r[1] != "+" for r in found) >= 4
+
+
+def _pair(*extra: Any, a: str = "hr", b: str = "boss", total_to: str = "hr") -> dict[str, Any]:
+    """``total`` adds ``a`` and ``b``. One role reads each input, and only two roles together read ``total``."""
+    rule = {"name": "t", "kind": "formula", "target": "total", "rounding": "half_up",
+            "expr": {"fn": "add", "args": [{"ref": "a"}, {"ref": "b"}]}}
+    shown = {r: [k for k, to in (("a", a), ("b", b), ("total", total_to)) if to == r] for r in ("hr", "boss")}
+    fields = [{"key": k, "label": k.title(), "type": "number", **({} if k == "total" else {"sensitivity": "personal"})}
+              for k in ("a", "b", "total")]
+    return {**HEAD, "roles": ["hr", "boss", "lead"], "objects": [{
+        "name": "pay", "label": "Pay slip", "fields": fields, "rules": [rule],
+        "access": [_hr(*keys, role=r) for r, keys in shown.items()] + list(extra)}]}
+
+
+def test_a_card_says_that_two_roles_together_read_more() -> None:
+    """SHARE-2c-2c. Mutations: drop the line from ``widens`` or from the outline, count one role, or show it
+    for an equal app -> red."""
+    from acb_skills import studio_publish_card as card
+    from acb_skills.studio_tools import outline_text
+
+    assert validate_manifest(_pair()) == []
+    none, both = _pair(total_to="nobody"), _pair()
+    assert MORE_ROLES == "A member with more than one role can read more."
+    for old, new, says in ((None, both, True), (none, both, True), (both, both, False), (both, none, False),
+                           (None, none, False), (None, _pair(b="hr"), False),  # hr alone reads it
+                           # Another role gets the second input, so another pair of roles reads the field.
+                           (both, _pair(_hr("b", role="lead")), True)):
+        assert (MORE_ROLES in widens(old, new)) is says, (old, new)
+        assert not any("pay.total" in x for x in widens(old, new) if x.startswith("Shows")) or not says
+    one = _pair()
+    del one["objects"][0]["access"][1]
+    assert raw_more_roles(None, one) == set()  # one role
+    data = card.publish_card_data(none, both, {}, {}, version=2, replaces=1)
+    [access] = [g for g in data["groups"] if g["id"] == "access"]
+    assert "A member with more than one role can read more" in [r["text"] for r in access["rows"]]
+    assert MORE_ROLES in outline_text(both).splitlines() and MORE_ROLES not in outline_text(none)
+
+
+def _opened_then_closed() -> tuple[dict[str, Any], dict[str, Any]]:
+    """An open list with a private number, and the same list with an ``access``."""
+    return _doc(None), _doc([_hr("iban")])
+
+
+def test_a_card_says_who_loses_the_records_when_an_open_object_closes() -> None:
+    """SHARE-2c-2c. Mutations: drop the rows from ``groups_of``, say it for an app with no level, or for an
+    object that was closed before -> red."""
+    from acb_skills import studio_publish_card as card
+    from acb_skills.studio_tools import plan_card_text
+
+    opened, closed = _opened_then_closed()
+    assert NO_ROLE_LOSES == "a person with no role for it no longer sees its records"
+    assert closed_objects(opened, closed) == ["pay"]
+    plain = (_doc(None, None), _doc([_hr()], None))
+    for old, new in ((closed, opened), (closed, closed), (opened, opened), (None, closed), plain):
+        assert closed_objects(old, new) == []
+        assert NO_ROLE_LOSES not in json.dumps(card.groups_of(old, new, {}, {}, first=old is None))
+    # The level comes from the store too.
+    assert closed_objects(with_levels(plain[0], {"pay": {"iban": "personal"}}), plain[1]) == ["pay"]
+    data = card.publish_card_data(plain[0], plain[1], {}, {}, version=2, replaces=1,
+                                  levels={"pay": {"iban": "personal"}})
+    [rows] = [g["rows"] for g in data["groups"] if g["id"] == "data"]
+    assert rows[0]["text"] == f"Pay slip: {NO_ROLE_LOSES}" and rows[0]["reach"] is True
+    assert f"«pay»: {NO_ROLE_LOSES}." in plan_card_text(closed, closes=["pay"]).splitlines()
+    assert NO_ROLE_LOSES not in plan_card_text(closed)
+    # A loss asks for no new consent.
+    assert not any("no longer" in x for x in widens(opened, closed))
+
+
+def _valid_manifests() -> list[dict[str, Any]]:
+    """The apps of the gallery, the shared tables, and the apps of this file."""
+    found = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(
+        (ROOT / "packages/acb_common/acb_common/studio_templates").rglob("*.json"))]
+    found = [m for m in found if isinstance(m, dict) and "objects" in m]
+    found += [{**HEAD, "roles": ["hr", "boss"], "objects": c["objects"]} for c in READERS]
+    found += [_pair(), _doc(None), _doc([_hr("iban")]), _opens("restricted", "iban"), _opens("personal")]
+    return [m for m in found if validate_manifest(m) == []]
+
+
+def test_an_equal_version_asks_for_nothing_whatever_level_is_stored() -> None:
+    """SHARE-2c-2c (a). The stored levels, and the levels of the versions, on both sides. Mutations: give
+    ``levels_over`` no levels of the version before, or no rules of it -> red."""
+    found = _valid_manifests()
+    assert len(found) > 25 and sum(bool(raw_more_roles(None, m)) for m in found) > 2
+    for m in found:
+        with_rules = copy.deepcopy(m)
+        for o in m["objects"]:
+            o["rules"] = [r for r in o.get("rules", []) if r["kind"] not in ("formula", "rollup", "lookup")]
+        for version in (with_rules, m):
+            stored = levels_over([with_rules, version])
+            assert stored == raw_levels(with_rules)  # the level of a dropped rule stays
+            assert widens(version, version, stored, stored) == []
+            assert widens(version, version, levels_over([with_rules, version, version]), stored) == []
+
+
+def test_the_levels_of_the_versions_go_one_on_top_of_the_other() -> None:
+    def one(level: str | None, *keys: str) -> dict[str, Any]:
+        return {"objects": [{"name": "pay", "fields": [
+            {"key": k, "type": "text", **({"sensitivity": level} if level else {})} for k in keys]}]}
+    assert levels_over([]) == {}
+    assert levels_over([one("restricted", "iban"), one(None, "iban")]) == {"pay": {"iban": "restricted"}}
+    assert levels_over([one("restricted", "iban"), one("personal", "iban")]) == {"pay": {"iban": "personal"}}
+    # A version that drops a rule and raises an input: the target still holds the values of the rule.
+    rule = {"name": "t", "kind": "formula", "target": "total", "expr": ADD, "rounding": "half_up"}
+    raised, before = one("personal", "a"), one(None, "a", "b", "total")
+    raised["objects"][0]["fields"] += one(None, "b", "total")["objects"][0]["fields"]
+    before["objects"][0]["rules"] = [rule]
+    assert levels_over([before, raised]) == {"pay": {"a": "personal", "b": "normal", "total": "personal"}}
+    assert levels_over([raised]) == {"pay": {"a": "personal", "b": "normal", "total": "normal"}}
+    # A field that leaves keeps its level, and a version of another shape changes nothing.
+    assert levels_over([one("personal", "iban"), one(None, "note"), 3, None, one(None, "iban")]) == {
+        "pay": {"iban": "personal", "note": "normal"}}
 
 
 def test_a_computed_field_opens_when_the_hide_of_its_input_goes() -> None:
@@ -542,6 +711,10 @@ def test_the_plan_names_every_member_and_a_stored_level() -> None:
     left_out = _doc([_hr("iban", "note")], None)
     assert "sensitive field" not in outline_text(left_out)
     assert "(1): hr reads pay.iban" in outline_text(left_out, levels={"pay": {"iban": "restricted"}})
+    # Task 6886. The AI chat reads no restricted value, and no sensitive value of an open object.
+    chat = "Whose AI chat reads it too"
+    assert chat not in outline_text(left_out, levels={"pay": {"iban": "restricted"}}) + outline_text(_doc(None))
+    assert f"{chat} (1): hr reads pay.iban" in outline_text(_doc([_hr("iban")]))
 
 
 async def test_the_chat_cards_take_the_stored_levels_of_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -585,19 +758,78 @@ async def test_the_plan_reads_the_levels_of_the_app_each_time(monkeypatch: pytes
             "objects": [{"name": "pay", "fields": [{"key": "iban", "sensitivity": "personal"}]}]})
     monkeypatch.setattr(st, "_pkg_get", read)
     doc = _doc(None, None)
-    levels = await st._app_levels(pid, doc)
+    levels, closes = await st._plan_app(pid, doc)
+    assert closes == []
     assert "(1): every member reads pay.iban" in st.outline_text(doc, levels=levels)
     assert asked == [f"{st.PACKAGES_PATH}/{pid}"]
-    assert await st._app_levels(None, doc) == {}  # a new app
+    monkeypatch.setattr(st, "_bound_package", lambda: ("", "", None))
+    assert await st._plan_app(None, doc) == ({}, [])  # a new app
     rows += [3, {"id": "x", "manifest_id": "other"}, {"id": pid, "manifest_id": doc["id"]}]
-    assert await st._app_levels(None, doc) == levels == {"pay": {"iban": "personal"}}
+    assert (await st._plan_app(None, doc))[0] == levels == {"pay": {"iban": "personal"}}
     for fault in (404, 503):
         for at in (pid, None):
             if fault == 404:
-                assert await st._app_levels(at, doc) == {}
+                assert await st._plan_app(at, doc) == ({}, [])
                 continue
             with pytest.raises(st._Refused):
-                await st._app_levels(at, doc)
+                await st._plan_app(at, doc)
+
+
+async def test_the_plan_card_reads_the_app_of_the_chat_and_never_guesses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SHARE-2c-2c (d). A manifest id is not unique. Mutations: read the first app of the list, or ask the list
+    before the app of the chat -> red."""
+    from acb_skills import studio_tools as st
+    doc = _doc(None, None)
+    first, mine, other = (f"00000000-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+    apps = {first: (doc["id"], "note"), mine: (doc["id"], "iban"), other: ("other", "a")}
+    bound, fault = mine, 200
+
+    async def read(path: str) -> Any:
+        if path == st.PACKAGES_PATH:
+            return st._Reply(200, {"packages": [{"id": p, "manifest_id": m} for p, (m, _k) in apps.items()]})
+        mid, key = apps[path.rpartition("/")[2]]
+        return st._Reply(fault, {"package": {"manifest": {"id": mid}}, "objects": [
+            {"name": "pay", "fields": [{"key": key, "sensitivity": "personal"}]}]})
+    monkeypatch.setattr(st, "_pkg_get", read)
+    monkeypatch.setattr(st, "_bound_package", lambda: (bound, "", None))
+    assert (await st._plan_app(None, doc))[0] == {"pay": {"iban": "personal"}}
+    assert (await st._plan_app(first, doc))[0] == {"pay": {"note": "personal"}}  # the caller names the app
+    for at in ("", other):  # no app of the chat, or the chat of another app
+        bound = at
+        with pytest.raises(st._Refused, match="more than one app"):
+            await st._plan_app(None, doc)
+        assert await st._app_of_plan(None, doc) == (None, False, None)
+    del apps[first]
+    assert (await st._plan_app(None, doc))[0] == {"pay": {"iban": "personal"}}
+    bound, fault = mine, 503
+    with pytest.raises(st._Refused, match="could not read"):
+        await st._plan_app(None, doc)
+    assert "ask the member" in st._PLAN_TWO_APPS.lower() and "package_id" in st._PLAN_TWO_APPS
+
+
+async def test_the_plan_card_names_the_live_object_that_it_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The DRAFT can be closed already, so the plan reads the live version. Mutations: compare with the draft,
+    read no live version, or go on after a failed read -> red."""
+    from acb_skills import studio_tools as st
+    opened, closed = _opened_then_closed()
+    live, answer, asked = 3, 200, []
+
+    async def read(path: str) -> Any:
+        asked.append(path)
+        if "/versions/" in path:
+            return st._Reply(answer, {"version": {"manifest": opened}})
+        return st._Reply(200, {"package": {"manifest": closed, "live_version": live}, "objects": [
+            {"name": "pay", "fields": [{"key": "iban", "sensitivity": "personal"}]}]})
+    monkeypatch.setattr(st, "_pkg_get", read)
+    assert (await st._plan_app("p", closed))[1] == ["pay"]
+    assert asked[-1].endswith("/p/versions/3")
+    asked.clear()
+    assert (await st._plan_app("p", opened))[1] == [] and len(asked) == 1  # the plan closes nothing
+    answer = 503
+    with pytest.raises(st._Refused):
+        await st._plan_app("p", closed)
+    live = None  # no version is live, so nobody loses a record
+    assert (await st._plan_app("p", closed))[1] == []
 
 
 def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
@@ -616,6 +848,15 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
     every = _opened({"revealed": [["pay", "*", "iban"]]})["opened"]
     assert every[0].startswith("Every member who reaches the app reads")
     assert "hr" in said and "went from" in said and _opened({"revealed": [3, ["a"]], "lowered": 3}) == {}
+    # Task 6886. The AI chat too.
+    assert "chat_readers" not in none and "chat_readers" not in packages._sync_audit(1, one)
+    chat = SyncResult(chat_readers=(("pay", "hr", "iban"), ("pay", "+", "total")))
+    out = packages._sync_out(chat)
+    assert out["chat_readers"] == [["pay", "hr", "iban"], ["pay", "+", "total"]] and "revealed" not in out
+    assert packages._sync_audit(1, chat)["chat_readers"] == ["pay.hr.iban", "pay.+.total"]
+    assert _opened(out)["opened"] == [
+        "Role «hr» reads «pay».«iban» in the AI chat now.",
+        "A member with more than one role reads «pay».«total» in the AI chat now."]
 
 
 def test_the_consent_lists_a_sensitive_field() -> None:
@@ -658,3 +899,22 @@ def test_the_package_read_gives_the_level_of_a_sensitive_field_only() -> None:
     a, b, c = _object_out(obj)["fields"]
     assert (a["sensitivity"], c["sensitivity"]) == ("personal", "restricted")
     assert list(a) == [*b, "sensitivity"]
+
+
+def test_the_package_read_says_which_field_the_store_fills() -> None:
+    """BRAIN-5d-2: the editor of a workflow offers no value for such a field. Each other
+    field keeps the answer of before.
+
+    Mutation: drop ``fill`` from ``_object_out``."""
+    from datetime import UTC, datetime
+
+    from acb_common.studio_fields import FieldSpec
+    from gateway.routes.studio.packages import _object_out
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    obj = store.StudioObject("o", "p", "note", None, "a@b.test", now, now,
+                             (FieldSpec(key="at", type="datetime", fill="created"),
+                              FieldSpec(key="due", type="datetime")))
+    at, due = _object_out(obj)["fields"]
+    assert at["fill"] == "created"
+    assert list(at) == [*due, "fill"]

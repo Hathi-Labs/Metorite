@@ -747,6 +747,27 @@ def box(world, console_db, monkeypatch):
     return SimpleNamespace(org=org, run=run, dep=dep, label=label, db=console_db)
 
 
+@_DB_GATE
+@_CC_GATE
+def test_the_report_counts_the_free_seats_of_the_tier_that_a_sign_in_takes(world, box) -> None:
+    """A Pro member is seated. A person invited to a full Pro pool waits, also
+    when Core has free seats (PLN-2)."""
+    from customer_console import store
+
+    held, late = world.person("active"), world.person("invited")
+    slug = box.org(world.org_a, seats=5, members={held: "active", late: "invited"})
+    with box.db.begin() as c:
+        oid = c.execute(text("SELECT id FROM organization WHERE slug = :s"),
+                        {"s": slug}).scalar_one()
+        store.grant_seats(c, org_id=oid, plan_slug="pro", quantity=1)
+        store.try_assign_seat(c, org_id=oid, plan_slug="pro",
+                              identity_id=store.ensure_identity(c, email=held))
+        c.execute(text("UPDATE org_membership SET seat_tier = 'pro' WHERE user_identity_id = :i"),
+                  {"i": store.ensure_identity(c, email=late)})
+    waits = [x for x in box.run() if x.startswith("WAITS") and (held in x or late in x)]
+    assert waits == [f"WAITS org={SLUG_A} member={late} tier=pro unseated=1 free_seats=0"]
+
+
 def _counts(engine, tables: tuple[str, ...]) -> list[tuple]:
     """A digest of each table, so a changed value counts as a write too."""
     with engine.connect() as c:
@@ -775,7 +796,7 @@ def test_the_report_lists_each_kind_and_writes_nothing(world, box) -> None:
 
     # Three people have no seat and one seat is free, so each one is listed.
     for who in (w1, w2, invited):
-        assert f"WAITS org={SLUG_A} member={who} unseated=3 free_seats=1" in lines
+        assert f"WAITS org={SLUG_A} member={who} tier=core unseated=3 free_seats=1" in lines
     assert not any(seated in line or gone in line for line in lines)
     assert f"NOT-LISTED org={SLUG_A} member={unlisted}" in lines
     assert any(line.startswith(f"ORG-REFUSED org={SLUG_B}") and "state=deleted" in line
@@ -850,7 +871,7 @@ def test_the_report_agrees_with_the_real_resolve(world, box, monkeypatch) -> Non
     assert err.value.status_code == 409
     after = box.run()
     assert [x for x in after if x.startswith("WAITS")] == [
-        f"WAITS org={SLUG_A} member={b} unseated=1 free_seats=0"]
+        f"WAITS org={SLUG_A} member={b} tier=core unseated=1 free_seats=0"]
 
 
 @_DB_GATE

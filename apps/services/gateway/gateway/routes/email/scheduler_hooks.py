@@ -386,6 +386,7 @@ def register_email_post_sync_hooks() -> None:
         _maybe_send_follow_up_reminders,
     )
     from gateway.routes.email.automation.insights_job import extract_insights
+    from gateway.routes.email.automation.label_sweep import push_again
     from gateway.routes.email.digest import _maybe_send_digest
     from gateway.routes.email.transport.attachment_texts import queue_new_mail
     from gateway.routes.email.transport.imap_inline_files import fill_old_mail
@@ -401,6 +402,9 @@ def register_email_post_sync_hooks() -> None:
         # Follow-up reminders return a small stats dict; the scheduler runs it
         # fire-and-forget, so drop the return to match the hook's () -> None shape.
         await _maybe_send_follow_up_reminders(account_id)
+        # Task 6501: after the scan and its heal of held threads, so the labels
+        # in the app are settled. It reads nothing with its flag off.
+        await push_again(account_id)
 
     # H-152: the three hooks that call a model run as the mailbox owner.
     # `process_new_mail` carries its own decorator, because the manual-sync

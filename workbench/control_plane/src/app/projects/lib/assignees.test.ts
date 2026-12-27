@@ -232,7 +232,11 @@ describe("pickerGroups in a members-only project", () => {
 
   it("names the people who came in, once each, on the toast", () => {
     const one = { grant_id: "g", subject: "bo@x.io", project_id: "p" };
-    expect(assignedReceipt([one, one])).toBe("Assigned, and added bo@x.io to the project");
+    const named = { ...one, name: "Bo Rao" };
+    expect(assignedReceipt([named, named])).toBe("Assigned, and added Bo Rao to the project");
+    // No name, or an address that poses as one: the left half, never the address.
+    expect(assignedReceipt([one])).toBe("Assigned, and added bo to the project");
+    expect(assignedReceipt([{ ...one, name: "bo@x.io" }])).not.toContain("@");
     expect(assignedReceipt([])).toBe("Assignees changed");
   });
 });

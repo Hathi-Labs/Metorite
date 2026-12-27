@@ -259,12 +259,12 @@ describe("mapView: chart and stat read through the aggregate op", () => {
 describe("mapView: form and detail", () => {
   it("gives the form its fields without a computed one, and its declared submit action", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit", submit: "create_visit" }), ctx());
-    expect(m).toMatchObject({ kind: "form", action: "create_visit", view: "f", title: "New Visit" });
+    expect(m).toMatchObject({ kind: "form", action: "create_visit", object: "visit", view: "f", title: "New Visit" });
   });
 
   it("gives a form with no submit the typed create verb", () => {
     const m = mapView(view({ id: "f", block: "form", object: "visit" }), ctx());
-    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", view: "f" });
+    expect(m).toMatchObject({ kind: "form", action: "object:visit.create", object: "visit", view: "f" });
   });
 
   // STU-E3-2a fix. The verb map takes the FIRST plain create, so the typed verb would name

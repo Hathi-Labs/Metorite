@@ -76,11 +76,11 @@ TOKEN = "test-operator-token"
 INTERNAL = "test-internal-token"
 OP = {"Authorization": f"Bearer {TOKEN}"}
 
-#: The four tables no organization-key route may write (§9.3(4)). Named once:
+#: The five tables no organization-key route may write (§9.3(4)). Named once:
 #: the transitive fence, the create-order snapshot and the equivalence fence
 #: all read this, so widening the class is one edit and not three.
 ENTITLEMENT_TABLES = ("org_subscription", "seat_grant", "seat_assignment",
-                      "credit_ledger")
+                      "credit_ledger", "seat_tier_change")
 
 #: THE carve-out, written as a `(route function, callee)` PAIR — never a
 #: sentence like "redeem may write seats", which is a general licence. Every
@@ -394,7 +394,7 @@ def _rows(db, table: str, org_id: str) -> list[dict]:
 
 
 def _snapshot(db, org_id: str) -> dict[str, int]:
-    """Row counts for the four tables a checkout must not touch."""
+    """Row counts for the entitlement tables a checkout must not touch."""
     with db.begin() as c:
         return {
             table: int(c.execute(
@@ -1027,8 +1027,15 @@ class TestNoOrgKeyRouteWritesAnEntitlement:
         assert "chat_completions" in _org_key_routes()
         # The streamed path reaches the SAME writer, through the generator.
         # Two draws would mean two places to forget a gate.
-        assert "main._streamed_completion" in edges["main.chat_completions"]
-        assert "main._record_completion" in edges["main._streamed_completion"]
+        #
+        # Task 3638 gave a stream two exits: the body, and the settle of a body
+        # that never started. Both hops are named, and both meter through the
+        # ONE `_meter_stream`.
+        assert "main._stream_response" in edges["main.chat_completions"]
+        for settle in ("main._streamed_completion", "main._settle_unstarted_stream"):
+            assert settle in edges["main._stream_response"]
+            assert "main._meter_stream" in edges[settle]
+        assert "main._record_completion" in edges["main._meter_stream"]
         # H-46's transcribe door, on the SAME writer. A dead exemption is one
         # nobody notices has stopped being true, so the second entry carries
         # the same proof as the first.

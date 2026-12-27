@@ -348,9 +348,17 @@ export function capabilityLabel(capability: string): string {
   const [domain, , ...rest] = capability.split(":");
   const slug = rest.join(":");
   if (!slug) return capability;
+  // A role grants the whole family, so the server names it with a star.
+  if (slug === "*") return domain === "agents" ? "All agents" : "All connected apps";
   const pretty = slug
     .split("-")
     .map((w) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
     .join(" ");
   return domain === "agents" ? `${pretty} (agent)` : pretty;
+}
+
+/** The people that lack a capability, as a short list: at most five names. */
+export function shortNames(emails: readonly string[], most = 5): string {
+  const names = emails.slice(0, most).map((m) => m.split("@")[0]).join(", ");
+  return emails.length > most ? `${names} +${emails.length - most} more` : names;
 }

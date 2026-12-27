@@ -11,6 +11,10 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  *      closes, the tour runs to the end, and End ends it. A reload starts
  *      nothing.
  *   c. A founder who presses "Explore on my own first" gets no tour.
+ *   e. Where the first visit has ONE dialog (OB-4), a founder and an invited
+ *      member press "Show me around" beside "Skip for now" (GD-5b). The dialog
+ *      stores the skip, and the tour runs.
+ *   f. The tour runs from the Help group and from the chat (GD-5b).
  *   d. With `guide` false, or not in the answer, no entry shows, and
  *      `?guide=home.tour` starts nothing.
  *
@@ -59,11 +63,13 @@ interface Store {
 
 async function stub(
   page: Page,
-  opts: { me?: unknown; guide?: boolean | "missing"; neverAsked?: boolean; setup?: "open" | "done" } = {},
+  opts: { me?: unknown; guide?: boolean | "missing"; neverAsked?: boolean; setup?: "open" | "done"; greeted?: boolean } = {},
 ): Promise<Store> {
   const store: Store = { puts: [] };
   // `neverAsked`: the server holds no answer, so the welcome picker opens.
   let layout: Record<string, unknown> = { ...SKIPPED, ...(opts.neverAsked ? { answered: null } : {}) };
+  // `greeted: false`: a new member. The landing then waits for the chat list before it decides.
+  if (opts.greeted === false) layout = { ...layout, buddy_hello_at: null };
   const guide = opts.guide ?? true;
   // `setup`: the Get started card is on, with this status for its one step.
   if (opts.setup) await page.addInitScript(() => localStorage.setItem("cc-get-started-card", "1"));
@@ -278,6 +284,135 @@ for (const [name, setup] of [["is off", undefined], ["says You're set up", "done
   });
 }
 
+test("a setup list that arrives while stop 4 is up adds its line, and leaves the first sentence alone", async ({ page }) => {
+  await stub(page, { setup: "open" });
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/shell/setup", async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await toStop4(page);
+  await expect(live(page)).toHaveText("Your day starts here.");
+  // Not atomic, and the first sentence keeps its own node: a screen reader reads only the new one.
+  await expect(live(page)).toHaveAttribute("aria-atomic", "false");
+  const first = (await live(page).locator("span").first().elementHandle())!;
+  release();
+  await expect(card(page)).toContainText(`Your day starts here. ${STEPS_LINE}`);
+  await expect(live(page)).toHaveText(`Your day starts here. ${STEPS_LINE}`);
+  expect(await first.evaluate((el) => el.isConnected && el.textContent)).toBe("Your day starts here.");
+});
+
+// ── GD-5b: the one welcome dialog of OB-4 ───────────────────────────────────
+
+const oneDialog = (page: Page) => page.getByRole("dialog", { name: "Welcome to Acme" });
+
+for (const [who, me, address] of [
+  ["a founder", FOUNDER, "/?welcome=new-org"],
+  ["an invited member", MEMBER, "/"],
+] as const) {
+  test(`${who}: Show me around in the one dialog stores the skip, and the tour runs to the end`, async ({ page }) => {
+    const store = await stub(page, { me, neverAsked: true, setup: "open" });
+    await page.goto(address);
+    await expect(oneDialog(page).getByRole("button", { name: "Skip for now" })).toBeVisible();
+    // The dialog holds the tour back until the member asks for it.
+    await expect(card(page)).toHaveCount(0);
+    await oneDialog(page).getByRole("button", { name: "Show me around" }).click();
+    await expect(page.getByRole("dialog", { name: /^Welcome to/ })).toHaveCount(0, { timeout: 1_000 });
+    await expect(page).toHaveURL(/localhost:\d+\/$/);
+    await nextTo5(page, 1);
+    await card(page).getByRole("button", { name: "Done" }).click();
+    await expect(card(page)).toHaveCount(0);
+    expect(tourPuts(store)).toHaveLength(1);
+    const layouts = store.puts.filter((p) => "answered" in p);
+    expect(layouts).toHaveLength(1);
+    expect(layouts[0]).toMatchObject({ answered: "skipped", preset: null });
+    // The two writes keep each other: nothing asks again, and nothing starts again.
+    await page.reload();
+    await expect(page.getByTestId("get-started")).toBeVisible();
+    await page.waitForTimeout(800);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(card(page)).toHaveCount(0);
+  });
+}
+
+test("the one dialog on a deep link: Show me around goes to / and stop 4 rings My Day", async ({ page }) => {
+  const store = await stub(page, { neverAsked: true, setup: "open" });
+  await page.goto("/projects");
+  await oneDialog(page).getByRole("button", { name: "Show me around" }).click();
+  await expect(page).toHaveURL(/localhost:\d+\/$/);
+  await expect(card(page)).toContainText("1 of 5");
+  for (const stop of ["2 of 5", "3 of 5", "4 of 5"]) {
+    await card(page).getByRole("button", { name: "Next" }).click();
+    await expect(card(page)).toContainText(stop);
+  }
+  await expect(card(page)).not.toContainText("can't point");
+  await expect(ring(page)).toBeVisible();
+  expect(store.puts.filter((p) => "answered" in p)).toHaveLength(1);
+});
+
+test("the one dialog has no Show me around with the guide off, nor when a member changes the layout", async ({ page }) => {
+  await stub(page, { neverAsked: true, setup: "open", guide: false });
+  await page.goto("/");
+  await expect(oneDialog(page).getByRole("button", { name: "Skip for now" })).toBeVisible();
+  await expect(oneDialog(page).getByRole("button", { name: "Show me around" })).toHaveCount(0);
+  const again = await page.context().newPage();
+  await stub(again, { setup: "open" });
+  await again.goto("/");
+  await accountTrigger(again).click();
+  await accountMenu(again).getByRole("button", { name: "Change my layout" }).click();
+  await expect(again.getByRole("button", { name: "Keep my layout" })).toBeVisible();
+  await expect(again.getByRole("button", { name: "Show me around" })).toHaveCount(0);
+});
+
+test("Take the tour in the Help group runs to the end (HLP-1)", async ({ page }) => {
+  const store = await stub(page, { setup: "open" });
+  await page.goto("/");
+  await accountTrigger(page).click();
+  // The Get started row proves that the menu has its Help group.
+  await expect(accountMenu(page).getByRole("button", { name: "Get started", exact: true })).toBeVisible();
+  await accountMenu(page).getByRole("button", { name: "Take the tour" }).click();
+  await expect(accountMenu(page)).toHaveCount(0);
+  await nextTo5(page, 1);
+  await card(page).getByRole("button", { name: "Done" }).click();
+  await expect(card(page)).toHaveCount(0);
+  expect(tourPuts(store)).toHaveLength(1);
+});
+
+test("a chat answer that names the tour runs it to the end (GD-7)", async ({ page }) => {
+  test.setTimeout(120_000);
+  const store = await stub(page);
+  await page.route("**/api/agent/chat", (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}");
+    if (body.reconnect) return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+    const events = [
+      { type: "message_start", messageId: "m-1" },
+      { type: "custom", name: "guide", value: { guide_id: "home.tour" } },
+      { type: "delta", content: "I will show you.", messageId: "m-1" },
+      { type: "message_end", messageId: "m-1" },
+      { type: "done" },
+    ];
+    return route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""),
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Open the chat beside the page" }).click();
+  const field = page.locator('[data-guide="chat.panel"]').getByRole("textbox", { name: /^Message / });
+  // A cold dev server can drop the first Enter.
+  await expect(async () => {
+    await field.fill("Give me a tour");
+    await field.press("Enter");
+    await expect(card(page)).toContainText("1 of 5", { timeout: 10_000 });
+  }).toPass({ timeout: 90_000 });
+  await nextTo5(page, 1);
+  await card(page).getByRole("button", { name: "Done" }).click();
+  await expect(card(page)).toHaveCount(0);
+  expect(tourPuts(store)).toHaveLength(1);
+});
+
 test("a member: Take the tour in the account menu runs to the end, and a reload starts nothing", async ({ page }) => {
   const store = await stub(page);
   await page.goto("/");
@@ -458,5 +593,49 @@ test.describe("phone", () => {
     await expect(page).toHaveURL(/\/projects$/, { timeout: 30_000 });
     await expect(ring(page)).toHaveCount(0);
     expect(await page.evaluate(() => document.querySelector('[data-assistant="full"]') === null)).toBe(true);
+  });
+
+  // GD-5c: these pages run with the chat-first flag on. The landing opens the assistant as a full sheet, and it
+  // used to open over stop 1. For a new member it waits for the chat list, so it can come after the start.
+  const sheet = (page: Page) => page.locator('[data-assistant="full"]');
+  const slowChats = (page: Page) =>
+    page.route("**/api/chat/sessions*", async (route) => {
+      await new Promise((r) => setTimeout(r, 1_500));
+      await route.fulfill({ status: 200, contentType: "application/json", body: "[]" });
+    });
+
+  for (const [name, neverAsked, address] of [
+    ["Show me around in the one dialog", true, "/"],
+    ["a link to the tour", false, "/?guide=home.tour"],
+  ] as const) {
+    for (const greeted of [true, false]) {
+      test(`${name}, ${greeted ? "a greeted member" : "a new member with a slow chat list"}: the chat-first sheet stays off stop 1`, async ({ page }) => {
+        test.setTimeout(120_000);
+        await stub(page, { neverAsked, greeted, setup: "open" });
+        if (!greeted) await slowChats(page);
+        await page.goto(address);
+        if (neverAsked) await oneDialog(page).getByRole("button", { name: "Show me around" }).click();
+        await expect(card(page)).toContainText("1 of 5", { timeout: 20_000 });
+        // Longer than the slow list: a late landing open has its chance.
+        await page.waitForTimeout(2_500);
+        await expect(sheet(page)).toHaveCount(0);
+        await expect(ring(page)).toBeVisible();
+        // A reload in the middle of the tour resumes it, and the sheet stays away.
+        await page.reload();
+        await expect(card(page)).toContainText("1 of 5", { timeout: 20_000 });
+        await page.waitForTimeout(2_500);
+        await expect(sheet(page)).toHaveCount(0);
+        await nextTo5(page, 1);
+        await card(page).getByRole("button", { name: "Done" }).click();
+        await expect(card(page)).toHaveCount(0);
+      });
+    }
+  }
+
+  test("with no tour, the chat-first sheet still opens on the landing", async ({ page }) => {
+    await stub(page);
+    await page.goto("/");
+    await expect(sheet(page)).toHaveCount(1);
+    await expect(card(page)).toHaveCount(0);
   });
 });

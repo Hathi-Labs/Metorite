@@ -657,6 +657,19 @@ export function takeLoopLock(f) {
   }
 }
 
+/** Is this text of a lock stale? The rules are those of `takeLoopLock`. @param {string} text @param {number} age @param {import('./tree.mjs').Sys} [o] */
+function staleLock(text, age, o) {
+  let holder = null;
+  try { holder = JSON.parse(text); } catch { /* not known */ }
+  const match = holder && Number.isInteger(holder.pid) ? matchProcess(holder.pid, holder.start, o) : 'unknown';
+  return match === 'different' || (match === 'unknown' && Math.abs(age) >= LOCK_STALE_MS);
+}
+
+/** True while a Foreman runs the loop on this machine. It takes nothing. */
+export function loopRuns() {
+  try { return !staleLock(fs.readFileSync(lockFile(), 'utf8'), Date.now() - fs.statSync(lockFile()).mtimeMs); } catch { return false; }
+}
+
 /** @param {Foreman} f @returns {{touch:()=>boolean,release:()=>void}} */
 function takeLock(f) {
   const link = f.sys && f.sys.link ? f.sys.link : fs.linkSync;
@@ -679,10 +692,7 @@ function takeLock(f) {
   let age;
   try { text = fs.readFileSync(lockFile(), 'utf8'); age = Date.now() - fs.statSync(lockFile()).mtimeMs; } catch { text = null; }
   if (text !== null) {
-    let holder = null;
-    try { holder = JSON.parse(text); } catch { /* not known */ }
-    const match = holder && Number.isInteger(holder.pid) ? matchProcess(holder.pid, holder.start, f.sys) : 'unknown';
-    const stale = match === 'different' || (match === 'unknown' && Math.abs(/** @type {number} */ (age)) >= LOCK_STALE_MS);
+    const stale = staleLock(text, /** @type {number} */ (age), f.sys);
     if (stale && makeWhole(take, mine, link)) {
       try {
         let now = null;

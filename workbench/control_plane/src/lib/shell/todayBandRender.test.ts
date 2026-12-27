@@ -20,7 +20,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import TodayBand from "./TodayBand";
-import { BAND_HEADING, BAND_WRAP } from "./todayBand";
+import { BAND_HEADING, BAND_WRAP } from "./todayBandModel";
 import { answerOf, card } from "./todayBandFixtures";
 
 const draw = (cards: ReturnType<typeof card>[] | undefined, hidden: string[] = []) =>
