@@ -56,6 +56,7 @@ import {
   truncationNotice,
   withoutMyTasks,
 } from "./myTasks";
+import { dueInstantForDay } from "./quickAdd";
 import { projectAppSections, resolveAppChip, resolveAppLink } from "./projectApps";
 
 const ON = { NEXT_PUBLIC_PROJECTS_MY_WORK: "1" };
@@ -567,6 +568,21 @@ describe("a quick add of My tasks (item 10)", () => {
     expect(startOfAdd(add, "2026-12-30")).toBe("2026-12-27");
     expect(startOfAdd(add)).toBe("2026-12-27");
     expect(startOfAdd(addForChip("next", "2026-12-27")!, "2026-12-20")).toBeUndefined();
+  });
+
+  it("reads the due instant as a day of the browser, also east of UTC+12", () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Pacific/Auckland";
+    try {
+      const add = addForChip("today", "2026-12-27")!;
+      const today = dueInstantForDay("2026-12-27");
+      expect(today.slice(0, 10)).toBe("2026-12-26");
+      expect(startOfAdd(add, today)).toBe("2026-12-27");
+      expect(startOfAdd(add, dueInstantForDay("2026-12-20"))).toBe("2026-12-20");
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it("takes the chip on the screen, and never makes a capture", () => {
