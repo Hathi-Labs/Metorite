@@ -254,7 +254,7 @@ A record change in app A writes one record in app B through a published workflow
 6. **The check.** The code checks each new or changed write against the offer:
    - The app, the action and each field are in the offer, and each required field has a value.
    - The source app, its list and its fields are in the offer. The two fields have the same type and the same `many`. Two links also have the same kind (5g-3).
-   - Each fixed value passes `check_value`. The step has no `record_id`.
+   - Each fixed value passes `check_value` (a link takes none, 5g-3). The step has no `record_id`.
    - One approval stands directly above the step, and it clears this step only.
 7. **A stored write.** A write with an equal `studio_write_prints` entry stays, for each member. Each member may take it out through the helper.
 8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. It says that the workflow did not change, because a new code module can stay in the library. The chat tool saves a graph that has issues, so an issue is not enough.
@@ -542,7 +542,7 @@ Verified against code on 2026-12-27. This section is slice 5g-3, task 6884. The 
 3. **A link takes a copied value only.** Each fixed value is a problem: an id, a name, an object, a list, or a reference inside an object. The problem names the key of the field, and never the value. So an id from the talk never goes into the step.
 4. **A list with a required link** is in the block. The source list can have no such link, or the step can have no source. The answer then never passes. The rules tell the helper to say which link is missing and to return no graph.
 5. **Each other link leaves no trace.** Examples are a sensitive, computed or filled link, and a lines field. A person, a file, a task and a list of the app leave none either. A required one takes its list with it.
-6. **The reply.** For a link that the step fills, the code adds two sentences. The card shows the name of each linked record. If the owner cannot open one in the CRM, the step stops and adds nothing.
+6. **The reply.** For a link that the step fills, the code adds two sentences. The card shows the name of each linked record. If the owner cannot open one in the CRM, the step stops and adds nothing. The chat tool cuts a reply at 2,000 characters. So the code cuts the words of the model first, then long names, and never its own sentences.
 7. **A stored write** with a link stays for each member, as in 5e.
 8. **The flag off.** The helper gets no offer, so the prompt is as before. With the flag on and no link in a list, only the rules change.
 

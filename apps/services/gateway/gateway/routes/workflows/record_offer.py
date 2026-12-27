@@ -36,6 +36,7 @@ from typing import Any
 
 from acb_common.studio_fields import NAME_PATTERN, FieldError, FieldSpec, check_value, is_blank
 from acb_common.studio_manifest import parse_uses
+from acb_skills.studio_tools import MAX_WORKFLOW_DESCRIPTION_CHARS
 from acb_skills.untrusted import UntrustedFrame, neutralise
 from gateway.routes.workflows import record_links, record_values, record_write
 from gateway.routes.workflows.core import _log, _uid, studio_write_on
@@ -48,9 +49,12 @@ MAX_FIELDS = 30
 #: The most characters of the lines of the lists. The rules and the frame come on top, so the
 #: whole message holds at most 12,500 (``BRAIN-5.md``, 5e, point 5).
 MAX_CHARS = 8_000
-#: The most characters of the reply of the model before the words of :func:`_trigger_words`.
-#: The chat tool cuts a reply at 2,000.
-_REPLY_MAX = 1_200
+#: Where the chat tool ``studio_workflow_build`` cuts the reply of the helper.
+REPLY_CHARS_MAX = MAX_WORKFLOW_DESCRIPTION_CHARS
+#: The characters of the reply that the words of :func:`_trigger_words` leave for the model.
+_MODEL_MIN = 200
+#: The most characters of one name in those words, when the whole names do not fit.
+_NAME_SHORT = 40
 
 #: The words of the pair that the editor drops (``studioWritePair`` in ``studioWrite.ts``).
 GATE_LABEL = "Approve the record"
@@ -551,25 +555,43 @@ def _set_fields(offer: Offer, config: dict[str, Any]) -> list[FieldSpec]:
 
 def _trigger_words(offer: Offer, writes: list[dict[str, Any]]) -> str:
     """What the owner must do for the new *writes*. The code says it, because the graph
-    cannot hold the trigger and the model can forget it."""
+    cannot hold the trigger and the model can forget it. The words leave :data:`_MODEL_MIN`
+    characters of the reply for the model. When they do not, each name is cut, and then one
+    text names no list."""
     sources = [record_refs.source_of(_config(n)) for n in writes]
     named = dict.fromkeys(
         one for s in sources if s is not None
         and (one := _find(offer.lists, s[0], object=s[1])) is not None)
-    out = [f"To start it, this workflow needs an event of Studio records for the app "
-           f"\"{record_write.shown(one.app)}\" and the kind of record "
-           f"\"{record_write.shown(one.label)}\", as Record created or Record updated. "
-           f"Each change of a \"{record_write.shown(one.label)}\" that this trigger hears asks you. "
-           "To be asked for one value only, set the condition in the same trigger."
-           for one in named]
-    if None in sources:
-        out.append("To start it, this workflow needs an event of Studio records for the app and "
-                   "the kind of record that you want, or a schedule.")
-    out.append("Add it in the trigger at the top of the page. You approve each write on a card.")
+    end = ["Add it in the trigger at the top of the page. You approve each write on a card."]
     if any(record_links.link_kind(f) for n in writes for f in _set_fields(offer, _config(n))):
-        out.append("The card shows the name of each linked CRM record. If you cannot open one in "
+        end.append("The card shows the name of each linked CRM record. If you cannot open one in "
                    "the CRM, the step stops and adds nothing.")
-    return " ".join(out)
+    if None in sources:
+        end.insert(0, "To start it, this workflow needs an event of Studio records for the app and "
+                      "the kind of record that you want, or a schedule.")
+
+    def said(most: int | None) -> str:
+        out = []
+        for one in named:
+            app, label = (_short(record_write.shown(n), most) for n in (one.app, one.label))
+            out.append(f"To start it, this workflow needs an event of Studio records for the app "
+                       f"\"{app}\" and the kind of record \"{label}\", as Record created or "
+                       f"Record updated. Each change of a \"{label}\" that this trigger hears asks "
+                       "you. To be asked for one value only, set the condition in the same trigger.")
+        return " ".join([*out, *end])
+
+    for text in (said(None), said(_NAME_SHORT)):
+        if len(text) <= REPLY_CHARS_MAX - _MODEL_MIN:
+            return text
+    return " ".join(["To start it, this workflow needs an event of Studio records for each list "
+                     "that a new step names as its source, as Record created or Record updated. "
+                     "Each change that such a trigger hears asks you. To be asked for one value "
+                     "only, set the condition in the same trigger.", *end])
+
+
+def _short(said: str, most: int | None) -> str:
+    """*said* in at most *most* characters. A cut text ends with ``...``."""
+    return said if most is None or len(said) <= most else said[:most - 3].rstrip() + "..."
 
 
 def settle(offer: Offer | None, result: dict[str, Any], stored: Any) -> None:
@@ -588,7 +610,8 @@ def settle(offer: Offer | None, result: dict[str, Any], stored: Any) -> None:
         return
     writes = _new_writes(graph, stored)
     if writes:
-        said = str(result.get("reply") or "").strip()[:_REPLY_MAX]
-        result["reply"] = f"{said}\n\n{_trigger_words(offer, writes)}".strip()
+        ours = _trigger_words(offer, writes)
+        said = _short(str(result.get("reply") or "").strip(), REPLY_CHARS_MAX - len(ours) - 2)
+        result["reply"] = f"{said}\n\n{ours}".strip()
         for node in writes:
             _like_the_editor(graph, stored, node)

@@ -107,7 +107,8 @@ def test_a_held_target_and_a_lines_relation_never_copy() -> None:
 
 
 def test_the_types_of_the_offer_name_no_link() -> None:
-    """The helper compares types only, so ``COPIES`` stays plain. The editor reads ``links``."""
+    """``COPIES`` stays plain, because two plain fields fit by type only. The editor reads
+    ``links``, and the helper asks ``fits``."""
     assert set(FIELD_TYPES) >= record_links.LINKS
     assert not any(record_values.COPIES[t] for t in record_links.LINKS)
     assert not record_links.LINKS & set(record_values.offer()["types"])

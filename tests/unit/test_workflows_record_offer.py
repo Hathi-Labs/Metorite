@@ -647,7 +647,7 @@ def test_a_write_of_fixed_values_has_the_three_keys_of_the_editor() -> None:
         write = result["graph"]["nodes"][-1]["data"]["config"]
         assert write == {"package_id": DESK, "action": "add", "data": {"title": "A"}}
         assert validate_graph(result["graph"]) == []
-        assert words in result["reply"] and len(result["reply"]) < 2_000
+        assert words in result["reply"] and len(result["reply"]) == 2_000
 
 
 def test_a_stored_approval_keeps_its_words() -> None:
@@ -826,6 +826,49 @@ def test_a_copied_link_keeps_its_shape_and_the_reply_names_the_crm() -> None:
     result = {"reply": "Done.", "graph": _pair(_write(data={"title": "A", "payer": ""}))}
     record_offer.settle(_link_offer(_payer()), result, _EMPTY)
     assert "CRM" not in result["reply"]
+
+
+_CRM_END = "If you cannot open one in the CRM, the step stops and adds nothing."
+
+
+@pytest.mark.parametrize(("count", "name", "whole"), [
+    (1, "x" * 120, True), (2, "x" * 40, True), (2, "x" * 120, True), (3, "x" * 120, False),
+    (2, "\u202e" * 120, False), (8, "x" * 120, None)],
+    ids=["one long", "two short", "two long", "three long", "two of marks", "eight"])
+def test_the_chat_tool_never_cuts_the_words_of_the_code(count: int, name: str, whole: Any) -> None:
+    """A model reply of 2,000 characters, a link, and *count* sources with long names. *whole*
+    says if the names fit. It is None when no name fits. The cut is the one of the chat tool.
+
+    Mutation: give the model 1,200 characters again, or drop ``said(_NAME_SHORT)`` or the text
+    with no name from ``_trigger_words``."""
+    from acb_skills import studio_tools
+
+    names = [f"c{n}" for n in range(count)]
+    claims = [_obj(n, *_CLAIM.fields, label=f"{n} {name}"[:120]) for n in names]
+    offer = _offer([_app(DESK, "Desk", ("add", "object:order.create")),
+                    _app(INTAKE, name, *((f"ask_{n}", f"object:{n}.create") for n in names))],
+                   {DESK: [_obj("order", _f("title"), _payer())], INTAKE: claims})
+    assert len(offer.lists) == count + 1
+    nodes, edges = [], []
+    for n in names:
+        nodes += [_node(f"g_{n}", "approval", {"message": "Yes?"}), _node(f"w_{n}", "studio_write", _write(
+            source={"package_id": INTAKE, "object": n},
+            data={"title": "A", "payer": _ref("customer")}))]
+        edges += [("start", f"g_{n}"), (f"g_{n}", f"w_{n}")]
+    result = {"reply": "y" * 2_000, "graph": _graph(*nodes, edges=edges)}
+    record_offer.settle(offer, result, _EMPTY)
+    assert result["graph"] is not None
+    model, ours = result["reply"].split("\n\n")
+    assert len(result["reply"]) <= 2_000 and len(model) >= 200 and model.endswith("y...")
+    heard = studio_tools._member_text(result["reply"], studio_tools.MAX_WORKFLOW_DESCRIPTION_CHARS)
+    assert heard == f"{model} {ours}" and heard.endswith(_CRM_END)
+    assert "You approve each write on a card." in heard and "Record created" in heard
+    if whole is None:
+        assert "for each list that a new step names" in ours and "xxx" not in ours
+    else:
+        assert ours.count("To start it") == count
+        assert all((record_offer.record_write.shown(c.label) in ours) is whole for c in claims)
+        assert all(f'"{n} ' in ours for n in names)
 
 
 def test_a_stored_write_with_a_link_stays_for_each_member() -> None:
