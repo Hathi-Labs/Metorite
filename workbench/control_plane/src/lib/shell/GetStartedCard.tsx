@@ -13,6 +13,10 @@
  * The `invite_team` act is the shared `InviteForm`, opened under its row. The
  * form sends, then the card reads the steps again, so the step ticks.
  *
+ * The link `/?do=connect-work` opens "Connect your work" (OB-15b). The chat gives
+ * it. The panel also opens from its done step. With no card on screen it stands
+ * alone, so a hidden or finished card does not come back (D-OB-4).
+ *
  * Each way out (Hide this list, Skip, "You're set up") changes the screen at
  * once. The save follows, with `saveFeedPref`. A failed save keeps the screen
  * as it is and throws nothing, so the card never comes back by a fault.
@@ -26,8 +30,10 @@ import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 
 import ConnectWorkPanel from "./ConnectWorkPanel";
+import { ShellJob } from "./doJob";
 import { loadFeedPrefs, saveFeedPref } from "./feed";
 import {
+  CONNECT_FAILED,
   EMPTY_PREF,
   HIDE_TOAST,
   HIDE_TOAST_HELP,
@@ -49,6 +55,7 @@ import {
   type ClearedMarks,
   skip,
   unhide,
+  TRY_AGAIN_LABEL,
   UNDO_LABEL,
   type SetupPref,
   type SetupStep,
@@ -157,7 +164,7 @@ function OpenRow({
   );
 }
 
-function DoneRow({ step }: { step: SetupStep }) {
+function DoneRow({ step, open, onToggle }: { step: SetupStep; open: boolean; onToggle: (id: string, open: boolean) => void }) {
   const copy = STEP_COPY[step.id];
   return (
     <li
@@ -165,12 +172,64 @@ function DoneRow({ step }: { step: SetupStep }) {
       data-testid={`get-started-done-${step.id}`}
     >
       <Icon name="Check" size={16} className="shrink-0" aria-label="Done" role="img" />
-      <span className="min-w-0 text-sm">{copy.title}</span>
+      <span className="min-w-0 flex-1 text-sm">{copy.title}</span>
+      {/* One surface ticks the step, and more can be left to connect (OB-15b). */}
+      {step.id === CONNECT_STEP ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-expanded={open}
+          aria-controls={OPENS[step.id]}
+          data-testid={`get-started-act-${step.id}`}
+          onClick={() => onToggle(step.id, !open)}
+        >
+          Connect more
+        </Button>
+      ) : null}
     </li>
   );
 }
 
+/** The state of the "Connect your work" panel. `asked` counts the links that opened it. */
+interface ConnectState {
+  open: boolean;
+  asked: number;
+}
+const CONNECT_TOAST = "connect-work-failed";
+/** The panel moves between the card and its own place, so what it scrolled to lives outside it. */
+type Scrolled = { current: number };
+
+/**
+ * The card and the listener of its link. The listener stands outside the card,
+ * because the card draws nothing when it is hidden or done. `ungated`: the link
+ * comes from the chat, and it opens a list that saves nothing.
+ */
 export default function GetStartedCard({ className = "" }: { className?: string }) {
+  const [connect, setConnect] = useState<ConnectState>({ open: false, asked: 0 });
+  const setConnectOpen = useCallback((open: boolean) => setConnect((was) => ({ ...was, open })), []);
+  const askConnect = useCallback(() => setConnect((was) => ({ open: true, asked: was.asked + 1 })), []);
+  const scrolled = useRef(0);
+  return (
+    <>
+      <ShellJob id="connect-work" ungated onOpen={askConnect} />
+      <Card className={className} connect={connect} setConnectOpen={setConnectOpen} askConnect={askConnect} scrolled={scrolled} />
+    </>
+  );
+}
+
+function Card({
+  className,
+  connect,
+  setConnectOpen,
+  askConnect,
+  scrolled,
+}: {
+  className: string;
+  connect: ConnectState;
+  setConnectOpen: (open: boolean) => void;
+  askConnect: () => void;
+  scrolled: Scrolled;
+}) {
   const toast = useToast();
   const [steps, setSteps] = useState<SetupStep[] | null>(null);
   const [pref, setPref] = useState<SetupPref | null>(null);
@@ -178,7 +237,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
   const [setUp, setSetUp] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [connectOpen, setConnectOpen] = useState(false);
+  // The first pref read ended, with a pref or with a fault.
+  const [prefRead, setPrefRead] = useState(false);
   const alive = useRef(true);
   // Where focus goes after the next render. A menu pick drops its own row or
   // the whole card, and the menu would hand focus to a button that is gone.
@@ -231,7 +291,9 @@ export default function GetStartedCard({ className = "" }: { className?: string 
           prefRef.current = merged;
           setPref(merged);
         },
-      );
+      ).then(() => {
+        if (live) setPrefRead(true);
+      });
     readPref();
     const onFocus = () => {
       readSteps();
@@ -282,6 +344,40 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     return () => window.removeEventListener(OPEN_GET_STARTED, onAsk);
   }, [commit, show, dismiss]);
 
+  // OB-15b: a link asked for the panel. The steps say whether the org has it, so a
+  // failed read tells the member, and never opens the panel at some later time.
+  // Steps that an earlier read gave stay good, so then the panel stays open.
+  const offered = useRef(false);
+  useEffect(() => {
+    offered.current = steps?.some((s) => s.id === CONNECT_STEP) ?? false;
+  }, [steps]);
+  useEffect(() => {
+    if (connect.asked === 0) return;
+    let live = true;
+    void loadSteps().then((next) => {
+      if (!live) return;
+      if (next !== null) setSteps(next);
+      if (next === null ? offered.current : next.some((s) => s.id === CONNECT_STEP)) {
+        dismiss(CONNECT_TOAST);
+        return;
+      }
+      setConnectOpen(false);
+      if (next === null) {
+        show({
+          key: CONNECT_TOAST,
+          title: CONNECT_FAILED,
+          variant: "error",
+          action: { label: TRY_AGAIN_LABEL, onClick: askConnect },
+        });
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [connect.asked, setConnectOpen, askConnect, show, dismiss]);
+  // Its act needs this card, so the toast leaves with the page.
+  useEffect(() => () => dismiss(CONNECT_TOAST), [dismiss]);
+
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
   const sayingSetUp = view?.mode === "set_up";
   useEffect(() => {
@@ -312,28 +408,60 @@ export default function GetStartedCard({ className = "" }: { className?: string 
         '[data-testid="my-day-capture"] input, [data-testid="my-day-capture"] textarea',
       );
     }
-    if (!target) return;
+    if (!target) {
+      // A member with no Projects has no capture box. The want never waits for one.
+      if (want.kind === "capture") focusNext.current = null;
+      return;
+    }
     focusNext.current = null;
     target.focus();
   });
 
-  if (setUp && !inviteOpen) {
+  const stepsView = view?.mode === "steps" ? view : null;
+  const saysSetUp = setUp && !inviteOpen;
+  const toggleConnect = (open: boolean) => {
+    setConnectOpen(open);
+    if (open) return;
+    // Focus goes back to the act of the step. A panel that a link opened may have
+    // no act on screen: then the heading or the "You're set up" line, else the capture box.
+    const act = document.querySelector(`[data-testid="get-started-act-${CONNECT_STEP}"]`);
+    focusNext.current = act ? { kind: "act", id: CONNECT_STEP } : { kind: stepsView || saysSetUp ? "heading" : "capture" };
+  };
+  // The server sends the step only to an org with the panel, so no step means no panel.
+  // The step may be open, done or skipped. It waits for the first pref read, so it
+  // opens once, in the place where it stays.
+  const connectPanel =
+    connect.open && prefRead && steps?.some((s) => s.id === CONNECT_STEP) ? (
+      <ConnectWorkPanel asked={connect.asked} scrolled={scrolled} onClose={() => toggleConnect(false)} />
+    ) : null;
+  const connectAlone = connectPanel ? (
+    <div
+      data-testid="connect-work-alone"
+      className={`get-started-in min-w-0 rounded-xl border border-border bg-card px-4 py-3 ${className}`}
+    >
+      {connectPanel}
+    </div>
+  ) : null;
+
+  if (saysSetUp) {
     return (
-      <div
-        role="status"
-        data-testid="get-started-set-up"
-        className={`get-started-in flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 ${className}`}
-      >
-        <Icon name="Check" size={16} className="shrink-0 text-muted-foreground" />
-        <p className="min-w-0 flex-1 text-sm text-foreground">You&apos;re set up</p>
-        <Button size="icon-sm" variant="ghost" icon="X" aria-label="Close" data-testid="get-started-set-up-close" onClick={() => setSetUp(false)} />
-      </div>
+      <>
+        <div
+          role="status"
+          data-testid="get-started-set-up"
+          className={`get-started-in flex min-w-0 items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 ${className}`}
+        >
+          <Icon name="Check" size={16} className="shrink-0 text-muted-foreground" />
+          <p className="min-w-0 flex-1 text-sm text-foreground">You&apos;re set up</p>
+          <Button size="icon-sm" variant="ghost" icon="X" aria-label="Close" data-testid="get-started-set-up-close" onClick={() => setSetUp(false)} />
+        </div>
+        {connectAlone}
+      </>
     );
   }
   // A form with a result to read keeps the card on screen, even with no open step.
-  const stepsView = view?.mode === "steps" ? view : null;
   // A hidden list shows nothing, even with the form open. Hide acts at once.
-  if (!pref || pref.hidden_at || (!stepsView && !inviteOpen)) return null;
+  if (!pref || pref.hidden_at || (!stepsView && !inviteOpen)) return connectAlone;
 
   const undoHide = () => {
     const from = prefRef.current ?? EMPTY_PREF;
@@ -364,15 +492,8 @@ export default function GetStartedCard({ className = "" }: { className?: string 
     const stillOpen = [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].some((s) => s.id === INVITE_STEP);
     focusNext.current = stillOpen ? { kind: "act", id: INVITE_STEP } : stepsView || sayingSetUp ? { kind: "heading" } : null;
   };
-  const toggleConnect = (open: boolean) => {
-    setConnectOpen(open);
-    if (!open) focusNext.current = { kind: "act", id: CONNECT_STEP };
-  };
-  const openHere = { [INVITE_STEP]: inviteOpen, [CONNECT_STEP]: connectOpen };
+  const openHere = { [INVITE_STEP]: inviteOpen, [CONNECT_STEP]: connect.open };
   const toggle = (id: string, open: boolean) => (id === INVITE_STEP ? toggleInvite(open) : toggleConnect(open));
-  // The panel goes with its step: a step that ticked or was skipped has no act to give the focus back to.
-  const connectShows =
-    connectOpen && [...(stepsView?.shown ?? []), ...(stepsView?.more ?? [])].some((s) => s.id === CONNECT_STEP);
   /**
    * A send made a member. Read the steps. A clean send closes the form. A send
    * with a refusal or a failed mail keeps the form, so the member reads the
@@ -454,15 +575,15 @@ export default function GetStartedCard({ className = "" }: { className?: string 
       {stepsView.finished.length > 0 ? (
         <ul className="mt-1 border-t border-border pt-1">
           {stepsView.finished.map((s) => (
-            <DoneRow key={s.id} step={s} />
+            <DoneRow key={s.id} step={s} open={connect.open} onToggle={toggle} />
           ))}
         </ul>
       ) : null}
         </>
       ) : null}
-      {connectShows ? (
+      {connectPanel ? (
         <div id="get-started-connect" className="mt-3 border-t border-border pt-3">
-          <ConnectWorkPanel onClose={() => toggleConnect(false)} />
+          {connectPanel}
         </div>
       ) : null}
       {/* The form sits at the card level, so a step that ticks never unmounts a result that is on screen. */}

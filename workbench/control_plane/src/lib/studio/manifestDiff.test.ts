@@ -66,7 +66,7 @@ describe("what other apps read (BRAIN-9d)", () => {
     expect(said.filter((l) => l.startsWith("lets other apps read"))).toHaveLength(14);
     expect(said.slice(14)).toEqual(["and 14 more changes"]);
   });
-  it.each(["reveal-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"] as const)("never cuts a %s line, which can open data", (kind) => {
+  it.each(["reveal-add", "chat-add", "more-roles", "level-down", "object-access", "export-add", "copy-add"] as const)("never cuts a %s line, which can open data", (kind) => {
     const plain = (n: number): Change[] => Array.from({ length: n }, (_, i) => ({ kind: "view-add", name: `v${i}` }));
     const opens: Change = { kind, name: "Pay", in: "Pay", from: "restricted", to: "personal", fields: ["IBAN"] };
     const changes = [...plain(12), opens, ...plain(3)];
@@ -113,7 +113,9 @@ describe("what a publish opens (SHARE-2c-2)", () => {
     expect(lines(hidden(), pay("personal", ["iban"]))).toEqual([LETS, SEES]);
     expect(lines(pay("personal"), hidden())).toEqual([SEES]);
     // Round 2 of SHARE-2c-2c: the record type closes, so the dialog also says who loses the records.
-    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([`closes «Pay»: ${NO_ROLE_LOSES}`, SEES]);
+    // Task 6886: the AI chat of an open record type gave no sensitive value, and the chat of the role now does.
+    const CHATS = "lets the role «hr» read the sensitive field «Bank account» in «Pay» in the AI chat too";
+    expect(lines(open("personal"), pay("personal", ["iban"]))).toEqual([CHATS, `closes «Pay»: ${NO_ROLE_LOSES}`, SEES]);
   });
   it("names no reveal of a normal field, and a change of access with no level gets one line", () => {
     expect(lines(pay(undefined), pay(undefined, ["iban"]))).toEqual([SEES]);

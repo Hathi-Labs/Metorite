@@ -47,6 +47,16 @@ export function emailIdFromSearch(search: { get(name: string): string | null } |
   return UUID.test(raw) ? raw.toLowerCase() : null;
 }
 
+/** The held mailbox that a link with no mail names, in view or not, or `null`. */
+export function mailboxNamed(
+  search: { get(name: string): string | null } | null,
+  accounts: readonly { id: string }[],
+): string | null {
+  const raw = search?.get(ACCOUNT_PARAM)?.trim().toLowerCase() ?? "";
+  if (!UUID.test(raw) || emailIdFromSearch(search)) return null;
+  return accounts.find((a) => a.id.toLowerCase() === raw)?.id ?? null;
+}
+
 /**
  * The mailbox that a link with no mail asks for, or `null` when the page has nothing to do.
  *
@@ -58,9 +68,6 @@ export function accountToOpen(
   search: { get(name: string): string | null } | null,
   view: { accounts: readonly { id: string }[]; selectedAccountId: string | null; viewAll: boolean },
 ): string | null {
-  const raw = search?.get(ACCOUNT_PARAM)?.trim().toLowerCase() ?? "";
-  if (!UUID.test(raw) || emailIdFromSearch(search)) return null;
-  const box = view.accounts.find((a) => a.id.toLowerCase() === raw);
-  if (!box || (!view.viewAll && view.selectedAccountId === box.id)) return null;
-  return box.id;
+  const box = mailboxNamed(search, view.accounts);
+  return !box || (!view.viewAll && view.selectedAccountId === box) ? null : box;
 }

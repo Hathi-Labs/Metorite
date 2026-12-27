@@ -350,9 +350,12 @@ _IMPORT_BATCH = text(
        WHERE id = :id"""
 )
 
+#: The end of a first import that read down to its floor. It writes the start
+#: that the import really reached (WS-17 EM-T6g part B, D-EM-83).
 _IMPORT_DONE = text(
-    """UPDATE email_accounts
-       SET initial_sync_done = true, import_phase = 'done', updated_at = now()
+    f"""UPDATE email_accounts
+       SET initial_sync_done = true, import_phase = 'done',
+           {import_window.true_start_sql()}, updated_at = now()
        WHERE id = :id"""
 )
 
@@ -389,10 +392,12 @@ _HISTORY_BATCH = text(
        WHERE id = :id AND import_phase = 'history'"""
 )
 
-#: The end at the date: the run read down to ``import_since``.
+#: The end at the date: the run read down to its floor. When that floor is
+#: later than ``import_since``, the start moves (EM-T6g part B, D-EM-83).
 _HISTORY_DONE = text(
-    """UPDATE email_accounts
-       SET import_phase = 'done', updated_at = now()
+    f"""UPDATE email_accounts
+       SET import_phase = 'done', {import_window.true_start_sql()},
+           updated_at = now()
        WHERE id = :id AND import_phase = 'history'"""
 )
 
@@ -1694,9 +1699,20 @@ async def _reconcile_snapshot(
                                 getattr(row, "db_now", None))
 
 
-async def _end_history(org: str, account_id: str, count: int, *, limit: bool) -> bool:
+def _floor_read(provider: Any, floor: datetime) -> datetime:
+    """The floor that an import really read to (WS-17 EM-T6g). ``floor`` is
+    the one that the scheduler gave. A provider that clamps it again, such as
+    IMAP, reports its own in ``import_floor``, and the later one counts."""
+    own = getattr(provider, "import_floor", None)
+    return max(floor, own) if isinstance(own, datetime) else floor
+
+
+async def _end_history(
+    org: str, account_id: str, count: int, *, limit: bool, floor: datetime,
+) -> bool:
     """The end of a history run at the date, or at the storage limit (WS-17
-    HIST-2). The limit writes ``import_since = import_reached_at`` too.
+    HIST-2). The limit writes ``import_since = import_reached_at`` too. The
+    date writes the start that the run reached, from ``floor`` (EM-T6g).
 
     It waits for a quiet pool first (task 5595). When the pool stays busy,
     it writes nothing and returns False. The next share reads no new mail
@@ -1704,7 +1720,10 @@ async def _end_history(org: str, account_id: str, count: int, *, limit: bool) ->
     if not await _history_may_open(account_id):
         return False
     async with tenant_session(org) as db:
-        await db.execute(_HISTORY_CUT if limit else _HISTORY_DONE, {"id": account_id})
+        if limit:
+            await db.execute(_HISTORY_CUT, {"id": account_id})
+        else:
+            await db.execute(_HISTORY_DONE, {"id": account_id, "floor": floor})
     logger.info("sync.history_done account=%s count=%d limit=%s",
                 account_id, count, limit)
     return True
@@ -1774,13 +1793,19 @@ async def _run_import(
     storage limit holds the mailbox lock for one share at a time, and new
     mail syncs between the shares (owner answer Q2).
 
+    A share pauses only after the reached point moved to an earlier second
+    (``import_window.share_moved``, WS-17 EM-T6g). When one second holds more
+    mails than a share, or a share adds no row, it goes on past its cap. Else
+    the next share would read the same mails again, and the import would never
+    end.
+
     ``history`` runs the history phase of an extend (WS-17 HIST-2,
     §14.4.5b). It reads from ``import_reached_at`` (the old start, or now
     when that is NULL) down to the floor, newest first, in shares of
     ``RESUME_CYCLE_MAILS`` at most. Each batch writes ``import_reached_at``
     and ``import_count`` with ``WHERE import_phase = 'history'``. When that
     finds no row, the batch rolls back and the run ends, so Stop wins. At the
-    date it writes ``done``. At the storage limit it writes ``done`` and
+    date it writes ``done``, and the start that it reached (EM-T6g). At the storage limit it writes ``done`` and
     ``import_since = import_reached_at``. It marks no calendar invite, runs
     no reconcile, and never writes ``initial_sync_done``.
 
@@ -1798,6 +1823,8 @@ async def _run_import(
     cycle_mails = _cycle_mails(provider, progress=progress or history,
                                goes_on=until is not None or history)
     read = 0
+    # EM-T6g: the reached point that the last batch wrote.
+    point = until
     on_estimate = None
     if progress:
         async with tenant_session(org) as db:
@@ -1842,6 +1869,7 @@ async def _run_import(
                             account_id, count)
                 break
             count = reached
+            point = _oldest_received(kept) or point
             # Task 5395: the mails that the database refused in this batch.
             if skips:
                 tally["skipped"] = tally.get("skipped", 0) + len(skips)
@@ -1858,6 +1886,10 @@ async def _run_import(
                 break
             read += len(batch)
             if isinstance(cycle_mails, int) and read >= cycle_mails:
+                if not import_window.share_moved(point, until):
+                    logger.info("sync.import_share_goes_on account=%s read=%d",
+                                account_id, read)
+                    continue
                 tally["paused"] = True
                 logger.info("sync.import_paused account=%s read=%d",
                             account_id, read)
@@ -1867,13 +1899,17 @@ async def _run_import(
     if snapshot is not None:
         await _reconcile_snapshot(org, account_id, provider, row, snapshot, tally)
     if history and not tally.get("ended") and not await _end_history(
-            org, account_id, count, limit=tally["limit"]):
+            org, account_id, count, limit=tally["limit"],
+            floor=_floor_read(provider, floor)):
         tally["paused"] = True
         return
     if progress:
-        end = _IMPORT_LIMIT if tally["limit"] else _IMPORT_DONE
         async with tenant_session(org) as db:
-            await db.execute(end, {"id": account_id})
+            if tally["limit"]:
+                await db.execute(_IMPORT_LIMIT, {"id": account_id})
+            else:
+                await db.execute(_IMPORT_DONE, {
+                    "id": account_id, "floor": _floor_read(provider, floor)})
         logger.info("sync.import_done account=%s count=%d limit=%s "
                     "full_meters=%d", account_id, count, tally["limit"],
                     meter.full_meters)

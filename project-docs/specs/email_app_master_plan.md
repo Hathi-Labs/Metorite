@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-27, `done` means read with no gap down to the start (HIST-4, task 6928, and part B of EM-T6g, task 6929).** BUILT, NOT MERGED, on branch `miq-6929-import-true-start`. No flag of its own and no migration. A removal ends an extend only when no gap is left (§14.4.5b, D-EM-85). An import that ends above its start moves the start (§10.4.7, D-EM-83). Part A of EM-T6g waits for the owner.
+
 > **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-change`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
 
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
@@ -5091,6 +5093,28 @@ node ../../.claude/hooks/ste-lint.mjs --staged
   - **IMAP.** At this build, IMAP used the default import and read the newest 100 INBOX mails only. Task 5225 replaced it with an import by date, so an IMAP resume now fills the gap (§10.4.18).
   - **The fences.** `tests/unit/test_email_storage_limit.py`: `email-storage-t6f-rule`, `-resume`, `-stays`, `-once`, `-no-flap`, `-pace`, `-meter-bound`, `-cap` and `-margin`. `emailConnections.test.ts` holds the words of the admin tile. The R8 half ran on a private pgvector database with the full ladder. Ten mutants each turn a fence red: no phase test (rule and SQL), no meter test, no null test, a resume from now, no gap, a resume outside the loop, no bound of the full meters, no cap and no margin.
   - **Open points.** A mailbox whose guided setup is still open shows the stage `importing` again until the import ends. Each share of a resume counts the mail below its point again (the estimate of the provider), and the banner shows `counting` for a moment. Measure the full meter on the box (R-4).
+- **EM-T6g, an import tells the truth about its start (backend, task 6929).** STANDARD, R8, no flag, no migration, AGENT-SAFE. It has two parts.
+  - **Status.** Part B is BUILT, NOT MERGED (2026-12-27, branch `miq-6929-import-true-start`). Part A is OPEN. It waits for an answer of the owner.
+  - **The fault.** The floor of a sync also holds "now less 180 days", and now moves. An import can stand still for weeks: a lost sign-in, a paused sync, or the storage limit. When it goes on, it reads less far down than the member chose. It then ended as `done`, and `import_since` still named the chosen day.
+  - **The rule.** `done` means "read with no gap down to `import_since`".
+  - **Part B, the end tells the truth (D-EM-83).** The end of a first import and the end of an extend get the floor that the run used. When that floor is later than `import_since`, the end moves `import_since` up. The new start is the earlier of the floor and `import_reached_at`, because the mailbox holds each mail down to that point. An `import_since` of NULL stays NULL, so the guided setup stays closed.
+  - **The floor of the provider.** Gmail and Outlook read down to the floor that the scheduler gives. IMAP counts its floor again, some moments later. So a provider reports the floor that it read to in `import_floor`, and the end uses the later of the two.
+  - **The chosen window keeps its length.** `window_policy.window_max_days` counts the days from `import_since` to `window_chosen_at`. So the end moves `window_chosen_at` by the same time, and never past now. Without it, a window of 12 months gets shorter, and the next Resync reads less far than before.
+  - **A normal import moves the start too.** A choice of 6 months sits on the limit of 180 days. So the start moves by the time that the import took, from seconds to hours.
+  - **The guard: a share must move.** A share pauses after 400 mails (Gmail), 500 mails (IMAP) or 1,000 mails (an import that goes on from a point). The next share starts at the second of the reached point. When one second holds more mails than a share, that point did not move, and each cycle read the same mails again. Now a share pauses only after the reached point moved to an earlier second. A mail that adds no row, such as an empty shell, does not move the point.
+  - ⚠️ **The cost of the guard.** Such a share holds the mailbox lock until it is past that second. A Gmail mail takes 0.75 seconds, so 4,000 mails of one second take about 50 minutes. New mail waits for that time. The log says `sync.import_share_goes_on`.
+  - ⚠️ **No resume point inside that second.** A fault or a restart during such a share starts that second again.
+  - ⚠️ **One lane for each process.** A long history share holds the one history lane, so the extends of the other mailboxes wait.
+  - ⚠️ **The exact point at the storage limit.** A first import can stop inside a second. A removal at exactly that point still ends the phase `limit` (`storage._END_LIMIT_PHASE`), and the rest of that second stays out. An open phase there could wait for room in the meter for a long time, so this rule did not change.
+  - **Part A, OPEN: does "6 months" count from the day of the choice?** Today it counts from now, so an import that stood still never reads the first days. Part B says so, and it does not bring them in. When the owner answers yes, the floor of an import that is not finished counts from the day of the choice.
+  - **Non-goals.** No repair of a mailbox that ended with a wrong start before this change. No change to the page limits of a provider, to the gap at the new end, or to a Hard resync (task 6919).
+  - **Acceptance of part B.**
+    1. A first import and an extend that stood still end with the true start, for the floor of Gmail and Outlook, and for the floor of IMAP. R8.
+    2. When the floor is newer than the reached point, the start is the reached point. R8.
+    3. A NULL start stays NULL. A start that is not cut stays as it is. R8.
+    4. A chosen window of 12 months keeps its length, and `window_chosen_at` is never in the future. R8.
+    5. An import whose first share fits in one second ends, and it stores each mail one time, for Gmail and for IMAP. A share of empty shells ends too.
+  - **Verify with:** `uv run pytest tests/unit/test_email_import_true_start_r8.py tests/unit/test_email_history_extend_r8.py tests/unit/test_email_imap_import_r8.py -v -rs`, and `uv run pytest tests/unit/test_email_import_share.py tests/unit/test_email_import_floor.py tests/unit/test_email_import_batches.py tests/unit/test_email_imap_import.py`.
 
 ##### Recorded risks (EM-T6)
 
@@ -18803,6 +18827,10 @@ each one. D-EM-43 to D-EM-46 record the answers of the owner to Q-IN-1 to Q-IN-4
 | **D-EM-78** | **A scan that reads another figure than the text of its own mail stays outside the total, and the answer names it** (task 6595, MIQ-9k). The text is the body and each file with real words. The scan is in doubt when only its amount or only its number differs. An amount differs by one digit, or by any size when the two numbers are equal. A number differs by one character. When both values differ, they are two orders. When another source of the mail repeats the fact of the text, a scan with no number or another number is another order. A scan with the same number and another amount is always in doubt, but not for a payment or a credit. The mark is a confidence of 0.1, with no column. Such a row joins nothing, takes nothing and holds no key of a clear order. `mail_intelligence.md` §5.1 holds the table, the acceptance and the wrong counts. It amends §13.5 item 7. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
 | **D-EM-79** | **Two forms of one number are one order** (task 6790, MIQ-9o). "PO 77", "PO-77", "P.O. 77" and "77" are one number for a PO. The code compares the digits and the letters, and it removes a label of the type at the start, and the separators. In one mail or one real thread it removes the zeros at the start too, so "0077" is "77" there. In two threads the zeros count, because a colleague can forward INV-001 of one vendor and INV-1 of another. A border between two runs stays, so PO/2026/7 is not PO/20267. A suffix, a revision, a date and a label of another type make another number. A number with no digit has no form. Two forms join only with an equal type, amount, currency and mailbox, and with the sender rule of D-EM-77. For a `payment_confirmation` or a `credit_note` they join inside one mail only. The code stores no form. The write looks for the stored row, and a new row keeps the key of before. So a row with a number alone never adds to the fold of All inboxes, compared with the exact keys. In one source, the form with a due date stays, and then the one with more fields. The doubles that are stored today stay, because a merge of rows is a production data write. The second part changes D-EM-78: a scan is also in doubt when another file agrees with the text and gives the number of the scan with another amount. `mail_intelligence.md` §6.2 holds the table, the acceptance and the wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-24). The owner can reverse it.* |
 | **D-EM-80** | **The sender of a forward is not the vendor** (tasks 6793 and 6571, MIQ-9p). For a mail of a colleague at an own domain, the vendor is the ONE outside party in the headers of the forwarded text. With none, with two, or with a header that has no address, the vendor is not known. A SPLIT needs two proofs: two known vendors that differ, and two names that do not agree. A JOIN across two senders needs two known and equal vendors, with an equal type, number, amount, currency and direction, and no two different names. It is never for a `payment_confirmation` or a `credit_note`. Each other case is as before. When the code is not sure, it shows the double. A new key comes only on a proven collision, and it ends with a hash of the vendor. The vendor of a header only compares two rows. No log, no answer, no `counterpart_email` and no CRM link holds it. A forward by a person outside the own domains stays a limit. `mail_intelligence.md` §6.2 holds the tables, the acceptance and the wrong counts. It amends §13.5 item 6. *Agent decision (orchestrator, 2026-12-25). The owner can reverse it.* |
+| **D-EM-81** | **A file that the reader could not finish makes the mail wait, and it never costs the other sources** (task 6910, MIQ-9r). A stop at the time limit, a reader that ended and a fault of our own code say nothing sure about the file. So the mail waits with no try, and the job reads the file again after 1 hour. After 24 hours the job leaves the file out, stores the facts of the body and of the other files, and closes the mail in one commit. `gave_up` counts it. A refusal that is of the file, such as a password, stays a skip. `mail_intelligence.md` §5.1a holds the rule, the acceptance and the limits. It amends §13.5 items 4 and 8. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-82** | **The answer of a period names the start of the imported mail** (task 6572, MIQ-9s). The start is the point down to which the import read with no gap. While an import is not finished, that is the point it reached and never the date that was asked for. A day that the import holds in part counts as not held. The words say "can be missing", because Metorite does not know if older mail exists. A question with no dates gets no such line. `mail_intelligence.md` §6.2 holds the states, the acceptance and the limits. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-83** | **An import that ends above its start moves the start** (task 6929, EM-T6g part B). `done` means "read with no gap down to `import_since`". The end of a first import or an extend writes the floor that it really read to, when that floor is later than `import_since`. So the member sees the true start, and can ask for the older mail again. `window_chosen_at` moves by the same time, so the window keeps its length. A NULL start stays NULL. Open: whether the 180 days count from the day of the choice (task 6929, part A). The owner has not answered. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
+| **D-EM-85** | **A removal of older mail keeps an extend open while a gap is left** (task 6928, HIST-4). The extend ends as `done` only when the date of the removal is after the point that the extend reached. Else it goes on down to that date. The member removed the mail before the date, and did not cancel the mail after it. It amends end 4 of the history run in §14.4.5b. *Agent decision (orchestrator, 2026-12-27). The owner can reverse it.* |
 
 ### 13.3 The fact table
 
@@ -18918,6 +18946,9 @@ eval set before the build.
    reads each supported file, at most 3 files for each mail.
    - The file text comes from `extract_text` through `parse_bounded`, cut at 20,000 characters,
      as the text route does. A "busy" answer leaves the message for the next cycle.
+   - **Amended (D-EM-81, 2026-12-27, task 6910).** A read that stopped at the time limit also
+     leaves the message. The job reads the file again after 1 hour, and after 24 hours it reads
+     the message with no text of that file (`mail_intelligence.md` §5.1a).
    - The bytes come from a new helper, `fetch_attachment_for_account(db, attachment_id,
      account_id)`. It shares the cache and the caps with `_fetch_owned_attachment` through one
      inner function. It answers None for a file of another mailbox.
@@ -18961,6 +18992,8 @@ eval set before the build.
    other error adds 1 to `insights_tries`. After 3 tries, the job marks the message read with no
    facts, and the log says so. *Amended by MIQ-9l (task 6717):* when one write fails on the last
    try, the facts of the other sources stay (`mail_intelligence.md` §5.1). At 100 % of `EMAIL_LLM_DAILY_CALLS`, the job makes no call.
+   - **Amended (D-EM-81, 2026-12-27, task 6910).** A file that the reader could not finish uses
+     no try. When its wait ends, the facts of the other sources stay and the tries go to 3.
 9. **The write.** One session does these steps:
    - It checks that the message is in the mailbox, that the file is in the message, and that the
      opt-in still holds.
@@ -20634,12 +20667,15 @@ Task 5225 (§10.4.18) merged as `ac9046fbf8`. It lets an IMAP mailbox import Inb
 - It never writes `initial_sync_done`, and it never writes the phase `counting` or `importing`.
 - A failed batch records the error. The phase stays `history`, and the next cycle resumes.
 - A Resync writes no progress while the phase is `history`.
-- A removal of older mail ends the run (see the list below).
+- A removal of older mail ends the run only when no gap is left (HIST-4, see the list below).
 - It ends in one of four ways, and each one writes `import_phase = 'done'`:
-  1. **The date.** The run read down to `import_since`.
+  1. **The date.** The run read down to `import_since`, or to its floor when that is later (EM-T6g).
   2. **Stop.** `POST /email/accounts/{id}/import/stop` checks the owner. It takes no lock, so it works during a share. It writes `import_since = import_reached_at`. When `import_reached_at` is NULL, it keeps `history_before`.
   3. **The storage limit** (D-EM-14). The run writes `import_since = import_reached_at`. It never writes the phase `limit`, because the resume of EM-T6f sets `initial_sync_done` to false.
-  4. **A removal of older mail.** The removal writes `done`, and not the run. `storage.advance_import_since` moves `import_since` later. The same UPDATE writes `import_phase = 'done'` when the phase is `history`.
+  4. **A removal of older mail, when no gap is left.** The removal writes `done`, and not the run. `storage.advance_import_since` moves `import_since` later. The same UPDATE writes `import_phase = 'done'` when the phase is `history` and the new `import_since` is after the point that the run reached. At the exact point the run goes on for one short share, because a share can pause inside a second. *Amended by HIST-4 (D-EM-85, 2026-12-27).* Before, it wrote `done` at each removal.
+- **A removal that leaves a gap keeps the run open (HIST-4).** The phase stays `history`, and the next share reads down to the new `import_since`. The removed mail is before that date, so no share brings it back.
+- **A removal before the first batch.** `import_reached_at` is NULL for a mailbox that had no `import_since`. The run counts such a mailbox as holding 180 days back from the day of the extend (`current_start`). The removal compares with that day. When the run stays open, the removal also writes that day to `import_reached_at`. So a later Stop gives `import_since` a day, and not NULL.
+- ⚠️ In that one case, the run does not read the 180 days again. "It holds 180 days" can be false for an IMAP mailbox from before task 5225, because that import read the newest 100 INBOX mails only. The repair is a plain Resync, which reads the 180 days again.
 - After Stop or the limit, the window says what Metorite holds. The member can extend again.
 
 **What counts as history (one predicate).** A message is history when both of these are true.
@@ -20702,6 +20738,7 @@ The history run also marks no calendar invite and runs no label learner. Search 
 | **HIST-2** | 5263 · ✅ MERGED 2026-12-06, `9862e4d1c9` | HIGH, migration, R8, dark behind `EMAIL_HISTORY_EXTEND` | HIST-3. It needs migration 632 of HIST-1, and no other part of HIST-1. It uses `CEILING_DAYS` as the bound | The extend act, the Stop route, the history run, the sweep floor and the history predicate, as above, for Gmail, Outlook and IMAP. The migration adds `history_before` and `history_set_at`, each NULL (R6, number at build time, R1). It reuses `window_chosen_at` of HIST-1. *Agent decision, 2026-12-05, task 5262: the column moves from HIST-2 to HIST-1, because HIST-1 was built first.* |
 | **HIST-2b** | 5363 · ✅ MERGED as `834da0bb04` (#3919) | HIGH, R8, no migration, under the same flag | HIST-3 | Each automatic consumer of the table above skips history through `history_sql`, and each member path reaches it. The extend owner proof is built once. "HIST-2b as built" holds the decisions |
 | **HIST-2c** | 5400 · ✅ MERGED 2026-12-08, `b3ea6e6a62` (#4073) | STANDARD, R8, no migration, under the same flag | HIST-3 | The follow-up scan skips a thread whose latest message is history. A second extend after a Stop with no point reached keeps the first mark. See "HIST-2c as built" |
+| **HIST-4** | 6928 · 🔨 BUILT 2026-12-27, branch `miq-6929-import-true-start`, not merged | STANDARD, R8, no migration, under the same flag, AGENT-SAFE. Rung 0 | EM-T6g part A | A removal ends an extend only when no gap is left (D-EM-85). (1) A removal older than the reached point keeps `history`, the next share reads the days between, and the end is `done` at the date of the removal. (2) A removal after the point writes `done`. At the exact point, one short share reads the rest of that second, and then the run ends. (3) A removal and then a Stop, before the first batch, never leaves `import_since` NULL. (4) No later share brings back the removed mail. Fence: `tests/unit/test_email_history_extend_r8.py` |
 | **HIST-3** | 5264 · ✅ MERGED 2026-12-06, `91820e42fc`. Chat tools: 5383 (HIST-3b) 🔨 BUILT, branch `hist3b`, not merged | UI, captures, the same flag | HIST-1. It needs HIST-2 | Both doors open one dialog, up to 6 months. The banner shows the count and Stop. Captures in light mode, at compact density and on a phone |
 | **HIST-1** | 5262 · ✅ MERGED 2026-12-05, `1c42641eed` | HIGH, migration, R8, behind `EMAIL_SYNC_WINDOW_CHOICE` | HIST-3. It owns the migration of `window_chosen_at` | A start of 12 or 24 months works when `html_tier.hot_only()` is true, else 409. The IMAP import passes `max_days` and no longer clamps at 180 days. The estimate route answers as EM-S7 says. The dialog choices of 12 and 24 months and the counts go to HIST-3, because no dialog exists yet (task 5262) |
 | **Demo** | 5265 | The rung demo | — | On production, a member extends one mailbox, sees the count, presses Stop, extends again, and the run ends at the date |
@@ -25196,7 +25233,13 @@ is not the sender is never `thread`.
 5. **Usual colleagues.** The card adds an `org` colleague from Sent. The
    member copied that colleague on two Sent mails to the same domain, or on
    one of the thread. The card notes it, for example "Added kiran@…, veena@…. You copy
-   them on mail to jainuniversity.ac.in."
+   them on mail to jainuniversity.ac.in." At a free mail host, the same address
+   counts and not the domain (task 6903). An outside party is a company, or a
+   person at a free mail host. The note names it when the reply has only one. With two,
+   it says "You copy them on this thread, or on mail to people of this reply."
+   **Known limit:** another spelling of one Gmail address counts as another person.
+   Examples are `ann.smith@` for `annsmith@`, and a plus tag. The colleague comes
+   back after two mails to the new form.
 6. **Words on each row.** A person of the mail shows "on Dr Sagar's original
    email". A colleague from Sent shows "you usually copy them". The server
    cannot know that the member named a person (review P1-b). In a held run,
@@ -26653,6 +26696,8 @@ none, and the HTML had the signature block inside the sentence.
 - **The first compare stays.** The fold reads a form of one line only. The first compare covers a
   form of two or more lines, with the `spaced` strips. Fences of the learning rule:
   `test_email_learning.py` and `test_email_draft_stale_body.py`.
+- **Only a memory whose resolved scope is GLOBAL goes to Mem0 (task 6903).** Mem0 holds no scope, so
+  the drafter can find its text for any sender. Fence: `test_email_learning.py`.
 - **Known limit of the fold.** One copy of a draft has the signature and one has none, and a line that
   starts with a small letter comes directly under it. The two copies then read as different, so the
   draft counts as the one of the member and stays.

@@ -404,6 +404,7 @@ async def park_with_decision(
     snapshot: dict[str, Any],
     post: PostPark | None = None,
     record_write: bool = False,
+    values: Any = None,
 ) -> dict[str, str]:
     """Make the subject task, ask the owner and write the pause, on *db*.
 
@@ -421,7 +422,8 @@ async def park_with_decision(
     *record_write* (BRAIN-5b) is True for the write of a record change. The
     description then shows each value, and the payload binds
     :data:`APP_VERSION`. BRAIN-5d: the step may take values of that record.
-    ``record_values`` reads them here, and only the description holds one. A gate
+    *values* (``record_values.RecordValues``) reads them here, and only the
+    description holds one. BRAIN-5g: the caller prepared it before *db*. A gate
     with no write below it, or an app with no version, then refuses the park.
     """
     from gateway.routes.projects.core import load_default_status
@@ -452,11 +454,6 @@ async def park_with_decision(
         from gateway.routes.studio.invoke import WorkflowPlanRefused, plan_workflow_write
 
         config = block.get("config") if isinstance(block.get("config"), dict) else {}
-        values = None
-        if record_write:
-            from gateway.routes.workflows import record_values
-
-            values = record_values.of(config, org=org, run_id=run_id, member=who)
         try:
             plan = await plan_workflow_write(
                 db, member=who, package_id=config.get("package_id"),

@@ -180,6 +180,20 @@ test.describe("phone", () => {
     ]);
   });
 
+  test("a click on a row tells the page of the link, also when that page is open", async ({ page }) => {
+    await setup(page, { dock: true });
+    await page.goto("/tasks");
+    await page.evaluate(() => {
+      const w = window as unknown as { heard: unknown[] };
+      w.heard = [];
+      window.addEventListener("cc-in-app-link", (e) => w.heard.push((e as CustomEvent).detail));
+    });
+    await (await phoneBell(page, 3)).click();
+    await panel(page).getByText("Re: the supplier contract").click();
+    await expect(panel(page)).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { heard: unknown[] }).heard)).toEqual(["/email?thread=th1"]);
+  });
+
   test("the panel lists My Day's rows, and Escape closes it", async ({ page }) => {
     await setup(page, { dock: true, myDay: true });
     await page.goto("/");

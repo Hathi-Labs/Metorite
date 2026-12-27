@@ -117,7 +117,7 @@ export async function restoreBackup(
     let status: number;
     let body: unknown;
     try {
-      const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}/restore`), {
+      const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/backups/${encodeURIComponent(id)}/restore`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, live_version: liveVersion }), signal,
       });
       status = res.status;
@@ -177,7 +177,7 @@ export async function readRestore(pkg: string, id: string, fetchImpl: typeof fet
 /** Null when the backup is gone. Else the words of the failure. */
 export async function deleteBackup(pkg: string, id: string, fetchImpl: typeof fetch = fetch): Promise<string | null> {
   try {
-    const res = await fetchImpl(url(pkg, `/${encodeURIComponent(id)}`), { method: "DELETE" });
+    const res = await fetchImpl(`/api/studio/packages/${encodeURIComponent(pkg)}/backups/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (res.ok || res.status === 404) return null;
     return res.status === 409 ? serverMessage(await res.json().catch(() => null)) ?? DELETE_FAILED : DELETE_FAILED;
   } catch {

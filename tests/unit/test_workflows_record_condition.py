@@ -287,7 +287,7 @@ def test_a_fault_of_one_read_stops_one_workflow_only(monkeypatch, sessions, capf
 
     monkeypatch.setattr(record_condition, "_read", read)
     got = _starts([(w, o, [_cfg()]) for w, o in (("w1", "a"), ("w2", "a"), ("w3", "b"))])
-    assert got == {"w1": "unread", "w2": "yes", "w3": "yes"}
+    assert got == {"w1": "fault", "w2": "yes", "w3": "yes"}
     assert calls == ["a", "a", "b"] and len(sessions) == 3
     assert "Zebra42" not in "".join(capfd.readouterr())
 
@@ -301,7 +301,7 @@ def test_one_deadline_covers_every_read(monkeypatch, sessions) -> None:
     monkeypatch.setattr(record_condition, "_read", read)
     clock = record_condition._clock()
     got = _starts([(f"w{i}", f"o{i}", [_cfg()]) for i in range(40)])
-    assert set(got.values()) == {"unread"} and len(got) == 40
+    assert set(got.values()) == {"fault"} and len(got) == 40
     # A deadline for each read takes 40 times 0.2 s, so 8 s. The one deadline takes 0.2 s.
     assert record_condition._clock() - clock < 4
 
