@@ -776,12 +776,14 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
   `labels_before`, and "Follow-up" when the thread waits for a reply. With no label left, the
   act ends. The label learner is no such writer: it repairs the mail server itself.
 - Under such a new status, no repair takes a cleanup label off, because a rule can have put
-  one on since. The list keeps these labels for the verdict only.
+  one on since. The list keeps these labels for the verdict only. ⚠️ A new Done of a job is
+  the exception (the limits below).
 - After the label step of that job, `label_settle.push_carried` runs the sweep for the one
   thread at once. It takes the old label off, and it closes the act when each message
-  answers. Without an open act it makes no call to the mail server.
+  answers. Without an open act it makes no call to the mail server. A refusal there uses no
+  try of the sweep.
 - `labels_act_at` (migration 862, task 6797) is the time of the act. `classified_at` is the
-  time of the last write, and a write that keeps a Done moves it. A mail that came after
+  time of the last write, and a job that carries an open act moves it. A mail that came after
   the act wears no label that the act replaced, so the sweep, the learner and the local
   repair ask this column (`act_time_sql`). It counts only while the act does. In each other case,
   and for NULL, `classified_at` stands for it. Since task 6905 it counts for each status and
@@ -834,7 +836,8 @@ Limits that stay:
 - **An act can stay open although nobody refused it.** Two acts come quickly, or a
   second Fix comes while the late label job of the first one waits (task 6488). A
   restart, or a flip off, between a whole push and its mark has the same end. So has a
-  rule that keeps the Done while the push still runs. The sweep reads the mail server
+  job that writes the status, or keeps the Done, while the push still runs. The end of that
+  push is then not stored. `push_carried` or the sweep reads the mail server
   and closes such an act.
 - The member puts the exact old label back in the mail client, in a sync that
   started before the push ended. The label waits for the next read. An Outlook
@@ -860,9 +863,30 @@ Limits that stay:
 - **A status that a job carries, until it closes (task 6905).** The member cannot set a
   replaced label by hand on a mail from before the act, as on each open act. On a newer mail
   it teaches, and each other label teaches on both. The job closes the act at once when the
-  mail server answers. Else it stays open for the sweep in these cases. The server refuses.
-  The job has no label step (Auto-run off, a filed thread, "Process past emails"). A writer
-  holds the rows. Or the rules took the old mail after the act, for 4 hours at most.
+  mail server answers. Else it stays open for the sweep in these cases:
+  - The mail server refuses the call, the mailbox or the sign-in.
+  - The job has no label step: Auto-run off, a filed thread, or "Process past emails".
+  - A writer holds the rows, or a label changed during the repair.
+  - The rules took the old mail after the act, for 4 hours at most.
+  - Outlook does not know the id of a mail, because the mail moved.
+  - A mail wears a third status label at the mail server. The next sync learns it, when the
+    app does not show it.
+- **After the sweep gave up (task 6905).** It stops after 6 tries, and a new status of a job
+  starts no new count. A job with a label step still tries once. A job with none (Auto-run
+  off) only carries the act on. The replaced label by hand on an old mail then teaches
+  nothing, until a job with a label step repairs the thread, or a new act of the member ends
+  whole.
+- **A new Done of a job (task 6905).** Nothing stored tells it from a Done that a rule kept.
+  So the list still names the cleanup labels of the act. The sweep takes them off the mails
+  from before the act only. `converge` can take one off a new mail, where a rule put it.
+- **A Newsletter that the refused act took off (task 6905).** `push_carried` takes only status
+  labels off, and it closes the act. The Newsletter stays at the mail server. The next sync
+  brings it back in the app, and the learner stores a false include for that sender. The
+  code before task 6905 did that too. The other choice can take off a label that a rule put
+  on an old mail late.
+- **A job can wait about 16 s longer (task 6905).** `push_carried` looks at the thread after
+  its sends. When another writer takes a row in that moment, it waits for 15.7 s at most, and
+  it holds nothing meanwhile. The next mail of the job waits too.
 - **A carried status with Auto-run off (task 6905).** The job writes no label. The sweep then
   replaces the old label with the one of the new status, on a mail that wears an old one only.
 - **A label that a job could not take off at the mail server.** The list holds what the act
@@ -885,7 +909,8 @@ Limits that stay:
   for a label that the member set by hand. It then writes the same status again, and
   that write ends the act. So a later read that still shows the old label is learned,
   and the status goes back.
-- A rule ends an act while its push still runs, so the end of that push is not stored.
+- A rule ends an act while its push still runs, so the end of that push is not stored. Since
+  task 6905 that is so only when the status of the rule leaves no label in the list.
   A sync can read the mail between the two. That read counts as a new one. It can
   take a cleanup label out of the list, and the next sync then teaches a false exclude.
 - A sync starts, and then the push ends. A rule writes the status, and the member puts

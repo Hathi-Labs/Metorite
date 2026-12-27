@@ -9484,3 +9484,97 @@ async def test_a_job_that_writes_the_replaced_label_known_limit(
         await w.sync()
     assert _row(db, w.box, w.thread).status == (
         "AWAITING" if read_between else "NEEDS_REPLY")
+
+
+async def test_a_job_keeps_a_new_token_after_a_stop(db, monkeypatch):
+    """(6905) The mail server takes the labels of the job. Then a 401 makes the
+    client refresh its token, and a 429 stops the repair. The new token is
+    stored."""
+    from gateway.routes.email.automation import label_settle
+
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    token, stored = ["old"], []
+
+    async def persist(*_a, **_kw) -> None:
+        stored.append(token[0])
+
+    async def refreshes(_pmid) -> None:
+        token[0] = "new"
+        raise _Answer(429)
+
+    monkeypatch.setattr(label_settle, "_persist_rotated_creds", persist)
+    async with _as_member(db, db.org_b):
+        await _needs_reply_then_a_refused_fyi(db, w)
+        monkeypatch.setattr(w.server, "message_labels", refreshes)
+        monkeypatch.setattr(w.server, "credentials_dirty",
+                            lambda: token[0] == "new", raising=False)
+        monkeypatch.setattr(w.server, "export_credentials",
+                            lambda: {"token": token[0]})
+        await _replies(monkeypatch, w)
+    assert stored == ["new"]
+    assert w.opinion() == (["Needs Reply"], False)
+
+
+async def test_a_refused_job_uses_no_try_of_the_sweep(db, monkeypatch):
+    """(6905) The server refuses one sweep, and then the labels of eight jobs. The
+    sweep has six tries for one act, and the jobs use none of them. When the
+    server answers again, the next sweep takes the old label off and closes the
+    act."""
+    w = _fix_world(db, monkeypatch, flag="off", older=1)
+    async with _as_member(db, db.org_b):
+        await _needs_reply_then_a_refused_fyi(db, w, minutes=25)
+        w.server.refuse_labels = True
+        assert await _sweep(w) == 1
+        assert _tries(db, w.thread) == (True, 1)
+        for _ in range(8):
+            await _replies(monkeypatch, w)
+        w.server.refuse_labels = False
+        assert _tries(db, w.thread) == (True, 1)
+        _age(db, w.thread, 61)
+        assert await _sweep(w) == 1
+        assert "Needs Reply" not in w.server.remote[w.pmid]
+        await _nothing_left(db, w)
+
+
+async def test_a_new_done_of_a_job_takes_a_newsletter_off_known_limit(
+    db, monkeypatch,
+):
+    """(6905) ⚠️ A KNOWN LIMIT. The refused act took "Newsletter" off. A rule put one
+    on a new mail, and a job writes Done. Nothing stored tells that Done from one
+    that a rule kept, so the list keeps the label. A label job of the member then
+    takes it off the new mail at the mail server."""
+    from gateway.routes.email.automation import mark_done
+
+    w = _fix_world(db, monkeypatch, flag="off")
+    _set_labels(db, w.mail, ["FYI", "Newsletter"])
+    w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+    async with _as_member(db, db.org_b):
+        await _refused_fix(db, w, minutes=25)
+        new = _comes(db, w, minutes=2, labels=("Newsletter",))
+        _set_labels(db, new, ["Newsletter"])
+        _taken(db, new, minutes=2)
+        await _write_automated(db, w, "DONE")
+        await mark_done.converge(w.server, w.box, w.thread)
+    assert "Newsletter" not in w.server.remote[_pmid(db, new)]
+
+
+async def test_a_newsletter_at_the_server_after_a_job_known_limit(
+    db, monkeypatch,
+):
+    """(6905) ⚠️ A KNOWN LIMIT, as before. The refused Fix took "Newsletter" off. The
+    repair of the reply job takes the old status label off and leaves the
+    Newsletter, because a rule can have put it there. The act is closed, so the
+    next sync brings it back in the app and learns it."""
+    w = _fix_world(db, monkeypatch, flag="off")
+    _rule(db, w.box, "Newsletter", "Newsletter", None)
+    async with _as_member(db, db.org_b):
+        w.server.remote[w.pmid] = {"FYI", "Newsletter"}
+        _set_labels(db, w.mail, ["FYI", "Newsletter"])
+        await _refused_fix(db, w, minutes=1)
+        await _replies(monkeypatch, w)
+        assert w.server.remote[w.pmid] == {"Awaiting Reply", "Newsletter"}
+        assert w.opinion()[1] is True
+        await w.sync()
+        await w.sync()
+    assert "Newsletter" in _labels(db, w.mail)
+    assert ("LABEL_ADDED", THEM, False) in _patterns(db, w.box)

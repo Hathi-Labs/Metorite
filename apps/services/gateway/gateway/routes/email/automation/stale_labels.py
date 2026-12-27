@@ -625,7 +625,9 @@ _ACT_SQL = f"""
 
 def _new_status_over(act: Any) -> bool:
     """True when a job wrote a new status over the open *act* (:func:`carry_sql`),
-    and not a Done that it kept. The time of the act is then older."""
+    and not a Done that it kept. The time of the act is then older. ⚠️ Nothing stored
+    tells a NEW Done of a job from a kept one, so a Done is never one here (a known
+    limit, §6.6)."""
     return (act.open and act.status != "DONE"
             and act.act_at != act.classified_at)
 

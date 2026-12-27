@@ -210,8 +210,8 @@ async def push_carried(mailbox: Mailbox, thread_id: str, label: str) -> None:
     Nothing for a status that is not open. Nothing for an act that no job wrote
     over, such as a newer one or a held one: it has a label job of its own. And
     nothing for a Done that the write kept, while the label step put *label* on
-    the thread: the sweep does that one later, as before. It never raises. With
-    the flag off it reads nothing."""
+    the thread: the sweep does that one later, as before. It uses no
+    try of the sweep. It never raises. With the flag off it reads nothing."""
     if mailbox.provider is None or not stale_labels.stale_label_on():
         return
     # The sweep imports this module too.
@@ -222,9 +222,11 @@ async def push_carried(mailbox: Mailbox, thread_id: str, label: str) -> None:
             act = await stale_labels._act_of(db, mailbox.account_id, thread_id)
         if (act is not None and act.open and act.act_at != act.classified_at
                 and _STATUS_LABELS.get(act.status) == label):
-            await label_sweep._push_thread(
-                mailbox.provider, mailbox.account_id, act)
-            await mailbox.keep()
+            try:
+                await label_sweep._push_thread(
+                    mailbox.provider, mailbox.account_id, act, count=False)
+            finally:  # a 401 can bring a new token before a stop
+                await mailbox.keep()
     except Exception as exc:
         _log.warning("email.label_carry_not_pushed",
                      account_id=mailbox.account_id, thread_id=thread_id,
