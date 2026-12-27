@@ -5265,7 +5265,8 @@ html[data-refresh] [data-chat-sessions] [data-chat-session] .text-\[10px\] {
 }
 /* The faded meta (relative time, message count) is ink-3 at full strength,
    so it passes AA on the accent tint of the active row too. */
-html[data-refresh] [data-chat-sessions] [data-chat-session] :is(.text-muted-foreground, .text-foreground\/80) {
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-muted-foreground,
+html[data-refresh] [data-chat-sessions] [data-chat-session] .text-foreground\/80 {
   color: var(--rf-ink-3);
 }
 html[data-refresh] [data-chat-sessions] [data-chat-session="active"] {
