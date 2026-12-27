@@ -12,8 +12,8 @@ SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
 09:09 UTC): "Approve all: 1A, 2A, 3A and both exceptions". §6.2 records each
 answer. SGN-3 (task 6616) is the first slice that uses them.
 
-SGN-3 is built dark behind `DOMAIN_JOIN_ORGS`, with migration 865, and no box
-has the flag on. §4.2 holds what it built. Nobody can join by a domain before
+SGN-3 is merged (pull request 5226), dark behind `DOMAIN_JOIN_ORGS`, with
+migration 865, and no box has the flag on. §4.2 holds what it built. Nobody can join by a domain before
 SGN-4c. §7 holds what must be true before the flip.
 
 **SGN-4 is six slices, SGN-4a to SGN-4f** (tasks 6944 to 6949, the table in §8).
