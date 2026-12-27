@@ -1933,7 +1933,7 @@ To sort opens on one card. A switch shows the list, and the app remembers the ch
 | PF-3a The guess is safe to show | 6925 | 2 | "Call Ravi at 5 PM" does not file in the project PM. A finished project is weak at most. A read past its limit answers `none` | HIGH. AGENT-SAFE. Dark |
 | PF-3 The capture line, one task | 6578 | 2 | In To sort, My Day and Quick Capture, one Enter files a strong guess, and it is not in To sort. A slow guess never blocks Enter. Undo stops the filing, and nobody is notified | STANDARD UI. AGENT-SAFE. Dark |
 | PF-3b Many lines | 6578 | 2 | Item 9 of §9f.6. One Enter files up to 20 lines, with one Undo | STANDARD UI. AGENT-SAFE. Dark |
-| PF-3c The box of My tasks | 3754 | 2 | Item 2 (My tasks) of §9f.6. It needs the quick add of MW-2, so MW-2 builds it. The box never puts a task in To sort | STANDARD UI. AGENT-SAFE. Dark |
+| PF-3c The box of My tasks | 6955 | 2 | Item 2 (My tasks) of §9f.6. It needs the quick add of MW-2, so it merges after MW-2. The box never puts a task in To sort | STANDARD UI. AGENT-SAFE. Dark |
 | The flip of `PLAIN_FLOW_ORGS` | 6580 | 2 | HathiLabs first. Every organization after seven days with 80% of strong guesses kept | OWNER-GATE (`enforcement-flip`) |
 | PF-4 The sort card | 6579 | 3 | Ten items sort with Enter and the arrows. Undo works on the last card | STANDARD UI. AGENT-SAFE. Dark |
 
