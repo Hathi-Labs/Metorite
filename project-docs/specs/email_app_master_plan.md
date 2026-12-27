@@ -23685,7 +23685,9 @@ goes on that press, and the model draws a second card.
 19. **The late Approve.** A bare `APPROVE` reads the mark, then the record of the session's
     member in the request's thread. The record lives apart from the records that
     `act_new_mail` takes, because that act takes a record before it checks its kind. No
-    edit reaches the act. It sends the record whole, or nothing.
+    edit reaches the act. It sends the record whole, or nothing. A fault of the first mark
+    read or of the record read keeps the old path, as in rule 12, because the card can
+    belong to another app.
 20. **The send-once key and the guards, in order.** The key of one mail is the member, the
     subject digest, and the digest of all people of To, Cc and Bcc. The subject of a forward
     is `forward_subject` of the mail, "Fwd: ...". The guards run in this order:
@@ -23748,7 +23750,8 @@ reply cards, and scheduled sends.
    `newer_sent`. The test sets ONLY the new flag.
 9. A newer approved reply form in the chat stops a parked draft card.
 10. Another member, another org or another thread sends nothing, and the row stays parked.
-11. A fault before the claim is a 503, and the row stays. A fault after the claim never
+11. After the record is found, a fault before the claim is a 503, and the row stays. A
+    fault before that keeps the old path, and no mail goes. A fault after the claim never
     sends. A fault after the send started reads `unknown`.
 12. Each case of rule 18 draws the card of before, with no `request_id`. One test covers
     each case: a held-card run, a WhatsApp run, no thread, a clipped note, a clipped
@@ -23767,7 +23770,9 @@ uv run pytest tests/unit/test_late_card_send.py tests/unit/test_late_card_send_r
   tests/unit/test_late_plain_card_send.py tests/unit/test_late_plain_card_send_r8.py
 uv run pytest tests/unit/test_email_sent_mark.py tests/unit/test_email_forward.py \
   tests/unit/test_email_forward_r8.py tests/unit/test_email_card_precondition.py \
-  tests/unit/test_email_send_files_precondition_r8.py
+  tests/unit/test_email_send_files_precondition_r8.py \
+  tests/unit/test_email_forward_imap.py tests/unit/test_email_send_later.py
+uv run ruff check .
 uv run pytest tests/unit/test_flag_reload.py tests/unit/test_email_owner_scope_fence.py \
   tests/unit/test_pack_outside_text_digest.py
 ```
