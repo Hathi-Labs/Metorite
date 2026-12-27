@@ -730,6 +730,7 @@
       "tests/unit/test_signal_matrix_r8.py",
       "tests/unit/test_signin_landing_r8.py",
       "tests/unit/test_signin_resolve_route.py",
+      "tests/unit/test_signup_domain_r8.py",
       "tests/unit/test_signup_provision_route.py",
       "tests/unit/test_signup_reconciler.py",
       "tests/unit/test_similar_tasks_r8.py",

@@ -1277,6 +1277,22 @@ class Settings(FlagRegistry):
     # OWNER-GATE, after the report of §4.8 (`scripts/signin_landing_report.py`).
     signin_landing_enabled: str = ""
 
+    # ── The founder's mail domain at sign-up (SGN-5, task 6618) ───────────────
+    #
+    # `SIGNUP_DOMAIN_CLAIM_ENABLED`. Only the exact "true" arms it. On, the new
+    # company form shows "People with an @acmelabs.com address can join", with
+    # the switch on, and the sign-up claims the domain of the session address
+    # (`signin_and_joining.md` §3.1). Only the GATEWAY reads it, and the form
+    # asks `GET /signup/domain-offer`, so the two sides cannot disagree.
+    # A change needs a restart of the gateway.
+    #
+    # ⚠️ Turn it on LAST. The line promises a join. So `signin_landing_enabled`
+    # is on, SGN-4 is live, and `DOMAIN_JOIN_ORGS` is `*`. The code checks the
+    # two flags, because no list of ids can hold a company that does not exist
+    # yet. It cannot check SGN-4. A flip on a live box is OWNER-GATE
+    # (`enforcement-flip`). The one reader is `gateway.routes.signup_domain`.
+    signup_domain_claim_enabled: str = ""
+
     # ── The INBOUND Console bootstrap (2026-09-15) ────────────────────────────
     #
     # Gates the periodic sweep that provisions, on the TENANT plane, every
