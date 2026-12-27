@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. After PR 5091. It merges dark (D218). Rung 2 (demo task 2893).
 
 ## What
 
-🔨 **BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861). The owner preview is open.**
+🔨 **BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861). The owner approved the preview on 2026-12-27.**
 
 **Share with people (task 6861).** An owner shares an app with a person, and takes the share back, in the window "Who can use this app". The flag is `NEXT_PUBLIC_STUDIO_SHARE`, default off.
 

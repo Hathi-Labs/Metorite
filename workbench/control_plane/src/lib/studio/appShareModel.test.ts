@@ -140,6 +140,12 @@ describe("reading an answer", () => {
     expect(parseCheck({ ...good, asked: [...good.asked, ...good.asked] }, "share")).toBeNull();
     expect(parseCheck({ ...good, asked: [{ ...good.asked[0], result: "many", people: [one, one] }] }, "share")).toBeNull();
   });
+  it("a removal that does not say which roles go gives no card", () => {
+    const good = real.unshareRole.body;
+    const bad = (over: object) => parseCheck({ ...good, asked: [{ ...good.asked[0], people: [{ ...good.asked[0].people[0], ...over }] }] }, "unshare");
+    expect(bad({})).not.toBeNull();
+    for (const over of [{ roles_lost: null }, { roles_lost: undefined }, { roles_back: null }, { roles_back: "clerk" }]) expect(bad(over), JSON.stringify(over)).toBeNull();
+  });
 });
 
 describe("the window", () => {

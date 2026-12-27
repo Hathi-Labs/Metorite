@@ -6,7 +6,7 @@ Gate: AGENT-SAFE. After SHARE-1g-1. UI gate, D145 preview on task 6530
 
 ## What
 
-🔨 **BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601). The owner preview is open.** The parts are `components/studio/AppAccessDialog.tsx`, `lib/studio/appAccess.ts` (the calls and the flow of a save) and `lib/studio/appAccessModel.ts` (the words). Fences: the test beside each one.
+🔨 **BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-25, task 6601). The owner approved the preview on 2026-12-27 (task 6530).** The parts are `components/studio/AppAccessDialog.tsx`, `lib/studio/appAccess.ts` (the calls and the flow of a save) and `lib/studio/appAccessModel.ts` (the words). Fences: the test beside each one.
 
 A pick saves at once, and so does Remove. After a save that did not work, the choice stays on the screen with "Try again".
 
