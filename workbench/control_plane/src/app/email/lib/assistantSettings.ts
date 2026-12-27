@@ -81,22 +81,56 @@ export function insightsChoiceBody(s: AssistantSettingsSave, on: boolean): Assis
 }
 
 /**
- * Saves the member's Insights choice on top of the STORED settings. It never
- * throws. `settings` is the server's answer with no marker, or the stored
- * settings, unchanged, after a refusal. So a refused save never shows an OFF
- * that did not save.
+ * Saves the member's Insights choice. It never throws. `enabled` is the choice
+ * that the server stored, and it is null after a refusal. The caller changes
+ * only that field (`withInsightsChoice`), because a save of another setting can
+ * run at the same time.
  */
 export async function saveInsightsChoice(
   stored: AssistantSettings,
   on: boolean,
   save: (next: AssistantSettingsSave) => Promise<AssistantSettings>,
-): Promise<{ settings: AssistantSettings; error: string | null }> {
+): Promise<{ enabled: boolean | null; error: string | null }> {
   try {
     const answer = await save(insightsChoiceBody(stored, on));
-    return { settings: withoutAutoRunChoice(answer), error: null };
+    return { enabled: answer.insights_enabled === true, error: null };
   } catch (e) {
-    return { settings: stored, error: (e as Error).message || "Failed to save settings" };
+    return { enabled: null, error: insightsErrorText(e) };
   }
+}
+
+/** The line that the Insights row shows after a refused save. */
+export function insightsErrorText(error: unknown): string {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 403 || status === 404
+    ? "Only a member who manages this mailbox can change this."
+    : "The change was not saved. Try again.";
+}
+
+/** The live settings with the stored Insights choice, and no other change. A
+ *  null choice, or the settings of another mailbox, stay as they are. */
+export function withInsightsChoice(
+  now: AssistantSettings | null,
+  accountId: string,
+  enabled: boolean | null,
+): AssistantSettings | null {
+  if (!now || enabled === null || now.account_id !== accountId) return now;
+  return { ...now, insights_enabled: enabled };
+}
+
+/**
+ * Sends the saves of one screen one after the other, in the order of the
+ * clicks. Each save holds the whole settings object. So two saves that run at
+ * the same time can reach the server out of order, and the older object then
+ * writes over the newer one.
+ */
+export function createSaveQueue(): <T>(save: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(save: () => Promise<T>): Promise<T> => {
+    const next = last.then(save, save);
+    last = next.catch(() => {});
+    return next;
+  };
 }
 
 /**

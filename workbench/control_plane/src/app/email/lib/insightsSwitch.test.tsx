@@ -15,10 +15,12 @@ import { InsightsCard } from "../components/automation/ai-settings/SettingsTab";
 import {
   INSIGHTS_DESCRIPTION,
   autoRunChoiceBody,
+  createSaveQueue,
   insightsChoiceBody,
   insightsRowShown,
   saveInsightsChoice,
   settingsSaveBody,
+  withInsightsChoice,
   withoutAutoRunChoice,
 } from "./assistantSettings";
 import { offerBody, undoBody } from "./followUpOffer";
@@ -68,24 +70,90 @@ describe("only the switch sends the marker", () => {
   });
 });
 
+const refusal = (status?: number) =>
+  Object.assign(new Error("Not found"), status === undefined ? {} : { status });
+
 describe("the save of the choice", () => {
-  it("keeps the answer of the server, with no marker", async () => {
+  it("gives the choice that the server stored", async () => {
     const sent: AssistantSettingsSave[] = [];
     const got = await saveInsightsChoice(STORED, false, async (next) => {
       sent.push(next);
       return next;
     });
     expect(sent).toEqual([insightsChoiceBody(STORED, false)]);
-    expect(got.error).toBeNull();
-    expect(got.settings.insights_enabled).toBe(false);
-    expect(got.settings).not.toHaveProperty("insights_choice");
+    expect(got).toEqual({ enabled: false, error: null });
   });
 
-  it("keeps the stored choice after a refusal, and names the reason", async () => {
-    const got = await saveInsightsChoice(STORED, false, async () => {
-      throw new Error("Not found");
+  it("gives no choice after a refusal, and names the reason in plain words", async () => {
+    for (const status of [403, 404, 500, undefined]) {
+      const got = await saveInsightsChoice(STORED, false, async () => {
+        throw refusal(status);
+      });
+      expect(got.enabled).toBeNull();
+      expect(got.error).toBe(
+        status === 403 || status === 404
+          ? "Only a member who manages this mailbox can change this."
+          : "The change was not saved. Try again.",
+      );
+    }
+  });
+
+  it("changes its one field, and only of the same mailbox", () => {
+    const live = { ...STORED, about: "new" };
+    expect(withInsightsChoice(live, "a1", false)).toEqual({ ...live, insights_enabled: false });
+    expect(withInsightsChoice(live, "a1", null)).toBe(live);
+    expect(withInsightsChoice(live, "a2", false)).toBe(live);
+    expect(withInsightsChoice(null, "a1", false)).toBeNull();
+  });
+});
+
+/**
+ * Two saves at the same time: the switch, then another toggle, as
+ * `SettingsTab` sends them. The fake server takes the whole object, and keeps
+ * its choice when the body has no marker. The FIRST request is the slow one.
+ */
+describe("two saves at the same time", () => {
+  async function twoSaves(refuse: boolean) {
+    const server = { digest_frequency: "DAILY", insights_enabled: true };
+    let calls = 0;
+    const put = async (body: AssistantSettingsSave): Promise<AssistantSettings> => {
+      const turns = (calls += 1) === 1 ? 20 : 1;
+      for (let i = 0; i < turns; i += 1) await Promise.resolve();
+      if (refuse && body.insights_choice) throw refusal(404);
+      server.digest_frequency = body.digest_frequency as string;
+      if (body.insights_choice) server.insights_enabled = body.insights_enabled === true;
+      return { ...withoutAutoRunChoice(body), insights_enabled: server.insights_enabled };
+    };
+    const inTurn = createSaveQueue();
+    const send = (body: AssistantSettingsSave) => inTurn(() => put(body));
+
+    let state = { ...STORED, digest_frequency: "DAILY" } as AssistantSettings;
+    const insights = saveInsightsChoice(state, false, send);
+    state = patchBody(state, { digest_frequency: "OFF" });
+    const digest = send(settingsSaveBody(state, false)).then((res) => {
+      state = withoutAutoRunChoice(res);
     });
-    expect(got).toEqual({ settings: STORED, error: "Not found" });
+    const [choice] = await Promise.all([insights, digest]);
+    state = withInsightsChoice(state, "a1", choice.enabled) as AssistantSettings;
+    return { server, state };
+  }
+
+  it("loses neither change", async () => {
+    const { server, state } = await twoSaves(false);
+    expect(server).toEqual({ digest_frequency: "OFF", insights_enabled: false });
+    expect(state).toMatchObject(server);
+  });
+
+  it("keeps the other change after a refused switch", async () => {
+    const { server, state } = await twoSaves(true);
+    expect(server).toEqual({ digest_frequency: "OFF", insights_enabled: true });
+    expect(state).toMatchObject(server);
+  });
+
+  it("goes on after a save that failed", async () => {
+    const inTurn = createSaveQueue();
+    await expect(inTurn(async () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    await expect(inTurn(async () => 2)).resolves.toBe(2);
   });
 });
 
@@ -107,6 +175,14 @@ describe("the row", () => {
     expect(html(true)).toContain('aria-label="Insights"');
     expect(html(true, true)).toContain("disabled");
   });
+
+  it("shows the reason of a refused save on the row", () => {
+    const refused = renderToStaticMarkup(
+      createElement(InsightsCard, { enabled: true, busy: false, error: "No.", onChange: () => {} }),
+    );
+    expect(refused).toMatch(/role="alert"[^>]*>No\.</);
+    expect(html(true)).not.toContain('role="alert"');
+  });
 });
 
 describe("SettingsTab wiring", () => {
@@ -125,7 +201,14 @@ describe("SettingsTab wiring", () => {
 
   it("saves through saveInsightsChoice, and nothing else in the tab does", () => {
     expect(src).toContain("onChange={(v) => void chooseInsights(v)}");
-    expect(src).toContain("await saveInsightsChoice(settings, on, saveAssistantSettings)");
+    expect(src).toContain("await saveInsightsChoice(settings, on, send)");
+    expect(src).toContain("setSettings((now) => withInsightsChoice(now, id, result.enabled))");
+    expect(src).toContain("error={insightsError}");
     expect(src).not.toContain("insights_choice");
+  });
+
+  it("sends each save through the one queue", () => {
+    expect(src.match(/saveAssistantSettings\(/g)).toEqual(["saveAssistantSettings("]);
+    expect(src).toContain("inTurn(() => saveAssistantSettings(body))");
   });
 });

@@ -99,7 +99,7 @@ describe("SettingsTab wires the rules", () => {
 
   it("saves the signature with no optimistic state and keeps the dialog on a refusal", () => {
     expect(tab).toMatch(/onSave=\{persistSignature\}/);
-    expect(tab).toMatch(/saveSignature\(s, signature, saveAssistantSettings\)/);
+    expect(tab).toMatch(/saveSignature\(s, signature, send\)/);
     expect(tab).toMatch(/settingsAfterSave\(now, result\)/);
     expect(tab).toMatch(/dialogAfterSave\(draft, await onSave\(draft\)\)/);
     expect(tab).toMatch(/if \(!next\.open\) onClose\(\);/);

@@ -21,8 +21,8 @@ import {
 } from "../../../lib/api";
 import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn,
-  INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice, settingsSaveBody,
-  withoutAutoRunChoice,
+  createSaveQueue, INSIGHTS_DESCRIPTION, insightsRowShown, saveInsightsChoice,
+  settingsSaveBody, withInsightsChoice, withoutAutoRunChoice,
 } from "../../../lib/assistantSettings";
 import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
@@ -267,10 +267,13 @@ function AlwaysCopyCard({ accountId }: { accountId: string }) {
 export function InsightsCard({
   enabled,
   busy,
+  error = null,
   onChange,
 }: {
   enabled: boolean;
   busy: boolean;
+  /** The reason of a refused save, shown on this row. */
+  error?: string | null;
   onChange: (on: boolean) => void;
 }) {
   return (
@@ -278,7 +281,13 @@ export function InsightsCard({
       title="Insights"
       description={INSIGHTS_DESCRIPTION}
       right={<Toggle enabled={enabled} onChange={onChange} disabled={busy} label="Insights" />}
-    />
+    >
+      {error && (
+        <p className="text-[11px] text-destructive" role="alert" data-insights-error="">
+          {error}
+        </p>
+      )}
+    </SettingCard>
   );
 }
 
@@ -310,6 +319,14 @@ export function SettingsTab({
     | null
   >(null);
   const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
+  const [insightsBusy, setInsightsBusy] = useState(false);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
+  // One save at a time, in the order of the clicks (task 6933).
+  const [inTurn] = useState(createSaveQueue);
+  const send = useCallback(
+    (body: AssistantSettingsSave) => inTurn(() => saveAssistantSettings(body)),
+    [inTurn],
+  );
 
   useEffect(() => {
     if (!accountId) return;
@@ -329,6 +346,7 @@ export function SettingsTab({
     }
     let cancelled = false;
     setLoading(true);
+    setInsightsError(null);
     getAssistantSettings(accountId)
       .then((s) => !cancelled && setSettings(s))
       .catch((e) => !cancelled && setError(e.message || "Failed to load settings"))
@@ -348,7 +366,7 @@ export function SettingsTab({
     setError(null);
     setSaved(false);
     try {
-      const res = await saveAssistantSettings(settingsSaveBody(next, autoRunChoice));
+      const res = await send(settingsSaveBody(next, autoRunChoice));
       setSettings(withoutAutoRunChoice(res));
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -359,17 +377,18 @@ export function SettingsTab({
     }
   };
 
-  // Task 6933: the Insights switch moves only after the server answers. A
-  // refused save then shows the stored choice, never an OFF that did not save.
+  // Task 6933: the Insights switch moves only after the server answers. It
+  // then changes its one field, so it keeps each change of another setting.
   const chooseInsights = async (on: boolean) => {
     if (!settings) return;
-    setSaving(true);
-    setError(null);
+    const id = settings.account_id;
+    setInsightsBusy(true);
+    setInsightsError(null);
     setSaved(false);
-    const result = await saveInsightsChoice(settings, on, saveAssistantSettings);
-    setSettings(result.settings);
-    setSaving(false);
-    setError(result.error);
+    const result = await saveInsightsChoice(settings, on, send);
+    setSettings((now) => withInsightsChoice(now, id, result.enabled));
+    setInsightsBusy(false);
+    setInsightsError(result.error);
     if (result.error) return;
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
@@ -386,7 +405,7 @@ export function SettingsTab({
   // A signature save changes the state only on success. A refusal leaves the
   // stored signature in the state and on the card (signatureSave.ts).
   const persistSignature = async (signature: string): Promise<SignatureSave> => {
-    const result = await saveSignature(s, signature, saveAssistantSettings);
+    const result = await saveSignature(s, signature, send);
     setSettings((now) => (now ? settingsAfterSave(now, result) : now));
     return result;
   };
@@ -559,7 +578,8 @@ export function SettingsTab({
           {insightsRowShown(s) && (
             <InsightsCard
               enabled={s.insights_enabled === true}
-              busy={saving}
+              busy={insightsBusy}
+              error={insightsError}
               onChange={(v) => void chooseInsights(v)}
             />
           )}
@@ -643,7 +663,7 @@ export function SettingsTab({
 
         {/* Each setting saves on its own (toggle / dialog) — show live status. */}
         <div className="flex items-center gap-2 pb-2 h-5">
-          {saving && (
+          {(saving || insightsBusy) && (
             <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <Icon name="Loader2" className="animate-spin" size={12} /> Saving…
             </span>

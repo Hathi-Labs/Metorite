@@ -30,9 +30,11 @@ from tests.unit.test_email_insights_job import (  # noqa: F401 — fixtures
     Model,
     _as_app,
     _box,
+    _busy_since,
     _facts,
     _message,
     _purge,
+    _row,
     app_engine,
     promoted,
     ready,
@@ -123,6 +125,50 @@ async def test_r8_off_stops_the_job_and_no_other_save_moves_it(
             assert (kept.insights_enabled, kept.insights_chosen_at, kept.about) == (
                 True, stamp, "three")
             assert (await _read(box))["insights_enabled"] is True
+    finally:
+        _purge(p.admin_engine, tag)
+
+
+@_DB_GATE
+async def test_r8_off_during_a_batch_stops_the_model_calls(
+    promoted, app_engine, ready, monkeypatch,  # noqa: F811
+) -> None:
+    """The screen says no domain here, so no write reads the choice. Only the
+    read before each mail can stop the batch."""
+    p, tag = promoted, uuid.uuid4().hex[:8]
+    box = _box(p, p.org_a, tag)
+    model = Model(monkeypatch, screen=frozenset())
+    mails = [_message(p.admin_engine, org=p.org_a, aid=box.aid) for _ in range(3)]
+    real = job.insights_screen.screen
+    body: dict = {}
+
+    async def _off_during_the_first(*a, **k):
+        answer = await real(*a, **k)
+        if len(model.screens) == 1:
+            await _save(box, body, insights_enabled=False, insights_choice=True)
+        return answer
+
+    monkeypatch.setattr(job.insights_screen, "screen", _off_during_the_first)
+    try:
+        async with _as_app(p, p.org_a):
+            body = await _read(box)
+            stats = await job.extract_insights(box.aid)
+            assert (stats.stopped, stats.calls, len(model.screens)) == ("opted_out", 1, 1)
+            assert model.calls == []
+            read = model.screens[0]["message_id"]
+            rest = [m for m in mails if m != read]
+            assert _row(p.admin_engine, read).insights_at is not None
+            for mid in rest:
+                row = _row(p.admin_engine, mid)
+                assert (row.insights_at, row.insights_tries) == (None, 0)
+                assert _busy_since(p.admin_engine, mid) is None
+
+            await _save(box, await _read(box),
+                        insights_enabled=True, insights_choice=True)
+            await job.extract_insights(box.aid)
+            await job.extract_insights(box.aid)
+            seen = [s["message_id"] for s in model.screens[1:]]
+            assert sorted(seen) == sorted(rest)
     finally:
         _purge(p.admin_engine, tag)
 
