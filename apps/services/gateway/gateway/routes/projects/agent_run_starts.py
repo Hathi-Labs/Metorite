@@ -110,7 +110,8 @@ agent reads the answer.
 :func:`declare_order_lost` is the ONE place where Metorite stores ``lost`` by
 itself, and only this press calls it. Then :func:`start_answer_run` makes the
 new run in the same transaction. No code acts on silence with no press.
-Fence: ``tests/unit/test_forge_silent_r8.py``.
+Fences: ``tests/unit/test_forge_silent_r8.py`` and
+``tests/unit/test_forge_silent_writer.py``.
 """
 
 from __future__ import annotations

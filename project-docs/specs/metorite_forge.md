@@ -1330,7 +1330,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-4c-1, the writes.** The press locks the run and then its newest order. It writes `ended` and `lost` on that order, and `start_answer_run` makes the new run in the same transaction. When no new run starts, the press answers 409 and stores nothing. One fixed system line on the old run says that a person declared the agent gone. So a reader can tell this `lost` from a report of a Foreman.
 - **FORGE-4c, known limit: a read with no mark.** A read stamps the answer only while `AGENT_ANSWER_CHANGE_ENABLED` is on. With the flag off, a live agent whose Foreman stopped can read the answer and post nothing. The press then abandons its run. So the flag must be on before FORGE-11.
 - **FORGE-4c, known limit: a second silence.** The new run holds no saved answer of its own. When its machine also goes silent, this press does not offer the job. Release and a new start stay the way out, and the answer stays on the old run. FORGE-4c-2 must say this.
-- **FORGE-4c, done when.** Each of K1 to K11 has a test in `test_forge_silent_r8.py`.
+- **FORGE-4c, done when.** Each of K1 to K11 has a test in `test_forge_silent_r8.py`. The K10 tests read the source, so they are in `test_forge_silent_writer.py`.
   - **K1, one press.** The old order reads `ended`, `lost`, and the old run reads `abandoned`. One `created` run and one `waiting` order exist on the target, and a sync of the target takes the order. The prompt of the new run names the old run, and it holds no text of the answer.
   - **K2, no press.** Silence, the read and an answer change no order and no run, at any age. C3 of FORGE-10a stays true.
   - **K3, the refusals.** Each gives 409 and no write. The Foreman called less than 3 minutes ago. The answer is read, withdrawn or less than 3 minutes old, or an agent acted after it. The order is `waiting`, `stopping`, or `taken` under its lease. The run is `awaiting`, `stopping` or closed. The task is closed. A new health report does not hide a silent Foreman, so that press works.
@@ -1344,8 +1344,8 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **K11, dark.** With `FORGE_ORGS` off, both routes answer 404, also for a bad body.
   - **K12, the card and the chat (FORGE-4c-2).** The task card and one chat tool offer the press. Each one names the task and the machine before the press. An empty list draws nothing.
 - **A known limit.** Silence proves no death. With another machine as the target, two agents can work until the old one syncs or writes. Metorite refuses each write of the old agent. Nothing protects its files, and work that it did not push stays on the old machine.
-- **Verify.** `uv run pytest tests/unit/test_forge_silent_r8.py tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_claim_r8.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_forge_server_prompt_fence.py -q`
-- **Fence.** `test_forge_silent_r8.py` (new).
+- **Verify.** `uv run pytest tests/unit/test_forge_silent_r8.py tests/unit/test_forge_silent_writer.py tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_claim_r8.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_forge_server_prompt_fence.py -q`
+- **Fence.** `test_forge_silent_r8.py` and `test_forge_silent_writer.py` (new).
 - **Status (2026-12-27).** FORGE-4c-1 is built on branch `forge-silent-job`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-4c-2 is not built.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
