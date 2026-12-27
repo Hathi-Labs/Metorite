@@ -1112,7 +1112,7 @@ export function NavSectionBlock({
         data-nav-heading=""
         className={`group flex w-full items-center justify-between rounded-md px-2 text-left uppercase tracking-wider font-semibold hover:text-sidebar-foreground tech-transition glass:normal-case glass:tracking-normal ${
           section.sub
-            ? "py-1 text-[10px] text-muted-foreground/70 glass:text-caption"
+            ? "py-1 text-[10px] text-muted-foreground glass:text-caption"
             : "py-1.5 text-[11px] text-muted-foreground glass:text-footnote"
         }`}
       >
@@ -1363,7 +1363,7 @@ export function NavLink({
           </span>
         </div>
         {!shellNav && (
-          <div className="ml-[26px] text-[11px] text-muted-foreground/60 leading-tight mt-0.5">{pane.note}</div>
+          <div className="ml-[26px] text-[11px] text-muted-foreground leading-tight mt-0.5">{pane.note}</div>
         )}
       </Link>
   );

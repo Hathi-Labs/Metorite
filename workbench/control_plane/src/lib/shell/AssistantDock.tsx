@@ -165,6 +165,7 @@ import {
   consumeHello,
   draftFor,
   consumeReminder,
+  assistantCovers,
   effectiveMode,
   focusAssistant,
   markBriefAsked,
@@ -793,9 +794,10 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
 function ChatTitle({ session, build }: { session: ChatSession | null; build?: string | null }) {
   const title = build ? buildTitle(build) : session ? sessionTitle(session) : ASSISTANT_NAME;
   return (
-    <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
+    // The full view covers the page, so its title is the heading of the page (QA-1).
+    <h1 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold text-foreground" title={title}>
       {title}
-    </h2>
+    </h1>
   );
 }
 
@@ -1441,6 +1443,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       data-panel-phase={phase}
       data-shown={shown ? "" : undefined}
       data-moving={moving ? "" : undefined}
+      // The page under the full view is inert, `<main>` too. So the view is the main area (QA-1).
+      role={assistantCovers(st) ? "main" : undefined}
       aria-label={`${ASSISTANT_NAME} assistant`}
       inert={phase === "closed"}
       className={`assistant-panel ${shape}`}
