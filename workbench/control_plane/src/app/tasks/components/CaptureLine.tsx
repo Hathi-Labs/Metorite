@@ -14,7 +14,6 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { dueDayOf } from "@/app/projects/lib/quickAdd";
 import { projectsApi } from "@/app/projects/lib/api";
 import AnchoredPanel, { type PanelLayer } from "@/components/ui/AnchoredPanel";
 import Button from "@/components/ui/Button";
@@ -22,7 +21,7 @@ import { Input } from "@/components/ui/Input";
 import { waitedSearch } from "@/components/ui/SearchPicker";
 import { domClickWalk, shouldDismiss } from "@/lib/outsideClick";
 
-import { type LinePerson, dayChoices, dayLabel } from "../lib/captureLine";
+import { type LinePerson, dayChoices, dayLabel, typedDay } from "../lib/captureLine";
 import { type CaptureLineControl, type LinePart, linePeople } from "../lib/useCaptureLine";
 import type { CaptureDestination } from "../lib/quickAdd";
 import { useTaskStore } from "../lib/taskStore";
@@ -123,6 +122,7 @@ function PersonPicker({ projectId, onPick }: { projectId: string | null; onPick:
       <Input
         inputSize="sm"
         icon="Search"
+        className="max-sm:min-h-11"
         autoFocus
         value={query}
         placeholder="Find a person…"
@@ -162,7 +162,18 @@ function DayPicker({ day, onPick }: { day: string | null; onPick: (day: string |
           {c.label}
         </Button>
       ))}
-      <Input inputSize="sm" type="date" value={day ? dueDayOf(day) : ""} aria-label="Another day" onChange={(e) => e.target.value && onPick(e.target.value)} />
+      {/* Uncontrolled, so a year that is half typed stays in the field. */}
+      <Input
+        inputSize="sm"
+        type="date"
+        className="max-sm:min-h-11"
+        defaultValue={day ?? ""}
+        aria-label="Another day"
+        onChange={(e) => {
+          const typed = typedDay(e.target.value);
+          if (typed) onPick(typed);
+        }}
+      />
       <Button type="button" variant="ghost" size="sm" icon="X" layout="flex w-full items-center justify-start" className={PART} onClick={() => onPick(null)}>
         No date
       </Button>

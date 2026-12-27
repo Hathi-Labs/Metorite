@@ -55,7 +55,7 @@ afterEach(() => {
 
 describe("fileCapture", () => {
   it("saves at once, waits, then sends ONE organize request and no move", async () => {
-    expect(await store().fileCapture(line({ day: "2027-01-04" }))).toBe(true);
+    expect(await store().fileCapture(line({ day: "2027-01-04" }))).toBe("filing");
     expect(apiCapture).toHaveBeenCalledTimes(1);
     expect(apiCapture).toHaveBeenCalledWith("Fix the site", undefined, undefined, { dueAt: dueInstantForDay("2027-01-04"), isHardDate: true });
     expect(apiOrganize).not.toHaveBeenCalled();
@@ -90,7 +90,7 @@ describe("fileCapture", () => {
   it("a project that needs a field opens the one dialog with the line in it", async () => {
     vi.mocked(projectsApi.previewMove).mockResolvedValue({ required_missing: [{ field_key: "cost" }] } as never);
     const want = line({ day: "2027-01-04" });
-    await store().fileCapture(want);
+    expect(await store().fileCapture(want)).toBe("kept");
     expect(store().promoteDialog).toEqual({ id: "t1", destination: "p1", filing: want });
     expect(store().pendingPromote).toBeNull();
     expect(ids()).toEqual(["t1"]);
@@ -98,14 +98,14 @@ describe("fileCapture", () => {
 
   it("a failed check of the project leaves the task in To sort", async () => {
     vi.mocked(projectsApi.previewMove).mockRejectedValue(new Error("Not found"));
-    await store().fileCapture(line());
+    expect(await store().fileCapture(line())).toBe("kept");
     expect(ids()).toEqual(["t1"]);
     expect(store().syncFailure?.message).toContain("It stays in To sort.");
     expect(store().pendingPromote).toBeNull();
   });
 
   it("no project is a plain capture with its date, and an Area is a move in my tree", async () => {
-    expect(await store().fileCapture(line({ project: null, day: "2027-01-04", filed: "changed" }))).toBe(false);
+    expect(await store().fileCapture(line({ project: null, day: "2027-01-04", filed: "changed" }))).toBe("kept");
     await vi.advanceTimersByTimeAsync(0);
     expect(apiCapture).toHaveBeenCalledTimes(1);
     expect(vi.mocked(apiCapture).mock.calls[0]).toContainEqual({ dueAt: dueInstantForDay("2027-01-04"), isHardDate: true, filed: "changed" });
@@ -116,6 +116,23 @@ describe("fileCapture", () => {
     expect(apiOrganize).not.toHaveBeenCalled();
   });
 
+  it("a capture that failed says so, and files nothing", async () => {
+    vi.mocked(apiCapture).mockRejectedValue(new Error("offline"));
+    expect(await store().fileCapture(line())).toBe("failed");
+    expect(store().syncFailure?.message).toBe("Couldn't capture it: offline");
+    expect(projectsApi.previewMove).not.toHaveBeenCalled();
+  });
+
+  it("Undo in the toast of an older capture does not cancel the newer one", async () => {
+    await store().fileCapture(line());
+    const older = store().pendingPromote!.key;
+    vi.mocked(apiCapture).mockResolvedValue(task({ id: "t2" }));
+    await store().fileCapture(line());
+    expect(store().undoPromote(older)).toBe(false);
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
+    expect(vi.mocked(apiOrganize).mock.calls.map((c) => c[0])).toEqual(["t1", "t2"]);
+  });
+
   it("the note of a reminder goes in the toast", async () => {
     await store().fileCapture(line(), { note: Promise.resolve("A reminder is set for 3 pm today.") });
     expect(store().pendingPromote?.filing?.waiting.description).toBe("A reminder is set for 3 pm today. Undo keeps it in To sort.");
@@ -123,6 +140,12 @@ describe("fileCapture", () => {
 });
 
 describe("one line and one set of hosts", () => {
+  it("the field dialog of a line asks for no assignee, so it cannot drop one", () => {
+    const src = read("app/tasks/components/PromoteDialog.tsx");
+    expect(src).toContain("showAssignees: !filing");
+    expect(read("app/projects/components/MoveTasksDialog.tsx")).toContain("showAssignees={promote.showAssignees ?? true}");
+  });
+
   it("each capture box draws the shared line, and no box writes its own request", () => {
     for (const f of ["app/tasks/components/InboxView.tsx", "app/tasks/components/QuickCapture.tsx", "lib/shell/MyDayCapture.tsx"]) {
       expect(read(f), f).toMatch(/<CaptureLine\s/);

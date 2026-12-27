@@ -18,9 +18,12 @@ import {
   filingBody,
   filingWords,
   guessText,
+  isFragmentOf,
   lineOf,
   personNamed,
   personWords,
+  pickFor,
+  typedDay,
 } from "./captureLine";
 
 // Wednesday, 30 December 2026.
@@ -134,7 +137,7 @@ describe("the person", () => {
     expect(personWords("send the plan @Ravi today")).toBe("Ravi today");
     expect(personWords("Ask Ravi Kumar for the plan")).toBe("Ravi Kumar");
     expect(personWords("tell Asha")).toBe("Asha");
-    for (const t of ["remind me to call", "ask the team", "mail a@b.com", "Ravi has the plan", "task Ravi"]) {
+    for (const t of ["remind me to call", "ask the team", "mail a@b.com", "Ravi has the plan", "task Ravi", "Do not tell Ravi about the party", "don't remind Asha"]) {
       expect(personWords(t), t).toBeNull();
     }
   });
@@ -145,6 +148,12 @@ describe("the person", () => {
     expect(personNamed("Ravi", [RAVI, { email: "r2@x.test", name: "Ravi Shah" }])).toBeNull();
     expect(personNamed("Rav", [RAVI])).toBeNull();
     expect(personNamed("José", [{ email: "j@x.test", name: "Jose Luis" }])?.email).toBe("j@x.test");
+  });
+
+  it("a second name that is not the member's names nobody", () => {
+    const patel = [{ email: "p@x.test", name: "Ravi Patel" }];
+    for (const said of ["Ravi Shankar", "Ravi Kumar", "Ravi S"]) expect(personNamed(said, patel), said).toBeNull();
+    for (const said of ["Ravi", "Ravi about", "Ravi Friday", "Ravi P", "ravi patel"]) expect(personNamed(said, patel)?.email, said).toBe("p@x.test");
   });
 
   it("has an effect only in a company project, and I am never another person", () => {
@@ -164,8 +173,15 @@ describe("the date", () => {
     ["send it on wednesday", "2027-01-06"], ["next Friday", "2027-01-08"], ["next monday", "2027-01-04"],
   ])("%s", (text, day) => expect(dayInWords(text, NOW)).toBe(day));
 
-  it.each(["every Monday", "last Friday", "the Monday.com export", "move Friday to Monday", "Sundays", "no date"])(
+  it.each(["every Monday", "every other Monday standup", "last Friday", "the bug from previous Tuesday", "Send Monday's minutes", "Plan the Black Friday sale", "the Monday.com export", "move Friday to Monday", "Sundays", "no date"])(
     "%s names no day", (text) => expect(dayInWords(text, NOW)).toBeNull());
+
+  it("a half-typed year is no day, and a far day shows its year", () => {
+    for (const v of ["", "0002-01-15", "0020-01-15", "0202-01-15"]) expect(typedDay(v), v).toBeNull();
+    expect(typedDay("2027-01-15")).toBe("2027-01-15");
+    expect(dayLabel("2029-01-15", NOW)).toContain("2029");
+    expect(dayLabel("2027-01-15", NOW)).not.toContain("2027");
+  });
 
   it("offers each day once, also on a Sunday", () => {
     expect(dayChoices(NOW).map((c) => [c.label, c.day])).toEqual([["Today", "2026-12-30"], ["Tomorrow", "2026-12-31"], ["Next week", "2027-01-04"]]);
@@ -177,6 +193,29 @@ describe("the date", () => {
     expect(line({ title: "ship it today", pick: { day: null } }).day).toBeNull();
     expect(line({ title: "ship it today", pick: { day: "2027-02-01" } }).day).toBe("2027-02-01");
     expect([dayLabel("2026-12-30", NOW), dayLabel("2026-12-31", NOW)]).toEqual(["Today", "Tomorrow"]);
+  });
+});
+
+describe("a pick belongs to its text", () => {
+  it("an empty box drops the pick, so it never reaches the next capture", () => {
+    const pick = { person: RAVI, day: null, overruled: true };
+    expect(pickFor(pick, "fix it")).toBe(pick);
+    expect(pickFor(pick, "  ")).toEqual({});
+  });
+
+  it("the pick of a fragment that was the whole text waits for the title", () => {
+    const pick = { project: { ...SITE, kind: "project" as const }, waits: true };
+    expect(pickFor(pick, "")).toBe(pick);
+    const typed = pickFor(pick, "f");
+    expect(typed).toEqual({ project: pick.project });
+    expect(pickFor(typed, "")).toEqual({});
+  });
+
+  it("only a fragment that found the project leaves the text", () => {
+    expect(isFragmentOf("web", "Website redesign")).toBe(true);
+    expect(isFragmentOf("", "Website redesign")).toBe(true);
+    expect(isFragmentOf("42 on the pump", "Pump upkeep")).toBe(false);
+    expect(isFragmentOf("Pumps and order parts", "Pumps")).toBe(false);
   });
 });
 

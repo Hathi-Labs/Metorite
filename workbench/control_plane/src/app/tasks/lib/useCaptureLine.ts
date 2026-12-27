@@ -28,6 +28,8 @@ import {
   type LinePick,
   GUESS_WAIT_MS,
   askGuess,
+  isFragmentOf,
+  pickFor,
   guessText,
   lineOf,
   personNamed,
@@ -36,7 +38,7 @@ import {
 import { captureDestinations, destinations, useCompanyTree } from "./companyTree";
 import type { LensArea } from "./lens";
 import { type CaptureDestination, openHashQuery, parseProjectToken, stripOpenHash } from "./quickAdd";
-import { useTaskStore } from "./taskStore";
+import { type FileResult, useTaskStore } from "./taskStore";
 import type { MyTasksProject, TaskAttachment } from "./types";
 
 /** What the route said about the flag, for this page load. Null before the first answer. */
@@ -54,16 +56,18 @@ export const linePeople = (rows: readonly PickerRow[] | undefined): LinePerson[]
 export interface CaptureLineControl {
   /** The line shows. False until the route answered, and with the flag off. */
   on: boolean;
+  /** Draw the line now: it is on, and the box holds words or a pick that waits for them. */
+  show: boolean;
   line: CaptureLineState;
   open: LinePart | null;
   setOpen: (part: LinePart | null) => void;
   setPick: (patch: LinePick) => void;
-  /** The `#` fragment in the box, which filters the project picker. */
+  /** The `#` fragment that opened the project picker and filters it, or null. */
   hashQuery: string | null;
   /** Tab opens the project picker. Answers true when it took the key. */
   onTab: (e: { key: string; shiftKey: boolean; preventDefault(): void }) => boolean;
-  /** Save the line and file it, and clear the picks. Answers whether the filing toast speaks. */
-  file: (opts?: { attachments?: TaskAttachment[]; note?: Promise<string | undefined> }) => Promise<boolean>;
+  /** Save the line and file it, and clear the picks. `day` counts only when the line has none. */
+  file: (opts?: { attachments?: TaskAttachment[]; note?: Promise<string | undefined>; day?: string }) => Promise<FileResult>;
   /** Each place that takes a capture: my Areas and the company projects. */
   targets: CaptureDestination[];
   areas: LensArea[];
@@ -81,10 +85,13 @@ export function useCaptureLine({ text, setText }: {
   const projects = useTaskStore((s) => s.projects);
   const [known, setKnown] = useState(supported);
   const [guess, setGuess] = useState<HeldGuess | null>(null);
-  const [pick, setPickState] = useState<LinePick>({});
+  const [held, setPickState] = useState<LinePick>({});
   const [part, setPart] = useState<LinePart | null>(null);
   /** Where the `#` stood when the member closed its picker, so it stays closed. */
   const [closedHash, setClosedHash] = useState(-1);
+
+  const pick = pickFor(held, text);
+  if (pick !== held) setPickState(pick);
 
   const on = live && known === true;
   const { roots } = useCompanyTree(on);
@@ -142,10 +149,11 @@ export function useCaptureLine({ text, setText }: {
   const line = lineOf({ title, asked, hash, guess, pick, named, me: access.email || null, now: new Date() });
 
   const hashAt = text.lastIndexOf("#");
-  const hashQuery = on ? openHashQuery(text) : null;
-  const open = part ?? (hashQuery !== null && hashAt !== closedHash ? "project" : null);
+  const fragment = on ? openHashQuery(text) : null;
+  const byHash = part === null && fragment !== null && hashAt !== closedHash;
+  const open = byHash ? "project" : part;
   const setOpen = (next: LinePart | null) => {
-    if (next === null) setClosedHash(hashQuery !== null ? hashAt : -1);
+    if (next === null) setClosedHash(fragment !== null ? hashAt : -1);
     setPart(next);
   };
 
@@ -154,13 +162,17 @@ export function useCaptureLine({ text, setText }: {
     line,
     open,
     setOpen,
-    hashQuery,
+    show: on && Boolean(text.trim() || pick.waits),
+    hashQuery: byHash ? fragment : null,
     setPick: (patch) => {
       const strong = guess?.text === asked && guess.answer.strength === "strong" ? guess.answer.project?.id : undefined;
       const overruled = patch.project !== undefined && strong !== undefined && patch.project?.id !== strong;
-      setPickState((p) => ({ ...p, ...patch, ...(overruled ? { overruled } : {}) }));
-      // A pick made while `#…` is typed takes the fragment out of the title.
-      if (patch.project !== undefined && hashQuery !== null) setText(stripOpenHash(text));
+      // A pick from the list that `#…` opened takes the fragment out of the title.
+      const strip = byHash && patch.project !== undefined && isFragmentOf(fragment ?? "", patch.project?.name ?? "");
+      const next = strip ? stripOpenHash(text) : text;
+      setPickState((p) => ({ ...p, ...patch, ...(overruled ? { overruled } : {}), ...(next.trim() ? {} : { waits: true }) }));
+      if (strip) setText(next);
+      else if (fragment !== null) setClosedHash(hashAt);
       setPart(null);
     },
     onTab: (e) => {
@@ -173,7 +185,7 @@ export function useCaptureLine({ text, setText }: {
       setPickState({});
       setPart(null);
       setClosedHash(-1);
-      return useTaskStore.getState().fileCapture(line, opts);
+      return useTaskStore.getState().fileCapture({ ...line, day: line.day ?? opts?.day ?? null }, opts);
     },
     targets,
     areas,

@@ -392,6 +392,13 @@ function purgeSoftDeleted(snap: UndoSnapshot, scope: RemovalScope): void {
 }
 
 /** One soft delete of one id: did it reach the server, and did its Undo run? */
+/**
+ * PF-3 — what `fileCapture` did. "filing": the filing toast speaks. "kept": the
+ * task is saved where the line said, or in To sort. "failed": nothing is saved,
+ * and the failure toast speaks.
+ */
+export type FileResult = "filing" | "kept" | "failed";
+
 interface Trashed {
   landed: Promise<boolean>;
   undone: boolean;
@@ -1281,8 +1288,11 @@ interface TaskState {
   }) => void;
   /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
   sendFiling: (id: string, projectName: string, body: OrganizeBody) => Promise<PromoteOutcome>;
-  /** Cancel the pending promote. True when nothing was sent. */
-  undoPromote: () => boolean;
+  /**
+   * Cancel the pending promote. True when nothing was sent. With *key*, only
+   * that one: a toast of an older promote must not cancel the newer one.
+   */
+  undoPromote: (key?: string) => boolean;
   /**
    * S6g repair (P1-a). Cancel — never flush — the pending promote when a
    * later gesture targets the same task: a delete, a dispose, a clarify, an
@@ -1344,12 +1354,12 @@ interface TaskState {
    * `schedulePromote`, and it is ONE organize request with the disposition of
    * D274. A line with no project stays in To sort, and an Area takes the path
    * of `captureTo`. `note` goes in the toast, such as a reminder that was set.
-   * Answers true when the filing toast speaks for this capture.
+   * Answers {@link FileResult}.
    */
   fileCapture: (
     line: CaptureLineState,
     opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined> },
-  ) => Promise<boolean>;
+  ) => Promise<FileResult>;
   /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). `filing` is the
    *  PF-3 line whose project needs a field: the dialog then sends that request. */
   promoteDialog: { id: string; destination?: string; filing?: CaptureLineState } | null;
@@ -1923,7 +1933,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return get().undoPromote();
   },
 
-  undoPromote: () => {
+  undoPromote: (only) => {
+    if (only && get().pendingPromote?.key !== only) return false;
     const cancelled = pendingCommit?.cancel() ?? false;
     if (!cancelled) return false;
     pendingCommit = null;
@@ -2015,16 +2026,16 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const attachments = opts?.attachments;
     const dates = line.day ? { dueAt: dueInstantForDay(line.day), isHardDate: true } : undefined;
     const body = filingBody(line);
-    if (!title) return false;
+    if (!title) return "failed";
     // A task that no organize request files says its log word at the capture.
     const said = { ...dates, filed: line.filed };
     if (!project) {
       get().capture(title, attachments, said);
-      return false;
+      return "kept";
     }
     if (!body || get().backend !== "live") {
       await get().captureTo(title, project, attachments, said);
-      return false;
+      return "kept";
     }
     let server: MyTask;
     try {
@@ -2033,7 +2044,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       get().reportSyncFailure(
         err instanceof Error && err.message ? `Couldn't capture it: ${err.message}` : "Couldn't capture it.",
       );
-      return false;
+      return "failed";
     }
     void get().refreshPersonalRoot();
     // From here the task is in To sort, whatever happens next.
@@ -2048,11 +2059,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     land();
     if (plan instanceof Error) {
       get().reportSyncFailure(filingRefused(project.name, plan));
-      return true;
+      return "kept";
     }
     if ((plan.required_missing ?? []).length > 0) {
       get().openPromote(server.id, project.id, line);
-      return true;
+      return "kept";
     }
     get().schedulePromote({
       id: server.id,
@@ -2060,7 +2071,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       words: filingWords(line, note),
       commit: () => get().sendFiling(server.id, project.name, body),
     });
-    return true;
+    return "filing";
   },
 
   sendFiling: async (id, projectName, body) => {

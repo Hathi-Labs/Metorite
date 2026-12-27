@@ -40,7 +40,7 @@ export function PromoteToast() {
       key: pending.key,
       variant: "loading",
       ...(pending.filing ? pending.filing.waiting : promotePendingToast(pending.projectName)),
-      ...(pending.sending ? {} : { action: { label: "Undo", onClick: () => undoPromote() } }),
+      ...(pending.sending ? {} : { action: { label: "Undo", onClick: () => undoPromote(pending.key) } }),
     });
   }, [pending, toast, undoPromote]);
 

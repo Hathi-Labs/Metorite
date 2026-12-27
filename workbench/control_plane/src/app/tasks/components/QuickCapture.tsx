@@ -15,7 +15,7 @@ import type { TaskAttachment } from "../lib/types";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { captureDestinations, destinations, useCompanyTree } from "../lib/companyTree";
 import { parseProjectToken } from "../lib/quickAdd";
-import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
+import { dueDayOf, dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import { PAST_FIELD_WORDS, gridZone, instantIso } from "@/lib/reminderClock";
 import { createReminder, createdWords } from "@/lib/reminderWrite";
 import { TASK_WORDS, VIEW_TITLES } from "../lib/viewTitles";
@@ -165,9 +165,14 @@ function QuickCapturePanel() {
       return;
     }
     if (goes.on) {
-      void goes.file({ attachments: pendingAtts.length ? pendingAtts : undefined });
+      // A due date that was set before the line showed still counts.
+      void goes.file({
+        attachments: pendingAtts.length ? pendingAtts : undefined,
+        day: dateIso ? dueDayOf(dateIso) : undefined,
+      });
       setValue("");
       setPendingAtts([]);
+      setDateIso("");
       setAdded((a) => a + 1);
       inputRef.current?.focus();
       return;
@@ -378,7 +383,7 @@ function QuickCapturePanel() {
               // no line here. Its own chip says "Remind".
               if (reminding) return null;
               if (goes.on) {
-                return value.trim() ? (
+                return goes.show ? (
                   <CaptureLine control={goes} layer="top" onDone={() => inputRef.current?.focus()} className="mt-1.5" />
                 ) : null;
               }

@@ -470,7 +470,7 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
             <span className="hidden lg:inline">{TASK_WORDS.addMany}</span>
           </button>
         </div>
-        {goes.on && value.trim() ? (
+        {goes.show ? (
           <CaptureLine control={goes} onDone={() => boxRef.current?.focus()} className="px-3 pb-2" />
         ) : null}
       </div>

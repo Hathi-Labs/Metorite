@@ -145,10 +145,12 @@ export default function MyDayCapture({ className = "" }: { className?: string })
     let say: (note?: string) => void = () => {};
     try {
       await ensureLive();
-      // The filing speaks through its own toast, with the reminder in it.
-      const hasToast = goes.on && goes.line.project?.kind === "project";
-      if (goes.on) void goes.file({ note: new Promise<string | undefined>((done) => { say = done; }) });
-      else useTaskStore.getState().captureLine(text, { targets: [] });
+      // A filing speaks through its own toast, with the reminder in it.
+      const area = goes.on && goes.line.project?.kind === "area" ? goes.line.project.name : null;
+      const filed = goes.on
+        ? goes.file({ note: new Promise<string | undefined>((done) => { say = done; }) })
+        : null;
+      if (!filed) useTaskStore.getState().captureLine(text, { targets: [] });
       const now = new Date();
       const named: NamedTime | null = text.length <= REMINDER_TITLE_MAX ? namedTimeToday(text, now) : null;
       let reminderId: string | undefined;
@@ -166,10 +168,17 @@ export default function MyDayCapture({ className = "" }: { className?: string })
       refreshCount();
       const words = captureToast({ reminder: reminderId ? named! : undefined, reminderFailed, reminderSkipped });
       say(words.description);
-      if (hasToast) return;
+      const how = filed ? await filed : "kept";
+      if (how === "filing") return;
+      if (how === "failed") {
+        // The store says that the capture failed. A reminder can still be set.
+        if (words.description) toast.show({ key: TOAST_KEY, title: words.description });
+        return;
+      }
       toast.show({
         key: TOAST_KEY,
         ...words,
+        ...(area ? { title: `Added to ${area}` } : {}),
         action: { label: "Undo", onClick: () => void undoCapture(reminderId) },
         timeout: 8000,
       });
@@ -242,7 +251,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
           {typeof inbox === "number" ? `${inbox} ${TASK_WORDS.toSort} · ${TASK_WORDS.sortNow}` : `${VIEW_TITLES.inbox} · ${TASK_WORDS.sortNow}`}
         </Button>
       </div>
-      {goes.on && value.trim() ? (
+      {goes.show ? (
         <CaptureLine control={goes} onDone={() => boxRef.current?.querySelector("input")?.focus()} className="mt-1.5" />
       ) : null}
       <p id="my-day-capture-hint" className="mt-1.5 hidden px-1 text-[11px] text-muted-foreground sm:block">

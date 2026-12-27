@@ -89,12 +89,12 @@ export interface LinePerson {
 }
 
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-/** "every Monday", "last Friday" and "Monday.com" name no due day. */
+/** "every Monday", "last Friday", "Monday's minutes", "Black Friday" and "Monday.com" name no due day. */
 const DAY_WORD = new RegExp(
-  "(?<![\\p{L}\\p{N}_])(?:(?<skip>every|each|last|since|yesterday)\\s+)?(?:" +
+  "(?<![\\p{L}\\p{N}_])(?:(?<skip>every\\s+other|every|each|last|past|previous|since|yesterday|black|good)\\s+)?(?:" +
     "(?<today>today|tonight)|(?<after>day after tomorrow)|(?<tomorrow>tomorrow|tmrw)|" +
     `(?<nextWeek>next week)|(?:(?<next>next)\\s+)?(?<day>${WEEKDAYS.join("|")})` +
-    ")(?![\\p{L}\\p{N}_]|\\.\\p{L})",
+    ")(?![\\p{L}\\p{N}_]|\\.\\p{L}|['’]s)",
   "giu",
 );
 
@@ -129,14 +129,23 @@ export function dayInWords(text: string, now: Date): string | null {
   return days.size === 1 ? [...days][0] : null;
 }
 
-/** "Today", "Tomorrow" or "Fri 2 Jan", in the words of the member's browser. */
+/** "Today", "Tomorrow" or "Fri 2 Jan", in the words of the member's browser. A far day shows its year. */
 export function dayLabel(day: string, now: Date): string {
   if (day === dayOf(now, 0)) return "Today";
   if (day === dayOf(now, 1)) return "Tomorrow";
-  return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, {
-    weekday: "short", day: "numeric", month: "short",
+  const at = new Date(`${day}T12:00:00`);
+  const far = Math.abs(at.getTime() - now.getTime()) > 180 * 86_400_000;
+  return at.toLocaleDateString(undefined, {
+    weekday: "short", day: "numeric", month: "short", ...(far ? { year: "numeric" } : {}),
   });
 }
+
+/**
+ * The day of a date field, or null while the member still types the year. The
+ * field sends "0002-01-15" after the first digit of 2027.
+ */
+export const typedDay = (value: string): string | null =>
+  /^[2-9]\d{3}-\d{2}-\d{2}$/.test(value) ? value : null;
 
 /** The days that the date part offers. On a Sunday, "Next week" is tomorrow, so it does not show twice. */
 export function dayChoices(now: Date): { label: string; day: string }[] {
@@ -150,7 +159,7 @@ export function dayChoices(now: Date): { label: string; day: string }[] {
 
 const NAME = "\\p{L}[\\p{L}\\p{M}'’-]*";
 const AT_NAME = new RegExp(`(?:^|\\s)@(${NAME}(?:\\s+${NAME})?)`, "u");
-const ASK_NAME = new RegExp(`(?:^|\\s)(?:ask|tell|remind)\\s+(${NAME}(?:\\s+${NAME})?)`, "iu");
+const ASK_NAME = new RegExp(`(?:^|\\s)(?<!\\b(?:not|never|don['’]?t)\\s+)(?:ask|tell|remind)\\s+(${NAME}(?:\\s+${NAME})?)`, "iu");
 /** Words after "ask", "tell" or "remind" that name nobody. */
 const NOBODY = new Set(["me", "myself", "us", "him", "her", "them", "it", "the", "a", "an", "my", "our", "your",
   "everyone", "everybody", "someone", "about", "for", "to", "if", "that"]);
@@ -164,10 +173,15 @@ export function personWords(text: string): string | null {
 
 const fold = (s: string) => s.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().trim();
 
+/** A second word such as "Shankar". "about" and "Friday" are no part of a name. */
+const isSurname = (word: string): boolean =>
+  /^\p{Lu}\p{M}*(?:\p{Ll}|$)/u.test(word) && !new RegExp(DAY_WORD.source, "iu").test(word);
+
 /**
  * The ONE person that *said* names, or null. A full name wins. Else the first
- * word must be the first name of exactly one person. Two matches name nobody,
- * so the person stays "You" (item 3).
+ * word must be the first name of exactly one person, and a second word that
+ * looks like a name must fit that person too. So "ask Ravi Shankar" does not
+ * name Ravi Patel. Two matches name nobody, so the person stays "You" (item 3).
  */
 export function personNamed(said: string | null, people: readonly LinePerson[]): LinePerson | null {
   if (!said) return null;
@@ -175,7 +189,11 @@ export function personNamed(said: string | null, people: readonly LinePerson[]):
   const whole = people.filter((p) => fold(p.name).replace(/\s+/g, " ") === full);
   if (whole.length) return whole.length === 1 ? whole[0] : null;
   const first = full.split(" ")[0];
-  const hits = people.filter((p) => fold(p.name).split(/\s+/)[0] === first);
+  const second = said.split(/\s+/)[1] ?? "";
+  const hits = people.filter((p) => {
+    const [name, ...rest] = fold(p.name).split(/\s+/);
+    return name === first && (!isSurname(second) || rest.some((r) => r.startsWith(fold(second))));
+  });
   return hits.length === 1 ? hits[0] : null;
 }
 
@@ -188,7 +206,32 @@ export interface LinePick {
   day?: string | null;
   /** The pick took the place of a strong guess. It stays true when the text changes later. */
   overruled?: boolean;
+  /** The pick of a "#…" fragment that was the whole text, so the box is empty now and the pick stays. */
+  waits?: boolean;
 }
+
+/**
+ * The picks after the text changed. A pick belongs to the text that it was made
+ * for, so an empty box drops it. A pick that emptied the box itself waits for
+ * the title.
+ */
+export function pickFor(pick: LinePick, text: string): LinePick {
+  if (text.trim()) {
+    if (!pick.waits) return pick;
+    const kept = { ...pick };
+    delete kept.waits;
+    return kept;
+  }
+  return pick.waits || Object.keys(pick).length === 0 ? pick : {};
+}
+
+/**
+ * True when the "#…" fragment is the filter that found *name*, so the pick may
+ * take it out of the text. In "Fix issue #42 on the pump" the words after the
+ * "#" belong to the title.
+ */
+export const isFragmentOf = (fragment: string, name: string): boolean =>
+  fold(name).includes(fold(fragment));
 
 /** What the member did with the guess, for the log (§9f.5 item 7). */
 export type Filed = "kept" | "changed" | "none";

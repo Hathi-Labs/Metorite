@@ -45,7 +45,7 @@ import { useState } from "react";
 import { MoveTasksDialog, type PromoteAnswers } from "@/app/projects/components/MoveTasksDialog";
 
 import { useCompanyTree } from "../lib/companyTree";
-import { type CaptureLineState, type LinePerson, filingBody, filingWords } from "../lib/captureLine";
+import { type CaptureLineState, filingBody, filingWords } from "../lib/captureLine";
 import { promotePlan } from "../lib/promote";
 import { useTaskStore } from "../lib/taskStore";
 import type { MyTask } from "../lib/types";
@@ -60,11 +60,6 @@ function ownerIds(item: MyTask): string[] {
   return people
     .map((p) => (p.email ?? p.name).trim())
     .filter(Boolean);
-}
-
-/** The person that the dialog named, or null for the member who made the capture. */
-function personOf(id: string | undefined, item: MyTask): LinePerson | null {
-  return id && !ownerIds(item).includes(id) ? { email: id, name: id } : null;
 }
 
 export function PromoteDialog({
@@ -94,7 +89,7 @@ export function PromoteDialog({
   const [error, setError] = useState<string | null>(null);
   // Seeded ONCE, when the dialog opens. The owners the member started from
   // are the baseline "unchanged" is judged against.
-  const [initialAssignees] = useState(() => (filing?.person ? [filing.person.email] : ownerIds(item)));
+  const [initialAssignees] = useState(() => ownerIds(item));
 
   function confirm(
     destinationId: string,
@@ -121,13 +116,14 @@ export function PromoteDialog({
     const name = nodeName(roots, destinationId) ?? "the project";
     onClose();
     // PF-3 — a capture line files with its disposition, person and date. The
-    // member may pick another project or person in the dialog, and that wins.
+    // person was picked in the line, so the dialog asks for no assignee. The
+    // member may pick another project here, and that wins.
     if (filing) {
-      const { projectId, customFields, assignees } = plan.request;
+      const { projectId, customFields } = plan.request;
       const line: CaptureLineState = {
         ...filing,
         project: { id: destinationId, name, kind: "project" },
-        person: assignees ? personOf(assignees[0], item) : filing.person,
+        filed: filing.filed === "kept" && destinationId !== filing.project?.id ? "changed" : filing.filed,
       };
       const body = filingBody(line);
       if (body) {
@@ -163,7 +159,7 @@ export function PromoteDialog({
       roots={roots}
       error={error ?? treeError}
       initialDestination={initialDestination ?? null}
-      promote={{ initialAssignees, due: item.dueAt ?? null }}
+      promote={{ initialAssignees, due: item.dueAt ?? null, showAssignees: !filing }}
       onClose={onClose}
       onConfirm={(destinationId, _statusMap, dropped, answers, includeSubtasks) =>
         confirm(destinationId, dropped, answers, includeSubtasks)
