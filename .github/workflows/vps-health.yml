@@ -46,6 +46,7 @@ jobs:
   probe:
     name: "Probe public endpoints"
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     outputs:
       healthy: ${{ steps.probe.outputs.healthy }}
       report: ${{ steps.probe.outputs.report }}
@@ -143,6 +144,7 @@ jobs:
   exposure:
     name: "Dev-only surfaces must not exist on production"
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
       - name: The API schema must not be public
         env:
@@ -203,6 +205,7 @@ jobs:
   delivery:
     name: "The deployed commit must match release"
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     # `gh run list` reads when `release` last moved (see below).
     permissions:
       contents: read
@@ -612,6 +615,7 @@ jobs:
   diagnose:
     name: "SSH diagnostics"
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     needs: probe
     if: ${{ inputs.diagnose }}
     steps:
@@ -684,6 +688,7 @@ jobs:
   alert:
     name: "Open / close outage issue"
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     needs: probe
     if: always()
     env:
