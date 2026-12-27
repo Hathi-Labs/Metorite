@@ -277,9 +277,11 @@ These log lines need a person. Each one holds the org id and counts.
 | `team_chats.files_kept_after_disconnect` | The number is out, but the photos and the files that it brought stay. | Find the cause in the logs of the database. Then run the statement below for that org. The sweep deletes the objects. ⚠️ Do not delete each row of the org, because the files of an export stay (D275 point 2). |
 | `team_chats.files_clock_skew` | The clock of the bucket is more than 5 minutes ahead of the database. | Fix the clock. The sweep keeps the orphans until then. |
 
-The statement for `team_chats.files_kept_after_disconnect`. It takes only the files of the live number:
+The statement for `team_chats.files_kept_after_disconnect`. It takes only the files of the live number. Use a session that can write, and read the count before the `COMMIT`. `DELETE 0` means that the tenant is not bound, or that no such file is left.
 
 ```sql
+BEGIN;
+SELECT set_config('app.tenant_id', '<org id>', true);
 DELETE FROM team_channel_files f
  USING team_channel_messages m
  WHERE f.organization_id = '<org id>'
@@ -287,4 +289,5 @@ DELETE FROM team_channel_files f
    AND m.channel_id = f.channel_id
    AND m.id = f.message_id
    AND m.source = 'trial';
+COMMIT;
 ```

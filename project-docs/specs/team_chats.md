@@ -1262,7 +1262,7 @@ FILES-6 is in §7.15.9.
     - The steps, the notice of the group and the end line of the tab change with the flag.
     - The question before a Disconnect says today that the messages stay. On the flag, it also says that the photos and files of the number go, and that the ones of an export stay.
     - The proxy passes the new POST as an upload, with a cap and words of its own. `chat_parity.py` gets its row.
-12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. An unlink and a Disconnect take the files of the live number only, so a file of an export stays (D275 point 2). A photo that both of them hold has one copy, the one of the live number. An unlink takes that copy, and the same zip then brings the file again. A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
+12. **How it goes away.** The cascades of §7.15.4 hold: a forget, `keep_days` and the removal of the group. An unlink and a Disconnect take the files of the live number only, so a file of an export stays (D275 point 2). When the live number stored a photo first, the export brings no second copy of it. An unlink takes the copy of the live number, and the same zip then brings the file again. A delete by the sender in WhatsApp does not reach the copy of an export. Its text and its file both stay.
 13. **No log line** holds a name of a file, a sender or a key. The audit line alone names the admin, the group and the message.
 
 **Answered.** The owner decided on 2026-12-27 that the files of an export stay when an admin unlinks the group or disconnects the number (D275 point 2). Fence: `test_the_end_of_the_number_takes_its_own_files_only`.
