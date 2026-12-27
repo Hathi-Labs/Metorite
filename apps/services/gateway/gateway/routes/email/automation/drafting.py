@@ -996,7 +996,7 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 incoming, original, sent_text)
             if not memories:
                 return
-            stored: list[str] = []
+            shared = ""  # the first memory that holds for each correspondent
             for m in memories:
                 scope_type, scope_value = _resolve_memory_scope(
                     m["scope"], m["topic"], sender_email, domain)
@@ -1011,36 +1011,42 @@ async def _learn_from_sent(account_id: str, thread_id: str, sent_text: str) -> N
                 ), {"aid": account_id, "p": m["content"], "k": m["kind"],
                     "st": scope_type, "sv": scope_value,
                     "ev": m["kind"] == "PREFERENCE"})
-                stored.append(m["content"])
-            # Also remember the strongest memory in Mem0 — scoped to THIS
-            # account (email_memory_scope) so future drafting retrieval on this
-            # inbox sees it and other inboxes don't. Surfaces during the
-            # drafter's remember() pass.
-            try:
-                async with _savepoint(db):
-                    urow = (await db.execute(text(
-                        "SELECT user_id FROM email_accounts WHERE id = :aid"
-                    ), {"aid": account_id})).fetchone()
-                # EM-G11f2 item 2: no owner means the mailbox is gone, and a
-                # "default" key is one that no purge finds. So skip the write.
-                scope = writable_memory_scope(
-                    (urow.user_id if urow else None) or "", account_id,
-                    "reply_preference")
-                if scope is not None:
-                    from acb_memory import add_memories_background  # noqa: PLC0415
-                    await add_memories_background(
-                        scope,
-                        [{"role": "assistant",
-                          "content": f"Email reply preference: {stored[0]}"}],
-                        agent_id="email",
-                    )
-            except Exception:  # noqa: BLE001
-                pass
+                if scope_type == "GLOBAL":
+                    shared = shared or m["content"]
+            # Also remember one GLOBAL memory in Mem0 — scoped to THIS account
+            # (email_memory_scope) so future drafting retrieval on this inbox
+            # sees it and other inboxes don't. Surfaces during the drafter's
+            # remember() pass. Task 6903: no other scope goes there. The text
+            # in Mem0 names no scope, and the drafter finds it by meaning for
+            # ANY sender. `_fetch_reply_memories` reads the SENDER, DOMAIN and
+            # TOPIC rows from the table by their scope.
+            if shared:
+                try:
+                    async with _savepoint(db):
+                        urow = (await db.execute(text(
+                            "SELECT user_id FROM email_accounts WHERE id = :aid"
+                        ), {"aid": account_id})).fetchone()
+                    # EM-G11f2 item 2: no owner means the mailbox is gone, and
+                    # a "default" key is one that no purge finds. So skip the
+                    # write.
+                    scope = writable_memory_scope(
+                        (urow.user_id if urow else None) or "", account_id,
+                        "reply_preference")
+                    if scope is not None:
+                        from acb_memory import add_memories_background  # noqa: PLC0415
+                        await add_memories_background(
+                            scope,
+                            [{"role": "assistant",
+                              "content": f"Email reply preference: {shared}"}],
+                            agent_id="email",
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
             # Regenerate the learned writing style once enough new evidence
             # accrued.
             await _maybe_refresh_learned_style(db, account_id)
         _log.info("email.learned_memories", account_id=account_id,
-                  count=len(stored))
+                  count=len(memories))
     except Exception as exc:  # noqa: BLE001
         _log.warning("email.learn_from_sent_failed", error=str(exc)[:160])
 
