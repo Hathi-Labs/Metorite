@@ -1256,6 +1256,9 @@ async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
                     ran.append(str(sql))
                     return await db.execute(sql, *args)
 
+                def begin_nested(self) -> Any:
+                    return db.begin_nested()
+
             yield Db()
 
     monkeypatch.setattr(facts, "_tenant_session", _spy)
@@ -1271,10 +1274,12 @@ async def test_r8_the_flag_off_is_the_answer_of_before(f, monkeypatch) -> None:
     ran.clear()
     off = await f.read()
     named = await f.read(f.name(company))
-    assert len(ran) == 8 and asked == 5, "four statements for each read, as before"
+    # Eight for each read: the four of before MIQ-9b, and the mails with more files with
+    # its time limit (MIQ-9q).
+    assert len(ran) == 16 and asked == 9, "no statement of the link with the flag off"
     assert not [q for q in ran if "counterparts" in q or "crm_companies" in q
                 or "customers" in q]
-    assert ran[5] == ran[1].replace(
+    assert ran[9] == ran[1].replace(
         " ORDER BY em.dedupe_key", " AND (em.counterpart ILIKE :who ESCAPE '\\' "
         "OR em.counterpart_email ILIKE :who ESCAPE '\\') ORDER BY em.dedupe_key")
     assert _ids(named) == {text_match}, "the name in the mail text still matches"

@@ -1158,6 +1158,18 @@ class FlagRegistry(BaseSettings):
     # the owner preview. Fence: tests/unit/test_connect_guide_flag.py.
     connect_guide_orgs: str = ""
 
+    # ── "Connect your work" (onboarding.md §12.4 OB-15a, task 1356) ─────────
+    #
+    # `connect_surfaces_orgs` lists the organization ids whose Get started card
+    # has the step "Connect your work" and its panel, or `*` for each one. The
+    # panel reads states and opens the connect page of each app. It connects
+    # nothing itself. Empty means off: the route answers 404 and the step is
+    # not in the list. The one reader is `gateway.connect_surfaces.surfaces_on`.
+    # A SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_connect_surfaces.py.
+    connect_surfaces_orgs: str = ""
+
     # ── Connected systems in chat (WS-CSY, chat_connected_systems.md §3.2) ──
     #
     # `CONNECTED_SYSTEMS_ORGS` lists the organization ids whose chat gets the
@@ -2066,6 +2078,20 @@ class FlagRegistry(BaseSettings):
     # box in the same message.
     # Fence: tests/unit/test_email_mark_done_r8.py.
     email_mark_done_orgs: str = ""
+
+    # ── A label change of Metorite teaches nothing (task 6680, S1) ──────────
+    #
+    # `email_own_label_orgs` lists the organization ids whose label writes
+    # leave a note, so the label learner does not take them for an act of the
+    # member (email_app_master_plan.md §6.6.1), or `*` for each one. Empty
+    # means off, the default: no note is read or written, and each statement
+    # is the one of before. The one reader is
+    # `gateway.routes.email.automation.own_labels.own_label_on`, and it fails
+    # closed. The name ends in `_orgs`, so a SIGHUP applies a change with no
+    # restart. A value on a box is an `enforcement-flip`, and it waits for
+    # slice S2. Fences: tests/unit/test_email_own_labels.py and
+    # tests/unit/test_email_own_labels_r8.py.
+    email_own_label_orgs: str = ""
 
     # ── The chat keeps the original file of an email (FILES-1, task 5624) ───
     #
@@ -3257,6 +3283,16 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_projects_status_chat.py.
     status_set_guard_orgs: str = ""
 
+    # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
+    # Console before they spend on speech-to-text. `*` lists every org. Empty,
+    # the default, asks nothing. On, a recording needs a clear yes, and the
+    # browser captions stop only on a clear "closed". Reader:
+    # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
+    # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
+    # §6A.10d.
+    stt_lifecycle_orgs: str = ""
+
     # STU BRAIN-9a (task 6542): STUDIO_APP_EXPORTS_ORGS lists the org ids where
     # a Studio app reads the records that another Studio app exports
     # (`app:<package uuid>.<object>.list` and `.get`), as the member who uses
@@ -4205,6 +4241,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     chat_pin_tool_orgs
     chat_reply_label_orgs
     chat_voice_orgs
+    connect_surfaces_orgs
     crm_cutover_orgs
     crm_decide_orgs
     crm_digest_orgs

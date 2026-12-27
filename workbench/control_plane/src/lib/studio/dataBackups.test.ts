@@ -138,6 +138,17 @@ describe("who sees what after a restore (S3f, task 6864)", () => {
     });
     expect((f.mock.calls as unknown as [string][])[0][0]).toBe("/api/studio/packages/p/backups/b1");
   });
+  // BRAIN-9f. Mutation: `opensAndCloses` leaves out `exported` or `copied` after the restore -> red.
+  it("names what other apps can read and copy again, before the press and after it", async () => {
+    const back = { ...RESTORE, more_roles: [], closed_objects: [],
+      sync: { revealed: [], lowered: [], exported: [["case", "pay"], ["case", "qty"]], copied: [["case", "qty"]] } };
+    const how = "The owner of such an app can read the copy, and that app can give it to other apps.";
+    expect(await readRestore("p", "b1", answers([200, { ...RAW, restore: back }]))).toMatchObject({
+      opens: ["Other apps can read «pay», «qty» in «Case», with the access of the person who uses them.", `Other apps can keep a copy of «qty» in «Case». ${how}`] });
+    const end = await restoreBackup("p", READ, "k", { fetchImpl: answers([200, { state: "done", version: { version: 5 }, ...back }]), wait });
+    expect(end.kind === "done" && doneLine(end.done)).toBe("The backup is back, as version 5."
+      + ` Other apps can read «pay», «qty» in «Case», with the access of the person who uses them. Other apps can keep a copy of «qty» in «Case». ${how}`);
+  });
   it("restores only from a read of the same backup, and never while a read runs", () => {
     const read = { ...READ, opens: [], closes: [] };
     expect(restorePress(read, "b1", false)).toBe(read);

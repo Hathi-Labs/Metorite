@@ -721,6 +721,59 @@ def test_r8_off_the_flag_an_own_app_with_the_id_of_a_reference_app_publishes(wor
     assert len(_apps(world)) == 1
 
 
+# --- Task 6735: a lost reply of the Support desk and its second try never both land ----------------
+# Mutation: drop the rule `one_entry_at_a_time` of `ticket_reply`. The test goes red.
+
+
+def test_r8_one_reply_of_a_ticket_is_stored_once(world, monkeypatch) -> None:
+    """The app names `<ticket id>:<place>` in each new reply. The write that comes second is refused as a whole:
+    no reply, no count and no status. A reply from before the rule holds no slot, so many of them stay."""
+    _code_first(world, monkeypatch, code_right=True)
+    status, got = _run(world, lambda: _call("create_from_template", world.a, ANA, {"template": "helpdesk"}))
+    assert status == 200, got
+    pid = got["package"]["id"]
+
+    async def go() -> None:
+        async with tenant_session(world.a) as db:
+            ticket = await objects_store.get_object_by_name(db, "ticket", package_id=pid)
+            line = await objects_store.get_object_by_name(db, "ticket_reply", package_id=pid)
+            who = Viewer(ANA)
+
+            async def save(*writes: Any) -> Any:
+                return await objects_store.apply_writes(db, ANA, package_id=pid, writes=writes, viewer=who)
+
+            async def reply(rid: str, place: int, count: int, state: str = "open", **more: Any) -> Any:
+                return await save(
+                    objects_store.Write(op="update", object_id=ticket.id, record_id=rid,
+                                        data={"reply_count": count, "status": state}),
+                    objects_store.Write(op="create", object_id=line.id, parent=0, data={
+                        "kind": "reply", "body": "Done.", "position": place, **more}))
+
+            async def shown(rid: str) -> tuple[Any, Any, int]:
+                t = await objects_store.get_record(db, ticket.id, rid, package_id=pid, viewer=who)
+                page = await objects_store.query_records(
+                    db, package_id=pid, object_id=line.id, viewer=who, limit=100, offset=0,
+                    filter=[{"field": "ticket", "op": "eq", "value": rid}])
+                return t.data["reply_count"], t.data["status"], len(page.records)
+
+            one, two = [(await save(objects_store.Write(op="create", object_id=ticket.id, data={
+                "number": f"TKT-2026-000{n}", "subject": "S", "status": "new", "reply_count": 0})))[0].id
+                for n in (1, 2)]
+            await reply(one, 1, 1)
+            await reply(one, 2, 2)
+            assert await shown(one) == (2, "open", 2)
+            await reply(one, 3, 3, slot=f"{one}:3")
+            with pytest.raises(objects_store.BatchError) as caught:
+                await reply(one, 3, 4, "solved", slot=f"{one}:3")
+            assert caught.value.cause.rule == "one_entry_at_a_time"
+            assert await shown(one) == (3, "open", 3)
+            await reply(one, 4, 4, slot=f"{one}:4")
+            await reply(two, 3, 1, slot=f"{two}:3")
+            assert (await shown(one), await shown(two)) == ((4, "open", 4), (1, "open", 1))
+
+    _run(world, go)
+
+
 # --- Task 6678 (STU-CF-EX-9): the stock of a part and its history never disagree ------------------
 # The app saves the stock and its line in one write, and each line names its slot, `<part id>:<place>`.
 # M13: drop the rule `one_change_at_a_time`. The race case goes red.

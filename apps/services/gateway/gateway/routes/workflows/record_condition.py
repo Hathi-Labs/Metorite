@@ -81,6 +81,14 @@ _clock = time.monotonic
 # ── The shape ───────────────────────────────────────────────────────────────
 
 
+def offer() -> dict[str, list[str]]:
+    """What the trigger form needs to list only the fields that :func:`save_problem` takes
+    (BRAIN-5f-2): the types and the events. It is the offer and no check. The kinds of rule
+    that compute a field and the secret names are in the same answer (``catalog.py``).
+    Fence: ``recordCondition.json``, which the tests of the gateway and the editor read."""
+    return {"types": sorted(TYPES), "events": sorted(_OP_OF)}
+
+
 def of(config: Any) -> Any:
     """The ``when`` of a trigger config, or None."""
     flt = config.get("filter") if isinstance(config, Mapping) else None

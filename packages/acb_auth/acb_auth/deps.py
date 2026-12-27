@@ -2261,9 +2261,18 @@ async def assert_can_run_agent_in_session(
         return  # internal service principal — no room to intersect
     if not session_id:
         return
-    from acb_auth.access import resolve_session_access
+    from acb_auth.access import _MAX_PARTICIPANT_EXPANSION, resolve_session_access
 
     folded, members = await resolve_session_access(session_id, user.email)
+    if len(members) > _MAX_PARTICIPANT_EXPANSION:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Forbidden: more than {_MAX_PARTICIPANT_EXPANSION} people can "
+                f"read this chat, so no agent runs in it. Start a private chat, "
+                f"or share this one with fewer people."
+            ),
+        )
     if len(members) > 1 and not folded.can_run_agent(agent_name):
         raise HTTPException(
             status_code=403,

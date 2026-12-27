@@ -699,6 +699,8 @@ COVERED: dict[str, str | tuple[str, str]] = {
     "GET /api/brief/today": "home_read",
     # OB-5 (task 1346): the setup steps of the Get started card.
     "GET /api/shell/setup": "home_read",
+    # OB-15a (task 1356): the rows of "Connect your work", inside the setup view.
+    "GET /api/shell/connect": "home_read",
     "POST /api/shell/feed/state": "home_card",
     "PUT /api/shell/feed/prefs": "home_prefs",
     "PUT /api/shell/layout": "home_layout",
