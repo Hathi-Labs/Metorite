@@ -943,7 +943,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-8b (6829) | A served installer for each system, and the command that removes all. MERGED (#5192, `661c859def`) | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED`, on the workbench | FORGE-8a | none |
 | FORGE-8c (6830) | A machine that runs the Foreman is a place in "Ask an agent" (§11.4). MERGED (#5173, `e699d429`) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-4 | none |
 | FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens, the project pin, the commands and "Connected". FORGE-8d-1 is BUILT on branch `forge8d-dialog`, not merged | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS`. It also needs `AGENT_BOX_TOKENS_ENABLED`, `AGENT_BOX_HEALTH_ORGS` and `FORGE_INSTALL_ENABLED` | FORGE-8b, FORGE-8c | none |
-| FORGE-8d-2 (6931) | The installer repairs the link of `foreman` on the PATH, so the last step of the dialog finds the command | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED` | FORGE-8b | none |
+| FORGE-8d-2 (6931) | The PATH and the Node of the service leave out a link that an agent or another person can replace. BUILT on branch `forge8d2-path`, not merged | 2 | HIGH | AGENT-SAFE | none: a person runs `foreman service install` | FORGE-8a | none |
 | FORGE-8d-3 (6932) | Rotate and revoke the two tokens of one machine together | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8d-1 | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
@@ -1214,7 +1214,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **S3, the refusals.** The install refuses with one sentence, and it writes nothing. It refuses with no connection, with no runner token, for root or an administrator, and inside an agent CLI.
   - **S4, the jobs live.** A stop or a restart of the service never ends a job. Linux has `KillMode=process`, and macOS has `AbandonProcessGroup`. On Windows the task ends at once and leaves a hidden launcher, so no task can end a job. The watcher there ends itself when its launcher file is gone.
   - **S5, the Windows task.** It has `LeastPrivilege`, `InteractiveToken` and no time limit (`PT0S`). It runs on battery, and it shows no console window.
-  - **S6, the PATH.** The unit holds the folders of the PATH of the person that exist. The install refuses when `claude` or `git` is in none of them. A folder where an agent can put a program stays out, and the output names it. On Linux and macOS, a folder that another user can write stays out too. On Windows, Foreman does not check that.
+  - **S6, the PATH.** The unit holds the folders of the PATH of the person that exist. The install refuses when `claude` or `git` is in none of them. A folder where an agent can put a program stays out, and the output names it. On Linux and macOS, a folder that another user can write stays out too. On Windows, Foreman does not check that. FORGE-8d-2 adds the links on the way to a folder.
   - **S7, one watcher.** A second install changes nothing, and it starts no second watcher. After a crash, the watcher starts again 30 seconds later. The install refuses while a `foreman watch` of a terminal runs the sync.
   - **S8, the uninstall.** It removes only what the install made. The tokens, the jobs, the copies of projects and the entries of `foreman app install` stay. It asks the service manager too, so it also removes a unit whose files are gone.
   - **S9, the status.** `foreman service status` says if the service is installed, and if it runs.
@@ -1263,7 +1263,17 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8d-1, fences.** `runAgents.test.ts`, `RunAgentsHere.test.tsx`, `BoxConnect.test.tsx`, `boxSeen.test.ts`, `agentBlock.test.ts`, `test_agent_place.py` and `test_agent_change_access.py`.
 - **FORGE-8d-1, known limits.** No real Foreman ran behind the dialog. A browser tab that closes while the tokens are made cannot undo them. The two tokens stop after 90 days, and FORGE-8d-3 rotates them together. The seat of a stopped agent on the card still matches by the id of the connection only.
 - **FORGE-8d-1, verify.** `cd workbench/control_plane && npx vitest run src/app/integrations src/app/projects`, and with a database `uv run pytest tests/unit/test_agent_place.py tests/unit/test_agent_change_access.py -q`
-- **After it, and before FORGE-11.** FORGE-8d-2 repairs the link of `foreman` on the PATH (task 6931). FORGE-8d-3 rotates and revokes the two tokens together (task 6932).
+- **FORGE-8d-2, status (2026-12-27).** Built on branch `forge8d2-path`, not merged. It has no flag, no migration and no route. The code is in `service.mjs`.
+- **FORGE-8d-2, the problem.** S6 looked only at the place where a folder of the PATH leads. An agent with command rights could replace a link on the way. Then the next start of the service ran the `node`, `claude` or `git` of the agent.
+- **FORGE-8d-2, done when.** Each criterion has a test in `foreman/test/service.test.mjs`, with temporary folders and a pretend command runner.
+  - **P1, the place of the link.** A folder of the PATH stays out when a name on its path is in an allowed folder, a copy or the Foreman home. The output names it. This is so also when its real path is outside, when a parent folder is the link, and when one link leads to another.
+  - **P2, another person.** On Linux and macOS, a folder on the path of a link that another user can write keeps the entry out too. A link has the mode 777 on Linux, so Foreman reads its owner and its parent folder, and not its mode. In a folder such as `/tmp`, a link of this person stays in.
+  - **P3, the safe links.** `/usr/local/bin`, a merged `/usr` (`/bin` to `usr/bin`) and the links of Homebrew stay in.
+  - **P4, Windows.** It gets P1 only.
+  - **P5, the Node.** The Node of the unit passes the same check, and so does the `node` that Foreman takes from the PATH. With no safe Node, the install refuses with one sentence, and it writes nothing.
+- **FORGE-8d-2, known limits.** "Can write" means the owner, or write access for all users. A folder with write access for a group stays in, because Homebrew uses one. Foreman does not read access lists. It checks the folder of `claude` and `git`, and not a link with that name in a safe folder. A service that is there already keeps its PATH until the next `foreman service install`. No real Windows and no real macOS ran it.
+- **FORGE-8d-2, verify.** `node --test apps/connectors/foreman/test/*.test.mjs`
+- **After it, and before FORGE-11.** FORGE-8d-3 rotates and revokes the two tokens together (task 6932).
 
 **FORGE-9 · "Ask an agent" starts the agent.**
 - **Scope.** §11, the task panel. The MCP tools `start_job` and `stop_job`, and the chat twin. The panel and the chat start through the one door, `POST /projects/tasks/{id}/agent-runs` (FORGE-3b).
@@ -2161,3 +2171,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-26. FORGE-8c (task 6830): a machine that runs the Foreman is one place in "Ask an agent" (§11.4).
 - 2026-12-27. FORGE-8b (task 6829): one command installs the Foreman, and `foreman uninstall` removes it. §14.2 holds the criteria A1 to A9. It is dark behind `FORGE_INSTALL_ENABLED`. S6 now says that Windows has no check of folders that another user can write.
 - 2026-12-27. FORGE-8d-1 (task 6831): the dialog "Run agents on this machine". §14.2 holds the criteria D1 to D14. New rows: FORGE-8d-2 (task 6931) and FORGE-8d-3 (task 6932), both before FORGE-11.
+- 2026-12-27. FORGE-8d-2 (task 6931): the PATH and the Node of the service leave out a link that an agent or another person can replace. §14.2 holds the criteria P1 to P5. The first text of the row named a repair by the installer, and no slice builds that.

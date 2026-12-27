@@ -83,36 +83,63 @@ function plainPath(c, p) {
   return p;
 }
 
-/** Can another person of this machine put a program in this folder, or put another folder in its place? POSIX only. @param {string} real */
-function othersWrite(real) {
+/** The folders where an agent can change a file or a link. An agent may work in the first two. */
+const agentFolders = () => [...allowedFolders(), ...Object.keys(copies()), fs.realpathSync.native(homeDir())];
+
+/**
+ * Can an agent or another person of this machine put a program at this path? The service follows the path again at each
+ * start, so a link counts too, and not only the place that it leads to today. This takes the path one name at a time,
+ * as the system does. No name on it may lie in a folder of `theirs`. On Linux and macOS, another person may not be able
+ * to change a name either. Windows has no such check here.
+ * @param {Ctx} c @param {string[]} theirs real paths @param {string} p a folder or a file
+ */
+function othersReach(c, theirs, p) {
+  const posix = c.platform !== 'win32';
   const me = process.getuid?.();
-  for (let at = real; ; at = path.dirname(at)) {
-    const s = fs.statSync(at);
-    if (s.uid !== 0 && s.uid !== me) return true;
-    if (s.mode & 0o002 && (at === real || !(s.mode & 0o1000))) return true; // a folder in /tmp is safe: only its owner can move it
-    if (at === path.dirname(at)) return false;
-  }
+  // Windows takes ".." out of the text before it follows a link. The others follow the link first.
+  const flat = path.sep === '\\' ? path.resolve : (/** @type {string} */ _, /** @type {string} */ x) => x;
+  const names = (/** @type {string} */ x) => x.slice(path.parse(x).root.length).split(path.sep).filter((n) => n && n !== '.');
+  const touch = (/** @type {string} */ at) => theirs.some((t) => isInside(t, at));
+  /** The owner can change it. Each user can, with write access for all, but in a folder such as /tmp only the owner of a file can move it. The mode of a link says nothing. @param {fs.Stats} s */
+  const open = (s) => posix && ((s.uid !== 0 && s.uid !== me) || (!s.isSymbolicLink() && Boolean(s.mode & 0o002) && !(s.mode & 0o1000)));
+  try {
+    const full = flat('', p);
+    let at = path.parse(full).root; // never a link
+    const rest = names(full);
+    if (open(fs.lstatSync(at))) return true;
+    for (let links = 0; rest.length;) {
+      const name = /** @type {string} */ (rest.shift());
+      if (name === '..') { at = path.dirname(at); continue; }
+      const here = path.join(fs.realpathSync.native(at), name); // the names as the disk has them, for `isInside`
+      const s = fs.lstatSync(here);
+      if (touch(here) || open(s)) return true;
+      if (!s.isSymbolicLink()) { at = here; continue; }
+      if (++links > 40) return true;
+      const to = flat(at, fs.readlinkSync(here));
+      if (path.isAbsolute(to)) at = path.parse(to).root;
+      rest.unshift(...names(to));
+    }
+    return touch(fs.realpathSync.native(at)) || (posix && Boolean(fs.statSync(at).mode & 0o002)); // also a folder such as /tmp itself
+  } catch { return posix || touch(p); }
 }
 
 /**
  * The PATH of the unit: the folders of this terminal that are there and stay there. A service starts with a short
  * PATH, and then it finds no `claude`. A folder that lives only as long as this terminal (fnm) becomes its real folder.
- * A folder where an agent or another person can put a program stays out, and `left` names it.
+ * A folder where an agent or another person can put a program stays out, and `left` names it. So does a link that one
+ * of them can replace.
  * @param {Ctx} c @returns {{dirs:string[],left:string[]}}
  */
 function pathOf(c) {
   const win = c.platform === 'win32';
   const sep = win ? ';' : ':';
-  const theirs = [...allowedFolders(), ...Object.keys(copies()), fs.realpathSync.native(homeDir())];
+  const theirs = agentFolders();
   /** @type {string[]} */ const dirs = [];
   /** @type {string[]} */ const left = [];
   for (let d of String(c.env.PATH || c.env.Path || '').split(sep)) {
     if (/[\\/]fnm_multishells[\\/]/.test(d)) { try { d = fs.realpathSync(d); } catch { continue; } }
     if (!(win ? path.win32 : path).isAbsolute(d) || /[\p{C}"]/u.test(d) || hasToken(d) || dirs.includes(d) || left.includes(d) || !c.isDir(d)) continue;
-    let real = d;
-    let bad = false;
-    try { real = fs.realpathSync.native(d); bad = !win && othersWrite(real); } catch { bad = !win; }
-    (bad || theirs.some((t) => isInside(t, real)) ? left : dirs).push(d);
+    (othersReach(c, theirs, d) ? left : dirs).push(d);
   }
   for (const name of ['claude', 'git']) {
     if (!c.find(name, dirs.join(sep))) throw new Error(`Foreman did not find "${name}" on the PATH of this terminal, so it set up nothing. ${left.length ? `${leftText(left)} ` : ''}Install it, open a new terminal, then run: foreman service install`);
@@ -123,13 +150,17 @@ const leftText = (left) => `Foreman left out these folders of the PATH, because 
 
 /**
  * The Node of the unit. The real path of a Homebrew Node has the version in it, and an upgrade deletes it. So the unit
- * gets the name on the PATH that leads to this same Node, when there is one. @param {Ctx} c
+ * gets the name on the PATH that leads to this same Node, when there is one. The check of the PATH counts for the
+ * file too, because `node` can be a link itself. @param {Ctx} c
  */
 function nodeOf(c) {
   const real = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
   const mine = real(c.node);
   const name = c.platform === 'win32' ? 'node.exe' : 'node';
-  return (mine && c.path.dirs.map((d) => path.join(d, name)).find((p) => real(p) === mine)) || c.node;
+  const theirs = agentFolders();
+  const found = [...(mine ? c.path.dirs.map((d) => path.join(d, name)).filter((p) => real(p) === mine) : []), c.node].find((p) => !othersReach(c, theirs, p));
+  if (!found) throw new Error(`An agent or another person can change the Node at "${plainPath(c, c.node)}", so Foreman set up nothing. Use a Node in another folder: open a new terminal, then run: foreman service install`);
+  return found;
 }
 
 /** The environment of the unit: folders only. @param {Ctx} c */

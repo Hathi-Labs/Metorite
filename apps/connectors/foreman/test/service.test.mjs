@@ -61,6 +61,9 @@ async function world(platform, body, { first = true, runner = true } = {}) {
   const bin = path.join(root, 'b$in 100%');
   for (const d of [state, bin]) fs.mkdirSync(d, { recursive: true });
   for (const n of ['claude', 'git']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\n', { mode: 0o755 });
+  const node = path.join(root, 'n$ ode', 'node');
+  fs.mkdirSync(path.dirname(node));
+  fs.writeFileSync(node, '#!/bin/sh\n', { mode: 0o755 });
   const before = process.env.FOREMAN_HOME;
   process.env.FOREMAN_HOME = state;
   /** @type {number[]} */ const kids = [];
@@ -72,13 +75,13 @@ async function world(platform, body, { first = true, runner = true } = {}) {
     ? { Path: ['C:\\Program Files\\nodejs', 'relative', 'C:\\gone', 'C:\\Tools'].join(';'), SystemRoot: 'C:\\Windows', USERNAME: 'Zoë', USERDOMAIN: 'PC', GH_TOKEN: STRAY }
     : { PATH: [bin, 'relative', path.join(root, 'gone'), bin].join(':'), DISPLAY: ':0', GH_TOKEN: STRAY };
   const o = {
-    platform, home, env, uid: 501, node: win ? 'C:\\Program Files\\nodejs\\node.exe' : '/opt/n$ ode/node', foreman: win ? 'C:\\Tools\\foreman.mjs' : '/opt/fo$re/foreman.mjs',
+    platform, home, env, uid: 501, node: win ? 'C:\\Program Files\\nodejs\\node.exe' : node, foreman: win ? 'C:\\Tools\\foreman.mjs' : '/opt/fo$re/foreman.mjs',
     run: manager(platform, m), ...(win ? { isDir: (d) => d !== 'C:\\gone', find: (n, PATH) => (PATH === 'C:\\Program Files\\nodejs;C:\\Tools' ? n : null) } : {}),
   };
   try {
     if (first) saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box' });
     if (runner) saveRunner(RUNNER);
-    return await body({ root, home, state, bin, m, o, kids });
+    return await body({ root, home, state, bin, node, m, o, kids });
   } finally {
     for (const k of kids) { try { process.kill(k, 'SIGKILL'); } catch { /* it ended */ } }
     if (before === undefined) delete process.env.FOREMAN_HOME; else process.env.FOREMAN_HOME = before;
@@ -93,23 +96,23 @@ const unitText = (platform, files) => files.map((f) => fs.readFileSync(f, platfo
 const act = (m) => m.calls.filter((c) => !/powershell/.test(c.cmd)).map((c) => c.args.filter((a) => a !== '--user' && !a.includes('/ho me/')).join(' '));
 const each = (name, body, opt) => { for (const p of SYSTEMS) test(`${p}: ${name}`, { skip, timeout: 60000 }, () => world(p, (w) => body(p, w), opt)); };
 
-test('S1 S4 S6 S7 linux: a user unit runs node and foreman watch, ends the watcher alone, and starts again', { skip }, () => world('linux', ({ home, state, bin, m, o }) => {
+test('S1 S4 S6 S7 linux: a user unit runs node and foreman watch, ends the watcher alone, and starts again', { skip }, () => world('linux', ({ home, state, bin, node, m, o }) => {
   const r = installService(o);
   const file = path.join(home, '.config', 'systemd', 'user', UNIT);
   assert.deepEqual(r, { platform: 'linux', changed: true, running: true, files: [file], leftOut: [] });
   const t = fs.readFileSync(file, 'utf8');
-  assert.match(t, /^ExecStart="\/opt\/n\$ ode\/node" "\/opt\/fo\$\$re\/foreman\.mjs" watch$/m);
+  assert.ok(t.includes(`\nExecStart="${node}" "/opt/fo$$re/foreman.mjs" watch\n`), t);
   assert.ok(t.includes(`Environment="PATH=${bin.replace('%', '%%')}"\n`), 'one folder: the good one, one time');
   assert.doesNotMatch(t, new RegExp(`${state}`), 'FOREMAN_HOME of this process is not the one of the unit');
   for (const l of ['Type=exec', 'KillMode=process', 'OOMPolicy=continue', 'Restart=always', 'RestartSec=30', 'StartLimitIntervalSec=0', 'WantedBy=default.target']) assert.ok(t.split('\n').includes(l), l);
   assert.deepEqual(act(m).filter((a) => !a.startsWith('is-')), ['daemon-reload', `enable ${UNIT}`, `restart ${UNIT}`]);
 }));
 
-test('S1 S4 S6 S7 macOS: a LaunchAgent does the same', { skip }, () => world('darwin', ({ home, bin, m, o }) => {
+test('S1 S4 S6 S7 macOS: a LaunchAgent does the same', { skip }, () => world('darwin', ({ home, bin, node, m, o }) => {
   const [file] = installService(o).files;
   assert.equal(file, path.join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`));
   const t = fs.readFileSync(file, 'utf8');
-  assert.ok(t.includes('<array><string>/opt/n$ ode/node</string><string>/opt/fo$re/foreman.mjs</string><string>watch</string></array>'));
+  assert.ok(t.includes(`<array><string>${node}</string><string>/opt/fo$re/foreman.mjs</string><string>watch</string></array>`));
   assert.ok(t.includes(`<key>PATH</key><string>${bin}</string>`));
   for (const k of ['RunAtLoad', 'KeepAlive', 'AbandonProcessGroup']) assert.ok(t.includes(`<key>${k}</key><true/>`), k);
   assert.match(t, /<key>ThrottleInterval<\/key><integer>30<\/integer>/);
@@ -316,6 +319,93 @@ each('S6 a folder where an agent can put a program stays out of the PATH, and it
   // The refusal names them too: `claude` can be in one of them.
   assert.throws(() => installService({ ...w.o, env, find: () => null }), (e) => bad.every((d) => e.message.includes(d)));
 });
+
+/** Install with these folders before the good one. It answers the folders of the unit and the ones that stay out. */
+function pathWith(p, w, dirs) {
+  const win = p === 'win32';
+  const good = win ? 'C:\\Tools' : w.bin;
+  let unit = '';
+  const env = { ...w.o.env, [win ? 'Path' : 'PATH']: [...dirs, good].join(win ? ';' : ':') };
+  const { files, leftOut } = installService({ ...w.o, env, find: (n, PATH) => { unit = PATH; return 'x'; } });
+  // The unit holds what the search for `claude` saw, and nothing else.
+  const line = { linux: `Environment="PATH=${unit.replace(/%/g, '%%')}"\n`, darwin: `<key>PATH</key><string>${unit}</string>`, win32: `p = ""\r\n${unit.split(';').map((d) => `p = p & "${d};"\r\n`).join('')}env(` }[p];
+  assert.ok(unitText(p, files).includes(line), line);
+  return { kept: unit.split(win ? ';' : ':').slice(0, -1), left: leftOut };
+}
+const folder = (...p) => { const d = path.join(...p); fs.mkdirSync(d, { recursive: true }); return d; };
+const linkTo = (to, ...p) => { const l = path.join(...p); fs.symlinkSync(to, l); return l; };
+
+each('FORGE-8d-2 a link in a folder of an agent stays out, also when it leads to a safe folder', (p, w) => {
+  const safe = folder(w.root, 'safe', 'bin');
+  const [project, copy] = [folder(w.root, 'project'), folder(w.root, 'copy')];
+  allowFolder(project);
+  saveCopy(copy, { repo: project, task: 'x', branch: 'agent/aaaaaaaa', ready: true });
+  const parent = linkTo(path.dirname(safe), project, 'parent');
+  const bad = [
+    linkTo(safe, project, 'bin'), linkTo(safe, copy, 'bin'), linkTo(safe, w.state, 'tools'),
+    path.join(parent, 'bin'), // a parent folder is the link
+    linkTo(path.join(parent, 'bin'), w.root, 'chain'), // a safe link that leads to a link of an agent
+    linkTo('project/parent/bin', w.root, 'near'), // the same, with a relative target
+    `${folder(project, 'sub')}/../../safe/bin`, // an agent can make `sub` a link
+    linkTo(project, w.root, 'before') + '/bin',
+  ];
+  assert.deepEqual(pathWith(p, w, bad), { kept: [], left: bad });
+});
+
+each('FORGE-8d-2 links in safe folders stay in', (p, w) => {
+  allowFolder(folder(w.root, 'project'));
+  const usr = folder(w.root, 'usr', 'bin');
+  const keg = folder(w.root, 'brew', 'Cellar', 'node', '22.1.0', 'bin');
+  const good = [
+    linkTo('usr/bin', w.root, 'bin'), // a merged /usr
+    linkTo('../Cellar/node/22.1.0', folder(w.root, 'brew', 'opt'), 'node') + '/bin', // Homebrew
+    linkTo(keg, w.root, 'far'), usr, '/usr/local/bin', '/bin', '/usr/bin',
+    linkTo(usr, w.root, 'project-2'), // the name only starts as the one of the allowed folder
+  ].filter((d) => fs.existsSync(d));
+  assert.deepEqual(pathWith(p, w, good), { kept: good, left: [] });
+});
+
+each('FORGE-8d-2 a link that another person can replace stays out on Linux and macOS', (p, w) => {
+  const safe = folder(w.root, 'safe', 'bin');
+  const [open, tmp] = [folder(w.root, 'open'), folder(w.root, 'tmp')];
+  const inOpen = [linkTo(safe, open, 'bin'), path.join(linkTo(path.dirname(safe), open, 'parent'), 'bin'), linkTo('open/bin', w.root, 'chain')];
+  const mine = linkTo(safe, tmp, 'mine'); // as in /tmp: only the owner of a link can move it
+  const theirs = linkTo(safe, tmp, 'theirs');
+  fs.chmodSync(open, 0o777);
+  fs.chmodSync(tmp, 0o1777);
+  // Only root can give a link away, so the owner of this one is pretended.
+  const lstat = fs.lstatSync;
+  fs.lstatSync = /** @type {any} */ ((f, o) => { const s = lstat(f, o); if (f === theirs) s.uid = 54321; return s; });
+  try {
+    const bad = [...inOpen, theirs, tmp];
+    const r = pathWith(p, w, [...bad, mine]);
+    assert.deepEqual(r, p === 'win32' ? { kept: [...bad, mine], left: [] } : { kept: [mine], left: bad });
+  } finally { fs.lstatSync = lstat; }
+});
+
+for (const p of ['linux', 'darwin']) {
+  test(`FORGE-8d-2 ${p}: the unit never runs a Node that an agent can replace`, { skip }, () => world(p, (w) => {
+    const project = folder(w.root, 'project');
+    allowFolder(project);
+    // The name on the PATH is a link through the folder of an agent, and it leads to the good Node.
+    linkTo(linkTo(w.node, project, 'node'), w.bin, 'node');
+    const t = unitText(p, installService(w.o).files);
+    assert.ok(t.includes(p === 'linux' ? `ExecStart="${w.node}" ` : `<array><string>${w.node}</string>`), t);
+  }));
+
+  test(`FORGE-8d-2 ${p}: no install when the only Node is one that an agent can replace`, { skip }, () => world(p, (w) => {
+    const project = folder(w.root, 'project');
+    allowFolder(project);
+    linkTo(w.node, project, 'node');
+    const inside = path.join(project, 'node22');
+    fs.writeFileSync(inside, '', { mode: 0o755 });
+    for (const node of [inside, path.join(project, 'node')]) {
+      fs.rmSync(path.join(w.bin, 'node'), { force: true });
+      fs.symlinkSync(node, path.join(w.bin, 'node'));
+      refused(w, { ...w.o, node }, /can change the Node at ".*project.*so Foreman set up nothing/);
+    }
+  }));
+}
 
 test('S6 linux: a program path with a $ is written as it is, and systemd reads it', { skip: skip || !fs.existsSync('/usr/bin/systemd-analyze') }, () => world('linux', ({ root, o }) => {
   const dir = path.join(root, 'n$ode');
