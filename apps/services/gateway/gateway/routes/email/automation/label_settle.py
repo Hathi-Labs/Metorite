@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from acb_common.db import BackgroundSlotTimeout
-from gateway.routes.email.automation import mark_done, stale_labels
+from gateway.routes.email.automation import mark_done, own_labels, stale_labels
 from gateway.routes.email.core import (
     CLEANUP_CATEGORIES,
     _log,
@@ -237,17 +237,20 @@ async def _apply(
       bring no label: a filed thread, mail that no conversation rule matched,
       or Auto-run off. So this takes off each label that the new status does
       not allow, and it adds none. The label that the new status needs stays.
-    """
+
+    It leaves no note (``told=False``), because :func:`_mirror_step` does."""
     if (row is None or getattr(row, "classified_at", None) == written_at
             or (row.status == status
                 and row.reason not in mark_done.STATUS_REASONS_WITH_LABELS)):
-        await mark_done.settle_labels(db, account_id, thread_id, label)
+        await mark_done.settle_labels(
+            db, account_id, thread_id, label, told=False)
     elif row.reason in mark_done.STATUS_REASONS_WITH_LABELS:
         # A reopen with the flag off keeps the reason of the task, so the
         # status decides too.
         closed = row.status == "DONE" and row.reason == mark_done.TASK_DONE_REASON
         if closed or await mark_done.thread_is_held(db, account_id, thread_id):
-            await mark_done.settle_labels(db, account_id, thread_id, "Done")
+            await mark_done.settle_labels(
+                db, account_id, thread_id, "Done", told=False)
     else:
         await mark_done.strip_labels(
             db, account_id, thread_id, _STATUS_LABELS.get(row.status))
@@ -255,6 +258,7 @@ async def _apply(
 
 async def _mirror_step(
     account_id: str, thread_id: str, status: str, label: str, written_at: Any,
+    told: bool = False,
 ) -> tuple[_State, _State] | None:
     """One block: lock the message rows, then read, then set the local labels.
     Returns the labels before and after, or None when another writer holds a
@@ -262,7 +266,10 @@ async def _mirror_step(
 
     ⚠️ The lock is the first statement. Each read after it sees what the last
     holder committed, its status row too (READ COMMITTED). While the block
-    holds the rows, no other writer changes a label of the thread."""
+    holds the rows, no other writer changes a label of the thread.
+
+    *told*: the provider hears what changed here, right after the block. So the
+    block leaves a note of it for the label learner (``own_labels``)."""
     async with _tenant_session() as db:
         if not await mark_done._take_thread_rows(db, account_id, thread_id):
             return None
@@ -270,7 +277,13 @@ async def _mirror_step(
         row = await _status_row(db, account_id, thread_id)
         await _apply(
             db, account_id, thread_id, row, status, label, written_at)
-        return before, await _labels_of(db, account_id, thread_id)
+        after = await _labels_of(db, account_id, thread_id)
+        if told:
+            await own_labels.note_all(db, {
+                mid: (labels - before[mid][1], before[mid][1] - labels)
+                for mid, (pmid, labels) in after.items()
+                if pmid and mid in before})
+        return before, after
 
 
 def _difference(old: _State, new: _State, told: _State | None = None) -> _Push:
@@ -341,7 +354,8 @@ async def settle_thread(
 
     async def _step() -> tuple[_State, _State] | None:
         return await _mirror_step(
-            account_id, thread_id, status, label, written_at)
+            account_id, thread_id, status, label, written_at,
+            mailbox.provider is not None)
 
     first = await _when_free(lambda: once_more(_step), first_delays)
     if first is None:

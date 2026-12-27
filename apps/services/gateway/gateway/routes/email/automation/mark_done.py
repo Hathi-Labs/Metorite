@@ -54,7 +54,7 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user
 from email_ingestion.providers.base import ProviderSignInUnchecked
 from fastapi import BackgroundTasks, Depends, HTTPException
-from gateway.routes.email.automation import stale_labels
+from gateway.routes.email.automation import own_labels, stale_labels
 from gateway.routes.email.core import (
     _instantiate_provider,
     _log,
@@ -339,7 +339,7 @@ async def strip_labels(
 
 async def settle_labels(
     db: Any, account_id: str, thread_id: str, keep_label: str,
-    *, follow_up: bool = False,
+    *, follow_up: bool = False, told: bool = True,
 ) -> list[LabelChange]:
     """Set the labels of the thread in the LOCAL mirror, inside the caller's
     block, and return what changed. :func:`push_labels` or :func:`settle_now`
@@ -351,6 +351,11 @@ async def settle_labels(
     the row lock stays. A second statement removes each such label, and the
     change names it, so the provider loses it too. ``follow_up`` puts
     "Follow-up" back on the latest message that is not a draft.
+
+    It leaves a note of each "Follow-up" that it changed, for the label learner
+    (``own_labels``), because :func:`_push_state` sends that label. *told* False:
+    the provider hears nothing of this, or the caller leaves the notes. A cleanup
+    label gets its note in :func:`converge`, which sends it only for an open act.
     """
     from gateway.routes.email.automation.replyzero import _reconcile_thread_labels
 
@@ -379,6 +384,11 @@ async def settle_labels(
         remove = tuple(sorted(lab for lab in had if lab not in labels))
         if add or remove:
             changes.append(LabelChange(message_id, add, remove))
+    if told:
+        await own_labels.note_all(db, {
+            c.message_id: ({"Follow-up"}.intersection(c.add if follow_up else ()),
+                           {"Follow-up"}.intersection(c.remove))
+            for c in changes})
     return changes
 
 
@@ -459,7 +469,8 @@ async def _push_state(
             await provider.set_labels(
                 pmid, add=sorted(labels),
                 remove=[*(lab for lab in talk
-                          if lab not in labels), *sorted(cleanup)])
+                          if lab not in labels),
+                        *sorted(set(cleanup).difference(talk))])
         except Exception:
             refused += 1
     return refused
@@ -485,6 +496,11 @@ async def converge(
     that an open act took off, such as Newsletter. Each label
     that no message wears is gone, because the push names every one.
 
+    The first block leaves a note of each label that the push takes off and that
+    can teach a rule (``own_labels``): the ones that the open act replaced, or
+    the ones of *only*. The app can show none of them, so no other write notes
+    them.
+
     *only* holds messages, by provider id, and labels: it sends these messages
     these labels and nothing else. The rest can be a new choice of the member
     that no sync read yet (``stale_labels.may_wear``), or a label that a rule put
@@ -503,8 +519,14 @@ async def converge(
                     db, account_id, thread_id, each=only is not None)
             else:  # the one read of before task 6501
                 state = await _mirror_state(db, account_id, thread_id)
-        if only is not None:
-            state = {p: labs & only[1] for p, labs in state.items() if p in only[0]}
+            if only is not None:
+                state = {p: labs & only[1]
+                         for p, labs in state.items() if p in only[0]}
+            if sent is None:
+                gone = cleanup if only is None else only[1]
+                await own_labels.note_all(
+                    db, {p: ((), gone - labs) for p, labs in state.items()},
+                    account_id=account_id)
         if state == sent:
             break
         refused = await (
@@ -533,7 +555,8 @@ async def recheck_after_io(
     commits during the I/O, and this ask sees it (F2)."""
     held = await held_threads(db, account_id, sorted({t for t in thread_ids if t}))
     for thread_id in sorted(held):
-        await settle_labels(db, account_id, thread_id, "Done")
+        await settle_labels(db, account_id, thread_id, "Done",
+                            told=provider is not None)
         if provider is not None:
             await _push_state(
                 provider, await _mirror_state(db, account_id, thread_id))
@@ -554,7 +577,8 @@ async def recheck_in_own_block(
         held = await held_threads(db, account_id, ids)
     for thread_id in sorted(held):
         async with _tenant_session() as db:
-            await settle_labels(db, account_id, thread_id, "Done")
+            await settle_labels(db, account_id, thread_id, "Done",
+                                told=provider is not None)
         if provider is not None:
             await converge(provider, account_id, thread_id)
     return held

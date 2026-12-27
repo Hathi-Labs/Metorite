@@ -2,7 +2,7 @@
 
 > **Dated 2026-12-27, `done` means read with no gap down to the start (HIST-4, task 6928, and part B of EM-T6g, task 6929).** BUILT, NOT MERGED, on branch `miq-6929-import-true-start`. No flag of its own and no migration. A removal ends an extend only when no gap is left (§14.4.5b, D-EM-85). An import that ends above its start moves the start (§10.4.7, D-EM-83). Part A of EM-T6g waits for the owner.
 
-> **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-change`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
+> **Dated 2026-12-26, a label change of Metorite teaches the label learner nothing (task 6680, slice S1, item 2.1).** S1 is merged (PR 5140). S2, the status writers, is BUILT, NOT MERGED, on branch `mt-b4b3ef46-own-label-s2`. Dark behind `EMAIL_OWN_LABEL_ORGS`, with migration 863. §6.6.1 holds the design, the criteria and the known limits.
 
 > **Dated 2026-12-23, only a label that the provider moved teaches the label learner (task 6640, item 2.1).** Merged, PR #4899. No flag and no migration. It closes the four cases that task 6635 left open.
 
@@ -1154,10 +1154,11 @@ reopen or a Fix lands during a correction of another thread. New inbound mail la
 there in one more test. The F1 test runs the sweep with a refused and with a raising
 authenticate.
 
-### 6.6.1 A label change of Metorite teaches nothing (task 6680, S1)
+### 6.6.1 A label change of Metorite teaches nothing (task 6680, S1 and S2)
 
-**Status:** 🔨 BUILT, NOT MERGED. Migration 863. Dark behind `EMAIL_OWN_LABEL_ORGS`, which is
-empty (off) by default. S2 and S3 below are not built.
+**Status:** 🔨 S1 is merged (PR 5140, migration 863). S2 is BUILT, NOT MERGED, with no
+migration. Both are dark behind `EMAIL_OWN_LABEL_ORGS`, which is empty (off) by default. S3
+below is not built.
 
 **The fault.** The label learner compares our copy of a mail with the new read of a sync.
 Metorite writes a label in two places, at the mail server and in our copy. A sync between
@@ -1188,7 +1189,34 @@ table `email_own_label_changes`.
   commit together.
 - The note runs in a savepoint. A fault of it is logged, and the label write goes on.
 - There is no note for IMAP, for a status label, or when no call went to the mail server.
+- "Follow-up" and "Task" get a note. No status has that name, so a rule that the member made
+  can carry it, and that rule learns from the sender. "Needs Reply", "Awaiting Reply", "Done",
+  "FYI" and the old names get none, because the rule of a status teaches no pattern.
 - A second change in the same direction sets a new time on the same row.
+
+**The status writers (S2).** A status write takes the cleanup labels and "Follow-up" off a
+whole thread. `own_labels.note_all` writes the notes of all its mails in one statement. Each
+row below names the block that writes them, always before the push or in its block.
+
+| The push | The block of the note | What gets a note |
+|---|---|---|
+| `label_settle._push_rounds` | `_mirror_step`, from the labels before and after | A cleanup label or "Follow-up" that went |
+| `label_sweep._send` | `_settle_here`, from the plan of the sends | A cleanup label or "Follow-up" that goes, and a "Follow-up" that comes |
+| `mark_done.converge` | Its first block | What the open act replaced, or the labels of `only` |
+| `mark_done.recheck_after_io`, a Done, a Move back and the label job | `settle_labels` | A "Follow-up" that went |
+| `replyzero._reconcile_thread_labels` | Its own block, after the last removal | A cleanup label or "Follow-up" that went |
+| `followups._remind` | `_look_and_mirror` | "Follow-up", added |
+| `capture_email._tag_thread_task_category` | Its own block, after the sign-in | "Task", added |
+
+- `settle_labels` notes "Follow-up" only. A Done by hand takes a cleanup label off in the app,
+  and the mail server hears of it in `converge` only, and only for an open act.
+- The repair of a sync (`stale_labels._repair`) tells the mail server nothing, so it leaves no
+  note. A label step of `label_settle` with a refused sign-in leaves none either.
+- `settle_labels` writes its note before the sign-in. When the sign-in is refused, the note of
+  a Done, of a Move back and of the label job stays. The next removal of "Follow-up" by the
+  member in the next 10 minutes then teaches nothing, one time.
+- With this flag on, one known limit of §6.6 is closed: a newer act that loses its cleanup
+  labels teaches no false exclude. The note does not read `labels_before`.
 
 **The read.** The learner reads the open notes of the mails of the sync before it learns. It
 sends one SELECT, and one DELETE when a note ends.
@@ -1203,13 +1231,19 @@ sends one SELECT, and one DELETE when a note ends.
   When the newest note of a label is that old, only that one judges.
 - Each note of the mailbox ends after 30 days.
 
-**The locks.** A writer takes the message row first and the note last. The learner reads and
+**The locks.** A writer takes the message row first and the note last. The statement of the
+notes locks each message row itself, with `SKIP LOCKED`. A mail that another writer holds gets
+no note, so the statement waits for no mail. So only the holder of a mail holds its notes, and
+no two writers wait for each other at a note.
+
+The learner reads and
 ends the notes in a transaction of its own, before it writes a pattern. Its DELETE skips a note
 that a writer holds. So nobody waits for a message row, a status row or a pattern while the
 learner holds a note.
 
 **The cost.** A label write adds one INSERT inside a savepoint: three short statements for each
-labelled mail. A sync adds one short transaction with one SELECT. It adds one DELETE when a
+labelled mail. A status write adds the same three for the whole thread. It makes no loop of
+round trips. A sync adds one short transaction with one SELECT. It adds one DELETE when a
 note ends. Those two do not grow with the count of mails. A rule label writes one note, and
 the next read of the mail ends it.
 
@@ -1233,9 +1267,17 @@ the next read of the mail ends it.
     removes its notes.
 11. A fault of the note table stops no label write and no sync.
 12. A fence lists each `.set_labels(` call in `gateway/routes`. Each one has a note, or it is
-    on a named list with a reason.
+    on a named list with a reason. After S2, that list holds one wrapper.
+13. S2: no status writer of the table above stores a false pattern, in two races. In the first,
+    the sync read the mail before the writer. In the second, it read the mail after the writer,
+    and the member changes the label back in the app before that sync stores.
+14. S2: after the next sync, the first act of the member teaches, in both directions, for each
+    writer.
+15. S2: the note of a refused push of a status writer ends by its age, as in 7.
+16. S2: one statement notes a whole thread. It waits for no mail that another writer holds. A
+    sync, a rules job, the sweep and each status writer on the same threads do not deadlock.
 
-**Known limits of S1.**
+**Known limits.**
 
 - A whole sync can fit between the provider call and our commit: the read, the write and the
   lesson. It still learns. That gap is milliseconds when no draft follows.
@@ -1250,25 +1292,43 @@ the next read of the mail ends it.
 - Metorite adds a label, the member removes it in the app, and the mail server refuses that
   push. When no sync reads the mail for more than 10 minutes, the learner stores a false
   include pattern, as before.
+- The mirror case: Metorite takes a label off, the member puts it on again in the app, and the
+  mail server refuses that push. When no sync reads the mail for more than 10 minutes, the
+  learner stores a false exclude pattern, as before.
 - A move to a Gmail label in the app, through the folder field of the PATCH route, writes no
   note. The next sync learns it as an act of the member. The fence does not see that call.
 - A push that lands later than the next sync still leaves the note open. That sync brings the
   label back in the app until the sync after the push, as before.
-- The status writers take the cleanup labels off a thread with no note (S2).
+- `converge` tells each mail of the thread to drop the labels that the act replaced, and it
+  does not know which mail wears them. So a mail that wore none gets a note too. The first
+  later removal of that label by the member can teach nothing.
+- `followups._remind` still sends "Follow-up" when its write of our copy fails. It then writes
+  no note, and a rule on "Follow-up" can learn a false include, as before.
+- `converge` holds no mail. When another writer holds one, that mail gets no note, and the push
+  goes out. The race of that one mail is then open, as before.
+- A "Follow-up" that only the mail server shows, with no open act, goes in `converge` with no
+  note. An earlier refused push leaves such a label.
+- The sweep reads a mail again right before the send. When the labels changed, it sends
+  nothing, and the note of that mail stays until a read shows it, or by its age.
+- The fence reads the source. It does not see a call through an alias (`put = p.set_labels`)
+  or through `getattr`.
 - A rule that is no status rule can carry a status label, such as "Done". That label gets no
   note, so it learns as before.
 - Patterns that are stored already stay. The label that a stale read takes off our copy comes
   back at the next sync, as before.
 
-**The next slices.** S2 gives the status writers a note, plus "Task" and "Follow-up". `note`
-skips "Follow-up" today, because it is in `_CONVERSATION_LOWER`, so S2 changes that too. The
-named list of the fence gets shorter. S3 writes the note before the provider call, in a short
+**The next slice.** S3 writes the note before the provider call, in a short
 block of its own. It closes the first two limits, and it waits for the split of task 599.
 
-**Before the flag goes on.** S2 is on production, and the ledger names migration 863. A flip is
-OWNER-GATE (`enforcement-flip`).
+**Before the flag goes on.** Each point holds:
 
-**Fences.** `tests/unit/test_email_own_labels_r8.py` (R8) holds criteria 1 to 11.
+1. The deployed SHA of production contains S2.
+2. The migration ledger of production names migration 863.
+3. The owner approved the flip. It is OWNER-GATE (`enforcement-flip`).
+
+S3 is no condition. Its two gaps are open today too, and they are the first two known limits.
+
+**Fences.** `tests/unit/test_email_own_labels_r8.py` (R8) holds each criterion but 12.
 `tests/unit/test_email_own_labels.py` holds the flag and the list of criterion 12.
 
 ### Build-or-kill decisions (each needs a one-line owner call)
