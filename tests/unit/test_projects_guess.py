@@ -195,6 +195,16 @@ def test_a_name_of_short_words_only_is_weak_by_itself(name: str, text: str) -> N
     assert out["strength"] == "weak" and out["project"]["name"] == name
 
 
+@pytest.mark.parametrize("line", ["Lunch at 5 PM", "call at 5 PM"])
+def test_a_clock_time_and_one_shared_word_stay_weak(line: str) -> None:
+    """Mutation: set ``SHORT_NAME`` to 0.5 -> red, because 0.5 and 0.5 join to
+    ``STRONG_SCORE``. Two shared words of three do make it strong."""
+    homes = _homes("PM", "Sales")
+    assert _rank(line, homes, (SharedTask("p0", (0,)),))["strength"] == "weak"
+    both = _rank("vendor review agenda at 5 PM", homes, (SharedTask("p0", (0, 1)),))
+    assert (both["strength"], both["project"]["id"]) == ("strong", "p0")
+
+
 def test_a_finished_project_is_weak_and_never_lifts_the_second() -> None:
     """Mutation: drop ``finished`` from ``is_strong`` -> red."""
     homes = _homes("Website redesign", "Website copy")

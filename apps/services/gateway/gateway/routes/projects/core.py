@@ -2806,7 +2806,8 @@ def company_home_clause(vis: Visibility, column: str = "id") -> str:
 
 async def company_task_homes(db: Any, vis: Visibility) -> list[Any]:
     """``(id, name, finished)`` of each company project that the member may add
-    a task to. ``finished`` is true when it, or a parent, is done or stopped.
+    a task to. ``finished`` is true when it, or a parent, is done or stopped. The
+    parent may be hidden from the member, so ``finished`` tells one bit about it.
 
     THE one read of that list (WS-64 PF-2). The guess ranks it, and the
     clarifier takes it in CL-2 (task 1610). It holds no personal project and
@@ -2814,8 +2815,10 @@ async def company_task_homes(db: Any, vis: Visibility) -> list[Any]:
     """
     return list((await db.execute(
         text(
-            f"SELECT p.id::text AS id, p.name, p.id IN ({_FINISHED_SQL}) AS finished "
-            "FROM pm_projects p "
+            # A join, and not `IN` in the SELECT list: that one walks the
+            # list again for each project (357 ms against 6 ms at 3,000).
+            "SELECT p.id::text AS id, p.name, f.id IS NOT NULL AS finished "
+            f"FROM pm_projects p LEFT JOIN ({_FINISHED_SQL}) f ON f.id = p.id "
             f"WHERE {company_home_clause(vis, 'p.id')} ORDER BY p.id"
         ),
         vis.params,

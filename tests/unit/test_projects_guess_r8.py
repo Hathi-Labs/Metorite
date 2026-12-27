@@ -494,7 +494,6 @@ def test_r8_the_log_and_an_error_hold_no_text(w: Any, monkeypatch, caplog) -> No
 
 
 def test_r8_a_read_past_its_limit_answers_none(w: Any, monkeypatch, caplog) -> None:
-    """The limit is LOCAL, so the next request of the connection has none."""
     _task(w, w.pumps)
     assert _guess(w)["strength"] == "strong"
     real = similar.shared_words_sql
@@ -510,12 +509,28 @@ def test_r8_a_read_past_its_limit_answers_none(w: Any, monkeypatch, caplog) -> N
     assert [(m["strength"], m["kind"]) for m in mine] == [("none", "timeout")]
     assert "quasar" not in f"{lines} {caplog.text}".lower()
 
-    async def limit(db: Any, _vis: Any) -> Any:
-        return (await db.execute(text("SHOW statement_timeout"))).scalar_one()
-    before = _in_session(w, w.m, limit)
-    monkeypatch.setattr(similar, "shared_words_sql", real)
-    assert _guess(w)["strength"] == "strong"
-    assert _in_session(w, w.m, limit) == before != "300ms"
+
+def test_r8_the_time_limit_ends_with_the_request(w: Any) -> None:
+    """The limit is LOCAL. One engine and one connection, so the read after the
+    guess runs where the guess ran. A guess that works commits, and a rollback
+    would hide a limit of the session. Mutation: ``false`` in
+    ``guess._READ_LIMIT_SQL`` -> red."""
+    from acb_common.db import tenant_session
+
+    async def read() -> tuple[int, str]:
+        async with tenant_session(w.m.organization_id) as db:
+            row = (await db.execute(text(
+                "SELECT pg_backend_pid(), current_setting('statement_timeout')"))).one()
+            return row[0], row[1]
+
+    async def go() -> tuple[Any, Any, Any]:
+        async with _session(w.p) as call:
+            before = await read()
+            answer = await call(w.m, "POST", "/projects/my/guess", {"text": "website redesign"})
+            return before, answer.json()["strength"], await read()
+    before, strength, after = asyncio.run(go())
+    assert strength == "strong"
+    assert after == before, "the same connection, and the same limit as before"
 
 
 # ── 5. The eval (`scripts/eval_project_guess.py`) ───────────────────────────

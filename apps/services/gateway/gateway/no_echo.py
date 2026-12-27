@@ -8,7 +8,8 @@ answers 500, and uvicorn writes the traceback with the text into the log.
 :class:`NoEchoRoute` keeps :data:`ERROR_KEYS` of each error, with no refused
 value and no name of an extra key. ⚠️ **A key of a dict stays in ``loc``.** For
 a body with a ``dict[str, ...]`` field, FastAPI puts the caller's key there, so
-such a body must not hold private text in its keys. No user below has one.
+such a body must not hold private text in its keys. The box health report has
+two (``leases`` and ``idle_counts``), and their keys are names of a machine.
 
 Put it on a route whose body holds private text: ``route_class=`` of a
 router, or ``route_class_override=`` of one ``add_api_route``.

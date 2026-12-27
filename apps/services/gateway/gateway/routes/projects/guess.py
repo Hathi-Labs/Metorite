@@ -29,8 +29,9 @@ numbers, and §9f.5 item 4 states them. A name of short words only ("PM") is
 never strong by itself, and a finished project is never strong.
 
 **A time limit.** Each statement has a LOCAL ``statement_timeout`` of
-:data:`READ_MS`. Past it the answer is :data:`NO_GUESS`, so a slow read never
-fails the screen.
+:data:`READ_MS`. Past it the answer is :data:`NO_GUESS`, and not an error. The
+limit binds a statement and not the request, and a wait for a connection is
+outside it. So a screen needs its own time limit (§9f.6 item 4).
 
 **Dark by org.** :func:`require_plain_flow` reads ``PLAIN_FLOW_ORGS`` before
 the fields are checked and before a session opens. The log line holds the
@@ -89,8 +90,10 @@ WEAK_SCORE = 0.2
 ONE_NAME_WORD = 0.8
 ONE_TASK_WORD = 0.5
 #: A name of short words only, such as "C", "PM" or "R&D", is never strong by
-#: itself: "call Ravi at 5 PM" says nothing about the project PM.
-SHORT_NAME = 0.5
+#: itself: "call Ravi at 5 PM" says nothing about the project PM. It is below
+#: 0.5, because one shared task word (:data:`ONE_TASK_WORD`) must not lift it to
+#: :data:`STRONG_SCORE`: "lunch at 5 PM", and a task "Team lunch" in PM.
+SHORT_NAME = 0.4
 
 #: The most other projects in an answer.
 MAX_OTHERS = 2
