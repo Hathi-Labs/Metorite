@@ -68,6 +68,16 @@ export interface ShellJobProps {
   ungated?: boolean;
 }
 
+/** True after a job of this page load took its link out of the address. */
+let jobTaken = false;
+
+/**
+ * Whether a job link opened this page load (OB-15b). The landing of the chat asks,
+ * because a link that somebody sent gets no chat on top of it (D-CF-3), and the
+ * address no longer holds the link.
+ */
+export const jobOpenedThisPage = (): boolean => jobTaken;
+
 export function ShellJob(props: ShellJobProps) {
   // Flag off: no job links, so a crafted `?do=` link opens nothing. An
   // ungated job (`open-chat`) only opens a chat, and its links are built
@@ -103,6 +113,7 @@ function Listen({ id, onOpen: open, ready = true }: ShellJobProps): null {
     const link = params.toString();
     if (doneFor.current === link) return;
     doneFor.current = link;
+    jobTaken = true;
     const fields = jobFields(new URLSearchParams(params.toString()));
     // The browser's own history, not a router replace: the router asks the
     // server to render the page again, which a job does not need.

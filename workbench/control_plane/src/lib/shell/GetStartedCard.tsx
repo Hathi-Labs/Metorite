@@ -33,6 +33,7 @@ import ConnectWorkPanel from "./ConnectWorkPanel";
 import { ShellJob } from "./doJob";
 import { loadFeedPrefs, saveFeedPref } from "./feed";
 import {
+  CONNECT_FAILED,
   EMPTY_PREF,
   HIDE_TOAST,
   HIDE_TOAST_HELP,
@@ -54,6 +55,7 @@ import {
   type ClearedMarks,
   skip,
   unhide,
+  TRY_AGAIN_LABEL,
   UNDO_LABEL,
   type SetupPref,
   type SetupStep,
@@ -193,6 +195,8 @@ interface ConnectState {
   open: boolean;
   asked: number;
 }
+/** The panel moves between the card and its own place, so what it scrolled to lives outside it. */
+type Scrolled = { current: number };
 
 /**
  * The card and the listener of its link. The listener stands outside the card,
@@ -202,10 +206,12 @@ interface ConnectState {
 export default function GetStartedCard({ className = "" }: { className?: string }) {
   const [connect, setConnect] = useState<ConnectState>({ open: false, asked: 0 });
   const setConnectOpen = useCallback((open: boolean) => setConnect((was) => ({ ...was, open })), []);
+  const askConnect = useCallback(() => setConnect((was) => ({ open: true, asked: was.asked + 1 })), []);
+  const scrolled = useRef(0);
   return (
     <>
-      <ShellJob id="connect-work" ungated onOpen={() => setConnect((was) => ({ open: true, asked: was.asked + 1 }))} />
-      <Card className={className} connect={connect} setConnectOpen={setConnectOpen} />
+      <ShellJob id="connect-work" ungated onOpen={askConnect} />
+      <Card className={className} connect={connect} setConnectOpen={setConnectOpen} askConnect={askConnect} scrolled={scrolled} />
     </>
   );
 }
@@ -214,10 +220,14 @@ function Card({
   className,
   connect,
   setConnectOpen,
+  askConnect,
+  scrolled,
 }: {
   className: string;
   connect: ConnectState;
   setConnectOpen: (open: boolean) => void;
+  askConnect: () => void;
+  scrolled: Scrolled;
 }) {
   const toast = useToast();
   const [steps, setSteps] = useState<SetupStep[] | null>(null);
@@ -226,6 +236,8 @@ function Card({
   const [setUp, setSetUp] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  // The first pref read ended, with a pref or with a fault.
+  const [prefRead, setPrefRead] = useState(false);
   const alive = useRef(true);
   // Where focus goes after the next render. A menu pick drops its own row or
   // the whole card, and the menu would hand focus to a button that is gone.
@@ -278,7 +290,9 @@ function Card({
           prefRef.current = merged;
           setPref(merged);
         },
-      );
+      ).then(() => {
+        if (live) setPrefRead(true);
+      });
     readPref();
     const onFocus = () => {
       readSteps();
@@ -329,6 +343,30 @@ function Card({
     return () => window.removeEventListener(OPEN_GET_STARTED, onAsk);
   }, [commit, show, dismiss]);
 
+  // OB-15b: a link asked for the panel. The steps say whether the org has it, so a
+  // failed read tells the member, and never opens the panel at some later time.
+  useEffect(() => {
+    if (connect.asked === 0) return;
+    let live = true;
+    void loadSteps().then((next) => {
+      if (!live) return;
+      if (next !== null) setSteps(next);
+      if (next?.some((s) => s.id === CONNECT_STEP)) return;
+      setConnectOpen(false);
+      if (next === null) {
+        show({
+          key: "connect-work-failed",
+          title: CONNECT_FAILED,
+          variant: "error",
+          action: { label: TRY_AGAIN_LABEL, onClick: askConnect },
+        });
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [connect.asked, setConnectOpen, askConnect, show]);
+
   const view = steps !== null && pref !== null ? cardView(steps, pref) : null;
   const sayingSetUp = view?.mode === "set_up";
   useEffect(() => {
@@ -359,7 +397,11 @@ function Card({
         '[data-testid="my-day-capture"] input, [data-testid="my-day-capture"] textarea',
       );
     }
-    if (!target) return;
+    if (!target) {
+      // A member with no Projects has no capture box. The want never waits for one.
+      if (want.kind === "capture") focusNext.current = null;
+      return;
+    }
     focusNext.current = null;
     target.focus();
   });
@@ -375,19 +417,19 @@ function Card({
     focusNext.current = act ? { kind: "act", id: CONNECT_STEP } : { kind: stepsView || saysSetUp ? "heading" : "capture" };
   };
   // The server sends the step only to an org with the panel, so no step means no panel.
-  // The step may be open, done or skipped.
+  // The step may be open, done or skipped. It waits for the first pref read, so it
+  // opens once, in the place where it stays.
   const connectPanel =
-    connect.open && steps?.some((s) => s.id === CONNECT_STEP) ? (
-      <ConnectWorkPanel asked={connect.asked} onClose={() => toggleConnect(false)} />
+    connect.open && prefRead && steps?.some((s) => s.id === CONNECT_STEP) ? (
+      <ConnectWorkPanel asked={connect.asked} scrolled={scrolled} onClose={() => toggleConnect(false)} />
     ) : null;
   const connectAlone = connectPanel ? (
-    <section
-      aria-label="Connect your work"
+    <div
       data-testid="connect-work-alone"
       className={`get-started-in min-w-0 rounded-xl border border-border bg-card px-4 py-3 ${className}`}
     >
       {connectPanel}
-    </section>
+    </div>
   ) : null;
 
   if (saysSetUp) {

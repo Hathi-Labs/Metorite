@@ -40,8 +40,19 @@ async function loadSurfaces(): Promise<SurfaceRow[] | null> {
   }
 }
 
-/** `asked` counts the links that opened the panel. Each one brings it into view. */
-export default function ConnectWorkPanel({ onClose, asked = 0 }: { onClose: () => void; asked?: number }) {
+/**
+ * `asked` counts the links that opened the panel. Each one brings it into view, once.
+ * `scrolled` is the last one that did, and the card keeps it when the panel moves.
+ */
+export default function ConnectWorkPanel({
+  onClose,
+  asked,
+  scrolled,
+}: {
+  onClose: () => void;
+  asked: number;
+  scrolled: { current: number };
+}) {
   const preset = useShellPrefs().layout.preset.id;
   const [rows, setRows] = useState<SurfaceRow[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -51,8 +62,10 @@ export default function ConnectWorkPanel({ onClose, asked = 0 }: { onClose: () =
   // Once for the link, and once more when the rows have their full height.
   const drawn = rows !== null || failed;
   useEffect(() => {
-    if (asked > 0) root.current?.scrollIntoView({ block: "nearest" });
-  }, [asked, drawn]);
+    if (asked <= scrolled.current) return;
+    root.current?.scrollIntoView({ block: "nearest" });
+    if (drawn) scrolled.current = asked;
+  }, [asked, drawn, scrolled]);
 
   const read = useCallback(async () => {
     const mine = ++newest.current;

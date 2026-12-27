@@ -396,6 +396,8 @@ The setup read of the chat (`home_read`) names the same rows with their pages.
 panel on My Day, and `home_read` gives that link to the chat. The done step has the
 act "Connect more". When the card is hidden or finished, the panel opens alone and the
 card stays away (D-OB-4). The import row also needs `NEXT_PUBLIC_PROJECTS_IMPORT`.
+A failed read says so, with "Try again". On a phone, the chat does not open on top of
+the page that a job link opened.
 
 **Left on task 6902.** "Ask my team to connect", with one nudge for each member
 inside the D110 limit. It waits for the one daily budget of the setup coach

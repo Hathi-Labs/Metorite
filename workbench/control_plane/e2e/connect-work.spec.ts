@@ -38,6 +38,10 @@ interface Held {
   /** The status of the step, or null when the org has no step. */
   step?: "open" | "done" | null;
   prefs?: object;
+  /** Hold the read of the prefs this long. */
+  prefsDelay?: number;
+  /** The read of the steps fails. */
+  stepsDown?: boolean;
 }
 
 async function stub(page: Page, held: Held) {
@@ -51,11 +55,14 @@ async function stub(page: Page, held: Held) {
     if (path === "/api/shell/connect") {
       return held.down ? json({ error: "connect_unavailable" }, 502) : json({ surfaces: SURFACES });
     }
-    if (path === "/api/shell/setup")
+    if (path === "/api/shell/setup") {
+      if (held.stepsDown) return json({ error: "setup_unavailable" }, 502);
       return json({ steps: [
         ...(held.step === null ? [] : [{ id: "connect_surfaces", app: "settings", status: held.step ?? "open", done_at: null }]),
         { id: "first_project", app: "projects", status: "open", done_at: null },
       ] });
+    }
+    if (path === "/api/shell/feed/prefs" && held.prefsDelay) await new Promise((done) => setTimeout(done, held.prefsDelay));
     if (path === "/api/shell/feed/prefs") return json(held.prefs ?? {});
     if (path === "/api/brief/today") return json({ detail: "No brief." }, 404);
     if (path === "/api/shell/needs") return json({ count: 0, total: 0, items: [], sources: {}, totals: {}, capped: [] });
@@ -137,6 +144,10 @@ for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844
     test.setTimeout(120_000);
     await page.setViewportSize({ width, height });
     await stub(page, { down: false, prefs: HIDDEN });
+    const writes: string[] = [];
+    page.on("request", (q) => {
+      if (q.method() !== "GET") writes.push(new URL(q.url()).pathname);
+    });
     await page.goto(LINK);
     const alone = page.getByTestId("connect-work-alone");
     await expect(alone.locator("li")).toHaveCount(4, { timeout: 30_000 });
@@ -145,6 +156,7 @@ for (const [where, width, height] of [["desktop", 1440, 900], ["phone", 390, 844
     await alone.getByRole("button", { name: "Close" }).click();
     await expect(alone).toHaveCount(0);
     await expect(page.getByTestId("get-started")).toHaveCount(0);
+    expect(writes).not.toContain("/api/shell/feed/prefs");
   });
 }
 
@@ -170,3 +182,51 @@ test("with no step from the server, the link opens nothing", async ({ page }) =>
   await expect(page.getByTestId("connect-work")).toHaveCount(0);
   expect(asked).not.toContain("/api/shell/connect");
 });
+
+test("a failed read of the steps says so, and Try again opens the panel", async ({ page }) => {
+  test.setTimeout(120_000);
+  const held: Held = { down: false, stepsDown: true };
+  await stub(page, held);
+  await page.goto(LINK);
+  await expect(page.getByText("Connect your work did not load.").first()).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("connect-work")).toHaveCount(0);
+  held.stepsDown = false;
+  // A later focus reads the steps again. It never opens the panel that nobody asks for now.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByTestId("get-started")).toBeVisible();
+  await expect(page.getByTestId("connect-work")).toHaveCount(0);
+  // Base UI keeps an error toast out of the role tree until it has focus, so find the act by its text.
+  await page.getByText("Try again", { exact: true }).click();
+  await expect(page.getByTestId("connect-work").locator("li")).toHaveCount(4);
+});
+
+test("the panel waits for the pref, so it never jumps from its own place into the card", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="connect-work-alone"]')) document.documentElement.dataset.sawAlone = "1";
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await stub(page, { down: false, prefsDelay: 2_000 });
+  await page.goto(LINK);
+  await expect(page.getByTestId("get-started").getByTestId("connect-work").locator("li")).toHaveCount(4, { timeout: 30_000 });
+  expect(await page.evaluate(() => document.documentElement.dataset.sawAlone)).toBeUndefined();
+});
+
+for (const [name, path, opens] of [["Home", "/", true], ["the link", LINK, false]] as const) {
+  test(`a chat-first phone: ${name} ${opens ? "opens the chat" : "keeps the chat closed"}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => {
+      for (const k of ["cc-shell-chat", "cc-shell-chat-first"]) localStorage.setItem(k, "1");
+    });
+    await stub(page, { down: false });
+    await page.goto(path);
+    await expect(page.getByTestId("get-started")).toBeAttached({ timeout: 30_000 });
+    const sheet = page.locator('[data-panel-form="sheet"][data-panel-phase="open"]');
+    if (opens) return expect(sheet).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.getByTestId("connect-work").locator("li")).toHaveCount(4);
+    await page.waitForTimeout(3_000);
+    await expect(sheet).toHaveCount(0);
+  });
+}
