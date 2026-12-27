@@ -1242,7 +1242,7 @@ def test_the_package_field_value_table_is_tenant_scoped() -> None:
               "studio_package_logos",
               "studio_app_assets", "studio_data_backups",
               "studio_backup_rows", "studio_backup_files",
-              "studio_migration_rows"],
+              "studio_migration_rows", "studio_record_vectors"],
 )
 def test_the_studio_object_tables_are_tenant_scoped(table: str) -> None:
     """WS-STU C1 (``ai_studio.md`` §3.1). An object, its fields, its records,
