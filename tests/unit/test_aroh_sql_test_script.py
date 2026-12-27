@@ -660,23 +660,29 @@ def _running(pid: int) -> bool:
 
 
 def test_a_stopped_r8_run_stops_its_own_shards(box, tmp_path):
-    """SIGTERM to the run stops each shard by its PID (CIV-16 clean-up)."""
+    """SIGTERM to the run stops each shard by its PID (CIV-16 clean-up).
+
+    The run gets one named file. The full list takes many seconds on a slow runner, and the
+    shards then started after the wait of this test (task 6924)."""
     import signal
     import time
 
     _created(box)
     _exe(tmp_path / "bin" / "uv",
          '#!/usr/bin/env bash\necho $$ >> "$FAKE_STATE/uv.pids"\nexec sleep 60\n')
-    p = subprocess.Popen(["bash", str(SCRIPT), "r8"], env=box.env,
+    env = {**box.env, "AROH_SQL_R8_FILES": "tests/unit/test_aroh_sql_test_script.py"}
+    p = subprocess.Popen(["bash", str(SCRIPT), "r8"], env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     pids_file = box.state / "uv.pids"
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if pids_file.exists() and len(pids_file.read_text().split()) == 2:
-            break
+    shard_pids: list[int] = []
+    deadline = time.monotonic() + 60
+    while len(shard_pids) != 2 and p.poll() is None and time.monotonic() < deadline:
         time.sleep(0.2)
-    shard_pids = [int(x) for x in pids_file.read_text().split()]
-    assert len(shard_pids) == 2, "the two shards did not start"
+        shard_pids = [int(x) for x in pids_file.read_text().split()] if pids_file.exists() else []
+    if len(shard_pids) != 2:
+        p.kill()
+        out, err = p.communicate(timeout=20)
+        pytest.fail(f"{len(shard_pids)} of 2 shards started.\nstdout: {out}\nstderr: {err}")
     p.send_signal(signal.SIGTERM)
     p.communicate(timeout=20)
     deadline = time.monotonic() + 10

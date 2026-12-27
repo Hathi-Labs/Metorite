@@ -802,10 +802,16 @@ def r8_files(root: Path = ROOT) -> list[str]:
     marks += [rf"(?<!\w){re.escape(h)}(?!\w)" for h in helpers]
     found = re.compile("|".join(marks))
     tests = _texts(sorted((root / TESTS).glob("test_*.py")), root)
-    picked = {t for t, body in tests.items() if found.search(body)}
+    # `in` is far faster than the pattern on a whole file, so it goes first (task 6924).
+    words = (GATE_DB_MARK, *R8_VARS, *R8_REDIS_VARS, *helpers)
+    picked = {t for t, body in tests.items() if any(w in body for w in words) and found.search(body)}
     return sorted(picked | _imported_gate_users(tests, shared, picked, found))
 
 
+# Each import from a test file or a test helper, wherever it stands. A match in a text or in a
+# function is harmless: it only means that `used_by` parses the file and decides.
+_FROM_TESTS = re.compile(
+    r"\bfrom\s+(tests\.unit|\.)([\w.]*)\s+import\s*(\((?:[^)#]|#[^\n]*)*\)|(?:\\\n|[^\n])*)")
 _SKIPS = re.compile(r"\bskip(?:if)?\(|\bmark\.skip")
 # A name of a test file: (path, name).
 _Name = tuple[str, str]
@@ -899,14 +905,15 @@ class _Gates:
         self.found = found
         self.files: dict[str, _Names] = {}
         self.read: dict[_Name, tuple[bool, bool, set[_Name]]] = {}
+        self.gate: dict[_Name, bool] = {}
         # A file that names no R8 mark, and names no file that can hold a gate, holds none.
         # Nobody parses it, because a parse of each test file is slow.
+        self.may_hold = {p for p, body in texts.items() if p in picked or (p not in tests and found.search(body))}
         near_of = {
             p: {_test_path(m) for m in re.findall(r"\btest_\w+|(?<=[. ])_\w+", body)} & texts.keys() - {p}
             for p, body in texts.items()
-            if "tests.unit" in body or "from ." in body
+            if p not in self.may_hold and ("tests.unit" in body or "from ." in body)
         }
-        self.may_hold = {p for p, body in texts.items() if p in picked or (p not in tests and found.search(body))}
         while more := {p for p, near in near_of.items() if p not in self.may_hold and near & self.may_hold}:
             self.may_hold |= more
 
@@ -943,14 +950,17 @@ class _Gates:
 
     def is_gate(self, key: _Name) -> bool:
         """True when *key* reaches a name that skips, and that name reaches an R8 mark."""
-        return any(self._read(k)[1] and any(self._read(m)[0] for m in self.below(k)) for k in self.below(key))
+        if key not in self.gate:
+            self.gate[key] = any(
+                self._read(k)[1] and any(self._read(m)[0] for m in self.below(k)) for k in self.below(key))
+        return self.gate[key]
 
     def used_by(self, path: str) -> bool:
         """True when the file takes a gate from another file.
 
         A mark, a test and an ``autouse`` fixture act when the file imports
         them. Any other name acts only when the file uses it."""
-        if path not in self.may_hold:
+        if path not in self.may_hold or not self._may_import_a_gate(self.texts[path]):
             return False
         mod = self.names_of(path)
         for alias, there in mod.modules.items():
@@ -961,6 +971,24 @@ class _Gates:
         if any(self._acts_alone(name, key) for name, key in gates.items()):
             return True
         return bool(gates) and bool(gates.keys() & mod.uses(mod.tree)[0])
+
+    def _may_import_a_gate(self, body: str) -> bool:
+        """False only when no import of *body* can bring a gate, read without a parse.
+
+        A parse of each of 600 files took 9 s (task 6924). Any word of the import counts
+        as a name of the other file. For a whole module, each word after a dot does."""
+        if "import tests.unit." in body:
+            return True
+        for package, rest, names in _FROM_TESTS.findall(body):
+            module = rest.strip(".") if package == "." else rest.removeprefix(".")
+            if "." in module:
+                return True
+            words = set(re.findall(r"\w+", names))
+            attrs = words if module else set(re.findall(r"\.\s*(\w+)", body))
+            paths = [_test_path(module)] if module else [_test_path(w) for w in words]
+            if any(self.is_gate((p, n)) for p in paths if p in self.may_hold for n in attrs):
+                return True
+        return False
 
     def _acts_alone(self, name: str, key: _Name) -> bool:
         if name == "pytestmark" or name.startswith(("test_", "Test")):

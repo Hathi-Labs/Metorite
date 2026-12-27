@@ -1258,6 +1258,11 @@ _GATED_FILE = (
     "from tests.unit.test_gated import live\n\npytestmark = pytest.mark.usefixtures('live')\n",
     "from tests.unit.test_gated import always\n",
     "from tests.unit.test_gated import TestReal\n",
+    # Task 6924: these are read without a parse first. A comment can hold a bracket.
+    "from tests.unit.test_gated import (  # noqa (the mark)\n    GOOD,  # a (text)\n    pytestmark,\n)\n",
+    "from tests.unit.test_gated import GOOD, \\\n    pytestmark\n",
+    "from tests.unit import (  # (all)\n    test_gated as g,\n)\n\npytestmark = g.pytestmark\n",
+    "try:\n    from tests.unit.test_gated import pytestmark\nexcept ImportError:\n    pass\n",
     # Two steps: the file between names no R8 mark.
     "from tests.unit.test_between import passed_on\n\npytestmark = [passed_on]\n",
     "from tests.unit.test_between import TestChild\n",
@@ -1310,6 +1315,17 @@ def test_r8_files_take_no_file_that_imports_no_gate(tmp_path: Path, body: str) -
     _write(root, "tests/unit/test_broken.py", "from tests.unit.test_gated import (\n")
     _write(root, "tests/unit/test_user.py", body)
     assert "tests/unit/test_user.py" not in sel.r8_files(root)
+
+
+def test_r8_files_parse_few_files(monkeypatch) -> None:
+    """Task 6924. A parse of each file that names a test helper took the list from 7 s to 19 s, and
+    a test that waits 30 s for the list went red on a slow runner. A count, because a clock is flaky."""
+    seen: list[sel._Gates] = []
+    real = sel._Gates.__init__
+    monkeypatch.setattr(sel._Gates, "__init__", lambda self, *a: (real(self, *a), seen.append(self))[0])
+    sel.r8_files()
+    [gates] = seen
+    assert len(gates.files) < len(gates.may_hold) / 4, "used_by parses files that import no gate"
 
 
 def test_r8_files_find_the_file_that_made_main_red() -> None:
