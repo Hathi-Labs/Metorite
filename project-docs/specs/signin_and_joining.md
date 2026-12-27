@@ -12,6 +12,10 @@ SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
 09:09 UTC): "Approve all: 1A, 2A, 3A and both exceptions". §6.2 records each
 answer. SGN-3 (task 6616) is the first slice that uses them.
 
+SGN-3 is built dark behind `DOMAIN_JOIN_ORGS`, with migration 865, and no box
+has the flag on. §4.2 holds what it built. Nobody can join by a domain before
+SGN-4. §7 holds what must be true before the flip.
+
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
 not start before its answer.
@@ -196,7 +200,9 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 ### 3.7 A public mail domain
 
 - `gmail.com`, `outlook.com`, `yahoo.com` and each other free or disposable mail domain never claim a company, and never match one.
-- The list of today holds 25 domains (`packages/acb_auth/acb_auth/access.py:509-518`). It lacks, for example, `outlook.in` and `yahoo.in`. SGN-3 replaces it with a copied public list of free and disposable domains, in one data file with its licence and its date. A claim and a match both read that one list.
+- **One copied list**, `packages/acb_auth/acb_auth/public_mail_domains.txt`. SGN-3 copied it on 2026-12-27 from `microlinkhq/free-email-domains` (MIT). It holds 33,571 free and disposable domains. The old list held 25. `acb_auth/public_mail.py` is the one reader, and a claim and a match both use it.
+- **The list has an age.** `tests/unit/test_public_mail_domains.py` fails when the copy is older than 180 days. `scripts/refresh_public_mail_domains.py` makes a new copy.
+- **The list is wide.** It holds some domains of real companies that also gave mail to the public. Such a company cannot turn the join on, and its people come by invite.
 - The match is on the exact domain. A subdomain does not match its parent.
 - In `directory` proof mode a second guard needs no list. A consumer Google account has no `hd`, and a personal Microsoft account has the consumer tenant id.
 - A person with a public address joins a company by invite only (§3.3).
@@ -256,13 +262,16 @@ each request on the row only.
 
 - **One new table**, `organization_domain`. It holds the org, the domain in lower case, the join mode (`on` or `off`) and the proof (`founder_address` or `dns`). It holds when the row was set. The audit row holds who set it, so the table holds no address of a person.
 - **Any session can read it. Only the bound tenant can write its own rows.** The landing reads the table before a tenant is bound, as `_organization_for_email` reads `organization.domain` today. So the table has row level security with two rules. SELECT is open to the app role. INSERT, UPDATE and DELETE pass only where the org of the row is the bound tenant. No database session can then write a claim for another org.
-- **The generator may need a new class.** `scripts/gen_tenant_migration.py` knows a tenant table and an `EXEMPT` table (`:503-505`), and this table is neither. SGN-3 adds the class or writes the two policies by hand, and its R8 test proves the write rule with two orgs.
+- **The generator has a class for it**, `OPEN_READ` in `scripts/gen_tenant_migration.py`. The table keeps the tenant policy of each other table, `FOR ALL` with `USING` and `WITH CHECK`. It gets one more policy, `FOR SELECT USING (true)`. Postgres joins the two with OR, so a SELECT is open and a write needs the bound tenant. A second table in the class needs its own security review, and `test_organization_domain_source.py` holds the list at one.
 - **No `SECURITY DEFINER` function.** D264 allows one, for mail search, and says that another needs a new owner decision. This plan needs none.
-- **One reader and one writer.** Only `acb_auth/access.py` names the table. The reader returns, for a domain, the ids and names of the orgs with the join on. A structural test fails when another module names the table.
+- **One module.** Only `acb_auth/access.py` and the generator name the table. `tests/unit/test_organization_domain_source.py` fails when another product file names it. RLS does not scope a SELECT here, so each read of one company names its `organization_id`.
+- **The reader for the join**, `companies_open_to_domain`, returns the id and the name of each org with the join on, at most five. It applies `DOMAIN_JOIN_ORGS` in the same statement, before the limit. It raises when the database fails, because "no company" would be a wrong answer. SGN-4 calls it.
 - **A unique index on the domain where the proof is `dns`.** A `founder_address` claim is not unique (§3.6).
-- **The old column stays.** `organization.domain` (`infra/postgres/130_org_access_control.sql:41`) is read today by `_organization_for_email` (`access.py:521`). That reader moves to the new table. A later release drops the column (R6).
-- **Who may claim.** An owner claims only the domain of the address that the owner signed in with. The server takes it from the session, never from a field. A public domain is refused.
-- **Settings → Organisation** gets one control: "Who can join", with the domain, the switch, and the list of people who joined by domain.
+- **The old column stays.** `organization.domain` (`infra/postgres/130_org_access_control.sql:41`) is read today by `_organization_for_email` (`access.py:521`). A later release drops the column (R6).
+- **The queue reader reads both.** `_organization_for_email` finds the company of a request by the claims and by `organization.domain`. It counts a claim of each join mode, so a company with the switch off keeps its queue. It returns a company only when exactly one distinct org matches. With two, it refuses, as it did before SGN-3.
+- **Who may claim.** An owner claims only the domain of the address that the owner signed in with. The server takes it from the session, never from a field. A public domain is refused. The routes are GET and PUT `/admin/organization/domain-join`. They read the owner role from the database, so a wildcard permission opens nothing.
+- **Off closes the company.** The switch turns off each domain of the company, not only the domain of the owner who presses it. So a later owner can close what an owner who left had opened. The proof of a claim stays.
+- **Settings → Organisation** gets one control: "Who can join", with the domain and the switch. The list of people who joined by domain comes with the join, in SGN-4.
 - **The answer does not tell a stranger which domains are customers.** The join screen shows only after a proof of an address at that domain. `POST /signin/resolve` accepts only the internal bearer (§4.3).
 
 ### 4.3 The proof of an address
@@ -381,7 +390,7 @@ dispatch. Paths: `cp/` is `workbench/control_plane/src/`, `gw/` is
 | G5 | At the seat limit the person reads "Ask your admin for an invite" | `auth/console_resolve.py:2551-2571`, `cp/app/signin/errorCopy.ts:86-87` | The waiting card, from the code `seat-waiting`. Before that code, a full company and a suspended one give the same answer (`cp/auth.ts:400-410`) | SGN-7 |
 | G6 | The Console resolve does not read the membership status. It admits a removed member | `cc/store.py:2499-2503`, `cc/main.py:6786-6818` | The landing reads the status first | SGN-1 |
 | G7 | No code reads `hd` or `tid`. The one domain reader files a request and makes no member | `auth/access.py:483-487`, `:521-562` | Join by domain | SGN-3, SGN-4 |
-| G8 | `organization.domain` is plain text, with no proof. Signup and the sweep never set it | `infra/postgres/130_org_access_control.sql:41`, `packages/acb_common/acb_common/provisioning.py:172` | `organization_domain`, set at creation | SGN-3, SGN-5 |
+| G8 | `organization.domain` is plain text, with no proof. Signup and the sweep never set it | `infra/postgres/130_org_access_control.sql:41`, `packages/acb_common/acb_common/provisioning.py:172` | `organization_domain` (built dark in SGN-3), set at creation | SGN-3, SGN-5 |
 | G9 | The session token keeps the address and the provider only | `cp/auth.ts:444-457` | The claims reach the gateway, and rung 4 stores the key | SGN-4, rung 4 |
 | G10 | No code compares the domain of a join with `hd` or `tid` | `cp/lib/entraEmailVerified.ts:58-66` | The `directory` proof mode | SGN-4 |
 | G11 | A new company gets 1 seat (Metorite), 25 (Aroh), or 5 only in the operator form | `packages/acb_common/acb_common/settings.py:1264`, `cc/main.py:505`, `workbench/operator_console/src/app/NewCustomer.tsx:56` | 5 on each path | SGN-6 |
@@ -395,7 +404,7 @@ dispatch. Paths: `cp/` is `workbench/control_plane/src/`, `gw/` is
 | G19 | More than one company gives the refusal `WorkspaceChooserRequired` | `auth/console_resolve.py:2585-2590` | PLN-27 (not this spec) | Rung 5 |
 | G20 | A removal ends the access cache of one process only. The session token is not revoked | `auth/access.py:162`, `gw/routes/admin/members.py:479`, `cp/auth.ts:247` | Each process, within 60 seconds | Rung 7 |
 | G21 | Both address checks are off unless a variable is set. An invite needs no proof | `cp/lib/googleEmailVerified.ts:19`, `cp/lib/entraEmailVerified.ts:28`, `cp/auth.ts:349-366` | Each landing needs a proof | SGN-1 |
-| G22 | The public mail list holds 25 domains | `auth/access.py:509-518` | One copied list of free and disposable domains | SGN-3 |
+| G22 | The public mail list holds 25 domains | `auth/access.py:509-518` | One copied list of free and disposable domains (built in SGN-3) | SGN-3 |
 | G23 | The Console client folds "no free seat" into the source `console-error`, with three other answers | `auth/console_resolve.py:2550-2571` | The code `seat-waiting`, and the waiting card | SGN-7 |
 | G24 | The Console has no door for a member write with no admin actor | `customer_console/main.py:8106-8176`, `auth/console_resolve.py:958-991` | One door for a join by domain, under the deployment key | SGN-4 |
 
@@ -487,6 +496,13 @@ names the effects of §4.8.
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
+**The order of the flips.** `SIGNIN_LANDING_ENABLED` goes on before
+`DOMAIN_JOIN_ORGS`, on the same box. A claim trusts the address of the session,
+and only the landing refuses a sign-in with no proof of its address. SGN-4 is
+live first too, because the switch promises a join. No code checks this order.
+So the person who flips the flag checks it. A session that opened before the
+landing flip holds no such proof, so wait for the old sessions to end.
+
 The seat default of SGN-6 is a setting, not a flag. `GATEWAY_OPERATOR_ACTS`
 exists and holds the hand doors of SGN-9.
 
@@ -520,7 +536,7 @@ That person presses Join, and is in the company with no invite.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-3** | 6616 | An owner turns on "people at my domain can join" | HIGH | Q1, and the table class point of §6.2 | The table exists, with a unique domain only where the proof is `dns`. Only `acb_auth/access.py` names it. A session bound to org A cannot write a row of org B, and any session can read. The owner claims only the domain of the session address. A public domain is refused, from the one copied list, and a subdomain does not match. `_organization_for_email` reads the new table. Two orgs on a real database can each hold a `founder_address` claim on one domain | `tests/unit/test_organization_domain_r8.py` (new, R8), `tests/unit/test_organization_domain_source.py` (new, structural), `tests/unit/test_signin_requests.py` | `DOMAIN_JOIN_ORGS` | One: `organization_domain` |
+| **SGN-3** | 6616 | An owner turns on "people at my domain can join" | HIGH | Q1, and the table class point of §6.2 | The table exists, with a unique domain only where the proof is `dns`. Only `acb_auth/access.py` names it. A session bound to org A cannot write a row of org B, and any session can read. The owner claims only the domain of the session address. A public domain is refused, from the one copied list, and a subdomain does not match. `_organization_for_email` reads the new table. Two orgs on a real database can each hold a `founder_address` claim on one domain | `tests/unit/test_organization_domain_r8.py` (new, R8), `tests/unit/test_organization_domain_source.py` (new, structural), `tests/unit/test_organization_domain_route.py`, `tests/unit/test_public_mail_domains.py`, `tests/unit/test_signin_requests.py`, `cp/app/settings/organization/whoCanJoin.test.tsx` | `DOMAIN_JOIN_ORGS` | 865: `organization_domain` |
 | **SGN-4** | 6617 | A person with that domain presses Join and is a member | HIGH | SGN-1, SGN-3, Q1, Q2, Q5. For the demo, the new key capability on the box | Case 6 holds for Google, Microsoft and the email code, by the proof mode of the company. The join screen lists each company with the join on, at most five. A press makes a member with the role `member`, through `provision_member`. The Console gets the join through its new door under the deployment key, with no stand-in actor, and the joiner gets a seat at that sign-in. An address that matches a suspended or removed row, with the plus tag off both sides, gets no join. The join screen shows the owner's address and the member count of each company. Join 11 in 24 hours becomes a request. Each admin gets one notice, and one audit row exists. The structural test finds no new member writer | `tests/unit/test_domain_join_r8.py` (new, R8, with mutation testing), `tests/unit/test_member_writers.py` (new, structural), `cp/lib/entraEmailVerified.test.ts` | `DOMAIN_JOIN_ORGS` | None |
 | **SGN-5** | 6618 | A new company offers its founder's domain at creation | STANDARD | SGN-3, Q1 | The new company form shows the domain line and its switch for a non-public address. Signup and the operator create pass the domain and the switch. Captures in both brands | `tests/unit/test_signup_provision_route.py`, `cp/app/signup/signup.test.ts` | `SIGNUP_DOMAIN_CLAIM_ENABLED` | None |
 
