@@ -2314,9 +2314,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 - one command line
                         help="EVAL ONLY. Send a tier's requests to another tier, for example "
                              "tier-balanced=tier-fast. Targets are tiers, never model ids")
     parser.add_argument("--router", default=spend.METORITE_ROUTER,
-                        choices=(spend.METORITE_ROUTER, spend.AROH_PROD_ROUTER),
-                        help="live: the Router behind the tunnel. It sets the owner ceiling: "
-                             "USD 10, or USD 500 on aroh-prod (D270)")
+                        choices=(spend.METORITE_ROUTER, spend.AROH_PROD_ROUTER,
+                                 spend.AROH_DEV_GATE_ROUTER),
+                        help="live: the Router that answers. It sets the owner ceiling: USD 10, or "
+                             "USD 500 in total over aroh-prod (D270) and aroh-dev-gate (task "
+                             "6922, port 18161, needs --spent-before)")
     parser.add_argument("--budget-usd", type=float, default=5.0)
     parser.add_argument("--allow-peak", action="store_true",
                         help="live: run inside a DeepSeek peak band (twice the price)")
