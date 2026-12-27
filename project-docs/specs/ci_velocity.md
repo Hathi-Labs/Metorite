@@ -644,8 +644,12 @@ line six times. At 06:55 UTC, 23 jobs of older merges stood in front of one job 
 the 05:30 release.
 
 **Built:**
-- The job `lint` is gone. It ran ruff and mypy "info only", so it could stop
-  nothing. pr-check lints each PR. A release waited for it before each suite.
+- The job `lint` is gone. Its ruff and mypy steps were "info only", and
+  pr-check lints each PR. Its `uv sync` could fail, and each suite runs the same
+  command. A release waited for this job before each suite.
+- One path lost a check. A plain dispatch with `skip_tests` runs no suite, so no
+  job runs `uv sync` before `release` moves. A broken lock file then fails on the
+  box. Only a person can start that run.
 - The job `publish-staging` is gone. D144 retired staging, and no box polls the
   ref. The ref `staging` stays where it is.
 - A merge now adds three jobs: `release-commit`, `workbench-types` and
@@ -660,7 +664,8 @@ the 05:30 release.
 
 **A lost slot opens an issue.** `vps-health.yml` named each lost slot before, and
 it only turned its own run red. Now `scripts/release_alarm.sh` keeps one open issue
-with the label `release-stuck`. One slot sends one message. Only a proven recovery
+with the label `release-stuck`. One slot sends at most one message. A slot can send
+none when the next slot ships before a check runs. Only a proven recovery
 closes the issue. GitHub tells only the assignee, because nobody watches the
 repository. The repository variable `RELEASE_ALARM_TO` names that person, and the
 owner sets it. With no name, the issue opens and tells nobody.

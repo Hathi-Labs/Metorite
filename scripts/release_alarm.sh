@@ -82,13 +82,14 @@ new=0
   echo "Checked at ${at}. Run: ${run_url}"
 } > "$body"
 
+# On each run, and not only for a new slot. The name can be set after the issue
+# opened. It comes before the comment, because the comment tells the assignees.
+if [ -n "$open" ]; then assign "$open"; fi
 if [ "$new" = 0 ]; then
   echo "Issue #${open} already tells this."
   exit 0
 fi
 if [ -n "$open" ]; then
-  # Before the comment, because the comment tells the assignees.
-  assign "$open"
   gh issue comment "$open" --repo "$repo" --body-file "$body"
 else
   gh label create "$label" --repo "$repo" \

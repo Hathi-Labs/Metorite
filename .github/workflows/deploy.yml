@@ -22,8 +22,8 @@
 #      mark of a green batch. It added five before. Put a new push job in
 #      unit-batch.yml, or run it on a release only.
 #   2. No job stands between `release-commit` and the suites. `lint` stood
-#      there. It ran ruff and mypy "info only", so it could stop nothing.
-#      pr-check lints each PR.
+#      there. Its ruff and mypy steps were "info only". Its `uv sync` could
+#      fail, and each suite runs the same command.
 #
 # ⚠️ CIV-30 (D218 point 3), 2026-11-13: a SLOT release ships `green/main`,
 # the newest commit that passed the full suite of a push batch. It does not

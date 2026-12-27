@@ -430,7 +430,7 @@ The owner said "go ahead with the development" on 2026-10-16. Phase 1 uses the
 | `scripts/home_server/nightly_release.sh` (D178) | the home box's timer dispatches `deploy.yml` with `nightly=true` at 05:30, 13:30 and 21:30 UTC (D194). It refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00 UTC | `tests/unit/test_nightly_release_box.py` |
 | `nightly_release.sh backup` (task 5669) | a second box looks for a slot run 10 and 25 minutes after each slot. It dispatches only when the slot has no run, or when GitHub gives no list. A slot still ships once | `tests/unit/test_nightly_release_box.py` |
 | `vps_apply.sh` | deploys `DEPLOY_REF` when a caller names it, else `origin/release`. It refuses a commit that is not on `main` | `tests/unit/test_deploy_target_ref.py` |
-| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release. It then opens an issue with the label `release-stuck`, with one message for each lost slot, and it closes the issue after the recovery (task 6921) | `test_daily_release.py`, `test_release_alarm.py` |
+| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release. It then opens an issue with the label `release-stuck`, with at most one message for each lost slot, and it closes the issue after the recovery (task 6921) | `test_daily_release.py`, `test_release_alarm.py` |
 
 ⚠️ **A defect that this phase found and fixed.** `vps_apply.sh` deployed
 `origin/main` on both paths. `vps_pull.sh` passed `DEPLOY_REF=<release sha>`, and

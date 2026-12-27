@@ -121,7 +121,12 @@ def test_the_issue_is_assigned_to_a_person(repo: _Repo) -> None:
     # The assignee comes before the comment, so the comment tells them.
     script = SCRIPT.read_text(encoding="utf-8")
     assert script.index('assign "$open"') < script.index('gh issue comment "$open"')
-    assert repo.run(_TWO)[0]["told"] == ["owner", "owner"]
+
+
+def test_a_name_that_comes_later_is_assigned_with_no_new_message(repo: _Repo) -> None:
+    repo.run(_ONE, to="")
+    issue = repo.run(_ONE)[0]
+    assert issue["told"] == ["owner"] and len(issue["texts"]) == 1
 
 
 @pytest.mark.parametrize("to", ["", "nobody"])
@@ -173,7 +178,7 @@ def _delivery() -> dict:
 
 def test_the_job_may_write_issues_and_sends_the_alarm_after_a_red_check() -> None:
     job = _delivery()
-    assert job["permissions"] == {"contents": "read", "actions": "read", "issues": "write"}
+    assert job["permissions"] == {"contents": "read", "issues": "write"}
     names = [s.get("id") or s.get("name") for s in job["steps"]]
     send = job["steps"][-1]
     assert names[-2] == "compare" and "scripts/release_alarm.sh" in send["run"]
@@ -224,6 +229,7 @@ def test_a_box_behind_release_counts_from_the_move(tmp_path: Path, monkeypatch, 
     ("release", "1", 0, False, []),       # a hold is no recovery
     ("release", "", 2, False, ["slot"]),  # the box is right, and the slot is lost
     (None, "", 0, False, []),             # a silent box proves nothing
+    ("null", "", 0, False, []),           # a box that does not know its commit, too
     ("f" * 40, "", 0, False, ["foreign"]),
 ])
 def test_clean_needs_the_proof(tmp_path: Path, monkeypatch, serving: str | None, hold: str,

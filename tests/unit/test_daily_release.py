@@ -763,7 +763,6 @@ def test_the_health_check_compares_with_release_not_main() -> None:
     )
     # It also notices a slot that shipped nothing.
     assert "origin/release..origin/main" in run
-    assert job["permissions"]["actions"] == "read"
 
 
 # CIV-30b: a slot ships `green/main` (CIV-30). When main stays red, the slots
@@ -788,7 +787,7 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
     """The step of the delivery job, in a clone whose main is 2 commits ahead
     of release, both 40 h old. `green` is "release", "main" or None (no ref).
     A curl stub gives no /version answer, so only the release check speaks.
-    `serving` makes it answer: "release", "before" (its parent) or a commit.
+    `serving` makes it answer: "release", "before" (its parent), "null" or a commit.
     `moved` is what the activity log says of `release`. None makes `gh` fail.
     `now` and `merged` (UTC) set the clock of the step and the commit time.
     `newest` gives the last waiting commit its own time. `waiting` is their count."""
@@ -820,13 +819,14 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
         _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
     bin_.mkdir()
     sha = {"release": base, "before": before}.get(str(serving), serving)
-    log = json.dumps([{"timestamp": moved, "after": base}, {"timestamp": "2026-01-01T00:00:00Z", "after": before}])
+    log = json.dumps([{"timestamp": moved, "after": base}, {"timestamp": "2026-01-02T00:00:00Z", "after": base},
+                      {"timestamp": "2026-01-01T00:00:00Z", "after": before}])
     asked = "repos/o/r/activity?ref=refs/heads/release&per_page=30"
     (bin_ / "gh").write_text(
         f"#!/bin/sh\n[ \"$*\" = 'api {asked}' ] || exit 9\necho '{log}'\n" if moved else "#!/bin/sh\nexit 1\n",
         encoding="utf-8")
     (bin_ / "gh").chmod(0o755)
-    answer = f"echo '{{\"sha\":\"{sha}\"}}'" if serving else "exit 7"
+    answer = f"echo '{json.dumps({'sha': None if sha == 'null' else sha})}'" if serving else "exit 7"
     (bin_ / "curl").write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8")
     (bin_ / "curl").chmod(0o755)
     if now:
