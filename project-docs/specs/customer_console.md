@@ -6069,7 +6069,7 @@ forty signs up for ten, and an operator raises the count at activation. D19.3's
 hard cap is a different rule, and governs assignment beyond what the customer
 bought.
 
-**Task 6341 (2026-12-16): Aroh sets three gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250`, `SIGNUP_DEFAULT_CORE_SEATS=25` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, one, and a required state (D123.3, D33.4a).
+**Task 6341 (2026-12-16): Aroh sets two gateway settings.** They are `SIGNUP_MAX_TEAM_SIZE=250` and `SIGNUP_STATE_OPTIONAL=true`, with the one-field form `NEXT_PUBLIC_SIGNUP_ONE_FIELD=1`. Metorite keeps the defaults: ten, and a required state (D123.3, D33.4a). Until SGN-6, Aroh also set 25 start seats, and Metorite gave one.
 
 **SGN-6 (task 6619, 2026-12-27) makes the start seats one number: 5.** The
 gateway default, the Console default and the sign-up forms each say 5, on both

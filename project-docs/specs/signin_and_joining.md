@@ -1,6 +1,6 @@
 # Sign-in and joining: a person signs in and lands in the right company (WS-SGN)
 
-**Status: ACTIVE for SGN-1, SGN-2 and SGN-8 only, 2026-12-27. The rest is PROPOSED,
+**Status: ACTIVE for SGN-1, SGN-2, SGN-6 and SGN-8 only, 2026-12-27. The rest is PROPOSED,
 and it waits for the answers of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
 built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
 flip is an owner act, after the report of §4.8. Verified against code on
@@ -14,7 +14,7 @@ on the Console provision are not behind the flag (§4.6).
 
 **SGN-6 (task 6619) is ACTIVE too, 2026-12-27.** Vijay approved it on task 6610
 on 2026-12-27: "Approve all: 1A, 2A, 3A and both exceptions". 3A is Q3, and it
-covers 5 seats on both products. SGN-6 is built. It has no flag, so each release
+covers 5 seats on both products. Ishaan chose 3A for Aroh on 2026-12-23. SGN-6 is built. It has no flag, so each release
 that holds it gives 5 seats to a new company (§4.5).
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh

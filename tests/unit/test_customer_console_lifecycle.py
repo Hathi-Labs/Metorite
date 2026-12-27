@@ -630,6 +630,28 @@ class TestACreateWritesOnceOrRefuses:
         assert _grants(db, slug) == before
         assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
 
+    @both
+    def test_a_company_whose_core_seats_all_moved_gets_no_new_ones(self, arm, db):
+        """SGN-6: the Core grants sum to ZERO after a move to another tier. The
+        rows exist, so a resumed create must not read zero as "never granted"."""
+        slug = f"moved-{uuid.uuid4().hex[:8]}"
+        assert arm(slug, core_seats=25).status_code == 200
+        for plan, quantity in (("core", -25), ("pro", 25)):
+            _org_sql(db, "INSERT INTO seat_grant (organization_id, plan_slug, "
+                         f"quantity_purchased, reason) VALUES (:org, '{plan}', {quantity}, 'test')",
+                     slug)
+        _org_sql(db, "UPDATE seat_assignment SET plan_slug = 'pro' WHERE organization_id = :org",
+                 slug)
+        _org_sql(db, "DELETE FROM provisioning_run WHERE organization_id = :org", slug)
+        before = _grants(db, slug)
+        assert len(before) == 3
+
+        r = arm(slug)
+
+        assert r.status_code == 200, r.text
+        assert _grants(db, slug) == before
+        assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
+
     def test_a_second_address_never_becomes_a_co_owner(self, client, org, db, box):
         """Before SGN-8 the operator arm wrote a second owner in silence."""
         before = _members(db, org)

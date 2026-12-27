@@ -1265,7 +1265,8 @@ class Settings(FlagRegistry):
     # (`ProvisionRequest.core_seats`) and the first value of both sign-up forms.
     # A 0, a negative or a value over the ceiling fails at start, never at a
     # customer's sign-up. `_signup_seats_fit` refuses a value over
-    # `signup_max_team_size` at start too.
+    # `signup_max_team_size` at start too. So a box that sets
+    # `SIGNUP_MAX_TEAM_SIZE` under 5 must set this one too, or it does not start.
     # Fence: `tests/unit/test_aroh_self_signup.py`.
     signup_default_core_seats: int = Field(default=5, ge=1, le=250)
 
