@@ -166,7 +166,9 @@ describe("the Artifacts page refresh (AROH-8 stage 8c)", () => {
   it("floors the small texts that task 5618 measured", () => {
     // A dropped rule goes red. Each one drew under 12 px at compact density.
     const css = artifactsBlock();
-    expect(css).toContain(`h3.text-\\[11px\\] {\n  font-size: max(12px, 0.75rem);`);
+    expect(css).toContain(`h2.text-\\[11px\\] {\n  font-size: max(12px, 0.75rem);`);
+    // The tag of the date heads, so the rule still finds them (QA-1).
+    expect(read("../../lib/shell/SessionPicker.tsx")).toMatch(/<h2 className="[^"]*text-\[11px\][^"]*">\{g\.label\}<\/h2>/);
     expect(css).toContain(`aside .text-xs.font-semibold {\n  font-size: max(12px, 0.8125rem);`);
   });
 });

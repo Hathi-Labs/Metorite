@@ -225,11 +225,14 @@ class _FakeSession:
                 raise RuntimeError("access_request write exploded")
             return _Rows([], rowcount=1)
         # H-118: which organization claims this email domain. This reads
-        # `organization`, the ONE table with no row-level security, so it
-        # answers on an UNBOUND session — which is the whole point, because a
-        # knock has no tenant yet and cannot get one from a table whose policy
-        # needs one.
-        if "FROM organization" in s:
+        # `organization`, which has no row-level security, and SGN-3's
+        # `organization_domain`, whose policy opens SELECT. So it answers on
+        # an UNBOUND session — which is the whole point, because a knock has
+        # no tenant yet and cannot get one from a table whose policy needs
+        # one. Matched on BOTH names: the claims alone would lose the queue of
+        # each company of before SGN-3.
+        if ("FROM organization_domain WHERE domain = :domain UNION "
+                "SELECT id FROM organization WHERE") in s:
             # `_Rows.fetchall` does `tuple(r.values())`, so rows are DICTS
             # here and become 1-tuples on the way out — the shape
             # `_organization_for_email` reads with `rows[0][0]`.

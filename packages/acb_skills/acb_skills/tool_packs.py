@@ -8512,7 +8512,8 @@ def mail_joins_connected(org: object, ctx: Mapping[str, Any] | None = None) -> b
 
     * ``PERM_READ_GRANT_ORGS`` names *org*, the bound tenant of the run (R5);
     * a verified member started the run and a person watches it
-      (``egress.member_watches_run`` on *ctx*, or on this frame).
+      (``egress.member_watches_run`` on *ctx*, or on this frame). Task 6815:
+      the member's own WhatsApp turn counts too (``egress.own_whatsapp_reads``).
 
     It opens no write. A mail tool of the pack marks the chat before it
     runs (``_tool_injection._pack_call``), however late the pack joined. From
@@ -8520,10 +8521,11 @@ def mail_joins_connected(org: object, ctx: Mapping[str, Any] | None = None) -> b
     (``permission_policy.decide``, step 3a). A fault reads as False. Fence:
     ``tests/unit/test_read_join_connected.py``."""
     try:
-        from acb_skills.egress import member_watches_run
+        from acb_skills.egress import member_watches_run, own_whatsapp_reads
         from acb_skills.permission_policy import read_grant_on
 
-        return read_grant_on(str(org or "")) is True and member_watches_run(ctx) is True
+        return (read_grant_on(str(org or "")) is True
+                and (member_watches_run(ctx) is True or own_whatsapp_reads(org, ctx) is True))
     except Exception:  # fail closed: the rule of before
         return False
 

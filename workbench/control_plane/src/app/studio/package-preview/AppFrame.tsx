@@ -42,6 +42,7 @@ import GenerativeUINode from "@/components/GenerativeUINode";
 import Icon from "@/components/Icon";
 import { EmptyState } from "@/components/EmptyState";
 import { LayoutBoundary } from "@/components/LayoutBoundary";
+import AppAccessButton from "@/components/studio/AppAccessDialog";
 import DeletePackageButton from "@/components/studio/DeletePackageButton";
 import AppInstallBar from "@/components/studio/AppInstallBar";
 import InstallConsent from "@/components/studio/InstallConsent";
@@ -94,12 +95,13 @@ import { resolveMe } from "@/lib/studio/meToken";
 import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, type BucketField } from "@/lib/studio/bucketFilter";
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
-import { countLabel, countSourceFor, pageObject, sourceWithMe } from "@/lib/studio/railCounts";
+import { isCoreRead, isCoreWrite, isExportRead } from "@/lib/studio/doorVet";
+import { countLabel, countSourceFor, pageObject, pageViewIds, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
 import { secretsOf } from "@/lib/studio/heldState";
-import { linesOf, mayRead, readOnlyWords, writesAny } from "@/lib/studio/memberCan";
-import { type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
+import { hidesRecords, linesOf, readOnlyWords, seesNothing, writesAny } from "@/lib/studio/memberCan";
+import { type DeclaredAction, type PackageDetail, refusalOf } from "@/lib/studio/realDoor";
 import { type ViewDetail, type ViewMapContext, type ViewLens, mapView, ownListArgs } from "@/lib/studio/viewBlocks";
 import { recordFileUrl } from "@/lib/studio/recordPdfModel";
 import { liveScreenVersion } from "@/lib/studio/screenFiles";
@@ -133,6 +135,17 @@ export interface AppFrameProps {
   /** Task 6001: the Studio IDE names the app in its own bar, so a one-page frame draws no bar of its own. */
   untitled?: boolean;
 }
+
+/** Does the page draw a code screen? False while the client flag of the code view is off. */
+const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
+  CODE_SCREENS_ON && pageViewIds(page).some((id) => views.find((v) => v.id === id)?.block === "code");
+
+/**
+ * Does the app declare a read or a change of CRM or project data, or a read of what another app exports (BRAIN-9b)? A
+ * code screen of it works with no role of this app. The server asks the same of the reads (`studio_manifest.reads_core`).
+ */
+const usesOutside = (actions: readonly DeclaredAction[]): boolean =>
+  actions.some((a) => isCoreRead(a.uses) || isCoreWrite(a.uses) || isExportRead(a.uses));
 
 /** ONE-2: a view of the draft that threw while the frame built it. Its cell's boundary draws the error. */
 function Rethrow({ error }: { error: unknown }): never {
@@ -348,8 +361,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   }), [detail.views, detail.pages, detail.actions, detail.objects]);
   // REL-R3. A relation field of a form picks its record from these objects, through the door.
   // A code screen also names the object of each lines field, so its guard reads the keys of a line.
-  const screenRights = useMemo(() => ({ ...controls, childOf: linesOf(detail.objects) }), [controls, detail.objects]);
-  const targets = useMemo(() => relationTargets(detail.objects, controls.actions), [detail.objects, controls.actions]);
+  const screenRights = useMemo(() => ({ ...controls, childOf: linesOf(detail.objects), objects: detail.objects }), [controls, detail.objects]);
+  const targets = useMemo(() => relationTargets(detail.objects, controls.actions, controls), [detail.objects, controls]);
   // An unknown page id gives the first page, and never an error (`buildPage`).
   // STU-LAND review P0c of PR 4156: a code view takes the full row only on the code-first fact.
   const codeFirst = useStudioCodeFirstOn();
@@ -358,16 +371,16 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const sections = useMemo(() => {
     const objectOf = (page: string) => {
       const p = asked.pages.find((x) => x.id === page);
-      return p ? pageObject(p, detail.views, controls.actions) : null;
+      // SHARE-1g-2: a code screen can show what no role of the app opens, such as CRM deals. So its page stays in the rail.
+      return p && !(controls.can && usesOutside(controls.actions) && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
-    const reads = controls.can ? (name: string) =>
-      mayRead(controls, name, (detail.objects.find((o) => o.name === name)?.fields ?? []).map((f) => f.key)) : undefined;
+    const reads = controls.can ? (name: string) => !hidesRecords(controls, name, detail.objects) : undefined;
     return visibleRail(railFor(asked.pages, detail.nav), { owner: controls.owner, objects, objectOf, ...(reads ? { reads } : {}) });
   }, [asked.pages, detail.nav, detail.views, detail.objects, detail.objectAccess, controls]);
   // Task 6781: with no page in the address, the app opens on the first row of its menu (`landingPage`).
   const [first, setFirst] = useState<{ pkg: string; page: string | null }>({ pkg, page: null });
-  const landing = landingPage(asked.pages, detail.nav, sections, pageParam, first.pkg === pkg ? first.page : null);
+  const landing = landingPage(asked.pages, detail.nav, sections, pageParam, first.pkg === pkg ? first.page : null, !!controls.can);
   if (pageParam === null && (first.pkg !== pkg || first.page !== landing)) setFirst({ pkg, page: landing });
   const built = useMemo(() => (landing === null || landing === asked.page.id ? asked : buildPage(manifest, landing, null, codeFirst)),
     [asked, manifest, landing, codeFirst]);
@@ -406,6 +419,8 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     for (const vid of regionViews(page)) {
       const v = detail.views.find((x) => x.id === vid);
       if (!v || v.block === "form") continue;
+      // SHARE-1g-2: a tile that the member does not see reads nothing, so it does not take the period from the others.
+      if (hidesRecords(controls, viewObjectName(v, controls.actions), detail.objects)) continue;
       const m = mapView(v, baseCtx);
       const src = m && m.kind === "node" ? (m.node.props.source as { args?: { filter?: unknown; group_by?: unknown } } | undefined) : undefined;
       const reads = v.block === "stat" || v.block === "chart" || v.block === "table" || v.block === "board";
@@ -421,7 +436,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
       });
     }
     return dashboardPeriod(tiles);
-  }, [detail.views, detail.objects, baseCtx, fieldsOf, objectOfView]);
+  }, [detail.views, detail.objects, baseCtx, fieldsOf, objectOfView, controls]);
   const period = useMemo(() => periodOf(built.page), [periodOf, built.page]);
   // The period that cuts the page now. A period with no control cuts nothing.
   const activePeriod = period && periodDays(state.period) > 0 ? state.period ?? null : null;
@@ -522,7 +537,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     // down (capture finding, task 3320).
     // App Home has none either: the greeting is the first thing to read (LOOK-1, review finding).
     if (built.page.layout === "dashboard" || built.page.layout === "app_home") return null;
-    if (!target || !object) return null;
+    if (!target || !object || hidesRecords(controls, object.name, detail.objects)) return null;
     const fields = object.fields as unknown as BarField[];
     const lanes = boardGroupKeys(fieldSpecs(object), computedKeys(object.rules))
       .map((k) => ({ key: k, label: fields.find((f) => f.key === k)?.label || k }));
@@ -535,7 +550,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     const filter = [...(fromTile?.add ?? []), ...(base.lens.args.filter ?? [])];
     const lens = { ...base.lens, args: { ...base.lens.args, ...(filter.length ? { filter } : {}) } } as ViewLens;
     return { fields, lanes, layouts, layout, value, lens };
-  }, [target, detail.objects, state, built.page.layout, fromTile]);
+  }, [target, detail.objects, state, built.page.layout, fromTile, controls]);
   // What the list shows "No match" and "match the filters" for, and the way out: the bar and the tile.
   const listActive = bar ? activeCount(bar.fields, bar.value) + (fromTile ? 1 : 0) : 0;
   const clearList = () => update((s) => clearedTile(clearedBar(s)));
@@ -792,7 +807,9 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   [cells, detail.views, detail.objects, controls.actions, controls.owner, controls.can]);
   const countRows = useMemo(() => sections.flatMap((s) => s.rows).filter((r) => r.count).map((r) => {
     const p = built.pages.find((x) => x.id === r.page);
-    const source = p ? countSourceFor(p, detail.views, detail.objects, controls.actions) : null;
+    // SHARE-1g-2: the server answers 0 for records that the member does not see. So such a row asks for no count.
+    const source = p && !hidesRecords(controls, pageObject(p, detail.views, controls.actions), detail.objects)
+      ? countSourceFor(p, detail.views, detail.objects, controls.actions) : null;
     const object = source ? detail.objects.find((o) => source.action === `object:${o.name}.list`) : undefined;
     return { page: r.page, source: source ? sourceWithMe(source, email, object) : null };
   }), [sections, built.pages, detail.views, detail.objects, controls.actions, email]);
@@ -803,18 +820,24 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   // STU-UX-1 (dark by STU-LAND): with the plain-words dialog on, the install and the end date sit in
   // the owner bar. Off, the toolbar holds the install panel and the end-date bar, as before.
   // SHARE-1f-2: a page of a member with no role says the sentence once, in the card of its form or here.
-  const said = !!controls.can && cells.some((c) => {
+  // SHARE-1g-2: a member who reads nothing, with no page in the address and no row in the rail, gets one calm sentence.
+  const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
+  const words = readOnlyWords({ ...controls, objects: detail.objects });
+  // SHARE-1g-2: a code screen of outside data works with no role of the app, so the bar does not say "you cannot see".
+  const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions) && drawsCode(built.page, detail.views);
+  const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;
-    return m?.kind === "problem" && m.reason === readOnlyWords(controls);
+    return m?.kind === "problem" && m.reason === words;
   });
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
+      <AppAccessButton pkg={pkg} name={detail.name} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
-  ) : writesAny(controls) || said ? null : <span role="status" className="text-xs text-muted-foreground">{readOnlyWords(controls)}</span>;
+  ) : writesAny(controls) || said ? null : <span role="status" className="text-xs text-muted-foreground">{words}</span>;
   // The floor view has no rail, so its page picker comes first in the toolbar (STU-D23a-2). It
   // offers the rows of the rail and picks through `setPage`, as a row of the rail does.
   const floorPick = floorPages(parts, sections);
@@ -843,13 +866,14 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         contained={inside} untitled={untitled}
         actions={isMobile ? undefined : ownerBar}
         floor={parts.floor} subtitle={floorSubtitle(parts, session?.user)}
-        rail={railed && parts.rail ? { sections, activePage: built.page.id, onPick: setPage, counts } : undefined}>
+        rail={railed && parts.rail && !nothing ? { sections, activePage: built.page.id, onPick: setPage, counts } : undefined}>
       <div className="flex h-full flex-col" onClickCapture={onLinkClick}>
       {above ? <div className="shrink-0 px-3 pt-3 empty:hidden sm:px-4 sm:pt-4">{above}</div> : null}
       <div className="min-h-0 flex-1">
-      <StudioPage bare codeFirst={codeFirst} title={detail.name.trim() || "App"}
+      {nothing ? <div className="p-3 sm:p-4"><EmptyState icon="Lock" message={words} /></div> : <StudioPage bare codeFirst={codeFirst} title={detail.name.trim() || "App"}
         manifest={manifest} pageId={built.page.id} state={state} onTab={setTab} foldScope={pkg}
         renderCount={(c) => {
+          if (hidesRecords(controls, c.object, detail.objects)) return null;
           const o = detail.objects.find((x) => x.name === c.object);
           return <HeaderCount object={c.object} door={door} label={c.label || pluralOf(o?.label || o?.name || c.object)} />;
         }}
@@ -895,7 +919,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
             onGroup={(g) => update((s) => withGroup(s, g))}
             onClear={() => update(clearedBar)} />
           </>
-        ) : undefined} />
+        ) : undefined} />}
       </div>
       </div>
       </StudioAppFrame>

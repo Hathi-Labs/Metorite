@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { uploadSignatureImage } from "../lib/api";
 import { shownError } from "../lib/signatureSave";
-import { SIG_ALLOWED_URI, SIG_LOAD_URI, SigImage, UPLOAD_OFF } from "./SignatureEditor";
+import { SIG_ALLOWED_URI, SIG_LOAD_URI, SigImage, UPLOAD_OFF, resizedImage } from "./SignatureEditor";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const editor = read("./SignatureEditor.tsx");
@@ -175,5 +175,35 @@ describe("the email proxy passes a multipart body through", () => {
     expect(route).toMatch(/reqType\.startsWith\("multipart\/form-data"\)/);
     expect(route).toMatch(/Buffer\.from\(await req\.arrayBuffer\(\)\)/);
     expect(route).toMatch(/"Content-Type": isMultipart \? reqType : "application\/json"/);
+  });
+});
+
+describe("signature editor: a size is not an address (SG-3b)", () => {
+  it("holds only href and src to the list of schemes", () => {
+    // DOMPurify holds each attribute to ALLOWED_URI_REGEXP. `width="120"` does
+    // not match it, so a load dropped the size and the logo grew.
+    expect(SIG_LOAD_URI.test("120")).toBe(false);
+    expect(editor).toContain('ADD_URI_SAFE_ATTR: SIG_ALLOWED_ATTR.filter((a) => a !== "href" && a !== "src")');
+  });
+});
+
+describe("signature editor: a resize keeps the ratio of a logo (SG-3b, P1-3)", () => {
+  it.each([
+    [180, { width: "120", height: "48" }, { width: "180", height: "72" }],
+    [60, { width: "120px", height: "48" }, { width: "60", height: "24" }],
+    [24, { width: 480, height: 3 }, { width: "24", height: "1" }],
+    // No height is stored: the mail app finds it, as before.
+    [180, { width: "120", height: null }, { width: "180", height: null }],
+    // These give no ratio, so the old height must go.
+    [180, { width: null, height: "48" }, { width: "180", height: null }],
+    [180, { width: "50%", height: "48" }, { width: "180", height: null }],
+  ])("to %s from %j", (width, start, end) => expect(resizedImage(width, start)).toEqual(end));
+
+  it("takes the ratio from the size at the load, and writes both numbers", () => {
+    // 300x40 at its smallest is 24x3, and 24x3 dragged back gives 300x38.
+    expect(resizedImage(300, resizedImage(24, { width: "300", height: "40" })).height).toBe("38");
+    expect(editor).toContain("if (loaded.current?.src !== src) loaded.current = { src, width, height };");
+    expect(editor).toContain("const size = loaded.current ?? { width, height };");
+    expect(editor).toContain("updateAttributes(resizedImage(w, size));");
   });
 });

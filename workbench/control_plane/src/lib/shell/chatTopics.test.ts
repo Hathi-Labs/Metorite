@@ -298,7 +298,7 @@ describe("the topic menu and a change of chat", () => {
     // The classes of each heading, less the padding, which follows the place.
     const typeOf = (classes: string) =>
       classes.split(/\s+/).filter((c) => c && !/^(glass:)?p[xytb]?-/.test(c)).sort();
-    const list = /<h3 className="([^"]+)">\{g\.label\}<\/h3>/.exec(source("SessionPicker.tsx"));
+    const list = /<h2 className="([^"]+)">\{g\.label\}<\/h2>/.exec(source("SessionPicker.tsx"));
     const menu = /function Heading[\s\S]*?<div className="([^"]+)">/.exec(source("TopicChip.tsx"));
     expect(list && menu).toBeTruthy();
     expect(typeOf(menu![1])).toEqual(typeOf(list![1]));

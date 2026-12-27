@@ -3,7 +3,7 @@
  * The daily check of Claude Code (metorite_forge.md §20.7, CLI-2b). `foreman watch`
  * starts `foreman agents update claude` one time in 24 hours, and only while the person
  * of this machine has the setting `dailyCliUpdate` on. No order and no server answer
- * reaches this file.
+ * starts this check. An order of §20.6 uses only `runUpdateCommand`.
  *
  * The update runs as a process of its own, because it takes the signals of its process.
  * So Ctrl+C ends the watcher at once, and the update finishes its checks or its return.
@@ -125,15 +125,25 @@ export function dailyReport(now = Date.now()) {
   };
 }
 
+/**
+ * Start `foreman agents update` as a process of its own, so it outlives this watcher. The
+ * daily check and an order of Metorite (cliorder.mjs) both use it. It gets no token.
+ * @param {string} agent @param {Record<string,string>} env the id that the command saves its result for @param {()=>void} onError
+ */
+export function runUpdateCommand(agent, env, onError) {
+  const child = spawn(process.execPath, [FOREMAN, 'agents', 'update', agent, '--json'], {
+    detached: true, windowsHide: true, shell: false, stdio: 'ignore', env: { ...withoutTokens(process.env), ...env },
+  });
+  child.on('error', onError);
+  child.unref();
+  return child;
+}
+
 /** Start the update command for one attempt, and do not wait for it. @param {string} id @param {(t:string)=>void} say */
 function startUpdate(id, say) {
-  const child = spawn(process.execPath, [FOREMAN, 'agents', 'update', 'claude', '--json'], {
-    detached: true, windowsHide: true, shell: false, stdio: 'ignore', env: { ...withoutTokens(process.env), [ATTEMPT_ENV]: id },
-  });
-  child.on('error', () => say('The daily update of Claude Code did not start.'));
+  const child = runUpdateCommand('claude', { [ATTEMPT_ENV]: id }, () => say('The daily update of Claude Code did not start.'));
   // The command writes its own result to the log, because it can outlive this watcher.
   child.on('exit', () => { if (!resultOf(id)) say(`The daily update of Claude Code ended. ${WORDS.none('', '')}`); });
-  child.unref();
   say('The daily update of Claude Code started. foreman watch --status shows its result.');
 }
 
