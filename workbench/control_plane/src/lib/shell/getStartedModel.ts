@@ -249,6 +249,9 @@ export const HIDE_TOAST = "Get started list hidden.";
 export const HIDE_TOAST_HELP = "Get started in the account menu opens it again.";
 /** The toast when Help asked for the list and a read of it failed (HLP-1). */
 export const OPEN_FAILED = "The Get started list did not load. Try again.";
+/** The toast when a link asked for "Connect your work" and the read of the steps failed (OB-15b). */
+export const CONNECT_FAILED = "Connect your work did not load.";
+export const TRY_AGAIN_LABEL = "Try again";
 /** The label of the one action of that toast. It brings the card back. */
 export const UNDO_LABEL = "Undo";
 
