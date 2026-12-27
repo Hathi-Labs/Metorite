@@ -117,12 +117,12 @@ describe("the plain words of §9f.4", () => {
 
   it("no screen types an old name again", () => {
     const src = path.join(__dirname, "../../..");
-    const roots = ["app/tasks", "app/projects", "app/calendar", "lib/shell", "components/tasks", "components/projects", "app/email/components/TaskCaptureModal.tsx"];
+    const roots = ["app/tasks", "app/projects", "app/calendar", "lib/shell", "components/tasks", "components/projects", "app/email/components/TaskCaptureModal.tsx", "app/email/page.tsx", "lib/statusCategory.ts", "lib/cardFields.ts"];
     const files = (p: string): string[] =>
       fs.statSync(p).isFile() ? [p] : fs.readdirSync(p).flatMap((f) => files(path.join(p, f)));
     // The two facts for the model say "To sort" and name the task inbox beside it.
     // "Waiting For" is the old list name. "Waiting for your reply" is a plain sentence.
-    const OLD = /[Mm]y task inbox|[Mm]ind sweep|Clarify next|Re-clarify|Someday \/ [Mm]aybe|Waiting[ -]For\b|Accept & next|2 min"|next physical|\bTickler&|Filed to your Inbox/;
+    const OLD = /[Mm]y task inbox|[Mm]ind sweep|Clarify next|Re-clarify|Someday \/ [Mm]aybe|Waiting[ -]For\b|Accept & next|2 min"|next physical|\bTickler&|Filed to your Inbox|["'`>][^"'`<]*\b(?:Next actions?|a next action|Trigger list|Un-snooze)\b/;
     const bad = roots
       .flatMap((r) => files(path.join(src, r)))
       .filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f))

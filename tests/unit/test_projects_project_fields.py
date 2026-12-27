@@ -782,10 +782,10 @@ async def test_the_inbox_view_lists_only_the_captures(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("view", "disposition", "title"), [
-    ("next", "NEXT", "My Next list"),
-    ("waiting", "WAITING", "Waiting on other people"),
-    ("someday", "SOMEDAY", "My Someday list"),
-    ("reference", "REFERENCE", "My Reference list"),
+    ("next", "NEXT", "Next in My tasks"),
+    ("waiting", "WAITING", "Waiting on someone"),
+    ("someday", "SOMEDAY", "Maybe later"),
+    ("reference", "REFERENCE", "Kept as a note"),
 ])
 async def test_each_list_asks_the_filter_of_the_screen(
     view: str, disposition: str, title: str, monkeypatch
@@ -830,7 +830,7 @@ async def test_the_health_view_reads_the_health_route_only(monkeypatch) -> None:
     out = await skill_projects.my_work(view="health")
     assert [c["path"] for c in calls] == ["/projects/my/health"]
     assert "list: next 4, waiting 2\n" in out and "2026-12-01" in out
-    assert "more than 5 days: 1" in out and "no next action: 3" in out
+    assert "more than 5 days: 1" in out and "no first step: 3" in out
 
 
 @pytest.mark.parametrize("view", ["assigned", "", "archived", "health"])

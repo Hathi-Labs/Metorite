@@ -272,7 +272,7 @@ def propose(item: Any, people: list[dict], projects: list[Any],
                     "context": "@computer", "energy": "medium",
                     "confidence": "medium",
                     "rationale": "Needs more than one action — track it as a "
-                                 "project with a next action."}
+                                 "project with a first step."}
         elif _has(t, CALENDAR_HINTS):
             core = {"actionable": True, "disposition": "CALENDAR",
                     "next_action": _draft_next_action(item.title, ctx),
@@ -293,7 +293,7 @@ def propose(item: Any, people: list[dict], projects: list[Any],
                     "time_estimate_mins": 10 if ctx == "@calls"
                     else 20 if ctx == "@errands" else 25,
                     "confidence": "medium",
-                    "rationale": f"You can do this now — a next action for {ctx}."}
+                    "rationale": f"You can do this now — it fits {ctx}."}
 
     # Project auto-match. A PROJECT-classified capture that clearly belongs
     # to an EXISTING active project files there as a next action instead of
@@ -307,7 +307,7 @@ def propose(item: Any, people: list[dict], projects: list[Any],
                 "next_action": _draft_next_action(item.title, ctx),
                 "context": ctx, "energy": "medium", "confidence": "medium",
                 "rationale": "Part of an existing project — filing it there "
-                             "as a next action instead of starting a new one."}
+                             "as a task instead of starting a new one."}
     project = matched or next(
         (p for p in projects if item.project_id and str(p.id) == str(item.project_id)),
         None)

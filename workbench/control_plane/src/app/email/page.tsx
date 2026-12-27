@@ -1567,7 +1567,7 @@ export default function EmailPage() {
         // Friendly disposition label + why-it's-that.
         const dispLabel: Record<string, string> = {
           WAITING: n.assigneeName ? `Delegated to ${n.assigneeName}` : "Follow-up",
-          NEXT: "Next action",
+          NEXT: VIEW_TITLES.next,
           CALENDAR: "Scheduled",
           SOMEDAY: VIEW_TITLES.someday,
           INBOX: VIEW_TITLES.inbox,

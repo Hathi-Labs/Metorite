@@ -105,7 +105,7 @@ export const CATEGORY_HINT: Record<string, string> = {
   triage:
     "Parked at the front door. Tasks here are hidden from lists and boards " +
     "until somebody sorts them.",
-  backlog: "Captured, not committed to. Kept out of anyone's next actions.",
+  backlog: "Captured, not committed to. Nobody has it in their work yet.",
   todo: "Committed and not started.",
   // I-10b (owner, 2026-10-09): a task on hold has started, so this stage
   // holds work that waits or is blocked, and work in review.

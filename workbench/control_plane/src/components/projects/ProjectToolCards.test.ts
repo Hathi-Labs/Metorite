@@ -492,7 +492,7 @@ describe("the title of a my_work read (RSA-2e)", () => {
 
   it("names the list that the tool read", () => {
     expect(label({ view: "waiting" })).toBe("Waiting on someone");
-    expect(label({ view: "NEXT " })).toBe("My tasks");
+    expect(label({ view: "NEXT " })).toBe("Next in My tasks");
     expect(label({ view: "someday" })).toBe("Maybe later");
     expect(label({ view: "reference" })).toBe("Kept as a note");
     expect(label({ view: "archived" })).toBe("My archive");

@@ -1091,10 +1091,10 @@ async def _personal_home(home: list[str]) -> None:
 #: RSA-2e: the lists of My tasks that ``my_work`` reads by disposition, over the
 #: route of the screen, each with its title in the answer.
 _MY_LISTS: dict[str, tuple[str, str]] = {
-    "next": ("NEXT", "My Next list"),
-    "waiting": ("WAITING", "Waiting on other people"),
-    "someday": ("SOMEDAY", "My Someday list"),
-    "reference": ("REFERENCE", "My Reference list"),
+    "next": ("NEXT", "Next in My tasks"),
+    "waiting": ("WAITING", "Waiting on someone"),
+    "someday": ("SOMEDAY", "Maybe later"),
+    "reference": ("REFERENCE", "Kept as a note"),
 }
 _MY_VIEWS = ("assigned", "inbox", *_MY_LISTS, "archived", "health")
 
@@ -1109,7 +1109,7 @@ async def _my_health() -> str:
     return "\n".join([
         "The health of my lists:",
         f"- Open tasks in each list: {listed or 'none'}",
-        f"- Oldest capture in the inbox: {_day(facts.get('oldest_inbox_at')) or 'none'}",
+        f"- Oldest capture in To sort: {_day(facts.get('oldest_inbox_at')) or 'none'}",
         f"- Waiting on another person for more than 5 days: {int(facts.get('stale_waiting') or 0)}",
         "- My projects with no first step: "
         f"{int(facts.get('projects_without_next_action') or 0)}",

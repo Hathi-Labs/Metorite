@@ -572,7 +572,7 @@ function TaskRowView({ row }: { row: ProjectTaskRow }) {
 /** The title of each view of `my_work` (RSA-2e). "assigned" is the default. */
 const MY_WORK_LABEL: Record<string, string> = {
   inbox: VIEW_TITLES.inbox,
-  next: VIEW_TITLES.next,
+  next: `Next in ${VIEW_TITLES.next}`,
   waiting: VIEW_TITLES.waiting,
   someday: VIEW_TITLES.someday,
   reference: DISPOSITION_WORDS.REFERENCE,
