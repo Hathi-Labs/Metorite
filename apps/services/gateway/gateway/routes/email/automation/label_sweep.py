@@ -14,10 +14,12 @@ each message, from the labels that the mail server shows now. The app can be
 behind the member, so the app never says what to add.
 
 - It takes off the labels of ``labels_before`` that the message wears, and no
-  other one. Only the second send after a write during the sends (``converge``)
-  takes off each status label that the app does not show. It puts the label of the act on only where it takes a STATUS label
-  off, on the message that the act labelled (``stale_labels.rows_of``). It never
-  adds a cleanup label.
+  other one. There is one exception: the second send, after a write during the
+  sends (``converge``). It takes off a status label that the app does not show.
+  When a rule kept the Done, that is only a label that the first send named.
+- It puts the label of the act on only where it takes a STATUS label off, on the
+  message that the act labelled (``stale_labels.rows_of``). It never adds a
+  cleanup label.
 - An empty row in the app is no evidence about the member: the app writes empty
   rows itself. No table says that a sync read ONE message after the act.
   ``email_messages.labels`` holds the last read, with no time. So an old label at
@@ -258,26 +260,39 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
     sent, changed, stop = await _send(provider, plan, there, faults)
     if sent & plan.later:
         await _show_later(account_id, plan.act, sent & plan.later)
-    ended_at = None
+    ended_at, watched = None, stale_labels.WatchedProvider(provider)
     if sent or faults:  # a fault can come after the write
         how, stamp, ended_at = await _look(account_id, plan.act)
         if how == "newer":
             # An act or a rule wrote the status during the sends, so a label of
             # the older act can be the last one at the server. Show the new
             # state there, now or in a later sweep.
-            await stale_labels.open_again(account_id, plan.act)
-            if stop is None:
-                await _converge(provider, account_id, thread_id)
-            else:
+            opened = await stale_labels.open_again(account_id, plan.act)
+            if stop is not None:
                 raise _MailboxStops from stop
+            await _converge(watched, account_id, thread_id)
+            if plan.drafts & (sent | faults):
+                # ``converge`` sends to no draft, so our label can still be there.
+                # It can have closed the newer status, which keeps its own list.
+                await stale_labels.open_again(
+                    account_id, plan.act, opened=opened)
             return "newer"
-        if stamp != plan.act.classified_at and stop is None:
+        if stamp != plan.act.classified_at:
             # The act stands, but a rule kept its Done during the sends. The label
             # step of that rule can have changed the app before our send landed.
-            # Only the mails that we sent to: the rule can have put a label on a
-            # newer one that the app does not show yet.
+            # Only the mails that we sent to, and the labels that we sent: the
+            # rest can be a new choice of the member, or of the rule. A label
+            # that stays there shows in the app too (:func:`_show_left`).
             ours = plan.send.keys() & (sent | faults)
-            again = await _converge(provider, account_id, thread_id, (ours, _TALK))
+            labels = _TALK & {
+                lab for p in ours for side in plan.send[p] for lab in side}
+            again = "stopped"
+            try:
+                if stop is None:
+                    again = await _converge(
+                        watched, account_id, thread_id, (ours, labels))
+            finally:  # it never raises, so a stop of the mailbox passes up
+                await _show_left(account_id, plan, ours - watched.told)
             faults |= ours if again == "refused" else set()
             how = "busy" if again == "busy" else how
             ended_at = None  # the sends end now
@@ -301,13 +316,12 @@ async def _push_thread(provider: Any, account_id: str, act: Any) -> str:
 
 
 async def _converge(
-    provider: Any, account_id: str, thread_id: str,
+    watched: stale_labels.WatchedProvider, account_id: str, thread_id: str,
     only: tuple[set[str], set[str]] | None = None,
 ) -> str:
     """``mark_done.converge`` after a write during the sends. Returns ``"right"``,
     ``"refused"`` for a message, or ``"busy"`` when a writer holds a row. It
     raises when the mail server refuses the mailbox."""
-    watched = stale_labels.WatchedProvider(provider)
     clean = await mark_done.converge(watched, account_id, thread_id, only=only)
     if stop := next(filter(_stops, watched.faults), None):
         raise _MailboxStops from stop
@@ -445,6 +459,8 @@ class _Plan:
     #: one since the first read of the sweep. So the app shows the new label
     #: only after the send.
     later: set[str] = field(default_factory=set)
+    #: The drafts that get a label. The second send leaves each draft out.
+    drafts: set[str] = field(default_factory=set)
 
 
 async def _settle_here(
@@ -512,6 +528,8 @@ async def _settle_row(
         return
     if worn is not None and gone:
         plan.send[row.provider_message_id] = (add, gone)
+        if add and row.draft:
+            plan.drafts.add(row.provider_message_id)
         if add and not here & (stale_labels._low(row.mine) | before):
             plan.later.add(row.provider_message_id)
             return
@@ -543,6 +561,37 @@ async def _show_later(account_id: str, act: Any, pmids: set[str]) -> None:
             if row.provider_message_id in pmids:
                 await stale_labels.show_here(
                     db, act, row, stale_labels._low(row.mine))
+
+
+async def _show_left(account_id: str, plan: _Plan, pmids: set[str]) -> None:
+    """The first send can have put a label on *pmids* at the mail server, and
+    nothing took it off again. Show it in the app too (task 6778). No sync then
+    learns it, and the label step of the next status takes it off at both.
+
+    It takes no label off: a label too many in the app teaches nothing. When a
+    newer status came, that one opens again. When the rows stay busy, nothing
+    changes, and the next sync can learn that label (a known limit). It never
+    raises: after a fault it is the same limit, and the log names the mailbox."""
+    left = {pmid: add for pmid in pmids if (add := plan.send[pmid][0])}
+    if not left:
+        return
+    try:
+        for delay in stale_labels._REPAIR_DELAYS:
+            if delay:
+                await asyncio.sleep(delay)
+            async with _tenant_session() as db:
+                if not await _hold(db, account_id, plan.act.thread_id):
+                    continue
+                if _stands(await stale_labels._act_of(
+                        db, account_id, plan.act.thread_id), plan.act):
+                    await stale_labels.show_more(db, account_id, left)
+                    return
+            await stale_labels.open_again(account_id, plan.act)
+            return
+    except Exception as exc:
+        _log.warning("email.label_sweep_not_shown", account_id=account_id,
+                     thread_id=plan.act.thread_id,
+                     error_type=type(exc).__name__)
 
 
 async def _refused(account_id: str, act: Any, *, why: str) -> None:

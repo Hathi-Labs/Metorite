@@ -236,6 +236,47 @@ describe("a delete that landed", () => {
   });
 });
 
+describe("a Retry of an Undo", () => {
+  it("does not make a newer delete silent", async () => {
+    vi.mocked(apiRestoreItem).mockRejectedValueOnce(new Error("refused"));
+    state().deleteItem("a");
+    await flush();
+    state().undoLastChange();
+    await flush();
+    const retry = state().syncFailure?.retry;
+    let fail!: (e: Error) => void;
+    vi.mocked(apiDeleteItem).mockReturnValueOnce(new Promise<void>((_, no) => (fail = no)));
+    state().deleteItem("a");
+    state().clearSyncFailure();
+    retry?.();
+    fail(new Error("refused"));
+    await flush();
+    expect(ids()).toContain("a");
+    expect(state().syncFailure?.message).toContain("Could not delete the task.");
+  });
+});
+
+describe("the undo of a capture of two rows", () => {
+  it("reads the list only when both deletes have answered", async () => {
+    let land!: () => void;
+    vi.mocked(apiDeleteItem).mockImplementation((id) =>
+      id === "a" ? Promise.reject(new Error("refused")) : new Promise<void>((ok) => (land = ok)),
+    );
+    useTaskStore.setState({
+      items: [row("a", { disposition: "INBOX" }), row("b", { disposition: "INBOX" })],
+      lastCaptureIds: ["a", "b"],
+    });
+    state().undoLastCapture();
+    await flush();
+    expect(fetchItems).not.toHaveBeenCalled();
+    vi.mocked(fetchItems).mockResolvedValue([row("a")]);
+    land();
+    await flush();
+    expect(ids()).toEqual(["a"]);
+    expect(state().syncFailure?.message).toBe(SYNC_FAILURE_TEXT);
+  });
+});
+
 describe("a refused removal of a capture", () => {
   const notice = { title: "Row a", itemId: "a", matchTitle: "Row b", matchId: "b" };
   it.each([
