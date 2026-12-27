@@ -1108,7 +1108,7 @@ async def report_box_health(
     payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Store the report of the calling box. 403 for any other caller. A 422
-    echoes no input (:class:`~gateway.no_echo.NoEchoRoute`)."""
+    echoes no value (:class:`~gateway.no_echo.NoEchoRoute`)."""
     connection_id, member = _box_caller(user)
     reported_at = await store_report(payload, connection_id=connection_id, member=member)
     return {"reported_at": reported_at.isoformat()}

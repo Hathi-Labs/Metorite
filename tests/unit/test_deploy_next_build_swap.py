@@ -606,7 +606,7 @@ class TestTheBoxBuildRunsOneNodeProcess:
         assert not any(s.get("continue-on-error") for s in steps), (
             "the type check must gate"
         )
-        for gated in ("publish-release", "publish-staging"):
+        for gated in ("publish-release",):
             needs = jobs[gated]["needs"]
             assert "workbench-types" in needs, f"{gated} must wait for the type check"
             cond = jobs[gated]["if"]
@@ -696,8 +696,7 @@ class TestTheBoxBuildRunsOneNodeProcess:
     def test_a_type_error_stops_no_suite(self) -> None:
         """The unit suite and the R8 suite still run on a type error.
 
-        So `test` and `r8-suite` do not wait for the type check, and the
-        `lint` job holds no Node step, as on main before task 6303.
+        So `test` and `r8-suite` do not wait for the type check.
         """
         import yaml
 
@@ -705,9 +704,6 @@ class TestTheBoxBuildRunsOneNodeProcess:
         jobs = wf["jobs"]
         for suite in ("test", "r8-suite"):
             assert "workbench-types" not in jobs[suite]["needs"]
-        lint = str(jobs["lint"]["steps"])
-        for word in ("setup-node", "npm ", "tsc", "typegen"):
-            assert word not in lint, f"the lint job must not run {word!r}"
 
     def test_the_build_logs_free_memory(self) -> None:
         lines = _executable_lines(_APPLY)

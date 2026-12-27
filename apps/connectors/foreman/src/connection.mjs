@@ -49,7 +49,7 @@ export function metoriteUrl(route = 'mcp') {
 }
 
 /** The address of the Metorite app (the pages that a person opens). A link is built from this and a checked id, never from data of a map. */
-const APP_URL = 'https://app.metorite.com';
+export const APP_URL = 'https://app.metorite.com';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The link to a task in Metorite, or null when the id is not a UUID. @param {unknown} id */
 export function appTaskUrl(id) {
