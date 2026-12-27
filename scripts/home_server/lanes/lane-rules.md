@@ -94,8 +94,8 @@ You are a lane on the home box `metorite-home`. You run as user `dev` in
    `bash scripts/ci_local.sh` is optional: run it when GitHub is down, or for
    an early signal. When another run holds the lane, do not wait for it.
 7. **A test that is red on `main` is not yours.** Before you blame your
-   change, read the newest `main` run with `gh run list --branch main`. Do not
-   edit a spec that another task repairs.
+   change, read the newest `main` run with
+   `gh run list --branch main --event push`. Do not edit a spec that another task repairs.
 8. **Post progress on your task at least once a minute**
    (`post_agent_activity`), as CLAUDE.md requires. Metorite is the source of
    truth for progress.
