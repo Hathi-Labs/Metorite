@@ -372,6 +372,15 @@ export function settleReplies(form: TicketForm, tries: readonly Plan[]): { lande
   return { landed: tries.some((plan) => holdsReply(form, plan)), left: tries.filter((plan) => Number(lineIn(plan)?.position) >= next) };
 }
 
+/**
+ * True when `after` holds an entry of this member that `before` did not. A page that was loaded again does not know the
+ * tries of before, so it only tells the member to look: the entry can also come from another tab.
+ */
+export function ownSince(before: TicketForm, after: TicketForm, email: string): boolean {
+  const seen = new Set(before.replies.map((r) => r.id));
+  return !!email && after.replies.some((r) => r.authorEmail === email && !seen.has(r.id));
+}
+
 /** True when the store refused a reply because its place is taken. The words are the message of the rule in the manifest. */
 export function placeTaken(message: string | undefined): boolean {
   return /at the same time/i.test(message ?? "");
