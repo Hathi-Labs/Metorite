@@ -818,6 +818,7 @@ def _imported_words(body: str) -> set[str]:
     It reads from each start to the end of the statement: the line, its continued lines, and
     the lines up to a `)` when a bracket is open. A start inside a text gives needless words,
     and it hides no import, because the next start is read for itself."""
+    body = body.lstrip(chr(0xFEFF))  # A byte order mark is no space, so it would hide the first line.
     out: set[str] = set()
     for m in _IMPORT_STARTS.finditer(body):
         opened, at = False, m.end()

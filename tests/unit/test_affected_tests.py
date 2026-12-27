@@ -1277,6 +1277,7 @@ _GATED_FILE = (
     "# from tests.unit.test_plain import (\nfrom tests.unit.test_gated import pytestmark\n",
     '"""Text.\n\nfrom tests.unit.test_plain import (\n"""\nfrom tests.unit.test_gated import pytestmark\n',
     "if True: from tests.unit.test_gated import pytestmark\n",
+    "\ufefffrom tests.unit.test_gated import pytestmark\n",
     # Two steps: the file between names no R8 mark.
     "from tests.unit.test_between import passed_on\n\npytestmark = [passed_on]\n",
     "from tests.unit.test_between import TestChild\n",
