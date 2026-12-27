@@ -2509,8 +2509,9 @@ class TestTheStartOfTheImport:
             s.mail(other, at=old - timedelta(days=99))
         assert await s.starts(since="2023-03-04") == [("a", "2023-03-05", "done")]
         assert await s.starts(since="2023-03-05") is None and await s.starts() is None
-        s.mail(at=old - timedelta(days=30))
-        assert await s.starts(since="2023-01-01") == [("a", "2023-02-03", "done")]
+        # 01:30 on 4 February in Kolkata, and still 3 February in UTC.
+        s.mail(at=datetime(2023, 2, 3, 20, tzinfo=UTC))
+        assert await s.starts(since="2023-01-01") == [("a", "2023-02-04", "done")]
         # With no mail, nothing says where the import began.
         with s.admin.begin() as c:
             c.execute(text("DELETE FROM email_messages WHERE account_id = CAST(:a AS uuid)"),
@@ -2523,6 +2524,8 @@ class TestTheStartOfTheImport:
     @pytest.mark.parametrize(("zone", "start", "day"), [
         ("Asia/Kolkata", datetime(2025, 7, 1, tzinfo=UTC), "2025-07-02"),  # 05:30
         ("Asia/Kolkata", datetime(2025, 6, 30, 18, 30, tzinfo=UTC), "2025-07-01"),
+        # 01:30 on 10 July there, and still 9 July in UTC.
+        ("Asia/Kolkata", datetime(2025, 7, 9, 20, tzinfo=UTC), "2025-07-11"),
         ("UTC", datetime(2025, 7, 1, tzinfo=UTC), "2025-07-01"),
         # New York went to summer time on 9 March, so that day has 23 hours.
         ("America/New_York", datetime(2025, 3, 9, 5, tzinfo=UTC), "2025-03-09"),
