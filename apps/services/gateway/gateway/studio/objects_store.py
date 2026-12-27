@@ -1982,13 +1982,15 @@ _RECORD_PAGE_SQL = (
     "ORDER BY r.id LIMIT :page) AS p"
 )
 #: The texts of one page of records that need a vector. ``miss`` reads no text, so a page with
-#: nothing to do opens no large value. It is in order, so the LIMIT opens no text past the last.
+#: nothing to do opens no large value. It is in order, so the LIMIT opens no text past the last. Each
+#: vector is a lookup too: with old statistics a join compared each record with each vector.
 _WAITING_TEXTS_SQL = (
     "WITH miss AS MATERIALIZED (SELECT r.id, f.key FROM studio_records r "
     "JOIN studio_object_fields f ON f.organization_id = r.organization_id "
     f"AND f.object_id = r.object_id AND f.key = ANY(CAST(:keys AS text[])) AND {_VECTOR_FIELD} "
-    "LEFT JOIN studio_record_vectors v ON v.organization_id = r.organization_id "
-    "AND v.object_id = r.object_id AND v.record_id = r.id AND v.field_key = f.key "
+    "LEFT JOIN LATERAL (SELECT v.record_id, v.embedding, v.failures, v.failed_at "
+    f"FROM studio_record_vectors v WHERE v.organization_id = {_BOUND_ORG} "
+    "AND v.object_id = r.object_id AND v.record_id = r.id AND v.field_key = f.key LIMIT 1) AS v ON true "
     f"WHERE r.organization_id = {_BOUND_ORG} AND r.object_id = CAST(:oid AS uuid) "
     "AND (CAST(:after AS uuid) IS NULL OR r.id > CAST(:after AS uuid)) "
     "AND (CAST(:upto AS uuid) IS NULL OR r.id <= CAST(:upto AS uuid)) "

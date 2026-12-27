@@ -1054,6 +1054,33 @@ def test_r8_a_late_scan_makes_progress(s) -> None:
     assert len(_rows(s.w)) == 2
 
 
+def test_r8_a_scan_with_old_statistics_compares_no_record_with_each_vector(s) -> None:
+    """The planner believes that the table of the vectors is empty, as after the first ticks.
+    Mutation: a plain ``LEFT JOIN`` of the vectors in ``_WAITING_TEXTS_SQL`` -> red."""
+    w = s.w
+    _admin(w, "INSERT INTO studio_records (organization_id, object_id, data, created_by, updated_by) "
+              "SELECT CAST(:a AS uuid), CAST(:o AS uuid), jsonb_build_object('title', n::text), "
+              "'x@x.test', 'x@x.test' FROM generate_series(1, 3000) n", a=str(w.a), o=w.inv)
+    _admin(w, "ANALYZE studio_records")
+    _admin(w, "ANALYZE studio_record_vectors")
+    _admin(w, "INSERT INTO studio_record_vectors (organization_id, object_id, record_id, field_key, "
+              "content_md5, failures, failed_at) SELECT organization_id, object_id, id, 'title', "
+              "md5(data ->> 'title'), 3, now() FROM studio_records WHERE object_id = "
+              "CAST(:o AS uuid) ORDER BY id LIMIT 1500", o=w.inv)
+
+    async def go() -> int:
+        async with tenant_session(w.a) as db:
+            [(doc,)] = (await db.execute(store.text(
+                "EXPLAIN (ANALYZE, FORMAT JSON) " + store._WAITING_TEXTS_SQL), {
+                    "oid": w.inv, "after": None, "upto": None, "keys": ["title"], "n": 64,
+                    "blanks": store._BLANKS, "max_failures": 3, "park_days": 7})).all()
+        doc = json.loads(doc) if isinstance(doc, str) else doc
+        return max(int(n["Actual Loops"] * (n["Actual Rows"] + n.get("Rows Removed by Join Filter", 0)))
+                   for n in _nodes(doc[0]["Plan"]))
+
+    assert _run(w, go) <= 3_002
+
+
 def test_r8_a_late_read_of_the_texts_does_not_use_the_day_cap(s) -> None:
     """The request counts before the read, and then the owner waits. Mutation: catch only
     ``_Silent`` in ``_embed_org`` -> red, because each tick then counts one more."""
