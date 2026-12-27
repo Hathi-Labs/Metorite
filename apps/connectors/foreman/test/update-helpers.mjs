@@ -50,6 +50,8 @@ export const daily = (name, { loop = 'read', plan = {}, kind = 'native', on = tr
     f.answer();
     f.looks = () => f.calls().filter((c) => (loop === 'sync' ? c.path === '/foreman/sync' : c.tool === 'list_agent_runs')).length;
     f.updates = () => f.records().filter((r) => r.args && r.args[0] === 'update');
+    /** End each held update (`plan.hold`). */
+    f.release = () => fs.writeFileSync(path.join(home, 'go'), '');
     f.jobRuns = () => f.records().filter((r) => r.args && r.args[0] === '-p');
     f.stamp = path.join(f.home, 'daily-update.json');
     f.state = () => f.run(['watch', '--status', '--json']).json.dailyUpdate;
@@ -60,6 +62,7 @@ export const daily = (name, { loop = 'read', plan = {}, kind = 'native', on = tr
     if (agree) assert.equal(f.run(['config', 'cliUpdates', 'on'], { env: PERSON }).code, 0);
     await body(f);
   } finally {
+    f.release?.(); // a case that failed leaves no held update
     for (const k of Object.keys(process.env)) if (!(k in kept)) delete process.env[k];
     Object.assign(process.env, kept);
     await f.cleanup();

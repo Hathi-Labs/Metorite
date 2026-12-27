@@ -131,11 +131,12 @@ export function saveOutcome(order, r) {
   if (id && load(id)?.state === 'running') writeFileAtomic(wordFile(id), JSON.stringify(outcomeOf(r)));
 }
 
-/** The saved word of an order, only from the closed list. @param {string} id @returns {Outcome|null} */
-function saved(id) {
-  const o = readJson(wordFile(id), null);
+/** An end with a state and a word of the closed list, or null. @param {any} o @returns {Outcome|null} */
+function closed(o) {
   return o && (o.state === 'ended' || o.state === 'refused') && UPDATE_WORDS[o.state].includes(o.result) ? { state: o.state, result: o.result } : null;
 }
+/** The word that the update command saved. @param {string} id */
+const saved = (id) => closed(readJson(wordFile(id), null));
 
 /** Does the update of this order still run? @param {Order} e @param {import('./tree.mjs').Sys} [sys] */
 function runs(e, sys) {
@@ -149,22 +150,43 @@ export function orderRuns(sys) {
   try { return readOrders().some((e) => runs(e, sys)); } catch { return false; }
 }
 
-/** True when the update of an order ended and no sync read it yet. @param {import('./tree.mjs').Sys} [sys] */
-export function ordersChanged(sys) {
-  try { return readOrders().some((e) => e.state === 'running' && !runs(e, sys)); } catch { return false; }
+/**
+ * What one loop did for each order that ended: it woke early, or it said that a save failed.
+ * @typedef {{woke:Set<string>,unsaved:Set<string>}} Notes
+ */
+export const newNotes = () => /** @type {Notes} */ ({ woke: new Set(), unsaved: new Set() });
+
+/**
+ * True one time for each order whose update ended and that no sync read yet. An end that
+ * cannot be saved stays open on the disk, so without this the loop would sync each 2 seconds.
+ * @param {{notes:Notes,sys?:any}} f
+ */
+export function ordersChanged(f) {
+  try {
+    const over = readOrders().filter((e) => e.state === 'running' && !f.notes.woke.has(e.id) && !runs(e, f.sys));
+    for (const e of over) f.notes.woke.add(e.id);
+    return over.length > 0;
+  } catch { return false; }
 }
 
 /**
  * Read the state of each open order again, and save each end. Returns true when one
- * ended. No case runs an order again. @param {{now:()=>number,say:(t:string)=>void,sys?:any}} f
+ * ended. No case runs an order again. An end that cannot be saved waits for the next sync,
+ * and the log says so one time. @param {{now:()=>number,say:(t:string)=>void,notes:Notes,sys?:any}} f
  */
 export function refreshOrders(f) {
   let ended = false;
   for (const { id } of readOrders().filter((e) => e.state === 'running' && !runs(e, f.sys))) {
     // The word is read after the look at the process, so a word that it saved last counts.
     const o = saved(id) ?? { state: /** @type {const} */ ('ended'), result: 'lost' };
-    change(id, (e) => ({ ...e, ...o, endedAt: new Date(f.now()).toISOString(), sentAt: null }));
-    fs.rmSync(wordFile(id), { force: true });
+    try {
+      change(id, (e) => ({ ...e, ...o, endedAt: new Date(f.now()).toISOString(), sentAt: null }));
+    } catch {
+      if (!f.notes.unsaved.has(id)) f.say('Foreman could not save the end of an update order. It tries again at each sync.');
+      f.notes.unsaved.add(id);
+      continue;
+    }
+    try { fs.rmSync(wordFile(id), { force: true }); } catch { /* the order is over, so nothing reads the word */ }
     f.say(`Update order ${id} is over: ${o.result}.`);
     ended = true;
   }
@@ -181,7 +203,8 @@ const ours = (e, org) => !e.org || !org || e.org === org;
 export function updateReport(org) {
   const mine = readOrders().filter((e) => ours(e, org));
   const over = mine.find((e) => e.state !== 'running' && !e.sentAt);
-  if (over) return { order_id: over.id, state: over.state, result: over.result };
+  // A file that a person changed can hold any value, and Metorite refuses the whole report for one unknown word.
+  if (over) return { order_id: over.id, ...(closed(over) ?? { state: 'ended', result: 'lost' }) };
   const live = mine.find((e) => e.state === 'running' && !e.saidAt);
   return live ? { order_id: live.id, state: 'running' } : null;
 }

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { PERSON } from './forge-helpers.mjs';
 import { alive, sleep, until } from './helpers.mjs';
 import { daily, ORG, order as start } from './update-helpers.mjs';
-import { claimOrder, orderFile, outcomeOf, pruneOrders, readOrders, refreshOrders, updateReport, UPDATE_WORDS, wordFile } from '../src/cliorder.mjs';
+import { claimOrder, newNotes, orderFile, outcomeOf, pruneOrders, readOrders, refreshOrders, updateReport, UPDATE_WORDS, wordFile } from '../src/cliorder.mjs';
 import { handleUpdate, journalDir, newForeman } from '../src/forge.mjs';
 import { mayUpdate } from '../src/sync.mjs';
 import { procStart } from '../src/tree.mjs';
@@ -80,11 +80,15 @@ now('the setting off, an unknown key and a CLI that is not on the list run no pr
 
 // ---- One order, one update ----
 
-now('the same order again, during and after its update and after a restart, runs no second program', { plan: { next: '2.1.1', hang: true, hangMs: 5000 } }, async (f) => {
+now('the same order again, during and after its update and after a restart, runs no second program', { plan: { next: '2.1.1', hold: true } }, async (f) => {
   const p = press();
   f.answer({ update: [p] });
   const w = f.start(['watch']);
   await f.gets(p, 'running', null);
+  const d = f.looks();
+  await until(() => f.looks() >= d + 2, 20000); // the same order comes again during the update
+  assert.ok(alive(f.updates()[0].pid));
+  f.release();
   await f.gets(p, 'ended', 'updated');
   const n = f.looks();
   await until(() => f.looks() >= n + 2, 20000);
@@ -145,7 +149,7 @@ now('each error of the update has a word of the list, and an unexpected one is `
 
 // ---- Beside the loop ----
 
-now('the loop syncs during an update, a start in the same answer waits with no journal file, and one report has the result and the new version', { plan: { next: '2.1.1', hang: true, hangMs: 13000 } }, async (f) => {
+now('the loop syncs during an update, a start in the same answer waits with no journal file, and one report has the result and the new version', { plan: { next: '2.1.1', hold: true } }, async (f) => {
   const p = press();
   const s = start();
   f.answer({ update: [p], start: [s] });
@@ -158,6 +162,7 @@ now('the loop syncs during an update, a start in the same answer waits with no j
   assert.equal(f.jobRuns().length, 0);
   assert.deepEqual(fs.readdirSync(journalDir()), []);
   assert.match(f.forgeLog(), new RegExp(`${s.start_id} waits: Claude Code is being updated`));
+  f.release();
   await f.gets(p, 'ended', 'updated');
   const first = f.bodies().find((b) => b.cli_update?.state === 'ended');
   assert.equal(first.agents.find((a) => a.agent === 'claude').version, '2.1.1');
@@ -165,20 +170,22 @@ now('the loop syncs during an update, a start in the same answer waits with no j
   assert.equal(f.jobRuns()[0].me, '2.1.1');
 });
 
-now('the loop syncs early when an update ends', { plan: { next: '2.1.1', hang: true, hangMs: 8000 } }, async (f) => {
+now('the loop syncs early when an update ends', { plan: { next: '2.1.1', hold: true } }, async (f) => {
   const p = press();
   f.answer({ update: [p], wait_s: 300 });
   f.start(['watch']);
   await f.gets(p, 'running', null);
+  f.release();
   await f.gets(p, 'ended', 'updated', 30000); // and not after 300 seconds
 });
 
-now('a result that got a 500 goes again, and it stops after a 200', { plan: { hang: true, hangMs: 4000 } }, async (f) => {
+now('a result that got a 500 goes again, and it stops after a 200', { plan: { hold: true } }, async (f) => {
   const p = press();
   f.answer({ update: [p] });
   f.start(['watch']);
   await until(() => f.updates().length === 1, 20000);
   f.set({ sync: { status: 500 } });
+  f.release();
   await f.gets(p, 'ended', 'unchanged');
   assert.equal(f.files()[0].sentAt, null);
   f.answer();
@@ -188,9 +195,42 @@ now('a result that got a 500 goes again, and it stops after a 200', { plan: { ha
   assert.ok(f.bodies().slice(n).every((b) => !('cli_update' in b)));
 });
 
+now('an end that cannot be saved wakes the loop one time, says one line with no path, and goes again later', { plan: { hold: true } }, async (f) => {
+  const p = press();
+  f.answer({ update: [p], wait_s: 300 });
+  const w = f.start(['watch']);
+  await f.gets(p, 'running', null);
+  const dir = path.dirname(orderFile(p.order_id));
+  const lines = () => f.forgeLog().split('\n').filter((l) => /could not save the end/.test(l));
+  try {
+    fs.chmodSync(dir, 0o500);
+    const n = f.looks();
+    f.release();
+    await until(() => f.looks() > n, 30000);
+    await sleep(9000); // four times the shortest wait
+    assert.equal(f.looks(), n + 1, 'one early sync, and not one each 2 seconds');
+    assert.equal(lines().length, 1);
+    assert.ok(!lines()[0].includes(f.root) && !/EACCES/.test(lines()[0]));
+  } finally { fs.chmodSync(dir, 0o700); }
+  w.child.kill('SIGKILL');
+  await w.ended;
+  f.start(['watch']);
+  await f.gets(p, 'ended', 'lost'); // the word had no place on the disk either
+});
+
+now('a file with a state or a word that is not on the list reads `lost`, so it never blocks a report', {}, async () => {
+  const base = { v: 1, agent: 'claude', org: ORG, takenAt: new Date().toISOString(), sentAt: null };
+  for (const bad of [{ state: 'ended', result: 'zq' }, { state: 'ended' }, { state: 'refused', result: 'updated' }, { state: 'zq', result: 'updated' }, { state: 'constructor', result: 'x' }, { state: 'ended', result: ['updated'] }, { result: 'updated' }]) {
+    const id = crypto.randomUUID();
+    claimOrder({ ...base, id, ...bad });
+    assert.deepEqual(updateReport(ORG), { order_id: id, state: 'ended', result: 'lost' }, JSON.stringify(bad));
+    fs.unlinkSync(orderFile(id));
+  }
+});
+
 // ---- A process of its own, and a restart ----
 
-now('Ctrl+C during an order ends the watcher at once, the update finishes its return, and the next watcher says its word', { plan: { next: '2.1.1', badHelp: ['2.1.1'], hang: true, hangMs: 4000 } }, async (f) => {
+now('Ctrl+C during an order ends the watcher at once, the update finishes its return, and the next watcher says its word', { plan: { next: '2.1.1', badHelp: ['2.1.1'], hold: true } }, async (f) => {
   const p = press();
   f.answer({ update: [p] });
   const w = f.start(['watch'], { group: true });
@@ -200,6 +240,7 @@ now('Ctrl+C during an order ends the watcher at once, the update finishes its re
   await w.ended;
   assert.ok(Date.now() - t < 2000);
   assert.ok(alive(f.updates()[0].pid));
+  f.release();
   await until(() => fs.existsSync(wordFile(p.order_id)), 30000);
   assert.equal(f.records().filter((r) => r.args[0] === 'install').length, 1);
   f.start(['watch']);
@@ -207,7 +248,7 @@ now('Ctrl+C during an order ends the watcher at once, the update finishes its re
   assert.equal(f.updates().length, 1);
 });
 
-now('after a restart, a live update still reads `running` and holds a start, and then it gives its own word', { plan: { hang: true, hangMs: 12000 } }, async (f) => {
+now('after a restart, a live update still reads `running` and holds a start, and then it gives its own word', { plan: { hold: true } }, async (f) => {
   const p = press();
   f.answer({ update: [p] });
   const w = f.start(['watch']);
@@ -222,6 +263,7 @@ now('after a restart, a live update still reads `running` and holds a start, and
   assert.ok(alive(f.updates()[0].pid));
   assert.equal(f.files()[0].state, 'running');
   assert.equal(f.jobRuns().length, 0);
+  f.release();
   await f.gets(p, 'ended', 'unchanged');
   assert.deepEqual(f.told(p).filter((x) => x[0] !== 'running'), [['ended', 'unchanged']]);
 });
@@ -242,17 +284,18 @@ now('after a restart, an order with no live process and no word reads `lost`, an
 
 // ---- With the daily check (§20.7) ----
 
-now('an order during the daily update reads `busy`, with one `update` call', { on: true, plan: { hang: true, hangMs: 9000 } }, async (f) => {
+now('an order during the daily update reads `busy`, with one `update` call', { on: true, plan: { hold: true } }, async (f) => {
   f.start(['watch']);
   await until(() => f.updates().length === 1, 20000);
   const p = press();
   f.answer({ update: [p] });
   await f.gets(p, 'refused', 'busy');
+  f.release();
   await f.done('unchanged');
   assert.equal(f.updates().length, 1);
 });
 
-now('a daily check during an order uses the try of that day and reads `busy`, with one `update` call', { plan: { hang: true, hangMs: 9000 } }, async (f) => {
+now('a daily check during an order uses the try of that day and reads `busy`, with one `update` call', { plan: { hold: true } }, async (f) => {
   const p = press();
   f.answer({ update: [p] });
   f.start(['watch']);
@@ -260,6 +303,7 @@ now('a daily check during an order uses the try of that day and reads `busy`, wi
   assert.ok(!fs.existsSync(f.stamp), 'the order took no try');
   f.run(['config', 'dailyCliUpdate', 'on'], { env: PERSON });
   await f.done('busy');
+  f.release();
   await f.gets(p, 'ended', 'unchanged');
   await sleep(1000);
   assert.equal(f.updates().length, 1);
@@ -311,7 +355,7 @@ now('no other organization gets a result, a result goes before a `running` state
   assert.deepEqual(updateReport(ORG), { order_id: live, state: 'running' });
   claimOrder({ v: 1, id: over, agent: 'claude', org: ORG, state: 'ended', result: 'failed', takenAt: at(3), sentAt: null });
   assert.equal(updateReport(ORG).order_id, over);
-  assert.equal(refreshOrders({ now: Date.now, say: () => {} }), false, 'a live process is not over');
+  assert.equal(refreshOrders({ now: Date.now, say: () => {}, notes: newNotes() }), false, 'a live process is not over');
   const e = JSON.parse(fs.readFileSync(orderFile(over), 'utf8'));
   fs.writeFileSync(orderFile(over), JSON.stringify({ ...e, sentAt: at(4) }));
   pruneOrders(Date.now() + 6 * DAY);

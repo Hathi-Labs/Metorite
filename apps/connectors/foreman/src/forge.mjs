@@ -36,7 +36,7 @@ import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, updateRun
 import { adminCheck, matchProcess, procStart } from './tree.mjs';
 import { floorMb, freeMb, placeFor, promptFor, titleOf, uuid } from './watch.mjs';
 import { reportedAccounts } from './accountreport.mjs';
-import { claimOrder, orderRuns, ordersChanged, pruneOrders, refreshOrders, reportHad, sayAgain, startOrder, updatable, UPDATE_CLI_KEYS, UPDATE_ORDER_KEYS, updateReport } from './cliorder.mjs';
+import { claimOrder, newNotes, orderRuns, ordersChanged, pruneOrders, refreshOrders, reportHad, sayAgain, startOrder, updatable, UPDATE_CLI_KEYS, UPDATE_ORDER_KEYS, updateReport } from './cliorder.mjs';
 import { busy, isProject, worksIn } from './worktree.mjs';
 
 // ---- The wire of FORGE-4a (pull request 4436). Pinned by test/forge-wire.test.mjs. ----
@@ -186,7 +186,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
  *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
- *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null}} Foreman
+ *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,notes:import('./cliorder.mjs').Notes}} Foreman
  */
 
 /**
@@ -258,7 +258,7 @@ export function newForeman(o) {
     org: o.org ?? null, readFolders: o.readFolders ?? null, readAgents, agentsAt: (o.now ?? Date.now)(),
     reader: o.reader ?? (() => createReader(loadToken())), mayStart: o.mayStart ?? (() => true), signedIn: o.signedIn ?? (() => true), mayUpdate: o.mayUpdate ?? (() => false), changed: o.changed ?? (() => false), started: [],
     syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
-    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false,
+    sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false, notes: newNotes(),
   };
 }
 
@@ -786,7 +786,7 @@ async function loop(f, o, lock) {
     if (o.once && !(f.untold && rounds++ < ONCE_MORE)) return 'once';
     if (o.once) { await f.sleep(MIN_GAP_MS, o.signal); continue; }
     // The wait touches the lock at each step, so a long wait never makes it stale.
-    await f.sleep(Math.max(MIN_GAP_MS, r.waitMs), o.signal, () => { ours = lock.touch(); return !ours || f.changed() || jobsChanged() || ordersChanged(f.sys); });
+    await f.sleep(Math.max(MIN_GAP_MS, r.waitMs), o.signal, () => { ours = lock.touch(); return !ours || f.changed() || jobsChanged() || ordersChanged(f); });
   }
   return 'aborted';
 }
