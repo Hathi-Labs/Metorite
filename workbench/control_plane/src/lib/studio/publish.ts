@@ -16,8 +16,9 @@ import type { Problem } from "./draftProblems";
 import { invalidate } from "@/lib/dataCache";
 import { serverMessage, serverProblems } from "./draftSave";
 import { APP_PAGE_KEY_PREFIX } from "./liveKey";
+import { COPY_HOW } from "./installWords";
 import { cleanName } from "./manifestDiff";
-import { EVERY, type Levels } from "./packageLevels";
+import { EVERY, type Levels, MORE } from "./packageLevels";
 import { StudioOff } from "./realDoor";
 
 export const MAX_NOTES = 2000;
@@ -156,13 +157,28 @@ export async function publishDraft(
   };
 }
 
-/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level. */
-function openedLines(sync: Record<string, unknown>): string[] {
+/** SHARE-2c-2. What the publish opened, in words: the sync names each new `reveal` and each lower level.
+ * With *ahead* (STU-MCP S3d) nothing is live yet, and it gives the words of the page for a table. */
+export function openedLines(sync: Record<string, unknown>, ahead?: (table: string) => string): string[] {
+  const raw = (v: unknown, size: number): string[][] => (Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === size);
+  if (ahead) {
+    // BRAIN-9d and BRAIN-9c. One line for each record type.
+    const given = (v: unknown, does: string): string[] => [...new Set(raw(v, 2).map(([o]) => o))].map((o) =>
+      `Other apps can ${does} ${raw(v, 2).filter(([t]) => t === o).map(([, key]) => `«${key}»`).join(", ")} in «${ahead(o)}»`);
+    return [
+      ...raw(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}».`),
+      ...raw(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${ahead(o)}» goes from ${was} to ${now}.`),
+      ...raw(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${cleanName(role)}»`} will read the field «${key}» in «${ahead(o)}» in the AI chat too.`),
+      ...given(sync.exported, "read").map((line) => `${line}, with the access of the person who uses them.`),
+      ...given(sync.copied, "keep a copy of").map((line) => `${line}. ${COPY_HOW}`),
+    ];
+  }
   const rows = (v: unknown, size: number): string[][] =>
     (Array.isArray(v) ? v : []).map((r) => strings(r).map(cleanName)).filter((r) => r.length === size);
   return [
     ...rows(sync.revealed, 3).map(([o, role, key]) => `${role === EVERY ? "Every member who reaches the app" : `The role «${role}»`} reads the field «${key}» in «${o}» now.`),
     ...rows(sync.lowered, 4).map(([o, key, was, now]) => `The field «${key}» in «${o}» went from ${was} to ${now}.`),
+    ...rows(sync.chat_readers, 3).map(([o, role, key]) => `${role === MORE ? "A member with more than one role" : `The role «${role}»`} reads the field «${key}» in «${o}» in the AI chat too now.`),
   ];
 }
 

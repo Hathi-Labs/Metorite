@@ -43,8 +43,12 @@ export type WorkflowGraph = {
   edges: WorkflowGraphEdge[];
 };
 
+/** The key of a new event row on the screen. A symbol survives a spread, and JSON leaves it out, so no save sends it. */
+export const ROW_KEY = Symbol("workflow trigger row");
+
 export type TriggerSpec = {
   id?: string;
+  [ROW_KEY]?: string;
   kind: TriggerKind;
   config: Record<string, unknown>;
   enabled: boolean;
@@ -250,7 +254,17 @@ export type RecordWrite = {
   blocked: string | null;
   /** The words that make a field key a secret: a whole part, or a pair anywhere. The gateway owns them. */
   secret_names?: { parts: string[]; pairs: string[] };
+  /** BRAIN-5d-2. Which fields of the record a step can take. Absent: the form takes fixed values only. */
+  values?: RecordValueRules;
+  /** BRAIN-5f-2. Which field a record trigger can test. Absent: the trigger form offers no condition. */
+  condition?: RecordConditionRules;
 };
+
+/** The rules of `record_values.py`: the types that copy, the events with values, the rule kinds that compute a field. */
+export type RecordValueRules = { types: string[]; events: string[]; computing: string[] };
+
+/** The rules of `record_condition.py`: the types that a condition can test, and the events that can meet one. */
+export type RecordConditionRules = { types: string[]; events: string[] };
 
 export type GeneratedModule = {
   name: string;

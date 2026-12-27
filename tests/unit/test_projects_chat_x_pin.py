@@ -169,10 +169,6 @@ PENDING_TOOL: dict[str, str] = {
     # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
     "POST /projects/tasks/{task_id}/starts": "FORGE-9",
     "GET /projects/tasks/{task_id}/starts": "FORGE-9",
-    # FORGE-10a (task 5963) ships the restart of the lost jobs of a machine
-    # dark. FORGE-10b adds the screens and the chat twin, and it deletes these lines.
-    "GET /projects/agent-seats/{connection_id}/lost-jobs": "FORGE-10b",
-    "POST /projects/agent-seats/{connection_id}/lost-jobs": "FORGE-10b",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -183,7 +179,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9", "FORGE-10b"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
 
 
 def _class_x() -> dict[str, str]:
@@ -256,11 +252,20 @@ def test_the_counts_the_spec_states() -> None:
     6513) added the sidebar switch: 45 stay, and 52 in all. WS-64 PF-2 (task
     6577) added the guess of the capture box: 46 stay, and 53 in all.
     FORGE-10a (task 5963) added the read and the press of the lost jobs, which
-    wait for the chat twin of FORGE-10b: 46 stay, and 55 in all."""
+    waited for the chat twin of FORGE-10b: 46 stay, and 55 in all. FORGE-10b
+    (task 5963) built that twin, stopped_agents and restart_agents, and both
+    routes left class X: 46 stay, and 53 in all."""
     assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 9
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 55
+    assert len(PENDING_TOOL) == 7
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
+
+
+def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:
+    """FORGE-10b. The read has no card. The press has one."""
+    for verb, tool, cls in (("GET", "stopped_agents", "A"), ("POST", "restart_agents", "B")):
+        row = m.route_for(verb, "/projects/agent-seats/{connection_id}/lost-jobs")
+        assert row is not None and (row.tool, row.cls) == (tool, cls)
 
 
 def test_the_area_routes_left_class_x_for_their_tools() -> None:

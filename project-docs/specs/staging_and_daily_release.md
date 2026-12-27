@@ -8,6 +8,8 @@
 
 **Status update, 2026-11-13:** each slot ships `green/main`, the newest commit that passed the full suite of a push batch (D218, CIV-30, built). A red tip of `main` holds no release. A plain dispatch still ships its own commit. `ci_velocity.md` §8.7 holds the design. The text below that says a slot ships "the tip of `main`" is the record before CIV-30.
 
+**Status update, 2026-12-27:** one job, `release-gate`, does the last checks of a release and reads the clock of the window (task 6915, built). It replaces the job `release-window`. `ci_velocity.md` "One gate for a release" holds the design.
+
 **Status:** 🟠 **PROPOSED, 2026-10-15. Revised 2026-10-16:** staging goes on the dev box (§5).
 
 **Built:** 🔨 phase 1, the daily clock (§5.7), 🔨 phase 2 (§5.8 and §5.9), and 🔨 the code of phases 4 and 5 (§5.11).
@@ -167,11 +169,12 @@ message and started no agent run from 22:00 to 02:00 UTC (03:30 to 07:30 IST).
 At 08:00 IST, members are back, and a restart shows them "Gateway error 502".
 
 **The rule.** A schedule run moves `release` only when it reaches the
-`release-window` job between **21:00 and 02:00 UTC** (02:30 to 07:30 IST). That
-job runs after the tests, so its clock is the clock of the restart, about 5
-minutes later. Outside the window, production stays on its current release, and
+clock step of the job `release-gate` between **21:00 and 02:00 UTC** (02:30 to
+07:30 IST). Until 2026-12-27 that step was a job of its own, `release-window`.
+The step runs after the tests and after each check of the gate. The restart comes
+later, because `publish-release` and `deploy` each wait for a runner. Outside the window, production stays on its current release, and
 the next night ships the tip of `main`. The run shows a "Release waits a day"
-warning. The `vps-health.yml` delivery check reports it 2.5 hours after the slot.
+warning. The `vps-health.yml` delivery check reports it 5 hours after the slot.
 
 - A dispatch never waits, as with `RELEASE_HOLD` (§4.3). A person's rerun of a
   schedule run (`run_attempt` 2 or more) never waits either.
@@ -419,15 +422,15 @@ The owner said "go ahead with the development" on 2026-10-16. Phase 1 uses the
 
 | Part | What it does | Fence |
 |---|---|---|
-| `deploy.yml`, a push | lint, then the unit tests as a signal, then `publish-staging`. No deploy | `tests/unit/test_daily_release.py` |
-| `deploy.yml`, the schedule | lint, then the unit tests as a **gate**, then `publish-release`, then the deploy of that exact commit | same |
+| `deploy.yml`, a push | the type check, and the unit tests as a signal. No deploy. The jobs `lint` and `publish-staging` went on 2026-12-27 (task 6921) | `tests/unit/test_daily_release.py` |
+| `deploy.yml`, the schedule | the type check and the unit tests as a **gate**, then `release-gate` (the last checks and the clock), then `publish-release`, then the deploy of that exact commit | same |
 | `deploy.yml`, a dispatch | as the schedule, plus a `reason` input. On a plain dispatch, `skip_tests` is the one way past the tests. A `nightly` dispatch (D178) is a nightly run, and it cannot skip them | same |
 | `RELEASE_HOLD=1` | a repository variable. A nightly run (the schedule or a `nightly` dispatch) moves nothing, and a `Release held` job says so. A plain dispatch still runs | same |
-| `release-window` (2026-10-29) | a nightly run that reaches the release outside the window of each slot moves nothing, and says so (§4.1a, §4.1b). Since D178, it also holds a nightly run when another one published in that slot. A plain dispatch still runs | same |
+| `release-gate`, the clock (2026-10-29, one job since task 6915) | a nightly run that reaches the release outside the window of each slot moves nothing, and says so (§4.1a, §4.1b). Since D178, it also holds a nightly run when another one published in that slot. A plain dispatch still runs | same |
 | `scripts/home_server/nightly_release.sh` (D178) | the home box's timer dispatches `deploy.yml` with `nightly=true` at 05:30, 13:30 and 21:30 UTC (D194). It refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00 UTC | `tests/unit/test_nightly_release_box.py` |
 | `nightly_release.sh backup` (task 5669) | a second box looks for a slot run 10 and 25 minutes after each slot. It dispatches only when the slot has no run, or when GitHub gives no list. A slot still ships once | `tests/unit/test_nightly_release_box.py` |
 | `vps_apply.sh` | deploys `DEPLOY_REF` when a caller names it, else `origin/release`. It refuses a commit that is not on `main` | `tests/unit/test_deploy_target_ref.py` |
-| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release | `test_daily_release.py` |
+| `vps-health.yml`, `delivery` | compares the box with `release`. It fails when a commit that was 6 hours old at the last closed slot still waits for a release. It then opens an issue with the label `release-stuck`, with at most one message for each lost slot, and it closes the issue after the recovery (task 6921) | `test_daily_release.py`, `test_release_alarm.py` |
 
 ⚠️ **A defect that this phase found and fixed.** `vps_apply.sh` deployed
 `origin/main` on both paths. `vps_pull.sh` passed `DEPLOY_REF=<release sha>`, and

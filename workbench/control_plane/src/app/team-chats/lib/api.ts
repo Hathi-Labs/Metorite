@@ -37,6 +37,28 @@ export interface TeamChat {
   readers?: ChatReader[];
 }
 
+/** The file of a message (FILES-2). Only a `stored` one has the last three. */
+export interface ChatFile {
+  id: string;
+  state: "stored" | "too_large" | "org_full" | "failed";
+  kind: "image" | "video" | "audio" | "document" | null;
+  mime: string | null;
+  size: number | null;
+}
+
+/** One file of the list of a group (FILES-2). The sender, the time and the name can be missing. */
+export interface ListedFile extends ChatFile {
+  message_id: string;
+  sent_at: string | null;
+  sender: string | null;
+  name: string | null;
+}
+
+export interface FilePage {
+  files: ListedFile[];
+  more: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   sent_at: string;
@@ -47,6 +69,8 @@ export interface ChatMessage {
   /** What became of a voice note (TC-8d). An older gateway gives none. */
   voice?: string | null;
   edited: boolean;
+  /** An older gateway gives none. */
+  file?: ChatFile | null;
 }
 
 export interface MessagePage {
@@ -202,6 +226,39 @@ export async function readMessages(
     has_newer: body.has_newer === true,
     holes: body.holes ?? [],
   };
+}
+
+/** One page of the files of a group, newest first. `beforeId` is the last file of the page before. */
+export async function readFiles(
+  chatId: string,
+  kind: ChatFile["kind"],
+  beforeId?: string | null,
+  signal?: AbortSignal,
+): Promise<FilePage> {
+  const params = new URLSearchParams({ ...(kind ? { kind } : {}), ...(beforeId ? { before_id: beforeId } : {}) });
+  const body = (await send(() =>
+    fetch(`/api/team-chats/${chatId}/files?${params}`, { cache: "no-store", signal }),
+  )) as Partial<FilePage>;
+  return { files: body.files ?? [], more: body.more === true };
+}
+
+/** The address of the bytes of one file. A PDF opens in a new tab with it. */
+export function fileHref(chatId: string, fileId: string): string {
+  return `/api/team-chats/${chatId}/files/${fileId}/content`;
+}
+
+/** The bytes of one file. The loader (`lib/files.ts`) is its one caller. */
+export async function readFileBytes(chatId: string, fileId: string, signal?: AbortSignal): Promise<Blob> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/team-chats/${chatId}/files/${fileId}/content`, { cache: "no-store", signal });
+    if (res.ok) return await res.blob();
+  } catch (err) {
+    if (isAbort(err)) throw err;
+    throw new TeamChatError("offline");
+  }
+  const { code } = codeOf(res.status, await res.json().catch(() => null));
+  throw new TeamChatError(code);
 }
 
 /** What happened in one group in the last 30 days, with the newest message first. */

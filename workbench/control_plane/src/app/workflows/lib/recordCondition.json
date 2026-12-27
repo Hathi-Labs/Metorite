@@ -1,0 +1,77 @@
+{
+  "rules": {
+    "types": ["checkbox", "date", "number", "select", "text"],
+    "events": ["studio.record.created", "studio.record.updated"]
+  },
+  "samples": {
+    "text": "Pump", "longText": "Pump", "number": 4, "select": "a", "multiSelect": ["a"], "checkbox": true,
+    "date": "2026-01-02", "datetime": "2026-01-02T03:04:05Z", "money": { "minor": 1050, "currency": "INR" },
+    "url": "https://example.test/a", "email": "a@b.test", "phone": "+14155550100", "duration": 90, "percent": 12, "rating": 3
+  },
+  "marks": [
+    { "why": "a plain field", "takes": true },
+    { "why": "a rule that checks a value", "rule": "range", "takes": true },
+    { "why": "a formula fills it", "rule": "formula", "takes": false },
+    { "why": "a roll-up fills it", "rule": "rollup", "takes": false },
+    { "why": "a lookup fills it", "rule": "lookup", "takes": false },
+    { "why": "a personal field", "field": { "sensitivity": "personal" }, "takes": false },
+    { "why": "a restricted field", "field": { "sensitivity": "restricted" }, "takes": false },
+    { "why": "a secret word in the name", "key": "door_token", "takes": false },
+    { "why": "a secret pair in the name", "key": "api_key", "takes": false },
+    { "why": "a field that the owner may not read", "unread": true, "takes": false },
+    { "why": "a list of values", "not": ["multiSelect", "checkbox"], "field": { "many": true }, "takes": false }
+  ],
+  "values": [
+    { "type": "select", "value": "a", "fits": true },
+    { "type": "select", "value": "gone", "fits": false },
+    { "type": "select", "value": "A", "fits": false },
+    { "type": "text", "value": "Bolts", "fits": true },
+    { "type": "text", "value": 5, "fits": false },
+    { "type": "number", "value": 5, "fits": true },
+    { "type": "number", "value": 0, "fits": true },
+    { "type": "number", "value": "5", "fits": false },
+    { "type": "number", "value": true, "fits": false },
+    { "type": "date", "value": "2026-12-25", "fits": true },
+    { "type": "date", "value": "25-12-2026", "fits": false },
+    { "type": "date", "value": "2026-02-30", "fits": false },
+    { "type": "checkbox", "value": true, "fits": true },
+    { "type": "checkbox", "value": false, "fits": true },
+    { "type": "checkbox", "value": "yes", "fits": false },
+    { "type": "checkbox", "value": 1, "fits": false }
+  ],
+  "others": [
+    { "why": "the same event", "config": { "source": "studio", "event_type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim" } }, "hears": true },
+    { "why": "any event of any app", "config": { "source": "studio" }, "hears": true },
+    { "why": "any record of the app", "config": { "source": "studio", "filter": { "package_id": "p" } }, "hears": true },
+    { "why": "the same operation", "config": { "source": "studio", "filter": { "object": "claim", "op": "update" } }, "hears": true },
+    { "why": "another operation", "config": { "source": "studio", "filter": { "object": "claim", "op": "create" } }, "hears": false },
+    { "why": "another event", "config": { "source": "studio", "event_type": "studio.record.created", "filter": { "package_id": "p", "object": "claim" } }, "hears": false },
+    { "why": "another kind of record", "config": { "source": "studio", "filter": { "package_id": "p", "object": "job" } }, "hears": false },
+    { "why": "another app", "config": { "source": "studio", "filter": { "package_id": "q" } }, "hears": false },
+    { "why": "another source", "config": { "source": "crm", "event_type": "crm.lead.created" }, "hears": false },
+    { "why": "a condition of its own", "config": { "source": "studio", "filter": { "package_id": "p", "when": { "field": "status", "value": "b" } } }, "hears": false },
+    { "why": "a timer", "config": { "source": "studio", "filter": { "package_id": "p", "object": "claim", "timer": "due" } }, "hears": false }
+  ],
+  "triggers": [
+    { "why": "an updated record", "type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim" }, "takes": true },
+    { "why": "a created record", "type": "studio.record.created", "filter": { "package_id": "p", "object": "claim" }, "takes": true },
+    { "why": "the same operation", "type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim", "op": "update" }, "takes": true },
+    { "why": "another operation", "type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim", "op": "create" }, "takes": false },
+    { "why": "a deleted record", "type": "studio.record.deleted", "filter": { "package_id": "p", "object": "claim" }, "takes": false },
+    { "why": "any event", "type": "", "filter": { "package_id": "p", "object": "claim" }, "takes": false },
+    { "why": "a timer", "type": "studio.record.updated", "filter": { "package_id": "p", "object": "claim", "timer": "due" }, "takes": false },
+    { "why": "no app", "type": "studio.record.updated", "filter": { "object": "claim" }, "takes": false },
+    { "why": "no kind of record", "type": "studio.record.updated", "filter": { "package_id": "p" }, "takes": false }
+  ],
+  "shapes": [
+    { "when": { "field": "status", "value": "a" }, "ok": true },
+    { "when": { "field": "status", "value": false }, "ok": true },
+    { "when": { "field": "status" }, "ok": false },
+    { "when": { "value": "a" }, "ok": false },
+    { "when": { "field": "status", "value": "a", "op": "ne" }, "ok": false },
+    { "when": { "field": 5, "value": "a" }, "ok": false },
+    { "when": [{ "field": "status", "value": "a" }], "ok": false },
+    { "when": "a", "ok": false },
+    { "when": null, "ok": false }
+  ]
+}

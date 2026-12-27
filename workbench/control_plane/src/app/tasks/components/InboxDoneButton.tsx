@@ -10,28 +10,9 @@
  */
 
 import Button from "@/components/ui/Button";
+import { isSecondPress } from "@/lib/repeatPress";
 
 import { useTaskStore } from "../lib/taskStore";
-
-export interface Press {
-  x: number;
-  y: number;
-  at: number;
-}
-
-/** The same spot again, at once. The first press removed its row, so the next
- *  row's Done is now under the pointer or the finger. */
-export function isRepeatPress(last: Press | null, next: Press): boolean {
-  return (
-    !!last &&
-    next.at - last.at < 500 &&
-    Math.abs(next.x - last.x) < 80 &&
-    Math.abs(next.y - last.y) < 30
-  );
-}
-
-/** One for all the rows: the second press lands on another row's button. */
-let lastPress: Press | null = null;
 
 export function InboxDoneButton({ id, title }: { id: string; title: string }) {
   const quickDispose = useTaskStore((s) => s.quickDispose);
@@ -50,13 +31,7 @@ export function InboxDoneButton({ id, title }: { id: string; title: string }) {
       }}
       onClick={(e) => {
         e.stopPropagation();
-        // A keyboard press reports a `detail` of 0, and passes.
-        if (e.detail > 0) {
-          const press = { x: e.clientX, y: e.clientY, at: e.timeStamp };
-          const repeat = e.detail > 1 || isRepeatPress(lastPress, press);
-          lastPress = press;
-          if (repeat) return;
-        }
+        if (isSecondPress(e)) return;
         quickDispose(id, "DONE");
       }}
     >

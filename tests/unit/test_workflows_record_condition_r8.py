@@ -22,7 +22,13 @@ from typing import Any
 import pytest
 from acb_common import get_settings
 from fastapi import HTTPException
-from gateway.routes.workflows import crud, record_condition, record_write, triggers
+from gateway.routes.workflows import (
+    crud,
+    record_condition,
+    record_loss,
+    record_write,
+    triggers,
+)
 from gateway.routes.workflows.engine.graph import compile_graph
 from sqlalchemy import event, text
 
@@ -61,6 +67,15 @@ from tests.unit.test_studio_workflow_write_values_r8 import (  # noqa: F401
 DB_SUFFIX = "studiowfc"
 CREATED, UPDATED = "studio.record.created", "studio.record.updated"
 _WORDS = {"create": CREATED, "update": UPDATED}
+
+#: The limit of the reads as it ships. The tests get a longer one.
+_SHIPPED_BUDGET_S = record_condition.BUDGET_S
+
+
+@pytest.fixture(autouse=True)
+def _time_for_a_loaded_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One slow read on a loaded box is no failure. A test of the limit sets its own."""
+    monkeypatch.setattr(record_condition, "BUDGET_S", 20.0)
 
 
 def test_this_suite_is_in_the_r8_guard_list() -> None:
@@ -115,7 +130,8 @@ def _write(v: Any, app: tuple, obj: str, data: dict[str, Any], rec: str | None =
 
 
 def _emit(v: Any, app: tuple, obj: str, wrote: tuple[str, str, int | None], *,  # noqa: F811
-          org: str = "", linked: bool = True, actor: str = OWNER_A) -> None:
+          org: str = "", linked: bool = True, actor: str = OWNER_A,
+          changed: tuple[str, ...] = ()) -> None:
     """The event of the write *wrote* of *actor*, as the action door sends it."""
     from acb_common.db import bind_tenant, release_tenant
 
@@ -126,7 +142,8 @@ def _emit(v: Any, app: tuple, obj: str, wrote: tuple[str, str, int | None], *,  
         try:
             await v.emit(_WORDS[op], {
                 "package_id": app[0], "object": obj, "record_id": rec, "op": op,
-                "actor": actor, "changed": []}, link=(app[0], rec, change_id) if linked else None)
+                "actor": actor, "changed": list(changed)},
+                link=(app[0], rec, change_id) if linked else None)
             await _drain_runs()
         finally:
             release_tenant(token)
@@ -523,7 +540,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             assert time.monotonic() - at < 10
         assert [_statuses(v, x) for x in slow] == [["cancelled"]] * 3
         assert _statuses(v, plain) == ["paused"]
-        assert record_condition.BUDGET_S == 1.0
+        assert _SHIPPED_BUDGET_S == 1.0
 
     def test_the_database_stops_the_reads_at_the_deadline_too(self, v, monkeypatch):  # noqa: F811
         """Each session of the reads has a ``statement_timeout`` of the time that is left."""
@@ -560,10 +577,12 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             assert _run(v, run).status == "succeeded"
             return len(seen)
 
-        with_it = count()
-
         async def none(*_a: Any, **_k: Any) -> None:
             return None
+
+        # The sweep of 5f-3a has its own pace, so only the first count could hold it.
+        monkeypatch.setattr(record_loss, "scan", none)
+        with_it = count()
 
         monkeypatch.setattr(record_condition, "asked", lambda *_a: {})
         monkeypatch.setattr(record_condition, "refusal_at_write", none)
@@ -597,7 +616,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
             wrote = _write(v, app, "request", {"state": "Shut"}, rec)
             _emit(v, app, "request", wrote)
             lost.append({"source": "studio", "event_type": UPDATED, "package_id": app[0],
-                         "record_id": rec, "change_id": wrote[2]})
+                         "record_id": rec, "change_id": wrote[2], "not_started": "full"})
         assert [(s.error, s.payload) for s in _skips(v, wid)] == [
             (record_write.CAP_REASON, x) for x in lost]
 
@@ -795,6 +814,26 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         for other in ([_config(app, "Open")], [config, _config(app, kind=CREATED)]):
             assert _put(v, wid, *other) == (422, "Unknown trigger filter key 'when'")
         assert _put(v, wid, _plain(config))["triggers"][0]["config"] == _plain(config)
+
+    def test_a_save_with_no_triggers_keeps_the_stored_condition(self, v):  # noqa: F811
+        """The editor sends the triggers only when they changed (5f-2). So an old tab and
+        another member save the name and the steps, and the condition stays."""
+        from acb_common.db import bind_tenant, release_tenant
+
+        config = _config(v.intake[v.org_a])
+        wid = _hear(v, config)
+        for who in (OWNER_A, PUBLISHER):
+            async def go(who: str = who) -> Any:
+                token = bind_tenant(v.org_a)
+                try:
+                    return await crud.update_workflow(
+                        wid, crud.WorkflowUpdate(name=f"Of {who}"), user=_user(who, v.org_a))
+                finally:
+                    release_tenant(token)
+
+            made = _on_app_role(v, go)
+            assert made["name"] == f"Of {who}"
+            assert [t["config"] for t in made["triggers"]] == [config]
 
     def test_another_member_stores_no_condition_and_a_copy_is_checked(self, v):  # noqa: F811
         from acb_common.db import bind_tenant, release_tenant

@@ -2689,8 +2689,11 @@ class GmailProvider(BaseEmailProvider):
     IMPORT_MAX_PAGES = 5000
     #: The mail that one cycle reads before it gives the mailbox lock back
     #: (EM-G4b-f3). At the paced rate this is about 5 minutes. A read stops at
-    #: its next page or label after that, so a cycle stays under
-    #: ``SYNC_LOCK_WAIT_SECS``. The next cycle goes on from there.
+    #: its next page or label after that, so a cycle normally stays under
+    #: ``SYNC_LOCK_WAIT_SECS``. The next cycle goes on from there. ⚠️ An import
+    #: share goes on past this cap while its reached point has not moved
+    #: (``import_window.share_moved``, WS-17 EM-T6g). With thousands of mails
+    #: in one second, such a cycle can hold the lock for longer.
     IMPORT_CYCLE_MAILS = 400
     #: The import reads all mail back to the floor, so the deep sync of a
     #: member act reconciles the deletions from it (WS-17 EM-G5b item 7).

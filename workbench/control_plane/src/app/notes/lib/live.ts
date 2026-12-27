@@ -31,7 +31,8 @@ export interface LiveCaption {
 export interface LiveCallbacks {
   onCaption?: (c: LiveCaption) => void;
   /** Live isn't available (no key/scope, or the socket failed). */
-  onUnavailable?: (reason: string) => void;
+  /** `refused` marks a 403: the reason is for the member, and a retry cannot help. */
+  onUnavailable?: (reason: string, refused?: boolean) => void;
 }
 
 interface LiveToken {
@@ -71,7 +72,8 @@ export class LiveTranscription {
       const res = await fetch(url, { method: "POST" });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        this.cb.onUnavailable?.(String(body?.detail ?? `token ${res.status}`));
+        const detail = typeof body?.detail === "string" ? body.detail : null;
+        this.cb.onUnavailable?.(detail ?? `token ${res.status}`, res.status === 403 && !!detail);
         return false;
       }
       const tok = (await res.json()) as LiveToken;

@@ -49,7 +49,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -70,10 +69,12 @@ from gateway.routes.email.automation import (
     held_card,
     reply_card,
 )
+from gateway.routes.email.signature import signature_html, signature_text
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from tests.unit._attachment_provider import put_sender
 from tests.unit._tenant_ladder import exec_ladder_files
 from tests.unit.test_email_drafts_keep_html import _box, _drop, _save, _seed_mail
 from tests.unit.test_email_reply_draft_upsert_r8 import _Box, _chat_draft, _wire
@@ -916,11 +917,7 @@ async def test_a_mail_of_the_full_composer_from_before_an_edit_has_one_signature
     _template(m, monkeypatch, "full")
     provider = SimpleNamespace(send_message=AsyncMock(return_value="sent-1"))
 
-    @asynccontextmanager
-    async def session(*_a: Any, **_k: Any) -> Any:
-        yield SimpleNamespace(provider=provider)
-
-    monkeypatch.setattr(send_mod, "provider_session", session)
+    put_sender(monkeypatch, send_mod, provider)
     await _edit(m)
     for form in (_FULL, _NEW_FULL, ""):
         async with _as_member(m):
@@ -1034,7 +1031,7 @@ async def test_a_compact_signature_from_before_an_edit_goes_once(
 
     monkeypatch.setattr(m.box, "provider", provider)
     monkeypatch.setattr(core, "provider_session", drafting.provider_session)
-    monkeypatch.setattr(send_mod, "provider_session", drafting.provider_session)
+    put_sender(monkeypatch, send_mod, SimpleNamespace(send_message=provider().send_message))
     quote = _FWD if answer == "forward" else _CHAIN
     want = _signed("Hi.", short, quote)
     await _save(m, to=[RAVI], subject="Quote", body=_signed("Hi.", "", quote), **extra)
@@ -1078,17 +1075,153 @@ async def test_an_old_signature_in_the_quote_only_never_drops_the_new_one(
     assert left[0].count(_NEW_FULL) == 1 and _FULL in left[0]
 
 
+#: A pasted signature with a table, a link and an image, and one of 40 KB.
+_TABLE = ('<table cellpadding="0"><tr><td><img src="https://img.example.com/logo.png" width="80"'
+          ' alt=""></td><td><b>Asha Rao</b><br>Sales Lead<br><a href="https://example.com/asha">'
+          'www.example.com</a></td></tr></table>')
+_OLD_PASTED = {
+    "table": _TABLE,
+    "large": _TABLE.replace("/asha", "/" + "a" * 40_000),
+    "plain": "Asha Rao\nSales & Service\n+91 98450 12345",
+}
+_NOW_PASTED = "<b>Asha Rao</b><br>Head of Sales"
+
+
+async def _paste(m: SimpleNamespace, signature: str) -> None:
+    """The member saves the pasted signature through the real route."""
+    async with _as_member(m):
+        out = await assistant.put_assistant_settings(assistant.AssistantSettingsModel(
+            account_id=m.aid, signature=signature), user=m.me)
+    assert (out["signature"], out["signature_removed"]) == (signature, [])
+
+
+def _wire_mail(m: SimpleNamespace, mp: pytest.MonkeyPatch,
+               people: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """Each body that a provider of the box gets, from a draft and from a send."""
+    from gateway.routes.email.transport import send as send_mod
+
+    sent: list[dict[str, Any]] = []
+    make = m.box.provider
+
+    def provider() -> Any:
+        box = make()
+        write = box.update_draft.side_effect
+
+        async def update(pmid: str, **kw: Any) -> str:
+            sent.append(kw)
+            return await write(pmid, **kw)
+
+        async def send(**kw: Any) -> str:
+            sent.append(kw)
+            return "sent-1"
+
+        box.update_draft = AsyncMock(side_effect=update)
+        box.send_message = AsyncMock(side_effect=send)
+        box.get_draft_recipients = AsyncMock(return_value=people)
+        # A send signs in with the real helper (EM-T4a-4). No test reaches Microsoft.
+        box.authenticate = AsyncMock(return_value=True)
+        box.credentials_dirty = lambda: False
+        return box
+
+    mp.setattr(m.box, "provider", provider)
+    mp.setattr(core, "provider_session", drafting.provider_session)
+    put_sender(mp, send_mod, provider())
+    return sent
+
+
+@_DB_GATE
+@pytest.mark.parametrize("old", list(_OLD_PASTED))
+@pytest.mark.parametrize("path", ["send", "later", "card", "composer"])
+@pytest.mark.parametrize("on", ["", "*"], ids=["off", "on"])
+async def test_a_draft_from_before_an_edit_of_a_pasted_signature(
+        m, monkeypatch, on, path, old) -> None:
+    """SG-3e, the full way: paste A, draft, edit to B, save, and send. On, the
+    text and the HTML hold A once and no B. Off, the mail holds both, as before,
+    and the save and the seal change as before."""
+    from gateway.routes.email.transport import send as send_mod
+
+    monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*")
+    monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", on)
+    people = {**NOBODY, "to": [RAVI]}
+    left = _sender(m, monkeypatch)
+    sent = _wire_mail(m, monkeypatch, people)
+    form = _OLD_PASTED[old]
+    await _paste(m, form)
+    signed = _signed("Hi.", signature_text(form), _CHAIN)
+    await _save(m, to=[RAVI], subject="Re: Quote", body=_signed("Hi.", "", _CHAIN))
+    [row] = _drafts(m)
+    assert row.body_text == signed
+    async with _as_member(m):
+        seal = await held_card.seal_of(m.owner, m.aid, row.id)
+    await _paste(m, _NOW_PASTED)
+    if on:
+        await _save(m, draft_id=row.id, to=[RAVI], subject="Re: Quote", body=signed)
+        assert [d.body_text for d in _drafts(m)] == [signed]
+    sent.clear()
+    if path == "composer":
+        async with _as_member(m):
+            await send_mod.send_email(send_mod.SendEmailRequest(
+                account_id=m.aid, to=[RAVI], subject="Re: Quote", body_text=signed),
+                BackgroundTasks(), user=m.me)
+    elif path == "send" or not on:
+        await _send(m, row.id)
+    elif path == "later":
+        await _send_later(m, monkeypatch, row.id, people, seal)
+    else:
+        async with _as_member(m):
+            await held_card._act_draft(
+                {"kind": "draft", "account_id": m.aid, "draft_id": row.id,
+                 "held": people, "seal": seal}, people, BackgroundTasks(), m.me)
+    [mail] = [kw for kw in sent if kw.get("body_html")]
+    now = signature_text(_NOW_PASTED)
+    if not on:
+        assert mail["body_text"].count(now) == 1 and mail["body_html"].count(_NOW_PASTED) == 1
+        return
+    if path != "composer":
+        assert left == [signed]
+    html = signature_html(form)
+    assert mail["body_text"] == signed and now not in signed
+    assert mail["body_html"].count(html) == 1 and "Head of Sales" not in mail["body_html"]
+    assert mail["body_html"].index(html) < mail["body_html"].index("Can you check?")
+
+
+@_DB_GATE
+@pytest.mark.parametrize("logo", ["", '<img src="https://img.example.com/7.png">'],
+                         ids=["text", "logo"])
+async def test_a_typed_sign_off_gets_the_signature_of_now(m, monkeypatch, logo) -> None:
+    """The old pasted signature was a sign-off. The member and the AI write the
+    same lines in a new mail, and that mail is not signed yet."""
+    from gateway.routes.email.transport import send as send_mod
+
+    monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*")
+    monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", "*")
+    sent = _wire_mail(m, monkeypatch, {**NOBODY, "to": [RAVI]})
+    await _paste(m, f"<p>Best regards,</p><p>Ravi Kumar</p>{logo}")
+    await _paste(m, _NOW_PASTED)
+    now, body = signature_text(_NOW_PASTED), "Yes, Monday works.\n\nBest regards,\nRavi Kumar"
+    async with _as_member(m):
+        await send_mod.send_email(send_mod.SendEmailRequest(
+            account_id=m.aid, to=[RAVI], subject="Re: Quote", body_text=body),
+            BackgroundTasks(), user=m.me)
+    [mail] = sent
+    assert mail["body_text"] == _signed(body, now)
+    assert mail["body_html"].count(_NOW_PASTED) == 1 and "7.png" not in mail["body_html"]
+    out = await _draft_reply_signed(m, monkeypatch, body)
+    assert out["draft"] == _signed(body, now)
+
+
 @_DB_GATE
 async def test_known_limit_an_edit_of_a_pasted_signature_gives_a_draft_two(
         m, monkeypatch) -> None:
-    """The finding of SG-3d, as on main: a pasted signature has no list of
-    earlier forms. Flip this when a slice repairs it."""
+    """As on main while ``EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`` is off. A
+    signature of one line stays a limit with the flag on too: no renderer
+    joined it, so it can be the last line of a text."""
+    monkeypatch.setattr(get_settings(), "email_signature_templates_orgs", "*")
+    monkeypatch.setattr(get_settings(), "email_signature_earlier_custom_orgs", "*")
     left = _sender(m, monkeypatch)
     _pasted(m, "Asha | Old")
     await _drafts_save(m, monkeypatch)
     [row] = _drafts(m)
-    with m.admin.begin() as c:
-        c.execute(text("UPDATE email_assistant_settings SET signature = 'Asha | New'"
-                       " WHERE account_id = CAST(:a AS uuid)"), {"a": m.aid})
+    await _paste(m, "Asha | New")
     await _send(m, row.id)
     assert left == ["Edited.\n\nAsha | Old\n\nAsha | New"]

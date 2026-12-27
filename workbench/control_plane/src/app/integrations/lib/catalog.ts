@@ -13,7 +13,7 @@
 import { connectorRows, mcpCatalog, type Connector, type McpCatalogEntry, type McpVariant } from "@/lib/connectors";
 import { productName } from "@/lib/brand";
 
-import { BOOKS_PROVIDER, SALESFORCE_PROVIDER } from "./apiConnect";
+import { BOOKS_PROVIDER, SALESFORCE_PROVIDER, type Attention, type AttentionKeys } from "./connectionActs";
 import {
   APP_LABEL,
   EMPTY_MCP_FORM,
@@ -283,10 +283,12 @@ export function serverNames(entry: McpCatalogEntry): string[] {
 
 // ── The state of a card ───────────────────────────────────────────────────
 
-export type CardState = "connected" | "needs_reconnect" | "configured" | "saved" | "no_key" | "untested" | "failed" | "added";
+export type CardState = "connected" | "needs_reconnect" | "configured" | "saved" | "no_key" | "untested" | "failed" | "added" | "more_access" | "finishing" | "disconnected";
 
 /** The order of the states of a card with more than one row. */
-const STATE_ORDER: readonly CardState[] = ["connected", "needs_reconnect", "failed", "untested", "configured", "saved", "no_key", "added"];
+const STATE_ORDER: readonly CardState[] = [
+  "connected", "finishing", "needs_reconnect", "more_access", "failed", "untested", "configured", "saved", "no_key", "added", "disconnected",
+];
 
 /** An enabled server with no proof. It says the word of its row in Connected. */
 function unproven(row: Connection): CardState {
@@ -321,7 +323,7 @@ export function mcpRowState(entry: McpCatalogEntry, row: Connection, tested: Rea
  * The state of a server in "Your servers". The status alone never says
  * Connected: a consent does, or a Test that passed.
  */
-export function serverState(row: Connection, tested: ReadonlySet<string> = new Set()): CardState | "disconnected" {
+export function serverState(row: Connection, tested: ReadonlySet<string> = new Set()): CardState {
   if (row.status === "needs_reconnect") return neverSignedIn(row) ? "added" : "needs_reconnect";
   if (row.status === "disconnected") return "disconnected";
   if (row.status !== "connected") return "added";
@@ -384,6 +386,30 @@ function appRowState(row: Connection): CardState {
   return row.status === "needs_reconnect" ? "needs_reconnect" : "added";
 }
 
+/** The state of an API way, by the state that the gateway names (FLOW-3). */
+const API_STATE: Record<Attention, CardState> = {
+  none: "connected",
+  finishing: "finishing",
+  reconnect: "needs_reconnect",
+  more_access: "more_access",
+  disconnected: "disconnected",
+};
+
+/**
+ * What the gateway says of the API way of a card, or null when no connection
+ * exists. The status answer wins over the list row, because only it knows
+ * `finishing` (§3.11.2). A member who does not manage has only the row.
+ */
+export function cardApiKeys(
+  card: CatalogCard,
+  rows: readonly Connection[] | null,
+  status: (AttentionKeys & { status: string | null }) | null | undefined,
+): AttentionKeys | null {
+  if (!card.api) return null;
+  if (status) return status.status === null && status.attention !== "finishing" ? null : status;
+  return connectorRowsOf(card.api, rows ?? [])[0] ?? null;
+}
+
 /**
  * The state chip of a card, or null for none. `rows` is null for a member who
  * cannot read the org rows (`admin:members:read`), and then no card shows one.
@@ -392,13 +418,13 @@ export function cardState(
   card: CatalogCard,
   rows: readonly Connection[] | null,
   tested: ReadonlySet<string> = new Set(),
+  apiKeys: AttentionKeys | null = cardApiKeys(card, rows, null),
 ): CardState | null {
   if (rows === null) return null;
   const states: CardState[] = [];
   if (card.mcp) states.push(...entryRows(card.mcp, rows).map((r) => mcpRowState(card.mcp!, r, tested)));
-  for (const c of [card.api, card.app]) {
-    if (c) states.push(...connectorRowsOf(c, rows).map(appRowState));
-  }
+  if (apiKeys?.attention) states.push(API_STATE[apiKeys.attention]);
+  if (card.app) states.push(...connectorRowsOf(card.app, rows).map(appRowState));
   if (card.key_row) {
     const service = card.key_row.id.replace(/_/g, "-");
     states.push(...rows.filter((r) => r.kind === "api_key" && r.provider === service && r.status !== "disconnected").map(appRowState));

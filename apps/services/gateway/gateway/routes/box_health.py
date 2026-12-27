@@ -1108,7 +1108,7 @@ async def report_box_health(
     payload: BoxHealthIn, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Store the report of the calling box. 403 for any other caller. A 422
-    echoes no input (:class:`~gateway.no_echo.NoEchoRoute`)."""
+    echoes no value (:class:`~gateway.no_echo.NoEchoRoute`)."""
     connection_id, member = _box_caller(user)
     reported_at = await store_report(payload, connection_id=connection_id, member=member)
     return {"reported_at": reported_at.isoformat()}
@@ -1210,6 +1210,29 @@ async def is_seat(db: Any, seat: str) -> bool:
     """True when *seat* is a connection whose machine reported a Foreman, in
     the bound org. ``forge_checks.is_seat`` asks it (SW-77a "One channel")."""
     return (await db.execute(text(_SEAT_SQL), {"seat": seat})).fetchone() is not None
+
+
+#: FORGE-8c (``metorite_forge.md`` §11.4). The own seats of one member. The
+#: tenant arm is FORCE RLS, and the member arm is the one of
+#: :data:`_MEMBER_SEAT_SQL`.
+_OWN_SEATS_SQL = (
+    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at"
+    "  FROM agent_box_health h"
+    " WHERE h.connection_id = ANY(CAST(:ids AS uuid[]))"
+    "   AND lower(h.member_email) = :me"
+    "   AND h.foreman_seen_at IS NOT NULL"
+)
+
+
+async def own_seats(me: str, connection_ids: list[str]) -> dict[str, datetime]:
+    """FORGE-8c. The last sync of the Foreman, for each connection of
+    *connection_ids* whose machine reported one. *me* is the member of the
+    session, never an input. A machine that only reports its health is not in
+    the answer."""
+    async with _tenant_session() as db:
+        rows = (await db.execute(text(_OWN_SEATS_SQL), {
+            "ids": connection_ids, "me": me.strip().lower()})).fetchall()
+    return {row.connection_id: row.foreman_seen_at for row in rows}
 
 
 def _iso_or_none(value: Any) -> str | None:

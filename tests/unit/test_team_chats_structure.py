@@ -37,6 +37,8 @@ def _sources() -> Iterator[tuple[Path, str]]:
     # TC-WA-1 (task 4485, §7.12.1): the device, the links and the holes.
     ("team_chat_wa_devices", "wa_link.py"), ("team_chat_wa_links", "wa_link.py"),
     ("team_channel_gaps", "ingest.py"),
+    # FILES-1a (task 6748, §7.15): a trigger writes `team_channel_file_drops`.
+    ("team_channel_files", "files.py"),
     # FO-71b (task 6168): who tagged Mira.
     ("team_channel_tags", "tags.py"), ("team_channel_answers", "answers.py"),
     # FO-77 (task 5110): the people of a linked group.
@@ -116,12 +118,13 @@ def test_no_module_of_the_shell_the_reach_or_the_brief_reads_an_insight() -> Non
                      gateway / "team_chat_insights_job.py"}
 
 
-#: A name that leads to the text, the items or the day of a group: the two
+#: A name that leads to the text, the items, the files or the day of a group: the
 #: tables, the modules that read them, the chat tools and the routes.
 _GROUP_DATA = re.compile(
-    r"team_channel_(?:messages|insights?)\b"
-    r"|team_channels(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:chat_messages|insights|my_day)\b"
-    r"|routes\.team_chats(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:reads|my_day)\b"
+    r"team_channel_(?:messages|insights?|files)\b"
+    r"|team_channels(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:chat_messages|insights|my_day|files)\b"
+    r"|routes\.team_chats(?:\.|\s+import\s+\(?[\w\s,]*?\b)(?:reads|my_day|file_reads"
+    r"|group_files)\b"
     r"|team_chats_day\b|team_chat_(?:tools|rows)\b|/team-chats\b")
 
 #: Every module that may name them, beside the package and the routes of Team
@@ -139,6 +142,8 @@ _MAY_NAME_GROUP_DATA = {
     *(f"apps/services/gateway/gateway/{name}.py" for name in (
         "main", "reach/push_message", "routes/shell/intent", "team_chat_insights_job",
         "team_chat_words")),
+    # The purge of an org deletes its files.
+    "apps/services/gateway/gateway/routes/operator.py",
     # The settings and the flags.
     "packages/acb_auth/acb_auth/secret_check.py",
     "packages/acb_common/acb_common/flag_registry.py",
@@ -172,6 +177,9 @@ def test_no_writer_of_memory_knowledge_or_a_profile_reads_a_group() -> None:
     "SELECT body FROM team_channel_messages", "from gateway.team_channels import insights",
     "from gateway.team_channels import (\n    flags,\n    chat_messages,\n)",
     "import gateway.team_channels.my_day",
+    "SELECT content FROM team_channel_files", "from gateway.team_channels import files, flags",
+    "from gateway.routes.team_chats import file_reads",
+    "from gateway.routes.team_chats.group_files import purge_objects",
     "from gateway.routes.team_chats.reads import read_team_chat",
     "from gateway.routes.team_chats import reads", 'client.get("/team-chats/day")',
     "from acb_skills.team_chat_tools import team_chats_day"])

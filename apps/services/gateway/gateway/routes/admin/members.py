@@ -749,7 +749,9 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
     # mailbox. WS-MIQ MIQ-2 adds `email_attachment_texts`, the stored text of
     # each file. MIQ-9a adds `email_thread_counterparts`, the customer of
     # each thread. Task 6214 adds `email_embedding_bits`, the copy of each mail
-    # vector for the search. It hangs off `email_embeddings`.
+    # vector for the search. It hangs off `email_embeddings`. Task 6680 adds
+    # `email_own_label_changes`, the notes of our own label writes. It hangs
+    # off `email_messages`.
     "email_accounts": (
         "crm_auto_lead_cursors",
         "email_actions", "email_ai_drafts", "email_assistant_settings",
@@ -758,8 +760,8 @@ _CREDENTIAL_CASCADES: dict[str, tuple[str, ...]] = {
         "email_embedding_bits", "email_embeddings", "email_executed_rules",
         "email_folders", "email_insights", "email_knowledge", "email_learned_patterns",
         "email_mailbox_grants", "email_mailbox_member_prefs", "email_messages",
-        "email_newsletters", "email_rule_guidance", "email_rule_patterns",
-        "email_rules", "email_scheduled_sends", "email_send_log", "email_senders",
+        "email_newsletters", "email_own_label_changes", "email_rule_guidance",
+        "email_rule_patterns", "email_rules", "email_scheduled_sends", "email_send_log", "email_senders",
         "email_signature_settings", "email_sync_log", "email_thread_assignments",
         "email_thread_counterparts", "email_thread_status", "email_voice_profiles",
     ),

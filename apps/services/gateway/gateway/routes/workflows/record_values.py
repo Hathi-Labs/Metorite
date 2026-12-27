@@ -17,22 +17,31 @@ the config and the stored run row, never from the trigger payload.
 **What never leaves.** :meth:`Source.refused` runs BEFORE the read of the record. A
 key that is unknown, sensitive, secret-named, computed or hidden ends the run. So a
 hidden value never reads as an empty one. An error names a field key and no value.
+
+**A link to a CRM record** (5g, ``record_links.py``) copies its id. The CRM reader opens
+its own sessions, so :meth:`RecordValues.prepare` asks it before each of the two reads.
+:meth:`Found.refused_link` then compares what the read found with what is open.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from gateway.routes.workflows import park
+from acb_common.db import bind_tenant, release_tenant
+from acb_common.studio_rules import FORMULA, LOOKUP, ROLLUP
+from gateway.routes.workflows import park, record_links
+from gateway.routes.workflows.core import _tenant_session
 from gateway.routes.workflows.engine import record_refs
 from sqlalchemy import text
 
 #: True for a type whose value copies as it is. Nothing converts, so a relation, a
 #: file and each other type is refused: its value has a meaning in its own list
-#: only. A new type needs a decision here, and the test of this file fails until it
-#: has one. A type with no entry never copies.
+#: only. ``record_links.LINKS`` holds the one link that copies, and :func:`offer` never
+#: names it: the picker and the helper compare types only. A new type needs a decision
+#: here, and the test of this file fails until it has one. A type with no entry never
+#: copies.
 COPIES: Mapping[str, bool] = {
     "text": True, "longText": True, "number": True, "money": True, "date": True,
     "datetime": True, "checkbox": True, "select": True, "multiSelect": True, "url": True,
@@ -42,6 +51,8 @@ COPIES: Mapping[str, bool] = {
 }
 #: The events that leave a record to read. A deleted one has no values.
 VALUE_EVENTS = frozenset({"studio.record.created", "studio.record.updated"})
+#: The kinds of rule that compute a field, as ``StudioObject.computed`` takes them.
+COMPUTING = (FORMULA, ROLLUP, LOOKUP)
 
 NO_RECORD_VALUES = "no_record_values"
 SOURCE_OTHER = "other_source"
@@ -52,6 +63,10 @@ OTHER_TYPE = "other_field_type"
 OTHER_CURRENCY = "other_currency"
 EMPTY_REQUIRED = "required_value_empty"
 FIELD_INVALID = "field_invalid"
+LINK_CLOSED = "link_closed"
+LINK_NO_NAME = "link_no_name"
+LINK_CHANGED = "link_changed"
+TOO_MANY_LINKS = "too_many_links"
 
 #: The sentences of the run history, for ``record_write.WORDS``.
 WORDS: dict[str, str] = {
@@ -68,6 +83,10 @@ WORDS: dict[str, str] = {
     OTHER_CURRENCY: "The record that this step changes holds another currency, and a workflow "
                     "converts no money.",
     EMPTY_REQUIRED: "The record has no value for a field that the app needs.",
+    LINK_CLOSED: "A linked record is not found, or the owner of the workflow may not open it.",
+    LINK_NO_NAME: "A linked record has no name that the card can show.",
+    LINK_CHANGED: "The links of the record changed at the moment when this step read them.",
+    TOO_MANY_LINKS: f"The step copies more than {record_links.LINKS_MAX} links.",
     "nothing_to_write": "Each value that this step takes is empty, so it changes nothing.",
 }
 
@@ -76,6 +95,15 @@ _RUN_SQL = (
     "       trigger_payload ->> 'event_type' AS event_type "
     "  FROM workflow_runs WHERE id = CAST(:run AS uuid)"
 )
+
+
+def offer() -> dict[str, list[str]]:
+    """What the picker of the editor needs to list only the fields that this module
+    takes (BRAIN-5d-2): the types that copy, the events that give values, and the kinds
+    of rule that compute a field. It is the offer and no check: each run asks again.
+    Fence: ``recordValues.json``, which the tests of the gateway and the editor read."""
+    return {"types": sorted(t for t, copies in COPIES.items() if copies),
+            "events": sorted(VALUE_EVENTS), "computing": sorted(COMPUTING)}
 
 
 @dataclass(frozen=True)
@@ -89,6 +117,21 @@ class Found:
     empty: frozenset[str]
     app: str
     listing: str
+    #: BRAIN-5g. The links of each target key that copies some, as ``<kind>:<id>``.
+    links: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The links that :meth:`RecordValues.prepare` asked for, and those that are open.
+    asked: Collection[str] = ()
+    opened: Mapping[str, record_links.Linked] = field(default_factory=dict)
+
+    def refused_link(self) -> tuple[str, str] | None:
+        """The code and the target key of the first link that may not be written, or
+        None. One closed link refuses all links of the step."""
+        for key, refs in self.links.items():
+            if not set(refs) <= set(self.asked):
+                return LINK_CHANGED, key
+            if not set(refs) <= set(self.opened):
+                return LINK_CLOSED, key
+        return None
 
 
 # ── The one reader of the owner ─────────────────────────────────────────────
@@ -206,10 +249,22 @@ def of(config: Any, *, org: str, run_id: str, member: str) -> RecordValues | Non
     return RecordValues(config, org=org, run_id=run_id, member=member)
 
 
+async def prepared(config: Any, *, org: str, run_id: str, member: str) -> RecordValues | None:
+    """:func:`of`, with the links of the step opened. ⚠️ The caller holds no session."""
+    values = of(config, org=org, run_id=run_id, member=member)
+    if values is not None:
+        await values.prepare()
+    return values
+
+
 class RecordValues:
     """The ``resolve`` seam of ``invoke``: ``await values(db, target list)`` gives
     the data of the write, or raises :class:`park.ParkRefused`. It resolves one
-    time, so a ``{{`` inside a value stays text."""
+    time, so a ``{{`` inside a value stays text.
+
+    ⚠️ BRAIN-5g: call :meth:`prepare` first, and ask ``found.refused_link()`` before
+    the card and before the write. The write asks it after the digest, so a record
+    that got another customer says that a value changed."""
 
     def __init__(self, config: dict[str, Any], *, org: str, run_id: str, member: str) -> None:
         self._config = config
@@ -217,6 +272,54 @@ class RecordValues:
         self._org, self._run_id, self._member = org, run_id, member
         #: The last read, for the card.
         self.found: Found | None = None
+        self._asked: frozenset[str] = frozenset()
+        self._opened: dict[str, record_links.Linked] = {}
+
+    async def prepare(self) -> None:
+        """BRAIN-5g. Open the links that the step copies, as the owner. The caller
+        holds no session. A step with no link reads its source one time more.
+
+        A fault raises. A refusal opens nothing and says nothing: the read of the card
+        or of the write meets it again, and it gives the reason."""
+        self._asked, self._opened = frozenset(), {}
+        token = bind_tenant(self._org)
+        try:
+            refs = await self._links()
+        finally:
+            release_tenant(token)
+        self._opened = await record_links.open_links(refs, member=self._member, org=self._org)
+        self._asked = frozenset(refs)
+
+    async def _links(self) -> list[str]:
+        """The links that the step would copy now, after each check of the source
+        field, of the target field and of the action."""
+        from acb_common.studio_access import AccessChanged
+        from gateway.routes.studio import invoke
+        from gateway.studio import objects_store
+
+        found: list[Found] = []
+        try:
+            async with _tenant_session(self._org) as db:
+                app, obj, values = await self._read(db)
+                used = set(self._refs.values())
+                if not any(record_links.link_kind(f) for f in obj.fields if f.key in used):
+                    return []
+
+                async def fit(session: Any, target: str) -> dict[str, Any]:
+                    found.append(await self._fit(session, target, app, obj, values))
+                    return found[-1].data
+
+                plan = await invoke.plan_workflow_write(
+                    db, member=self._member, package_id=self._config.get("package_id"),
+                    action=self._config.get("action"), data=self._config.get("data"),
+                    record_id=self._config.get("record_id"), resolve=fit)
+        except objects_store.StoreBusy:
+            raise park.ParkRefused("store_busy") from None
+        except (park.ParkRefused, invoke.WorkflowPlanRefused, AccessChanged,
+                objects_store.ObjectStoreError):
+            return []
+        return [] if plan is None else [r for one in found for refs in one.links.values()
+                                        for r in refs]
 
     async def __call__(self, db: Any, target: str) -> dict[str, Any]:
         from acb_common.studio_access import AccessChanged
@@ -264,13 +367,18 @@ class RecordValues:
         want = {f.key: f for f in into.fields}
         data = dict(self._config["data"])
         empty: set[str] = set()
+        links: dict[str, tuple[str, ...]] = {}
         for key, source_key in self._refs.items():
             field, source = want.get(key), have[source_key]
             if field is None:
                 raise park.ParkRefused(FIELD_INVALID, key)
-            if (not COPIES.get(field.type, False) or field.type != source.type
-                    or field.many != source.many):
+            link = record_links.fits(field, source)
+            if not link and (not COPIES.get(field.type, False) or field.type != source.type
+                             or field.many != source.many):
                 raise park.ParkRefused(OTHER_TYPE, key)
+            if link:
+                # Before the CRM is asked. The card says the same for a plain value.
+                _refuse_closed_target(into, field)
             value = values.get(source_key)
             if is_blank(value):
                 if field.required:
@@ -279,11 +387,16 @@ class RecordValues:
                 empty.add(key)
                 continue
             data[key] = value
+            if link:
+                links[key] = record_links.refs_of(field, value)
+                if sum(map(len, links.values())) > record_links.LINKS_MAX:
+                    raise park.ParkRefused(TOO_MANY_LINKS, key)
         await self._refuse_other_currency(db, into, data)
         return Found(
             data=data, empty=frozenset(empty), app=str(app.name or ""),
             fields={k: str(have[s].label or s) for k, s in self._refs.items()},
-            listing=str(obj.label or obj.name))
+            listing=str(obj.label or obj.name),
+            links=links, asked=self._asked, opened=self._opened)
 
     async def _refuse_other_currency(self, db: Any, into: Any, data: dict[str, Any]) -> None:
         """A money value holds its own currency, and a money field names none. So a
@@ -303,6 +416,16 @@ class RecordValues:
         for key in money:
             if now is not None and _currencies(now.data.get(key)) - _currencies(data[key]):
                 raise park.ParkRefused(OTHER_CURRENCY, key)
+
+
+def _refuse_closed_target(into: Any, field: Any) -> None:
+    """Raise for a target field that a card hides or that the app computes."""
+    from gateway.routes.workflows import record_write
+
+    if record_write._must_hide(field, field.key):
+        raise park.ParkRefused(record_write.CANNOT_SHOW, field.key)
+    if field.key in into.computed:
+        raise park.ParkRefused(record_write.COMPUTED, field.key)
 
 
 def _currencies(value: Any) -> set[str]:

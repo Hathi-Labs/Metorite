@@ -90,14 +90,16 @@ def test_assemblyai_live_model_is_pinned_not_left_to_the_provider(monkeypatch) -
 
 async def test_live_token_503_without_any_key(monkeypatch) -> None:
     """No streaming key at all → 503, so the recorder falls back to batch."""
+    from acb_auth import UserContext, UserRole
     from fastapi import HTTPException
 
     monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
     monkeypatch.delenv("ASSEMBLYAI_API_KEY", raising=False)
-    # No meeting_id, so nothing is owner-scoped and the identity is unused —
-    # the scoping added for N1 only engages when a meeting is named.
+    # No meeting_id, so nothing is owner-scoped. The member still has a name:
+    # they are the payer of the lifecycle question (task 6836).
+    user = UserContext(email="ana@acme.test", role=UserRole.EMPLOYEE)
     with pytest.raises(HTTPException) as ei:
-        await live.live_token(user=None)  # type: ignore[arg-type]
+        await live.live_token(user=user)
     assert ei.value.status_code == 503
     assert "AssemblyAI" in ei.value.detail
 
