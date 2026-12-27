@@ -1689,8 +1689,8 @@ EXEMPT: dict[str, tuple[str, str]] = {
     # Owner answer 62e27de6 on task 6734, 2026-12-27: "Only my press in Studio".
     "POST /api/studio/packages/{}/backups/{}/{}": (
         "member-only",
-        "An agent prepared this version for an app that other people use. Only a person reads what "
-        "it changes and presses Publish in Studio. studio_backups reads the version for the chat.",
+        "An agent prepared this version for an app that other people use. Only a person presses "
+        "Publish, in Studio. studio_backups tells the member what the version changes.",
     ),
     # CLD-3b (task 6562, metorite_forge.md section 19.3): the member's Claude cloud place.
     "POST /api/agent-access/cloud-places": (

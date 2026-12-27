@@ -825,6 +825,15 @@ def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch)
     ]
 
 
+def test_no_chat_tool_presses_publish_on_a_prepared_version() -> None:
+    """Task 6734, owner answer 62e27de6: "Only my press in Studio". The gateway reads a chat call as
+    a person, so no tool of any module may send this route. Mutation: point the restore of
+    ``studio_backups`` at ``/publish`` -> red."""
+    route = "/studio/packages/{}/backups/{}/publish"
+    assert r.reaches("studio_backups", "POST", route.replace("publish", "restore"))
+    assert [t for t in sorted(r.registered_tools()) if r.reaches(t, "POST", route)] == []
+
+
 def test_every_debt_names_a_wave_of_its_app() -> None:
     acts, _ = _read()
     bad = bad_debt(acts, _tables())

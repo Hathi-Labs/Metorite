@@ -950,7 +950,7 @@ sense. `EXEMPT_KINDS` holds the kinds:
 | `secret` | The member types a password, a key or a token |
 | `device` | An act of one device. Only the browser holds the push address and its key |
 | `file-upload` | The bytes of a file come from the member's device, through a file picker or the chat paperclip |
-| `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access or makes a credential |
+| `member-only` | Only the member does this act, in Metorite, and never an agent. It sets the agent's own access, makes a credential, or is the yes of a person to work that an agent prepared |
 | `operator-ui` | An operator read that the owner keeps in the UI, because the chat cannot show it safely |
 
 A new kind needs the owner. Do not add a kind to make a row pass.
@@ -981,7 +981,7 @@ upload is an act of the UI, so the owner ruled that the clear goes with it.
 
 **The `member-only` kind** (ruling 2 of the owner answer 144a6c64, task 4920,
 2026-12-04). Only the member does this act, in Metorite, and never an agent.
-Two rows are `member-only` exemptions. `PUT /api/auth/me/agent-access` sets
+The ruling made two rows `member-only` exemptions. `PUT /api/auth/me/agent-access` sets
 the agent-access switch (EA-6h), and a model must never change its own access.
 `POST /api/me/whatsapp-link/code` makes the link code of the phone, and that
 code is a credential. WhatsApp stays under the D115 freeze, so only the label
