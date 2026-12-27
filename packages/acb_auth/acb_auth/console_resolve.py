@@ -1812,6 +1812,66 @@ async def _post_placed_orgs() -> list[dict[str, Any]]:
     return [o for o in organizations if isinstance(o, dict)]
 
 
+async def placed_org(slug: str) -> dict[str, Any] | None:
+    """The roster row of ONE Console org placed on this deployment, or None.
+
+    The read of the operator's create door (SGN-8). ``POST /registry/orgs``
+    takes no slug, because the key is its whole subject, so the filter is here.
+    The slug is compared byte for byte.
+
+    Raises:
+        ConsoleProvisionUnavailable: the box is not wired, or the Console gave
+            no readable answer. It is never None: "I could not ask" and "the
+            Console does not place it here" are different facts.
+    """
+    if not is_wired():
+        raise ConsoleProvisionUnavailable("unwired")
+    return next(
+        (org for org in await _post_placed_orgs() if org.get("slug") == slug), None
+    )
+
+
+async def create_placed_org(org: dict[str, Any]) -> str:
+    """Create the TENANT half of one roster row. The one body of both callers.
+
+    The sweep below and the operator's create door (``gateway/routes/
+    operator.py``, SGN-8) both call it, so a company means one thing whichever
+    made it. The caller has checked ``provisionable`` and ``owner_email``.
+
+    Returns the tenant organization id.
+
+    Raises:
+        AlreadyProvisioned: the slug names a tenant org now. Nothing was
+            written. The other caller can win the race to here.
+        OwnerBelongsElsewhere, SlugOwnedByAnother: a real conflict on the
+            tenant plane. Nothing was written.
+    """
+    from acb_common.provisioning import (
+        mark_console_mirrored,
+        persist_org_billing_profile,
+        provision_local_organization,
+    )
+
+    slug = str(org["slug"])
+    org_id = await provision_local_organization(
+        slug,
+        str(org.get("display_name") or "") or None,
+        owner_email=str(org["owner_email"]).strip(),
+        create_only=True,
+    )
+    # Best-effort, and in the same order the signup route writes them: the GST
+    # profile is persisted nowhere else on the tenant plane, and the mirror
+    # marker stops `reconcile()` from pushing this org straight back up to the
+    # Console it just came from.
+    await persist_org_billing_profile(
+        slug,
+        gstin=(str(org["gstin"]) if org.get("gstin") else None),
+        billing_state=(str(org["billing_state"]) if org.get("billing_state") else None),
+    )
+    await mark_console_mirrored(slug)
+    return org_id
+
+
 async def bootstrap_placed_orgs() -> BootstrapSummary:
     """Provision, on the TENANT plane, every org the Console places here.
 
@@ -1859,11 +1919,9 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
     # Imported at call time, for the reason `reconcile()` gives: importing this
     # module must not drag `acb_common.provisioning` in with it.
     from acb_common.provisioning import (
+        AlreadyProvisioned,
         OwnerBelongsElsewhere,
         SlugOwnedByAnother,
-        mark_console_mirrored,
-        persist_org_billing_profile,
-        provision_local_organization,
     )
 
     summary = {"placed": len(placed), "already_local": 0, "provisioned": 0,
@@ -1914,11 +1972,13 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
             continue
 
         try:
-            await provision_local_organization(
-                slug,
-                str(org.get("display_name") or "") or None,
-                owner_email=owner_email,
-            )
+            await create_placed_org({**org, "slug": slug})
+        except AlreadyProvisioned:
+            # Another caller made it after the read above: a signup, or the
+            # operator's create door (SGN-8).
+            local.add(slug)
+            summary["already_local"] += 1
+            continue
         except (OwnerBelongsElsewhere, SlugOwnedByAnother) as exc:
             # A REAL conflict on the tenant plane, and never something to force:
             # the owner already belongs to another local org, or this slug is
@@ -1928,7 +1988,8 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
             summary["refused"] += 1
             _log.error(
                 "console_resolve.bootstrap_refused",
-                slug=slug, owner=owner_email, error=str(exc)[:200],
+                # The TYPE only. The text of P1001 holds the other company's id.
+                slug=slug, owner=owner_email, error=type(exc).__name__,
             )
             continue
         except Exception as exc:
@@ -1938,19 +1999,6 @@ async def bootstrap_placed_orgs() -> BootstrapSummary:
                 slug=slug, error=str(exc)[:200],
             )
             continue
-
-        # Best-effort, and in the same order the signup route writes them: the
-        # GST profile is persisted nowhere else on the tenant plane, and the
-        # mirror marker stops `reconcile()` from pushing this org straight back
-        # up to the Console it just came from.
-        await persist_org_billing_profile(
-            slug,
-            gstin=(str(org["gstin"]) if org.get("gstin") else None),
-            billing_state=(
-                str(org["billing_state"]) if org.get("billing_state") else None
-            ),
-        )
-        await mark_console_mirrored(slug)
 
         # Added to `local` so a slug the Console lists TWICE is provisioned once.
         # The operator arm of `/orgs/provision` can leave two `role='owner'`

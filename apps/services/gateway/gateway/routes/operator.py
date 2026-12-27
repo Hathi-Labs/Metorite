@@ -1,4 +1,4 @@
-"""The operator door — six acts on the tenant plane, all staff-only.
+"""The operator door — seven acts on the tenant plane, all staff-only.
 
 1. **Organization purge (CP-2g).** ``DELETE /internal/operator/organizations/
    {slug}`` destroys every tenant-plane row an organization owns. Since WS-17
@@ -37,6 +37,12 @@
    ``resolve_assignable_roles`` and ``set_roles``, the seam of
    ``PUT /admin/members/{email}/roles``. The act is OPT-IN: an unset
    ``GATEWAY_OPERATOR_ACTS`` does not allow it, so Metorite does not change.
+
+7. **Create a company (SGN-8, task 6621).** ``POST /internal/operator/
+   organizations/{slug}/provision`` makes the company of ONE Console org, with
+   its owner, through ``acb_auth.console_resolve.create_placed_org``. The
+   bootstrap sweep uses the same function. The name and the owner come from
+   the Console and never from the caller. The act is OPT-IN too.
 
 The operator console's BFF is the ONLY intended caller. It holds
 ``GATEWAY_OPERATOR_TOKEN`` server-side (the ``CUSTOMER_CONSOLE_OPERATOR_TOKEN``
@@ -93,8 +99,19 @@ from acb_auth.access import (
     mirror_membership_status,
     purge_identity_shadow,
 )
+from acb_auth.console_resolve import (
+    ConsoleProvisionUnavailable,
+    create_placed_org,
+    placed_org,
+)
 from acb_auth.org_aliases import console_org_aliases
 from acb_common import get_logger
+from acb_common.provisioning import (
+    AlreadyProvisioned,
+    OwnerBelongsElsewhere,
+    SlugOwnedByAnother,
+    provision_local_organization,
+)
 from fastapi import APIRouter, Header, HTTPException
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin._common import (
@@ -158,6 +175,20 @@ class OrganizationRename(BaseModel):
     name: str
 
 
+class ProvisionCheck(BaseModel):
+    """The body of the CHECK mode of the provision door (SGN-8).
+
+    The Console org does not exist yet at the check, so the caller must say the
+    name and the owner that the create will send there. The WRITE takes no
+    body: it reads both from the Console. Extra fields are refused (422).
+    """
+
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(min_length=1, max_length=500)
+    owner_email: str = Field(min_length=3, max_length=254)
+
+
 class FormLink(BaseModel):
     """The body of the find door: the public link of a form, or its token."""
 
@@ -187,15 +218,16 @@ _LINK_RE = re.compile(r"(?:\A|/f/)([A-Za-z0-9_-]{43})(?:\Z|[/?#])")
 #: ``purge`` out of the list.
 OPERATOR_ACTS = frozenset(
     {"purge", "rename", "form_find", "form_read", "form_close", "member_add",
-     "member_remove", "member_make_owner"}
+     "member_remove", "member_make_owner", "organization_provision"}
 )
 
 #: The acts that only an explicit ``GATEWAY_OPERATOR_ACTS`` entry allows
 #: (task 6438). An unset or blank list keeps them OFF. ``member_make_owner``
 #: gives a person the tenant ``owner`` role, and before this act no operator
 #: door could give a role. So a deployment that did not name it keeps the
-#: doors it had.
-OPT_IN_ACTS = frozenset({"member_make_owner"})
+#: doors it had. ``organization_provision`` (SGN-8) makes a company with its
+#: owner, so the same rule holds for it.
+OPT_IN_ACTS = frozenset({"member_make_owner", "organization_provision"})
 
 
 def _operator_act_enabled(act: str) -> bool:
@@ -908,3 +940,214 @@ async def make_organization_owner(
                         roles=roles, previous_roles=before, via="operator")
     return {"email": member["email"], "changed": True,
             "status": member["status"], "roles": roles}
+
+
+# ── Create the company of a Console org (SGN-8, task 6621) ──────────────────
+
+#: The one sentence for an address with a row in another company. It names no
+#: company: the operator of this door is not a member of that one.
+_BELONGS_ELSEWHERE = "This address already belongs to another company."
+
+
+def _provision_refused(reason: str, message: str) -> HTTPException:
+    """A 409 of the provision door. Nothing was changed on this plane."""
+    return HTTPException(status_code=409, detail={"reason": reason, "message": message})
+
+
+def _provision_unavailable(slug: str, stage: str, exc: Exception) -> HTTPException:
+    """A 503 of the provision door: a read or a write gave no answer.
+
+    ⚠️ The log names the TYPE of the fault and never its text. The text of a
+    provisioning error can hold the address and the id of another company.
+    """
+    _log.error("operator_provision_unavailable", slug=slug, stage=stage,
+               error=type(exc).__name__)
+    return HTTPException(
+        status_code=503,
+        detail={
+            "reason": "unavailable",
+            "message": "The app could not read or write what it needs. Try again.",
+        },
+    )
+
+
+def _refuse_slug_conflict(exc: Exception) -> HTTPException:
+    if isinstance(exc, OwnerBelongsElsewhere):
+        return _provision_refused("owner_belongs_elsewhere", _BELONGS_ELSEWHERE)
+    return _provision_refused(
+        "slug_owned_by_another",
+        "Another company in the app uses this short ID, and this address is not "
+        "its owner. Nothing was changed in the app.",
+    )
+
+
+async def _existing_org_of(slug: str, owner_email: str) -> str | None:
+    """The tenant org that holds *slug*, or None. 409 when it is not this owner's.
+
+    A company that exists is never written here. The create SQL sets a removed
+    or a suspended owner back to ``active``, and an admin of the company made
+    that decision. A slug can also name a company of ANOTHER person that signed
+    up by itself. So the owner that the Console names must be an ACTIVE owner
+    here, and any other state is a 409 that says so.
+    """
+    from acb_auth.offboard import organization_id_for_slug
+
+    org_id = await organization_id_for_slug(slug)
+    if org_id is None:
+        return None
+    async with _tenant_session(org_id) as db:
+        member = await find_member(db, org_id, owner_email)
+        roles = [] if member is None else await roles_for_user(db, member["id"])
+    if member is None or _OWNER_ROLE not in roles:
+        raise _refuse_slug_conflict(SlugOwnedByAnother())
+    if member["status"] != "active":
+        raise _provision_refused(
+            f"owner_{member['status']}",
+            f"The company exists in the app, and its owner is {member['status']} "
+            "there. Nothing was changed in the app.",
+        )
+    return org_id
+
+
+async def _check_provision(slug: str, org: dict[str, Any] | None,
+                           body: ProvisionCheck) -> dict[str, Any]:
+    """The check mode: would the create be refused? It writes nothing.
+
+    The dry run is the create itself, rolled back. A read of the member table
+    is not enough: ``access.membership_of`` fails open, and row security hides
+    the row of another company from every other read.
+    """
+    owner = body.owner_email.strip()
+    if "@" not in owner:
+        raise HTTPException(status_code=400, detail="A valid owner email is required.")
+    if org is not None and org.get("provisionable") is not True:
+        raise _not_provisionable()
+    existing = await _existing_org_of(slug, owner)
+    if existing is None:
+        await provision_local_organization(
+            slug, body.name.strip() or None, owner_email=owner, dry_run=True)
+    return {"slug": slug, "eligible": True, "exists": existing is not None}
+
+
+def _not_provisionable() -> HTTPException:
+    """The Console's own verdict, as a boolean. This service never reads the
+    lifecycle word behind it (``customer_console.md`` §6(d))."""
+    return _provision_refused(
+        "not_provisionable",
+        "The Customer Console does not serve this customer now, so the app makes "
+        "no company for it. Nothing was changed in the app.",
+    )
+
+
+async def _create_company(slug: str, org: dict[str, Any] | None) -> tuple[str, str, bool]:
+    """``(tenant org id, owner, created)`` for the write mode, or a refusal."""
+    if org is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"the Customer Console places no organization {slug!r} on this deployment",
+        )
+    if org.get("provisionable") is not True:
+        raise _not_provisionable()
+    owner = str(org.get("owner_email") or "").strip()
+    if not owner:
+        raise _provision_refused(
+            "no_owner",
+            "The Customer Console names no owner for this organization. Nothing "
+            "was changed in the app.",
+        )
+    existing = await _existing_org_of(slug, owner)
+    if existing is not None:
+        return existing, owner, False
+    try:
+        return await create_placed_org({**org, "slug": slug}), owner, True
+    except AlreadyProvisioned:
+        # The sweep, or a second press, won the race after the read above.
+        existing = await _existing_org_of(slug, owner)
+        if existing is None:
+            raise
+        return existing, owner, False
+
+
+@router.post("/organizations/{slug}/provision")
+async def provision_company(
+    slug: str,
+    check: bool = False,
+    body: ProvisionCheck | None = None,
+    x_operator_token: Annotated[
+        str | None, Header(alias="X-Operator-Token")
+    ] = None,
+) -> dict[str, Any]:
+    """Make the company of ONE Console org on this deployment (SGN-8, task 6621).
+
+    The operator console calls it after ``POST /orgs/provision`` wrote the
+    Console plane. Before this door, only the bootstrap sweep made the company,
+    and on 2026-12-23 it was off: the owner signed in to nothing (task 6592).
+    The sweep stays as the repair, and both call ``create_placed_org``.
+
+    **It takes no body.** The name and the owner come from the Console, through
+    this deployment's own key (``POST /registry/orgs``). So the caller of this
+    door names no person and no tenant (R11). It makes one slug, and it never
+    sweeps the others.
+
+    **The answers, in this order.**
+
+    * 503 for an unset operator token, 401 for a wrong one, 403 when
+      ``GATEWAY_OPERATOR_ACTS`` does not name ``organization_provision``. An
+      unset list keeps this act OFF (``OPT_IN_ACTS``).
+    * 409 for a slug with an alias: the alias already names its company.
+    * 503 when the Console is not wired or gave no answer.
+    * 404 when the Console places no such organization on this deployment.
+    * 409 when the Console does not serve it, or names no owner.
+    * 200 ``created: false`` when the company exists and the owner of the
+      Console is an active owner of it. Nothing is written.
+    * 409 when the company exists and that is not so.
+    * 409 when the owner has a row in another company. The answer names no
+      company, and the log does not either.
+    * Else 200 ``created: true``, with one audit entry.
+
+    **The check mode** (``?check=true``, with :class:`ProvisionCheck`). The BFF
+    calls it BEFORE the Console write. It runs the same gates and the same SQL
+    and rolls it back, so a refusal here stops the act before either plane
+    changes. It gives no 404 for the roster, because the Console org does not
+    exist yet. It still reads the roster, so a deployment key without the
+    ``provision`` capability stops the act too. A fault is a 503 and never an
+    "eligible".
+    """
+    _require_operator_token(x_operator_token, "organization_provision")
+    if check is (body is None):
+        raise HTTPException(
+            status_code=422,
+            detail="the check mode needs a body, and the write takes none",
+        )
+    # Whitespace-trim ONLY, never case-fold: the org purge's rule.
+    slug = (slug or "").strip()
+    if slug in _operator_org_aliases():
+        raise _provision_refused(
+            "slug_has_an_alias",
+            "This short ID already points to a company in the app by an alias. "
+            "Nothing was changed in the app.",
+        )
+    try:
+        org = await placed_org(slug)
+        if body is not None:
+            return await _check_provision(slug, org, body)
+        org_id, owner, created = await _create_company(slug, org)
+    except HTTPException:
+        raise
+    except (OwnerBelongsElsewhere, SlugOwnedByAnother) as exc:
+        _log.warning("operator_provision_refused", slug=slug, error=type(exc).__name__)
+        # `from None`: the cause holds the other company's id.
+        raise _refuse_slug_conflict(exc) from None
+    except ConsoleProvisionUnavailable as exc:
+        raise _provision_unavailable(slug, "console", exc) from None
+    except Exception as exc:
+        raise _provision_unavailable(slug, "tenant", exc) from None
+
+    # OB-0b: a person who tried to sign in before the company existed has a
+    # refusal in the access cache. Signup drops it at the same point.
+    invalidate_for(owner)
+    if created:
+        _log.warning("operator_org_provisioned", slug=slug, organization_id=org_id)
+        record_admin_change(_OPERATOR_ACTOR, "org.provisioned", f"org:{slug}",
+                            organization_id=org_id, owner=owner, via="operator")
+    return {"slug": slug, "organization_id": org_id, "created": created}
