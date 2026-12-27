@@ -97,6 +97,39 @@ test.describe("The link to one email", () => {
 });
 
 /**
+ * OB-16a: the Reconnect link of My Day names a mailbox and no mail. The store read that name on its
+ * first load only, so a member with a mailbox in view came to the wrong one, with no Reconnect.
+ */
+test.describe("The link to one mailbox", () => {
+  test.describe.configure({ timeout: 180_000 });
+  const DEAD = {
+    ...ACCOUNT, id: "1b4e28ba-2fa1-41d2-883f-0016d3cca428", email_address: "old@example.com", label: "Old box",
+    sync_status: "error", sync_error: "Provider authentication failed", needs_reconnect: true,
+  };
+
+  for (const leave of [false, true]) {
+    test(`it opens the dead mailbox ${leave ? "from another page" : "while the page is open"}`, async ({ page }) => {
+      await installMocks(page);
+      await page.route("**/api/email/accounts", (r) => r.fulfill({ json: [ACCOUNT, DEAD] }));
+      await page.goto(`/email?account=${ACCOUNT.id}`);
+      const act = page.getByRole("button", { name: /reconnect/i }).first();
+      await expect(page.getByText("me@example.com").first()).toBeVisible({ timeout: 90_000 });
+      await expect(act).toBeHidden();
+      const push = (href: string) => page.evaluate((h) => {
+        (window as unknown as { next: { router: { push: (x: string) => void } } }).next.router.push(h);
+      }, href);
+      if (leave) {
+        await push("/settings");
+        await expect(page).toHaveURL(/\/settings/, { timeout: 60_000 });
+      }
+      await push(`/email?account=${DEAD.id}`);
+      await expect(act).toBeVisible({ timeout: 60_000 });
+      await expect(page).toHaveURL(new RegExp(`account=${DEAD.id}`));
+    });
+  }
+});
+
+/**
  * The email chat answers with a link to mail A. The stream is a `fetch`
  * override inside the page, as in `genui-option-picker.spec.ts`, and the
  * session store answers empty, so the page needs no gateway.

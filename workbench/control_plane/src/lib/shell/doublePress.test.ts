@@ -13,7 +13,8 @@
  *
  * Mutations, each one red here: take the note out of `pickItem`, or take
  * `isSecondPress` out of one button of
- * `FeedCard`, `NeedsYouCard`, `ReminderActs` or `NextActionsCard`.
+ * `FeedCard`, `NeedsYouCard`, `ReminderActs`, `NextActionsCard` or
+ * `TeamChatsCard` ("Not needed", task 6908).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,6 +53,8 @@ import type { NeedsItem } from "./needs";
 import { NeedsList, type NeedsYou } from "./NeedsYouCard";
 import type { ActRow } from "./reminderActions";
 import ReminderActs from "./ReminderActs";
+import { TeamChatsView } from "./TeamChatsCard";
+import type { TeamChatItem } from "./teamChatItems";
 
 let clock = 10_000;
 beforeEach(() => {
@@ -125,6 +128,20 @@ const feedRows = (layout: "row" | undefined) =>
     ),
   );
 
+const chatItem = (id: string): TeamChatItem => ({
+  id, kind: "promise", label: id, due_on: null, sent_at: "2026-12-10T10:00:00Z",
+  sender: "Arun", body: id, chat_id: "c", chat_title: "Dispatch", message_id: id,
+});
+const teamChats = () =>
+  createElement(TeamChatsView, {
+    items: [chatItem("a"), chatItem("b")],
+    made: {},
+    errors: {},
+    now: null,
+    onTask: () => {},
+    onNotNeeded: done,
+  });
+
 /** One drawn form of a row's Done: how many the row draws, and which one. */
 const surfaces: [string, () => Click[]][] = [
   ["My tasks", () => buttons(createElement(NextActionsCard, { enabled: true, needs: [], needsSettled: true }), /^Complete /)],
@@ -146,9 +163,10 @@ const surfaces: [string, () => Click[]][] = [
   ["a feed row on a phone", () => buttons(feedRows("row"), /^Done: /).filter((_, i) => i % 2 === 0)],
   ["a feed row on a wide page", () => buttons(feedRows("row"), /^Done: /).filter((_, i) => i % 2 === 1)],
   ["a feed card", () => buttons(feedRows(undefined), /^Done: /)],
+  ["a team chat item, Not needed", () => buttons(teamChats(), /^Not needed: /)],
 ];
 
-describe.each(surfaces)("the Done of %s", (_name, draw) => {
+describe.each(surfaces)("the button of %s", (_name, draw) => {
   it("acts once for a double press on one spot", () => {
     const acts = draw();
     expect(acts).toHaveLength(2);
