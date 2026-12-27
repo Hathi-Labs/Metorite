@@ -249,14 +249,21 @@ describe("mail-history: the dialog", () => {
     expect(view(views, "date").long).toBe(false);
   });
 
-  it("warns that a window over 12 months can cost more AI compute", () => {
+  it("warns that a window over 12 months can use more AI credits", () => {
     const views = historyChoices(box, ready({ 24: 9000 }), stats, NOW);
     expect(view(views, 24).long).toBe(true);
     expect(view(views, 12).long).toBe(false);
   });
 
   it("says that older mail runs no rules and links Process past emails", () => {
-    expect(MAIL_HISTORY_COPY.noRules).toMatch(/no rules and no Insights until you ask/);
+    expect(MAIL_HISTORY_COPY.noRules).toMatch(/runs no rules until you ask/);
+    // Task 6920: the Insights job reads the history (D-EM-76), so the dialog
+    // says so, and never that Insights waits for the member.
+    expect(MAIL_HISTORY_COPY.noRules).toContain(
+      "If Insights is on for this mailbox, it reads this mail too, and that can use AI credits.",
+    );
+    expect(MAIL_HISTORY_COPY.noRules).not.toMatch(/no Insights/);
+    expect(MAIL_HISTORY_COPY.long).toContain("AI credits");
     const dialog = codeOnly(read("components/ImportOlderMailDialog.tsx"));
     expect(dialog).toContain("history.onProcessPast(account)");
     expect(dialog).toContain("MAIL_HISTORY_COPY.processPast");

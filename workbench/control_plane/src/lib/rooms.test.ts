@@ -60,8 +60,8 @@ describe("fetchRoom", () => {
 
 describe("capabilityLabel", () => {
   it("names a whole family in words, and never with a star", () => {
-    expect(capabilityLabel("integrations:use:*")).toBe("All connected apps");
-    expect(capabilityLabel("agents:run:*")).toBe("All agents");
+    expect(capabilityLabel("integrations:use:*")).toBe("Full access to connected apps");
+    expect(capabilityLabel("agents:run:*")).toBe("Full access to agents");
     expect(capabilityLabel("integrations:use:zoho-crm")).toBe("Zoho CRM");
   });
 });

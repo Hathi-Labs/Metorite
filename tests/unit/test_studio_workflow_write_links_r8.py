@@ -5,6 +5,8 @@ the rule of the kinds. The rest runs the real event door, the real park, the rea
 the real answer and the real write on the scratch cluster, as a NOBYPASSRLS role with two
 organizations. The fixtures are those of ``test_studio_workflow_write_values_r8.py``.
 
+BRAIN-5g-3 (task 6884) adds the way from the graph of the workflow helper to the write.
+
 ``Claims`` is the source app of the owner of the workflow, and ``Pay`` is the target app.
 """
 from __future__ import annotations
@@ -25,6 +27,9 @@ from sqlalchemy import text
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import test_studio_workflow_write_r8 as base
 from tests.unit import test_studio_workflow_write_values_r8 as vals
+from tests.unit import test_workflows_record_condition_r8 as cond
+from tests.unit import test_workflows_record_loss_r8 as loss
+from tests.unit import test_workflows_record_offer_r8 as helper
 from tests.unit.test_studio_workflow_write_r8 import (  # noqa: F401
     _DB_GATE,
     OWNER_A,
@@ -101,11 +106,13 @@ def test_a_held_target_and_a_lines_relation_never_copy() -> None:
     assert record_links.link_kind(held) is None and record_links.link_kind(lines) is None
 
 
-def test_the_offer_names_no_link() -> None:
-    """The picker and the helper compare types only, so ``COPIES`` stays plain."""
+def test_the_types_of_the_offer_name_no_link() -> None:
+    """``COPIES`` stays plain, because two plain fields fit by type only. The editor reads
+    ``links``, and the helper asks ``fits``."""
     assert set(FIELD_TYPES) >= record_links.LINKS
     assert not any(record_values.COPIES[t] for t in record_links.LINKS)
     assert not record_links.LINKS & set(record_values.offer()["types"])
+    assert set(record_values.offer()["links"]["types"]) == record_links.LINKS
 
 
 def test_a_ref_holds_the_plain_uuid_and_a_bad_id_opens_nothing() -> None:
@@ -303,6 +310,57 @@ class TestTheLinksOfTheRecordOnARealDatabase:
         assert rid not in said and rid[:8] not in said
         assert _yes(k, got).status == "succeeded", _run(k, got.run).error
         assert _written(k) == [{"title": "Paid", "company": _id(rid)}]
+
+    def test_the_graph_of_the_helper_saves_publishes_and_writes_the_same_customer(
+            self, k, monkeypatch):
+        """BRAIN-5g-3. The words of the owner, the real save, the real publish, the card and
+        the payment. Only the model is a fake.
+
+        Mutation: drop ``link_kind`` from ``record_offer._open_fields``."""
+        from acb_common.db import bind_tenant, release_tenant
+        from gateway.routes.workflows import crud, publish
+        from gateway.routes.workflows.engine.graph import compile_graph
+
+        app = k.intake[k.org_a]
+        wid = base._flow(k, serialized=compile_graph(helper._START), source=app[0], obj="request")
+        helper._draft(k, wid, helper._START)
+        data = {"title": _ref("need"), **_PAY}
+        out, prompts = helper._ask(k, monkeypatch, wid, helper._pair(k, data=data))
+        assert len(prompts) == 1 and out["problems"] == [] and out["issues"] == []
+        said = prompts[0][2]["content"]
+        assert '"key": "customer", "type": "relation", "kind": "crm.company"' in said
+        assert "crm.account" not in said
+        for hidden in ("illness", "health", "door_pin"):
+            assert f'"key": "{hidden}"' not in said, hidden
+
+        async def body() -> None:
+            token = bind_tenant(k.org_a)
+            try:
+                user = helper._as(k, OWNER_A, k.org_a)
+                await crud.update_workflow(
+                    wid, crud.WorkflowUpdate(graph=out["graph"]), user=user)
+                await publish.publish_workflow(wid, user=user)
+            finally:
+                release_tenant(token)
+
+        _on_app_role(k, body)
+        stored = _one(k, "SELECT graph FROM workflows WHERE id = CAST(:i AS uuid)", i=wid).graph
+        assert stored == out["graph"]
+        assert next(n for n in stored["nodes"] if n["id"] == "write")["data"]["config"] == {
+            "package_id": k.desk[0], "action": "add", "data": data,
+            "source": {"package_id": app[0], "object": "request"}}
+        rid, other = _company(k), _company(k, "Zebra Works", "Paper")
+        rec = _record(k, app, "request", {"need": "Claim 7", "customer": _id(rid)})
+        _fire(k, app, "request", rec)
+        [run] = _runs_of(k, wid)
+        assert run.status == "paused", run.error
+        [card] = _decisions_of(k, run.id)
+        got = SimpleNamespace(card=card, run=run.id)
+        text_of = _said(k, got)
+        assert "`Zebra Works` (`Company · Pumps`)" in text_of
+        assert rid not in text_of and other not in text_of
+        assert _yes(k, got).status == "succeeded", _run(k, run.id).error
+        assert _written(k) == [{"title": "Claim 7", "company": _id(rid)}]
 
     def test_each_kind_and_many_links_are_named_in_order(self, k):
         with k.admin_engine.begin() as conn:
@@ -660,10 +718,49 @@ class TestTheLinksOfTheRecordOnARealDatabase:
             [payload for _t, payload in k.events], default=str)
         assert marker not in said and rid not in said
 
+    def test_a_customer_that_closes_before_the_card_gives_the_owner_one_task(
+            self, k, monkeypatch, capfd, caplog):
+        """BRAIN-5f-3a and 5g-1 together. The record met the condition, and its customer is
+        closed. So the match ends with no card, and one task tells the owner, with no id and
+        no name of the customer."""
+        from gateway.routes.workflows import record_condition, record_loss
+
+        monkeypatch.setattr(record_condition, "BUDGET_S", 20.0)
+        monkeypatch.setattr(record_loss, "SCAN_EVERY_S", 0.0)
+        monkeypatch.setattr(record_loss, "_next", {})
+        app, marker = k.intake[k.org_a], f"zq{uuid.uuid4().hex[:10]}"
+        # The customer is real, and another organization holds it.
+        rid = _company(k, marker, org=k.org_b)
+        wid = _wf(k, _step(k, {"title": "Paid", **_PAY}))
+        _sql(k, "UPDATE workflow_triggers SET config = CAST(:c AS jsonb) "
+                "WHERE workflow_id = CAST(:wid AS uuid)",
+             c=json.dumps(cond._config(app, "Approved", "need")), wid=wid)
+        rec = cond._write(k, app, "request", {"need": "Open", "customer": _id(rid)})[1]
+        wrote = cond._write(k, app, "request", {"need": "Approved"}, rec)
+        capfd.readouterr()
+        caplog.clear()
+        cond._emit(k, app, "request", wrote, changed=("need",))
+        [run] = loss._rows(k, wid)
+        assert (run.status, run.error) == (
+            "cancelled", record_write.words(record_values.LINK_CLOSED, "company"))
+        assert run.trigger_payload[record_loss.WHY] == record_loss.CARD
+        assert _decisions_of(k, str(run.id)) == [] and _written(k) == []
+        assert loss._told(k) == 1 and loss._told(k) == 0
+        [task] = loss._tasks(k)
+        assert f"- {record_loss.SAID[record_loss.CARD]}: 1" in task.description
+        assert _one(k, "SELECT count(*) AS n FROM pm_tasks WHERE source = 'automation' "
+                       "AND created_at >= (SELECT started_at FROM workflow_runs "
+                       "WHERE id = CAST(:r AS uuid))", r=run.id).n == 1
+        said = "".join(capfd.readouterr()) + caplog.text + json.dumps(
+            [dict(run._mapping), dict(task._mapping), k.events], default=str)
+        assert marker not in said and rid not in said
+
     def test_a_refusal_names_no_customer(self, k):
+        before = base._audit(k)  # The set-up of the module writes rows of its own.
         got = _go(k, _PAY, {"customer": _id(MISSING)})
         row = _one(k, "SELECT row_to_json(r)::text AS said FROM workflow_runs r "
                       "WHERE id = CAST(:r AS uuid)", r=got.run)
-        assert MISSING not in row.said and base._audit(k) == []
+        assert MISSING not in row.said
         assert _scan(k) == 0
+        assert base._audit(k) == before
 

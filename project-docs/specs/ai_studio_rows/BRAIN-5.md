@@ -6,7 +6,7 @@
 
 **5f-3a is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6855).** It has no migration. 5f-3b and 5f-3c are 📋 SPEC'D.
 
-**5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. It is the server part, so no screen offers a link yet. 5g-2 and 5g-3 are 📋 SPEC'D.
+**5g-1 is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6882).** It has no migration. **5g-2, the picker of a link, is 🔨 BUILT, dark behind the same flag (2026-12-26, task 6883).** **5g-3, the link in the workflow helper, is 🔨 BUILT, dark behind the same flag (2026-12-27, task 6884).**
 
 Tier: HIGH
 
@@ -46,8 +46,8 @@ Task: 6538
 | **5f-3b** | 6848 | HIGH | 📋 SPEC'D. A match that found no free place at the door, or came in a rush, starts later |
 | **5f-3c** | 6856 | HIGH | 📋 SPEC'D. A run starts again after a restart or a full gate |
 | **5g-1** | 6882 | HIGH | 🔨 BUILT, dark. The step copies a link to a CRM record. The card names the record, and the yes writes exactly that one. Server only |
-| **5g-2** | 6883 | STANDARD, UI | 📋 SPEC'D. The editor lets the owner pick a field that links. It needs 5g-1 |
-| **5g-3** | 6884 | HIGH | 📋 SPEC'D. The workflow helper offers a copied link. It needs 5g-1 |
+| **5g-2** | 6883 | STANDARD, UI | 🔨 BUILT, dark. The editor lets the owner pick a field that links to a CRM record |
+| **5g-3** | 6884 | HIGH | 🔨 BUILT, dark. The workflow helper copies a link to a CRM record. Server only |
 
 The flag flip waits for 5f-3b. Task 6850, the race of two first cards of one person, is on `main` (330ce52f66).
 
@@ -245,16 +245,16 @@ A record change in app A writes one record in app B through a published workflow
 
 1. **Who gets it.** The offer exists for an org on the flag, and for the owner of the workflow only. For each other person, the prompt has the bytes of `main`.
 2. **What it holds.** The lists of the live apps that the owner owns, each with its first plain create action. A draft, a paused app, an archived app and an installed app stay out. A list that only a logic module writes stays out. The offer has no update and no delete.
-3. **The fields.** The code drops each field that a card hides, and each field that the store fills or computes. It drops each type that a step cannot copy. A list with such a field that is required is not offered.
+3. **The fields.** The code drops each field that a card hides, and each field that the store fills or computes. It drops each type that a step cannot copy. A link to a CRM record stays (5g-3). A list with such a field that is required is not offered.
 4. **The names are data.** Each name goes through `record_write.shown` into one `UntrustedFrame` block. The offer holds no record, no app of another member and no name of a hidden field.
-5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the lists. The rules and the frame add about 3,600, so the whole message holds at most 11,600. A list that does not fit is left out whole, and the message says that some are missing. Of a list with more fields, each required field stays.
+5. **The caps.** At most 10 apps, 20 lists, 30 fields of one list and 8,000 characters for the lists. The rules and the frame add less than 4,500, so the whole message holds at most 12,500. A list that does not fit is left out whole, and the message says that some are missing. Of a list with more fields, each required field stays.
    - **The order before the cut.** First come the lists and the apps that the last message names, then those of the messages before it. The code compares whole words, with a plural or without. Then come the lists and the apps of a stored Studio write and of its source. The newest apps come last.
    - **No list.** An owner with no list to offer gets one line, so the helper says why it cannot build the step.
    - **An option of a select** that the block would show in another form is left out. A copied value can still hold it. A list is not offered when a required select has no option left.
 6. **The check.** The code checks each new or changed write against the offer:
    - The app, the action and each field are in the offer, and each required field has a value.
-   - The source app, its list and its fields are in the offer. The two fields have the same type and the same `many`.
-   - Each fixed value passes `check_value`. The step has no `record_id`.
+   - The source app, its list and its fields are in the offer. The two fields have the same type and the same `many`. Two links also have the same kind (5g-3).
+   - Each fixed value passes `check_value` (a link takes none, 5g-3). The step has no `record_id`.
    - One approval stands directly above the step, and it clears this step only.
 7. **A stored write.** A write with an equal `studio_write_prints` entry stays, for each member. Each member may take it out through the helper.
 8. **A bad write.** The model gets one repair round. A write that is still bad gives no graph, and a plain reply replaces the words of the model. It says that the workflow did not change, because a new code module can stay in the library. The chat tool saves a graph that has issues, so an issue is not enough.
@@ -268,7 +268,7 @@ The offer is no security boundary. The save, the publish, the card and the write
 **The limits that stay.**
 
 - An installed app gives values in 5d, and the helper does not offer it. The owner picks it in the editor.
-- A list with no create action, or with a required person, file or linked record, is not offered as a source either.
+- A list with no create action, or with a required person, file or link that no step copies, is not offered as a source either.
 - The helper never changes a stored write. The owner opens the step in the editor, or asks the helper to remove it.
 - The order reads the names in the talk. With many apps, a list that no message names can be missing, and the helper then says so.
 - The reply names the trigger also when the workflow has it. The helper does not read the triggers.
@@ -485,7 +485,7 @@ Verified against code on 2026-12-26. This section is slice 5g-1, task 6882. `rou
 7. In a list of 3 links with one closed link, nothing is written. 101 links give no card.
 8. The CRM reader runs while no session is open.
 9. No log, run row or audit row holds the id or the name.
-10. The editor and the helper offer no link. A step with no link asks no CRM.
+10. 5g-2 gives the link to the editor, and 5g-3 gives it to the helper. A step with no link asks no CRM.
 
 ### Commands
 
@@ -508,3 +508,48 @@ uv run mypy apps/services/gateway/gateway/routes/workflows/record_links.py
 **Flag and migration.** The flag is `WORKFLOW_STUDIO_WRITE_ORGS`, read by `core.studio_write_on` only. No migration.
 
 **Fence**: `test_studio_workflow_write_links_r8.py` (R8 and hermetic).
+
+## 5g-2, the picker of a link
+
+Verified against code on 2026-12-26. This section is slice 5g-2, task 6883. `lib/recordValues.ts` holds the rule, and `RecordValues.tsx` draws it in the form of the step. The gateway still decides at the card and at the write.
+
+**What a person does.** The owner opens the list beside "Payer". The list holds "Customer", and under it "The same company. The card shows the name." The owner picks it. The form then says "Customer (the same company)", and that the approval card shows the name of the company before the yes.
+
+1. **One source of the rule.** `GET /workflows/catalog` sends it as `record_write.values.links`, from `record_links.offer`. The key holds the type, and the kind of each name that a field can hold, an older name too. So the editor holds no list of kinds and no list of older names. An old editor ignores the key. A new editor without the key offers no link.
+2. **The list** holds a link when both fields link to the same kind and have the same `many`. The rules of 5d-2 for a computed, sensitive, secret-named or unread field stay the same.
+3. **A stored link that no longer fits** shows its reason at its field. The form names the two kinds, or says that one field holds only one record. The form saves nothing until the owner repairs it.
+4. **What the form says under a link.** The card shows the name before the yes. If the owner cannot open the record in the CRM, the step stops. The name shows only to a person who may open it in the CRM.
+5. **What the step stores** is the value of 5d-2, `{{trigger.record.<key>}}`. It holds no id and no name.
+6. **Another member** reads the text of 5d-2, with the key of the field. This view shows no id.
+7. **The helper** offers the same links (5g-3).
+8. **The flag off.** The catalog has no `record_write`, so each screen is as before.
+
+**The limits that stay.**
+
+- The form does not know if the CRM is on, or if the owner may open it. The run says it.
+- The word of a kind, as "company", is a word of the editor. A new kind reads "CRM record" until the editor has a word for it.
+
+**Fences**: `recordValues.test.ts`, `RecordLinks.live.test.tsx`, `test_workflows_node_offer.py` and `test_workflows_record_offer.py`. The `links` cases of `recordValues.json` hold the two sides equal. One R8 test in `test_studio_workflow_write_links_r8.py` joins 5f-3a and 5g-1. A closed customer before the card gives the owner one task, with no id and no name.
+
+## 5g-3, the link in the workflow helper
+
+Verified against code on 2026-12-27. This section is slice 5g-3, task 6884. The code is in `routes/workflows/record_offer.py`. The rule of the kinds stays in `record_links.py`.
+
+**What a person does.** The owner writes "make a payment for each approved claim" to the helper. The helper adds the approval and the step, and the payer of the payment takes the customer of the claim. The reply says that the card shows the name of the customer.
+
+1. **What the block says of a link.** It gives the key, the type `relation`, the kind, `many` and `required`. The kind is the one name of `record_links.link_kind`, so `crm.account` reads `crm.company`.
+2. **Which link copies to which.** `record_links.fits` decides, as at the write. The block and the check hold no list of kinds. `COPIES` stays plain.
+3. **A link takes a copied value only.** Each fixed value is a problem: an id, a name, an object, a list, or a reference inside an object. The problem names the key of the field, and never the value. So an id from the talk never goes into the step.
+4. **A list with a required link** is in the block. The source list can have no such link, or the step can have no source. The answer then never passes. The rules tell the helper to say which link is missing and to return no graph.
+5. **Each other link leaves no trace.** Examples are a sensitive, computed or filled link, and a lines field. A person, a file, a task and a list of the app leave none either. A required one takes its list with it.
+6. **The reply.** For a link that the step fills, the code adds two sentences. The card shows the name of each linked record. If the owner cannot open one in the CRM, the step stops and adds nothing. The chat tool cuts a reply at 2,000 characters. So the code cuts the words of the model first, then long names, and never its own sentences.
+7. **A stored write** with a link stays for each member, as in 5e.
+8. **The flag off.** The helper gets no offer, so the prompt is as before. With the flag on and no link in a list, only the rules change.
+
+**The limits that stay.**
+
+- The helper does not know if the CRM is on, or if the owner may open it. The run says it.
+- The offer is no security boundary. The card and the write ask the CRM as the owner (5g-1).
+- The tests use a fake model. No test shows that a real model obeys the rules. The code refuses a wrong step.
+
+**Fences**: `test_workflows_record_offer.py` runs the `links` cases of `recordValues.json` over the helper. The editor and the card run the same cases. One R8 test in `test_studio_workflow_write_links_r8.py` goes from the graph of the helper to the payment. It uses the real save, the real publish, the card and the write.

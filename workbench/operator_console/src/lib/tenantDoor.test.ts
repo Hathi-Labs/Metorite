@@ -8,7 +8,9 @@ import { describe, expect, it } from "vitest";
 import type { FetchLike } from "./console";
 import {
   checkTenantOwner,
+  checkTenantProvision,
   makeTenantOwner,
+  provisionTenantOrg,
   removeTenantMember,
   renameTenantOrg,
   tenantDoorConfigured,
@@ -171,6 +173,51 @@ describe("makeTenantOwner", () => {
         makeTenantOwner("acme", "ana@acme.test", { env, fetchImpl }),
       ).rejects.toBeInstanceOf(TenantDoorUnconfigured);
       expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+describe("provisionTenantOrg and checkTenantProvision (SGN-8)", () => {
+  it("POSTs the slug in the path, with both tokens and NO body", async () => {
+    const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+    await provisionTenantOrg("acme", { env: ENV, fetchImpl });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(
+      "http://gateway.test/internal/operator/organizations/acme/provision",
+    );
+    expect(calls[0].init.method).toBe("POST");
+    expect(calls[0].init.headers).toEqual({
+      Authorization: "Bearer internal-secret",
+      "X-Operator-Token": "door-secret",
+    });
+    // The gateway reads the name and the owner from the Console itself.
+    expect(calls[0].init.body).toBeUndefined();
+  });
+
+  it("the check says the name and the owner, and asks for no write", async () => {
+    const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+    await checkTenantProvision(
+      "acme",
+      { name: "Acme", owner_email: "ana@acme.test" },
+      { env: ENV, fetchImpl },
+    );
+    expect(calls[0].url).toBe(
+      "http://gateway.test/internal/operator/organizations/acme/provision?check=true",
+    );
+    expect(JSON.parse(calls[0].init.body ?? "")).toEqual({
+      name: "Acme",
+      owner_email: "ana@acme.test",
+    });
+  });
+
+  it("fails closed, with no request, when any value is missing", async () => {
+    for (const key of ["url", "internalToken", "operatorToken"] as const) {
+      const { calls, fetchImpl } = captureFetch({ status: 200, body: "{}" });
+      const env = { ...ENV, [key]: undefined };
+      await expect(provisionTenantOrg("acme", { env, fetchImpl })).rejects.toBeInstanceOf(
+        TenantDoorUnconfigured,
+      );
+      expect(calls).toEqual([]);
     }
   });
 });

@@ -637,7 +637,7 @@ A fault of our database counts no try of a file. A run that met a fault says so 
 - A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
 - A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
 - A history that ended at its date is not a cut, and the pass reads it.
-- An extend that stood still for a long time can end above its date (EM-T6g, D-EM-83 in `email_app_master_plan.md`). When it read nothing after the pause, its `import_since` is its `import_reached_at`, so it counts as a cut too.
+- An extend can end above its date when `EMAIL_SYNC_WINDOW_CHOICE` goes off during the run (EM-T6g, D-EM-83 in `email_app_master_plan.md`). When it read nothing after that, its `import_since` is its `import_reached_at`, so it counts as a cut too.
 - A mailbox that was cut before the run is left out, unless the operator passes `--after-stop`.
 
 **The estimate.** `--estimate` gives the files, the bytes, the files with no stored size and the shortest hours. It fetches nothing, and it needs no flag. The 14 hours of §5.7 count the PDF files only. The other files that the reader takes can move the pass to about 21 hours.
@@ -1248,9 +1248,8 @@ A period that ends before the day gets "after this whole period" beside the day.
 - A mailbox whose first mail ever came after the start of the import gets the line for a period before that start.
 - Process past emails can bring mail from before the start. The line then still comes.
 - The day covers the old end of the mail only. ⚠️ A gap at the new end gives no line. Examples are a mailbox with a lost sign-in, and a catch-up that the sync loop gave up.
-- ⚠️ A first import or an extend that stood still for a time (task 6929). A lost sign-in, a sync that is turned off, or the storage limit on a first import can cause it. The import then reads less far down than the member chose. The end moves `import_since` to the point that it really reached (EM-T6g, D-EM-83), so the line names that day. The mail before that day is still missing, until part A of EM-T6g. An import that ended before EM-T6g keeps its wrong start, and no line comes.
+- ⚠️ An import that ended before EM-T6g (2026-12-27) after a long pause keeps its wrong start, and no line comes. A later import reads down to the chosen start, whatever time it stood still (`email_app_master_plan.md` §10.4.7).
 - ⚠️ A Resync that deletes the mail first (task 6919). It writes no progress, so the columns still say `done` while it reads. It can also fail, stop at the storage limit, or end by a restart. The mailbox can then hold much less mail, also inside its window, and no line comes. A Resync that ends well reads back 180 days at most, or the chosen window, and `import_since` does not move.
-- ⚠️ A removal of older mail before the first batch of an extend, on a mailbox from before `import_since` existed (HIST-4). The point it reached is then 180 days before the day of the extend, and nobody read down to it. The day can be too early, most of all for an IMAP mailbox from before task 5225.
 - A provider that stopped at its page cap gives no line.
 - On a mailbox from before `import_since` existed, one old mail alone gives an early day, and it can hide a gap after it. A mail with a date before 1990 does not count, because that date is an error of its sender.
 - IMAP imports INBOX and Sent only. Outlook can skip Archive or a user folder. No date says so.

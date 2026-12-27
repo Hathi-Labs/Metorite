@@ -244,6 +244,28 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         _save(v, app, "request", {"state": "Shut"}, rec)
         assert _statuses(v, wid) == ["paused", "paused"]
 
+    @pytest.mark.parametrize("owns", [True, False, None])
+    def test_only_the_owner_of_the_app_gets_the_full_payload(self, v, monkeypatch, owns):  # noqa: F811
+        """SHARE-1e. The owner question has its real answer in the first case. A viewer and
+        a fault still start the run, and the condition still reads the whole event."""
+        from gateway.studio import access
+
+        async def answer(*_a: Any, **_k: Any) -> bool | None:
+            return owns
+
+        if owns is not True:
+            monkeypatch.setattr(access, "member_owns_package", answer)
+        app = v.intake[v.org_a]
+        wid = _hear(v, _config(app))
+        rec = _write(v, app, "request", {"state": "Open"})[1]
+        _emit(v, app, "request", _write(v, app, "request", {"state": "Shut"}, rec),
+              changed=("state",))
+        [run] = base._all(v, "SELECT status, trigger_payload AS payload FROM workflow_runs "
+                             "WHERE workflow_id = CAST(:wid AS uuid)", wid=wid)
+        assert run.status == "paused" and run.payload["package_id"] == app[0]
+        full = {"record_id", "actor", "changed"}
+        assert full & set(run.payload) == (full if owns else set())
+
     def test_two_fast_changes_with_a_late_first_event_start_one_run(self, v):  # noqa: F811
         app = v.intake[v.org_a]
         wid = _hear(v, _config(app), _config(app, kind=CREATED))
