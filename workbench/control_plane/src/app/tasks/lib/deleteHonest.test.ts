@@ -62,7 +62,7 @@ beforeEach(() => {
   vi.mocked(fetchItems).mockResolvedValue([row("a"), row("b")]);
   vi.mocked(apiPatchItem).mockImplementation(async (id) => row(id));
   useTaskStore.setState({
-    items: [row("a"), row("b"), row("board", { projectId: "company" })],
+    items: [row("a"), row("b"), row("board", { projectId: "company", rootProjectId: "company" })],
     backend: "live",
     personalRootId: "root",
     areas: [],
@@ -113,7 +113,7 @@ describe("a refused delete", () => {
     state().deleteItems(["a", "board"]);
     await flush();
     expect(ids()).toEqual(["a", "b"]);
-    expect(state().undoSnapshot?.label).toBe("Removed it from your lists");
+    expect(state().undoSnapshot?.label).toBe("Removed from my lists");
     expect(state().undoSnapshot?.removedIds).toEqual(["board"]);
   });
 

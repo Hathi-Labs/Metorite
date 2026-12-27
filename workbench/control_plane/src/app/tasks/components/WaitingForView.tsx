@@ -18,6 +18,7 @@ import {
   nudgeOutcome,
   waitingLine,
 } from "../lib/waiting";
+import { VIEW_TITLES } from "../lib/viewTitles";
 
 // The GTD "Waiting For" list (spec: task_manager_app.md §1 line 46, §6).
 //
@@ -119,7 +120,7 @@ export function WaitingForView({ items }: { items: MyTask[] }) {
     <div
       tabIndex={0}
       onKeyDown={onKeyDown}
-      aria-label="Waiting for — arrow keys move, Enter opens"
+      aria-label={`${VIEW_TITLES.waiting}. Arrow keys move, Enter opens`}
       className="isolate flex-1 overflow-y-auto outline-none"
     >
       {groups.map((g) => (
@@ -214,7 +215,7 @@ function WaitingRow({
     <div className="flex min-w-0 items-start gap-2 px-3 py-2">
       <div className="min-w-0 flex-1">
         {/* WHAT — the clarified next action if there is one, else the title. */}
-        <p className="truncate text-sm text-foreground">
+        <p data-ux="member" className="truncate text-sm text-foreground">
           {item.nextAction || item.title}
         </p>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">

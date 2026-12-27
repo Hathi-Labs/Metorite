@@ -30,6 +30,7 @@ import type { NodeSummary, StatusRow, TaskRow, ThroughputReport } from "./api";
 import type { PositionWrite } from "./board";
 import type { TaskGroup } from "./grouping";
 import { productName } from "@/lib/brand";
+import { VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 // ── The tabs ────────────────────────────────────────────────────────────────
 
@@ -141,7 +142,7 @@ export const MY_TASKS_CHIPS = [
   { id: "today", label: "Today" },
   { id: "next", label: "Next" },
   { id: "waiting", label: "Waiting" },
-  { id: "someday", label: "Someday" },
+  { id: "someday", label: VIEW_TITLES.someday },
   { id: "done", label: "Done" },
   // ARC-1 (2026-11-09): the tasks I filed, across projects. This chip reads
   // its own rows (`myArchive.archiveQuery`) and filters nothing on the client.
@@ -644,6 +645,12 @@ export function addForChip(chip: MyTasksChip, today: string): MyTaskAdd | null {
     case "archive":
       return null;
   }
+}
+
+/** The start of an add. A day of the Calendar that is past starts on that day, so no start is after its due date. */
+export function startOfAdd(add: MyTaskAdd, dueAt?: string): string | undefined {
+  const due = dueAt?.slice(0, 10);
+  return add.start_date && due && due < add.start_date ? due : add.start_date;
 }
 
 /** The query of one page of the list over mine. */

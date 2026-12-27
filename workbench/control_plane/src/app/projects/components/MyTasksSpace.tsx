@@ -64,6 +64,7 @@ import {
   type MyTasksMode,
   type OwnStatuses,
   addForChip,
+  startOfAdd,
   chipCount,
   chipNeedsEveryPage,
   MY_TASKS_EMPTY_TEXT,
@@ -562,10 +563,11 @@ export default function MyTasksSpace({
    */
   async function addTask(title: string, dueAt?: string): Promise<TaskRow> {
     if (!adds) throw new Error("This list takes no new task.");
+    const start = startOfAdd(adds, dueAt);
     const created = await projectsApi.addMyTask({
       title,
       disposition: adds.disposition,
-      ...(adds.start_date ? { start_date: adds.start_date } : {}),
+      ...(start ? { start_date: start } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
     });
     if (adds.lands !== chip || filtered) {

@@ -49,6 +49,7 @@ import {
   planMineDrop,
   projectChipText,
   addForChip,
+  startOfAdd,
   quickAddHome,
   stageDrop,
   stageGroups,
@@ -91,9 +92,9 @@ describe("the old ids open My tasks with a chip", () => {
     expect(asChip(" Next ")).toBe("next");
   });
 
-  it("the chips are All, New, Today, Next, Waiting, Someday, Done and Archive", () => {
+  it("the chips are All, New, Today, Next, Waiting, Maybe later, Done and Archive", () => {
     expect(MY_TASKS_CHIPS.map((c) => c.label)).toEqual([
-      "All", "New", "Today", "Next", "Waiting", "Someday", "Done", "Archive",
+      "All", "New", "Today", "Next", "Waiting", "Maybe later", "Done", "Archive",
     ]);
   });
 });
@@ -392,7 +393,7 @@ describe("the page facts", () => {
     });
     expect(facts.facts[0]).toBe(MY_TASKS_FACT);
     expect(MY_TASKS_FACT).toContain("My tasks roll-up (everything assigned to them), not a project");
-    expect(MY_TASKS_FACT).toContain("goes to their task inbox unless they name a project");
+    expect(MY_TASKS_FACT).toContain("goes to To sort, their task inbox, unless they name a project");
     expect(facts.facts.join(" ")).toContain("board view of My tasks");
     expect(facts.facts.join(" ")).toContain("next chip");
     // The project still held by the page is not "here".
@@ -560,6 +561,14 @@ describe("a quick add of My tasks (item 10)", () => {
   });
 
   // WS-64 MW-2, §9d.3 item 2 and Q-MW-3.
+  it("a Calendar day that is past starts on that day, never after its due date", () => {
+    const add = addForChip("today", "2026-12-27")!;
+    expect(startOfAdd(add, "2026-12-20")).toBe("2026-12-20");
+    expect(startOfAdd(add, "2026-12-30")).toBe("2026-12-27");
+    expect(startOfAdd(add)).toBe("2026-12-27");
+    expect(startOfAdd(addForChip("next", "2026-12-27")!, "2026-12-20")).toBeUndefined();
+  });
+
   it("takes the chip on the screen, and never makes a capture", () => {
     const today = "2026-12-27";
     const where = (chip: MyTasksChip) => {

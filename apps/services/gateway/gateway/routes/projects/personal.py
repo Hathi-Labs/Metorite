@@ -40,7 +40,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
 from acb_auth import UserContext, get_current_user
@@ -221,6 +221,18 @@ class PersonalIn(BaseModel):
     focus_on: str | None = None
 
 
+#: PF-3 (`one_projects_app.md` §9f.5 item 7). What the member did with the guess
+#: of a capture line: kept it, changed it, or had no strong guess. It is a count
+#: for the flip of `PLAIN_FLOW_ORGS`. It goes to the log and to no table.
+Filed = Literal["kept", "changed", "none"]
+
+
+def _log_filing(filed: str | None) -> None:
+    """One line for each task that a capture line made. It holds no text."""
+    if filed:
+        _log.info("projects.filing", guess=filed)
+
+
 class CaptureIn(BaseModel):
     title: str
     next_action: str | None = None
@@ -244,6 +256,8 @@ class CaptureIn(BaseModel):
     disposition: str | None = None
     #: The shared start date, ``YYYY-MM-DD``. An add under Today starts today.
     start_date: str | None = None
+    #: PF-3 — see :data:`Filed`. A capture that stays in To sort sends it.
+    filed: Filed | None = None
 
 
 #: The lists that an add may state (WS-64 MW-2). DONE goes through the done
@@ -305,6 +319,8 @@ class OrganizeIn(BaseModel):
     #: move seam (`MoveTask.include_subtasks`). FALSE by default, so the chat
     #: tool's organize and every old caller move one task.
     include_subtasks: bool = False
+    #: PF-3 — see :data:`Filed`. Only the capture line sends it.
+    filed: Filed | None = None
 
 
 #: A clarify `kind` → the overlay disposition it states. The vocabulary
@@ -566,7 +582,7 @@ async def ensure_personal_project(db: Any, email: str) -> Any:
     values = {
         "name": PERSONAL_PROJECT_NAME,
         "description": "Work only you can see. Tasks assigned to you from team "
-                       "projects appear in your inbox without living here.",
+                       "projects appear in My tasks without living here.",
         "personal_owner": email,
         "created_by": email,
         "source": "manual",
@@ -736,6 +752,7 @@ async def capture(
                 "source": acting_task_source(user, "manual"),
             }, overlay)
         result = await task_row(db, await resolve_visibility(db, user), task)
+    _log_filing(payload.filed)
     # WS-57 TR-5 — the captured title and notes, after the commit.
     await link_from_text(user, [(str(task.id), [(title, False, None), (payload.notes, True, None)])])
     return result
@@ -943,6 +960,8 @@ async def capture_batch(
         for row in rows:
             row["root_project_id"], row["root_hidden"] = project_id, False
         await mask_task_roots(db, await resolve_visibility(db, user), rows)
+    for item in items:
+        _log_filing(item.filed)
     # WS-57 TR-5 — each captured title and its notes, after the commit.
     await link_from_text(user, saved)
     return ListResponse(rows=rows, total=len(rows))
@@ -1193,7 +1212,7 @@ async def _reject_waiting_without_since(
             status_code=422,
             detail=(
                 "delegated_at is required when waiting_on is set — the "
-                "Waiting-For list is who / what / since-when, and a row with "
+                "Waiting on someone list is who / what / since-when, and a row with "
                 "no since-when has no age to scan."
             ),
         )
@@ -3509,6 +3528,7 @@ async def organize_my_task(
         if members_added:
             # PJM-4 (rule 10): the client says who joined the project.
             result["members_added"] = members_added
+    _log_filing(payload.filed)
     queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
     # way `POST /tasks/{id}/move` does. Automations bound to "Task moved"
