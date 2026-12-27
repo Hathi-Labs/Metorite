@@ -4944,7 +4944,8 @@ async def _lock_draft_send(db: Any, draft_id: str) -> None:
 
 async def _note_draft_send(user: UserContext, drow: Any) -> None:
     """The sent-mail mark of a draft send (task 6226, ``transport/sent_mark``).
-    Off unless ``CHAT_LATE_PLAIN_SEND_ORGS`` names the org: then it reads no
+    Off unless ``CHAT_LATE_PLAIN_SEND_ORGS`` or
+    ``CHAT_LATE_FORWARD_DRAFT_SEND_ORGS`` names the org: then it reads no
     address column. It never raises, so it never fails the send."""
     from gateway.routes.email.transport import sent_mark
 

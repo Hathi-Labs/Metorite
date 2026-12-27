@@ -46,8 +46,8 @@ describe("Mark done names the Done status it chose", () => {
 });
 
 describe("the detail header chip is my list, not a status", () => {
-  it("reads My list: Next action, so it cannot pass for a second status", () => {
-    expect(myListLabel("NEXT")).toBe("My list: Next action");
+  it("reads My list: My tasks, so it cannot pass for a second status", () => {
+    expect(myListLabel("NEXT")).toBe("My list: My tasks");
     expect(myListLabel("DONE")).toBe("My list: Done");
   });
 });

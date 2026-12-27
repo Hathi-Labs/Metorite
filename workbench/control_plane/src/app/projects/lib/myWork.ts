@@ -2,8 +2,8 @@
  * Projects · My work (WS-64 OP-2 and OP-11, `one_projects_app.md` §4.1, §9 OP-2
  * and §9 OP-11).
  *
- * The My work section holds two rows. "My task inbox" is the Inbox of the
- * task store, with Clarify (`MyWorkHost`). "My tasks" is the roll-up space of
+ * The My work section holds two rows. "To sort" is the Inbox of the
+ * task store, with the Sort panel (`MyWorkHost`). "My tasks" is the roll-up space of
  * OP-11: the project tabs over every task that is mine (`MyTasksSpace`). The
  * five old list ids (`my-today`, `my-next`, `my-waiting`, `my-someday` and
  * `my-done`) are aliases now. Each one opens My tasks with its chip
@@ -18,7 +18,7 @@
  */
 
 import type { ViewKey } from "@/app/tasks/lib/types";
-import { VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
+import { TASK_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 import type { NodeSummary } from "./api";
 import { openCount } from "./myTasks";
@@ -47,7 +47,7 @@ export const MY_TASKS_LABEL = VIEW_TITLES.next;
 
 /** The two rows of the section, in the order of §4.1. */
 export const MY_WORK_VIEWS: readonly MyWorkView[] = [
-  { id: "my-inbox", view: "inbox", label: VIEW_TITLES.inbox, icon: "Inbox", note: "Capture lands here" },
+  { id: "my-inbox", view: "inbox", label: VIEW_TITLES.inbox, icon: "Inbox", note: TASK_WORDS.captureLine },
   {
     id: "my-tasks",
     view: null,
@@ -75,7 +75,7 @@ export function myWorkView(id: string | null | undefined): ViewKey | null {
 }
 
 /**
- * The count beside each row, from the server summary of mine. "My task inbox"
+ * The count beside each row, from the server summary of mine. "To sort"
  * shows `by_disposition.inbox`, the count of the inbox badge (§9 OP-11, server
  * note 10). "My tasks" shows the open tasks. With no summary yet, a row shows
  * no count, never a zero.

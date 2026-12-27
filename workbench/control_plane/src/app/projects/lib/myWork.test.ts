@@ -67,8 +67,8 @@ describe("the My work section", () => {
     expect(sections.slice(1).map((s) => s.id)).toEqual(PROJECT_APP_SECTIONS.map((s) => s.id));
   });
 
-  it("names the two rows My task inbox and My tasks", () => {
-    expect(MY_WORK_VIEWS.map((v) => v.label)).toEqual(["My task inbox", "My tasks"]);
+  it("names the two rows To sort and My tasks", () => {
+    expect(MY_WORK_VIEWS.map((v) => v.label)).toEqual(["To sort", "My tasks"]);
   });
 });
 

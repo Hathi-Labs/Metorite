@@ -229,6 +229,8 @@ describe("AppHeading writes the heading element, for the bar only", () => {
   // may. It is empty since AROH-11a (task 6219): the Aroh Home is gone, and
   // every page takes a bar. A new page takes a bar or a heading component.
   const MAY_USE_APP_HEADING: string[] = [];
+  // The chat over the page. It is no page file, so it has its own test below.
+  const FULL_CHAT = "lib/shell/AssistantDock.tsx";
   const USES = /<AppHeading[\s>]/g;
   const code = (rel: string) => stripComments(fs.readFileSync(path.join(SRC, rel), "utf8"));
   function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -247,7 +249,17 @@ describe("AppHeading writes the heading element, for the bar only", () => {
       .filter((f) => path.basename(f) !== APP_BAR)
       .filter((f) => /\bAppHeading\b/.test(stripComments(fs.readFileSync(f, "utf8"))))
       .map((f) => path.relative(SRC, f).split(path.sep).join("/"));
-    expect(users).toEqual(MAY_USE_APP_HEADING);
+    expect(users.filter((f) => f !== FULL_CHAT)).toEqual(MAY_USE_APP_HEADING);
+  });
+
+  it("the full view of the chat uses it once, only where the view covers the page (QA-1)", () => {
+    const dock = code(FULL_CHAT);
+    expect(dock.match(USES) ?? []).toHaveLength(1);
+    expect(dock.match(/<ChatTitle\b/g) ?? []).toHaveLength(1);
+    expect(dock).toMatch(/\{columnForm \? \(\s*<ChatTitle\b/);
+    expect(dock).toContain('const columnForm = form === "full" && !phone;');
+    // The page under it is inert, so its own heading is not in the page for a reader.
+    expect(code("lib/shell/ChatBar.tsx")).toContain("inert={covered}");
   });
 
   it("the bar's file uses it once, for the name, and writes the element once, in AppHeading", () => {

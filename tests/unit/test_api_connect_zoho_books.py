@@ -162,7 +162,8 @@ class Registry:
 
     async def load_credential_locked(self, db: Any, org: str, row_id: str) -> Any:
         row = self.rows.get(org)
-        return row["credential"] if row else None
+        # As the SQL: a disconnected row holds no blob.
+        return row["credential"] if row and row["status"] != "disconnected" else None
 
     async def save_credential(self, db: Any, org: str, provider: str, owning_app: str,
                               credential: SourceCredential, **kw: Any) -> Any:

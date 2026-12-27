@@ -4272,7 +4272,7 @@ export default function AgentChat({
 
           {/* Disclaimer */}
           {!compact && (
-            <p className="text-[9px] text-muted-foreground/50 text-center mt-1.5">
+            <p className="text-[9px] text-muted-foreground text-center mt-1.5">
               {productName()} can make mistakes. Please verify important information.
             </p>
           )}

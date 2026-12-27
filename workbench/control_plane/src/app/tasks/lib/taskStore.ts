@@ -28,6 +28,7 @@ import {
 } from "./statusCategory";
 import { type ReceiptPlace, doneReceipt, moveReceipt } from "./statusReceipt";
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
+import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 import {
   type DeferredCommit,
   type PromoteOutcome,
@@ -37,7 +38,9 @@ import {
 } from "./promote";
 import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
-import { type RemovalScope, canPurge, purgeable } from "./removal";
+import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
+import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
+import { type CaptureLineState, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, keptManyWords, manyRefused } from "./captureLine";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -97,6 +100,7 @@ import {
   apiListSubtasks,
   apiCapture,
   apiCaptureBatch,
+  apiCaptureLines,
   apiDeleteItem,
   apiRestoreItem,
   apiPurgeItem,
@@ -389,6 +393,13 @@ function purgeSoftDeleted(snap: UndoSnapshot, scope: RemovalScope): void {
 }
 
 /** One soft delete of one id: did it reach the server, and did its Undo run? */
+/**
+ * PF-3 — what `fileCapture` did. "filing": the filing toast speaks. "filed": the
+ * task is in the Area. "kept": the task is in To sort. "failed": nothing is
+ * saved, and the failure toast speaks.
+ */
+export type FileResult = "filing" | "filed" | "kept" | "failed";
+
 interface Trashed {
   landed: Promise<boolean>;
   undone: boolean;
@@ -400,13 +411,6 @@ const _trash = new Map<string, Trashed>();
 /** Wait for the soft delete of `id`. True when the server holds it as TRASH. */
 function trashLanded(id: string): Promise<boolean> {
   return _trash.get(id)?.landed ?? Promise.resolve(true);
-}
-
-/** The words of a delete, on the Undo toast. */
-function removalReceipt(mine: number, board: number): string {
-  if (board === 0) return mine === 1 ? "Deleted" : `Deleted ${mine} items`;
-  if (mine === 0) return `Removed ${board === 1 ? "it" : `${board} tasks`} from your lists`;
-  return `Deleted ${mine}, removed ${board} from your lists`;
 }
 
 /**
@@ -496,11 +500,12 @@ function putBack(set: Setter, rows: MyTask[], snap: UndoSnapshot | null): void {
       return { items };
     }
     const mine = (current.softDeletedIds ?? []).filter((id) => !back.has(id));
-    const board = current.removedIds?.length ?? 0;
-    if (!mine.length && !board) return { items, undoSnapshot: null };
+    const gone = new Set([...mine, ...(current.removedIds ?? [])]);
+    if (!gone.size) return { items, undoSnapshot: null };
+    const place = placeOf(current.items.filter((i) => gone.has(i.id)), removalScope(s));
     return {
       items,
-      undoSnapshot: { ...current, softDeletedIds: mine, label: removalReceipt(mine.length, board) },
+      undoSnapshot: { ...current, softDeletedIds: mine, label: removalReceipt(place, gone.size) },
     };
   });
 }
@@ -789,7 +794,7 @@ interface UndoSnapshot {
   projects: MyTasksProject[];
   processed: number;
   selectedItemId: string | null;
-  /** human label for the toast, e.g. "Trashed" / "Filed under Someday". */
+  /** human label for the toast, e.g. "Deleted" / "Moved to Maybe later". */
   label: string;
   /** which item ids the change touched (live mode reverts these server-side). */
   changedIds?: string[];
@@ -1047,27 +1052,36 @@ export const DEMO_LANES: readonly LensLane[] = (
   category,
 }));
 
-/** Friendly past-tense label for a one-tap disposition (undo toast). */
+/** Friendly past-tense label for a one-tap disposition (undo toast). TRASH is
+ *  not here: its word depends on the task (`removalReceipt`). */
 const DISPOSE_LABEL: Partial<Record<Disposition, string>> = {
-  TRASH: "Trashed",
-  SOMEDAY: "Moved to Someday",
-  REFERENCE: "Filed as Reference",
+  SOMEDAY: `Moved to ${VIEW_TITLES.someday}`,
+  REFERENCE: "Kept as a note",
   DONE: "Marked done",
-  NEXT: "Filed as Next action",
-  WAITING: "Moved to Waiting",
+  NEXT: `Moved to ${VIEW_TITLES.next}`,
+  WAITING: `Moved to ${VIEW_TITLES.waiting}`,
 };
 
+/** Where the tasks of `ids` live, as far as the store knows (`removal.ts`). */
+function placeOfIds(
+  s: { items: MyTask[]; personalRootId: string | null; areas: { id: string }[] },
+  ids: readonly string[],
+): TaskPlace {
+  const picked = new Set(ids);
+  return placeOf(s.items.filter((i) => picked.has(i.id)), removalScope(s));
+}
+
 /** Friendly label for a clarify decision (undo toast). */
-function clarifyLabel(d: ClarifyDecision): string {
+function clarifyLabel(d: ClarifyDecision, place: TaskPlace): string {
   switch (d.kind) {
-    case "trash": return "Trashed";
-    case "reference": return "Filed as Reference";
-    case "someday": return "Moved to Someday";
+    case "trash": return removalReceipt(place);
+    case "reference": return "Kept as a note";
+    case "someday": return `Moved to ${VIEW_TITLES.someday}`;
     case "do-now": return "Marked done";
     case "delegate": return `Delegated to ${d.person.name}`;
     // OWNER is independent of SIZE — any of these delegates when it carries
     // an assignee (Sort→Shape), same rule the store/backend both apply.
-    case "next": return d.assignee ? `Delegated to ${d.assignee.name}` : "Filed as Next action";
+    case "next": return d.assignee ? `Delegated to ${d.assignee.name}` : `Moved to ${VIEW_TITLES.next}`;
     case "calendar": return d.assignee ? `Delegated to ${d.assignee.name}` : "Scheduled";
     case "project": return d.assignee ? `Made a Project — delegated to ${d.assignee.name}` : "Made a Project";
   }
@@ -1266,13 +1280,31 @@ interface TaskState {
    */
   schedulePromote: (input: {
     id: string;
+    /** PF-3b — a batch: every task that waits. *id* is the first one. */
+    ids?: readonly string[];
     projectName: string;
-    commit: () => Promise<PromoteOutcome>;
+    /** Gets the tasks that still wait. A delete in the window takes one out of a batch. */
+    commit: (ids: readonly string[]) => Promise<PromoteOutcome & { done?: FilingWords["done"] }>;
     dropped?: readonly string[] | null;
     onCancel?: () => void;
+    /** PF-3 — the words of a filing from a capture line, in place of the words of a move. */
+    words?: FilingWords;
+    /** PF-3b — the words for a part of the batch, after one task left it. */
+    wordsOf?: (ids: readonly string[]) => FilingWords;
   }) => void;
-  /** Cancel the pending promote. True when nothing was sent. */
-  undoPromote: () => boolean;
+  /**
+   * PF-3b — save the pasted lines in ONE transaction and file them with one
+   * Undo (§9f.6 item 9). A line with no project, or whose project asks for a
+   * field, stays in To sort.
+   */
+  fileMany: (lines: readonly CaptureLineState[]) => Promise<FileResult>;
+  /** PF-3 — the one request of a filing. A refusal says so and leaves the task in To sort. */
+  sendFiling: (id: string, projectName: string, body: OrganizeBody) => Promise<PromoteOutcome>;
+  /**
+   * Cancel the pending promote. True when nothing was sent. With *key*, only
+   * that one: a toast of an older promote must not cancel the newer one.
+   */
+  undoPromote: (key?: string) => boolean;
   /**
    * S6g repair (P1-a). Cancel — never flush — the pending promote when a
    * later gesture targets the same task: a delete, a dispose, a clarify, an
@@ -1282,11 +1314,24 @@ interface TaskState {
    */
   cancelPromoteFor: (ids: readonly string[]) => boolean;
   /** The promote waiting to be sent, for the toast. */
-  pendingPromote: { id: string; projectName: string; key: string; sending: boolean } | null;
+  pendingPromote: {
+    id: string;
+    /** PF-3b — every task that waits, for a batch. */
+    ids?: readonly string[];
+    projectName: string;
+    key: string;
+    sending: boolean;
+    /** PF-3 — a filing from a capture line. To sort hides the row while it waits. */
+    filing?: FilingWords;
+    wordsOf?: (ids: readonly string[]) => FilingWords;
+  } | null;
   /** The last promote's outcome, for the toast. `PromoteToast` clears it. */
   promoteNotice:
-    | { key: string; taskId: string; title: string; description: string }
+    /** No `taskId` for a batch: it has no one board to open. */
+    | { key: string; taskId?: string; title: string; description?: string }
     | { key: string; failed: true }
+    /** PF-3 — Undo of a filing. The task is in To sort, and the toast says so. */
+    | { key: string; kept: true }
     | null;
   clearPromoteNotice: () => void;
   /**
@@ -1302,7 +1347,7 @@ interface TaskState {
     dest: CaptureDestination,
     attachments?: import("./types").TaskAttachment[],
     dates?: import("./api").CaptureDates,
-  ) => Promise<{ needsFields?: { taskId: string; destinationId: string } }>;
+  ) => Promise<{ needsFields?: { taskId: string; destinationId: string }; /** Where the task is now, for an Area. */ landed?: "nowhere" | "inbox" | "there" }>;
   /**
    * S6g — ONE capture line, for every capture box (the Inbox's and the mobile
    * sheet's). A destination from the chip wins. Otherwise a `#Name` token
@@ -1319,9 +1364,22 @@ interface TaskState {
       dates?: import("./api").CaptureDates;
     },
   ) => CaptureDestination | null;
-  /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). */
-  promoteDialog: { id: string; destination?: string } | null;
-  openPromote: (id: string, destination?: string) => void;
+  /**
+   * PF-3 — save the line of a capture box and file it (`one_projects_app.md`
+   * §9f.6). The capture saves at once, so no text is lost. The filing waits in
+   * `schedulePromote`, and it is ONE organize request with the disposition of
+   * D274. A line with no project stays in To sort, and an Area takes the path
+   * of `captureTo`. `note` goes in the toast, such as a reminder that was set.
+   * Answers {@link FileResult}.
+   */
+  fileCapture: (
+    line: CaptureLineState,
+    opts?: { attachments?: import("./types").TaskAttachment[]; note?: Promise<string | undefined> },
+  ) => Promise<FileResult>;
+  /** S6g — the ONE promote dialog, hosted once (`PromoteHost`). `filing` is the
+   *  PF-3 line whose project needs a field: the dialog then sends that request. */
+  promoteDialog: { id: string; destination?: string; filing?: CaptureLineState } | null;
+  openPromote: (id: string, destination?: string, filing?: CaptureLineState) => void;
   closePromote: () => void;
   /** Skip the current item (leave it in the inbox to process later) and move on. */
   skipToNextInbox: () => void;
@@ -1633,7 +1691,7 @@ interface TaskState {
     matchTitle: string;
     matchId: string;
     /** where the match already lives — its GTD disposition + source (local vs
-     *  ClickUp) — so the notice can say "already a Next action on ClickUp". */
+     *  ClickUp) — so the notice can say "already in My tasks". */
     matchDisposition?: string;
     matchSource?: string;
   } | null;
@@ -1823,12 +1881,14 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   promoteNotice: null,
   clearPromoteNotice: () => set({ promoteNotice: null }),
 
-  schedulePromote: ({ id, projectName, commit, dropped, onCancel }) => {
+  schedulePromote: ({ id, ids, projectName, commit, dropped, onCancel, words, wordsOf }) => {
     // One pending promote at a time. A second one for ANOTHER task sends the
     // first now, so the member never has two Undo windows over two moves.
     // ⚠️ A second one for the SAME task replaces the first: cancel, never
     // flush (S6g round 3). A flush sent the task to board A and then moved
     // it to board B when Clarify or the Move dialog was used again.
+    // A task of a waiting BATCH leaves the batch first, and the rest is sent.
+    if ((get().pendingPromote?.ids?.length ?? 0) > 1) get().cancelPromoteFor([id]);
     const waiting = get().pendingPromote;
     // The replaced promote's Undo hook, kept for the new one (round 4). A
     // Clarify promote puts the task out of the walk. A Move-dialog re-promote
@@ -1845,10 +1905,12 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     const key = `tasks-promote:${id}:${++promoteSeq}`;
     pendingCancel = onCancel ?? carried;
-    set({ pendingPromote: { id, projectName, key, sending: false } });
+    set({ pendingPromote: { id, ...(ids ? { ids } : {}), projectName, key, sending: false, ...(words ? { filing: words } : {}), ...(wordsOf ? { wordsOf } : {}) } });
     pendingCommit = deferCommit(() => {
       pendingCommit = null;
       pendingCancel = null;
+      const now = get().pendingPromote;
+      const still = (now?.key === key ? now.ids : undefined) ?? ids ?? [id];
       set((s) =>
         s.pendingPromote?.key === key
           ? { pendingPromote: { ...s.pendingPromote, sending: true } }
@@ -1857,9 +1919,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       const clear = () =>
         set((s) => (s.pendingPromote?.key === key ? { pendingPromote: null } : {}));
       // A commit that throws, or returns no promise, is a failure, not a crash.
-      let sent: Promise<PromoteOutcome>;
+      let sent: ReturnType<typeof commit>;
       try {
-        sent = Promise.resolve(commit());
+        sent = Promise.resolve(commit(still));
       } catch (err) {
         sent = Promise.reject(err);
       }
@@ -1873,7 +1935,11 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           const name =
             get().projects.find((p) => p.id === projectId)?.outcome ?? projectName;
           set({
-            promoteNotice: { key, taskId: id, ...promoteToast(outcome, name, dropped ?? null) },
+            promoteNotice: {
+              key,
+              ...(ids ? {} : { taskId: id }),
+              ...(outcome.done ?? (words ? words.done : promoteToast(outcome, name, dropped ?? null))),
+            },
           });
         },
       ).catch(() => {
@@ -1885,18 +1951,28 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   cancelPromoteFor: (ids) => {
     const pending = get().pendingPromote;
-    if (!pending || pending.sending || !ids.includes(pending.id)) return false;
-    return get().undoPromote();
+    if (!pending || pending.sending) return false;
+    const all = pending.ids ?? [pending.id];
+    const left = all.filter((id) => !ids.includes(id));
+    if (left.length === all.length) return false;
+    if (!left.length) return get().undoPromote();
+    // PF-3b — one task leaves the batch, and the others still go.
+    set({ pendingPromote: { ...pending, id: left[0], ids: left, ...(pending.wordsOf ? { filing: pending.wordsOf(left) } : {}) } });
+    return true;
   },
 
-  undoPromote: () => {
+  undoPromote: (only) => {
+    if (only && get().pendingPromote?.key !== only) return false;
     const cancelled = pendingCommit?.cancel() ?? false;
     if (!cancelled) return false;
     pendingCommit = null;
     const hook = pendingCancel;
     pendingCancel = null;
-    const key = get().pendingPromote?.key;
-    set({ pendingPromote: null, promoteNotice: key ? { key, failed: true } : null });
+    const { key, filing } = get().pendingPromote ?? {};
+    set({
+      pendingPromote: null,
+      promoteNotice: key ? (filing ? { key, kept: true } : { key, failed: true }) : null,
+    });
     hook?.();
     return true;
   },
@@ -1942,7 +2018,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   },
 
   promoteDialog: null,
-  openPromote: (id, destination) => set({ promoteDialog: { id, destination } }),
+  openPromote: (id, destination, filing) =>
+    set({ promoteDialog: { id, destination, ...(filing ? { filing } : {}) } }),
   closePromote: () => set({ promoteDialog: null }),
 
   subtaskPrompt: null,
@@ -1971,6 +2048,183 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     else get().archiveItem(prompt.ids[0], true, answer);
   },
   cancelSubtaskPrompt: () => set({ subtaskPrompt: null }),
+
+  fileCapture: async (line, opts) => {
+    const { project, title } = line;
+    const attachments = opts?.attachments;
+    const dates = line.day ? { dueAt: dueInstantForDay(line.day), isHardDate: true } : undefined;
+    const body = filingBody(line);
+    if (!title) return "failed";
+    // A task that no organize request files says its log word at the capture.
+    const said = { ...dates, filed: line.filed };
+    if (!project) {
+      get().capture(title, attachments, said);
+      return "kept";
+    }
+    if (!body || get().backend !== "live") {
+      const { landed } = await get().captureTo(title, project, attachments, said);
+      return landed === "nowhere" ? "failed" : landed === "there" ? "filed" : "kept";
+    }
+    let server: MyTask;
+    try {
+      server = await apiCapture(title, undefined, attachments, dates);
+    } catch (err) {
+      get().reportSyncFailure(
+        err instanceof Error && err.message ? `Couldn't capture it: ${err.message}` : "Couldn't capture it.",
+      );
+      return "failed";
+    }
+    void get().refreshPersonalRoot();
+    // From here the task is in To sort, whatever happens next.
+    const land = () =>
+      set((s) => ({ items: [server, ...s.items.filter((i) => i.id !== server.id)], lastCaptureIds: [server.id] }));
+    const [plan, note] = await Promise.all([
+      projectsApi
+        .previewMove({ task_ids: [server.id], destination_project_id: project.id })
+        .catch((err: unknown) => err as Error),
+      opts?.note,
+    ]);
+    land();
+    if (plan instanceof Error) {
+      get().reportSyncFailure(filingRefused(project.name, plan));
+      return "kept";
+    }
+    if ((plan.required_missing ?? []).length > 0) {
+      get().openPromote(server.id, project.id, line);
+      return "kept";
+    }
+    get().schedulePromote({
+      id: server.id,
+      projectName: project.name,
+      words: filingWords(line, note),
+      commit: () => get().sendFiling(server.id, project.name, body),
+    });
+    return "filing";
+  },
+
+  fileMany: async (all) => {
+    const lines = all.filter((l) => l.title);
+    if (!lines.length) return "failed";
+    if (get().backend !== "live") {
+      for (const l of lines) await get().fileCapture(l);
+      return "kept";
+    }
+    let rows: MyTask[];
+    try {
+      rows = await apiCaptureLines(
+        lines.map((l) => ({
+          title: l.title,
+          ...(l.day ? { dueAt: dueInstantForDay(l.day) } : {}),
+          // A task that an organize request files says its log word there.
+          ...(filingBody(l) ? {} : { filed: l.filed }),
+        })),
+      );
+    } catch (err) {
+      get().reportSyncFailure(
+        err instanceof Error && err.message ? `Couldn't add them: ${err.message}` : "Couldn't add them.",
+      );
+      return "failed";
+    }
+    void get().refreshPersonalRoot();
+    const made = lines.flatMap((line, i) => (rows[i] ? [{ line, id: rows[i].id }] : []));
+    let refused: { n: number; err: unknown } = { n: 0, err: null };
+    const refuse = (n: number, err: unknown) => {
+      refused = { n: refused.n + n, err: refused.err ?? err };
+    };
+    // An Area is inside my own tree, so nothing is published and it needs no window.
+    const moved: string[] = [];
+    const toArea = made.filter((m) => m.line.project?.kind === "area").map(async (m) => {
+      try {
+        await apiMoveTask(m.id, { projectId: m.line.project!.id });
+        moved.push(m.id);
+      } catch (err) {
+        refuse(1, err);
+      }
+    });
+    // One question for each project: does it ask for a field?
+    const byProject = new Map<string, typeof made>();
+    for (const m of made) {
+      if (m.line.project?.kind !== "project") continue;
+      byProject.set(m.line.project.id, [...(byProject.get(m.line.project.id) ?? []), m]);
+    }
+    const needs: string[] = [];
+    const files: typeof made = [];
+    const asked = [...byProject].map(async ([projectId, group]) => {
+      try {
+        const plan = await projectsApi.previewMove({ task_ids: group.map((m) => m.id), destination_project_id: projectId });
+        if ((plan.required_missing ?? []).length > 0) needs.push(group[0].line.project!.name);
+        else files.push(...group);
+      } catch (err) {
+        refuse(group.length, err);
+      }
+    });
+    await Promise.all([...toArea, ...asked]);
+    // Land them all at once, with the filing in the same tick, so no row flashes in To sort.
+    const fresh = new Set(rows.map((r) => r.id));
+    set((s) => ({
+      items: [...rows, ...s.items.filter((i) => !fresh.has(i.id))],
+      // One Undo: the toast has it while tasks wait, and the list has it when none does.
+      lastCaptureIds: files.length ? [] : rows.map((r) => r.id),
+    }));
+    if (moved.length) {
+      void Promise.allSettled(moved.map((id) => get().refreshItem(id)));
+      void get().loadAreas();
+    }
+    if (refused.n) get().reportSyncFailure(manyRefused(refused.n, made.length, refused.err));
+    const left = made.length - moved.length - files.length;
+    if (!files.length) {
+      // The rows named a project, and it asks for a field. Say why they stayed.
+      if (needs.length) set({ promoteNotice: { key: "tasks-lines-stay", ...keptManyWords(left, needs) } });
+      return "kept";
+    }
+    const wordsFor = (some: typeof files) => filingManyWords(some.map((m) => m.line), left, needs);
+    get().schedulePromote({
+      id: files[0].id,
+      ids: files.map((m) => m.id),
+      projectName: files[0].line.project!.name,
+      words: wordsFor(files),
+      wordsOf: (ids) => wordsFor(files.filter((m) => ids.includes(m.id))),
+      commit: async (ids) => {
+        const going = files.filter((m) => ids.includes(m.id));
+        let dropped = 0;
+        const done: typeof files = [];
+        let item: MyTask | null = null;
+        let failure: unknown = null;
+        // One after the other, so 20 tasks never hold 20 connections.
+        for (const m of going) {
+          // The member deleted it while the ones before it were sent.
+          if (!get().items.some((i) => i.id === m.id)) {
+            dropped += 1;
+            continue;
+          }
+          try {
+            const next = await apiOrganize(m.id, filingBody(m.line)!);
+            item = next;
+            done.push(m);
+            set((s) => ({ items: s.items.map((i) => (i.id === m.id ? next : i)) }));
+          } catch (err) {
+            failure ??= err;
+          }
+        }
+        const failed = going.length - dropped - done.length;
+        if (failed) get().reportSyncFailure(manyRefused(failed, going.length, failure));
+        if (!item) throw failure ?? new Error("Every task was deleted.");
+        return { left: false, item, done: wordsFor(done).done };
+      },
+    });
+    return "filing";
+  },
+
+  sendFiling: async (id, projectName, body) => {
+    try {
+      const item = await apiOrganize(id, body);
+      set((s) => ({ items: s.items.map((i) => (i.id === id ? item : i)) }));
+      return { left: false, item };
+    } catch (err) {
+      get().reportSyncFailure(filingRefused(projectName, err));
+      throw err;
+    }
+  },
 
   captureLine: (raw, { targets, dest, attachments, dates }) => {
     const line = raw.trim();
@@ -2018,7 +2272,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       get().reportSyncFailure(
         err instanceof Error && err.message ? `Couldn't capture it: ${err.message}` : "Couldn't capture it.",
       );
-      return {};
+      return { landed: "nowhere" };
     }
     set((s) => ({ items: [server, ...s.items], lastCaptureIds: [server.id] }));
     void get().refreshPersonalRoot();
@@ -2026,7 +2280,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       get().reportSyncFailure(
         `Couldn't move it to ${dest.name}: ${
           err instanceof Error && err.message ? err.message : "the move was refused"
-        }. It stays in My task inbox.`,
+        }. It stays in ${VIEW_TITLES.inbox}.`,
       );
     if (dest.kind === "area") {
       // Inside my own tree, which D62 allows. Nothing is published, so it
@@ -2037,8 +2291,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         void get().loadAreas();
       } catch (err) {
         failed(err);
+        return { landed: "inbox" };
       }
-      return {};
+      return { landed: "there" };
     }
     // A company project. Ask the server what the move needs before sending.
     try {
@@ -2475,7 +2730,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         projects: s.projects,
         processed: s.processedThisSession,
         selectedItemId: s.selectedItemId,
-        label: clarifyLabel(decision),
+        label: clarifyLabel(decision, placeOfIds(s, [id])),
         changedIds: [id],
       };
       // A "From Projects" row: undo clears the stated triage and puts it back
@@ -2765,7 +3020,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           projects: s.projects,
           processed: s.processedThisSession,
           selectedItemId: s.selectedItemId,
-          label: DISPOSE_LABEL[disposition] ?? "Filed",
+          label:
+            disposition === "TRASH"
+              ? removalReceipt(placeOfIds(s, [id]))
+              : DISPOSE_LABEL[disposition] ?? "Filed",
           changedIds: [id],
           // D79 — DONE completes, and an open disposition reopens a closed
           // task. Only then does Undo put the server's prior status back.
@@ -2869,7 +3127,10 @@ export const useTaskStore = create<TaskState>((set, get) => ({
           projects: s.projects,
           processed: s.processedThisSession,
           selectedItemId: s.selectedItemId,
-          label: `${DISPOSE_LABEL[disposition] ?? "Filed"} ${affected} item${affected === 1 ? "" : "s"}`,
+          label:
+            disposition === "TRASH"
+              ? removalReceipt(placeOfIds(s, ids), s.items.filter((i) => set_.has(i.id)).length)
+              : `${DISPOSE_LABEL[disposition] ?? "Filed"} ${affected} item${affected === 1 ? "" : "s"}`,
           changedIds: ids,
           cascadeRevert: cascade
             ? cascade.then((done) => done.flatMap((d) => d.changes))
@@ -3621,7 +3882,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     const mine = targets.filter((t) => canPurge(t, scope)).map((t) => t.id);
     const board = targets.filter((t) => !canPurge(t, scope)).map((t) => t.id);
     flushPendingPurge(get().undoSnapshot, get().backend, scope);
-    const label = removalReceipt(mine.length, board.length);
+    const label = removalReceipt(placeOf(targets, scope), targets.length);
     // A board task that leaves the Inbox is processed, as in `bulkDispose`.
     const decided = targets.filter((t) => t.disposition === "INBOX" && !canPurge(t, scope)).length;
     set((s) => ({
@@ -4298,7 +4559,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 useTaskStore.subscribe((s, prev) => {
   const pending = s.pendingPromote;
   if (!pending || pending.sending || s.items === prev.items) return;
-  if (!s.items.some((i) => i.id === pending.id)) s.cancelPromoteFor([pending.id]);
+  const here = new Set(s.items.map((i) => i.id));
+  const gone = (pending.ids ?? [pending.id]).filter((id) => !here.has(id));
+  if (gone.length) s.cancelPromoteFor(gone);
 });
 
 // ── Derived selectors (pure; keep view logic in one place) ──────────────────
