@@ -1460,10 +1460,10 @@ With the flag on, the callback decides with `connect.reconnect_pick`:
   marked sheet. Without it, the sheet cannot say that the old organization is
   not in this account.
 
-**An open question for the owner.** D256 point 5 says that a reconnect picks
-the same organization. The row that works and a consent with several is the
-one case where the build still asks. The owner decides it on task 5243, before
-the flip.
+**The owner decided (2026-12-27, task 5243).** D256 point 5 says that a
+reconnect picks the same organization. A row that works and a consent with
+several is the one exception: the sheet asks, with the present organization
+marked.
 
 A disconnect keeps `provider_meta` of the row (`store.disconnect`), so the
 stored organization is there for the next consent. Each connect also writes a
