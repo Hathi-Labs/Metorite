@@ -73,7 +73,6 @@ import {
   type AppRequest,
   type AppRequestDecision,
   type AppRequestState,
-  type PayloadRow,
   type RequestAsker,
 } from "@/lib/appRequest";
 import { useMemberZone } from "@/lib/shell/memberZone";

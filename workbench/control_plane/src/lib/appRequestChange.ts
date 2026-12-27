@@ -197,7 +197,7 @@ const fits = (type: FieldType, value: unknown) => checkValue({ key: "value", typ
 const inYears = (year: number) => year >= 1000 && year <= 9999;
 
 /**
- * An ISO time in the zone of the member, as the screens of Studio show it, or null for any other text. The seconds show
+ * An ISO time in the zone of the browser, as the screens of Studio show it, or null for any other text. The seconds show
  * when they are not zero. A fraction of a second does not show, and an hour that comes twice at a clock change reads the
  * same. So the caller notes "each exact time".
  */

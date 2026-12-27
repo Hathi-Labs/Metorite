@@ -4290,7 +4290,7 @@ The manifest row picks one of two paths. Neither path runs a write before the me
 - For a send: each recipient with its class from `classify_addresses` (`apps/services/gateway/gateway/routes/email/automation/held_card.py:272`). A new address carries the new mark and the lookalike warning. The card also shows the subject and the text of the seal.
 - The expiry, and the buttons Approve and Decline.
 
-**The card of a Studio change reads in words** (task 6727, built 2026-12-24, no flag). It applies to a request with `source` = `studio`. A card of another source keeps its rows.
+**The card of a Studio change reads in words** (task 6727, built 2026-12-24, no flag). It applies to a request with `source` = `studio` and no `card.change`. A request with `card.change` (a CRM deal or a project task, BRAIN-8c) keeps its named rows. It has no fold and no sentence under the list. A card of another source keeps its rows too.
 
 - The card shows one row for each field and one group for each line. A label comes from the field key, never from the manifest of the app. So an author cannot rename what a member approves.
 - The order is the fields, then the file rows of the record, then the lines. A file of a line shows in the group of its line. With no group, it shows last, with its full label.
