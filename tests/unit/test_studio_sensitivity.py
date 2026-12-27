@@ -868,6 +868,42 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
         "give it to other apps."]
 
 
+def _case_of(*grants: dict[str, Any]) -> dict[str, Any]:
+    """One table with `pay`, `iban` and their `sum`. No grant: an open table."""
+    return {"objects": [{"name": "case", "fields": [
+        {"key": "name", "type": "text"}, *({"key": k, "type": "number", "sensitivity": "personal"}
+                                           for k in ("pay", "iban", "sum"))],
+        "rules": [{"name": "sum", "kind": "formula", "target": "sum", "rounding": "half_up",
+                   "expr": {"fn": "add", "args": [{"ref": "pay"}, {"ref": "iban"}]}}],
+        **({"access": [{"read": "all", **g} for g in grants]} if grants else {})}]}
+
+
+HR, SALES = {"role": "hr", "reveal": ["pay"]}, {"role": "sales"}
+PAY, IBAN = {"role": "a", "reveal": ["pay", "sum"]}, {"role": "b", "reveal": ["iban", "sum"]}
+
+
+@pytest.mark.parametrize(("live", "installed", "back", "key", "rows"), [
+    # The live version and the installed one both let `hr` read `pay`. The door still gives the older
+    # install nothing, because its grants are not the live ones.
+    ((HR, SALES), (HR,), (HR,), "revealed", [["case", "hr", "pay"]]),
+    ((HR,), (HR,), (HR,), "revealed", []),
+    # Only a member with both roles reads `sum`, of `pay` and `iban`.
+    ((PAY, IBAN, SALES), (PAY, IBAN), (PAY, IBAN), "more_roles", [["case", "sum"]]),
+    ((PAY, IBAN), (PAY, IBAN), (PAY, IBAN), "more_roles", []),
+    # The older install reads no record of its open table when the live one takes roles, so nothing closes.
+    ((HR,), (), (HR,), "closed_objects", []),
+    ((), (), (HR,), "closed_objects", ["case"]),
+])
+def test_a_restore_compares_with_what_an_older_install_reads(live, installed, back, key, rows) -> None:
+    """Task 6901. The install reads by the rule of the door (``scope_for``), and not by its own manifest.
+    Mutation: ``_opens`` takes the installed manifest itself -> red."""
+    from gateway.routes.studio.backups import _opens
+    from gateway.studio.packages_store import CopyTerms
+
+    out = _opens(_case_of(*live), [], _case_of(*back), [], [_case_of(*installed)], CopyTerms(None, (), frozenset()))
+    assert ({**out["sync"], **out})[key] == rows
+
+
 def test_the_consent_lists_a_sensitive_field() -> None:
     fields = [{"key": k, "type": "text", "sensitivity": level}
               for k, level in (("iban", "personal"), ("note", "normal"), ("free", None))]

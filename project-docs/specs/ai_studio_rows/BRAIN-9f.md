@@ -22,7 +22,7 @@ Task: 6885
 ## Limits
 
 - The restore card of the chat (STU-MCP S5) reads the same answer. It has one line for each table (task 6900).
-- `lowered` of a restore compares with the live version only, because a level is on the row and not on an install. Each other list compares with the installed versions too (task 6901).
+- `revealed` and `more_roles` of a restore compare with the installed versions too (task 6901). `lowered`, `chat_readers` and `closed_objects` need only the live version, because a member of an older install never reads more than one of the live version.
 - The words name an export also while the flag is off, as BRAIN-9d does.
 - The audit row of a restore and of a publish names `exported` and `copied` (task 6900). A publish that changes only its exports has a row too.
 
