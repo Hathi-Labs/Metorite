@@ -174,6 +174,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   const [picking, setPicking] = useState(false);
   const [pickError, setPickError] = useState<string | null>(null);
   const [pickAt, setPickAt] = useState("");
+  // True when the last press met a full list. The words come from the list itself, so they go when a photo leaves.
+  const [pickFull, setPickFull] = useState(false);
   // A pick that the member skipped or left has an older number, and its file is dropped.
   const pickRun = useRef(0);
   const picks = useRef(0);
@@ -326,6 +328,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     uploading.current = false;
     setPicking(false);
     setPickError(null);
+    setPickFull(false);
   };
 
   /** Start on another survey or page. Each load and each pick of before is out of date now. */
@@ -449,11 +452,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     // Each refusal shows at the button that asked.
     setPickAt(item);
     setPickError(null);
-    const limit = photo ? photoLimit(open.form, held.current.work) : "";
-    if (limit) {
-      setPickError(limit);
-      return;
-    }
+    const limit = photo && !!photoLimit(open.form, held.current.work);
+    setPickFull(limit);
+    if (limit) return;
     if (photo && !hasRoom(open.form, noBoxes(), held.current, author(), 1)) {
       setFull(item || "photo");
       return;
@@ -618,7 +619,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
       if (openRun.current === at) {
         setTried(null);
         setFull("");
-        setPickError(null);
+        // Another write can run while a file uploads, and the error of that file must stay.
+        if (!draft || boxOf(draft.action) === "work") setPickError(null);
         if (draft && next) setBoxes((b) => fitBoxes(clearBox(b, draft), next));
       }
       const lostFile = showAfter(next, id, at, !!draft && (boxOf(draft.action) === "work" || draft.action === "solve"));
@@ -893,7 +895,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
   );
 
   const back = open?.mode === "edit" ? open.survey : null;
-  const pickProps = { door, picking, pickError, pickAt, onPick: pickFile, onSkipPick: dropPick };
+  const pickProps = { door, picking, pickError: pickError ?? ((pickFull && survey && photoLimit(survey, boxes.work)) || null), pickAt, onPick: pickFile, onSkipPick: dropPick };
   const detailPage = open ? (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
