@@ -104,15 +104,18 @@ class Bucket:
         self.on = True
         self.objects: dict[str, tuple[bytes, datetime]] = {}
         self.during: Any = None
-        self.put_fault = self.delete_fault = False
+        #: `took_it`: the store takes the bytes, and then the put fails.
+        self.put_fault = self.delete_fault = self.took_it = False
         self.tries = 0
 
-    async def put(self, app: str, data: bytes, *, organization_id: str, **_kw: Any) -> Any:
+    async def put(self, app: str, data: bytes, *, organization_id: str, key: str,
+                  **_kw: Any) -> Any:
         assert self.on, "a put with the store off"
+        if self.put_fault and not self.took_it:
+            raise object_store.ObjectStoreError(kit.SECRET_TEXT)
+        self.objects[key] = (data, datetime.now(UTC))
         if self.put_fault:
             raise object_store.ObjectStoreError(kit.SECRET_TEXT)
-        key = object_store.new_key(app, organization_id=organization_id)
-        self.objects[key] = (data, datetime.now(UTC))
         if self.during is not None:
             await self.during()
         return SimpleNamespace(key=key)

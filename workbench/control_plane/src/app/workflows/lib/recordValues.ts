@@ -67,7 +67,7 @@ export interface ValueTriggers {
 }
 
 /** The value of the `op` filter that each event has. A trigger with both runs only when they agree. */
-const OP_OF: Record<string, string> = {
+export const OP_OF: Record<string, string> = {
   "studio.record.created": "create",
   "studio.record.updated": "update",
   "studio.record.deleted": "delete",
@@ -112,11 +112,16 @@ export function noPickerReason(t: ValueTriggers): string | null {
 
 // -- the source app ----------------------------------------------------------------
 
+/** Why a field of a record is closed to a workflow: the five tests of `Source.refused`, less the unknown key. */
+export type ClosedCause = "computed" | "sensitive" | "secret" | "unread";
+
 /** One field of the source, with the reason that a step may not take it. */
 export interface SourceField {
   key: string;
   label: string;
   spec: FieldSpec | null;
+  /** The condition of a trigger has its own words for it (`recordCondition.ts`). */
+  cause: ClosedCause | null;
   refusal: string | null;
 }
 
@@ -151,7 +156,14 @@ const computedBy = (rules: ObjectRow["rules"] | undefined, kinds: readonly strin
 const showsList = (detail: PackageDetail, object: string): boolean =>
   detail.actions.some((a) => a.uses === `object:${object}.list` || a.uses === `object:${object}.get`);
 
-/** One source, as `RecordValues._read` and `_refuse_fields` take it. */
+const STEP_REFUSAL: Record<ClosedCause, (label: string) => string> = {
+  computed: (label) => `The app computes ${label}, and a step cannot take a computed field.`,
+  sensitive: (label) => `${label} is a sensitive field. The approval card never shows it, so a step cannot take it.`,
+  secret: (label) => `The name of ${label} says that it holds a secret. The approval card never shows it, so a step cannot take it.`,
+  unread: (label) => `You may not read ${label} in the app, so a step that runs as you cannot take it.`,
+};
+
+/** One source, as `open_source` and `Source.refused` take it. */
 export function sourceView(source: ValueSource, detail: PackageDetail | null, recordWrite: RecordWrite): SourceView {
   const none = { ...source, app: detail?.name || "an app", listing: "record", fields: [] };
   if (!detail) return { ...none, problem: SOURCE_GONE };
@@ -167,12 +179,11 @@ export function sourceView(source: ValueSource, detail: PackageDetail | null, re
     fields: object.fields.map((f) => {
       const spec = specs.get(f.key) ?? null;
       const label = f.label || f.key;
-      const refusal = computed.has(f.key) ? `The app computes ${label}, and a step cannot take a computed field.`
-        : isSensitive({ sensitivity: f.sensitivity ?? undefined }) ? `${label} is a sensitive field. The approval card never shows it, so a step cannot take it.`
-        : cardHides({ key: f.key }, recordWrite.secret_names) ? `The name of ${label} says that it holds a secret. The approval card never shows it, so a step cannot take it.`
-        : unread?.includes(f.key) ? `You may not read ${label} in the app, so a step that runs as you cannot take it.`
-        : null;
-      return { key: f.key, label, spec, refusal };
+      const cause = computed.has(f.key) ? "computed"
+        : isSensitive({ sensitivity: f.sensitivity ?? undefined }) ? "sensitive"
+        : cardHides({ key: f.key }, recordWrite.secret_names) ? "secret"
+        : unread?.includes(f.key) ? "unread" : null;
+      return { key: f.key, label, spec, cause, refusal: cause && STEP_REFUSAL[cause](label) };
     }),
   };
 }
@@ -224,6 +235,20 @@ export function offeredFields(view: SourceView | null, to: FieldSpec, target: Ta
   const rules = recordWrite.values;
   if (!view || view.problem || !rules || targetProblem(target, to, recordWrite, rules)) return [];
   return view.fields.filter((f) => !f.refusal && fits(f.spec, to, rules));
+}
+
+/**
+ * Give a lost focus to the control of the field *key*. "Fixed value" can take its own list off the
+ * screen, when the next source has no field of that kind. The focus then falls to `<body>`, and a
+ * keyboard starts again at the top of the page. A focus that is somewhere else stays there.
+ */
+export function focusLostList(
+  doc: { activeElement: unknown; body: unknown; querySelector(s: string): unknown; getElementById(id: string): { focus(): void } | null },
+  key: string,
+): void {
+  if (!key || (doc.activeElement && doc.activeElement !== doc.body)) return;
+  const label = doc.querySelector(`[data-field="${key}"] label`) as { htmlFor: string } | null;
+  if (label) doc.getElementById(label.htmlFor)?.focus();
 }
 
 // -- the values that a step takes ----------------------------------------------------

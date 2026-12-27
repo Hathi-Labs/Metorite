@@ -10,7 +10,7 @@
 
 import { PackageReadError, STUDIO_OFF, StudioOff } from "@/lib/studio/realDoor";
 
-import type { TriggerSpec } from "./types";
+import { ROW_KEY, type TriggerSpec } from "./types";
 
 /** Sources the picker offers. A stored source that is not here shows as retired. */
 export const EVENT_SOURCES: { value: string; label: string }[] = [
@@ -219,13 +219,23 @@ export function eventIndexes(triggers: TriggerSpec[]): number[] {
   return out;
 }
 
+let newRows = 0;
+
 /** Add a new event trigger. It starts on the Zoho source, as the old checkbox did. */
 export function addEvent(triggers: TriggerSpec[]): TriggerSpec[] {
+  newRows += 1;
   return [
     ...triggers,
-    { kind: "event", enabled: true, config: { source: "zoho" } },
+    { [ROW_KEY]: `new-${newRows}`, kind: "event", enabled: true, config: { source: "zoho" } },
   ];
 }
+
+/**
+ * The React key of one event row. A new row has no id, and its place moves when
+ * another trigger leaves. A key from the place then gave the controls of one
+ * event the state of another one, so the form showed a value that it did not save.
+ */
+export const rowKey = (t: TriggerSpec, index: number): string => t.id ?? t[ROW_KEY] ?? `event-${index}`;
 
 /** Replace the trigger at `index`, keeping every other trigger as it is. */
 export function patchAt(
@@ -445,3 +455,20 @@ export function cleanTriggers(triggers: TriggerSpec[]): TriggerSpec[] {
     return { ...t, config };
   });
 }
+
+/**
+ * The triggers that a save sends, or nothing. The gateway replaces them as a
+ * whole, and it keeps the stored ones when the body has none. So an old tab, or
+ * another member, that changed no trigger sends none, and a condition that
+ * somebody set after this tab was opened stays.
+ */
+export const triggersToSave = (changed: boolean, triggers: TriggerSpec[]): { triggers?: TriggerSpec[] } =>
+  changed ? { triggers: cleanTriggers(triggers) } : {};
+
+/**
+ * True when a save leaves no trigger change to save. A draft save sent no
+ * triggers, and a trigger that changed while the save ran is still to save.
+ * *now* is the newest list, or null when none changed since the page opened.
+ */
+export const triggersSaved = (sentThem: boolean, sent: TriggerSpec[], now: TriggerSpec[] | null): boolean =>
+  sentThem && (now ?? sent) === sent;

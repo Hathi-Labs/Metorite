@@ -1262,6 +1262,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   server_down: "Server not answering",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
+  // BRAIN-11: a Studio record that is past its due time and waits on me.
+  record_late: "Late",
   // ORG-USAGE-4a: the totals of last week for an admin, on a Monday.
   usage_week: "Weekly usage",
 };

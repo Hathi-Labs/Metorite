@@ -398,6 +398,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # ignores an old label that a late sync read. It changes which status a
     # label of the mail client sets, so only the operator writes it.
     "EMAIL_STALE_LABEL_ORGS",
+    # email_app_master_plan.md §6.6.1, task 6680: the orgs whose label learner
+    # ignores a label change of Metorite. It changes which rules the learner
+    # teaches, so only the operator writes it.
+    "EMAIL_OWN_LABEL_ORGS",
     # Task 5636: the orgs whose mailboxes get the preset rules and Auto-run
     # ON by default. It starts automatic writes in members' mailboxes, so
     # only the operator writes it.
@@ -795,6 +799,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # chat status tools. It changes what a chat write may do, so only the owner
     # writes it.
     "STATUS_SET_GUARD_ORGS",
+    # Task 6836: STT_LIFECYCLE_ORGS makes the meetings of an org ask the Console
+    # before they spend on speech-to-text. A tenant must not switch the check
+    # off, so only the owner writes it.
+    "STT_LIFECYCLE_ORGS",
     # WS-48 N3 (D93): System 1 on the decision model. It sends chat content
     # to another sub-processor and moves spend, so only the operator writes it.
     "SYSTEM_ONE_ON_DECIDE",
