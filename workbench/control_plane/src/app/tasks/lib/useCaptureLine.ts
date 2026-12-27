@@ -99,9 +99,11 @@ export interface CaptureLineControl {
   projects: MyTasksProject[];
 }
 
-export function useCaptureLine({ text, setText }: {
+export function useCaptureLine({ text, setText, ready }: {
   text: string;
   setText: (next: string) => void;
+  /** Loads the task store, on a page that loads it late. A paste waits for it. */
+  ready?: () => Promise<unknown>;
 }): CaptureLineControl {
   const { access } = useAccess();
   const live = useTaskStore((s) => s.backend) === "live";
@@ -210,7 +212,7 @@ export function useCaptureLine({ text, setText }: {
       setPart(null);
     },
     onPaste: (e, take) => {
-      if (!live || known === false || supported === false) return;
+      if ((!live && !ready) || known === false || supported === false) return;
       const { selectionStart, selectionEnd, value } = e.currentTarget;
       const pasted = e.clipboardData.getData("text/plain");
       if (linesOf(pasted).length < 2) return;
@@ -220,11 +222,12 @@ export function useCaptureLine({ text, setText }: {
         setKnown(true);
         take(linesOf(all(pasted)));
       };
-      if (supported) return rows();
+      if (supported && live) return rows();
       // The words stay in sight while the route answers.
       const flat = all(pasted.replace(/\s*[\r\n]+\s*/g, " "));
       setText(flat);
-      void flagOn(linesOf(pasted)[0]).then((yes) => {
+      const flag = Promise.resolve(live ? undefined : ready?.()).then(() => supported ?? flagOn(linesOf(pasted)[0]));
+      void flag.catch(() => false).then((yes) => {
         // The member typed on, so the box is theirs.
         if (yes && latest.current === flat) rows();
       });

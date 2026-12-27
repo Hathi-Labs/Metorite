@@ -133,7 +133,7 @@ export default function MyDayCapture({ className = "" }: { className?: string })
 
   // PF-3 — the shared line under the box, once the server has it on.
   const boxRef = useRef<HTMLDivElement>(null);
-  const goes = useCaptureLine({ text: value, setText: setValue });
+  const goes = useCaptureLine({ text: value, setText: setValue, ready: ensureLive });
   /** PF-3b — the lines of a paste, one row for each. */
   const [pasted, setPasted] = useState<string[] | null>(null);
   /** Counts the captures, so a late answer never puts its Undo over a newer capture. */
