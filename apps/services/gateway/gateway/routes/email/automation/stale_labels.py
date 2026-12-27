@@ -623,9 +623,24 @@ _ACT_SQL = f"""
 """
 
 
+def _new_status_over(act: Any) -> bool:
+    """True when a job wrote a new status over the open *act* (:func:`carry_sql`),
+    and not a Done that it kept. The time of the act is then older."""
+    return (act.open and act.status != "DONE"
+            and act.act_at != act.classified_at)
+
+
 async def _act_of(db: Any, account_id: str, thread_id: str) -> Any:
-    return (await db.execute(text(_ACT_SQL), {
+    """The status row of the thread, for a repair. Under a new status of a job
+    (task 6905) the list holds no cleanup label. The job decides about those, and
+    a rule can have put one on since. The stored list keeps them, because the
+    verdict of a sync asks them (``shed`` in :func:`settle_stale`)."""
+    row = (await db.execute(text(_ACT_SQL), {
         "aid": account_id, "tid": thread_id})).fetchone()
+    if row is None or not _new_status_over(row):
+        return row
+    return SimpleNamespace(**{**row._mapping, "labels_before": [
+        lab for lab in row.labels_before or () if lab not in CLEANUP_CATEGORIES]})
 
 
 async def may_wear(
@@ -819,19 +834,11 @@ async def replace_each(
             await show_here(db, act, row, _low(add))
 
 
-def _new_status_over(act: Any) -> bool:
-    """True when a job wrote a new status over the open *act* (:func:`carry_sql`)
-    and not a Done that it kept. The time of the act is then older."""
-    return act.status != "DONE" and act.act_at != act.classified_at
-
-
 def _cleanup_of(act: Any) -> frozenset[str]:
     """The cleanup labels that the open *act* took off, and "Follow-up".
     ``converge`` takes them off at the mail server too, and it leaves a note of
-    them (``own_labels``). None after a job wrote a new status over the act (task
-    6905): a rule can have put such a label on a newer mail, and ``converge``
-    asks no mail when it came."""
-    if act is None or not act.open or _new_status_over(act):
+    them (``own_labels``)."""
+    if act is None or not act.open:
         return frozenset()
     return frozenset(act.labels_before or ()) & {*CLEANUP_CATEGORIES, _FOLLOW_UP}
 

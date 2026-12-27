@@ -106,7 +106,7 @@
 >
 > **Dated 2026-11-26, Mark done (task 3995, §6.6).** Built with fix rounds 3 and 4, owner approved 2026-11-27. A Done by hand stays until new inbound mail. Dark behind `EMAIL_MARK_DONE_ORGS`.
 >
-> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, MERGED (#5110, `571e736335`). What was left of it (task 6778) is BUILT, NOT MERGED, on branch `mt-e9d224c6-sweep-leftovers`, with no migration. Migrations 814, 846 and 862, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 14 (R8).
+> **Dated 2026-12-23, an act of the member outlives a sync that read the mail earlier (task 6501, §6.6).** ✅ Part 1 MERGED (#4876, `ebeb4101c5`). Part 2a, the repairs of its open cases, MERGED (#4912, `518d5feb74`). Part 2b, the sweep that sends a refused label again, MERGED (#4959, `4ce49d649d`). Its races with other work on the thread (task 6797) are repaired, MERGED (#5110, `571e736335`). What was left of it (task 6778) is MERGED (#5158, `bae9c7cd75`). A job that writes a new status over an open act (task 6905) is BUILT, NOT MERGED, on branch `mt-3cb9571e-reply-after-refused`, with no migration. Migrations 814, 846 and 862, expand only. Dark behind the new per-org flag `EMAIL_STALE_LABEL_ORGS` (default empty, off). The flag waits for part 2b and task 6797 on production. Fence: `tests/unit/test_email_mark_done_r8.py`, sections 9 to 15 (R8).
 >
 > **Dated 2026-11-26, the chat asks which draft (task 3977, §18.13).** Merged in #2878, dark behind `CHAT_DRAFT_CHOICE_ORGS`, and task 4026 closes the gaps before the flip (§18.13.2). A trash of a draft reads Drafts, and the answer names each draft that stays.
 >
@@ -768,16 +768,27 @@ The hold protects a Done by hand only, and the window of 10 minutes a move back.
 - An automated write that keeps a Done carries an open act: it moves
   `labels_pushed_at` along in the same statement. A whole act ends there. A held row
   keeps its `classified_at`, so it keeps the act.
+- **An automated write of a NEW status carries an open act too (task 6905).** 🔨 BUILT, NOT
+  MERGED. It is the reply job, a rule, the backfill, a filed thread, or "Process past
+  emails". The mail server can still show the old label, and no sync may learn it over the
+  new status. The same statement (`carry_sql`) takes the label of the new status out of
+  `labels_before`, and "Follow-up" when the thread waits for a reply. With no label left, the
+  act ends. The label learner is no such writer: it repairs the mail server itself.
+- Under such a new status, no repair takes a cleanup label off, because a rule can have put
+  one on since. The list keeps these labels for the verdict only.
+- After the label step of that job, `label_settle.push_carried` runs the sweep for the one
+  thread at once. It takes the old label off, and it closes the act when each message
+  answers. Without an open act it makes no call to the mail server.
 - `labels_act_at` (migration 862, task 6797) is the time of the act. `classified_at` is the
   time of the last write, and a write that keeps a Done moves it. A mail that came after
   the act wears no label that the act replaced, so the sweep, the learner and the local
-  repair ask this column (`act_time_sql`). It counts only while the act does, and only on a
-  Done, because no other status is kept. In each other case, and for NULL, `classified_at`
-  stands for it.
+  repair ask this column (`act_time_sql`). It counts only while the act does. In each other case,
+  and for NULL, `classified_at` stands for it. Since task 6905 it counts for each status and
+  not only for a Done, because a job can carry an act under a new status.
 - ⚠️ **Turn the flag off before a rollback to code from before migration 862.** That code can
-  write a new Done over an old one, and it leaves `labels_act_at`. Nothing stored tells that
-  act from a Done that a rule kept. The app then takes a mail between the two times for a
-  newer one, and its old label can undo the Done.
+  write a new act over an old one, and it leaves `labels_act_at`. Nothing stored tells that
+  act from one that a job carried. The app then takes a mail between the two times for a
+  newer one, and its old label can undo the act.
 - `converge` puts the label of an open act back on the local rows before it sends
   them. When another writer holds a row, it sends no label that the act replaced. It
   takes the cleanup labels of an open act off at the mail server too.
@@ -840,8 +851,22 @@ Limits that stay:
 - A whole act ends when a rule writes the status and keeps the Done. A sync that
   read the mail before the push can then still undo the Done. The other choice hides
   a label that the member set after the push.
-- An open act ends when a rule writes a status that keeps no Done. A later sync can
-  then learn the old label as the choice of the member.
+- **A job writes the status whose label the open act replaced (task 6905).** An example: a
+  Fix from Needs Reply to FYI was refused, and a rule then writes Needs Reply. That label is
+  right again, so the act ends. The old mail can still wear it, and the app shows it on the
+  new mail only. After the NEXT status, a read of the old mail can teach it. It is the case
+  "The member goes back in the app" below.
+- **A status that a job carries, until it closes (task 6905).** The member cannot set a
+  replaced label by hand on a mail from before the act, as on each open act. On a newer mail
+  it teaches, and each other label teaches on both. The job closes the act at once when the
+  mail server answers. Else it stays open for the sweep in these cases. The server refuses.
+  The job has no label step (Auto-run off, a filed thread, "Process past emails"). A writer
+  holds the rows. Or the rules took the old mail after the act, for 4 hours at most.
+- **A carried status with Auto-run off (task 6905).** The job writes no label. The sweep then
+  replaces the old label with the one of the new status, on a mail that wears an old one only.
+- **A label that a job could not take off at the mail server.** The list holds what the act
+  replaced, and not the label of the act itself. When the act put its own label on a mail
+  before the refusals, and the mail server refuses the job there too, a sync can learn it.
 - An act took a Newsletter off, and a RULE puts one on the same mail later. The member then
   takes it off in the mail client, and that teaches nothing. The local row had the
   label before the sync, so no sync saw it come back. The one place that knows is
@@ -873,8 +898,7 @@ Limits that stay:
   before that ends its own try. The status stands in both cases.
 
 **The sweep that pushes again (part 2b).** ✅ MERGED (#4959), dark. The repair of its
-races (task 6797) is MERGED (#5110), and the repair of what was left (task 6778) is BUILT,
-NOT MERGED. `automation/label_sweep.py` owns it. The loop of each
+races (task 6797) is MERGED (#5110), and so is the repair of what was left (task 6778, #5158). `automation/label_sweep.py` owns it. The loop of each
 mailbox runs it once in each cycle, after the follow-up scan.
 With the flag off it opens no session.
 
@@ -1026,10 +1050,10 @@ The cases that stay:
   open act (`open_again`, task 6778). While it stays open, no sync learns the old label, and
   the sweep takes it off. The list then holds the replaced labels only.
 
-  Five limits stay after such a repair:
-  - A new mail comes before the next sweep, and the rules write a new status. That ends the
-    open act. A sync can then learn the old label, and the new status is lost. The
-    code before task 6778 lost it too.
+  A new mail can come before the next sweep, and the rules write a new status. That status
+  carries the open act since task 6905, so no sync learns the old label.
+
+  Four limits stay after such a repair:
   - The refused act can have put its own label on a mail before the refusals began. That
     label can still be learned.
   - Until the sweep ran, the member cannot set a replaced label by hand on an older mail.

@@ -3031,7 +3031,7 @@ async def _swap_labels(
         if not repaired:
             # An old label can still be there. While this status stays open, no
             # sync learns it, and the label sweep takes it off (task 6778). A
-            # rule that writes a newer status first ends that (§6.6).
+            # job that writes a newer status first carries it on (task 6905).
             await stale_labels.open_again(account_id, SimpleNamespace(
                 thread_id=thread_id, status="", labels_before=refused[1]))
     if automated:
