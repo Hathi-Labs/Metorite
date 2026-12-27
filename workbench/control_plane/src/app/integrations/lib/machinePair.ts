@@ -157,7 +157,7 @@ function later(a: string | null, b: string | null): string | null {
 
 /**
  * The row that stands for the machine. Its id and its grant are of the BOX
- * TOKEN, so the chips and "Change access" are of that token and no other (P3).
+ * TOKEN, so the chips are of that token and no other (P2).
  */
 export function machineRow(pair: MachineRows, now: number = Date.now()): AgentConnection {
   const { agent, runner } = pair;

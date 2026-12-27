@@ -599,7 +599,7 @@ export function AgentList({
                 pair={item.pair}
                 showMember={showMember}
                 onRevoke={() => machines!.onRevoke(item.pair)}
-                onChanged={onChanged}
+                // P3: no `onChanged`, so no "Change access". The gateway refuses the id of a box.
                 onRotate={(_, now) => machines!.onRotate(item.pair, now)}
                 rotatingId={rotatingId}
                 rotateOff={!!rotatingId}

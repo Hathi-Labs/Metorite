@@ -1271,7 +1271,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
     - **Rule B, a new pair that never called.** Neither row has `same_as`, and no row names one of them. The two names pair as on the server (D6), and no third box token of the member has that name. The two rows were made within 2 minutes, both times have a zone, and the runner token has no use.
     - A name proves only the choice of the member. An editor sign-in names itself, so it never pairs.
   - **P2, one row.** The row has the name of the machine from `place.name` of the runner token, else the name that the member gave. It shows the chips of the box token, the earlier end date, and the new-address mark of either token.
-  - **P3, the access.** "Change access" changes the box token only.
+  - **P3, no change of access.** The row of a machine and its two tokens show no "Change access". The gateway refuses the id of each box token with 404, so the button would always fail. Each other row stays as it was.
   - **P4, the two tokens.** "Show the two tokens" is closed at first. It shows "Box token" and "Runner token", each with its own Revoke.
   - **P5, look again.** Before each rotate or revoke of a pair, the page reads the list and finds the pair again. When the read fails or the ids differ, it sends nothing and says so.
   - **P6, the revoke.** One confirm names the machine. It says that both tokens stop and that no agent starts there. The runner token goes first. A token that is gone already counts as done.
@@ -1286,7 +1286,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-8d-3, the list of an administrator** keeps two rows, because it has no `same_as`. With `quick_start` on, the confirm of a revoke says when another token of that member with this name stays live.
 - **FORGE-8d-3, dark.** With `FORGE_ORGS` off, the page has the same rows, words and requests as before.
 - **FORGE-8d-3, fences.** `machinePair.test.ts`, `MachinePair.test.tsx`, `BoxConnect.test.tsx` and `box.test.ts`.
-- **FORGE-8d-3, known limits.** The health reporter can hold the same runner token in its own env file, `machine-health.env`. A rotation does not change that file, so its reports stop when the old token stops. Give the reporter the new token by hand. Two rotations are two requests, so a page that closes between them leaves one token old. No real Foreman ran behind the dialog.
+- **FORGE-8d-3, known limits.** A member cannot change the access of a machine. Revoke it and set it up again with another project. A plain box row still shows "Change access", and the save fails with 404. That old fault gets its own task. The health reporter can hold the same runner token in its own env file, `machine-health.env`. A rotation does not change that file, so its reports stop when the old token stops. Give the reporter the new token by hand. Two rotations are two requests, so a page that closes between them leaves one token old. No real Foreman ran behind the dialog.
 - **FORGE-8d-3, verify.** `cd workbench/control_plane && npx vitest run src/app/integrations src/app/projects`, and with a database `uv run pytest tests/unit/test_agent_place.py tests/unit/test_agent_change_access.py -q`
 - **After it, and before FORGE-11.** FORGE-8d-2 repairs the link of `foreman` on the PATH (task 6931). FORGE-8d-3 rotates and revokes the two tokens together (task 6932).
 

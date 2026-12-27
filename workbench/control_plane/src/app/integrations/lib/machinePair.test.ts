@@ -184,7 +184,7 @@ describe("the list", () => {
   });
 });
 
-describe("the one row (P2 and P3)", () => {
+describe("the one row (P2)", () => {
   const NOW = Date.parse("2026-12-27T12:00:00Z");
   const pair = {
     agent: agentRow({ client_name: "Given", expires_at: "2027-02-01T00:00:00+00:00", last_used_at: "2026-12-27T09:00:00+00:00" }),
@@ -197,7 +197,7 @@ describe("the one row (P2 and P3)", () => {
   });
 
   it("has the id and the grant of the box token, and the earlier end date", () => {
-    // Mutation: spread the runner row. "Change access" then changes the wrong token.
+    // Mutation: spread the runner row. The chips are then of the wrong token.
     const one = machineRow(pair, NOW);
     expect(one.id).toBe("a");
     expect(one.scopes).toEqual(["projects:read", "projects:write"]);

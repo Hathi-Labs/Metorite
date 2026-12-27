@@ -72,11 +72,21 @@ describe("the one row (P2, P3, P4)", () => {
     expect(mine).toContain("Change your projects and tasks");
     expect(mine).toContain(">1 project<");
     expect(mine).not.toContain("box:runner");
-    expect(mine).toContain("Change access for Ingenuity");
     expect(mine).toContain('aria-label="Rotate both tokens of Ingenuity"');
     expect(mine).toContain('aria-label="Rotate both tokens of Ingenuity now"');
     expect(mine).toContain("Make two new tokens. The old tokens work for 24 hours at most.");
     expect(mine).toContain("Make two new tokens. The old tokens stop at once.");
+  });
+
+  it("offers no Change access on a machine or on its tokens, and each other row keeps it", () => {
+    // The gateway answers 404 for the id of a box. Mutation: give `onChanged` to the row of the pair.
+    const { mine } = page([runner, agent, row("other", { client_name: "Old VPS" })], true);
+    expect(idsIn(mine)).toEqual(["a", "other"]);
+    expect(mine).not.toContain("Change access for Ingenuity");
+    expect(mine).toContain("Change access for Old VPS");
+    expect(mine.match(/Change access for/g)).toHaveLength(1);
+    const open = renderToStaticMarkup(createElement(PairTokens, { pair: { agent, runner }, onRevoke: noop, initialOpen: true }));
+    expect(open).not.toContain("Change access");
   });
 
   it("closes the two tokens at first", () => {
@@ -335,7 +345,6 @@ describe("the wiring in AgentsView", () => {
       "row={machineRow(item.pair)}",
       "pair={item.pair}",
       "onRevoke={() => machines!.onRevoke(item.pair)}",
-      "onChanged={onChanged}",
       "onRotate={(_, now) => machines!.onRotate(item.pair, now)}",
       "rotateOff={!!rotatingId}",
       "onRevokeToken={machines!.onRevokeToken}",
