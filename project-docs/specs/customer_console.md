@@ -9751,7 +9751,8 @@ download and no vendor call, and the note stays `pending`. A later click works.
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
 button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
-`tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
+
+In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings (R8).
 `tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).
 
 ### 6A.11 The vendor feed — upstream facts, fetched instead of typed (2026-08-30)
