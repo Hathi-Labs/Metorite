@@ -352,6 +352,27 @@ each('FORGE-8d-2 a link in a folder of an agent stays out, also when it leads to
   assert.deepEqual(pathWith(p, w, bad), { kept: [], left: bad });
 });
 
+/**
+ * Whether no other user can write a real folder of this host, or what `claude`,
+ * `git` and `node` in it lead to. A hosted CI image opens /usr/local to all, and
+ * the service then rightly leaves such a folder out.
+ */
+const closedToOthers = (/** @type {string} */ d) => {
+  if (!fs.existsSync(d)) return false;
+  const all = [d, ...['claude', 'git', 'node'].map((n) => path.join(d, n)).filter((f) => fs.existsSync(f))];
+  return all.every((f) => {
+    for (const at of [path.resolve(f), fs.realpathSync(f)]) {
+      for (let x = at; ; x = path.dirname(x)) {
+        const s = fs.statSync(x);
+        if (s.mode & 0o002 && !(s.mode & 0o1000)) return false;
+        if (s.uid !== 0 && s.uid !== process.getuid?.()) return false;
+        if (x === path.dirname(x)) break;
+      }
+    }
+    return true;
+  });
+};
+
 each('FORGE-8d-2 links in safe folders stay in', (p, w) => {
   allowFolder(folder(w.root, 'project'));
   const usr = folder(w.root, 'usr', 'bin');
@@ -359,7 +380,7 @@ each('FORGE-8d-2 links in safe folders stay in', (p, w) => {
   const good = [
     linkTo('usr/bin', w.root, 'bin'), // a merged /usr
     linkTo('../Cellar/node/22.1.0', folder(w.root, 'brew', 'opt'), 'node') + '/bin', // Homebrew
-    linkTo(keg, w.root, 'far'), usr, '/usr/local/bin', '/bin', '/usr/bin',
+    linkTo(keg, w.root, 'far'), usr, ...['/usr/local/bin', '/bin', '/usr/bin'].filter(closedToOthers),
     linkTo(usr, w.root, 'project-2'), // the name only starts as the one of the allowed folder
   ].filter((d) => fs.existsSync(d));
   assert.deepEqual(pathWith(p, w, good), { kept: good, left: [] });
