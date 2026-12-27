@@ -12,8 +12,8 @@ The org is always the org of the tenant row that the landing read, or the org
 of the session of an admin. It never comes from request input (R5). The table
 holds no address, and no Console word. It grants nothing (D19.3).
 
-⚠️ Dark behind ``SEAT_WAITING_ORGS``. It acts on the landing path only, so
-``SIGNIN_LANDING_ENABLED`` must be on first. With the flag off for an org, no
+⚠️ Dark behind ``SEAT_WAITING_ORGS``. It acts on the landing path only, so it
+does nothing alone. Turn it on with ``SIGNIN_LANDING_ENABLED``, or before it. With the flag off for an org, no
 statement of this module runs for it.
 
 Fences: ``tests/unit/test_seat_waiting_r8.py`` (R8),

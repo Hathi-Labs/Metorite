@@ -3211,8 +3211,8 @@ class FlagRegistry(BaseSettings):
     # gateway writes one row that the admins of the org read. Off, that person
     # reads `AccessDenied` as before, and no row is written.
     #
-    # It acts on the landing path only, so turn `SIGNIN_LANDING_ENABLED` on
-    # first. The one reader is `acb_auth.seat_waiting.seat_waiting_allowed`,
+    # It acts on the landing path only, so it does nothing alone. Turn it on
+    # with `SIGNIN_LANDING_ENABLED`, or before it. The one reader is `acb_auth.seat_waiting.seat_waiting_allowed`,
     # and only the gateway reads it. A SIGHUP reload applies a change
     # (docs/flag_reload.md). 🔴 OWNER-ONLY on a box: it changes what a real
     # person reads at sign-in. Read the report of §4.8 before the first flip.

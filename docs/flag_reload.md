@@ -2420,8 +2420,10 @@ that the admins of the org read. No session starts. `*` lists every org, and the
 default is empty. Empty means that the person reads `AccessDenied` as before, and
 no row is written. Write the id of the tenant org, never a slug.
 
-Turn `SIGNIN_LANDING_ENABLED` on first. Without it, `SEAT_WAITING_ORGS` changes
-nothing, because the old sign-in path knows no org. The one reader is
+Turn it on together with `SIGNIN_LANDING_ENABLED`, or before it. Without the
+landing, `SEAT_WAITING_ORGS` changes nothing for a person, because the old
+sign-in path knows no org. With the landing alone, a member of a full company
+reads "Ask your admin for an invite". The one reader is
 `acb_auth.seat_waiting.seat_waiting_allowed`. A reload applies a change. The flip
 is owner-only (`work_plan.md` §6 D4): Ishaan for Aroh, the owner for Metorite.
 Read the report of `signin_and_joining.md` §4.8 first.
