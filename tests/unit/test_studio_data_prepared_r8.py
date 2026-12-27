@@ -426,6 +426,37 @@ def test_r8_a_person_restores_an_installed_app_and_an_agent_does_not(world, monk
     assert _data(world) == {world.r1: {"name": "One", "amount": 2, "double": 4}}
 
 
+def test_r8_a_restore_names_an_export_that_an_older_install_gets(world, monkeypatch) -> None:  # noqa: F811
+    """BRAIN-9f. The live version gives the field, and the org has an older version that does not.
+    The restore moves the org to the version of the backup, so the apps of its members can read the
+    field. Mutation: ``_installed`` answers no version -> red."""
+    monkeypatch.setattr(get_settings(), "studio_app_exports_orgs", world.a)
+
+    async def give(on: bool, first: bool = False) -> None:
+        def edit(d: Any) -> None:
+            if first:
+                _case(d)
+            d.pop("exports", None)
+            if on:
+                d["exports"] = [{"object": "case", "fields": ["qty"]}]
+        _ok(await _publish(world, await _draft(world, edit), None))
+
+    async def go() -> Any:
+        await give(True, first=True)
+        await _install(world, "org")
+        bid = (await _export(world))["backup_id"]
+        await give(False)
+        await _install(world, "org")
+        await give(True)
+        early = await _call(world.a, OWEN, routes.get_backup, package_id=world.pid, backup_id=bid)
+        done = _ok(await _restore(world, bid, agent=False))
+        return early["restore"]["sync"], done["sync"], done["version"]["version"]
+
+    early, done, version = _run(world, go)
+    assert early == done == {"revealed": [], "lowered": [], "chat_readers": [], "exported": [["case", "qty"]]}
+    assert _installs(world) == {"org": version}
+
+
 def test_r8_a_later_publish_takes_the_place_of_a_prepared_version(world) -> None:  # noqa: F811
     """S3f. The owner publishes the draft and not the prepared version. No press can publish that
     version any more, so the list stops to offer it. Mutation: the list gives each number -> red."""
@@ -544,10 +575,18 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
         title["sensitivity"] = "personal"
         _object(d, "invoice")["access"][0]["reveal"] = ["title"]
         other = next(o for o in d["objects"] if o["name"] != "invoice" and not o.get("access"))
-        other["access"] = [{"role": "staff", "read": "all"}]
+        # Task 6886: an open table with a field that was personal all along. Mutation: ``chat_readers`` of the
+        # stored answer, without the key -> red.
+        other["access"] = [{"role": "staff", "read": "all", "reveal": ["fee"]}]
         shut.append(other["name"])
+        chat.append([other["name"], "staff", "fee"])
+
+    def fee(d: Any) -> None:
+        next(o for o in d["objects"] if o["name"] != "invoice" and not o.get("access"))["fields"].append(
+            {"key": "fee", "type": "number", "sensitivity": "personal"})
 
     shut: list[str] = []
+    chat: list[list[str]] = []
     folds: list[int] = []
     declared = packages.store.declared_levels
 
@@ -558,6 +597,7 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
     monkeypatch.setattr(packages.store, "declared_levels", told)
 
     async def go() -> Any:
+        _ok(await _publish(world, await _draft(world, fee), None))
         await _install(world, "org")
         _level(world, "title", "personal")
         bid = (await _export(world))["backup_id"]
@@ -568,12 +608,17 @@ def test_r8_the_read_names_each_sensitive_field_that_the_press_opens(world, monk
             _ok(await _import(world, bid, sha, rows))
             _ok(await _publish(world, sha, bid))
             seen.append(_ok(await _read(world, bid)))
+        # An older gateway prepared the version, so its stored answer has no list. The read computes it.
+        assert _admin(world, "UPDATE studio_data_backups SET prepared = prepared #- '{answer,sync,chat_readers}' "
+                             "WHERE id = CAST(:b AS uuid) AND prepared #> '{answer,sync,chat_readers}' IS NOT NULL "
+                             "RETURNING 1", b=bid)
+        assert _ok(await _read(world, bid))["sync"] == seen[1]["sync"]
         _ok(await _press(world, bid, seen[1]))
         return seen
 
     quiet, opens = _run(world, go)
-    assert quiet["sync"] == {}
-    assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]]}
+    assert quiet["sync"]["chat_readers"] == []
+    assert opens["sync"] == {"revealed": [["invoice", "staff", "title"]], "chat_readers": chat} and chat
     assert quiet["closed_objects"] == [] and opens["closed_objects"] == shut and shut
     assert folds == []
 
@@ -592,7 +637,7 @@ def test_r8_the_read_names_each_field_that_other_apps_can_read_after_the_press(w
         return seen
 
     assert _run(world, go)["sync"] == {
-        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]]}
+        "exported": [["invoice", "title"]], "copied": [["invoice", "title"]], "chat_readers": []}
 
 
 def test_r8_the_read_names_the_other_app_that_the_version_reads(world, monkeypatch) -> None:  # noqa: F811

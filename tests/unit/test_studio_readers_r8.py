@@ -30,6 +30,7 @@ from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import (
     levels_over,
     rank,
+    raw_chat_opened,
     raw_levels,
     raw_more_roles,
     raw_reach,
@@ -123,15 +124,16 @@ def case(rng: random.Random) -> list[dict[str, Any]]:
 
 
 def new_for_a_set(before: dict[Any, set[str]], after: dict[Any, set[str]], stored: dict[str, dict[str, str]],
-                  ) -> set[tuple[str, str]]:
+                  chat: bool = False) -> set[tuple[str, str]]:
     """The sensitive fields that some set of roles reads at the door now and not before, when no role of the
-    set, and no member with no role, got the right alone. So no other line of the card names it."""
-    out = set()
+    set, and no member with no role, got the right alone. So no other line of the card names it. With *chat*, the
+    AI chat of a set that read the field in the app before."""
+    out, surface = set(), "chat" if chat else "app"
     for obj, levels in stored.items():
         for key in (k for k, level in levels.items() if level != "normal"):
             def got(roles: tuple[str, ...], obj: str = obj, key: str = key) -> bool:
-                return key in after[obj, roles, "app"] and key not in before.get((obj, roles, "app"), ())
-            if any(got(s) and not got(()) and not any(got((r,)) for r in s) for s in SETS):
+                return key in after[obj, roles, surface] and key not in before.get((obj, roles, surface), ())
+            if any(got(s) and (not chat or key in before.get((obj, s, "app"), ())) and not got(()) and not any(got((r,)) for r in s) for s in SETS):
                 out.add((obj, key))
     return out
 
@@ -147,7 +149,7 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
                 for obj in await store.list_objects(db, w.pkg[w.a]):
                     stored[obj.name] = {f.key: f.level for f in obj.fields}
                     for roles in SETS:
-                        for surface in ("app", "chat") if len(roles) < 2 else ("app",):
+                        for surface in ("app", "chat"):
                             who = Viewer("ana@readers.test", frozenset(roles), surface=surface)
                             view = await store._view(db, obj.id, w.pkg[w.a], who)
                             hidden = view.hidden({"who": who.email}) if view.scope.reads else set(stored[obj.name])
@@ -157,6 +159,8 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
 
     history: list[dict[str, Any]] = []
     more, hidden_by_one, exact = 0, 0, 0
+    chat_alone, chat_sets = 0, 0
+    chat_rights: set[tuple[str, str, str]] = set()
     before: dict[Any, set[str]] = {}
     rights: set[tuple[str, str, str]] = set()
     old: Any = None
@@ -164,13 +168,15 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
     for n in range(180):
         if n % 9 == 0:
             history, before, rights, old = [], {}, set(), None
+            chat_rights = set()
             # A stored level stays, so the levels only go up. A new app gives more shapes.
             with w.p.admin_engine.begin() as c:
                 c.execute(text("DELETE FROM studio_objects WHERE package_id = CAST(:p AS uuid)"), {"p": w.pkg[w.a]})
         was = objects
         objects = case(rng) if old is None or rng.random() < 0.2 else step(rng, objects)
         try:
-            said = set(_sync(w, *objects).revealed)
+            synced = _sync(w, *objects)
+            said = set(synced.revealed)
         except store.ObjectsOutOfSync:
             objects = was if old is not None else objects
             continue
@@ -204,11 +210,24 @@ def test_r8_the_readers_of_random_publishes_equal_the_door(w) -> None:  # noqa: 
         exact += told == stored
         new = {(o, r, k) for o, r, k in after - rights if (o, "*", k) not in rights}
         assert said == new, (n, objects)
+        # Task 6886. The right of the AI chat alone, against the door: a line for each one, and no other line.
+        in_chat = {(o, r, k) for o, levels in stored.items() for r in ("*", *ROLES) for k in levels
+                   if levels[k] != "normal" and k in shows[o, () if r == "*" else (r,), "chat"]}
+        assert not any(r == "*" for _, r, _ in in_chat)  # an open object gives the chat no sensitive value
+        alone = {(o, r, k) for o, r, k in in_chat - chat_rights if (o, r, k) not in new and (o, "*", k) not in new}
+        alone |= {(o, "+", k) for o, k in new_for_a_set(before, shows, stored, chat=True)}
+        assert set(raw_chat_opened(old, doc)) == alone, (n, objects)
+        if old is not None:
+            assert set(synced.chat_readers) == alone, (n, objects)
+        chat_rights = in_chat
+        chat_alone += sum(r != "+" for _, r, _ in alone)
+        chat_sets += sum(r == "+" for _, r, _ in alone)
         went, opened, before, rights, old = went + 1, opened + len(new), shows, after, doc
         computed += sum(k in ("sum", "cost", "total", "more", "price") for _, _, k in new)
     # The rounds test something. *hidden_by_one*: another role reads the field alone, and two others get it now.
     assert went > 120 and opened > 150 and computed > 80, (went, opened, computed)
     assert more > 40 and hidden_by_one > 5 and exact > went * 0.6, (more, hidden_by_one, exact, went)
+    assert chat_alone > 10 and chat_sets > 0, (chat_alone, chat_sets)
 
 
 def test_r8_a_separate_object_keeps_the_open_list_open_and_closes_the_salary(w) -> None:  # noqa: F811

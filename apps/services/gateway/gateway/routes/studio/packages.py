@@ -1005,6 +1005,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         # SHARE-2c-2: what the publish opens, by name. With nothing, the answer of before.
         **({"revealed": [list(row) for row in result.revealed]} if result.revealed else {}),
         **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
+        # Task 6886: who reads a sensitive field in the AI chat now, and read it in the app before.
+        **({"chat_readers": [list(row) for row in result.chat_readers]} if result.chat_readers else {}),
     }
 
 
@@ -1048,6 +1050,8 @@ def _sync_audit(version: int, result: objects_store.SyncResult) -> dict[str, Any
         # SHARE-2c-2: who reads a sensitive field now, as the object, the role and the field.
         **({"revealed": [".".join(row) for row in result.revealed][:MAX_AUDIT_NAMES]}
            if result.revealed else {}),
+        **({"chat_readers": [".".join(row) for row in result.chat_readers][:MAX_AUDIT_NAMES]}
+           if result.chat_readers else {}),
     }
 
 
@@ -2330,18 +2334,18 @@ async def get_layout_report(
 
 
 async def _newly_given(db: Any, user: UserContext, pid: str, before: int | None,
-                       manifest: Mapping[str, Any]) -> dict[str, Any]:
+                       version: store.PackageVersion) -> dict[str, Any]:
     """BRAIN-9d. ``exported``: each field that the publish lets other apps read, and the
     live version *before* did not. ``copied``: the same for the fields that other apps can keep
     a copy of (BRAIN-9c). With none, the answer of before, and an app with no export costs no
     read."""
+    manifest = version.manifest or {}
     if not manifest.get("exports"):
         return {}
     old = None if before is None else await store.get_version(db, user.email, pid, before)
     was = None if old is None else old.manifest
-    given = {key: await asyncio.to_thread(app_exports.newly_given, was, manifest, copy)
-             for key, copy in (("exported", False), ("copied", True))}
-    return {key: rows for key, rows in given.items() if rows}
+    history = await store.copy_history(db, pid, skip=version.version)
+    return await asyncio.to_thread(app_exports.newly_open, [was], manifest, history)
 
 
 async def _publish_draft(user: UserContext, pid: str, notes: str, expected: str | None,
@@ -2472,7 +2476,7 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
     rows = await objects_store.list_objects(db, pid)
     answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
               "sync": {**_sync_out(result), **await _newly_given(
-                  db, user, pid, live_version, version.manifest or {})},
+                  db, user, pid, live_version, version)},
               **({"created": True, **await _reach_out(db, user, pid, version.version)}
                  if reach else {})}
     if plan is not None:

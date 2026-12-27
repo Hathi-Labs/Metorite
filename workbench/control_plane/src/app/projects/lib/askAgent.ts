@@ -12,6 +12,7 @@
  */
 
 import { CLOUD_PLACE_ANCHOR, type AgentConnection } from "@/app/integrations/lib/agents";
+import { RUNNER_SCOPE } from "@/app/integrations/lib/box";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { isOpenRun, newIdempotencyKey } from "./agentRuns";
@@ -138,11 +139,21 @@ export function outcomeLine(outcomes: readonly AskOutcome[]): string {
  * A connection with `projects:read` only can find the run, but it can never
  * move it out of `queued`, so it is not offered. FORGE-W3: the rows come in
  * the server's order, and a row with `place.offer` false stays out.
+ *
+ * FORGE-8c: a machine that runs the Foreman holds a runner token, which cannot
+ * write. It takes a start order in place of the run, so it is in only when the
+ * server itself offers it. A gateway that sends no `place` never does.
  */
 export function askableConnections(
   rows: readonly AgentConnection[] | null | undefined,
 ): AgentConnection[] {
-  return offeredPlaces((rows ?? []).filter((row) => (row.scopes ?? []).includes(RUN_WRITE_SCOPE)));
+  return offeredPlaces(
+    (rows ?? []).filter(
+      ({ scopes, place }) =>
+        (scopes ?? []).includes(RUN_WRITE_SCOPE) ||
+        ((scopes ?? []).includes(RUNNER_SCOPE) && place?.offer === true),
+    ),
+  );
 }
 
 /** The instruction as the gateway gets it, or null when it is empty. */

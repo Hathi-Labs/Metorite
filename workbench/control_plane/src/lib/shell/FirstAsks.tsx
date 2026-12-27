@@ -17,7 +17,7 @@ import type { StarterCard } from "@/lib/starterPills";
 import { openAssistant, useAssistant } from "./assistant";
 import { useHasChats } from "./ChatNudge";
 import { chatFirstOn } from "./chatFlag";
-import { asksShowOnMyDay } from "./firstAsks";
+import { asksShowOnMyDay } from "./firstAsksModel";
 import { useNudgeRetiredHere, useShellPrefs } from "./shellPrefs";
 import { useFirstAsks } from "./useFirstAsks";
 import { useWelcomeOpen } from "./welcomeSteps";

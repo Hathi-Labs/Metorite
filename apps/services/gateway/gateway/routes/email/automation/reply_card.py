@@ -74,6 +74,7 @@ from gateway.routes.email.core import (
     router,
 )
 from gateway.routes.email.mailbox_access import mailbox_predicate
+from gateway.routes.email.mailbox_identity import CONSUMER_DOMAINS
 from gateway.routes.email.markdown_mail import draft_text, mail_text
 from gateway.routes.email.quoting import strip_for_reading
 from gateway.routes.email.signature import resolve_signature
@@ -172,10 +173,12 @@ REPLY_LEFT_CHECK_FAILED = ("The reply could not be checked against Drafts and Se
 #: The colleagues that the member copies on mail of this thread, or on mail
 #: to these domains: each Cc of the newest 500 Sent mails of the member's own
 #: mailboxes, where the mail is of this thread, or goes To a person at one of
-#: the domains. A Sent mail counts only when its From is the mailbox's own
-#: address (§21 fix round 1, P1-a). The caller keeps an address with two
-#: mails or more, or with one mail of this thread, and then only an ``org``
-#: one. R8: ``tests/unit/test_email_recipient_intent_r8.py``.
+#: the domains or to one of the addresses. The caller puts a person at a free
+#: mail host in ``:addresses``, because two people there are two parties (task
+#: 6903). A Sent mail counts only when its From is the mailbox's own address
+#: (§21 fix round 1, P1-a). The caller keeps an address with two mails or more,
+#: or with one mail of this thread, and then only an ``org`` one.
+#: R8: ``tests/unit/test_email_recipient_intent_r8.py``.
 USUAL_CC_SQL = """
 WITH sent AS (
     SELECT em.id, em.thread_id, em.account_id, em.to_addresses, em.cc_addresses
@@ -192,7 +195,8 @@ WITH sent AS (
      WHERE (s.thread_id = CAST(:tid AS text) AND s.account_id = CAST(:aid AS uuid))
         OR EXISTS (
             SELECT 1 FROM jsonb_array_elements(COALESCE(s.to_addresses, '[]'::jsonb)) t
-             WHERE SPLIT_PART(LOWER(t->>'email'), '@', 2) = ANY(CAST(:domains AS text[])))
+             WHERE SPLIT_PART(LOWER(t->>'email'), '@', 2) = ANY(CAST(:domains AS text[]))
+                OR LOWER(t->>'email') = ANY(CAST(:addresses AS text[])))
 )
 SELECT LOWER(c->>'email') AS addr, COUNT(DISTINCT h.id) AS n,
        BOOL_OR(COALESCE(h.in_thread, false)) AS in_thread
@@ -601,7 +605,8 @@ async def reply_card(
     # person of the mail, or the member, is never "carried". Only a genuinely
     # extra address of the draft is.
     carried = [a for a in carried if a.strip().lower() not in on_mail | own]
-    usual = await _usual_candidates(owner, mail, [*all_to, *all_cc], skip=on_mail | own)
+    usual, usual_parties = await _usual_candidates(
+        owner, mail, [*all_to, *all_cc], skip=on_mail | own)
     # §21.16: the member's own "always copy" rules of this mailbox. Each
     # colleague is an org or a sent person NOW, or it is not offered.
     rule = await _rule_candidates(owner, mail, [mail.sender, *all_to, *all_cc],
@@ -701,7 +706,7 @@ async def reply_card(
     if bcc_only:
         notices.append(BCC_ONLY_NOTICE)
     if usual_added:
-        notices.append(_usual_note(usual_added, mail))
+        notices.append(_usual_note(usual_added, usual_parties))
     draft_id, kept_draft = "", False
     # Item 9: the draft in Drafts names exactly the people that start ticked.
     start = ticked["reply_all"]
@@ -1111,27 +1116,41 @@ USUAL_MIN = 2
 
 async def _usual_candidates(
     owner: str, mail: Any, people: Sequence[str], *, skip: set[str],
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """The people that the member copies on mail of this thread, or on mail
     to the domains of *people* (item 7a): two Sent mails or more, or one of
-    this thread. The caller keeps only an ``org`` one. A fault reads as none."""
+    this thread. The caller keeps only an ``org`` one. A fault reads as none.
+
+    A person at a free mail host counts by the whole address (task 6903), so
+    mail to one person there says nothing of the next one. A host in ``mine``
+    still adds nobody.
+
+    The second list holds each party that can be the reason, for the notice: a
+    domain, or the address of a person at a free mail host."""
     from gateway.routes.email.automation.held_card import org_domains
 
     try:
         async with _tenant_session() as db:
             mine = await org_domains(db, owner)
-            domains = sorted({a.rpartition("@")[2].lower() for a in people if "@" in a}
-                             - set(mine))
+            by_host: dict[str, set[str]] = {}
+            for a in people:
+                low = a.strip().lower()
+                if "@" in low:
+                    by_host.setdefault(low.rpartition("@")[2], set()).add(low)
+            theirs = by_host.keys() - set(mine)
+            addresses = sorted(a for h in theirs & CONSUMER_DOMAINS for a in by_host[h])
+            domains = sorted(theirs - CONSUMER_DOMAINS)
             rows = (await db.execute(text(USUAL_CC_SQL), {
                 "uid": owner, "tid": getattr(mail, "thread_id", None) or "",
-                "aid": mail.account_id, "domains": domains})).fetchall()
+                "aid": mail.account_id, "domains": domains,
+                "addresses": addresses})).fetchall()
     except Exception as exc:
         _log.warning("email.reply_card_usual_failed", error=type(exc).__name__)
-        return []
+        return [], []
     out = [str(r.addr) for r in rows
            if r.addr and (int(r.n or 0) >= USUAL_MIN or bool(r.in_thread))
            and str(r.addr).lower() not in skip]
-    return sorted(out)
+    return sorted(out), [*domains, *addresses]
 
 
 async def _rule_candidates(
@@ -1149,10 +1168,19 @@ async def _rule_candidates(
         return []
 
 
-def _usual_note(added: Sequence[str], mail: Any) -> str:
-    """"Added kiran@…, veena@… — you copy them on mail to jain.ac.in"."""
-    domain = str(getattr(mail, "sender", "") or "").rpartition("@")[2]
-    where = f"on mail to {domain}" if domain else "on this thread"
+def _usual_note(added: Sequence[str], parties: Sequence[str]) -> str:
+    """"Added kiran@…, veena@… — you copy them on mail to jain.ac.in".
+
+    *parties* comes from :func:`_usual_candidates`. The words name a party only
+    when it is the one on the reply. With two, the reason can be either, so the
+    words name neither (task 6903). The sender is no source: the reason can be
+    a Cc, and the sender of a Sent mail is the member."""
+    if len(parties) == 1:
+        where = f"on mail to {parties[0]}"
+    elif parties:
+        where = "on this thread, or on mail to people of this reply"
+    else:
+        where = "on this thread"
     return f"Added {', '.join(added)}. You copy them {where}."
 
 

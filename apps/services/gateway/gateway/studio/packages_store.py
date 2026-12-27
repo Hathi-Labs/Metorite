@@ -603,6 +603,15 @@ _COPY_TERMS_SQL = (
     "AND a.format = 'manifest' AND a.status <> 'archived' AND a.paused_at IS NULL"
 )
 
+#: BRAIN-9f. The two last values of :data:`_COPY_TERMS_SQL` for one app, less the version
+#: ``:skip``, also while the app is paused.
+_COPY_HISTORY_SQL = (
+    "SELECT (SELECT jsonb_agg(DISTINCT v.manifest -> 'exports') FROM app_versions v "
+    "WHERE v.organization_id = a.organization_id AND v.app_id = a.id "
+    f"AND v.version <> :skip AND {_VERSION_WAS_LIVE}), {objects_store.HELD_LEVELS_SQL} "
+    f"FROM apps a WHERE a.organization_id = {_BOUND_ORG} AND a.id = CAST(:id AS uuid)"
+)
+
 #: The paths of the files of version ``:v`` of a package of the member, or
 #: NULL for no files (SBX-5b1, ``agent_sandbox.md`` §12.6 decision 12, G8b
 #: decision 3). A publish reads the live version, and a rollback reads its
@@ -1894,6 +1903,16 @@ async def copy_terms(db: Any, package_ids: Collection[str]) -> dict[str, CopyTer
         levels=frozenset((str(o), str(k)) for o, k in _json_list(r[3]))) for r in rows}
 
 
+async def copy_history(db: Any, package_id: str, *, skip: int = 0) -> CopyTerms:
+    """BRAIN-9f. The :class:`CopyTerms` of the app *package_id* before the version *skip*, for the
+    words that its OWNER reads (``app_exports.newly_open``). It has no live version. A paused app
+    has a history too, because the words are true when it runs again. The caller checked the owner."""
+    row = (await db.execute(text(_COPY_HISTORY_SQL), {"id": _package_id(package_id), "skip": skip})).first()
+    every, levels = (None, None) if row is None else row
+    return CopyTerms(live=None, every=tuple(_json_list(every)),
+                     levels=frozenset((str(o), str(k)) for o, k in _json_list(levels)))
+
+
 async def get_package(db: Any, member: str, package_id: str, *,
                       for_update: bool = False) -> Package | None:
     """The package *package_id* of *member*, or None. A package of another
@@ -2890,7 +2909,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     ``files`` and ``files_sha256`` of the target, so a save with
     ``based_on`` of that hash passes. A target with no files clears both
     columns. A target tool version (:func:`is_tool_version`) leaves the draft
-    files as they are. No route calls this function today. PUB-2a: a target
+    files as they are. Its one route is the restore of a backup. PUB-2a: a target
     of ``listing.json`` alone holds no code (:func:`holds_screen_files`), so
     it asks no gate, as a target with no files asks none.
 
@@ -5201,6 +5220,16 @@ async def live_version(db: Any, package_id: str) -> int | None:
     row lock of :func:`name_draft_tree`, so no publish changes it after this read."""
     return (await db.execute(text("SELECT live_version FROM apps WHERE id = CAST(:pid AS uuid)"),
                              {"pid": package_id})).scalar_one()
+
+
+async def read_tree_sha(db: Any, member: str, package_id: str) -> str | None:
+    """The ``tree_sha`` of the draft of *member*, as :func:`name_draft_tree` compares it, or None.
+    It takes no lock and it splits no folder, so a draft that a folder cannot show has one too."""
+    row = (await db.execute(text(_DRAFT_TREE_SQL), {
+        "m": _member(member), "id": _package_id(package_id)})).first()
+    if row is None:
+        return None
+    return tree_sha(manifest_hash(_json_doc(row[0])), None if row[2] is None else str(row[2]))
 
 
 async def name_draft_tree(db: Any, member: str, package_id: str, expected: str
