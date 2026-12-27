@@ -14,7 +14,7 @@
  * ⚠️ **Enter never waits (item 4).** `file()` takes the line as it stands. With
  * no answer yet, the task goes to To sort.
  */
-import { type ClipboardEvent, useEffect, useMemo, useState } from "react";
+import { type ClipboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
 import type { PickerRow } from "@/app/projects/lib/assignees";
@@ -26,6 +26,7 @@ import {
   type HeldGuess,
   type LinePerson,
   type LinePick,
+  GUESS_LIMIT_MS,
   GUESS_WAIT_MS,
   askGuess,
   isFragmentOf,
@@ -45,6 +46,21 @@ import type { MyTasksProject, TaskAttachment } from "./types";
 /** What the route said about the flag, for this page load. Null before the first answer. */
 let supported: boolean | null = null;
 
+/** Ask the route once whether the flag is on. A slow or failed answer is a no for this paste only. */
+async function flagOn(words: string): Promise<boolean> {
+  const ctl = new AbortController();
+  const limit = setTimeout(() => ctl.abort(), GUESS_LIMIT_MS);
+  try {
+    await projectsApi.guessProject(guessText(words), ctl.signal);
+    supported = true;
+  } catch (err) {
+    if (err instanceof ProjectsApiError && err.status === 404) supported = false;
+  } finally {
+    clearTimeout(limit);
+  }
+  return supported === true;
+}
+
 /** The parts of the line that open a picker. */
 export type LinePart = "project" | "person" | "day";
 
@@ -60,10 +76,11 @@ export interface CaptureLineControl {
   /** Draw the line now: it is on, and the box holds words or a pick that waits for them. */
   show: boolean;
   /**
-   * Take a paste of several lines (item 9). Answers its lines, and null for one
-   * line, for a paste that a box takes as it does today, and with the flag off.
+   * Take a paste of several lines (item 9), and give them to *take*. One line,
+   * and a paste with the flag off, stay in the box as they do today. A page that
+   * does not know the flag yet asks the route once, before it decides.
    */
-  onPaste: (e: ClipboardEvent<HTMLInputElement>) => string[] | null;
+  onPaste: (e: ClipboardEvent<HTMLInputElement>, take: (lines: string[]) => void) => void;
   line: CaptureLineState;
   open: LinePart | null;
   setOpen: (part: LinePart | null) => void;
@@ -96,6 +113,12 @@ export function useCaptureLine({ text, setText }: {
   const [part, setPart] = useState<LinePart | null>(null);
   /** Where the `#` stood when the member closed its picker, so it stays closed. */
   const [closedHash, setClosedHash] = useState(-1);
+
+  /** The words now, for an answer that comes later. */
+  const latest = useRef(text);
+  useEffect(() => {
+    latest.current = text;
+  }, [text]);
 
   const pick = pickFor(held, text);
   if (pick !== held) setPickState(pick);
@@ -186,13 +209,25 @@ export function useCaptureLine({ text, setText }: {
       else if (fragment !== null) setClosedHash(hashAt);
       setPart(null);
     },
-    onPaste: (e) => {
-      if (!on) return null;
+    onPaste: (e, take) => {
+      if (!live || known === false || supported === false) return;
       const { selectionStart, selectionEnd, value } = e.currentTarget;
       const pasted = e.clipboardData.getData("text/plain");
-      if (linesOf(pasted).length < 2) return null;
+      if (linesOf(pasted).length < 2) return;
       e.preventDefault();
-      return linesOf(value.slice(0, selectionStart ?? value.length) + pasted + value.slice(selectionEnd ?? value.length));
+      const all = (mid: string) => value.slice(0, selectionStart ?? value.length) + mid + value.slice(selectionEnd ?? value.length);
+      const rows = () => {
+        setKnown(true);
+        take(linesOf(all(pasted)));
+      };
+      if (supported) return rows();
+      // The words stay in sight while the route answers.
+      const flat = all(pasted.replace(/\s*[\r\n]+\s*/g, " "));
+      setText(flat);
+      void flagOn(linesOf(pasted)[0]).then((yes) => {
+        // The member typed on, so the box is theirs.
+        if (yes && latest.current === flat) rows();
+      });
     },
     onTab: (e) => {
       if (!on || e.key !== "Tab" || e.shiftKey || !text.trim()) return false;

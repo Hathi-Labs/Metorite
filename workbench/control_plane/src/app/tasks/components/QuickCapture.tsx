@@ -10,7 +10,7 @@ import { snoozeOptions, detectDateHint, matchWhere, browserTimeZone } from "../l
 import { CAPTURE_TRIGGERS } from "../lib/mockData";
 import { AttachmentComposer } from "./AttachmentComposer";
 import { CaptureLine } from "./CaptureLine";
-import { CaptureRows } from "./CaptureRows";
+import { CaptureRows, type RowsNow } from "./CaptureRows";
 import { useCaptureLine } from "../lib/useCaptureLine";
 import type { TaskAttachment } from "../lib/types";
 import { useVisualViewport } from "../lib/useVisualViewport";
@@ -104,8 +104,16 @@ function QuickCapturePanel() {
   const reminding = Boolean(dateIso) && dateKind === "remind";
   /** PF-3b — the lines of a paste, one row for each. */
   const [pasted, setPasted] = useState<string[] | null>(null);
+  const rowsNow = useRef<RowsNow>({ lines: [], busy: false });
 
   const switchMode = (m: "single" | "sweep") => {
+    // The rows of a paste are saved right now. A switch would show them again.
+    if (rowsNow.current.busy) return;
+    if (pasted && m === "sweep") {
+      // The lines that are not in yet go along, as the member left them.
+      setValue(rowsNow.current.lines.join("\n"));
+      setPasted(null);
+    }
     setMode(m);
     setPhase("write");
     setSplitFromSingle(false);
@@ -353,10 +361,11 @@ function QuickCapturePanel() {
                   }
                 }}
                 onPaste={(e) => {
-                  const lines = reminding ? null : goes.onPaste(e);
-                  if (!lines) return;
-                  setPasted(lines);
-                  setValue("");
+                  if (reminding) return;
+                  goes.onPaste(e, (lines) => {
+                    setPasted(lines);
+                    setValue("");
+                  });
                 }}
                 readOnly={pasted !== null}
                 autoFocus
@@ -395,6 +404,7 @@ function QuickCapturePanel() {
                 return (
                   <CaptureRows
                     lines={pasted}
+                    nowRef={rowsNow}
                     layer="top"
                     className="mt-2"
                     onFiled={(n) => setAdded((a) => a + n)}

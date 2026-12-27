@@ -11,7 +11,7 @@
  * The first 20 lines show. The others wait, and they come after the first ones
  * are in.
  */
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import type { PanelLayer } from "@/components/ui/AnchoredPanel";
 import Button from "@/components/ui/Button";
@@ -74,9 +74,17 @@ function CaptureRow({ row, n, layer, first, busy, onLine, onText, onRemove, onKe
   );
 }
 
-export function CaptureRows({ lines, layer, onClose, onFiled, className = "" }: {
+/** The lines that are not in yet, and whether a save runs, for a host that can take the rows away. */
+export interface RowsNow {
+  lines: string[];
+  busy: boolean;
+}
+
+export function CaptureRows({ lines, nowRef, layer, onClose, onFiled, className = "" }: {
   /** The lines of the paste, from `linesOf`. Read once. */
   lines: readonly string[];
+  /** Kept up to date here, and read by the host. */
+  nowRef?: RefObject<RowsNow>;
   /** `top` inside Quick Capture, which paints over a popover. */
   layer?: PanelLayer;
   /** The rows are gone: put the caret back in the box. */
@@ -94,6 +102,14 @@ export function CaptureRows({ lines, layer, onClose, onFiled, className = "" }: 
     if (line) known.current.set(key, line);
     else known.current.delete(key);
   }, []);
+
+  useEffect(() => {
+    if (!nowRef) return;
+    nowRef.current = { lines: [...rows.map((r) => r.text), ...later].filter((t) => t.trim()), busy };
+    return () => {
+      nowRef.current = { lines: [], busy: false };
+    };
+  }, [nowRef, rows, later, busy]);
 
   /** Show the next lines of the paste, or close. */
   const next = () => {

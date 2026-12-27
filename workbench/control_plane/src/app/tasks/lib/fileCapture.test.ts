@@ -216,6 +216,25 @@ describe("fileMany (item 9)", () => {
     expect(vi.mocked(apiOrganize).mock.calls.map(([id]) => id)).toEqual(["b3"]);
   });
 
+  it("the waiting toast counts only what still waits, and a delete during the send stops that one", async () => {
+    await store().fileMany([line(), line(), line()]);
+    store().cancelPromoteFor(["b1"]);
+    expect(store().pendingPromote?.filing?.waiting.title).toBe("2 tasks go to Website redesign");
+    vi.mocked(apiOrganize).mockImplementation(async (id) => {
+      useTaskStore.setState((s) => ({ items: s.items.filter((i) => i.id !== "b3") }));
+      return task({ id, projectId: "p1", disposition: "NEXT" });
+    });
+    await vi.advanceTimersByTimeAsync(PROMOTE_UNDO_MS);
+    expect(vi.mocked(apiOrganize).mock.calls.map(([id]) => id)).toEqual(["b2"]);
+    expect(store().syncFailure).toBeNull();
+  });
+
+  it("says why, when every line stays because its project needs a field", async () => {
+    vi.mocked(projectsApi.previewMove).mockResolvedValue({ required_missing: [{}] } as never);
+    expect(await store().fileMany([line({ project: OPS }), line({ project: OPS })])).toBe("kept");
+    expect(store().promoteNotice).toMatchObject({ title: "2 tasks stay in To sort", description: "Ops needs a field first." });
+  });
+
   it("a move of one task takes it out of the batch, and the rest is sent", async () => {
     await store().fileMany([line(), line()]);
     const commit = vi.fn().mockResolvedValue({ left: false, item: task({ id: "b1" }) });

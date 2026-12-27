@@ -239,12 +239,12 @@ export default function MyDayCapture({ className = "" }: { className?: string })
               if (e.shiftKey) void split();
               else void file();
             }}
-            onPaste={(e) => {
-              const lines = goes.onPaste(e);
-              if (!lines) return;
-              setPasted(lines);
-              setValue("");
-            }}
+            onPaste={(e) =>
+              goes.onPaste(e, (lines) => {
+                setPasted(lines);
+                setValue("");
+              })
+            }
             readOnly={pasted !== null}
             placeholder="Capture a task, a note or a reminder…"
             aria-label={goes.on ? "Capture on My Day" : `Capture on My Day to ${VIEW_TITLES.inbox}`}

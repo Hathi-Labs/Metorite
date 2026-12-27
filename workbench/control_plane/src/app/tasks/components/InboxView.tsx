@@ -426,12 +426,12 @@ export function InboxView({ embedded = false }: { embedded?: boolean } = {}) {
               value={value}
               onChange={(e) => onCaptureChange(e.target.value)}
               onKeyDown={onKeyDown}
-              onPaste={(e) => {
-                const lines = goes.onPaste(e);
-                if (!lines) return;
-                setPasted(lines);
-                setValue("");
-              }}
+              onPaste={(e) =>
+                goes.onPaste(e, (lines) => {
+                  setPasted(lines);
+                  setValue("");
+                })
+              }
               readOnly={pasted !== null}
               placeholder="What's on your mind? (# for a project)"
               aria-label="Capture a task"

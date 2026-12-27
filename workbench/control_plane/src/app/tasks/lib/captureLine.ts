@@ -390,11 +390,20 @@ function whereOf(lines: readonly CaptureLineState[]): string {
   return names.size === 1 ? [...names.values()][0] : `${names.size} projects`;
 }
 
+const needsWords = (needs: readonly string[]) =>
+  `${needs.join(" and ")} ${needs.length === 1 ? "needs" : "need"} a field first.`;
+
+/** The words when no line went to a project, because each project asks for a field. */
+export const keptManyWords = (n: number, needs: readonly string[]): { title: string; description: string } => ({
+  title: `${tasks(n)} ${n === 1 ? "stays" : "stay"} in ${VIEW_TITLES.inbox}`,
+  description: needsWords(needs),
+});
+
 /** The words of the toast for many lines. *left* tasks stay in To sort, and *needs* names the projects that ask for a field. */
 export function filingManyWords(lines: readonly CaptureLineState[], left: number, needs: readonly string[]): FilingWords {
   const stay = [
     left > 0 ? `${left} more ${left === 1 ? "stays" : "stay"} in ${VIEW_TITLES.inbox}.` : "",
-    needs.length ? `${needs.join(" and ")} ${needs.length === 1 ? "needs" : "need"} a field first.` : "",
+    needs.length ? needsWords(needs) : "",
   ].filter(Boolean).join(" ");
   if (lines.length === 1) return filingWords(lines[0], stay || undefined);
   return {

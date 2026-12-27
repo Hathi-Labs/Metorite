@@ -40,7 +40,7 @@ import type { InboxSource } from "./inbox";
 import { parentFactOf } from "./subtaskRows";
 import { type TaskPlace, VIEW_TITLES, removalReceipt } from "./viewTitles";
 import { type RemovalScope, canPurge, placeOf, purgeable } from "./removal";
-import { type CaptureLineState, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, manyRefused } from "./captureLine";
+import { type CaptureLineState, type FilingWords, filingBody, filingManyWords, filingRefused, filingWords, keptManyWords, manyRefused } from "./captureLine";
 import { type CaptureDestination, parseProjectToken } from "./quickAdd";
 import {
   allSelected,
@@ -1289,6 +1289,8 @@ interface TaskState {
     onCancel?: () => void;
     /** PF-3 — the words of a filing from a capture line, in place of the words of a move. */
     words?: FilingWords;
+    /** PF-3b — the words for a part of the batch, after one task left it. */
+    wordsOf?: (ids: readonly string[]) => FilingWords;
   }) => void;
   /**
    * PF-3b — save the pasted lines in ONE transaction and file them with one
@@ -1321,6 +1323,7 @@ interface TaskState {
     sending: boolean;
     /** PF-3 — a filing from a capture line. To sort hides the row while it waits. */
     filing?: FilingWords;
+    wordsOf?: (ids: readonly string[]) => FilingWords;
   } | null;
   /** The last promote's outcome, for the toast. `PromoteToast` clears it. */
   promoteNotice:
@@ -1878,7 +1881,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   promoteNotice: null,
   clearPromoteNotice: () => set({ promoteNotice: null }),
 
-  schedulePromote: ({ id, ids, projectName, commit, dropped, onCancel, words }) => {
+  schedulePromote: ({ id, ids, projectName, commit, dropped, onCancel, words, wordsOf }) => {
     // One pending promote at a time. A second one for ANOTHER task sends the
     // first now, so the member never has two Undo windows over two moves.
     // ⚠️ A second one for the SAME task replaces the first: cancel, never
@@ -1902,7 +1905,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
     const key = `tasks-promote:${id}:${++promoteSeq}`;
     pendingCancel = onCancel ?? carried;
-    set({ pendingPromote: { id, ...(ids ? { ids } : {}), projectName, key, sending: false, ...(words ? { filing: words } : {}) } });
+    set({ pendingPromote: { id, ...(ids ? { ids } : {}), projectName, key, sending: false, ...(words ? { filing: words } : {}), ...(wordsOf ? { wordsOf } : {}) } });
     pendingCommit = deferCommit(() => {
       pendingCommit = null;
       pendingCancel = null;
@@ -1954,7 +1957,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     if (left.length === all.length) return false;
     if (!left.length) return get().undoPromote();
     // PF-3b — one task leaves the batch, and the others still go.
-    set({ pendingPromote: { ...pending, id: left[0], ids: left } });
+    set({ pendingPromote: { ...pending, id: left[0], ids: left, ...(pending.wordsOf ? { filing: pending.wordsOf(left) } : {}) } });
     return true;
   },
 
@@ -2168,21 +2171,32 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       void get().loadAreas();
     }
     if (refused.n) get().reportSyncFailure(manyRefused(refused.n, made.length, refused.err));
-    if (!files.length) return "kept";
     const left = made.length - moved.length - files.length;
+    if (!files.length) {
+      // The rows named a project, and it asks for a field. Say why they stayed.
+      if (needs.length) set({ promoteNotice: { key: "tasks-lines-stay", ...keptManyWords(left, needs) } });
+      return "kept";
+    }
     const wordsFor = (some: typeof files) => filingManyWords(some.map((m) => m.line), left, needs);
     get().schedulePromote({
       id: files[0].id,
       ids: files.map((m) => m.id),
       projectName: files[0].line.project!.name,
       words: wordsFor(files),
+      wordsOf: (ids) => wordsFor(files.filter((m) => ids.includes(m.id))),
       commit: async (ids) => {
         const going = files.filter((m) => ids.includes(m.id));
+        let dropped = 0;
         const done: typeof files = [];
         let item: MyTask | null = null;
         let failure: unknown = null;
         // One after the other, so 20 tasks never hold 20 connections.
         for (const m of going) {
+          // The member deleted it while the ones before it were sent.
+          if (!get().items.some((i) => i.id === m.id)) {
+            dropped += 1;
+            continue;
+          }
           try {
             const next = await apiOrganize(m.id, filingBody(m.line)!);
             item = next;
@@ -2192,10 +2206,9 @@ export const useTaskStore = create<TaskState>((set, get) => ({
             failure ??= err;
           }
         }
-        if (done.length < going.length) {
-          get().reportSyncFailure(manyRefused(going.length - done.length, going.length, failure));
-        }
-        if (!item) throw failure;
+        const failed = going.length - dropped - done.length;
+        if (failed) get().reportSyncFailure(manyRefused(failed, going.length, failure));
+        if (!item) throw failure ?? new Error("Every task was deleted.");
         return { left: false, item, done: wordsFor(done).done };
       },
     });
