@@ -1080,11 +1080,7 @@ jobs:
   # a nightly run when another nightly run's `publish-release` passed since
   # the window of the current slot opened. That is the latest of 05:00,
   # 13:00 and 21:00 UTC that is not after now, on the day before after
-  # midnight. The gap between two windows is 1 h, and a publish can wait
-  # that long for a runner. So a publish belongs to the window in which the
-  # gate of its run ended. If not, a late publish of one slot would hold the
-  # next slot (task 6915).
-  # A plain dispatch never counts: its run name is "deploy", not
+  # midnight. A plain dispatch never counts: its run name is "deploy", not
   # "nightly". A rerun skips the check, as it skips the clock.
   # ⚠️ FAIL OPEN, on purpose. When the API gives no answer, the run ships
   # and warns. A second ship of one slot is one more apply. A lost slot
@@ -1095,7 +1091,10 @@ jobs:
   # the job's own limit, which would hold the slot.
   # ⚠️ A race is possible and benign. Two nightly runs can both pass this
   # step before either publishes. The second push of the same sha is a
-  # no-op, and `deploy-production` serialises the two deploys. Do NOT put a
+  # no-op, and `deploy-production` serialises the two deploys. A late cron
+  # can also hold a newer commit. Then production restarts twice in one
+  # slot, and it only moves forward. The later close (task 6915) makes that
+  # more likely. Do NOT put a
   # concurrency group on `publish-release` (test_deploy_pipeline.py).
   #
   # The clock runs after the R8 shards too (CIV-4b), so it is the clock after
@@ -1335,7 +1334,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # The job's own `name:`. The jobs API names a job by it.
           PUBLISH_JOB: "Publish release ref"
-          GATE_JOB: "Release gate (every check, then the window)"
         run: |
           set +e
           set -uo pipefail
@@ -1394,18 +1392,9 @@ jobs:
               # is when the publish job ended, not when its run began.
               # A job with no end time counts, as before.
               since = sys.argv[4] if len(sys.argv) > 4 else ""
-              gate = sys.argv[5] if len(sys.argv) > 5 else ""
-              jobs = [j for j in jobs if isinstance(j, dict)]
-
-              def before(j):
-                  return bool(since and j.get("completed_at") and str(j["completed_at"]) < since)
-
-              # Task 6915: the gate of the same attempt read the clock. When
-              # it ended before this window, the publish is a late one of the
-              # slot before. With no such gate, the publish counts, as before.
-              late = {j.get("run_attempt") for j in jobs if j.get("name") == gate and before(j)}
-              ok = any(j.get("name") == sys.argv[3] and j.get("conclusion") == "success"
-                       and not before(j) and j.get("run_attempt") not in late
+              ok = any(isinstance(j, dict) and j.get("name") == sys.argv[3]
+                       and j.get("conclusion") == "success"
+                       and (not since or not j.get("completed_at") or str(j["completed_at"]) >= since)
                        for j in jobs)
               sys.exit(0 if ok else 3)
           PY
@@ -1435,7 +1424,7 @@ jobs:
             # stdin from /dev/null, so no call can eat the list of runs.
             # filter=all: a publish job that passed on any attempt counts.
             if gh api "${api}/runs/${id}/jobs?filter=all&per_page=100" > "$tmp/jobs.json" < /dev/null; then
-              python3 "$tmp/once.py" shipped "$tmp/jobs.json" "$PUBLISH_JOB" "$since" "$GATE_JOB" < /dev/null
+              python3 "$tmp/once.py" shipped "$tmp/jobs.json" "$PUBLISH_JOB" "$since" < /dev/null
               rc=$?
             fi
             case "$rc" in

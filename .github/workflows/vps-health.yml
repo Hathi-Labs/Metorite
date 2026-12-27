@@ -274,6 +274,9 @@ jobs:
           # slot can still ship then: the 21:30 slot of 12-24 shipped after
           # 4 h 36 min. A publish that waits longer for a machine can still
           # get a message too early. The fence reads the hours of the windows.
+          # ⚠️ The later close has a cost: when the next slot ships before this
+          # job runs again, no old commit waits, and the lost slot sends no
+          # message. The later the close, the more often that happens.
           # A commit that was 6 h old at the slot, and still waits after the
           # slot closed, means that the slot did not ship it: the slot shipped
           # nothing, or a green/main that was hours old. A healthy slot can

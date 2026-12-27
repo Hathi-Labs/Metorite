@@ -279,7 +279,6 @@ def test_the_gate_reads_the_actions_api_for_the_dedupe(deploy: dict) -> None:
     assert once["env"]["GH_TOKEN"] == "${{ github.token }}"
     # The jobs API names a job by its `name:`. A renamed job would never match.
     assert once["env"]["PUBLISH_JOB"] == deploy["jobs"]["publish-release"]["name"]
-    assert once["env"]["GATE_JOB"] == deploy["jobs"]["release-gate"]["name"]
 
 
 def test_the_run_name_marks_a_nightly_dispatch(deploy: dict) -> None:
@@ -616,7 +615,6 @@ def _run_once(deploy: dict, tmp_path: pathlib.Path, *, now: str = "2026-11-05T22
     out, summary = tmp_path / "out", tmp_path / "summary"
     script = f"date() {{ echo {now}; }}\n" + step["run"]
     env = {**os.environ, **_REPO_ENV, "PUBLISH_JOB": step["env"]["PUBLISH_JOB"],
-           "GATE_JOB": step["env"]["GATE_JOB"],
            "GITHUB_RUN_ATTEMPT": attempt, "FAKE_DIR": str(fake),
            "FAKE_FAIL": "1" if fail else "0",
            "PATH": f"{fake / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
@@ -961,26 +959,3 @@ def test_once_holds_for_a_run_created_in_the_gap_that_published_in_the_window(
     open_, _, _, _ = _run_once(deploy, tmp_path, schedule=[_SCHEDULE_RUN], dispatch=[],
                                jobs={"401": _publish("success", "2026-11-05T21:20:00Z")})
     assert open_ == "open=false"
-
-
-@needs_bash
-@pytest.mark.parametrize(("gate", "attempts", "is_open"), [
-    # The 13:30 slot read its clock at 19:58, inside its window. Its publish
-    # waited for a runner until 21:05. It is not the release of the 21:30 slot.
-    ("2026-11-05T19:58:00Z", (1, 1), True),
-    # A gate that read its clock in this window is a release of this slot.
-    ("2026-11-05T21:01:00Z", (1, 1), False),
-    # The old gate of another attempt says nothing on this publish.
-    ("2026-11-05T19:58:00Z", (1, 2), False),
-])
-def test_a_late_publish_of_one_slot_does_not_hold_the_next(
-        deploy: dict, tmp_path: pathlib.Path, gate: str, attempts: tuple[int, int], is_open: bool) -> None:
-    """Task 6915: the gap between two windows is 1 h, and a job can wait that
-    long for a runner. Without this rule the next slot ships nothing."""
-    jobs = [{"name": deploy["jobs"]["release-gate"]["name"], "conclusion": "success",
-             "completed_at": gate, "run_attempt": attempts[0]},
-            {"name": deploy["jobs"]["publish-release"]["name"], "conclusion": "success",
-             "completed_at": "2026-11-05T21:05:00Z", "run_attempt": attempts[1]}]
-    open_, stdout, _, _ = _run_once(deploy, tmp_path, dispatch=[_NIGHTLY_RUN], jobs={"402": jobs})
-    assert open_ == f"open={'true' if is_open else 'false'}"
-    assert "::warning" not in stdout

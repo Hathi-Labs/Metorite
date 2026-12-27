@@ -215,9 +215,7 @@ a day to three. The slots are **05:30, 13:30 and 21:30 UTC** (11:00, 19:00 and
   slot, and the run shows a "Release waits for the next slot" warning.
 - **A slot ships once.** A nightly run does not publish when another nightly
   run published since the window of the current slot opened. That is the
-  latest of 05:00, 13:00 and 21:00 UTC that is not after now. A publish belongs
-  to the window in which its `release-gate` ended. So a late publish of one slot
-  does not hold the next slot.
+  latest of 05:00, 13:00 and 21:00 UTC that is not after now.
 - The box script dispatches only from 21:00 to 01:00, 05:00 to 09:00 and 13:00
   to 17:00 UTC.
 - The names stay: the input `nightly`, the step id `once` and the unit
