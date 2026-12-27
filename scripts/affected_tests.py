@@ -808,10 +808,32 @@ def r8_files(root: Path = ROOT) -> list[str]:
     return sorted(picked | _imported_gate_users(tests, shared, picked, found))
 
 
-# Each import from a test file or a test helper, wherever it stands. A match in a text or in a
-# function is harmless: it only means that `used_by` parses the file and decides.
-_FROM_TESTS = re.compile(
-    r"\bfrom\s+(tests\.unit|\.)([\w.]*)\s+import\s*(\((?:[^)#]|#[^\n]*)*\)|(?:\\\n|[^\n])*)")
+# An import statement starts a line, or it follows a `;` or a `:`.
+_IMPORT_STARTS = re.compile(r"(?:^|[;:])\s*(?=(?:from|import)\b)", re.M)
+
+
+def _imported_words(body: str) -> set[str]:
+    """Each word that can name a test file in an import of *body*, and maybe some more.
+
+    It reads from each start to the end of the statement: the line, its continued lines, and
+    the lines up to a `)` when a bracket is open. A start inside a text gives needless words,
+    and it hides no import, because the next start is read for itself."""
+    out: set[str] = set()
+    for m in _IMPORT_STARTS.finditer(body):
+        opened, at = False, m.end()
+        while at < len(body):
+            end = body.find("\n", at)
+            line = body[at : end if end >= 0 else len(body)]
+            at += len(line) + 1
+            out.update(w for w in re.findall(r"\w+", line) if w.startswith(("test_", "_")))
+            code = line.split("#", 1)[0]
+            if "(" in code or ")" in code:
+                opened = code.rfind("(") > code.rfind(")")
+            if not opened and not code.rstrip().endswith("\\"):
+                break
+    return out
+
+
 _SKIPS = re.compile(r"\bskip(?:if)?\(|\bmark\.skip")
 # A name of a test file: (path, name).
 _Name = tuple[str, str]
@@ -973,20 +995,15 @@ class _Gates:
         return bool(gates) and bool(gates.keys() & mod.uses(mod.tree)[0])
 
     def _may_import_a_gate(self, body: str) -> bool:
-        """False only when no import of *body* can bring a gate, read without a parse.
+        """False only when no import of *body* can bring a gate (task 6924).
 
-        A parse of each of 600 files took 9 s (task 6924). Any word of the import counts
-        as a name of the other file. For a whole module, each word after a dot does."""
-        if "import tests.unit." in body:
-            return True
-        for package, rest, names in _FROM_TESTS.findall(body):
-            module = rest.strip(".") if package == "." else rest.removeprefix(".")
-            if "." in module:
-                return True
-            words = set(re.findall(r"\w+", names))
-            attrs = words if module else set(re.findall(r"\.\s*(\w+)", body))
-            paths = [_test_path(module)] if module else [_test_path(w) for w in words]
-            if any(self.is_gate((p, n)) for p in paths if p in self.may_hold for n in attrs):
+        A parse of each of 600 files took 9 s. The file must import from a file that can hold
+        a gate, and it must spell the name of that gate anywhere in its text."""
+        near = {_test_path(w) for w in _imported_words(body)} & self.may_hold
+        words = set(re.findall(r"\w+", body)) if near else set()
+        for p in near:
+            mod = self.names_of(p)
+            if any(self.is_gate((p, n)) for n in words & (mod.defs.keys() | mod.names.keys())):
                 return True
         return False
 

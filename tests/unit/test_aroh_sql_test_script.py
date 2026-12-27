@@ -680,7 +680,7 @@ def test_a_stopped_r8_run_stops_its_own_shards(box, tmp_path):
         time.sleep(0.2)
         shard_pids = [int(x) for x in pids_file.read_text().split()] if pids_file.exists() else []
     if len(shard_pids) != 2:
-        p.kill()
+        p.terminate()  # The trap of the script stops a shard that did start.
         out, err = p.communicate(timeout=20)
         pytest.fail(f"{len(shard_pids)} of 2 shards started.\nstdout: {out}\nstderr: {err}")
     p.send_signal(signal.SIGTERM)

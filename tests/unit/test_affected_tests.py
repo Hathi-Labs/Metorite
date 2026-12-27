@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1263,6 +1264,19 @@ _GATED_FILE = (
     "from tests.unit.test_gated import GOOD, \\\n    pytestmark\n",
     "from tests.unit import (  # (all)\n    test_gated as g,\n)\n\npytestmark = g.pytestmark\n",
     "try:\n    from tests.unit.test_gated import pytestmark\nexcept ImportError:\n    pass\n",
+    "from tests.unit.test_gated \\\n    import pytestmark\n",
+    "from \\\n    tests.unit.test_gated import pytestmark\n",
+    "from tests.unit.test_gated import \\\n    (GOOD,\n     pytestmark)\n",
+    "import os, tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "import os, \\\n    tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "import  tests.unit.test_gated as g\n\npytestmark = g.pytestmark\n",
+    "from . test_gated import pytestmark\n",
+    "from tests.unit . test_gated import pytestmark\n",
+    "from tests.unit.test_plain import X; from tests.unit.test_gated import pytestmark\n",
+    "from tests.unit.test_plain import (X); from tests.unit import (\n    test_gated as g)\npytestmark = g.pytestmark\n",
+    "# from tests.unit.test_plain import (\nfrom tests.unit.test_gated import pytestmark\n",
+    '"""Text.\n\nfrom tests.unit.test_plain import (\n"""\nfrom tests.unit.test_gated import pytestmark\n',
+    "if True: from tests.unit.test_gated import pytestmark\n",
     # Two steps: the file between names no R8 mark.
     "from tests.unit.test_between import passed_on\n\npytestmark = [passed_on]\n",
     "from tests.unit.test_between import TestChild\n",
@@ -1315,6 +1329,14 @@ def test_r8_files_take_no_file_that_imports_no_gate(tmp_path: Path, body: str) -
     _write(root, "tests/unit/test_broken.py", "from tests.unit.test_gated import (\n")
     _write(root, "tests/unit/test_user.py", body)
     assert "tests/unit/test_user.py" not in sel.r8_files(root)
+
+
+def test_a_cut_import_does_not_hang_the_list() -> None:
+    """A bracket that never closes, with long comments after it (review of PR 5200)."""
+    body = "from tests.unit.test_x import (\n" + "    a,  # a long comment of some forty characters\n" * 5000
+    t = time.monotonic()
+    assert sel._imported_words(body) == {"test_x"}
+    assert time.monotonic() - t < 20
 
 
 def test_r8_files_parse_few_files(monkeypatch) -> None:
