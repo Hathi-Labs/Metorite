@@ -5567,6 +5567,12 @@ def _opened(sync: Any) -> dict[str, Any]:
     # Task 6886. The role read the field in the app before. Now its AI chat reads it too.
     said += [f"{'A member with more than one role' if role == _title_name(MORE) else f'Role {role}'} reads "
              f"{obj}.{key} in the AI chat now." for obj, role, key in rows("chat_readers", 3)]
+    # BRAIN-9d and BRAIN-9c. One line for each table, as the page gives them.
+    for name, does, how in (("exported", "read", ", with the access of the person who uses them."),
+                            ("copied", "keep a copy of", f". {_COPY_HOW}")):
+        found = rows(name, 2)
+        said += [f"Other apps can {does} {', '.join(k for t, k in found if t == obj)} in {obj}{how}"
+                 for obj in dict.fromkeys(t for t, _ in found)]
     return {"opened": said} if said else {}
 
 

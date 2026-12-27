@@ -860,6 +860,12 @@ def test_the_publish_answer_names_what_it_opened_only_when_it_did() -> None:
     assert _opened(out)["opened"] == [
         "Role «hr» reads «pay».«iban» in the AI chat now.",
         "A member with more than one role reads «pay».«total» in the AI chat now."]
+    # Task 6907. Mira's answer says it as the page does. Mutation: ``_opened`` reads no ``exported`` -> red.
+    gives = {"exported": [["pay", "name"], ["pay", "site"], ["odd"]], "copied": [["pay", "name"]]}
+    assert _opened(gives)["opened"] == [
+        "Other apps can read «name», «site» in «pay», with the access of the person who uses them.",
+        "Other apps can keep a copy of «name» in «pay». The owner of such an app can read the copy, and that app can "
+        "give it to other apps."]
 
 
 def test_the_consent_lists_a_sensitive_field() -> None:
