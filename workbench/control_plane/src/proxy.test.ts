@@ -10,9 +10,11 @@
  * exact path and nothing beside it. `authFailsClosed.test.ts` owns the auth
  * posture, and this file uses the same stand-in request.
  */
+import { brandFor } from "@/lib/brand";
+import { foremanInstallResponse } from "@/lib/foremanInstallFiles";
 import { FOREMAN_INSTALL_PATHS } from "@/lib/foremanInstallNames";
 import { MACHINE_HEALTH_PATHS } from "@/lib/machineHealthNames";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const posture = vi.hoisted(() => ({
   session: null as { user?: { email?: string } } | null,
@@ -293,6 +295,54 @@ describe("proxy — the machine health files (MCAP-5a, task 5122)", () => {
 });
 
 describe("proxy — the installer of the Foreman (FORGE-8b, task 6829)", () => {
+  beforeEach(() => vi.stubEnv("FORGE_INSTALL_ENABLED", "true"));
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** What a caller gets: the answer of the proxy, or the baked file when it passes. */
+  const answer = async (path: string, brand: "metorite" | "aroh") => {
+    const res = await proxy(request(path));
+    return passed(res) ? foremanInstallResponse(path.slice("/foreman/".length), brandFor(brand)) : res;
+  };
+
+  // Mutation: drop the check in `gate`, or read the variable one time at import.
+  it.each(FOREMAN_INSTALL_PATHS)("answers 404 on %s until FORGE_INSTALL_ENABLED is true, at each request", async (path) => {
+    for (const off of [undefined, "", "false", "1", "TRUE"]) {
+      vi.stubEnv("FORGE_INSTALL_ENABLED", off);
+      for (const session of [null, { user: { email: "a@example.test" } }]) {
+        posture.session = session;
+        const res = await answer(path, "metorite");
+        expect(res.status, `${off}`).toBe(404);
+        expect(await res.text()).toBe("Not found.\n");
+      }
+    }
+    vi.stubEnv("FORGE_INSTALL_ENABLED", "true");
+    expect((await answer(path, "metorite")).status).toBe(200);
+    vi.stubEnv("FORGE_INSTALL_ENABLED", undefined);
+    expect((await answer(path, "metorite")).status).toBe(404);
+  });
+
+  it.each(FOREMAN_INSTALL_PATHS)("answers 404 on %s for Aroh, with the flag on and off", async (path) => {
+    expect((await answer(path, "aroh")).status).toBe(404);
+    vi.stubEnv("FORGE_INSTALL_ENABLED", undefined);
+    expect((await answer(path, "aroh")).status).toBe(404);
+  });
+
+  // Next decodes a path before it picks a route. Mutation: compare the raw path.
+  it.each(["/foreman/install%2Esh", "/%66oreman/bundle.json", "/foreman%2Finstall.ps1", "/foreman/%zz", "/foreman"])(
+    "answers 404 with the flag off on %s, also for a member",
+    async (path) => {
+      vi.stubEnv("FORGE_INSTALL_ENABLED", undefined);
+      posture.session = { user: { email: "a@example.test" } };
+      expect((await proxy(request(path))).status).toBe(404);
+    },
+  );
+
+  it("changes no other path while the flag is off", async () => {
+    vi.stubEnv("FORGE_INSTALL_ENABLED", undefined);
+    expect(passed(await proxy(request("/connect-box.sh")))).toBe(true);
+    expect((await proxy(request("/foremanx"))).status).toBe(307);
+  });
+
   it("opens three paths and no more", () => {
     expect(FOREMAN_INSTALL_PATHS).toEqual(["/foreman/install.sh", "/foreman/install.ps1", "/foreman/bundle.json"]);
   });

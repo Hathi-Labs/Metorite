@@ -940,13 +940,13 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | FORGE-7 (5960, and 7c is task 6745) | The Foreman talks to Metorite: the loop, the journal, the stop, its own checks | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-1, FORGE-4, FORGE-5 | **Task 1924 (SW-78)** |
 | FORGE-8 (5961) | Connect a machine, in the four slices below. They end in the demo of rung 2: the editor is closed, the owner presses "Ask an agent" on the phone, and an agent starts on the PC | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7, FORGE-4 (task 5957): the door `POST /foreman/sync` and the 401 code `revoked` | none |
 | FORGE-8a (6828) | The start at sign-in: `foreman service install`, `uninstall` and `status`. MERGED (#5156, `6d044f99`) | 2 | HIGH | AGENT-SAFE | none: a person runs it | FORGE-7 | none |
-| FORGE-8b (6829) | A served installer for each system, and the command that removes all. BUILT on branch `forge8b-install`, not merged | 2 | HIGH | AGENT-SAFE | none: the files are public repo code, and FORGE-8d shows the command | FORGE-8a | none |
+| FORGE-8b (6829) | A served installer for each system, and the command that removes all. BUILT on branch `forge8b-install`, not merged | 2 | HIGH | AGENT-SAFE | `FORGE_INSTALL_ENABLED`, on the workbench | FORGE-8a | none |
 | FORGE-8c (6830) | A machine that runs the Foreman is a place in "Ask an agent" (§11.4). MERGED (#5173, `e699d429`) | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-4 | none |
 | FORGE-8d (6831) | The dialog "Run agents on this machine", with the two tokens, the project pin, the commands and "Connected" | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-8b, FORGE-8c | none |
 | FORGE-9 (5962) | "Ask an agent" starts the agent, and the one line on the task, on a desk and on a phone | 2 | STANDARD | AGENT-SAFE | `FORGE_ORGS` | FORGE-3 | none |
 | FORGE-10 (5963) | Recover the jobs of a machine after a restart: 10a is the server, and 10b is the screens | 2 | HIGH | AGENT-SAFE | `FORGE_ORGS` | FORGE-7 | **Task 1925 (SW-79)** |
 | FORGE-9c (6109) | A start with `new_run` never answers a question: `new_run` on `/agent-runs`, and the chat sends it (§4.5, §11.5 C7) | 2 | HIGH | AGENT-SAFE | none | FORGE-3 | none |
-| FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, two tokens, and the Foreman on one PC. Task 6109 and the follow-up of FORGE-9a that makes the dialog send `new_run` must merge before this flip | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10, FORGE-8c (task 6830), FORGE-9c | none |
+| FORGE-11 (5964) | Flip: `FORGE_ORGS` and `AGENT_BOX_HEALTH_ORGS` for HathiLabs, `FORGE_INSTALL_ENABLED` on the workbench (FORGE-8b), two tokens, and the Foreman on one PC. Task 6109 and the follow-up of FORGE-9a that makes the dialog send `new_run` must merge before this flip | 2 | LOW | OWNER-GATE | `FORGE_ORGS` | FORGE-3 to FORGE-10, FORGE-8c (task 6830), FORGE-9c | none |
 | FORGE-D2 (5955) | Demo of rung 2. The short way is enough for it | 2 | LOW | AGENT-SAFE | none | FORGE-W1, FORGE-W2, FORGE-D1 | none |
 | STEER-1 (6526) | Report how to reach a live session, and start Foreman jobs with Remote Control (§11.9) | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_STEER_ORGS` | FORGE-W2 | none |
 | STEER-2 (6527) | One "Open session" button on the run row, and one box that messages the live agent (§11.9) | 2 | STANDARD | AGENT-SAFE | `FORGE_STEER_ORGS` | STEER-1 | none |
@@ -1225,7 +1225,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - Linux and macOS: `bash <(curl -fsSL https://app.metorite.com/foreman/install.sh)`
   - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
   - To remove all of it: `foreman uninstall`
-- **FORGE-8b, no flag.** The three files hold public repo code of this build, with no member data. `next build` writes each one, so no request reaches a flag of an organization. No screen names the command before FORGE-8d, and that dialog is behind `FORGE_ORGS`.
+- **FORGE-8b, the flag.** `FORGE_INSTALL_ENABLED=true` on the workbench opens the three paths. It is off by default, and then each path answers 404. `next build` bakes the files, so `proxy.ts` reads the flag at each request. A flip needs a restart and no rebuild. It is one flag for the deployment, because a terminal has no session and so no organization. The dialog of FORGE-8d stays behind `FORGE_ORGS`.
 - **FORGE-8b, done when.** The tests are in `foreman/test/setup.test.mjs`, `test_foreman_install_served.py` and `foremanInstallFiles.test.ts`.
   - **A1, the files.** The build makes them from `apps/connectors/foreman`. `proxy.ts` opens three exact paths, and no folder and no pattern.
   - **A2, the download.** The installer checks the sha256 of the program and stops when it differs. An installer that arrives in part runs nothing.
@@ -1235,6 +1235,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **A6, the removal.** `foreman uninstall` removes the service, the entries of `foreman app install`, both tokens and the program. The copies of projects, the settings and the records of jobs stay. It refuses while an agent works.
   - **A7, the brand.** A brand gets the files only when its MCP address is the one in the program. So the Aroh host answers 404. The name of the program for Aroh waits for the owner (Q1).
   - **A8, the person.** The installer and the removal refuse root, an administrator and a coding agent.
+  - **A9, dark.** With the flag off, each path answers 404, also for a member and in another encoding of the path. Fence: `proxy.test.ts`.
 - **FORGE-8b, the place.** The program is in `~/.local/share/metorite-foreman/app`, or in `%LOCALAPPDATA%\MetoriteForeman\app` on Windows. No agent may work there. The same command installs a newer version, and it can keep the sign-in.
 - **FORGE-8b, the editor.** The Foreman writes no entry in the configuration of an editor. Each job gets its own MCP file. The entry of `/connect-box.sh` belongs to the member, so the removal does not touch it.
 - **FORGE-8b, known limits.** No real Windows and no real macOS ran it. A deploy between the two downloads gives a sha256 that differs, and then the person runs the command again.
@@ -2134,4 +2135,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-24. FORGE-10a (task 5963): §14.2 holds the criteria C1 to C8 of the recover step, the server half. FORGE-7c reads merged, and FORGE-20 owns the end of a dead order in FORGE-12.
 - 2026-12-25. FORGE-8a (task 6828): `foreman service` starts the watcher at sign-in. FORGE-8 has four slices, and §14.2 holds the criteria S1 to S10. §11.4 names the missing place of a machine with a Foreman.
 - 2026-12-26. FORGE-8c (task 6830): a machine that runs the Foreman is one place in "Ask an agent" (§11.4).
-- 2026-12-27. FORGE-8b (task 6829): one command installs the Foreman, and `foreman uninstall` removes it. §14.2 holds the criteria A1 to A8. S6 now says that Windows has no check of folders that another user can write.
+- 2026-12-27. FORGE-8b (task 6829): one command installs the Foreman, and `foreman uninstall` removes it. §14.2 holds the criteria A1 to A9. It is dark behind `FORGE_INSTALL_ENABLED`. S6 now says that Windows has no check of folders that another user can write.
