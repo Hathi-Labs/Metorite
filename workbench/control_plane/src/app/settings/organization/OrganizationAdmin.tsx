@@ -984,9 +984,14 @@ function MemberRow({
           }
         >
           {/* "never signed in" is not true of a person who waits. */}
-          {waitsForSeat
-            ? `waits for a seat${waitsSince ? ` since ${when(waitsSince)}` : ""}`
-            : STATUS_LABELS[member.status]}
+          {waitsForSeat ? "waits for a seat" : STATUS_LABELS[member.status]}
+          {/* Its own line: on one line it pushes the name out of a phone row. */}
+          {waitsForSeat && waitsSince ? (
+            <>
+              {" "}
+              <span className="block text-[10px] text-muted-foreground">since {when(waitsSince)}</span>
+            </>
+          ) : null}
         </span>
       </div>
 
