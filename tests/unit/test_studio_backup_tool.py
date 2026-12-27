@@ -380,11 +380,20 @@ async def test_a_prepared_version_names_the_ai_chat_and_what_other_apps_can_read
                                   "exported": [["visit", "title"]], "copied": [["visit", "site"]]})
     said = _block((await _call("prepared"))["prepared"])
     for words in ("The role «hr» will read the field «bonus» in «Pay» («wage») in the AI chat too.",
-                  "Other apps can read the field «title» in «Visits» («visit»), with the access of the person",
-                  "Other apps can keep a copy of the field «site» in «Visits» («visit»)."):
+                  "Other apps can read «title» in «Visits» («visit»), with the access of the person",
+                  "Other apps can keep a copy of «site» in «Visits» («visit»)."):
         assert words in said, words
     gw.prepared = _prepared(sync={"revealed": [], "lowered": [], "exported": [["visit"]]})
     assert (await _call("prepared"))["ok"] is False
+
+
+async def test_a_card_holds_the_export_of_a_whole_table(gw, card) -> None:
+    """Task 6900. A table can hold 60 fields, and a card cuts no line. Mutation: a line for each field -> red."""
+    rows = [["visit", f"field_{i:02}"] for i in range(60)]
+    gw.answers = [(200, DONE)]
+    gw.opens |= {"sync": {"revealed": [], "lowered": [], "exported": rows, "copied": rows}}
+    assert (await _call("restore"))["ok"] is True
+    assert card.shown[0]["context"].count("«field_59»") == 2
 
 
 @pytest.mark.parametrize(("rows", "words"), [
@@ -412,12 +421,17 @@ def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
     """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
     key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""
     from gateway.routes.studio import backups
+    from gateway.studio import app_exports
+
     asked = set(re.findall(r'sync\.get\("(\w+)"', inspect.getsource(st._bkp_change)))
-    source = inspect.getsource(backups)
-    [kept] = re.findall(r'if k in \(([^)]*)\)', source)
-    given = set(re.findall(r'"(\w+)"', kept)) | {"chat_readers"}
-    assert {"revealed", "lowered", "exported"} <= given and '"chat_readers": ' in source
-    assert given == asked
+    # What other apps get comes from ``newly_open``, so its keys count for the restore.
+    [given] = re.findall(r"said = \{(.*)\}", inspect.getsource(app_exports.newly_open))
+    # The restore and the prepared version each build their own ``sync``: read the whole of both.
+    for door, end, more in ((backups._opens, '"more_roles"', set(re.findall(r'"(\w+)":', given))),
+                            (backups.read_prepared, '"closed_objects"', set())):
+        [block] = re.findall(r'"sync": \{(.*?)' + end, inspect.getsource(door), re.DOTALL)
+        assert set(re.findall(r'"(\w+)"', block)) - {"answer", "sync"} | more == asked, door.__name__
+    assert "app_exports.newly_open(" in inspect.getsource(backups._opens)
 
 
 @pytest.mark.parametrize(("over", "words"), [

@@ -153,6 +153,39 @@ describe("a rotation", () => {
   });
 });
 
+describe("a caller with its own sign (FORGE-8d-1)", () => {
+  const isSeen = (r: AgentConnection) => r.place?.offer === true && r.place.starts === "now";
+  const place = { name: "x", detail: null, starts: "now", starts_text: "", offer: true, order: 0 };
+
+  it("a stamp that moves is no proof, and only the sign ends the poll", async () => {
+    // Mutation: read the stamp too when `isSeen` is there.
+    const fetchRows = answers(
+      [row()],
+      [row({ last_used_at: T0, place: { ...place, offer: false } })],
+      [row({ last_used_at: T1, place: { ...place, offer: false } })],
+      [row({ last_used_at: T1, place: { ...place, starts: "offline" } })],
+      [row({ id: "another", place }), row({ last_used_at: T1 })],
+      [row({ last_used_at: T1, place })],
+    );
+    const { states } = start(fetchRows, { isSeen });
+    await tick(4 * BOX_SEEN_EVERY_MS);
+    expect(fetchRows).toHaveBeenCalledTimes(5);
+    expect(states).toEqual([]);
+    await tick(BOX_SEEN_EVERY_MS);
+    expect(states).toEqual(["connected"]);
+  });
+
+  it("stop() ends it, and the ten minutes hold", async () => {
+    const { stop } = start(answers([row()]), { isSeen });
+    await tick(0);
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+    const { states } = start(answers([row({ last_used_at: T1 })]), { isSeen });
+    await tick(BOX_SEEN_GIVE_UP_MS);
+    expect(states).toEqual(["timeout"]);
+  });
+});
+
 describe("stampMoved", () => {
   it("compares two server stamps, never the clock of the browser", () => {
     expect(stampMoved(null, null)).toBe(false);
