@@ -143,9 +143,13 @@ def test_only_the_member_doors_read_the_alias() -> None:
         body = src[src.index(f"async def {door}("):]
         body = body[: body.index("\n@router.", 1) if "\n@router." in body else len(body)]
         assert "_member_door_org_id(slug)" in body, door
-    for door in ("purge_organization", "rename_organization", "_form_org"):
+    # SGN-8: the provision door REFUSES an aliased slug, and never follows it.
+    # A create through an alias would write a company under a second name.
+    assert "if slug in _operator_org_aliases():" in src
+    for door in ("purge_organization", "rename_organization", "_form_org",
+                 "provision_company", "_existing_org_of", "_create_company"):
         body = src[src.index(f"def {door}("):]
-        body = body[: body.index("\n@router.", 1)]
+        body = body[: body.index("\n@router.", 1)] if "\n@router." in body[1:] else body
         assert "_member_door_org_id" not in body, door
 
 

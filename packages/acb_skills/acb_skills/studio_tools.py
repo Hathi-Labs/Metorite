@@ -5567,6 +5567,12 @@ def _opened(sync: Any) -> dict[str, Any]:
     # Task 6886. The role read the field in the app before. Now its AI chat reads it too.
     said += [f"{'A member with more than one role' if role == _title_name(MORE) else f'Role {role}'} reads "
              f"{obj}.{key} in the AI chat now." for obj, role, key in rows("chat_readers", 3)]
+    # BRAIN-9d and BRAIN-9c. One line for each table, as the page gives them.
+    for name, does, how in (("exported", "read", ", with the access of the person who uses them."),
+                            ("copied", "keep a copy of", f". {_COPY_HOW}")):
+        found = rows(name, 2)
+        said += [f"Other apps can {does} {', '.join(k for t, k in found if t == obj)} in {obj}{how}"
+                 for obj in dict.fromkeys(t for t, _ in found)]
     return {"opened": said} if said else {}
 
 
@@ -16018,10 +16024,13 @@ def _bkp_change(raw: Any, *, done: bool = False) -> list[str] | None:
     out += [f"A member with more than one role {reads} {field(table, key)}." for table, key in parts[2]]
     out += [("A member with more than one role" if role == MORE else f"The role {_shown(_clip(role, 60))}")
             + f" {reads} {field(table, key)} in the AI chat too." for table, role, key in parts[3]]
-    # BRAIN-9d and BRAIN-9c. A prepared version and a restore name them (BRAIN-9f).
-    out += [f"Other apps can read {field(table, key)}, with the access of the person who uses them."
-            for table, key in parts[4]]
-    out += [f"Other apps can keep a copy of {field(table, key)}. {_COPY_HOW}" for table, key in parts[5]]
+    # BRAIN-9d and BRAIN-9c. A prepared version and a restore name them (BRAIN-9f). One line for
+    # each table, as the page gives them, because a card holds no line for each of 60 fields.
+    for rows, does, how in ((parts[4], "read", ", with the access of the person who uses them."),
+                            (parts[5], "keep a copy of", f". {_COPY_HOW}")):
+        for table in dict.fromkeys(t for t, _ in rows):
+            keys = ", ".join(_shown(_clip(k, 60)) for t, k in rows if t == table)
+            out.append(f"Other apps can {does} {keys} in {named(table)}{how}")
     out += [_bkp_blocked(named(table), [r[1:] for r in parts[6] if r[0] == table])
             for table in dict.fromkeys(r[0] for r in parts[6])]
     return out + [f"{named(t)} {closes}: a person with no role for it no longer sees its records."
