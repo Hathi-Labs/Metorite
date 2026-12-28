@@ -653,7 +653,7 @@ def test_once_ships_when_no_nightly_run_shipped(deploy: dict, tmp_path: pathlib.
     assert open_ == "open=true"
     assert "::warning" not in stdout and not summary
     # It reads the window of this slot, and never its own run.
-    assert any("created=>=2026-11-05T18:00:00Z" in c for c in calls)
+    assert any("created=>=2026-11-05T20:00:00Z" in c for c in calls)
     assert not any("/runs/500/" in c for c in calls)
 
 
@@ -744,10 +744,12 @@ def test_once_looks_back_to_the_window_open_of_this_slot(deploy: dict, tmp_path:
     _, _, _, calls = _run_once(deploy, tmp_path, now=now)
     runs = [c for c in calls if "/workflows/deploy.yml/runs?" in c]
     assert len(runs) == 2, "one list for the schedule, one for the dispatch"
-    # The list starts 3 h before the window opens (the gap), so a cron that
-    # GitHub started in the gap and that published inside the window shows.
+    # The list starts 1 h before the window opens, at the close of the window
+    # before it. So a cron that GitHub started in the gap and that published
+    # inside the window shows. A run of the slot before must not show: its
+    # late publish would make this slot stand down.
     import datetime as _dt
-    start = (_dt.datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ") - _dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = (_dt.datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ") - _dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert all(f"created=>={start}&" in c for c in runs), runs
 
 
