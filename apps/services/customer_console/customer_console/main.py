@@ -2171,7 +2171,8 @@ class _PasskeySigninRoute(APIRoute):
     parameter. Here that is an address, a code or a flow id.
 
     A stranger can call it, so it reads at most :data:`SIGNIN_BODY_BYTES`. A
-    longer body, and a body that no parser takes, get the same 422.
+    longer body, and a body that no parser takes, get the same 422. A declared
+    length over the default of ``body_limit`` gets its 413 first, on or off.
     """
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:

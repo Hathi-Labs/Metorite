@@ -69,6 +69,8 @@ class _Call:
         return {"type": "http.request", "body": b"x" * part, "more_body": self.left > 0}
 
     async def send(self, message):
+        if not self.sent:
+            self.read = self.taken  # What came after the answer began is dropped.
         self.sent.append(message)
 
     def run(self, app=console.app) -> _Call:
@@ -112,13 +114,30 @@ class TestTheLayer:
     @pytest.mark.parametrize("declared", [DEFAULT_BYTES + 1, int("9" * 30)])
     def test_a_declared_length_over_the_limit_is_refused_unread(self, declared):
         call = _Call("/x", 10, declared=declared).run(BodyLimit(_reads_all))
-        assert (call.status, call.taken) == (413, 0)
+        assert (call.status, call.read) == (413, 0)
 
     @pytest.mark.parametrize("declared", [0, 5])
     def test_a_false_small_length_meets_the_count(self, declared):
         call = _Call("/x", 50 * DEFAULT_BYTES, declared=declared).run(BodyLimit(_reads_all))
         assert call.status == 413
-        assert call.taken <= DEFAULT_BYTES + CHUNK
+        assert call.read <= DEFAULT_BYTES + CHUNK
+
+    def test_a_refusal_drops_a_fixed_number_of_bytes(self):
+        call = _Call("/x", 4 * body_limit.DRAIN_BYTES).run(BodyLimit(_reads_all))
+        assert (call.status, call.body) == (413, body_limit.REFUSAL)
+        assert call.taken - call.read <= body_limit.DRAIN_BYTES + CHUNK
+
+    def test_a_refusal_does_not_wait_for_a_silent_caller(self, monkeypatch):
+        monkeypatch.setattr(body_limit, "DRAIN_SECONDS", 0.2)
+
+        class _Silent(_Call):
+            async def receive(self):
+                await asyncio.sleep(3600)
+
+        call = _Silent("/x", 1, declared=2 * DEFAULT_BYTES)
+        start = time.monotonic()
+        assert call.run(BodyLimit(_reads_all)).body == body_limit.REFUSAL
+        assert time.monotonic() - start < 5
 
     def test_an_app_that_answers_a_cut_off_body_is_replaced(self):
         async def app(scope, receive, send):
@@ -154,14 +173,14 @@ class TestEachRoute:
         """The fence. It needs no list of the routes, so a new route is in it."""
         limit = limit_for(path)
         call = _Call(path, limit + 20 * CHUNK, method=method).run()
-        assert call.taken <= limit + CHUNK, f"{method} {path} read {call.taken} bytes"
+        assert call.read <= limit + CHUNK, f"{method} {path} read {call.read} bytes"
         # A route with no body answers for itself, and it reads nothing.
-        assert call.status == 413 or call.taken == 0
+        assert call.status == 413 or call.read == 0
 
     @pytest.mark.parametrize(("path", "method"), ROUTES)
     def test_a_declared_length_over_the_limit_never_reaches_a_route(self, path, method):
         call = _Call(path, CHUNK, method=method, declared=limit_for(path) + 1).run()
-        assert (call.status, call.taken) == (413, 0)
+        assert (call.status, call.read) == (413, 0)
 
     def test_the_list_names_only_routes_that_exist(self):
         assert set(LARGER) <= {path for path, _ in ROUTES}
@@ -243,8 +262,8 @@ def _post(port: int, path: str, size: int, *, chunked=False, head=b"", tail=b"",
 
 #: One route with no sign-in, one of the staff and one of a customer.
 DOORS = ["/operators/session", "/operators/elevate", "/v1/images/generations"]
-MUCH = 64 * 1024 * 1024
-#: What the sockets of both sides can hold on top of the limit.
+MUCH = 192 * 1024 * 1024
+#: What the sockets of both sides can hold on top of the limits.
 IN_FLIGHT = 16 * 1024 * 1024
 
 
@@ -256,12 +275,35 @@ class TestARealServer:
         assert status in (413, 0)
         if status:
             assert json.loads(body) == json.loads(body_limit.REFUSAL)
-        assert sent <= limit_for(path) + IN_FLIGHT
+        assert sent <= limit_for(path) + body_limit.DRAIN_BYTES + IN_FLIGHT
 
     @pytest.mark.parametrize("path", DOORS)
     def test_a_body_a_little_over_gets_the_answer(self, port, path):
         status, _, body = _post(port, path, limit_for(path) + 1)
         assert (status, body) == (413, body_limit.REFUSAL)
+
+    async def test_the_gateway_gets_the_413_and_not_an_outage(self, port, monkeypatch):
+        """It sends the whole body, then reads. A reset looks like a dead Router."""
+        from acb_auth import console_resolve
+        from acb_common import get_settings
+
+        monkeypatch.setenv("CUSTOMER_CONSOLE_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("CUSTOMER_CONSOLE_ORG_KEY", "wrong")
+        get_settings.cache_clear()
+        try:
+            chat = {"messages": [{"role": "user", "content": "x" * (33 * 1024 * 1024)}]}
+            picture = {"prompt": "x" * (2 * DEFAULT_BYTES)}
+            for _ in range(3):
+                status, body = await console_resolve.chat_completion_on_console(chat)
+                assert (status, body) == (413, json.loads(body_limit.REFUSAL))
+                status, _ = await console_resolve.images_on_console(picture)
+                assert status == 413
+            with pytest.raises(console_resolve.ConsoleRouterVerdict) as verdict:
+                async for _ in console_resolve.stream_completion_on_console(chat):
+                    pass
+            assert verdict.value.status == 413
+        finally:
+            get_settings.cache_clear()
 
     @pytest.mark.parametrize("path", [*DOORS, "/v1/chat/completions", "/v1/embeddings"])
     def test_a_body_of_the_largest_size_reaches_the_route(self, port, path):

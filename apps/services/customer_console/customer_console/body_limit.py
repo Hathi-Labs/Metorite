@@ -9,12 +9,17 @@ One default holds for each path. A route that needs more is in :data:`LARGER`,
 by its exact path, with its reason. The path alone decides, and no caller can
 choose its own limit.
 
+This bounds the bytes of one body. It does not bound what a parser makes of them
+(JSON of empty lists can take 25 times its size), or how many bodies come at the
+same time.
+
 Fence: ``tests/unit/test_customer_console_body_limit.py``. It walks the route
 table of the running app.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping
 
@@ -33,7 +38,7 @@ LARGER: Mapping[str, int] = {
     # makes them 16 MiB. The rest is for a long conversation and its tools.
     "/v1/chat/completions": 32 * _MIB,
     # 128 texts of 32,000 characters (`_MAX_EMBED_INPUTS`). JSON can use 6 bytes
-    # for one character, which gives 24 MiB.
+    # for one character, which gives 24 MiB. Our callers send UTF-8, at most 4.
     "/v1/embeddings": 32 * _MIB,
     # 16 questions and one state, each up to 128,000 characters (`decide.py`).
     # With 6 bytes for one character that is 13 MiB.
@@ -46,6 +51,12 @@ LARGER: Mapping[str, int] = {
     # The picture of 4 MiB (`_TRY_IMAGE_BYTES`) and the form around it.
     "/catalog/vision/try": 5 * _MIB,
 }
+
+#: What a refusal still reads and drops, so that the caller gets the answer. A
+#: socket that closes with unread bytes is reset, and the gateway then loses the
+#: 413 and reports the AI Router as down.
+DRAIN_BYTES = 64 * _MIB
+DRAIN_SECONDS = 5.0
 
 REFUSAL = json.dumps({"detail": "The request is too large."}).encode()
 
@@ -104,7 +115,8 @@ async def read_at_most(request: Request, limit: int) -> bytes | None:
         return None
 
 
-async def _refuse(send: Send) -> None:
+async def _refuse(send: Send, receive: Receive) -> None:
+    """Send the whole answer, drop what still comes, then close."""
     await send(
         {
             "type": "http.response.start",
@@ -112,12 +124,23 @@ async def _refuse(send: Send) -> None:
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(REFUSAL)).encode()),
-                # The server then stops reading the rest of the body.
                 (b"connection", b"close"),
             ],
         }
     )
-    await send({"type": "http.response.body", "body": REFUSAL})
+    await send({"type": "http.response.body", "body": REFUSAL, "more_body": True})
+    try:
+        async with asyncio.timeout(DRAIN_SECONDS):
+            left = DRAIN_BYTES
+            while left > 0:
+                message = await receive()
+                left -= len(message.get("body", b""))
+                if not message.get("more_body", False):
+                    break
+    except TimeoutError:
+        pass
+    # The server closes the connection on this message.
+    await send({"type": "http.response.body", "body": b""})
 
 
 class BodyLimit:
@@ -132,7 +155,7 @@ class BodyLimit:
             return
         limit = limit_for(scope["path"])
         if declared_over(Headers(scope=scope), limit):
-            await _refuse(send)
+            await _refuse(send, receive)
             return
 
         counted = Counted(receive, limit)
@@ -152,4 +175,4 @@ class BodyLimit:
             if not counted.over or started:
                 raise
         if counted.over and not started:
-            await _refuse(send)
+            await _refuse(send, receive)
