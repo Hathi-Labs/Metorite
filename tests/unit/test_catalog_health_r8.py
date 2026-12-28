@@ -728,13 +728,17 @@ class TestTheFix:
         assert sorted(a[0] for a in audits) == ["catalog.binding", "catalog.capability"]
         by_action = {a[0]: a[1] for a in audits}
         assert by_action["catalog.capability"] == {
-            "model": AAI_EN, "task": "transcribe", "invocation": "native_assemblyai"}
+            "model": AAI_EN, "task": "transcribe", "invocation": "native_assemblyai",
+            "old": {"invocation": None, "streams": None},
+            "new": {"invocation": "native_assemblyai", "streams": False}}
         binding = by_action["catalog.binding"]
         assert binding["tier"] == "tier-stt"
         assert binding["task"] == "transcribe"
         assert binding["chain"] == [AAI_EN, SARVAM_ALIAS]
         assert binding["via"] == "health_fix"
         assert binding["was"] == [SARVAM_ALIAS, NANO, BEST]
+        assert binding["old"] == {"chain": binding["was"]}
+        assert binding["new"] == {"chain": binding["chain"]}
         _assert_no_secret(r.text)
         _assert_no_secret(json.dumps([a[1] for a in audits]))
         _assert_no_secret(caplog.text)
