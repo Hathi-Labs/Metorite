@@ -3395,6 +3395,20 @@ The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allow
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`WHATSAPP_BOT_FILES_ORGS` lets Mira read a photo or a document that a member
+sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
+§20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
+that chat, and the run can open it. Off, the member gets one plain line, and
+nothing is stored. The files of before stay in their chats. `*` lists every org,
+and the default is empty.
+
+Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
+asks it again before the fetch, so a reload applies at once. Any value other
+than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
+files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+reads the text in a photo and cannot see the picture.
+
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
 refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
 error 190 marks the number `reauth_needed`. Its sends and its media fetch then
