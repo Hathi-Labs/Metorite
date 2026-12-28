@@ -40,6 +40,7 @@ MARKS = frozenset({WHY, TOLD, SINCE})
 
 FULL, LIMIT, RUSH, UNREAD = "full", "limit", "rush", "unread"
 PAUSED, START, CARD, CUT = "paused", "start", "card", "cut"
+LINE, OLD = "line", "old"
 
 #: The line of each reason in the task of the owner.
 SAID: dict[str, str] = {
@@ -51,6 +52,8 @@ SAID: dict[str, str] = {
             "the value",
     PAUSED: "The workflow was paused, because a connection was missing or could not be checked",
     START: "The run could not start",
+    LINE: "The line of record changes that wait for a free place was full",
+    OLD: "The record change waited 30 days and got no free place",
     CARD: "The approval card could not be made. The run history gives the reason",
     CUT: "The run stopped before its end, for example because the platform restarted",
 }
