@@ -42,6 +42,12 @@ def test_the_migration_and_the_lists_agree() -> None:
     assert all(re.fullmatch(shapes[1], k) for k in usage_keys.MODULE_KEYS | usage_keys.ACT_KEYS)
 
 
+def test_the_migration_has_one_number() -> None:
+    number = MIGRATION.name.split("_")[0]
+    twins = [p.name for p in MIGRATION.parent.glob(f"{number}_*.sql")]
+    assert twins == [MIGRATION.name]
+
+
 def test_the_body_has_two_fields() -> None:
     assert set(usage_presence.PresenceBody.model_fields) == {"module", "app_id"}
 
