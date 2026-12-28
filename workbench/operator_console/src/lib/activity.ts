@@ -75,6 +75,8 @@ const ICON: Record<string, IconName> = {
   "operator.signout": "signOut",
   "operator.bootstrap": "add",
   "operator.first_super_admin": "owner",
+  "operator.scope": "edit",
+  "operator.named_usage": "edit",
   "operator.breakglass": "key",
   "operator.key_limited": "key",
 };

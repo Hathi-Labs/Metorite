@@ -225,6 +225,7 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 | The AI Studio cards | A soft decorative wave or shape on the right half, as in the mockups |
 | Sidebar foot | Withdrawn by AROH-11b: the foot is the Metorite account row. The `.aroh-sidebar-hill` rule has no caller |
 | Inner pages (tables, forms, lists, settings) | **No gradient.** Flat, for reading |
+| The Operator Console | One soft wash of the accent behind the glass menu. `operator_console_redesign.md` §4.4 rule 6 owns it (29 Dec 2026, task 7053. Decided by night-orch for Ishaan, review by Ishaan pending) |
 
 A gradient never sits behind body text at less than the contrast of §3.2.
 

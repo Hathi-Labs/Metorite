@@ -1,7 +1,7 @@
 """R8 — the ticket of the gateway door, on the Console side (OPC-ID-6, task 6975).
 
 Spec: ``project-docs/specs/operator_signin_and_record.md`` §4.3 and §7.1. It
-holds done-whens 33, 36 and 38, and the Console half of 32, 34, 35, 37, 39 and
+holds done-whens 33, 36, 38 and 41f, and the Console half of 32, 34, 35, 37, 39 and
 41. The gateway half is in ``test_operator_door_ticket.py``.
 
 Without the database most tests here SKIP, and the run reads green.
@@ -21,7 +21,13 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from customer_console import operator_elevation, operator_sessions, operator_tickets, store
+from customer_console import (
+    operator_elevation,
+    operator_sessions,
+    operator_tickets,
+    operators,
+    store,
+)
 from customer_console.auth import DOOR_REDEEM_CAPABILITY
 from customer_console.main import _ORG_PURGE_DELETES, app
 from fastapi.testclient import TestClient
@@ -97,6 +103,9 @@ def db():
     with eng.begin() as conn:
         apply_ladder(conn)
     yield eng
+    # Other suites delete each staff person, and a ticket holds its person.
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM operator_ticket"))
     eng.dispose()
 
 
@@ -186,6 +195,62 @@ def _records(db, org) -> list:
             "SELECT action, actor, actor_kind, target_kind, target_id, detail FROM control_audit "
             "WHERE organization_id = :o AND action LIKE 'org.%' AND action <> 'org.provision' "
             "ORDER BY created_at, action"), {"o": org["id"]}).all()
+
+
+def _assign(db, person, *orgs) -> None:
+    """Give the person these customers only."""
+    with db.begin() as conn:
+        conn.execute(text("UPDATE operator SET customer_scope = 'assigned' WHERE id = :o"),
+                     {"o": person["id"]})
+        conn.execute(text("DELETE FROM operator_customer WHERE operator_id = :o"), {"o": person["id"]})
+        for org in orgs:
+            conn.execute(text("INSERT INTO operator_customer (operator_id, organization_id) "
+                              "VALUES (:o, :c)"), {"o": person["id"], "c": org["id"]})
+
+
+@needs_db
+class TestTheCustomersOfAPerson:
+    """Done-when 41f."""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        monkeypatch.setenv(operators.CUSTOMER_SCOPE_FLAG, "enforce")
+
+    def test_nobody_asks_for_a_customer_that_is_not_theirs(self, client, db, org):
+        ada, other = _person(db), _org(client)
+        _assign(db, ada, org)
+        assert _ask(client, ada["auth"], org).status_code == 200
+        refused = _ask(client, ada["auth"], other)
+        unknown = _ask(client, ada["auth"], {"slug": "nobody-here"})
+        assert (refused.status_code, unknown.status_code) == (404, 404)
+        assert refused.json()["detail"].replace(other["slug"], "nobody-here") == unknown.json()["detail"]
+        assert _records(db, other) == []
+
+    def test_a_customer_taken_away_after_the_ask_stops_the_redeem(self, client, db, key, org, monkeypatch):
+        ada = _person(db)
+        _assign(db, ada, org)
+        first, second = (_ask(client, ada["auth"], org).json() for _ in range(2))
+        assert _redeem(client, key, first["ticket"], org).status_code == 200
+        _assign(db, ada)
+        assert _why(_redeem(client, key, second["ticket"], org)) == "ticket_scope"
+        # The act that ran keeps its end, and the refused ticket was not used.
+        for ticket, result in ((first, "done"), (second, "failed")):
+            assert client.post("/orgs/tickets/close", headers=ada["auth"], json={
+                "record": ticket["record"], "result": result}).status_code == 200
+        assert [r.detail["ticket_used"] for r in _records(db, org) if "ticket_used" in r.detail] == [True, False]
+
+    @pytest.mark.parametrize("mode", ["off", "report"])
+    def test_the_scope_stops_nothing_before_enforce(self, client, db, key, org, monkeypatch, mode):
+        monkeypatch.setenv(operators.CUSTOMER_SCOPE_FLAG, mode)
+        ada = _person(db)
+        _assign(db, ada)
+        r = _ask(client, ada["auth"], org)
+        assert r.status_code == 200, r.text
+        assert _redeem(client, key, r.json()["ticket"], org).status_code == 200
+
+    def test_the_shared_key_has_no_scope(self, client, key, org):
+        r = _ask(client, SHARED, org)
+        assert _redeem(client, key, r.json()["ticket"], org).status_code == 200
 
 
 @needs_db
