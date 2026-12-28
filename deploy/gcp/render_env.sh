@@ -435,6 +435,10 @@ if [ "$operator_identity" = 1 ]; then
     fi
   fi
 fi
+# The ticket of the operator door (OPC-ID-6, task 6975). A missing key is off.
+# The gateway and the operator console get the same word.
+operator_ticket="$(operator_setting aroh-operator-ticket '^(off|report|require)$')" || exit 1
+[ -n "$operator_ticket" ] || operator_ticket=off
 # The role super_admin (OPC-ID-9a, task 7017). A missing key is off. A key that
 # a person wrote by hand stays off without the named sign-in, and beside the
 # staff secret: off is the safe side, because an admin then administers the staff.
@@ -672,6 +676,7 @@ declare -A var=(
   [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
   [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
   [OPERATOR_SUPER_ADMIN]="${operator_super_admin:-}"
+  [OPERATOR_TICKET]="${operator_ticket:-off}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
