@@ -143,6 +143,9 @@ class _Relay(socketserver.ThreadingTCPServer):
         #: Each reply goes out one byte at a time, with this wait between them.
         self.drip_s = 0.0
         self.drip_from = ""
+        #: The wait before the whole reply to ``drip_from``.
+        self.quiet_s = 0.0
+        self.ended = threading.Event()
 
     @property
     def port(self) -> int:
@@ -161,6 +164,7 @@ class _Session(socketserver.StreamRequestHandler):
         if self.server.drip_from != verb:
             self.wfile.write(raw)
             return
+        time.sleep(self.server.quiet_s)
         for byte in raw:
             self.wfile.write(bytes([byte]))
             time.sleep(self.server.drip_s)
@@ -180,6 +184,7 @@ class _Session(socketserver.StreamRequestHandler):
         # A client that stops in the middle is a normal end of a case.
         with contextlib.suppress(OSError):
             self._talk()
+        self.server.ended.set()
 
     def _talk(self) -> None:
         if self.server.implicit_tls and not self._start_tls():
@@ -295,9 +300,9 @@ def test_a_refusal_of_resend_is_a_failure(resend: Install, status: int) -> None:
 
 def test_smtp_delivers_to_a_local_sink(relay: _Relay) -> None:
     _send(_local(relay))
-    assert relay.commands[0] == "ehlo console.example.test"
+    assert relay.commands[0].lower() == "ehlo console.example.test"
     assert relay.verbs() == ["EHLO", "MAIL", "RCPT", "DATA", "QUIT"]
-    assert relay.commands[2] == f"rcpt TO:<{_TO}>"
+    assert relay.commands[2].lower() == f"rcpt to:<{_TO}>"
     message = email.message_from_bytes(relay.data, policy=default_policy)
     sender = message["From"].addresses[0]
     assert (sender.display_name, sender.addr_spec) == ("Example", "signin@console.example.test")
@@ -316,7 +321,7 @@ def test_a_host_that_is_not_local_needs_tls(
     assert caught.value.reason == "SMTPNotSupportedError"
     assert every_host_is_the_relay == [("relay.example.test", 587)]
     assert relay.verbs() == ["EHLO"] and relay.data == b""
-    assert _CODE not in "".join(relay.commands) and _TO not in "".join(relay.commands)
+    assert _CODE not in "".join(relay.commands) and _TO not in "".join(relay.commands).lower()
 
 
 def test_a_relay_that_refuses_starttls_gets_no_mail(
@@ -501,7 +506,7 @@ def short_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     ("scheme", "first"), [("http", b"HTTP/1.1 200 OK\r\nX-Slow: "), ("https", b"")],
     ids=["slow headers", "slow TLS handshake"],
 )
-def test_a_slow_answer_of_resend_meets_the_total_limit(
+def test_a_slow_resend_answer_does_not_hold_the_send_past_the_limit(
     short_limit: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     scheme: str, first: bytes,
 ) -> None:
@@ -537,11 +542,60 @@ def test_a_slow_body_after_a_good_status_is_no_failure(
 
 
 @pytest.mark.parametrize("verb", ["CONNECT", "EHLO", "RCPT", "DATA"])
-def test_a_relay_of_one_byte_at_a_time_meets_the_total_limit(
+def test_a_slow_relay_does_not_hold_the_send_past_the_limit(
     relay: _Relay, short_limit: None, caplog: pytest.LogCaptureFixture, verb: str
 ) -> None:
     relay.drip_from, relay.drip_s = verb, 0.1
     _times_out(_local(relay), caplog)
+
+
+@pytest.mark.parametrize("verb", ["CONNECT", "RCPT", "DATA"])
+def test_a_quiet_relay_can_use_the_whole_limit(
+    relay: _Relay, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """The limit of the connect does not bind a read after the connect."""
+    monkeypatch.setattr(om, "CONNECT_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(om, "SEND_TOTAL_S", 5.0)
+    relay.drip_from, relay.quiet_s = verb, 0.5
+    _send(_local(relay))
+    assert _CODE.encode() in relay.data
+
+
+def test_an_interrupt_of_the_caller_ends_the_connection(
+    relay: _Relay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relay is in the middle of its answer, so only a shutdown ends it."""
+    relay.drip_from, relay.drip_s = "RCPT", 0.3
+    real = threading.Thread.join
+
+    def join(self: threading.Thread, timeout: float | None = None) -> None:
+        if self.name != "operator-mail":
+            real(self, timeout)
+            return
+        end = time.monotonic() + 3
+        while "RCPT" not in relay.verbs() and time.monotonic() < end:
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "join", join)
+    with pytest.raises(KeyboardInterrupt):
+        _send(_local(relay))
+    assert relay.ended.wait(1.2), "the connection must end with the caller"
+    assert "DATA" not in relay.verbs() and relay.data == b""
+
+
+def test_the_thread_of_a_send_does_not_hold_the_program(resend: Install) -> None:
+    """A thread that is not a daemon stops the exit of the Console."""
+    threads: list[tuple[str, bool]] = []
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        thread = threading.current_thread()
+        threads.append((thread.name, thread.daemon))
+        return httpx.Response(200)
+
+    resend(answer)
+    _send(_RESEND)
+    assert threads == [("operator-mail", True)]
 
 
 def test_a_slow_goodbye_after_the_mail_is_no_failure(relay: _Relay, short_limit: None) -> None:
@@ -936,15 +990,27 @@ _PERMITTED_IMPORTERS: set[str] = set()
 
 
 def _imports_the_sender(source: str) -> bool:
-    """True when *source* imports ``operator_mail``. A comment does not count."""
+    """True when *source* imports ``operator_mail``, also with a call.
+
+    A comment does not count, and a text outside such a call does not.
+    """
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Import):
+        if isinstance(node, ast.Call):
+            called = ast.unparse(node.func).split(".")[-1]
+            if called not in {"import_module", "__import__"}:
+                continue
+            values = [*node.args, *(keyword.value for keyword in node.keywords)]
+            names = [
+                part.value for value in values for part in ast.walk(value)
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+            ]
+        elif isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
             names = [node.module or "", *(alias.name for alias in node.names)]
         else:
             continue
-        if any(name.split(".")[-1] == "operator_mail" for name in names):
+        if any("operator_mail" in name.split(".") for name in names):
             return True
     return False
 
@@ -958,6 +1024,12 @@ def _imports_the_sender(source: str) -> bool:
         ("from customer_console.operator_mail import send_text_mail", True),
         ("from . import operator_mail", True),
         ("def f():\n    from .operator_mail import MailConfig", True),
+        ('import importlib\nimportlib.import_module("customer_console.operator_mail")', True),
+        ('import_module(".operator_mail", "customer_console")', True),
+        ('__import__("customer_console.operator_mail")', True),
+        ('import_module("customer_console", ["operator_mail"])', True),
+        ('import_module("customer_console.operators")', False),
+        ('print("operator_mail")', False),
         ("# operator_mail sends the code\nname = 'operator_mail'", False),
         ("from customer_console import operators", False),
     ],
@@ -966,7 +1038,7 @@ def test_the_import_scan_sees_each_form(source: str, found: bool) -> None:
     assert _imports_the_sender(source) is found
 
 
-def test_only_a_permitted_file_imports_the_sender() -> None:
+def test_only_permitted_files_import_the_sender() -> None:
     files = [p for p in _CONSOLE.rglob("*.py") if "__pycache__" not in p.parts]
     assert _MODULE in files and len(files) > 40
     importers = {

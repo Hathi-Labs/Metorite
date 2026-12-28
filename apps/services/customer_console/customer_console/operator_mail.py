@@ -217,7 +217,8 @@ def send_text_mail(config: MailConfig, *, to: str, subject: str, text: str) -> N
     * :class:`MailRefused`: the recipient is not one address, the subject is
       not one line, or the text is not text.
     * :class:`MailSendFailed`: the transport did not take the mail. The reason
-      is ``timeout`` when the whole send reached :data:`SEND_TOTAL_S`.
+      is ``timeout`` when the whole send reached :data:`SEND_TOTAL_S`. It means
+      "perhaps sent", because the relay can hold the mail before its answer.
 
     For the last two it has then written the one log line of the failure.
     """
@@ -296,18 +297,26 @@ class _Attempt:
             thread.start()
         except RuntimeError:  # the box cannot start a thread
             return "RuntimeError"
-        thread.join(SEND_TOTAL_S)
-        late = thread.is_alive()
+        late = True
+        try:
+            thread.join(SEND_TOTAL_S)
+            late = thread.is_alive()
+        finally:
+            # Also for a ``KeyboardInterrupt`` in the caller: no socket stays open.
+            self._end(shut_down=late)
+        if self.accepted:
+            return None
+        return "timeout" if late else self._reason
+
+    def _end(self, *, shut_down: bool) -> None:
+        """Close the duplicate. With *shut_down*, end the connection of the thread."""
         with self._lock:
             self._over = True
             connection, self._socket = self._socket, None
         if connection is not None:
             with contextlib.suppress(OSError), connection:
-                if late:
+                if shut_down:
                     connection.shutdown(socket.SHUT_RDWR)
-        if self.accepted:
-            return None
-        return "timeout" if late else self._reason
 
 
 def _send_resend(
