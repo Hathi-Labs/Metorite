@@ -37,6 +37,8 @@ const SUMMARY = {
 
 let orgSeats: object[];
 let asked: string[];
+/** Another answer for the window before, when a test sets one. */
+let useBefore: (() => Response) | null = null;
 const USE = {
   windowDays: 30, people: 2, people7: 1, people30: 2, knownFrom: null,
   days: [{ day: "2026-12-28", people: 2 }], modules: [{ module: "crm", people: 2, calls: 9 }],
@@ -67,6 +69,7 @@ beforeEach(() => {
         paidCredits: "0", paidValueInr: "0", unpricedPaidCredits: "0", freeCredits: "0", unbackedCredits: "0",
         costedShare: "1", lastSeen: null }] });
     }
+    if (path === "/admin/usage/people" && useBefore && asked.at(-1)!.includes("?from=")) return useBefore();
     if (path === "/admin/usage/people" || path === "/admin/usage/status") return usePeople();
     if (path === "/admin/usage/calls") return sayCalls();
     return say({}, 404);
@@ -122,7 +125,21 @@ describe("the Usage tab", () => {
     const els = await page("usage");
     expect(asked).toContain("/admin/usage/people?days=30&org_slug=kite");
     expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage", "Calls"]);
-    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: USE, error: null });
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({
+      value: { ...USE, before: { people: 2, perDay: 2, calls: 9 } }, error: null,
+    });
+    // The same read for the window before, of the same length.
+    expect(asked.filter((a) => a.startsWith("/admin/usage/people?from="))).toHaveLength(1);
+  });
+  it.each([
+    ["an error", saying(500, "{}")],
+    ["a page of a proxy", saying(200, "<html>")],
+    ["no answer", () => { throw new Error("reset"); }],
+  ])("🔴 %s for the window before shows no change, and the counts stay", async (_n, answer) => {
+    useBefore = answer;
+    const els = await page("usage");
+    useBefore = null;
+    expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: { ...USE, before: null }, error: null });
   });
   it("🔴 another tab asks for the status only, and never for the counts", async () => {
     for (const tab of ["overview", "billing", "people"]) {

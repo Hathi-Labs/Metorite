@@ -358,6 +358,10 @@ from the four-tab surface, and it stays as a record.
 tabs:
 
 1. **Members & roles** — today's `/settings/members`, unchanged in behaviour.
+   Since task 7049 (2026-12-29) a roster row holds no danger act. Suspend, Remove, Revoke
+   invite and Delete permanently are in the closed "Danger zone", the last section of the
+   person page (`MemberDangerZone.tsx`). Delete permanently shows only after a removal.
+   Fence: `memberDangerZone.live.test.tsx`.
    `/settings/members` redirects here so existing links and the member-detail
    route `/settings/members/[email]` keep working.
 2. **Seat assignments** — new. One row per org member, each showing

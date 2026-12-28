@@ -58,25 +58,78 @@ function usageOf(query) {
   const today = back === undefined || back >= 0;
   const counts = !today ? [null, null, null] : empty ? [0, 0, 0] : knownFrom ? [11, 11, 11] : [span > 30 ? 16 : 14, 11, 14];
   if (days.length === 0) counts[0] = null;
+  // The window before this one: a little less, so the tab draws its change.
+  const past = iso(last) < iso(Date.now());
+  if (past && counts[0]) counts[0] -= 3;
+  if (past) for (const d of days) d.people = Math.max(0, d.people - 1);
+  const calls = (n) => (past ? Math.round(n * 0.86) : n);
   return [200, {
     windowDays: span, people: counts[0], people7: counts[1], people30: counts[2], knownFrom, days,
     modules: empty || days.length === 0 ? [] : [
-      { module: "chat", people: 8, calls: 1840 }, { module: "projects", people: 6, calls: 611 },
-      { module: "custom-app", people: 4, calls: 204 }, { module: "crm", people: 1, calls: 96 },
-      { module: "email", people: 0, calls: 2310 },
-      { module: "workflows", people: 0, calls: 58 },
-      { module: null, people: 2, calls: 41 },
+      { module: "chat", people: 8, calls: calls(1840) }, { module: "projects", people: 6, calls: calls(611) },
+      { module: "custom-app", people: 4, calls: calls(204) }, { module: "crm", people: 1, calls: calls(96) },
+      { module: "email", people: 0, calls: calls(2310) },
+      { module: "workflows", people: 0, calls: calls(58) },
+      { module: null, people: 2, calls: calls(41) },
     ],
   }];
 }
 
+/** The Calls tab (task 156): /customers/kite-works?tab=calls. The same model
+ *  name comes from two vendors, one call used a backup, and one has no price. */
+function callsOf(query) {
+  if (query.get("org_slug") === "finch-failed") return [500, { detail: "Internal Server Error" }];
+  const seen = query.get("org_slug") === "lark-empty" ? [] : [
+    ["tier-fast", "gemini/gemini-3.5-flash", "chat", 1, "crm", "1.8400", "0.0021"],
+    ["tier-fast", "vertex_ai/gemini-3.5-flash", "chat", 2, "email", "2.1000", "0.0026"],
+    ["tier-pro", "deepseek/deepseek-v4-pro", "chat", 1, "projects", "14.2500", "0.0310"],
+    ["tier-stt", "sarvam/saaras:v3", "transcribe", 1, "meetings", "6.0000", null],
+  ];
+  const sums = (key) => [...new Set(seen.map((c) => c[key]))].map((k) => {
+    const rows = seen.filter((c) => c[key] === k);
+    const sum = (i) => String(rows.reduce((n, c) => n + Number(c[i] ?? 0), 0));
+    return { key: k, calls: rows.length, credits: sum(5), costUsd: rows.some((c) => c[6]) ? sum(6) : null };
+  });
+  const asked = (c) => ["tier", "model"].every((k, i) => !query.get(k) || query.get(k) === c[i]);
+  return [200, {
+    orgSlug: query.get("org_slug"), windowDays: 30, tiers: sums(0), models: sums(1), nextCursor: null,
+    calls: seen.filter(asked).map(([tier, model, task, rank, module, credits, costUsd], i) => ({
+      id: `call-${i}`, hour: new Date(Math.floor(Date.now() / 36e5 - i) * 36e5).toISOString(),
+      tier, model, task, rank, backup: rank > 1, module, credits, costUsd,
+      costSource: costUsd ? "vendor" : null, byok: false,
+      inputTokens: 900, outputTokens: 240, cachedTokens: 0, quantity: null, unit: null,
+    })),
+  }];
+}
+
+// The made-up people, price list and credits of a customer, so the People and
+// Billing tabs draw rows.
+const ROSTER = [
+  ["asha.rao", "owner", "active"], ["ben.cole", "admin", "active"], ["dev.nair", "member", "active"],
+  ["mira.shah", "member", "active"], ["tom.reed", "member", "invited"],
+].map(([who, role, status], i) => ({
+  email: `${who}@kite.example`, role, status, seats: i < 4 ? [{ plan_slug: "core", name: "Core" }] : [],
+}));
+const LEDGER = { entries: [
+  { delta: "4000", reason: "grant", ref: "demo-1", created_at: "2026-12-15T06:00:00Z" },
+  { delta: "-182.5", reason: "usage", ref: null, created_at: "2026-12-14T06:00:00Z" },
+] };
+
 const byPath = new Map([
+  ["/billing/catalog", { plans: [{ slug: "core", name: "Core", kind: "seat", price_paise: 50000, sort_order: 1 }] }],
+  ["/credits/ledger", LEDGER],
+  ["/keys", { keys: [{ prefix: "demo_1", label: "Demo", created_at: "2026-12-01T06:00:00Z", revoked: false }] }],
+  ["/billing/summary", {
+    members: ROSTER,
+    credit_lots: [{ id: 1, source: "grant", credits: "4000", credits_used: "182.5", remaining: "3817.5", price_paid_inr: null, expires_at: null }],
+  }],
   ["/catalog/models", FIX["catalog/models"]],
   ["/providers/credentials", FIX["providers/credentials?include_revoked=true"]],
   ["/orgs", { ...FIX["orgs"], organizations: [...USAGE_ORGS, ...FIX["orgs"].organizations] }],
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
   ["/activity", { activity: [], next_cursor: null }],
   ["/operators", { operators: [] }],
+  ["/operators/session", { method: "session", actor: "demo.staff@example.com", role: "admin" }],
   ["/operators/elevate", { elevated: false, can_elevate: false, required: false }],
   ["/providers/spend", { rows: [] }],
   // Provider balance & health (2026-09-28). Shaped on the production outage:
@@ -190,6 +243,9 @@ createServer((req, res) => {
   }
   if (path === "/admin/usage/people") {
     [res.statusCode, body] = usageOf(new URL(req.url, "http://rig").searchParams);
+  }
+  if (path === "/admin/usage/calls") {
+    [res.statusCode, body] = callsOf(new URL(req.url, "http://rig").searchParams);
   }
   if (body === undefined) {
     res.statusCode = 404;
