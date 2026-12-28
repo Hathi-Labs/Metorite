@@ -74,7 +74,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
   const declared = cat.models.filter((m) => m.declared);
   // 🔴 A vendor that states the cost of each call needs no price from us
   // (migration 031). To ask for one sends a person to do work for nothing.
-  const unpriced = declared.filter((m) => !hasVendorPrice(m) && !reportsCost(m.provider));
+  const unpriced = declared.filter((m) => !hasVendorPrice(m) && !reportsCost(m.provider, m.kinds));
 
   const ctx: ChainContext = { models: cat.models, armed };
   const tiers = tierNextStep(cat.tiers, ctx);

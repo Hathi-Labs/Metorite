@@ -128,6 +128,11 @@ describe("step 2 — models", () => {
     expect(s.detail).toContain("each with a cost");
   });
 
+  it("🔴 demands a price for a chat model of the AI/ML API, and not for a decision model", () => {
+    const s = (kind: "chat" | "decide") => step(CAT({ models: [MODEL({ provider: "aimlapi", kinds: [kind], inputPer1M: null })] }), "models").state;
+    expect([s("chat"), s("decide")]).toEqual(["partial", "done"]);
+  });
+
   it("still demands a price from a vendor that reports nothing", () => {
     const s = step(
       CAT({ models: [MODEL({ provider: "deepseek", inputPer1M: null })] }),

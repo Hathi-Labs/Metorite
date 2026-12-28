@@ -6,9 +6,9 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { AiCatalog, CatalogModel, Tier, TierMargin, TierRate } from "./contract";
+import type { AiCatalog, CatalogModel, Tier, TierMargin, TierRate, VendorHealth } from "./contract";
 import { EMPTY_CATALOG } from "./contract";
-import { chainNodes, chargeOf, marginOf, needsLook, payText, shortModel, tierName, tierRows, usedBy } from "./tierTable";
+import { chainNodes, chargeOf, deadVendors, marginOf, needsLook, payText, shortModel, tierName, tierRows, usedBy } from "./tierTable";
 
 const CREDIT = { inrPerCredit: "1", usdToInr: "100", effectiveFrom: null };
 
@@ -114,10 +114,33 @@ describe("the state", () => {
     ]);
   });
 
-  it("🔴 a vendor with an empty account cannot serve, with a live key or not", () => {
-    const row = tierRows(cat(), ARMED, ["deepseek"])[0].rows[0];
-    expect(row.states[0].word).toBe("No credit");
-    expect(row.nodes.map((n) => n.bad)).toEqual(["No credit", null]);
+  const dead = (status: string, machineIdentity = false) =>
+    deadVendors([{ provider: "deepseek", status, machineIdentity }, { provider: "openai", status: "low" }] as VendorHealth[]);
+
+  it("🔴 an empty account and a rejected key both stop the model, with a live key or not", () => {
+    for (const [status, word] of [["out", "No credit"], ["refusing", "Key rejected"]]) {
+      const row = tierRows(cat({ tiers: [tier({ chain: ["deepseek/v4"] })] }), ARMED, dead(status))[0].rows[0];
+      expect(row.states[0]).toMatchObject({ word, tone: "danger" });
+      expect(row.nodes[0].bad).toBe(word);
+    }
+    expect(dead("low")).toEqual({});
+    expect(dead("refusing", true)).toEqual({ deepseek: "No identity token" });
+  });
+
+  it("🔴 a backup of another vendor that still answers makes it a warning", () => {
+    const of = (...chain: string[]) => tierRows(cat({ tiers: [tier({ chain })] }), ARMED, dead("out"))[0].rows[0].states[0];
+    expect(of("deepseek/v4", "openai/gpt")).toMatchObject({ word: "No credit", tone: "warn" });
+    expect(of("deepseek/v4", "openai/gpt").tip).toContain("The backup answers.");
+    expect(of("openai/gpt", "deepseek/v4").tip).toContain("The first model answers.");
+    expect(of("deepseek/v4", "deepseek/v3").tone).toBe("danger");
+    // The backup has no key, so nothing answers.
+    const none = tierRows(cat(), ["deepseek"], dead("out"))[0].rows[0].states.find((s) => s.word === "No credit");
+    expect(none?.tone).toBe("danger");
+  });
+
+  it("🔴 a chat model of the AI/ML API with no price is Unknown", () => {
+    const c = cat({ tiers: [tier({ chain: ["aimlapi/x"] })], models: [model("aimlapi/x", { inputPer1M: null, outputPer1M: null })] });
+    expect(tierRows(c, ["aimlapi"])[0].rows[0].pay.text).toBe("Unknown");
   });
 
   it("🔴 backups from one vendor are no backup", () => {

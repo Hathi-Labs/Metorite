@@ -31,6 +31,7 @@ export default function ModelDrawer({ m, feedRow, onClose }: { m: CatalogModel; 
   const dirty = (Object.keys(d) as (keyof ModelDraft)[]).some((k) => d[k] !== was[k]);
   const drift = driftFor(m, feedRow);
   const set = (next: Partial<ModelDraft>) => {
+    if (busy) return;
     setD({ ...d, ...next });
     setErrors({});
     setRefused(null);
@@ -56,6 +57,7 @@ export default function ModelDrawer({ m, feedRow, onClose }: { m: CatalogModel; 
   ).filter(([k, , kind]) => m.kinds.includes(kind) || was[k] !== "" || d[k] !== "");
 
   async function save() {
+    if (busy) return;
     const bad = modelErrors(d);
     if (Object.keys(bad).length > 0) return setErrors(bad);
     setBusy(true);
@@ -71,6 +73,7 @@ export default function ModelDrawer({ m, feedRow, onClose }: { m: CatalogModel; 
       title={shortModel(m.id)}
       sub={m.id}
       dirty={dirty}
+      busy={busy}
       onClose={onClose}
       foot={
         <Button kind="main" icon="confirm" disabled={busy || !dirty} onClick={() => void save()}>
@@ -83,69 +86,71 @@ export default function ModelDrawer({ m, feedRow, onClose }: { m: CatalogModel; 
           {refused}
         </p>
       )}
-      <section className={s.part}>
-        <div className={s.head}>
-          <h2>We pay, $ / 1M tokens</h2>
-          {/* It fills the boxes and nothing more. A person saves. */}
-          {canFillFromFeed(feedRow) && (
-            <Button icon="refresh" onClick={() => set(withFeed(d, feedRow as FeedModel))}>
-              Vendor price
-            </Button>
+      <fieldset className={s.form} disabled={busy}>
+        <section className={s.part}>
+          <div className={s.head}>
+            <h2>We pay, $ / 1M tokens</h2>
+            {/* It fills the boxes and nothing more. A person saves. */}
+            {canFillFromFeed(feedRow) && (
+              <Button icon="refresh" onClick={() => set(withFeed(d, feedRow as FeedModel))}>
+                Vendor price
+              </Button>
+            )}
+          </div>
+          {drift.length > 0 && (
+            <Toned tone="warn">Vendor now: {drift.map((x) => `$${plain(x.upstream)} ${x.label}`).join(", ")}</Toned>
           )}
-        </div>
-        {drift.length > 0 && (
-          <Toned tone="warn">Vendor now: {drift.map((x) => `$${plain(x.upstream)} ${x.label}`).join(", ")}</Toned>
-        )}
-        <div className={s.fields}>
-          {box("in", "In", "Not known")}
-          {box("out", "Out", "Not known")}
-          {box("cached", "Cached in", "Not known")}
-          {units.map(([k, label]) => (
-            <div key={k}>{box(k, label, "Not known")}</div>
-          ))}
-        </div>
-        <details className={s.more} open={Boolean(was.offStart || was.inOff || was.outOff || was.cachedOff) || undefined}>
-          <summary>Cheaper hours</summary>
           <div className={s.fields}>
-            {box("offStart", "Start, UTC", "16:30")}
-            {box("offEnd", "End, UTC", "00:30")}
-            <span className={s.quiet}>{wrapsMidnight(d.offStart, d.offEnd) && "Ends the next day"}</span>
-            {box("inOff", "In")}
-            {box("outOff", "Out")}
-            {box("cachedOff", "Cached in")}
+            {box("in", "In", "Not known")}
+            {box("out", "Out", "Not known")}
+            {box("cached", "Cached in", "Not known")}
+            {units.map(([k, label]) => (
+              <div key={k}>{box(k, label, "Not known")}</div>
+            ))}
           </div>
-        </details>
-        <details className={s.more} open={Boolean(was.longFrom || was.inLong || was.outLong || was.cachedLong) || undefined}>
-          <summary>Long text</summary>
-          <div className={s.fields}>
-            {box("longFrom", "Above, tokens", "272000")}
-            <span />
-            <span />
-            {box("inLong", "In")}
-            {box("outLong", "Out")}
-            {box("cachedLong", "Cached in")}
+          <details className={s.more} open={Boolean(was.offStart || was.inOff || was.outOff || was.cachedOff) || undefined}>
+            <summary>Cheaper hours</summary>
+            <div className={s.fields}>
+              {box("offStart", "Start, UTC", "16:30")}
+              {box("offEnd", "End, UTC", "00:30")}
+              <span className={s.quiet}>{wrapsMidnight(d.offStart, d.offEnd) && "Ends the next day"}</span>
+              {box("inOff", "In")}
+              {box("outOff", "Out")}
+              {box("cachedOff", "Cached in")}
+            </div>
+          </details>
+          <details className={s.more} open={Boolean(was.longFrom || was.inLong || was.outLong || was.cachedLong) || undefined}>
+            <summary>Long text</summary>
+            <div className={s.fields}>
+              {box("longFrom", "Above, tokens", "272000")}
+              <span />
+              <span />
+              {box("inLong", "In")}
+              {box("outLong", "Out")}
+              {box("cachedLong", "Cached in")}
+            </div>
+          </details>
+        </section>
+        <section className={s.part}>
+          <h2>Facts</h2>
+          <Field label="Name" value={d.label} placeholder={shortModel(m.id)} onChange={(e) => set({ label: e.target.value })} />
+          <Field label="Good at" value={d.description} placeholder="Cheap and quick" onChange={(e) => set({ description: e.target.value })} />
+          <div className={`${s.fields} ${s.two}`}>
+            {box("context", "Reads, tokens", "200000")}
+            {box("maxOut", "Writes, tokens", "64000")}
           </div>
-        </details>
-      </section>
-      <section className={s.part}>
-        <h2>Facts</h2>
-        <Field label="Name" value={d.label} placeholder={shortModel(m.id)} onChange={(e) => set({ label: e.target.value })} />
-        <Field label="Good at" value={d.description} placeholder="Cheap and quick" onChange={(e) => set({ description: e.target.value })} />
-        <div className={`${s.fields} ${s.two}`}>
-          {box("context", "Reads, tokens", "200000")}
-          {box("maxOut", "Writes, tokens", "64000")}
-        </div>
-        <div className={s.states}>
-          <label className={s.check}>
-            <input type="checkbox" checked={d.images} onChange={(e) => set({ images: e.target.checked })} />
-            Reads images
-          </label>
-          <label className={s.check}>
-            <input type="checkbox" checked={d.thinks} onChange={(e) => set({ thinks: e.target.checked })} />
-            Thinks first
-          </label>
-        </div>
-      </section>
+          <div className={s.states}>
+            <label className={s.check}>
+              <input type="checkbox" checked={d.images} onChange={(e) => set({ images: e.target.checked })} />
+              Reads images
+            </label>
+            <label className={s.check}>
+              <input type="checkbox" checked={d.thinks} onChange={(e) => set({ thinks: e.target.checked })} />
+              Thinks first
+            </label>
+          </div>
+        </section>
+      </fieldset>
     </Drawer>
   );
 }

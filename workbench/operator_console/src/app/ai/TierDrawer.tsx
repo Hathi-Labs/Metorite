@@ -22,9 +22,10 @@ import { type TierPriceRow, legMargins, plannedMargin, suggestFor } from "@/lib/
 import { identityLabel } from "@/lib/providers";
 import { capableModelsFor } from "@/lib/readiness";
 import { send } from "@/lib/send";
-import { type FieldErrors, type Mode, type TierDraft, draftErrors, draftOf, landed, priceFields, runPlan, savePlan } from "@/lib/tierSave";
-import { type TierRow, chainNodes, chainStates, legsText, payOf, payText, shortModel, shortUnit } from "@/lib/tierTable";
+import { type FieldErrors, type Mode, type TierDraft, draftErrors, draftOf, landed, priceFields, runPlan, savePlan, stopsEarning } from "@/lib/tierSave";
+import { type DeadVendors, type TierRow, chainNodes, chainStates, legsText, payOf, payText, shortModel, shortUnit } from "@/lib/tierTable";
 import { Acts, Button, IconButton } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
 import { Drawer } from "../ui/Drawer";
 import { Field, SelectField } from "../ui/Form";
 import { Pairs } from "../ui/Layout";
@@ -38,13 +39,13 @@ export default function TierDrawer({
   row,
   catalog,
   armed,
-  broke,
+  dead,
   onClose,
 }: {
   row: TierRow;
   catalog: AiCatalog;
   armed: string[];
-  broke: string[];
+  dead: DeadVendors;
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -54,14 +55,17 @@ export default function TierDrawer({
   const [adding, setAdding] = useState(false);
   const [trying, setTrying] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const [said, setSaid] = useState<{ errors: FieldErrors; refused: string | null }>({ errors: {}, refused: null });
 
   const set = (next: Partial<TierDraft>) => {
+    // The writes that run now hold the old draft.
+    if (busy) return;
     setD({ ...d, ...next });
     setSaid({ errors: {}, refused: null });
   };
 
-  const ctx = { models: catalog.models, armed, empty: broke };
+  const ctx = { models: catalog.models, armed, dead };
   const shown: TierJob = { ...job, chain: d.chain.map((model, i) => ({ model, rank: i + 1 })) };
   const nodes = chainNodes(shown, ctx);
   const states = d.chain.length > 0 ? chainStates(chainProblems(shown, ctx)) : [];
@@ -75,11 +79,18 @@ export default function TierDrawer({
     set({ chain });
   }
 
-  async function save() {
+  function save() {
+    if (busy) return;
     // Refused here, before the first write, so a blank price never leaves the
     // new models saved and the price not.
     const errors = draftErrors(d, was, price);
     if (Object.keys(errors).length > 0) return setSaid({ errors, refused: null });
+    // 🔴 One select and one press must not make a paid tier free.
+    if (stopsEarning(steps, was)) return setConfirm(true);
+    void write();
+  }
+
+  async function write(): Promise<string | null> {
     setBusy(true);
     const out = await runPlan(steps, send);
     setBusy(false);
@@ -89,6 +100,7 @@ export default function TierDrawer({
     }
     if (out.error === null) onClose();
     else setSaid({ errors: {}, refused: out.error });
+    return out.error;
   }
 
   return (
@@ -97,6 +109,7 @@ export default function TierDrawer({
         title={row.name}
         sub={tier.registered && !tier.customerVisible ? "Customers do not pick it" : undefined}
         dirty={dirty}
+        busy={busy}
         onClose={onClose}
         foot={
           <>
@@ -107,7 +120,7 @@ export default function TierDrawer({
                 </Button>
               </span>
             )}
-            <Button kind="main" icon="confirm" disabled={busy || !dirty} onClick={() => void save()}>
+            <Button kind="main" icon="confirm" disabled={busy || !dirty} onClick={save}>
               Save
             </Button>
           </>
@@ -118,64 +131,75 @@ export default function TierDrawer({
             {said.refused}
           </p>
         )}
-        <section className={s.part}>
-          <h2>Models</h2>
-          {d.chain.length > 0 && (
-            <ol className={s.steps}>
-              {d.chain.map((m, i) => (
-                <li key={`${i}-${m}`} className={nodes[i].bad ? `${s.step} ${s.stepBad}` : s.step}>
-                  <span>{i + 1}</span>
-                  <a className={s.model} href={`/ai/models?q=${encodeURIComponent(m)}`} data-tip={m}>
-                    {shortModel(m)}
-                  </a>
-                  {nodes[i].bad && <Toned tone="danger">{nodes[i].bad}</Toned>}
-                  <Acts>
-                    <IconButton icon="up" label={`Up, ${shortModel(m)}`} refused={i === 0 ? "It is first." : null} onClick={() => move(i, i - 1)} />
-                    <IconButton
-                      icon="down"
-                      label={`Down, ${shortModel(m)}`}
-                      refused={i === d.chain.length - 1 ? "It is last." : null}
-                      onClick={() => move(i, i + 1)}
-                    />
-                    <IconButton icon="delete" danger label={`Remove ${shortModel(m)}`} onClick={() => set({ chain: d.chain.filter((_, j) => j !== i) })} />
-                  </Acts>
-                </li>
-              ))}
-            </ol>
-          )}
-          {adding ? (
-            <AddModel
-              catalog={catalog}
-              task={job.task}
-              chain={d.chain}
-              onPick={(m) => {
-                set({ chain: [...d.chain, m] });
-                setAdding(false);
-              }}
-            />
-          ) : (
-            <div className={s.wide}>
-              <Button icon="add" onClick={() => setAdding(true)}>
-                Model
-              </Button>
-            </div>
-          )}
-          {d.chain.length === 0 && was.chain.length > 0 && <Toned tone="warn">Save turns this tier off.</Toned>}
-          {states.length > 0 && (
-            <div className={s.states}>
-              {states.map((x) => (
-                <span key={x.word} data-tip={x.tip}>
-                  <Status tone={x.tone}>{x.word}</Status>
-                </span>
-              ))}
-            </div>
-          )}
-        </section>
+        <fieldset className={s.form} disabled={busy}>
+          <section className={s.part}>
+            <h2>Models</h2>
+            {d.chain.length > 0 && (
+              <ol className={s.steps}>
+                {d.chain.map((m, i) => (
+                  <li key={`${i}-${m}`} className={nodes[i].bad ? `${s.step} ${s.stepBad}` : s.step}>
+                    <span>{i + 1}</span>
+                    <a className={s.model} href={`/ai/models?q=${encodeURIComponent(m)}`} data-tip={m}>
+                      {shortModel(m)}
+                    </a>
+                    {nodes[i].bad && <Toned tone="danger">{nodes[i].bad}</Toned>}
+                    <Acts>
+                      <IconButton icon="up" label={`Up, ${shortModel(m)}`} refused={i === 0 ? "It is first." : null} onClick={() => move(i, i - 1)} />
+                      <IconButton
+                        icon="down"
+                        label={`Down, ${shortModel(m)}`}
+                        refused={i === d.chain.length - 1 ? "It is last." : null}
+                        onClick={() => move(i, i + 1)}
+                      />
+                      <IconButton icon="delete" danger label={`Remove ${shortModel(m)}`} onClick={() => set({ chain: d.chain.filter((_, j) => j !== i) })} />
+                    </Acts>
+                  </li>
+                ))}
+              </ol>
+            )}
+            {adding ? (
+              <AddModel
+                catalog={catalog}
+                task={job.task}
+                chain={d.chain}
+                onPick={(m) => {
+                  set({ chain: [...d.chain, m] });
+                  setAdding(false);
+                }}
+              />
+            ) : (
+              <div className={s.wide}>
+                <Button icon="add" onClick={() => setAdding(true)}>
+                  Model
+                </Button>
+              </div>
+            )}
+            {d.chain.length === 0 && was.chain.length > 0 && <Toned tone="warn">Save turns this tier off.</Toned>}
+            {states.length > 0 && (
+              <div className={s.states}>
+                {states.map((x) => (
+                  <span key={x.word} data-tip={x.tip}>
+                    <Status tone={x.tone}>{x.word}</Status>
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
 
-        {price && d.chain.length > 0 && <Price row={price} catalog={catalog} d={d} set={set} errors={said.errors} />}
-        {price && <Goal row={price} d={d} set={set} errors={said.errors} />}
-        <Backups catalog={catalog} tier={tier.slug} task={job.task} />
+          {price && d.chain.length > 0 && <Price paid={was.mode === "priced"} row={price} catalog={catalog} d={d} set={set} errors={said.errors} />}
+          {price && <Goal row={price} d={d} set={set} errors={said.errors} />}
+          <Backups catalog={catalog} tier={tier.slug} task={job.task} />
+        </fieldset>
       </Drawer>
+      {confirm && (
+        <Dialog
+          title={d.mode === "absorbed" ? "Make free?" : "Remove price?"}
+          target={row.name}
+          line="Customers pay nothing for this tier."
+          act={{ label: d.mode === "absorbed" ? "Make free" : "Remove price", icon: "confirm", danger: true, run: write }}
+          onClose={() => setConfirm(false)}
+        />
+      )}
       {trying && <TryIt tier={tier.slug} name={row.name} onClose={() => setTrying(false)} />}
     </>
   );
@@ -221,7 +245,7 @@ const TIP = {
   perUnit: undefined,
 } as const;
 
-function Price({ row, catalog, d, set, errors }: { row: TierPriceRow; catalog: AiCatalog; d: TierDraft; set: (n: Partial<TierDraft>) => void; errors: FieldErrors }) {
+function Price({ paid, row, catalog, d, set, errors }: { paid: boolean; row: TierPriceRow; catalog: AiCatalog; d: TierDraft; set: (n: Partial<TierDraft>) => void; errors: FieldErrors }) {
   const credit = catalog.creditPrice;
   const a = savedAssumptions(credit);
   // The row as it is AFTER this save, so the margin moves while a person types.
@@ -265,6 +289,7 @@ function Price({ row, catalog, d, set, errors }: { row: TierPriceRow; catalog: A
         <option value="absorbed">Free on purpose</option>
         <option value="unpriced">No price</option>
       </SelectField>
+      {paid && d.mode !== "priced" && <Toned tone="danger">Customers pay nothing for this tier.</Toned>}
       {d.mode === "priced" && (
         <>
           <div className={row.tokenPriced ? s.fields : `${s.fields} ${s.two}`}>

@@ -6,7 +6,7 @@
 
 import type { ChainNode } from "@/app/ui/Chain";
 import { singular } from "./catalog";
-import type { AiCatalog, CatalogModel, CreditPrice, Tier, TierJob } from "./contract";
+import type { AiCatalog, CatalogModel, CreditPrice, Tier, TierJob, VendorHealth } from "./contract";
 import { type ChainContext, type Problem, chainProblems, orderedChain } from "./fallback";
 import {
   type TierPriceRow,
@@ -21,6 +21,7 @@ import {
 import { inrLabel, marginPct, savedAssumptions } from "./priceboard";
 import { marginLabelPct } from "./pricing";
 import { providerOf } from "./readiness";
+import { healthLabel } from "./providerHealth";
 import { reportsCost } from "./providers";
 import type { StatusTone } from "./tone";
 
@@ -121,11 +122,28 @@ export function priceStates(row: TierPriceRow, price: CreditPrice | null): State
   return out;
 }
 
-/** The chain, with the vendors whose account is empty. A key that is live says
- *  nothing about the money behind it. */
-export type ServeContext = ChainContext & { empty?: string[] };
+/** The vendors that hold a key and still refuse each call, and why: the account
+ *  is empty, or the vendor rejects the key. */
+export type DeadVendors = Record<string, string>;
+export type ServeContext = ChainContext & { dead?: DeadVendors };
 
-const broke = (model: string, ctx: ServeContext): boolean => (ctx.empty ?? []).includes(providerOf(model));
+export function deadVendors(health: VendorHealth[]): DeadVendors {
+  const dead = health.filter((h) => h.status === "out" || h.status === "refusing");
+  return Object.fromEntries(dead.map((h) => [h.provider, h.status === "out" ? "No credit" : healthLabel(h.status, h.machineIdentity)]));
+}
+
+const deadWord = (model: string, ctx: ServeContext): string | null => ctx.dead?.[providerOf(model)] ?? null;
+
+/** One state for the dead vendors of a chain. When another model of the chain
+ *  still answers, the tier serves: that is a warning and not a stop. */
+function deadState(job: TierJob, ctx: ServeContext): State | null {
+  const at = orderedChain(job).findIndex((s) => deadWord(s.model, ctx) !== null);
+  if (at < 0) return null;
+  const word = deadWord(orderedChain(job)[at].model, ctx) as string;
+  const live = chainNodes(job, ctx).findIndex((n) => !n.bad);
+  if (live < 0) return { word, tone: "danger", tip: "The vendor refuses each call." };
+  return { word, tone: "warn", tip: live > at ? "The vendor refuses each call. The backup answers." : "A backup cannot answer. The first model answers." };
+}
 
 /** Each state of one row, worst first. The table shows the first one. */
 export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, ctx: ServeContext, credit: CreditPrice | null): State[] {
@@ -136,9 +154,8 @@ export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, c
       : [{ word: "Off", tone: "off", tip: "It has no model." }];
   }
   const chain = chainStates(chainProblems(job, ctx));
-  if (job.chain.some((s) => broke(s.model, ctx))) {
-    chain.unshift({ word: "No credit", tone: "danger", tip: "The account of a vendor is empty." });
-  }
+  const dead = deadState(job, ctx);
+  if (dead?.tone === "danger") chain.unshift(dead);
   const own: State[] = [];
   if (!tier.registered || !tier.task) {
     own.push({ word: "Not registered", tone: "warn", tip: "It answers, and it cannot have a price." });
@@ -149,7 +166,7 @@ export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, c
   const all = [...chain, ...money, ...own];
   const bad = all.filter((s) => s.tone === "danger");
   // No price loses money on each call now. No backup is a risk for later.
-  const warn = [...own, ...money.filter((s) => s.tone === "warn"), ...chain.filter((s) => s.tone === "warn")];
+  const warn = [...(dead?.tone === "warn" ? [dead] : []), ...own, ...money.filter((s) => s.tone === "warn"), ...chain.filter((s) => s.tone === "warn")];
   if (bad.length + warn.length === 0) return [{ word: "Ready", tone: "ok", tip: "It answers, and it has a backup." }];
   return [...bad, ...warn];
 }
@@ -160,7 +177,7 @@ export function chainNodes(job: TierJob, ctx: ServeContext): ChainNode[] {
     // One step at a time, so a reason names its own model. "No backup" is a
     // fact about the chain and not about a model, so only a danger counts.
     const bad = chainStates(chainProblems({ ...job, chain: [step] }, ctx)).find((s) => s.tone === "danger");
-    return { label: shortModel(step.model), bad: bad?.word ?? (broke(step.model, ctx) ? "No credit" : null) };
+    return { label: shortModel(step.model), bad: bad?.word ?? deadWord(step.model, ctx) };
   });
 }
 
@@ -264,8 +281,8 @@ export type TierRow = {
 };
 
 /** One row for each tier and job, in the order of the screen. */
-export function tierRows(cat: AiCatalog, armed: string[], empty: string[] = []): { group: Group; rows: TierRow[] }[] {
-  const ctx: ServeContext = { models: cat.models, armed, empty };
+export function tierRows(cat: AiCatalog, armed: string[], dead: DeadVendors = {}): { group: Group; rows: TierRow[] }[] {
+  const ctx: ServeContext = { models: cat.models, armed, dead };
   const price = pricer(cat);
   const labels = new Map(cat.tasks.map((t) => [t.slug, t.label]));
   const rows = cat.tiers.flatMap((tier) =>
@@ -298,7 +315,7 @@ export function payOf(row: TierPriceRow, credit: CreditPrice | null): Money {
   if (row.primaryId === null) return { text: "", tone: null };
   const text = payText(row.primary, row.task, row.unit, credit);
   if (text === null) {
-    return reportsCost(providerOf(row.primaryId))
+    return reportsCost(providerOf(row.primaryId), [row.task])
       ? { text: "Per call", tone: "muted", tip: "The vendor states the cost of each call." }
       : { text: "Unknown", tone: "warn", tip: "The model has no vendor price." };
   }

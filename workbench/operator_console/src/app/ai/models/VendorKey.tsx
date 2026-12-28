@@ -47,6 +47,14 @@ export default function VendorKey({
   // The write that installs also retires the live key, in one step.
   const replaces = wouldRotate(accounts, provider, org.trim() || null);
 
+  /** 🔴 A key belongs to one vendor. Without this, a second choice sends the
+   *  key of the first vendor to the address of another one. */
+  function clear() {
+    setSecret("");
+    setLabel("");
+    setApiBase("");
+  }
+
   async function save(): Promise<string | null> {
     const r = await send("/api/operator/providers", "POST", {
       provider,
@@ -75,7 +83,14 @@ export default function VendorKey({
       onClose={onClose}
     >
       {vendor === null && (
-        <SelectField label="Vendor" value={picked} onChange={(e) => setPicked(e.target.value)}>
+        <SelectField
+          label="Vendor"
+          value={picked}
+          onChange={(e) => {
+            setPicked(e.target.value);
+            clear();
+          }}
+        >
           <option value="">Choose</option>
           {[...rest]
             .sort((a, b) => identityLabel(a).localeCompare(identityLabel(b)))
@@ -95,7 +110,10 @@ export default function VendorKey({
           autoComplete="off"
           spellCheck={false}
           value={other}
-          onChange={(e) => setOther(e.target.value)}
+          onChange={(e) => {
+            setOther(e.target.value);
+            clear();
+          }}
         />
       )}
       {guide && (

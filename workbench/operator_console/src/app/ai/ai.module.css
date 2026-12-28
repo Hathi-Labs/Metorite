@@ -8,6 +8,7 @@
 .setup a:hover { text-decoration: underline; }
 
 /* ── The drawer of a tier or a model ───────────────────────────────────── */
+.form { display: contents; }
 .part { display: grid; gap: 12px; }
 .part + .part { padding-top: 20px; border-top: 1px solid var(--border); }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }

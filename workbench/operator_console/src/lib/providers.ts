@@ -195,13 +195,17 @@ export function groupByProvider(
  * can still answer without a cost, and that call falls back to the computed
  * path exactly as before. So this SOFTENS a warning. It never hides a fact.
  */
-// The AI/ML API states `usd_spent` on each call (`handlers.py`), and its setup
-// step says to leave the price empty. So no page may ask for that price.
-const COST_REPORTING = new Set(["openrouter", "aimlapi"]);
+const COST_REPORTING = new Set(["openrouter"]);
 
-/** Does this vendor tell us what a call cost? */
-export function reportsCost(provider: string): boolean {
-  return COST_REPORTING.has(provider.trim().toLowerCase());
+/** Does the vendor tell us what a call to this model cost? `jobs` holds every
+ *  job of the model.
+ *
+ * ⚠️ The AI/ML API does it for a decision only. `AimlApiHandler` reads
+ * `usd_spent`, and any other model of that vendor goes the common way, with no
+ * stated cost. So a chat model there still needs a price. */
+export function reportsCost(provider: string, jobs: readonly string[]): boolean {
+  const p = provider.trim().toLowerCase();
+  return COST_REPORTING.has(p) || (p === "aimlapi" && jobs.length > 0 && jobs.every((j) => j === "decide"));
 }
 
 /** Where one vendor stands, in one word. The filter chips count these.

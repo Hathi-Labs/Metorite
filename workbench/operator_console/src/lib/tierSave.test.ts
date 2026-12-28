@@ -27,6 +27,15 @@ describe("draftOf", () => {
     expect(was).toMatchObject({ mode: "unpriced", input: "", output: "", cached: "" });
   });
 
+  it("🔴 free and no price open with empty boxes, so Paid needs a typed number", () => {
+    for (const mode of ["absorbed", "unpriced"]) {
+      const saved = row({ rate: { mode, inputPer1m: "0", outputPer1m: "0", cachedInputPer1m: "0", creditsPerUnit: "0" } as TierRate });
+      const d = draftOf(["a/b"], saved);
+      expect(d).toMatchObject({ input: "", output: "", cached: "", perUnit: "" });
+      expect(Object.keys(draftErrors({ ...d, mode: "priced" }, d, saved))).toEqual(["input", "output", "cached"]);
+    }
+  });
+
   it("reads the goal in percent", () => {
     const d = draftOf([], row({ margin: { marginMultiplier: "2.5", marginFloor: "0.4" } as TierMargin }));
     expect(d).toMatchObject({ keep: "60", floor: "40" });

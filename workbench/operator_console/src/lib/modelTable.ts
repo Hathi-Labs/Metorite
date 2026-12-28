@@ -86,7 +86,7 @@ export function modelRow(m: CatalogModel, cat: AiCatalog, armed: string[], feed:
   const drift = driftFor(m, feed);
   const pay: Money =
     text === null
-      ? reportsCost(m.provider)
+      ? reportsCost(m.provider, m.kinds)
         ? { text: "Per call", tone: "muted", tip: "The vendor states the cost of each call." }
         : { text: "Unknown", tone: "warn", tip: "Nobody entered the vendor price." }
       : drift.length > 0
@@ -122,6 +122,8 @@ export type VendorRow = {
   facts: { text: string; tone: "warn" | "danger" | null; tip?: string }[];
   /** Tiers that call this vendor. */
   tiers: string[];
+  /** A person took the shared key away. The row stays, so nobody forgets it. */
+  removed: boolean;
   models: ModelRow[];
   alert: boolean;
 };
@@ -208,11 +210,12 @@ export function vendorRows(cat: AiCatalog, accounts: ProviderAccount[], health: 
       state,
       facts: vendorFacts(h),
       tiers,
+      removed: groupStatus(g) === "dropped",
       models,
       alert: state.tone === "danger" || state.tone === "warn",
     };
   });
-  const on = (v: VendorRow) => v.platform !== null || v.own.length > 0 || v.identity || v.models.length > 0 || v.tiers.length > 0;
+  const on = (v: VendorRow) => v.platform !== null || v.own.length > 0 || v.identity || v.removed || v.models.length > 0 || v.tiers.length > 0;
   // Trouble first, then the vendors that serve, then the rest by name.
   const weight = (v: VendorRow) => (v.state.tone === "danger" ? 0 : v.state.tone === "warn" ? 1 : v.platform || v.identity ? 2 : 3);
   return {

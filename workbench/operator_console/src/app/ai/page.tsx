@@ -6,6 +6,7 @@ import { servingProviders } from "@/lib/providers";
 import { faultMark } from "@/lib/providerHealth";
 import { readAiCatalog, readProviderHealth } from "@/lib/read";
 import { staffSession } from "@/lib/session";
+import { deadVendors } from "@/lib/tierTable";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
 import CreditPrice from "./CreditPrice";
@@ -55,7 +56,7 @@ export default async function AiPage({ searchParams }: { searchParams: Search })
       <TierTable
         catalog={catalog.data}
         armed={armed}
-        broke={health.data.filter((h) => h.status === "out").map((h) => h.provider)}
+        dead={deadVendors(health.data)}
         start={typeof q.tier === "string" ? q.tier : undefined}
         empty={live ? undefined : "Not loaded"}
       />

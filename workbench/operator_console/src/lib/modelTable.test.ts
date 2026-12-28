@@ -69,6 +69,12 @@ describe("the state of a vendor", () => {
     expect(v?.state.word).toBe("Key removed");
   });
 
+  it("🔴 a removed key keeps its row when no model and no tier needs it", () => {
+    const v = view({}, [key("groq", { revokedAt: "2026-12-02T00:00:00Z" })]);
+    expect(of(v, "groq")?.state.word).toBe("Key removed");
+    expect(v.rest).not.toContain("groq");
+  });
+
   it("claims no health that nobody measured", () => {
     expect(of(view({}, [key("deepseek")]), "deepseek")?.state).toEqual({ word: "Not checked", tone: "neutral" });
     expect(of(view({}, [key("deepseek")], [health({ status: "unknown", balance: null })]), "deepseek")?.state.word).toBe("Balance hidden");
@@ -111,6 +117,12 @@ describe("a model", () => {
     const r = row(model("openrouter/x", { inputPer1M: null, outputPer1M: null }));
     expect(r.pay.text).toBe("Per call");
     expect(r.alert).toBe(false);
+  });
+
+  it("🔴 a chat model of the AI/ML API needs a price, and a decision model does not", () => {
+    const r = (kind: "chat" | "decide") => row(model("aimlapi/x", { kinds: [kind], inputPer1M: null, outputPer1M: null }));
+    expect([r("chat").pay.text, r("chat").alert]).toEqual(["Unknown", true]);
+    expect([r("decide").pay.text, r("decide").alert]).toEqual(["Per call", false]);
   });
 
   it("warns when the vendor's price moved", () => {

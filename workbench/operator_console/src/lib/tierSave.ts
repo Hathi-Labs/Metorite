@@ -34,13 +34,17 @@ export type TierDraft = {
  *  a tier that nobody priced never opens as if it had one. */
 export function draftOf(chain: string[], row: TierPriceRow | null): TierDraft {
   const r = row?.rate ?? null;
+  // 🔴 The Console keeps 0 in each box of a tier that is free or has no price.
+  // Nobody typed that 0. Back at "Paid" it would pass as a price, so the boxes
+  // open empty and the blank rule holds.
+  const paid = r?.mode === "priced" ? r : null;
   return {
     chain,
     mode: r?.mode === "priced" || r?.mode === "absorbed" ? r.mode : "unpriced",
-    input: r?.inputPer1m ?? "",
-    output: r?.outputPer1m ?? "",
-    cached: r?.cachedInputPer1m ?? "",
-    perUnit: r?.creditsPerUnit ?? "",
+    input: paid?.inputPer1m ?? "",
+    output: paid?.outputPer1m ?? "",
+    cached: paid?.cachedInputPer1m ?? "",
+    perUnit: paid?.creditsPerUnit ?? "",
     keep: marginPctOf(row?.margin?.marginMultiplier ?? null),
     floor: floorPctOf(row?.margin?.marginFloor ?? null),
   };
@@ -82,6 +86,10 @@ export function draftErrors(d: TierDraft, was: TierDraft, row: TierPriceRow | nu
   }
   return out;
 }
+
+/** A tier that earns stops earning with this Save. It needs a second yes. */
+export const stopsEarning = (steps: Step[], was: TierDraft): boolean =>
+  was.mode === "priced" && steps.some((s) => s.part === "Price" && s.body.pricing_mode !== "priced");
 
 export type Step = { part: "Models" | "Price" | "Goal"; path: string; method: "POST" | "DELETE"; body: Record<string, unknown> };
 

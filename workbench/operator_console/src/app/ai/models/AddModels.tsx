@@ -58,6 +58,7 @@ export default function AddModels({
   const today = new Date();
 
   async function add() {
+    if (busy) return;
     setBusy(true);
     setSaid(null);
     let done = 0;
@@ -80,6 +81,7 @@ export default function AddModels({
       title="Add models"
       sub={identityLabel(vendor)}
       dirty={picked.size > 0}
+      busy={busy}
       onClose={onClose}
       foot={
         <Button kind="main" icon="add" disabled={busy || picked.size === 0} onClick={() => void add()}>
@@ -92,49 +94,51 @@ export default function AddModels({
           {said}
         </p>
       )}
-      {offered.length > 0 && (
-        <section className={s.part}>
-          <div className={s.head}>
-            <Filter value={query} onChange={setQuery} label={`Filter ${identityLabel(vendor)} models`} />
-            <Button disabled={busy || ids.length === 0} onClick={() => setPicked(toggleAll(picked, ids))}>
-              {ids.length > 0 && ids.every((id) => picked.has(id)) ? "None" : "All"}
-            </Button>
-          </div>
-          <ul className={s.pick}>
-            {drawn.map((f) => {
-              const price = feedPriceLabel(f);
-              const end = retirementOf(f.deprecatedOn, today);
-              return (
-                <li key={f.id}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      disabled={busy || !f.task}
-                      checked={picked.has(f.id)}
-                      onChange={() => setPicked((p) => togglePick(p, f.id))}
-                    />
-                    <span className={s.model}>{shortModel(f.id)}</span>
-                    <span>{price ?? <Toned tone="warn">No price</Toned>}</span>
-                    <small>
-                      {jobOf(f)}
-                      {f.contextWindow !== null && `, ${formatTokens(f.contextWindow)}`}
-                      {!f.task && ", not usable yet"}
-                      {end && `, ${end.label}`}
-                    </small>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-          {rows.length === 0 && <span className={s.quiet}>No match</span>}
-          {rows.length > drawn.length && (
-            <div className={s.wide}>
-              <Button onClick={() => setMore(true)}>{rows.length - drawn.length} more</Button>
+      <fieldset className={s.form} disabled={busy}>
+        {offered.length > 0 && (
+          <section className={s.part}>
+            <div className={s.head}>
+              <Filter value={query} onChange={setQuery} label={`Filter ${identityLabel(vendor)} models`} />
+              <Button disabled={busy || ids.length === 0} onClick={() => setPicked(toggleAll(picked, ids))}>
+                {ids.length > 0 && ids.every((id) => picked.has(id)) ? "None" : "All"}
+              </Button>
             </div>
-          )}
-        </section>
-      )}
-      <ById vendor={vendor} catalog={catalog} accounts={accounts} accountsKnown={accountsKnown} identity={identity} onDone={onClose} />
+            <ul className={s.pick}>
+              {drawn.map((f) => {
+                const price = feedPriceLabel(f);
+                const end = retirementOf(f.deprecatedOn, today);
+                return (
+                  <li key={f.id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        disabled={busy || !f.task}
+                        checked={picked.has(f.id)}
+                        onChange={() => setPicked((p) => togglePick(p, f.id))}
+                      />
+                      <span className={s.model}>{shortModel(f.id)}</span>
+                      <span>{price ?? <Toned tone="warn">No price</Toned>}</span>
+                      <small>
+                        {jobOf(f)}
+                        {f.contextWindow !== null && `, ${formatTokens(f.contextWindow)}`}
+                        {!f.task && ", not usable yet"}
+                        {end && `, ${end.label}`}
+                      </small>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+            {rows.length === 0 && <span className={s.quiet}>No match</span>}
+            {rows.length > drawn.length && (
+              <div className={s.wide}>
+                <Button onClick={() => setMore(true)}>{rows.length - drawn.length} more</Button>
+              </div>
+            )}
+          </section>
+        )}
+        <ById vendor={vendor} catalog={catalog} accounts={accounts} accountsKnown={accountsKnown} identity={identity} busy={busy} setBusy={setBusy} onDone={onClose} />
+      </fieldset>
     </Drawer>
   );
 }
@@ -146,6 +150,8 @@ function ById({
   accounts,
   accountsKnown,
   identity,
+  busy,
+  setBusy,
   onDone,
 }: {
   vendor: string;
@@ -153,6 +159,9 @@ function ById({
   accounts: ProviderAccount[];
   accountsKnown: boolean;
   identity: string[];
+  /** One write at a time in the whole panel. */
+  busy: boolean;
+  setBusy: (on: boolean) => void;
   onDone: () => void;
 }) {
   const router = useRouter();
@@ -161,12 +170,12 @@ function ById({
   const [task, setTask] = useState(first);
   const [verb, setVerb] = useState<Verb>(() => usualVerb(first, `${vendor}/`));
   const [streams, setStreams] = useState(STREAMS.includes(first));
-  const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
 
   // 🔴 The verb follows the job AND the vendor in the id, so one vendor's key
   // never goes to the host of another (CP-13h).
   function change(nextId: string, nextTask: string) {
+    if (busy) return;
     setId(nextId);
     setTask(nextTask);
     setVerb(usualVerb(nextTask, nextId));
@@ -175,6 +184,7 @@ function ById({
   }
 
   async function add() {
+    if (busy) return;
     setBusy(true);
     setRefused(null);
     const r = await send("/api/operator/catalog/capabilities", "POST", { model: id.trim(), task, invocation: verb, streams });

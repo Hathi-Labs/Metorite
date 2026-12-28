@@ -129,7 +129,8 @@ describe("the secret never crosses a read path", () => {
     expect(KEY).toMatch(/type="password"\s+autoComplete="new-password"/);
     // The old box could show the key. A key on a screen outlives its reason.
     expect(KEY).not.toMatch(/type=\{/);
-    expect(KEY.indexOf('setSecret("")')).toBeGreaterThan(KEY.indexOf("if (!r.ok) return r.error;"));
+    // The last one is the save. The other one clears the box of another vendor.
+    expect(KEY.lastIndexOf('setSecret("")')).toBeGreaterThan(KEY.indexOf("if (!r.ok) return r.error;"));
     expect(KEY).toContain('useState("");');
   });
 
@@ -274,7 +275,14 @@ describe("the words of a key", () => {
 
 describe("a vendor that states the cost of each call", () => {
   it("needs no price from us, so no page asks for one", () => {
-    // The steps of the AI/ML API say to leave its price empty.
-    expect(["openrouter", " AimlApi ", "deepseek"].map(reportsCost)).toEqual([true, true, false]);
+    expect(reportsCost(" OpenRouter ", ["chat"])).toBe(true);
+    expect(reportsCost("deepseek", ["chat"])).toBe(false);
+  });
+
+  it("🔴 the AI/ML API states a cost for a decision model only", () => {
+    // Its native handler reads `usd_spent`. A chat model there goes the common
+    // way, so its cost is unknown until a person enters a price.
+    expect(reportsCost("aimlapi", ["decide"])).toBe(true);
+    for (const jobs of [["chat"], ["embed"], ["decide", "chat"], []]) expect(reportsCost("aimlapi", jobs), jobs.join()).toBe(false);
   });
 });

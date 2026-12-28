@@ -8,7 +8,7 @@
 import { useMemo, useState } from "react";
 
 import type { AiCatalog } from "@/lib/contract";
-import { type Money, needsLook, tierRows } from "@/lib/tierTable";
+import { type DeadVendors, type Money, needsLook, tierRows } from "@/lib/tierTable";
 import { IconButton } from "../ui/Button";
 import { Chain } from "../ui/Chain";
 import { Chip } from "../ui/Form";
@@ -34,20 +34,20 @@ const LOOSE = 5;
 export default function TierTable({
   catalog,
   armed,
-  broke,
+  dead,
   start,
   empty = "No tiers",
 }: {
   catalog: AiCatalog;
   /** The vendors that can answer now. */
   armed: string[];
-  /** The vendors whose account is empty. */
-  broke: string[];
+  /** The vendors that refuse each call, and why. */
+  dead: DeadVendors;
   /** The tier to open at once, from the address. */
   start?: string;
   empty?: string;
 }) {
-  const groups = useMemo(() => tierRows(catalog, armed, broke), [catalog, armed, broke]);
+  const groups = useMemo(() => tierRows(catalog, armed, dead), [catalog, armed, dead]);
   const all = groups.flatMap((g) => g.rows);
   const [alerts, setAlerts] = useState(false);
   const [loose, setLoose] = useState(false);
@@ -105,7 +105,7 @@ export default function TierTable({
           ];
         })}
       </Table>
-      {row && <TierDrawer key={row.key} row={row} catalog={catalog} armed={armed} broke={broke} onClose={close} />}
+      {row && <TierDrawer key={row.key} row={row} catalog={catalog} armed={armed} dead={dead} onClose={close} />}
     </>
   );
 }
