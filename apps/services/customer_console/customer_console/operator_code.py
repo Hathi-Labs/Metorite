@@ -489,15 +489,16 @@ def _accept(conn: Connection, person: _Person, code_id: str) -> Checked:
 def _first_admin(conn: Connection, address: str) -> str | None:
     """Make the first row of an EMPTY staff list, or return ``None``.
 
-    Two calls at the same time make one row by our own means: only one address
-    can start the list, and each call holds the lock of that address. The second
-    one then counts one row. :func:`operators.bootstrap` counts again here.
+    Two calls at the same time make one row: each one holds the lock of the one
+    address that can start the list. A staff write at the same time meets the lock
+    of the staff list in :func:`operators.bootstrap`.
     """
-    # STAFF-LIST LOCK (task 7017): its call goes HERE. No other sign-in route
-    # takes it. ⚠️ This transaction then holds the address lock AND the row of
-    # the used code, and the code row comes after the staff list in the lock
-    # order. It is safe: only a call with this address lock, or a staff write on
-    # this address, takes that row, and an empty list has no such person.
+    # `bootstrap` takes `store.lock_staff_list` and then counts again. No other
+    # step of these two routes takes that lock. ⚠️ This transaction holds the
+    # address lock AND the row of the used code by then, and the code row comes
+    # after the staff list in the lock order. It is safe: only a call with this
+    # address lock, or a staff write on this address, takes that row, and an
+    # empty list has no such person.
     try:
         operator_id = operators.bootstrap(conn, directory=False)
     except operators.BootstrapRefused:

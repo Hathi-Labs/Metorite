@@ -16,13 +16,15 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from customer_console import usage_keys
 from customer_console.credits import (
     LEDGER_REASON_ADJUSTMENT,
     LEDGER_REASON_DISCOUNT_REDEMPTION,
@@ -82,10 +84,12 @@ __all__ = [
     "lock_membership",
     "lock_org_owners",
     "lock_seat_capacity",
+    "lock_staff_list",
     "locked_balance",
     "make_owner",
     "membership_status",
     "operator_active_admin_count",
+    "operator_active_super_admin_count",
     "operator_by_email",
     "operator_by_id",
     "operator_count",
@@ -2195,6 +2199,162 @@ def usage_cost_by(
     for r in rows:
         key = (r.k0, r.k1) if by == "app_agent" else r.k0
         out[key] = Decimal(r.cost)
+    return out
+
+
+# ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
+
+#: The served AI rows of one customer, with no address of our own staff.
+#: ``person`` is set only when that person started the AI. The rule is at
+#: ``usage_keys.PERSON_FEATURES``. ``module`` is a key of ``usage_keys``, so the
+#: free text of ``module_slug`` ends here.
+_AI_ROWS = """
+    SELECT u.created_at,
+           (u.created_at AT TIME ZONE :tz)::date AS day,
+           CASE WHEN u.member_proven
+                 AND (starts_with(u.module_slug, CAST(:app_prefix AS text))
+                      OR u.agent = ANY(CAST(:person_features AS text[]))
+                      OR (btrim(u.agent) <> '' AND u.agent !~ CAST(:automatic AS text)))
+                THEN u.user_email
+           END AS person,
+           CASE WHEN starts_with(u.module_slug, CAST(:app_prefix AS text))
+                     THEN CAST(:custom_app AS text)
+                WHEN u.module_slug = ANY(CAST(:modules AS text[]))
+                     THEN u.module_slug
+           END AS module
+    FROM usage_event u
+    WHERE u.organization_id = :org
+      AND u.refusal_reason IS NULL
+      AND u.created_at >= :start
+      AND u.created_at < :end
+      AND NOT EXISTS (SELECT 1 FROM operator o
+                      WHERE CAST(o.email AS citext) = u.user_email)
+"""
+
+
+def ai_known_from(conn: Connection, *, org_id: str) -> date | None:
+    """The first full India day after the last day with no recorded proof.
+
+    None when each call says if its member was proved. Migration 045 added that
+    word, so the day of its release holds both kinds and is not known.
+
+    ⚠️ **NULL alone does not mark an old row.** ``POST /usage/record`` takes no
+    proof and still writes NULL. So only a NULL up to the day of the first row
+    that says it counts here, and a later one moves nothing.
+    """
+    last = conn.execute(
+        text(
+            """
+            SELECT (u.created_at AT TIME ZONE :tz)::date
+            FROM usage_event u
+            WHERE u.organization_id = :org
+              AND u.member_proven IS NULL
+              AND u.created_at < COALESCE((
+                    SELECT (((f.created_at AT TIME ZONE :tz)::date + 1)::timestamp
+                            AT TIME ZONE :tz)
+                    FROM usage_event f
+                    WHERE f.organization_id = :org AND f.member_proven IS NOT NULL
+                    ORDER BY f.created_at LIMIT 1
+                  ), 'infinity')
+            ORDER BY u.created_at DESC LIMIT 1
+            """
+        ),
+        {"org": org_id, "tz": RANGE_TZ},
+    ).scalar()
+    return None if last is None else last + timedelta(days=1)
+
+
+def ai_people(
+    conn: Connection,
+    *,
+    org_id: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> dict[str, Any]:
+    """How many people of one customer started AI. **Counts only, operator-only.**
+
+    ⚠️ **It returns no address.** A person is counted in SQL, by the CITEXT
+    column, so two spellings of one address are one person.
+
+    ⚠️ **Automatic work is not a person.** It counts in ``calls`` only, so a
+    module can have calls and 0 people.
+
+    ⚠️ **Each count starts at ``known_from``**, the calls too, when that day is
+    inside its window. A window with no known day has None and no rows, never 0.
+
+    With no ``start``, the window is the last ``days`` days in India, today
+    included. ``people7`` and ``people30`` always end today.
+    """
+    tz = ZoneInfo(RANGE_TZ)
+    today = datetime.now(tz).date()
+    midnight = lambda d: datetime.combine(d, datetime.min.time(), tzinfo=tz)  # noqa: E731
+    tomorrow = midnight(today + timedelta(days=1))
+    known = ai_known_from(conn, org_id=org_id)
+    # With a call of today that has no proof, no window has a known day.
+    known_today = known is None or known <= today
+
+    def since(at: datetime) -> datetime:
+        return at if known is None else max(at, midnight(known))
+
+    lo = since(start or tomorrow - timedelta(days=days))
+    hi = end or tomorrow
+    fixed = {
+        "org": org_id, "tz": RANGE_TZ, "app_prefix": usage_keys.APP_SLUG_PREFIX,
+        "automatic": usage_keys.AUTOMATIC_AGENT,
+        "person_features": sorted(usage_keys.PERSON_FEATURES),
+        "custom_app": usage_keys.CUSTOM_APP, "modules": sorted(usage_keys.MODULE_KEYS),
+    }
+    out: dict[str, Any] = {
+        "people": None, "people7": None, "people30": None,
+        "known_from": None if known is None else known.isoformat(),
+        "days": [], "modules": [],
+    }
+    if not known_today:
+        return out
+    recent = conn.execute(
+        text(
+            f"""
+            SELECT COUNT(DISTINCT person) AS people30,
+                   COUNT(DISTINCT person) FILTER (WHERE created_at >= :week) AS people7
+            FROM ({_AI_ROWS}) ai
+            """  # the fragment is a literal, and each value is a parameter
+        ),
+        {**fixed, "start": since(tomorrow - timedelta(days=30)), "end": tomorrow,
+         "week": tomorrow - timedelta(days=7)},
+    ).one()
+    out.update(people7=int(recent.people7), people30=int(recent.people30))
+    if lo >= hi:
+        return out
+    by_day: dict[Any, int] = {}
+    for r in conn.execute(
+        text(
+            f"""
+            SELECT GROUPING(day) AS no_day, GROUPING(module) AS no_module, day, module,
+                   COUNT(DISTINCT person) AS people, COUNT(*) AS calls
+            FROM ({_AI_ROWS}) ai
+            GROUP BY GROUPING SETS ((), (day), (module))
+            """  # the fragment is a literal, and each value is a parameter
+        ),
+        {**fixed, "start": lo, "end": hi},
+    ):
+        if not r.no_day:
+            by_day[r.day] = int(r.people)
+        elif r.no_module:
+            out["people"] = int(r.people)
+        else:
+            out["modules"].append(
+                {"module": r.module, "people": int(r.people), "calls": int(r.calls)})
+    # The largest first, and Unknown last, because it is a gap and not a module.
+    out["modules"].sort(key=lambda m: (
+        m["module"] is None, -m["people"], -m["calls"], m["module"]))
+    first = lo.astimezone(tz).date()
+    # Each day has a row, so a chart never draws a line over a gap.
+    out["days"] = [
+        {"day": d.isoformat(), "people": by_day.get(d, 0)}
+        for d in (first + timedelta(days=i)
+                  for i in range((hi.astimezone(tz).date() - first).days))
+    ]
     return out
 
 
@@ -4867,11 +5027,40 @@ def operator_count(conn: Connection) -> int:
 
 
 def operator_active_admin_count(conn: Connection) -> int:
-    """How many ``active`` admins exist — the last-admin guard's input."""
+    """How many ``active`` admins exist — the last-admin guard's input.
+
+    It counts no super admin. :func:`operator_active_super_admin_count` does.
+    """
     row = conn.execute(
         text("SELECT count(*) FROM operator WHERE role = 'admin' AND status = 'active'")
     ).first()
     return int(row[0]) if row else 0
+
+
+def operator_active_super_admin_count(conn: Connection) -> int:
+    """How many ``active`` super admins exist (D277)."""
+    return int(
+        conn.execute(
+            text("SELECT count(*) FROM operator WHERE role = 'super_admin' AND status = 'active'")
+        ).scalar_one()
+    )
+
+
+def lock_staff_list(conn: Connection) -> None:
+    """Make each staff write wait for the one before it (OPC-ID-9a, task 7017).
+
+    The guards of the staff list COUNT rows, and no row lock covers a count.
+    So two admins who demote each other at once would both pass.
+
+    ⚠️ **The order, for each writer of an ``operator`` row:** this lock first,
+    then the row ``FOR UPDATE``, then the sessions. Read the writer and the old
+    role AFTER this lock. It ends with the transaction, and it takes no other
+    lock. A sign-in takes it only for the first row of an empty list.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": "operator:staff-list"},
+    )
 
 
 def operator_insert(
@@ -5143,8 +5332,8 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 # 🔴 **One lock order for each route.** Take only what you need, in this order:
 #
 #   1. the address lock (`operator_signin_lock`). Only the two code routes.
-#   2. the staff-list lock. It comes with task 7017. Each staff write takes it,
-#      and of the sign-in routes only the one that makes the FIRST row.
+#   2. the staff list (`lock_staff_list`). Each staff write takes it, and of the
+#      sign-in routes only the one that makes the FIRST row.
 #   3. the `operator` row.
 #   4. the sessions, 5. the passkeys, 6. the codes, 7. the tickets,
 #   8. the challenges.

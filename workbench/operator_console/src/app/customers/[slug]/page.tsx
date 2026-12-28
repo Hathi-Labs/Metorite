@@ -11,9 +11,10 @@ import {
   statusHelp,
   TOMBSTONE_RE,
 } from "@/lib/format";
+import { dangerSight } from "@/lib/dangerActs";
 import { creditsOf } from "@/lib/fleet";
 import { dateFact, estimateWhy, needs, perDayTip, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
-import { customerMoney, daysLeftLabel, formatCr, formatInr } from "@/lib/money";
+import { customerMoney, daysLeftLabel, formatCr, formatInr, seatMoneyInr } from "@/lib/money";
 import { rangeFrom } from "@/lib/range";
 import { isDeleted } from "@/lib/roster";
 import { seatCountPlans } from "@/lib/seatTiers";
@@ -26,11 +27,12 @@ import Page from "../../ui/Page";
 import { Status } from "../../ui/Status";
 import { Cell, Row, Table } from "../../ui/Table";
 import { Tabs } from "../../ui/Tabs";
-import { HeadActs, RenameAct } from "./HeadActs";
+import { AccountDanger, HeadActs, RenameAct } from "./HeadActs";
 import { loadCustomer, type Customer } from "./load";
 import Overview from "./Overview";
 import People from "./People";
 import SeatCount from "./SeatCount";
+import Usage from "./Usage";
 
 export const dynamic = "force-dynamic";
 
@@ -49,10 +51,10 @@ export default async function CustomerPage({
 
   const { slug } = await params;
   const sp = await searchParams;
-  const tab = tabFrom(sp.tab);
+  const asked = tabFrom(sp.tab);
   const now = new Date();
   const range = rangeFrom(sp, now);
-  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now);
+  const { customer, error } = await loadCustomer(slug, gate.authToken, range, now, asked === "usage");
   if (!customer) {
     return (
       <Page back={BACK} origin="live">
@@ -61,19 +63,24 @@ export default async function CustomerPage({
     );
   }
 
-  const { org, usage, plans, plansError, picture, members } = customer;
+  const { org, usage, plans, plansError, picture, members, peopleUse } = customer;
+  // Off, or a Console from before it: no Usage tab, and its address opens the overview.
+  const tabs = TABS.filter((t) => t.key !== "usage" || customer.hasUsage);
+  const tab = tabs.some((t) => t.key === asked) ? asked : "overview";
   // Every money figure of this customer, computed once.
   const money = usage.value?.row
     ? customerMoney({
         row: usage.value.row,
         price: usage.value.price,
-        seatsMonthlyInr: Number.isFinite(org.mrr_paise) ? org.mrr_paise / 100 : null,
+        seatsMonthlyInr: seatMoneyInr(org),
         seatsBought: seatsOnOnePlan(org.seats),
         windowDays: range.days,
         drawsSince: usage.value.drawsSince,
         now,
       })
     : null;
+  const sight = dangerSight(customer.who);
+  const account = { slug: org.slug, name: org.name, status: org.status, subscription: org.subscription_status };
   const plan = planFact(org);
   const seats = seatsTotals(org.seats);
   const date = dateFact(org, now);
@@ -94,7 +101,8 @@ export default async function CustomerPage({
         </span>
         <span className={styles.slug}>{org.slug}</span>
         <HeadActs
-          org={{ slug: org.slug, name: org.name, status: org.status, subscription: org.subscription_status }}
+          org={account}
+          canMove={sight.account}
           plans={plans}
           plansError={plansError}
           price={usage.value?.price ?? null}
@@ -159,10 +167,17 @@ export default async function CustomerPage({
       <Tabs
         label="Customer"
         current={tabHref(org.slug, tab, sp)}
-        tabs={TABS.map((t) => ({ href: tabHref(org.slug, t.key, sp), label: t.label }))}
+        tabs={tabs.map((t) => ({ href: tabHref(org.slug, t.key, sp), label: t.label }))}
       />
 
-      {tab === "overview" && <Overview customer={customer} money={money} range={range} now={now} />}
+      {customer.who === null && <Notice tone="warn">Your role is not known. Some acts do not show. Reload the page.</Notice>}
+
+      {tab === "overview" && (
+        <>
+          <Overview customer={customer} money={money} range={range} now={now} />
+          <AccountDanger org={account} canMove={sight.account} />
+        </>
+      )}
       {tab === "billing" && <Billing customer={customer} now={now} />}
       {tab === "people" && (
         <People
@@ -172,8 +187,10 @@ export default async function CustomerPage({
           membersError={members.error}
           seats={org.seats}
           picture={picture}
+          sight={sight}
         />
       )}
+      {tab === "usage" && peopleUse && <Usage slug={org.slug} use={peopleUse} range={range} now={now} />}
     </Page>
   );
 }
