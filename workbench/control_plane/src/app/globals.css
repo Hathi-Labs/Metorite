@@ -4236,8 +4236,11 @@ html[data-refresh] {
   --rf-amber: var(--primary);
   --rf-sidebar: var(--sidebar-background);
 }
-div[data-design-refresh]:not(.rf-frame) .text-muted-foreground,
-aside[data-design-refresh] .text-muted-foreground {
+/* A control that is ON holds `text-muted-foreground` AND its active tone, such
+   as the open view tab or a done tick. The tone wins there, as it does with
+   the refresh off (task 7015). `:where` adds no specificity. */
+div[data-design-refresh]:not(.rf-frame) .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning)),
+aside[data-design-refresh] .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning)) {
   color: var(--rf-ink-3);
 }
 

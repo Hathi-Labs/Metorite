@@ -64,6 +64,7 @@ serves both themes.
 A build with `BRAND=aroh` keeps the Metorite files above. It swaps three
 things through three slots. Each slot leaves a Metorite build unchanged.
 AROH-10b (task 6046) widened the third slot from the accent to the look.
+
 The fourth slot, the icon pack of AROH-10h, left on 2026-12-28 (task 7015).
 Ishaan, 28 Dec 2026: "can we use the same icon packs Metorite uses on Aroh?"
 

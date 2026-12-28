@@ -22,7 +22,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileArtifact } from "./compileArtifact";
-import { buildFrameBundle } from "./studio/frameBuild";
+import { buildFrameBundle, buildScreenRuntime, mainKitEntry } from "./studio/frameBuild";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -96,6 +96,15 @@ describe("an icon takes the colour that Metorite gives it", () => {
     expect(feed).toContain("${appHue(card.app).soft} ${appHue(card.app).text}");
   });
 
+  it("lets the active tone of a control win over the muted ink of the refresh", () => {
+    // The open view tab and the done tick of Projects drew grey, and Metorite draws them in their tone.
+    const muted = rules.filter((r) => /\[data-design-refresh\](:not\(\.rf-frame\))? \.text-muted-foreground\b(?!\\)/.test(r.head));
+    expect(muted).toHaveLength(1);
+    for (const sel of muted[0].head.split(/,\s*(?=(?:div|aside)\[)/)) {
+      expect(sel).toContain(".text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning))");
+    }
+  });
+
   it("gives the sidebar icons no size and no accent of their own", () => {
     const svg = rules.filter((r) => /aside\[data-design-refresh\][^,{]*\bsvg\b/.test(r.head));
     // The one rule left: the icon of the open row takes the ink of its row.
@@ -113,9 +122,10 @@ describe("an icon takes the colour that Metorite gives it", () => {
 
 // Each case starts a real esbuild build (see `compileArtifact.test.ts`).
 describe("a frame bundle holds no read of the brand", { timeout: 60_000 }, () => {
-  it("the kit build and an artifact", async () => {
+  it("the whole kit, the screen runtime and an artifact", async () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    const kit = await buildFrameBundle('import Icon from "@/components/Icon";\nconsole.log(Icon);\n', ROOT, ROOT);
+    const [kit, runtime] = await Promise.all([buildFrameBundle(mainKitEntry(ROOT), ROOT, ROOT), buildScreenRuntime(ROOT)]);
+    expect(runtime.js).not.toContain("NEXT_PUBLIC_BRAND");
     expect(kit.inputs).toContain("src/lib/icons.tsx");
     expect(kit.js).not.toContain("NEXT_PUBLIC_BRAND");
     const res = await compileArtifact(

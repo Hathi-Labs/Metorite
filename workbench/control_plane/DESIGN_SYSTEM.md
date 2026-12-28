@@ -267,9 +267,10 @@ test enforces that with no budget and no exceptions.
 **Each brand draws the same pack (task 7015, 2026-12-28).** Ishaan, 28 Dec 2026:
 "can we use the same icon packs Metorite uses on Aroh?" So an Aroh build draws
 the Lucide glyph, the size, the stroke and the colour rule of Metorite. An icon
-takes the accent only where Metorite uses its own accent. `<Icon>` has no
-`weight`. Fence: `lib/iconPack.test.ts`. It also fails on a second icon library
-in `package.json`.
+takes the accent only where Metorite uses its own accent.
+
+`<Icon>` has no `weight`. Fence: `lib/iconPack.test.ts`. It also fails on a
+second icon library in `package.json`.
 
 Need a component reference instead of an element (a `tabs={[{icon}]}` prop)?
 Use `themedIcon("Plus")` from `@/components/Icon` — memoised, so it is stable

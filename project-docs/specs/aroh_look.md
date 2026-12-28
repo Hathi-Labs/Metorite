@@ -134,8 +134,8 @@ small rule under the banner text and the bar before a section title.
 **An icon is not emerald because it is an icon** (decision 24). It takes the
 colour that Metorite gives it in the same place. A navigation icon and a tile
 icon are muted. A feed row and a feed tab show the hue of their app. An icon is
-emerald only where Metorite uses its own accent, such as the open row, a link
-and the main button.
+emerald on the open sidebar row, and where Metorite uses its own accent, such as
+a link, an open view tab and the main button.
 
 **No green outlines.** A card has a thin neutral border, never a green one
 and never a glow. Use dark neutral surfaces with restrained emerald.
@@ -181,7 +181,9 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 - **Icons: Lucide, the same as Metorite** (decision 24). `lib/icons.tsx` is the
   one icon seam, and it reads no brand. Each brand draws the same glyph, stroke
   and size.
-  - An icon does not show the active state by its shape (§6a).
+  - An icon does not show the active state by its shape (§6a). The icon of the
+    open sidebar row takes the ink of its row (decision 21). Metorite draws that
+    one icon grey, so it is the one difference that stays.
   - The icon of a My Day tile and of an empty card is the secondary text colour
     on a neutral ground.
   - No rule of the brand layer names an icon. No rule of the design refresh sets
@@ -247,8 +249,7 @@ Metorite with a skin"):
 - Decision 5 is withdrawn: the three Aroh groups, the member row at the head
   and the Settings foot.
 - The skin stays: the Aroh lockup, the brand tokens, and the open row. The
-  open row has a soft emerald fill, an emerald icon (the accent of Metorite in
-  the same place) and a 3 px emerald bar
+  open row has a soft emerald fill, an emerald icon and a 3 px emerald bar
   (`AROH_ACTIVE_ROW` in `Sidebar.tsx`). Its weight is 600
   (`AROH_ACTIVE_WEIGHT`). It is the one brand read of the sidebar.
 - Fence: `src/lib/shell/arohShell.test.ts`, "the nav of an Aroh build is the

@@ -29,8 +29,8 @@ gradients and the reference pictures.
 2. **Never `import … from "lucide-react"`.** Use `<Icon name="Plus" />`, which
    owns the default size, the class contract and the unknown-name fallback.
    Only `lib/icons.tsx` may name the library. Aroh and Metorite draw the same
-   pack, sizes and colour rules (Ishaan, 2026-12-28, task 7015). Fence:
-   `lib/iconPack.test.ts`.
+   pack, sizes and colour rules (task 7015). Ishaan, 2026-12-28: "can we use the
+   same icon packs Metorite uses on Aroh?" Fence: `lib/iconPack.test.ts`.
 3. **Never hand-roll a control.** `Button` / `Input` / `Select` / `Textarea` /
    `Badge` from `src/components/ui/`. The `--control-*` tokens carry the
    focus ring, the state layer and the label treatment, and no class string can
