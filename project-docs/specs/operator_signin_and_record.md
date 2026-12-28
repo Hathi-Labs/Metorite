@@ -3,9 +3,14 @@
 <!-- ste-tier: strict -->
 
 **Status: PLAN, 2026-12-28. Verified against code on 2026-12-28, at `main`
-`dd6258663f`.** Task **6967** (OPC-ID-0), epic 2253. No slice is built.
+`dd6258663f`.** Task **6967** (OPC-ID-0), epic 2253.
 Ishaan said yes to the 5 recommendations of §9 on 2026-12-28, and he named
 the 2 admins of the Aroh console. He approved the build on the same day.
+
+**The build, 2026-12-28.** OPC-ID-1 (task 6968) merged, with code and config
+only. No setting has a value yet, and no flag moved. OPC-ID-2 (task 6969),
+OPC-ID-3 (task 6971) and OPC-ID-4a (task 6972) had open pull requests on that
+day. The board holds the state of each slice, so read the task and not this line.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
 text. §8.3 lists the repair of each one.
@@ -81,7 +86,7 @@ sign in with `@dewin.in`. Decision 1 of §9 asks him to confirm this reading.
 |---|---|---|---|---|
 | The staff list, with 3 roles | Yes | Table exists. The rows are not known | 2 admin rows on 2026-09-01 | `infra/customer_console/009_operator_identity.sql`, `cc/operators.py` |
 | The session `cc_sess_`: 12 hours, 60 minutes idle | Yes | Off | Not known | `cc/operator_sessions.py:47-51` |
-| The role check on each route | Yes | Off, because the shared key skips it | Not known | `cc/auth.py:495`, `cc/operator_roles.py` |
+| The role check on each route | Yes | Off, because the shared key skips it | Not known | `require_operator` and `_enforce_role` in `cc/auth.py`, `cc/operator_roles.py` |
 | A Google ID token, checked on the box | Yes (AROH-5) | Off. `OPERATOR_TOKEN_SOURCE` is not set | Not used. This console uses Supabase | `cc/operator_google.py`, `oc/lib/googleSignin.ts` |
 | The `hd` check and the staff domain check | Yes | Off | Values set on 2026-09-02 | `cc/operators.py:129-212`, `:349` |
 | The first admin from `OPERATOR_BOOTSTRAP_EMAIL` | Yes | Not set | Used | `cc/operators.py:650-697` |
@@ -90,15 +95,20 @@ sign in with `@dewin.in`. Decision 1 of §9 asks him to confirm this reading.
 | The switch `OPERATOR_IDENTITY_ENABLED` | Yes | **Off** | **Not known from the repo** | `oc/lib/identity.ts:24` |
 | The way back, `OPERATOR_PASSPHRASE_FALLBACK` | Yes | Off | Not known | `oc/lib/identity.ts:121` |
 | Activity and Operators pages | Yes | Show `breakglass` only | Not known | `cc/operator_activity.py`, `cc/main.py:2377` |
-| The env names in the deploy templates | **No** | 6 names are missing, in 2 templates | 6 names are missing | `deploy/gcp/env/customer_console.env.template:14-27`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/hostinger/customer_console.env.example:25-62` |
-| A value that a release keeps | **No** | Each release renders both env files again from the templates | Not known | `deploy/gcp/render_env.sh:704-707` |
+| The env names in the deploy templates | Yes, since OPC-ID-1 | Rendered, and blank. No setting has a value | The two example files name each value | `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example` |
+| A value that a release keeps | Yes, since OPC-ID-1 | Eight `AROH_OPERATOR_*` settings feed both templates at each render | Not known | `operator_setting` in `deploy/gcp/render_env.sh` |
 
 **"Not known" is a fact of this plan.** The repo does not say if the Metorite
-console runs on names today. Slice OPC-ID-1 starts with a read of each box.
+console runs on names today. A read of each box comes before the flip.
 
 **A flip by hand does not last on Aroh.** `render_env.sh` writes both env
 files again at each release. A value that is not in the deploy config goes
-away. So the first flip needs a code change, and OPC-ID-1 makes it.
+away.
+
+**OPC-ID-1 closed the gap of the templates.** Before it, each Aroh template
+lacked 4 names, and the console app also lacked the `OPERATOR_GOOGLE_HD` hint.
+Now both templates take each value from the deploy config, so a release keeps
+a flip. The flip is a change of the config, and it needs no code.
 
 ### 2.2 What happens on the Aroh console today
 
@@ -115,19 +125,19 @@ away. So the first flip needs a code change, and OPC-ID-1 makes it.
 | # | Gap | Anchor | Slice |
 |---|---|---|---|
 | M1 | The record has no fixed shape. Each act puts its own keys in `detail`. No column holds the target | `infra/customer_console/001_customer_console.sql:341-351` | OPC-ID-3 |
-| M2 | Many acts record no old value (§4) | §4 | OPC-ID-4 |
-| M3 | A purge of a customer changes the actor to `[purged]` on that customer's rows. This removes the names of our staff too | `cc/main.py:6650-6656` | OPC-ID-3 |
-| M4 | A named person whom the role check refuses leaves no record | `cc/auth.py:495-496`, `cc/main.py:1494-1549` | OPC-ID-3 |
+| M2 | Many acts record no old value (§4) | §4 | OPC-ID-4a, OPC-ID-4b |
+| M3 | A purge of a customer changes each actor with an `@` sign to `[purged]` on that customer's rows. This removes the names of our staff too | `purge_org_registry` in `cc/main.py` | OPC-ID-3 |
+| M4 | A named person whom the role check refuses leaves no record | `require_operator` and `_enforce_role` in `cc/auth.py`, `_audit_refusals` in `cc/main.py` | OPC-ID-3 |
 | M5 | The door of the gateway gets no name. The customer's log says `operator` | `oc/lib/tenantDoor.ts:105-110`, `gw/routes/operator.py:162` | OPC-ID-6 |
 | M6 | A use of the shared key writes one log line. No person gets an alarm. A read with the key leaves no record | `cc/auth.py:514-523` | OPC-ID-2 |
-| M7 | No limit slows a wrong key or a wrong staff secret | No limit in `cc/`, `oc/` or the Caddy files | OPC-ID-2 |
+| M7 | No limit slows a wrong key or a wrong staff secret | No limit in `cc/`, `oc/` or the Caddy files | OPC-ID-2 for the key, OPC-ID-2b for the staff secret |
 | M8 | A refused sign-in writes a log line only. The first admin from the bootstrap writes no record | `cc/operators.py:505-630`, `:696` | OPC-ID-7, OPC-ID-2 |
 | M9 | The session keeps the IP address of the console app, and not of the person | `cc/main.py:2038` | OPC-ID-7 |
 | M10 | The Console keeps the Google subject at the first sign-in and does not compare it later | `cc/store.py:4864` | OPC-ID-7 |
 | M11 | "Add" for a deactivated address answers 200 and changes nothing. The record says `operator.add` | `cc/main.py:2261-2285`, `cc/store.py:4830-4861` | OPC-ID-7 |
 | M12 | No page shows "last changed by". Only the customer has an index for it | §6 | OPC-ID-5 |
-| M13 | The deployment-key tool writes no record | `cc/deployment_keys.py:151`, `:200`, `:263` | OPC-ID-4 |
-| M14 | A new API key keeps the maker as the word `operator` | `cc/main.py:10011`, `:6009` | OPC-ID-4 |
+| M13 | The deployment-key tool writes no record | `mint`, `register` and `grant` in `cc/deployment_keys.py` | OPC-ID-4b |
+| M14 | A new API key keeps the maker as the word `operator` | `issue_key` and `_mint_missing_key` in `cc/main.py` | OPC-ID-4b |
 | M15 | A staff secret does not open the console while an old session cookie is there. The gate reads the session cookie first | `oc/lib/route.ts:49-58`, `oc/app/api/operator/session/route.ts:109-126` | OPC-ID-1 |
 | M16 | A second writer puts rows in `control_audit` and does not call `_audit` | `cc/app_releases.py:398` | OPC-ID-3 |
 
@@ -135,7 +145,7 @@ away. So the first flip needs a code change, and OPC-ID-1 makes it.
 §5 says "admin" for a vendor price, and the Console says `editor`
 (`cc/main.py:5378`). "Delete a person" is admin in the console app only. The
 Console route takes `editor`, and the record does not say which mode ran.
-OPC-ID-4 records the mode.
+OPC-ID-4b records the mode.
 
 ---
 
@@ -170,7 +180,7 @@ Both consoles run the same files. The brand gives settings only.
 
 | Setting | Aroh console | Metorite console | Where |
 |---|---|---|---|
-| `OPERATOR_GOOGLE_HD` | `dewin.in` | `hathilabs.com` | Console |
+| `OPERATOR_GOOGLE_HD` | `dewin.in` | `hathilabs.com` | Both. The Console makes the check. The console app only narrows the account list of Google |
 | `OPERATOR_STAFF_DOMAINS` | `dewin.in` | `hathilabs.com` | Console |
 | `OPERATOR_GOOGLE_CLIENT_ID` | The client of Dewin | The client of Hathi Labs | Console and console app |
 | `OPERATOR_GOOGLE_CLIENT_SECRET` | Its secret | Its secret | Console app |
@@ -188,8 +198,13 @@ only. So that move needs an explicit decision of Vijay. This plan does not
 need it.
 
 **The fence for "settings only".** The parity test of the redesign (§4.5 of
-that spec) fails when a file outside its list reads `BRAND`. OPC-ID-1 adds one
-case: no file under `cc/` and no sign-in file under `oc/` reads `BRAND`.
+that spec) fails when a file outside its list reads the brand. The login page
+and its sign-in component (`oc/app/login/page.tsx`, `oc/app/login/SignIn.tsx`)
+are on that list. They take words from the brand, and they decide nothing.
+
+OPC-ID-1 added one case, `test_no_signin_code_reads_the_brand` in
+`tests/unit/test_aroh_operator_signin_settings.py`. No file under `cc/` reads
+the brand, and no file of `oc/` that decides a sign-in reads it.
 
 ### 3.3 The first admin
 
@@ -250,7 +265,10 @@ One table holds the record: `control_audit`. One function writes it: `_audit`
 | The time | `created_at` | Built |
 
 **`actor_kind` has 5 values:** `staff`, `breakglass`, `member`, `deployment`
-and `system`. Only a `cc_sess_` session gives `staff`. A caller cannot send it.
+and `system`. Only a proved named session gives `staff`: a `cc_sess_` token, or
+the act that makes one. That act is a sign-in, or the bootstrap of the first
+admin. Each one writes its record in the same transaction as the session row.
+A caller cannot send the kind.
 
 **An old row has no kind.** The migration fills nothing in. A page shows an
 empty kind as "kind not recorded", and never as staff.
@@ -266,11 +284,19 @@ the slice changes it in the same pull request.
 plan adds no second column for the actor.
 
 **Nobody edits a record from the console.** No route updates or deletes a row.
-The purge is the one exception, and OPC-ID-3 changes its rule. The purge
-removes the actor on each row where `actor_kind` is not `staff`. An old row
-with no kind loses its actor, as today. The purge also removes a member
-address from `target_id`, and from the values inside `detail.old` and
-`detail.new`.
+The purge is the one exception, and OPC-ID-3 changes its rule. Today the purge
+removes each actor with an `@` sign, and it keeps each other actor.
+
+**The rule of OPC-ID-3.** The purge has 4 parts:
+
+1. **It keeps an address in `actor` only on a row of the kind `staff`.** A row
+   with no kind counts as not staff, so an old row loses its address.
+2. **It removes the actor of each `member` row**, with an `@` sign or without.
+   An actor that is only a word, such as `system`, stays on the other rows.
+3. **It empties `target_id`** when the target is a member, or holds an `@` sign.
+4. **It cleans each token with an `@` sign** from the values of `old`, `new`,
+   `reason`, `note`, `why` and `label`. OPC-ID-4a adds `reference`. One shape
+   stays: a model name with a version number, such as `vertex/claude@2024`.
 
 **One writer.** `cc/app_releases.py:398` writes rows by its own SQL today
 (M16). OPC-ID-3 moves it to `_audit`, with the kind `system`.
@@ -294,7 +320,7 @@ fields. An act with "None" has a full record today.
 | Remove a person, revoke an invite | `member.remove` | Address, old state | None |
 | Delete a person | `member.remove` | The same | The mode. Remove and delete look the same |
 | Rename the organization | `org.rename` | Old name, new name | None |
-| Suspend, resume, cancel, mark deleted | `org.lifecycle` | From, to | The reason is optional (`cc/main.py:553`). Make it mandatory |
+| Suspend, resume, cancel, mark deleted | `org.lifecycle` | From, to | The reason is optional (`LifecycleRequest` in `cc/main.py`). Refuse a blank one with 400, for each of the 4 moves |
 | Purge the data | `org.purge` | Slug, counts | A reason. The customer's side writes no record |
 | Issue an API key | `key.issue` | Prefix, label | The key row says `operator` as its maker (M14) |
 | Revoke an API key | `key.revoke` | Prefix | A reason |
@@ -308,6 +334,7 @@ fields. An act with "None" has a full record today.
 | Add or edit a model | `catalog.capability` | Model, task | The old values |
 | Remove a model | `catalog.capability_removed` | Model, task | None |
 | Refresh prices | `catalog.feed_sync` | Counts | The price of each changed model |
+| Refresh prices on a timer (`_feed_sync_once` in `cc/main.py`) | None | Nothing. It writes one log line | It changes vendor prices with no record. The timer is off by default (`CUSTOMER_CONSOLE_FEED_SYNC_HOURS`). No slice yet. A later slice decides |
 | Add or replace a vendor key | `provider.credential.install` | Vendor, label | The old label. Never the key |
 | Remove a vendor key | `provider.credential.revoke` | Vendor | The label. A reason |
 | Add an operator | `operator.add` | Address, role | M11 |
@@ -319,12 +346,30 @@ fields. An act with "None" has a full record today.
 The action names come from the audit of 2026-12-28. The builder reads each
 name again in `cc/main.py` at build time.
 
+**OPC-ID-4 has two halves.** The rows with M9 and M11 stay with OPC-ID-7.
+
+| Half | Task | The rows with a gap |
+|---|---|---|
+| OPC-ID-4a, money | 6972 | 9 rows: the paid plan, the credits, the order of a tier's models, the tier price, the profit goal, the credit price, the vendor price, a model, and "Refresh prices" by a person |
+| OPC-ID-4b, people, keys and customers | 7024 | 13 rows: create a customer, release a seat, change a seat tier, cancel the change, make owner, delete a person, the 4 lifecycle moves in one row, purge, issue and revoke an API key, add and remove a vendor key, change an operator |
+
+**Seven rows of OPC-ID-4b have no old value to compare.** Each one records the
+field that its gap names, and not `old` and `new`:
+
+- Create a customer: the name and the seats.
+- Release a seat: the mark for no change.
+- Delete a person: the mode.
+- Purge the data: the reason.
+- Issue an API key: the maker.
+- Revoke an API key: the reason.
+- Remove a vendor key: the label and the reason.
+
 **Acts that the redesign does not list.** Vendor set-up (connect, adopt, undo,
 fix) writes through the same writers. A discount code writes `discount.issue`.
 The deployment-key tool writes nothing (M13).
 
 **A value that is a secret never enters a record.** A key record holds the
-prefix and the label. The fence of OPC-ID-4 fails on a record that holds a
+prefix and the label. The fence of OPC-ID-4a fails on a record that holds a
 field named `key`, `secret` or `token`.
 
 ### 4.3 The door of the gateway
@@ -415,12 +460,16 @@ path. This plan makes it loud, and then takes it out of daily use.
    the service has no formatter that prints `extra`.
 4. On Aroh, a log alert of Google Cloud sends mail for the line
    `operator.breakglass`. On Metorite, the owner chooses the alert (DEF-7).
-5. A wrong shared key has a limit of 5 in a minute for one address. The
-   sixth answers 429, and the Console writes one record.
+5. A wrong shared key has a limit of 5 in a minute. The sixth answers 429,
+   and the Console writes one record. The limit is one bucket for the box, and
+   not one for each address. The Console listens only on the local address, so
+   each caller has the same one.
 6. Only a wrong key counts. A correct key always passes, so the limit cannot
-   stop the emergency path.
+   stop the emergency path. A token of another key scheme answers 401 and does
+   not count, because a wrong setting is not a guess.
 7. The console app limits a wrong staff secret in the same way, and writes a
    log line. It has no database, and OPC-ID-8 removes the staff secret.
+   OPC-ID-2b (task 7021) makes this limit, and OPC-ID-2 does not.
 
 ### 5.3 The gate before step 3 and step 4
 
@@ -446,7 +495,14 @@ can also suspend a customer and revoke a key, for the hour when Google is down.
 | The fix must not wait | The staff secret | The rollback that OPC-ID-8 tried one time: the build before it, with the staff secret and the key |
 
 **Change the deploy config, not only the file on the box.** A release writes
-the env files again (§2.1).
+the env files again (§2.1). On Aroh, a change of the config needs 3 steps:
+
+1. Set the value in the deploy config, for a merge to `main`.
+2. Run `infra.sh configure`. A release alone does not send the settings.
+3. Release a commit that is newer than the live one. Then read the flag on the box.
+
+⚠️ **A release of the live commit renders nothing, and it ends green.** Then an
+emergency "off" does nothing.
 
 **The login page prints "unset `OPERATOR_IDENTITY_ENABLED`" today**
 (`oc/app/login/page.tsx:191-193`). After OPC-ID-8 that advice locks each
@@ -467,7 +523,7 @@ column. Then the stamp and the log cannot disagree.
 | Thing | `target_kind` | `target_id` | Where the stamp shows |
 |---|---|---|---|
 | A tier price | `tier_rate` | tier and task | AI, tier drawer |
-| A tier (its models, its goal) | `tier` | tier and task | AI, Tiers row |
+| A tier (its models, its goal) | `tier` | The tier alone. `catalog.tier_margin` has no task | AI, Tiers row |
 | The credit price | `credit_price` | `global` | AI, beside the tabs |
 | A vendor key | `provider_key` | vendor | AI, Models, vendor row |
 | A customer's API key | `org_key` | prefix | Customer, Overview |
@@ -497,13 +553,19 @@ dates. Today it has the person, the action and the customer.
 Three rungs (D211). Each rung ends in a demo on production. No slice is only
 a setting on Aroh, because a release writes the env files again (§2.1).
 
+**Three slices have a flag:** OPC-ID-1, OPC-ID-6 (with its flip OPC-ID-6f) and
+OPC-ID-8. Each flip is a later act, with its own yes.
+**The other slices have no flag:** OPC-ID-2, OPC-ID-3, OPC-ID-4a, OPC-ID-4b,
+OPC-ID-5 and OPC-ID-7. They are additive, and they are live at the release after the merge.
+
 | Slice | Task | What a person gets | Tier | Flag | Test | Rollback |
 |---|---|---|---|---|---|---|
-| **OPC-ID-1** | 6968 | Names on the Aroh console. The deploy config holds each value, a staff-secret sign-in clears an old session, then the settings | HIGH | `OPERATOR_IDENTITY_ENABLED` | The walk of §8.1 on the test stack, then on production | Unset the flag, restart the console app |
+| **OPC-ID-1** | 6968 | Names on the Aroh console. The deploy config holds each value, a staff-secret sign-in clears an old session, then the settings | HIGH | `OPERATOR_IDENTITY_ENABLED` | The walk of §8.1 on the test stack, then on production | On Aroh: the setting off, `infra.sh configure`, then a release of a newer commit (§5.4) |
 | **OPC-ID-2** | 6969 | The alarm, the red line, the limit, the runbook and its script, a record for the bootstrap | HIGH | None. It adds records | `tests/unit/test_operator_breakglass.py` (new), R8 | Revert the pull request |
 | **Demo A** | 6970 | Ishaan signs in with Google. He adds one operator. Activity shows his name | | | A walk on `operator.aroh.si` | |
 | **OPC-ID-3** | 6971 | One shape for each record: the migration, `_audit`, `actor_kind`, the purge fix, a record for a role refusal | HIGH | None. Additive | `tests/unit/test_operator_record.py` (new), R8 | The columns can stay empty. Revert the code |
-| **OPC-ID-4** | 6972 | The old value and the new value on each act of §4.2 | HIGH | None | The same file. One case for each row of §4.2 | Revert the pull request |
+| **OPC-ID-4a** | 6972 | The old value and the new value on the 9 money rows of §4.2 | HIGH | None. Additive | The same file. One case for each row | Revert the pull request |
+| **OPC-ID-4b** | 7024 | The gap of the 13 other rows of §4.2, a record for the deployment-key tool, `detail.asked_by`, and a reason field in the dialogs | HIGH | None. Additive | The same file. One case for each row | Revert the pull request |
 | **OPC-ID-5** | 6973 | The stamp "last changed by", and the 4 filters of Activity | STANDARD | None. Reads only | `tests/unit/test_operator_activity.py`, and `oc` vitest | Revert the pull request |
 | **Demo B** | 6974 | "Who changed the Balanced price?" in 2 presses | | | A walk on `operator.aroh.si` | |
 | **OPC-ID-6** | 6975 | The door of the gateway takes a ticket | HIGH | `GATEWAY_OPERATOR_TICKET` | `tests/unit/test_operator_door.py`, R8 | Set the flag to `off` |
@@ -513,7 +575,7 @@ a setting on Aroh, because a release writes the env files again (§2.1).
 | **Demo C** | 6979 | A test use of the emergency key raises the alarm in 5 minutes | | | A walk on the test stack and on production | |
 
 **Order.** OPC-ID-1 and OPC-ID-2 start at the same time. OPC-ID-3 is next,
-and OPC-ID-4, OPC-ID-5, OPC-ID-6 and OPC-ID-7 need it. OPC-ID-5 also needs
+and OPC-ID-4a, OPC-ID-4b, OPC-ID-5, OPC-ID-6 and OPC-ID-7 need it. OPC-ID-5 also needs
 OPC-4 of the redesign (task 6965). OPC-ID-8 is last.
 
 **The Metorite console.** Tasks 708, 712 and 709 own its turn-on, and the
@@ -538,8 +600,8 @@ owner holds them. Each code slice here serves both consoles. §9 decision 5.
 8. A call with the shared key writes a record with the actor `breakglass`.
    OPC-ID-3 adds the kind.
 9. Sixty reads of one route in a minute write one record.
-10. The sixth wrong key in a minute from one address answers 429. A correct
-    key from the same address still passes.
+10. The sixth wrong key in a minute answers 429, from any address. A correct
+    key still passes. A token of another key scheme does not count.
 11. The log message holds the method and the route.
 12. The bootstrap writes one record `operator.bootstrap`.
 13. The break-glass runbook exists in `docs/`, and one person did each case on the
@@ -553,19 +615,24 @@ owner holds them. Each code slice here serves both consoles. §9 decision 5.
 16. `_audit` refuses a call from an operator route with no `target_kind`.
 17. A request with a body field or a header named `actor_kind` changes nothing.
 18. A purge keeps the address on each record with `actor_kind` `staff`. It
-    removes the actor of each other row of that customer, old rows too.
-19. A purge leaves no member address in `target_id`, `detail.old` or `detail.new`.
+    removes each address from `actor` on the other rows of that customer, old rows too.
+19. A purge leaves no member address in `target_id`, or in a `detail` field that
+    §4.1 names.
 20. An `editor` who calls an admin route leaves one `refused` record with the
     address and the route.
 21. `cc/app_releases.py` writes through `_audit`.
 
-**OPC-ID-4**
+**OPC-ID-4a and OPC-ID-4b**
 
-22. Each row of §4.2 with a gap has a case that reads `detail.old` and
-    `detail.new` from a real database.
+OPC-ID-4a has 23 and 24, and OPC-ID-4b has 25 and 26. Each half has 22 for its
+own rows (§4.2).
+
+22. Each row of the half has a case that reads `detail.old` and `detail.new` from
+    a real database. The seven rows with no old value read their named field.
 23. A price record holds the old price and the new price as numbers.
 24. No record holds a field named `key`, `secret` or `token`.
-25. A suspend with no reason answers 400.
+25. A suspend, a resume, a cancel and a mark-deleted with a blank reason or no
+    reason answer 400. The request field stays optional, so the answer is not 422.
 26. The apply of a seat tier change holds `detail.asked_by`.
 
 **OPC-ID-5**
@@ -699,9 +766,10 @@ and task 6967 holds the record.
 This is a decision only. The role write stays a step of the flip (§9.1), and
 it needs Ishaan's yes on the task.
 
-**The build, 2026-12-28.** Ishaan approved the build of the slices of §7. Each
-slice ships dark. A flag flip, a production act and a role write each need a
-yes on the task from the owner of that product.
+**The build, 2026-12-28.** Ishaan approved the build of the slices of §7. A
+slice with a flag ships dark, and a slice with no flag is additive. §7 names
+the two groups. A flag flip, a production act and a role write each need a yes
+on the task from the owner of that product.
 
 **The roles.** Ishaan asked for one super admin and for staff assigned to
 customers, on both consoles. §11 holds that plan (OPC-ID-9, task 7016). Its
@@ -1068,6 +1136,11 @@ flag flip, a production act, a role write and a real staff row.
   role write.
 - The question to Vijay is on task 7016: amend D64.3, D71.6 and D70.2, and
   decide D72. No slice that needs the change merges before his answer.
+
+**Decided by Vijay, 2026-12-28.** He chose "Yes: amend D64.3, D71.6 and D70.2"
+on task 7016 (answer `0f1ddde0`). `work_plan.md` §3 holds it as **D277**. So the
+three rows "Conflict" of §11.6 are closed. D72 stays open, and elevation stays
+off until he decides it.
 
 ### 11.10 The repairs after the review
 
