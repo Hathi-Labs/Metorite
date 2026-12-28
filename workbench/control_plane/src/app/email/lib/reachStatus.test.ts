@@ -72,6 +72,7 @@ describe("the notification channel of Notify me (task 6997)", () => {
   it("reads an old rule with no label as WhatsApp", () => {
     expect(notifyChannel(null)).toBe("normal");
     expect(notifyChannel("push")).toBe("push");
+    expect(notifyChannel(" Push ")).toBe("push"); // the server reads it so too
   });
 
   it("reads the push keys only from a true available", () => {

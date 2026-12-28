@@ -898,13 +898,13 @@ function RuleEditor({
   const [reach, setReach] = useState<ReachStatus>(REACH_OFF);
   useEffect(() => {
     let live = true;
-    void fetchReachStatus().then((r) => {
+    void fetchReachStatus(rule.account_id).then((r) => {
       if (live) setReach(r);
     });
     return () => {
       live = false;
     };
-  }, []);
+  }, [rule.account_id]);
 
   // Conditions visible in the builder: any pre-filled field, plus ones the user
   // explicitly adds. A new rule starts with the AI Prompt row.

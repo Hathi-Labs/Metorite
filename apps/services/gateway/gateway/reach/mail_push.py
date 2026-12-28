@@ -119,6 +119,19 @@ async def status(org: str | None, member: str | None) -> tuple[bool, bool]:
     return True, bool(await store.devices(org, email))
 
 
+async def own_mailbox(org: str | None, member: str | None, account_id: str) -> bool:
+    """True when *account_id* is the member's own mailbox, as :data:`_MAIL_SQL`
+    asks. A rule of any other mailbox can never ring them, so none is offered."""
+    email = str(member or "").strip().lower()
+    if not org or not email:
+        return False
+    async with tenant_session(org) as db:
+        return (await db.execute(text(
+            "SELECT 1 FROM email_accounts WHERE id::text = lower(:a) "
+            "AND lower(user_id) = :m AND shared_since IS NULL"
+        ), {"a": account_id, "m": email})).scalar() is not None
+
+
 async def plan(org: str, member: str, *, message_id: str, rule_id: str) -> str | None:
     """Plan the push of one mail for the owner of its mailbox. Answers the
     outbox id, or None when this rule already told the member about this mail.

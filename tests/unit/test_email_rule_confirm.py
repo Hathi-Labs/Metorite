@@ -809,7 +809,9 @@ def _channels(monkeypatch, **got: Any) -> None:
 @pytest.mark.parametrize(("label", "got", "word"), [
     ("push", {"push_available": True, "push_device": False}, "turn on notifications"),
     ("push", {"push_available": False, "push_device": False}, "not on for this organization"),
+    ("push", {"push_available": False, "own_mailbox": False}, "shared mailbox"),
     ("normal", {"available": True, "linked": False}, "link WhatsApp"),
+    ("normal", {"available": False, "linked": False}, "WhatsApp messages are not on"),
 ])
 async def test_a_notify_rule_with_no_channel_saves_nothing_and_says_why(
         gw, monkeypatch, label, got, word) -> None:

@@ -7,6 +7,7 @@
 
 import AppIcon from "@/components/Icon";
 import { accentForHue } from "@/lib/statusAccent";
+import { notifyChannel } from "../../../lib/reachStatus";
 import type { RuleAction, RuleActionType, RuleConditions } from "../../../lib/types";
 
 export const ACTION_TYPES: RuleActionType[] = [
@@ -133,8 +134,9 @@ export function actionText(a: RuleAction): string {
   if (a.type === "REPLY" && a.to_address) return `Reply to ${a.to_address}`;
   if (a.type === "CALL_WEBHOOK" && a.url) return "Call webhook";
   if (a.type === "NOTIFY_ME") {
-    if (a.label === "push") return "Notify me";
-    return a.label === "urgent" ? "Notify me on WhatsApp (urgent)" : "Notify me on WhatsApp";
+    const channel = notifyChannel(a.label);
+    if (channel === "push") return "Notify me";
+    return channel === "urgent" ? "Notify me on WhatsApp (urgent)" : "Notify me on WhatsApp";
   }
   if ((a.type === "DRAFT_EMAIL" || a.type === "REPLY") && a.content) {
     const snip = a.content.replace(/\s+/g, " ").trim().slice(0, 40);

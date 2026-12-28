@@ -40,9 +40,13 @@ export function readReachStatus(status: number, body: unknown): ReachStatus {
   };
 }
 
-export async function fetchReachStatus(): Promise<ReachStatus> {
+/** The channels for one mailbox. A shared mailbox has no push. */
+export async function fetchReachStatus(accountId: string): Promise<ReachStatus> {
   try {
-    const res = await fetch("/api/email/rules/notify-channels", { cache: "no-store" });
+    const res = await fetch(
+      `/api/email/rules/notify-channels?account_id=${encodeURIComponent(accountId)}`,
+      { cache: "no-store" },
+    );
     let body: unknown = null;
     try {
       body = await res.json();
@@ -67,7 +71,8 @@ export type NotifyChannel = "push" | "normal" | "urgent";
 
 /** The channel that a saved label means. An empty label is an old WhatsApp rule. */
 export function notifyChannel(label: string | null | undefined): NotifyChannel {
-  return label === "push" || label === "urgent" ? label : "normal";
+  const l = (label ?? "").trim().toLowerCase();
+  return l === "push" || l === "urgent" ? l : "normal";
 }
 
 /** The channel of a new "Notify me" action: a notification when it can go. */

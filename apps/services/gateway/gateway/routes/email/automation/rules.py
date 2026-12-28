@@ -870,17 +870,21 @@ _GEN_PUSH_TEXT = (
 )
 
 
-async def _push_available(user: Any) -> tuple[bool, bool]:
-    """``(available, device)`` of the "Notify me" push for *user* (task 6997)."""
+async def _push_available(user: Any, account_id: str) -> tuple[bool, bool, bool]:
+    """``(available, device, own)`` of the "Notify me" push for *user* on the
+    mailbox *account_id* (task 6997). Only the owner's own mailbox can ring."""
     from gateway.reach import mail_push
 
+    org = str(getattr(user, "organization_id", None) or "")
     try:
-        return await mail_push.status(
-            str(getattr(user, "organization_id", None) or ""), user.email)
+        available, device = await mail_push.status(org, user.email)
+        if available and not await mail_push.own_mailbox(org, user.email, account_id):
+            return False, False, False
+        return available, device, True
     except Exception as exc:
         _log.warning("email.generate_rules_push_status_failed",
                      error=type(exc).__name__)
-        return False, False
+        return False, False, True
 
 
 async def _notify_me_available(user: Any) -> tuple[bool, bool]:
@@ -903,22 +907,29 @@ _NOTIFY_FIRST_PUSH = (
     "browser that you use. Then create the rule again.")
 _NOTIFY_FIRST_WHATSAPP = (
     "Nothing was saved. Link WhatsApp in My Profile first. Then create the rule again.")
+_NOTIFY_NOT_OWN = (
+    "Nothing was saved. This is a shared mailbox. A notification works only in a "
+    "mailbox of your own.")
 
 
-async def _generate_for(user: Any, prompt: str) -> tuple[list[dict[str, Any]], str | None]:
+async def _generate_for(
+    user: Any, prompt: str, account_id: str,
+) -> tuple[list[dict[str, Any]], str | None]:
     """The specs of *prompt* and an error for the member. "Notify me" goes to a
     channel that can deliver. With a channel that is available and none that can
     deliver, a "Notify me" rule gives no spec, and the error names the step."""
     wa_on, linked = await _notify_me_available(user)
-    push_on, device = await _push_available(user)
-    blocked = (push_on or wa_on) and not (linked or device)
+    push_on, device, own = await _push_available(user, account_id)
+    blocked = (push_on or wa_on or not own) and not (linked or device)
     specs = await _llm_generate_rules(
-        prompt, notify_me=linked or (blocked and wa_on), push=device or (blocked and push_on))
+        prompt, notify_me=linked or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
     if not specs:
         return [], "Couldn't turn that into a rule — try rephrasing."
     if blocked and any(a.get("type") == "NOTIFY_ME"
                        for s in specs for a in s.get("actions") or []):
-        return [], _NOTIFY_FIRST_PUSH if push_on else _NOTIFY_FIRST_WHATSAPP
+        if push_on:
+            return [], _NOTIFY_FIRST_PUSH
+        return [], _NOTIFY_FIRST_WHATSAPP if wa_on else _NOTIFY_NOT_OWN
     return specs, None
 
 
@@ -1157,20 +1168,25 @@ async def _insert_specs(
 
 
 @router.get("/rules/notify-channels")
-async def notify_channels(user: UserContext = Depends(get_current_user)) -> dict[str, bool]:
+async def notify_channels(
+    account_id: str | None = None, user: UserContext = Depends(get_current_user),
+) -> dict[str, bool]:
     """The channels of "Notify me" for the signed-in member (task 6997).
 
     ``available`` and ``linked`` are WhatsApp (``reach_status``), and
     ``push_available`` and ``push_device`` are the web push. The Rules UI
-    reads it to offer the action. It takes the member from the session only."""
+    reads it to offer the action. It takes the member from the session only.
+    With *account_id*, push is off for a mailbox that is not the member's own,
+    and ``own_mailbox`` says so."""
     from gateway.reach import mail_push
     from gateway.reach import requests as reach_requests
 
     org = str(getattr(user, "organization_id", None) or "")
     available, linked = await reach_requests.reach_status(org, user.email)
     push_available, push_device = await mail_push.status(org, user.email)
-    return {"available": available, "linked": linked,
-            "push_available": push_available, "push_device": push_device}
+    own = account_id is None or await mail_push.own_mailbox(org, user.email, account_id)
+    return {"available": available, "linked": linked, "own_mailbox": own,
+            "push_available": push_available and own, "push_device": push_device and own}
 
 
 @router.post("/rules/generate")
@@ -1187,7 +1203,7 @@ async def generate_rules(
     if not (req.prompt or "").strip():
         return {"created": [], "error": "Describe at least one rule."}
     # The status reads open sessions of their own, and the model call holds none.
-    specs, error = await _generate_for(user, req.prompt)
+    specs, error = await _generate_for(user, req.prompt, req.account_id)
     if error:
         return {"created": [], "error": error}
     async with _tenant_session() as db:
@@ -1214,7 +1230,7 @@ async def preview_generated_rules(
         await _assert_account_owner(db, req.account_id, user.email or "anonymous")
     if not (req.prompt or "").strip():
         return {"specs": [], "error": "Describe at least one rule."}
-    specs, error = await _generate_for(user, req.prompt)
+    specs, error = await _generate_for(user, req.prompt, req.account_id)
     if error:
         return {"specs": [], "error": error}
     return {"specs": specs}

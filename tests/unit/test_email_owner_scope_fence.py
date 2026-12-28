@@ -250,10 +250,11 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "(test_email_signature_images_r8.py)."
     ),
     "notify_channels": (
-        "Task 6997. Reads no email table and no mailbox. It answers four "
-        "booleans about the channels of the session member: WhatsApp and web "
-        "push. The org and the member come from the session only "
-        "(test_mail_push.py)."
+        "Task 6997. Reads no mail. It answers booleans about the channels of "
+        "the session member: WhatsApp and web push. The org and the member "
+        "come from the session only. With an account_id it says only if that "
+        "mailbox is the member's own (mail_push.own_mailbox, "
+        "test_mail_push.py and test_mail_push_r8.py)."
     ),
     "preview_signature": (
         "WS-17 SG-2, D-EM-65. Reads no email table and no mailbox, and writes "

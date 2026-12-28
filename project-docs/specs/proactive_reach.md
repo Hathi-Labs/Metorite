@@ -745,11 +745,14 @@ of org A is invisible in org B (R8). The same key records one request.
 
 - **The choice lives in `label`.** `push` sends the web push. `normal` and `urgent` stay on WhatsApp. An empty label is WhatsApp, as before.
 - **One send path.** `reach/mail_push.py` plans one `web_push` row of the kind `interrupt` through `outbox.plan_push`. The reminder tick sends it. There is no migration.
+- **A rule that only tells never competes.** A mailbox starts in the one-rule mode, where one rule wins each mail. A rule whose only action is `NOTIFY_ME` has its own match. So it rings beside the rule that files the mail, beside a learned sender and beside the status of a conversation. It teaches no sender, and the cold-email check still runs.
+- **A rule that tells and also files does compete.** The member who wants both adds two rules. A conversation that the member marked done stays silent.
+- **A run over past mail never asks these rules.**
 - **One push for each rule and mail.** The key is `mail:<message id>:<rule id>`.
 - **Its own count.** A member gets 30 mail pushes a day at most. They never use the budget of the agent questions, and the agent questions never use theirs.
 - **Quiet hours hold.** A mail that arrives in quiet hours sends nothing, and History says so.
 - **An old mail never rings.** A mail that arrived more than four hours ago sends nothing. So a manual run, or a mailbox that signs in again, never rings the phone for a backlog.
-- **Only your own mailbox.** A shared mailbox sends no push, because its `user_id` is a record and gives no access (D-SM-3).
+- **Only your own mailbox.** A shared mailbox sends no push, because its `user_id` is a record and gives no access (D-SM-3). The editor, the generator and the chat do not offer the push there.
 - **History says why** when push is off, no device takes it, the mail is old or the daily count is full.
 - **No rule that cannot ring saves in silence.** The rule generator and the chat use a channel that can deliver. When none can, nothing saves. The member then reads which step comes first.
 - **The evening close-out leaves these pushes out.** They would push the changes of the day off the list.
@@ -757,7 +760,7 @@ of org A is invisible in org B (R8). The same key records one request.
 
 **A one-time wish is a rule, not a workflow.** "Tell me when the bank replies" becomes a rule that turns itself off after its first match, with an end date. That is the next slice. A workflow starts only when a step reaches another app (D238.1).
 
-Fences: `tests/unit/test_mail_push.py` and `tests/unit/test_mail_push_r8.py`.
+Fences: `tests/unit/test_mail_push.py`, `tests/unit/test_mail_push_r8.py` and `tests/unit/test_email_rule_tells.py`.
 
 ## 12. Decisions and the owner's answers
 

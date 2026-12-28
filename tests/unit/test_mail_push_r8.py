@@ -7,7 +7,9 @@ Spec: ``project-docs/specs/proactive_reach.md`` §11.5. It runs on the world of
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,6 +18,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from gateway.reach import interrupt_push, mail_push, outbox
+from gateway.routes.email.automation import mark_done, runner
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -180,6 +183,17 @@ def test_r8_a_shared_mailbox_never_rings_its_connector(mail, monkeypatch) -> Non
     assert [(r.state, r.reason) for r in _rows(mail)] == [("skipped", "gone")]
 
 
+def test_r8_only_the_members_own_mailbox_offers_the_push(mail) -> None:
+    def own(member: str, org: str) -> bool:
+        return _in_org(mail, org, lambda: mail_push.own_mailbox(org, member, mail.account))
+    assert own(ALICE, mail.p.org_b)
+    assert not own(BOB, mail.p.org_b) and not own(CAROL, mail.p.org_a)
+    with mail.p.admin_engine.begin() as c:
+        c.execute(text("UPDATE email_accounts SET shared_since = now() "
+                       "WHERE id = CAST(:a AS uuid)"), {"a": mail.account})
+    assert not own(ALICE, mail.p.org_b)
+
+
 def test_r8_the_evening_close_out_leaves_the_mail_pushes_out(mail, monkeypatch) -> None:
     _plan(mail, monkeypatch, _message(mail), _utc(10, 10))
     _send(mail, mail.p.org_b, _utc(10, 10, 1))
@@ -187,3 +201,56 @@ def test_r8_the_evening_close_out_leaves_the_mail_pushes_out(mail, monkeypatch) 
     got = _in_org(mail, mail.p.org_b, lambda: outbox.sent_rows(
         mail.p.org_b, ALICE.lower(), _utc(1, 0).replace(year=2000), _utc(28, 0)))
     assert not [r for r in got if any(s.startswith("email:") for s in r.signal_ids)]
+
+
+def _rule_row(w: Any, name: str, action: str, label: str) -> None:
+    rid = str(uuid.uuid4())
+    with w.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO email_rules (id, account_id, name, subject_pattern, enabled, automated, "
+            "created_at, organization_id) VALUES (CAST(:r AS uuid), CAST(:a AS uuid), :n, "
+            "'statement', true, true, now() - interval '900 days', CAST(:o AS uuid))"),
+            {"r": rid, "a": w.account, "n": name, "o": w.p.org_b})
+        c.execute(text(
+            "INSERT INTO email_actions (rule_id, type, label, organization_id) VALUES "
+            "(CAST(:r AS uuid), :t, :l, CAST(:o AS uuid))"),
+            {"r": rid, "t": action, "l": label, "o": w.p.org_b})
+
+
+@pytest.mark.parametrize("case", ["filed", "conversation", "held", "alone"])
+def test_r8_the_rules_job_tells_beside_the_one_rule_that_files(mail, monkeypatch, case) -> None:
+    """The whole automatic run, in the one-rule mode that each mailbox starts
+    with. The rule that files the mail is first, so it wins the one place."""
+    if case != "alone":
+        _rule_row(mail, "Statements", "LABEL", "Bank")
+    _rule_row(mail, "Tell me", "NOTIFY_ME", "push")
+    mid = _message(mail)
+    box = SimpleNamespace(provider=AsyncMock(), keep=AsyncMock())
+    monkeypatch.setattr(runner, "_rules_job_mailbox", AsyncMock(return_value=box))
+    monkeypatch.setattr(mail_push, "_now", lambda: _utc(10, 10))
+    if case == "conversation":
+        async def status_wins(db, aid, r, plan, matches, **kw):
+            return [{**m, "suppressed": True} for m in matches]
+        monkeypatch.setattr(runner, "resolve_classification", status_wins)
+    if case == "held":
+        monkeypatch.setattr(mark_done, "thread_is_held", AsyncMock(return_value=True))
+
+    async def job() -> None:
+        await runner._run_rules_job(mail.account, 10, False, ALICE)
+    for _ in range(2):  # the second run finds the mail stamped
+        _in_org(mail, mail.p.org_b, job)
+
+    assert [r.state for r in _rows(mail)] == ([] if case == "held" else ["planned"])
+    with mail.p.admin_engine.begin() as c:
+        log = {r.rule_name: r.status for r in c.execute(text(
+            "SELECT rule_name, status FROM email_executed_rules "
+            "WHERE account_id = CAST(:a AS uuid)"), {"a": mail.account})}
+        stamped = c.execute(text("SELECT rules_processed_at FROM email_messages "
+                                 "WHERE id = CAST(:m AS uuid)"), {"m": mid}).scalar()
+    assert stamped is not None
+    assert log == {
+        "filed": {"Statements": "APPLIED", "Tell me": "APPLIED"},
+        "conversation": {"Statements": "SKIPPED", "Tell me": "APPLIED"},
+        "held": {"Statements": "SKIPPED", "Tell me": "SKIPPED"},
+        "alone": {"Tell me": "APPLIED"},
+    }[case]

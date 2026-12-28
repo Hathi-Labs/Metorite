@@ -6233,7 +6233,7 @@ def _rule_card_fits(listing: str) -> bool:
     return len(listing) <= _CARD_CONTEXT_LIMIT
 
 
-async def _notify_not_ready(actions: Any, unchanged: str) -> str | None:
+async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> str | None:
     """Why a new "Notify me" cannot reach the member yet, or None (task 6997).
 
     A rule that can never ring must not save in silence. A gateway that gives
@@ -6243,19 +6243,26 @@ async def _notify_not_ready(actions: Any, unchanged: str) -> str | None:
     if not wanted:
         return None
     try:
-        got = await _get("/email/rules/notify-channels")
+        got = await _get("/email/rules/notify-channels", {"account_id": account_id})
     except GatewayError:
         return None
     if not isinstance(got, dict):
         return None
+    if "push" in wanted and got.get("own_mailbox") is False:
+        return (f"{unchanged} This is a shared mailbox. A notification works only in a "
+                "mailbox of the user's own.")
     if "push" in wanted and got.get("push_device") is False:
         if got.get("push_available") is False:
             return f"{unchanged} Notifications are not on for this organization yet."
         return (f"{unchanged} Tell the user to turn on notifications in My Profile first, on "
                 "the phone or browser that they use. Then create the rule again.")
     if "whatsapp" in wanted and got.get("linked") is False:
-        return (f"{unchanged} Tell the user to link WhatsApp in My Profile first. Or offer "
-                "a notification on the phone or browser: label \"push\".")
+        first = ("WhatsApp messages are not on for this organization yet."
+                 if got.get("available") is False
+                 else "Tell the user to link WhatsApp in My Profile first.")
+        other = (" Or offer a notification on the phone or browser: label \"push\"."
+                 if got.get("push_available") else "")
+        return f"{unchanged} {first}{other}"
     return None
 
 
@@ -6610,7 +6617,7 @@ async def create_rule(
         "actions": actions,
     }
     unchanged = f"The rule '{name}' was not created."
-    refusal = await _notify_not_ready(actions, unchanged)
+    refusal = await _notify_not_ready(account_id, actions, unchanged)
     if refusal:
         return refusal
     refusal = await _outward_rule_refusal(
@@ -7071,7 +7078,7 @@ async def update_rule(
     if add_action_type or actions is not None:
         had = {str(a.get("label") or "") for a in old_actions if a.get("type") == "NOTIFY_ME"}
         refusal = await _notify_not_ready(
-            [a for a in rule.get("actions") or [] if str(a.get("label") or "") not in had],
+            account_id, [a for a in rule.get("actions") or [] if str(a.get("label") or "") not in had],
             unchanged)
         if refusal:
             return refusal
