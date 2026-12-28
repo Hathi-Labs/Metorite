@@ -139,8 +139,9 @@ copies.
 6. **The acts of a row are QUIET and equal.** They are icon buttons of one size
    in `Acts`. A destructive one is red on hover, never a filled red block. The
    confirm dialog holds the filled red button. The acts that end the access of a
-   person or of a customer are not in a row at all. They are in `Danger`, at the
-   bottom of the thing that a person opened (task 7049).
+   customer, or of its people, are not in a row at all. They are in `Danger`, at
+   the bottom of what a person opened (task 7049). The staff list keeps its
+   Deactivate icon.
 7. **One filled button per page.** A filled `button` is the page-level act.
    The Models page once drew eight of them. Every card offered a filled
    accent slab beside a 28px quiet one. Measured 2026-09-21. *Advisory

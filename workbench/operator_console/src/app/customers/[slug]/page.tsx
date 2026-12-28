@@ -170,7 +170,7 @@ export default async function CustomerPage({
         tabs={tabs.map((t) => ({ href: tabHref(org.slug, t.key, sp), label: t.label }))}
       />
 
-      {customer.who === null && <Notice tone="warn">Your role is not known. Some acts do not show.</Notice>}
+      {customer.who === null && <Notice tone="warn">Your role is not known. Some acts do not show. Reload the page.</Notice>}
 
       {tab === "overview" && (
         <>

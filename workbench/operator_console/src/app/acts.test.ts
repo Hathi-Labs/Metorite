@@ -302,6 +302,15 @@ describe("every act of §5", () => {
     expect(p.button(act).props.disabled).toBe(false);
   });
 
+  it("a person who was just made an owner is one in the drawer too", async () => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
+    says("/api/operator/seats/summary", [500, {}]);
+    const p = open(people());
+    await p.press("Make owner, ana@kite.example");
+    await p.confirm("Make owner");
+    await p.press("ana@kite.example");
+    expect(words(p.dialog()!.kids)).toContain("RoleOwner");
+  });
   it("offers no owner act and no seat for a new address on Metorite", () => {
     const p = open(people());
     expect(p.has(/Make owner|Add a person/)).toBe(false);

@@ -13,7 +13,8 @@ vi.mock("next/headers", () => ({
 }));
 
 import { flat, mount, words } from "@/lib/draw.testkit";
-import { Facts, Notice } from "../../ui/Layout";
+import { Facts, Notice, PageHead } from "../../ui/Layout";
+import { AccountDanger } from "./HeadActs";
 import Overview from "./Overview";
 import People from "./People";
 import CustomerPage from "./page";
@@ -50,6 +51,7 @@ beforeEach(() => {
   vi.stubGlobal("document", { activeElement: null, body: null });
   vi.stubGlobal("fetch", async (url: string) => {
     const a = answers[new URL(url).pathname] ?? 404;
+    if (a === "lost") throw new Error("reset");
     if (typeof a === "number") return new Response("{}", { status: a });
     return new Response(typeof a === "string" ? a : JSON.stringify(a), { status: 200 });
   });
@@ -102,6 +104,20 @@ describe("a read that fails", () => {
 });
 
 describe("the danger zone", () => {
+  it("🔴 is the last part of the overview, once, and no other tab or head holds it", async () => {
+    answers["/operators/session"] = { method: "breakglass" };
+    const parts = async (tab: string) =>
+      elements(await CustomerPage({ params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab }) }));
+    const all = await parts("overview");
+    expect(all.filter((e) => e.type === AccountDanger)).toHaveLength(1);
+    expect(all.at(-1)!.type).toBe(AccountDanger);
+    for (const tab of ["billing", "people"]) expect((await parts(tab)).some((e) => e.type === AccountDanger)).toBe(false);
+    const inHead = elements(all.find((e) => e.type === PageHead)!.props.children);
+    expect(inHead.filter((e) => typeof e.type === "function").map((e) => (e.type as { name: string }).name)).toEqual(
+      ["RenameAct", "Status", "HeadActs"]);
+    // Only a part of the console may be a control there: no bare button.
+    expect(inHead.filter((e) => typeof e.type === "string").map((e) => e.type)).toEqual(["span", "span"]);
+  });
   const AS = (role: string) => ({ method: "session", actor: "asha@staff.example", role });
   it("🔴 follows the role that the Console gives, on the page and in a person", async () => {
     for (const [role, zone] of [["viewer", false], ["admin", true]] as const) {
@@ -112,7 +128,7 @@ describe("the danger zone", () => {
       expect(p.has("Remove, ana.rao@kite.example"), role).toBe(zone);
     }
   });
-  it.each([["refused", 500], ["not readable", "<html>"], ["another shape", {}]])(
+  it.each([["refused", 500], ["not readable", "<html>"], ["another shape", {}], ["lost", "lost"]])(
     "🔴 a role read that is %s hides the acts and says so, and the page stands", async (_, body) => {
       answers["/operators/session"] = body;
       expect((await part("AccountDanger")).has("Suspend")).toBe(false);

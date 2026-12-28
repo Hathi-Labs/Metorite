@@ -119,6 +119,8 @@ export default function People({ slug, plans, members, membersError, seats = [],
   const grid = plane?.picture.seats ?? seats;
   // With one tier the page names no tier.
   const tiers = isTiered(plane?.picture.tiers ?? []) ? namedTiers(plane?.picture ?? null) : [];
+  /** The person as the page shows them: a new owner shows before the next read. */
+  const shown = (m: MemberRow) => (made.includes(m.email) ? { ...m, role: "owner" } : m);
   const rows = findPeople(all, query);
   // Both halves come from one read, or nothing is said.
   const lost = plane ? lostSeats(plane.picture.seats, plane.picture.members) : [];
@@ -264,7 +266,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
         {rows.map((m) => (
           <Person
             key={m.email}
-            m={made.includes(m.email) ? { ...m, role: "owner" } : m}
+            m={shown(m)}
             tiers={tiers}
             change={plane && tiers.length ? changeFor(m, plane.picture.changes) : null}
             seats={grid}
@@ -275,7 +277,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
         ))}
       </Table>
       {open?.kind === "person" && (
-        <PersonDrawer m={open.m} tiers={tiers} sight={sight} ask={(kind) => ask({ kind, m: open.m })} onClose={close} />
+        <PersonDrawer m={shown(open.m)} tiers={tiers} sight={sight} ask={(kind) => ask({ kind, m: open.m })} onClose={close} />
       )}
       {open?.kind === "give" && (
         <Dialog
@@ -439,7 +441,7 @@ function PersonDrawer({
       <Danger
         rows={[
           ...(sight.remove && label !== null
-            ? [{ name: `${label}, ${m.email}`, label, line: `${removeLine(m.status)} To undo it, invite them again.`, run: () => ask("remove") }]
+            ? [{ name: `${label}, ${m.email}`, label, line: `${removeLine(m.status)} To come back, they need a new invite.`, run: () => ask("remove") }]
             : []),
           ...(sight.purge
             ? [{ name: `Delete for good, ${m.email}`, label: "Delete for good", line: PURGE_LINE, run: () => ask("purge") }]

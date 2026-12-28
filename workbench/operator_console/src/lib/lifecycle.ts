@@ -70,11 +70,11 @@ function detail(from: string, target: string): Pick<HeadAct, "icon" | "line" | "
   if (target === "suspended") {
     // 🔴 Sign-in stays, so they can pay. "Blocks sign-in" was the misread that
     // three surfaces once had. `lifecycle.py` holds the truth.
-    return { icon: "suspend", line: "AI and seats stop now. Sign-in and payment stay.", undo: "Resume brings it back.", danger: true, typed: false };
+    return { icon: "suspend", line: "AI and seats stop now. Sign-in and payment stay.", undo: "Resume makes the account active.", danger: true, typed: false };
   }
   if (target === "cancelled") {
     // A cancel opens the export window. It deletes nothing.
-    return { icon: "cancel", line: "They can still export. No data is deleted.", undo: "Reinstate brings it back.", danger: true, typed: false };
+    return { icon: "cancel", line: "They can still export. No data is deleted.", undo: "Reinstate makes the account active.", danger: true, typed: false };
   }
   if (target === "deleted") {
     return { icon: "delete", line: "Sign-in stops. Data stays until the purge.", undo: "You cannot undo it.", danger: true, typed: true };
