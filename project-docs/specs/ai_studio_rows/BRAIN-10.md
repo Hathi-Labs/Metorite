@@ -97,12 +97,12 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 
 - **Two steps.** Migration 867 adds `studio_record_vectors.bits`, which Postgres computes from the vector. The read ranks each vector of one object by its bits. Then it takes the exact distance of the nearest 100 rows only (`NEAREST_ROWS`), and it compares their md5 with the text of now.
 - **Why the bits.** Production took 0.81 s to read 5,000 vectors of mail, and an organization can hold 50,000 here. On a test database, 50,000 vectors of one object took 444 ms with the exact distance alone and 29 ms with the bits. The bits read 2,500 pages, and the vectors 320,000.
-- **The time of the real read.** The test had a warm cache and 25,000 vectors of one object. An owner waited 28 ms. A member with a row rule on half of the records waited 70 ms. Nobody measured it on a cold cache.
+- The real read ran on 25,000 vectors of one object, with a warm cache. An owner waited 28 ms. A member with a row rule on half of the records waited 70 ms. Nobody measured it on a cold cache.
 - **The rights.** The row rule and the stored level are inside the ranking. So closed records take no place of an open one. The viewer has the surface `search`. No key of `maybe_hidden()` is asked.
 - **Two yeses.** The version that the member runs must opt the object in. The sweep keeps vectors only for what the live version opts in. After a live version leaves the search, an older install has hits for some time. They stop when the next ticks delete the rows.
 - **The apps are read two times**, before and after the wait for the vector. A pause, a raise of a level or a flip of the flag in the wait gives no hit.
 - **An archived app gives no hit to its owner.** The search by words still finds its records, as before.
-- **A late object** removes its own hits only. One nearest read takes at most half of the time left, and the read of the values has its own 0.3 s. The log line says `timeout`.
+- **A late object** removes its own hits only. One nearest read takes at most half of the time left. The read of the values has its own 0.3 s. The log line says `timeout`.
 - **A long text is never the title of a hit.** It is the snippet, which company search cuts.
 - **The order.** The hits of all apps are in the order of the distance, with at most 5 of one app. Company search joins them with the word hits by rank, as for Email.
 - **The distance limit is 0.70** (`MAX_DISTANCE`). It is the floor of 0.30 of Email, which has the same model. ⚠️ Nobody has measured it on Studio texts, because that needs calls to the vendor. See "Before the flip".
