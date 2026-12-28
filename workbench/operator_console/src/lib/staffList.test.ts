@@ -62,10 +62,9 @@ describe("the staff page", () => {
   });
   it("🔴 each write sits in a dialog that names the person", () => {
     // The three writes are the `run` of a Dialog, and two of them have a target.
-    expect(src.match(/run: async \(\) => done\(await send\(/g)).toHaveLength(3);
+    expect(src.match(/run: async \(\) =>\s*done\(await send\(/g)).toHaveLength(3);
     expect(src.match(/\bsend\(/g)).toHaveLength(3);
-    expect(src).toContain("target={open.row.email}");
-    expect(src).toContain("target={row.email}");
+    expect(src.match(/target=\{row\.email\}/g)).toHaveLength(2);
   });
   it("names no directory: we hold none", () => {
     expect(src).not.toMatch(/microsoft|entra|directory/i);

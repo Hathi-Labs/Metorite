@@ -160,6 +160,9 @@ export async function POST(request: Request): Promise<Response> {
         {
           org_slug: slug,
           member_email: email,
+          // A Console from before this field answers 422 to it. So only the
+          // delete sends it, and the Console reads none as a remove.
+          ...(mode === "purge" ? { mode } : {}),
           ...(newOwner ? { new_owner_email: newOwner } : {}),
         },
         d,

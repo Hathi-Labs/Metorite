@@ -150,7 +150,7 @@ describe("the order", () => {
       authToken: "cc_sess_test_token",
     });
     expect(removeRegistryMember).toHaveBeenCalledWith(
-      { org_slug: "acme", member_email: EMAIL },
+      { org_slug: "acme", member_email: EMAIL, mode: "purge" },
       { authToken: "cc_sess_test_token" },
     );
     expect(readOperatorSession).toHaveBeenCalledWith({
@@ -426,6 +426,15 @@ describe("auth", () => {
       "tenant",
       "registry",
     ]);
+  });
+
+  // A Console from before `mode` answers 422 to it, AFTER the tenant act.
+  it("a remove sends the Console no mode", async () => {
+    await POST(req(good()));
+    expect(removeRegistryMember).toHaveBeenCalledWith(
+      { org_slug: "acme", member_email: EMAIL },
+      { authToken: "cc_sess_test_token" },
+    );
   });
 
   it("break-glass is admitted, as the Console admits it", async () => {
