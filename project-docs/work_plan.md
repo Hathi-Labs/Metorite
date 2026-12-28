@@ -339,6 +339,9 @@ by D15/D16) — read their banners before citing either.
      **D35.3's intent stands** — one directory, ours, admin-managed. Do not
      "fix" this to multi-directory. Only the mechanism moves, and D64.1's
      provider name moves with it.
+     ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** There, a
+     code by mail and then a passkey prove the person. For the Metorite
+     console, the amendment waits for Vijay (task 7027). Read D278 first.
   2. ⚠️ **Email OTP is refused for this console**, although the tenant app
      offers it. The tenant app carries a Resend 6-digit OTP, and its blast
      radius is one organization. The Operator Console reaches EVERY customer
@@ -354,6 +357,10 @@ by D15/D16) — read their banners before citing either.
      receives mail at a staff domain. That includes a former employee's alias,
      a forward, a catch-all address, and a compromised mailbox. The `hd` claim
      appears only for an account the Workspace admin manages.
+     ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** The mail
+     of `dewin.in` is on Microsoft 365, so no Aroh staff token has an `hd`.
+     With passkey sign-in on, the Console reads no Google token. The reason
+     of this clause stands. For the Metorite console, it waits for Vijay.
   4. **Checks 2 and 3 of D64.2 do not move.** The email domain stays in
      `OPERATOR_STAFF_DOMAINS`. The `operator` registry row stays the answer to
      *may you*. D64.3 to D64.6 are untouched.
@@ -392,6 +399,9 @@ by D15/D16) — read their banners before citing either.
      **D34.4 applied to staff** rather than a new idea. ⚠️ Without check 3, every
      person our directory ever admits becomes a platform operator on first
      sign-in.
+     ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** With
+     passkey sign-in on, the staff row is the gate, and no directory or mail
+     domain is read. For the Metorite console, it waits for Vijay (task 7027).
   3. **Three roles: `viewer`, `editor`, `admin`**, bound in a matrix to the
      Console routes that exist today (spec §5). `admin` is the only role that
      adds, re-roles or deactivates another operator.
@@ -2855,11 +2865,18 @@ by D15/D16) — read their banners before citing either.
      things must hold together: the mode is `registry`, `OPERATOR_ALLOW_EMAIL_OTP`
      is on, and the operator's own row permits the method. D70.2's reasoning is
      not withdrawn, and clause 3 is what answers it.
+     ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** With
+     passkey sign-in on, a code by mail admits nobody. It opens only the
+     set-up of the first passkey. For the Metorite console, it waits for
+     Vijay (task 7027). The spec cites this clause as **D71.3**.
   3. **`operator.allowed_methods` pins a person to their own methods.** A
      global flag weakens the `admin` most, because the `admin` adds operators.
      So a person who reads the admin mailbox adds themselves. The owner keeps
      `{google}` on their row, and the contractor carries `{email}`. NULL means
      no restriction, so every row written before migration 022 keeps working.
+     ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** With
+     passkey sign-in on, the Console does not read the column. Each person
+     uses a passkey. The spec cites this clause as **D71.4**.
   4. 🔴 **The one-time bootstrap pins to `OPERATOR_BOOTSTRAP_EMAIL` in
      `registry` mode.** The old gate compares the directory claim, which is
      always false in the new mode. Deleting that clause hands `admin` to the
@@ -7480,6 +7497,48 @@ D277 (2026-12-28, owner, on the task board, task 7016, answer `0f1ddde0`). Ownin
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D277 entries exist. Spec §11.7 names the fences of the slices, and this rule is advisory until they build. **Re-check this number at merge.** Pull request 5272 held D276 on 2026-12-28.
 
+### D278 — Staff sign in to the operator console with a code by mail and then a passkey, with no Google sign-in and no staff domain. It amends D64.2, D70.1, D70.3, D71.3 and D71.4 (DECIDED for Aroh, Ishaan, 2026-12-28. OPEN for Metorite: it waits for Vijay)
+
+D278 (2026-12-28, Ishaan, in chat, recorded on task 7027). Owning spec: **`specs/operator_passkey_signin.md`**. The amended clauses live in **`specs/operator_identity_and_access.md`** §3a. Board: **WS-31**, epic 2253, tasks 7027 to 7031.
+
+**Who decided, and for what.** Ishaan decided it for the Aroh console on 2026-12-28. The amendment of D70 and D71 for the Metorite console waits for Vijay's word on task 7027. Until Vijay answers, no slice changes how a person signs in to the Metorite console.
+
+Ishaan's words:
+
+```text
+yes, build the email code and passkey sign-in let's build everything that's
+required for this. Same on Metorite and Aroh.
+```
+
+He also said that the operator console has no Google sign-in, and that no rule limits the staff to the Dewin domain. A person that an admin puts in Staff can sign in, with any mail domain.
+
+**What forced it.** The mail of `dewin.in` is on Microsoft 365. A Google ID token of a `dewin.in` address has `email_verified` true and no `hd` claim. So the directory check of D70 can never pass for the staff of Aroh. A walk on the Aroh test stack on 2026-12-28 proved it: 2 answers 403 in `directory` mode, and case 1 passed only in `registry` mode.
+
+| The clause | It said | With passkey sign-in on |
+|---|---|---|
+| D64.2 | Three checks: the directory, the mail domain, the staff row | The staff row is the gate. No directory and no mail domain is read |
+| D70.1 | Supabase Auth with the Google Workspace provider proves the person | A code by mail for the set-up, then a passkey |
+| D70.3 | The `hd` claim is necessary | The Console reads no Google token. The reason stands |
+| D71.3 | A mail code admits a person when 3 conditions hold | A code by mail admits nobody. It opens only the set-up of the first passkey |
+| D71.4 | `allowed_methods` pins a person to a method | The column is not read. Each person uses a passkey |
+
+1. **An admin adds a person in Team, Staff**, with any address and one role.
+2. **The person types the address and gets a code of 6 digits.** An address that is not active staff gets no mail. The page gives the same answer, in the same time.
+3. **The first sign-in with a code sets up a passkey** before any other page opens. The server enforces it.
+4. **A person with a passkey signs in with the passkey.** The server refuses a code alone for that person.
+5. **A lost device: another admin resets the passkeys in Staff.** The reset ends each session of that person. Nobody resets the own passkeys through mail. A person can hold more than one passkey, and can remove one while one stays.
+6. **The first admin.** With an empty staff list, only `OPERATOR_BOOTSTRAP_EMAIL` can start, by a code and then a passkey.
+7. **The shared passphrase is the emergency way in only.** It stays until 2 admins of that box have passkeys. Its removal needs Ishaan's yes.
+8. **A deactivation stops the sessions, the codes and the passkeys of that person at once.**
+
+**What does not change.** The staff list, the roles (D64.3, D277), the record of each act, the sessions and `registry` admission (D71.1, D71.2). D71.5 stands: the bootstrap is one-time. D64.4 and D64.5 stand. D72 stays open. The customer app keeps its sign-in, and Google stays there.
+
+**One code path for both brands.** One setting, `OPERATOR_PASSKEY_SIGNIN`, turns it on, and its default is off. Only the origin, the RP ID, the sender address, the brand name and the first admin come from settings.
+
+**Nothing is built yet.** The slices are tasks 7028 to 7031, and each one ships dark. Each flip, each production act and the removal of the passphrase need their own yes.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D278 entries exist. The spec, §9, names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** Pull request 5272 held D276 on 2026-12-28, and no open pull request held D278.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7515,7 +7574,7 @@ Fence: `tests/unit/test_decision_ids.py` fails when two D277 entries exist. Spec
 | The People Center's surfaces (directory, org chart, capability search, seats) | **WS-28 — `specs/people_center_app.md`** (minted 2026-08-06) | It owns **surfaces, not facts**: `task_manager_hr_planning_and_memory.md` owns the HR data and the capability vectors · `org_access_control.md` owns identity, roles and overrides · `colleague_onboarding.md` owns the invite process and the role × app matrix · `department_centers.md` owns Centers and groups · `project_management_app.md` owns the work. WS-13's *People directory read view* is closed by WS-28b rather than staying open in Centers B |
 | **AI serving — how a tenant call reaches a configured model** | **WS-31 — `specs/customer_console.md` CP-11** (D57, 2026-08-26). Detail in that spec's **§6B** | ⚠️ Until CP-11 lands the tenant serves its own calls (`routes/v1_compat.py`, litellm direct) and the Console Router has **no caller** — the two facts that make operator configuration inert. Link-only: `routes/v1_compat.py` · `customer_console/main.py:4538` (the Router endpoint — this cell read `main.py:2711` until 2026-08-30, and the route had moved) · `customer_console/auth.py::KeyCaller` |
 | **AI model & provider administration** — which models exist, which model each tier resolves to, what a model costs in credits, our provider accounts and their API keys, and the AI subscriptions Metorite itself holds | **WS-31 — `specs/customer_console.md` CP-10** (D56, 2026-08-26); the artefact-by-artefact refactor inventory is that spec's **§6A** | ⚠️ Until CP-10 lands, the *implementation* lives in the tenant plane and the *decision* lives here — which is the split D56 exists to close. Link-only, after CP-10: `workbench/control_plane/src/app/settings/models/` (moving out) · gateway `routes/settings.py`'s 15 `/llm/*` routes (deleting) · `acb_llm/model_config.py` (retiring) · `infra/litellm/config.yaml` (already only a seed — migration 35's header says the DB is sole source of truth) · `acb_llm/key_store.py` (**stays** — it keeps integrations and BYOK; it stops being the platform key path) |
-| **Platform staff identity and access** — who may sign in to the Operator Console, what each role may do, how an operator is added and removed, and what `control_audit` says afterwards | **WS-31 — `specs/operator_identity_and_access.md`** (D64, 2026-08-26), ticket series **CP-12**. Beside it, **`specs/operator_signin_and_record.md`** owns the rollout of the sign-in, the record of each change, and the staff roles (D277) | ⚠️ **Staff, never customers.** `customer_console.md` CP-8 keeps owning the customer-management **surface**. This spec owns the **gate in front of it** and adds no route to it. The customer's own admin is `launch_surface.md` §6.2 + `subscription_console.md` SC-2 — two audiences, two surfaces, and merging them would widen a cross-customer console to identities we do not control (D33.1's inverse, per D35.3). Link-only: `workbench/operator_console/src/lib/staff.ts` (the interim shared passphrase this retires) · `customer_console/auth.py` (the four schemes it becomes a fifth of, and the reason it earns one) · `customer_console/keys.py` (the bearer-secret seam the session token reuses as a fourth **value**) · `infra/customer_console/001_customer_console.sql:341` (`control_audit`, whose `actor` stops being the literal `operator`) |
+| **Platform staff identity and access** — who may sign in to the Operator Console, what each role may do, how an operator is added and removed, and what `control_audit` says afterwards | **WS-31 — `specs/operator_identity_and_access.md`** (D64, 2026-08-26), ticket series **CP-12**. Beside it, **`specs/operator_signin_and_record.md`** owns the rollout of the sign-in, the record of each change, and the staff roles (D277). **`specs/operator_passkey_signin.md`** owns how a person proves who they are: the code by mail and the passkey (D278) | ⚠️ **Staff, never customers.** `customer_console.md` CP-8 keeps owning the customer-management **surface**. This spec owns the **gate in front of it** and adds no route to it. The customer's own admin is `launch_surface.md` §6.2 + `subscription_console.md` SC-2 — two audiences, two surfaces, and merging them would widen a cross-customer console to identities we do not control (D33.1's inverse, per D35.3). Link-only: `workbench/operator_console/src/lib/staff.ts` (the interim shared passphrase this retires) · `customer_console/auth.py` (the four schemes it becomes a fifth of, and the reason it earns one) · `customer_console/keys.py` (the bearer-secret seam the session token reuses as a fourth **value**) · `infra/customer_console/001_customer_console.sql:341` (`control_audit`, whose `actor` stops being the literal `operator`) |
 | **Tenancy boundary** (which company) | **`specs/saas_multitenancy.md`** (**D15** §1 · the three planes §0.9 · tickets §11) + its child **`specs/saas_multitenancy_implementation.md`** (SQL, seams, ratchets, runbooks — shapes only, no decisions) | ⚠️ **`tenancy_and_visibility.md` §1 + §6 are SUPERSEDED** (D11 re-taken 2026-08-08). Cite D15 for tenancy, never D11 |
 | **The provider-handler seam** — what `model_capability.invocation` names, and which object serves a (model, task) pair | **WS-31 — `specs/customer_console.md` §6A.10b** (H-47, minted 2026-08-30) | The Console owns its own handler table (`customer_console/handlers.py`), and `packages/acb_stt` stays the TENANT package — the plane boundary forbids the shared import, and §6A.10b clause 1 records the rejected `acb_provider` alternative. Mirror: `note_taker_app.md` **D3** (AssemblyAI as the STT default, and the native-provider argument behind it). ⚠️ `resolve_invocation` (`customer_console/router.py:488`) is a DATA READ and is allowed. A second handler-OBJECT seam is the defect. 📌 **The first caller is `native_typesafe`** (D75, CP-13a, 2026-09-23) |
 | **The `decide` task** — the door, the tenant facade `acb_llm.decide`, the chat tool, and each app's adoption mode | **WS-31 — `specs/customer_console.md` §6A.14** (CP-13, D75, minted 2026-09-23) | ONE tenant facade. A second decide client in an app is a defect. Each app's `off`, `shadow` or `on` mode lives in `gateway/decide_features.py` until H-44's feature-to-tier registry absorbs it. Mirrors: `email_app_master_plan.md` §2.1 (triage adoption), `agent_architecture.md` §8 (the chat tool), `ai_metering_and_analytics.md` §3.3 (`tier-decide` is hidden) |
