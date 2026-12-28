@@ -96,6 +96,44 @@ export function seatLines(
   return seats.map((s) => ({ text: `${seatName(s.plan_slug, named)} ${count(s)}`, over: s.oversubscribed }));
 }
 
+/** Live seats of a plan that no row of the list holds. */
+export type LostSeats = { plan_slug: string; count: number };
+
+/**
+ * The seats that are in use and belong to nobody on the list.
+ *
+ * 🔴 The roster comes from the memberships, and the count from the seats. A live
+ * seat with no membership is on no row, but it is used and paid. Compare only
+ * two halves of ONE read, or a new seat between two reads looks lost.
+ */
+export function lostSeats(seats: readonly SeatRow[], members: readonly MemberRow[]): LostSeats[] {
+  return seats.flatMap((s) => {
+    const count = s.assigned - members.filter((m) => m.seats.includes(s.plan_slug)).length;
+    return count > 0 ? [{ plan_slug: s.plan_slug, count }] : [];
+  });
+}
+
+/** "1 seat has no person", or null when each seat has one. */
+export function lostWords(lost: readonly LostSeats[]): string | null {
+  const n = lost.reduce((sum, l) => sum + l.count, 0);
+  return n === 0 ? null : n === 1 ? "1 seat has no person" : `${n} seats have no person`;
+}
+
+/** The plans of "Release a seat": first each one with a lost seat, then the
+ *  plans of the org. A lost seat can be on a plan that nobody sells now. */
+export function releasePlans(
+  plans: readonly CatalogPlan[],
+  lost: readonly LostSeats[],
+  tiers: readonly SeatTier[],
+  product: string,
+): { slug: string; name: string }[] {
+  const known = plans.map((p) => ({ slug: p.slug, name: planText(p, tiers, product) }));
+  const first = lost.map(
+    (l) => known.find((k) => k.slug === l.plan_slug) ?? { slug: l.plan_slug, name: seatName(l.plan_slug, tiers) },
+  );
+  return [...first, ...known.filter((k) => !first.some((f) => f.slug === k.slug))];
+}
+
 /** Whether the page talks about tiers at all. */
 export function isTiered(tiers: readonly SeatTier[]): boolean {
   return tiers.length > 1;
@@ -439,6 +477,37 @@ function releaseWords(
   return said.released === false
     ? { ok: true, text: `${m.email} held no ${seat} any more.` }
     : { ok: false, text: notConfirmed(m.email, status) };
+}
+
+/**
+ * The words after "Release seat" of the by-email form. `released: false` means
+ * that the person held no seat of that plan, so nothing is free again. `m` is
+ * the person on the roster, or null when the roster does not hold them.
+ */
+export function emailReleaseWords(
+  who: string,
+  plan: { slug: string; name: string },
+  answer: { status?: number; text: string } | null,
+  m: MemberRow | null,
+  tiers: readonly SeatTier[],
+): SeatAnswer {
+  const status = answer?.status;
+  if (!answer || status === undefined || status >= 500) {
+    return { ok: false, text: notConfirmed(who, status) };
+  }
+  if (status < 200 || status >= 300) return seatAnswer(who, status, answer.text);
+  const said = parse(answer.text);
+  if (said.released === true) return { ok: true, text: `${who}'s ${plan.name} seat is free again.` };
+  if (said.released !== false) return { ok: false, text: notConfirmed(who, status) };
+  // The roster can be older than the answer, so it never names this plan again.
+  const others = (m?.seats ?? []).filter((s) => s !== plan.slug).map((s) => seatName(s, tiers));
+  const holds =
+    others.length > 0
+      ? ` They hold: ${others.join(", ")}.`
+      : m?.seats.length === 0
+        ? " They hold no seat."
+        : "";
+  return { ok: false, text: `${who} held no ${plan.name} seat, so nothing changed.${holds}` };
 }
 
 function moveWords(

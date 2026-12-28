@@ -260,6 +260,66 @@ describe("a member with an app seat only", () => {
   });
 });
 
+describe("Release a seat by email", () => {
+  const type = (value: string) => fill(field("input"), value);
+  const release = "/api/operator/seats/release";
+  /** The list as the Console gives it when each seat has a person. */
+  const whole = () => {
+    const seats = [count("core", 9, 1, 8), count("pro", 7, 2, 5)];
+    props = { ...props, seats, picture: { ...PICTURE, seats } };
+  };
+
+  it.each(["metorite", "aroh"])("🔴 frees the seat of an address with no row, on %s", async (brand) => {
+    vi.stubEnv("NEXT_PUBLIC_BRAND", brand);
+    await press("Release a seat by email");
+    expect(act().blocked).toBe("Type the email");
+    type(" ghost@kite.example ");
+    expect(dialog()!.props.target).toBe("ghost@kite.example");
+    answers[release] = () => ({ status: 200, body: { released: true } });
+    expect(await confirm()).toBeNull();
+    expect(sent).toEqual([
+      { path: release, body: { org_slug: "kite", plan_slug: "core", email: "ghost@kite.example" } },
+      { path: SUMMARY, body: null },
+    ]);
+    expect(status()).toMatch(/^ghost@kite\.example's \w+ seat is free again\.$/);
+  });
+  it("does not say that a seat is free when nothing was released", async () => {
+    await press("Release a seat by email");
+    type("BO@kite.example");
+    answers[release] = () => ({ status: 200, body: { released: false } });
+    expect(await confirm()).toBe("BO@kite.example held no Standard seat, so nothing changed. They hold: Pro.");
+    expect(dialog()).toBeDefined();
+    expect(status()).toBe("");
+    // The rows of before still answer when the new read fails.
+    answers[SUMMARY] = () => ({ status: 502, body: {} });
+    expect(await confirm()).toContain("They hold: Pro.");
+    expect(status()).toContain("Could not refresh");
+  });
+  it("does not claim an answer that never came", async () => {
+    await press("Release a seat by email");
+    type("ghost@kite.example");
+    expect(await confirm()).toContain("did not confirm the change for ghost@kite.example");
+  });
+  it("🔴 says how many seats have no person, and is there without one too", async () => {
+    // 8 and 6 are in use, and the list shows 1 and 2.
+    expect(words(show())).toContain("11 seats have no person");
+    whole();
+    expect(words(show())).not.toContain("no person");
+    expect(buttons(show()).map(label)).toContain("Release a seat by email");
+    // With no read of the seats, nothing is known, so nothing is said.
+    hooks.state.clear();
+    props = { ...props, seats: PICTURE.seats, picture: null };
+    expect(words(show())).not.toContain("no person");
+  });
+  it("picks the plan of the lost seat", async () => {
+    const seats = [count("core", 9, 1, 8), count("pro", 7, 3, 4)];
+    props = { ...props, seats, picture: { ...PICTURE, seats } };
+    expect(words(show())).toContain("1 seat has no person");
+    await press("Release a seat by email");
+    expect(field("select").props.value).toBe("pro");
+  });
+});
+
 describe("with one tier, or with an older Console", () => {
   const plain = (tiers: SeatPicture["tiers"]) => {
     const members = [person("ana", ["core"]), person("dev", [])];

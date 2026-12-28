@@ -8,11 +8,15 @@ import {
   APPLIES_NOW,
   brandTiers,
   changeFor,
+  emailReleaseWords,
   FULL_LATER,
   FULL_NOW,
   isTiered,
+  lostSeats,
+  lostWords,
   planText,
   readSeatPicture,
+  releasePlans,
   seatRequest,
   seatLines,
   seatText,
@@ -244,6 +248,22 @@ describe("the words after a write", () => {
     expect(say1({ released: true })).toBe(`${ANA} holds no seat now. They stay on the list.`);
     expect(say1({ released: false })).toBe(`${ANA} held no seat any more.`);
   });
+  it("says after a release by email what the Console released", () => {
+    const pro = { slug: "pro", name: "Pro" };
+    const by = (status: number | undefined, body: unknown, m: MemberRow | null) =>
+      emailReleaseWords(ANA, pro, { status, text: JSON.stringify(body) }, m, ALL);
+    expect(by(200, { released: true }, null)).toEqual({ ok: true, text: `${ANA}'s Pro seat is free again.` });
+    const none = `${ANA} held no Pro seat, so nothing changed.`;
+    expect(by(200, { released: false }, null)).toEqual({ ok: false, text: none });
+    expect(by(200, { released: false }, member([])).text).toBe(`${none} They hold no seat.`);
+    expect(by(200, { released: false }, member(["aroh", "core"])).text).toBe(`${none} They hold: Aroh, Standard.`);
+    // An old roster can still name the plan. The answer is newer.
+    expect(by(200, { released: false }, member(["pro"])).text).toBe(none);
+    for (const [status, body] of [[200, {}], [502, {}], [undefined, "x"]] as const) {
+      expect(by(status, body, null).text).toContain("did not confirm");
+    }
+    expect(by(404, { detail: "no such member" }, null)).toMatchObject({ ok: false });
+  });
   it("relays each other refusal word for word", () => {
     const said = [
       [403, { detail: "organization is suspended; seats are locked" }, "organization is suspended; seats are locked"],
@@ -291,5 +311,32 @@ describe("seatLines", () => {
       { text: "Pro 7 / 6", over: true },
     ]);
     expect(seatLines([], ALL)).toEqual([]);
+  });
+});
+
+describe("a seat with no person", () => {
+  const seat = (plan_slug: string, assigned: number) =>
+    ({ plan_slug, assigned, purchased: 9, available: 9 - assigned, oversubscribed: false });
+  it("🔴 is the count of the Console over the rows that hold the plan", () => {
+    const rows = [member(["core"]), member(["core", "aroh"]), member([])];
+    expect(lostSeats([seat("core", 3), seat("pro", 2), seat("aroh", 1)], rows)).toEqual([
+      { plan_slug: "core", count: 1 },
+      { plan_slug: "pro", count: 2 },
+    ]);
+    // A removed person who still holds a seat is on the list, so it is not lost.
+    expect(lostSeats([seat("core", 1)], [member(["core"], "removed")])).toEqual([]);
+    // More rows than the count is no lost seat, and never a negative number.
+    expect(lostSeats([seat("core", 0)], rows)).toEqual([]);
+  });
+  it("says it in a few words, or not at all", () => {
+    expect(lostWords([])).toBeNull();
+    expect(lostWords([{ plan_slug: "core", count: 1 }])).toBe("1 seat has no person");
+    expect(lostWords([{ plan_slug: "core", count: 1 }, { plan_slug: "pro", count: 2 }])).toBe("3 seats have no person");
+  });
+  it("offers the plan of the lost seat first, also when nobody sells it", () => {
+    const core = { slug: "core", name: "Core", kind: "core", price_paise: 1, sort_order: 1 };
+    expect(releasePlans([core], [{ plan_slug: "pro", count: 1 }], ALL, "Metorite")).toEqual([
+      { slug: "pro", name: "Pro" }, { slug: "core", name: "Standard" }]);
+    expect(releasePlans([core], [], [], "Metorite")).toEqual([{ slug: "core", name: "Metorite" }]);
   });
 });

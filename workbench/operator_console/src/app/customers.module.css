@@ -35,8 +35,9 @@
 .waitBlocked { color: var(--warn); }
 
 /* The seats, in the bar of the People tab. */
-.seats { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
+.seats { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; color: var(--muted); }
 .over { color: var(--warn); }
+.lost { display: inline-flex; align-items: center; gap: 4px; color: var(--warn); }
 
 /* Radio choices, each with what it means. */
 .pick { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }

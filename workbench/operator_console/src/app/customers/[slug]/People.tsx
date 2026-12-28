@@ -27,10 +27,14 @@ import { firstPlan, seatAnswer, seatPlans, type SeatAnswer } from "@/lib/seatAss
 import {
   afterRead,
   changeFor,
+  emailReleaseWords,
   isTiered,
+  lostSeats,
+  lostWords,
   namedTiers,
   planText,
   readSeatPicture,
+  releasePlans,
   seatLines,
   seatRequest,
   seatText,
@@ -73,7 +77,8 @@ async function readSeats(slug: string): Promise<SeatPicture | null> {
 type Open =
   | { kind: "give" | "release" | "tier" | "cancel" | "owner"; m: MemberRow }
   | { kind: MemberRemoveMode; m: MemberRow }
-  | { kind: "add" };
+  | { kind: "add" }
+  | { kind: "free" };
 
 type Props = {
   slug: string;
@@ -109,12 +114,14 @@ export default function People({ slug, plans, members, membersError, seats = [],
   // With one tier the page names no tier.
   const tiers = isTiered(plane?.picture.tiers ?? []) ? namedTiers(plane?.picture ?? null) : [];
   const rows = findPeople(all, query);
+  // Both halves come from one read, or nothing is said.
+  const lost = plane && all.length > 0 ? lostSeats(plane.picture.seats, plane.picture.members) : [];
   const brandKey = brand().key;
   // The plan of a new seat: the first one that the catalog sells.
   const plan = plans[0]?.slug ?? "core";
 
-  /** Read the seats again, and the head of the page with them. */
-  async function refresh() {
+  /** Read the seats again, and the head of the page with them. Null: no good answer. */
+  async function refresh(): Promise<SeatPicture | null> {
     setReading(true);
     const next = await readSeats(slug);
     setRead((now) => {
@@ -123,6 +130,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
     });
     setReading(false);
     router.refresh();
+    return next;
   }
 
   /**
@@ -144,6 +152,17 @@ export default function People({ slug, plans, members, membersError, seats = [],
     const { path, body } = seatRequest(act, slug, m, tiers, plan);
     const a = await post(path, body);
     return settle(seatWords(act, m, a.status === undefined ? null : a, tiers, before));
+  }
+
+  /** Free a seat of an address that is on no row. */
+  async function free(typed: string, picked: { slug: string; name: string }): Promise<string | null> {
+    const r = await post("/api/operator/seats/release", { org_slug: slug, plan_slug: picked.slug, email: typed });
+    const a = r.status === undefined ? null : r;
+    const said = (m: MemberRow | null) => emailReleaseWords(typed, picked, a, m, tiers);
+    if (said(null).ok || !a || a.status !== 200) return settle(said(null));
+    // Nothing was released. A new read says which seat the person holds.
+    const now = (await refresh())?.members ?? all;
+    return said(now.find((m) => m.email.toLowerCase() === typed.toLowerCase()) ?? null).text;
   }
 
   const memberWrite = (a: Answer, done: string): SeatAnswer =>
@@ -201,6 +220,12 @@ export default function People({ slug, plans, members, membersError, seats = [],
               {l.text}
             </span>
           ))}
+          {/* 🔴 The only way to free a live seat that has no membership. No row
+              shows it, but the customer pays for it. */}
+          <span className={styles.lost}>
+            {lostWords(lost)}
+            <IconButton icon="releaseSeat" label="Release a seat by email" onClick={() => ask({ kind: "free" })} />
+          </span>
         </span>
         {/* 🔴 On Aroh only, until SGN-9. There a seat also makes the person a
             member. On Metorite a person joins by the invite of their admin. */}
@@ -296,6 +321,14 @@ export default function People({ slug, plans, members, membersError, seats = [],
           mode={open.kind}
           roster={all}
           run={(newOwner) => remove(open.m, open.kind as MemberRemoveMode, newOwner)}
+          onClose={close}
+        />
+      )}
+      {open?.kind === "free" && (
+        <FreeDialog
+          slug={slug}
+          plans={releasePlans(seatPlans(plans, grid), lost, tiers, productName())}
+          run={free}
           onClose={close}
         />
       )}
@@ -471,6 +504,50 @@ function RemoveDialog({
           {heirs.map((h) => (
             <option key={h} value={h}>
               {h}
+            </option>
+          ))}
+        </SelectField>
+      )}
+    </Dialog>
+  );
+}
+
+/** Release a seat for an address that is not on the list. */
+function FreeDialog({
+  slug,
+  plans,
+  run,
+  onClose,
+}: {
+  slug: string;
+  plans: { slug: string; name: string }[];
+  run: (email: string, plan: { slug: string; name: string }) => Promise<string | null>;
+  onClose: () => void;
+}) {
+  const [email, setEmail] = useState("");
+  const [plan, setPlan] = useState(plans[0]?.slug ?? "");
+  const typed = email.trim();
+  const picked = plans.find((p) => p.slug === plan);
+  return (
+    <Dialog
+      title="Release a seat?"
+      target={typed || slug}
+      line="For an address that is not on the list."
+      act={{
+        label: "Release",
+        icon: "releaseSeat",
+        danger: true,
+        blocked: !typed ? "Type the email" : picked ? null : "No plan to choose",
+        run: async () => (picked ? run(typed, picked) : null),
+      }}
+      onClose={onClose}
+    >
+      <Field label="Email" type="email" value={email} placeholder="name@company.com" onChange={(e) => setEmail(e.target.value)} />
+      {plans.length > 1 && (
+        <SelectField label="Plan" value={plan} onChange={(e) => setPlan(e.target.value)}>
+          {plans.map((p) => (
+            <option key={p.slug} value={p.slug}>
+              {p.name}
             </option>
           ))}
         </SelectField>
