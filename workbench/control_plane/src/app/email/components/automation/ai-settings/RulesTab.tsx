@@ -463,16 +463,16 @@ export function RulesTab({
           saveError={error}
         />
       )}
-      {/* The intro copy shrinks; the action buttons never do (shrink-0 +
-          nowrap), so "Past emails" / "Add rule" stay on one line. */}
-      <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-border flex-shrink-0">
+      {/* The intro copy shrinks beside the buttons, which never do. On a phone
+          the buttons go below it, or the copy takes the screen of the list. */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-5 py-3 border-b border-border flex-shrink-0">
         <p className="text-xs text-muted-foreground min-w-0">
           Learned patterns file pinned senders first (no AI), then the AI
           matches your plain-English conditions. Mail nothing matches shows
           as Uncategorized — click its pill, or right-click → Fix, to teach
           a pattern or add a rule.
         </p>
-        <div className="flex items-center gap-2 flex-shrink-0">
+        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:flex-shrink-0">
           {missingDefaults && rules.length > 0 && (
             <button
               onClick={installDefaults}
@@ -1149,7 +1149,7 @@ function RuleEditor({
               className="accent-primary mt-0.5"
             />
             <span>
-              <span className="text-xs text-foreground">Run once, then turn off</span>
+              <span className="block text-xs text-foreground">Run once, then turn off</span>
               <span className="block text-[11px] text-muted-foreground">
                 {blocked ?? "The rule acts on the next email that matches."}
               </span>
