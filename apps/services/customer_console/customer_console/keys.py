@@ -43,6 +43,7 @@ __all__ = [
     "split_key",
     "verify_secret",
     "without_keys",
+    "without_whole_keys",
 ]
 
 _ENV_LIVE = "live"
@@ -156,13 +157,22 @@ def is_org_key_prefix(value: str) -> bool:
     return _ORG_KEY_PREFIX.fullmatch(value) is not None
 
 
+def without_whole_keys(value: str) -> str:
+    """*value* with :data:`KEY_REMOVED` in place of each key that shows its start.
+
+    :func:`customer_console.audit.write_audit` runs this on each record. It
+    leaves the secret half alone, because a long model name has the same shape.
+    """
+    return _KEY_IN_TEXT.sub(KEY_REMOVED, value)
+
+
 def without_keys(value: str) -> str:
     """*value* with :data:`KEY_REMOVED` in place of each key of ours.
 
     It does not know the key of a vendor, a part of a secret, or a key that a
     space or a line break cuts in two.
     """
-    return _SECRET_IN_TEXT.sub(KEY_REMOVED, _KEY_IN_TEXT.sub(KEY_REMOVED, value))
+    return _SECRET_IN_TEXT.sub(KEY_REMOVED, without_whole_keys(value))
 
 
 def is_deployment_key(stored_prefix: str) -> bool:
