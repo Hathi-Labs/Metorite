@@ -32,10 +32,18 @@ describe("the styles", () => {
   it("🔴 the glass is on the chrome only, and never on a card with content", () => {
     const glass = MODULES.flatMap((f) =>
       [...code(f).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-        .filter((m) => /(^|\s)backdrop-filter:(?!\s*none)/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
+        .filter((m) => /(^|\s)(-webkit-)?backdrop-filter:(?!\s*none)/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
         .map((m) => m[1].trim()),
     );
     expect(glass.sort()).toEqual([".dialog", ".drawer", ".menu", ".palette", ".side", ".top"]);
+  });
+
+  it("🔴 forced colours mark the chosen period, tab and page", () => {
+    const css = code(files("app", /ui\.module\.css$/)[0]);
+    const forced = css.slice(css.indexOf("forced-colors"));
+    // The links of the period sit in a <nav>, so a child selector finds none.
+    expect(forced).toContain(".seg a[aria-current]");
+    for (const part of [".tabs nav a[aria-current]", ".side nav a[aria-current]"]) expect(forced).toContain(part);
   });
 
   it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
