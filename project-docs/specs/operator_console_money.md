@@ -134,11 +134,13 @@ rows and ledger rows stay. No mail goes out. The spend gate does not change.
 **Who it leaves alone.** `cancelled` and `deleted` always. `suspended` needs its own
 tick. A customer with a captured online payment needs its own tick too.
 
-**The run.** `dry_run` is true by default and writes nothing. A run has a name, and
-one name changes no customer twice. The page makes the name from the two dates and
-the credits, so a second click or a reload on the same day gives nothing again. On a
-later day the start day changes, so it is a new run. The preview shows it. Each
-customer is its own transaction, so one failure stops that customer only.
+**The run.** `dry_run` is true by default and writes nothing. Each customer is its
+own transaction, so one failure stops that customer only.
+
+**The name of a run.** One name changes no customer twice. The page makes the name
+from the two dates and the credits. So a second click or a reload on the same day
+gives nothing again. On a later day the start day changes, so it is a new run. The
+preview shows it.
 
 **Facts to know.**
 
