@@ -390,7 +390,8 @@ change of a sign-in answer.
 6. One sweep deletes a row that is 14 days old, also when the person tried
    again today. It deletes a row of a person who got a company, and each row
    above the cap of its box. It does so with the flag off.
-7. After the purge of a company, no row holds the address of a member.
+7. Right after the purge of a company, no row holds the address of a member. A
+   new try after that makes a new row.
 8. `GET /signins/unrouted` gives a viewer 200 rows at most, newest first, and
    says when more exist. A box key and a caller with no key get a refusal.
 9. After OPC-ID-9b, a person with a scope of assigned customers gets 403,

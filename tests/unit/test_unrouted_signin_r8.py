@@ -277,6 +277,8 @@ def test_the_list_hides_a_person_who_got_a_company_on_that_box(client, db, key):
                   {"o": org["id"], "b": BOX})
     assert _row(db, owner) is not None
     assert _listed(client, owner) is None
+    _sweep(db)
+    assert _row(db, owner) is None, "the sweep keeps the address of a customer"
 
 
 # ── Points 6 and 7: the storage time ─────────────────────────────────────────
@@ -364,6 +366,9 @@ def test_the_list_says_when_more_rows_exist(client, db, key, monkeypatch):
     monkeypatch.setattr(main, "_UNROUTED_LIST_MAX", 2)
     body = client.get("/signins/unrouted", headers=OP).json()
     assert (body["truncated"], len(body["signins"])) == (True, 2)
+    # The slot of another run can hold many rows, so the limit is far above them.
+    monkeypatch.setattr(main, "_UNROUTED_LIST_MAX", 100_000)
+    assert client.get("/signins/unrouted", headers=OP).json()["truncated"] is False
 
 
 def test_the_sweep_keeps_the_newest_rows_up_to_the_cap(client, db, key):
@@ -418,7 +423,7 @@ def test_the_list_is_newest_first_and_says_if_it_records(client, db, key, monkey
     _resolve(client, key, first)
     _resolve(client, key, second)
     body = client.get("/signins/unrouted", headers=OP).json()
-    assert body["recording"] is True and body["truncated"] is False and len(body["signins"]) <= 200
+    assert body["recording"] is True and len(body["signins"]) <= 200
     mails = [s["email"] for s in body["signins"]]
     assert mails.index(second) < mails.index(first)
 
