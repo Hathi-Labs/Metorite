@@ -27,7 +27,6 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
-from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
@@ -90,21 +89,14 @@ _DONE_STOPPED_SQL = text(
     _DONE_SQL.text + " AND (claimed_by IS NULL "
     "OR used_at < now() - make_interval(mins => :resume))")
 
-_FREE_SQL = text(
-    "UPDATE email_rules SET used_message_id = NULL, used_at = NULL, claimed_by = NULL "
-    "WHERE id = CAST(:rid AS uuid) AND one_time AND enabled AND claimed_by = :by")
-
 _END_SQL = text(
     "UPDATE email_rules SET enabled = false, updated_at = now() "
     "WHERE account_id = CAST(:aid AS uuid) AND enabled AND expires_at <= now()")
 
-#: True when the act of a stale claim may have run: a mark that an act began, a
-#: push of this rule and mail, or a WhatsApp request of the two. A run by hand
-#: writes no mark, and a deleted mail loses its marks, so both count as run.
-_MAY_HAVE_RUN = (
-    "(COALESCE(r.claimed_by, '') LIKE 'hand:%' "
-    " OR NOT EXISTS (SELECT 1 FROM email_messages m WHERE m.id = r.used_message_id) "
-    " OR EXISTS (SELECT 1 FROM email_executed_rules x WHERE x.rule_id = r.id "
+#: A sign that an act of any run of this rule and mail may have run: a mark that
+#: an act began, a push, or a WhatsApp request.
+_HAS_SIGN = (
+    "(EXISTS (SELECT 1 FROM email_executed_rules x WHERE x.rule_id = r.id "
     "         AND x.message_id = r.used_message_id "
     "         AND x.action_errors @> CAST(:marker AS jsonb)) "
     " OR EXISTS (SELECT 1 FROM reach_outbox o WHERE o.organization_id = r.organization_id "
@@ -113,7 +105,25 @@ _MAY_HAVE_RUN = (
     "         AND q.dedupe_key = 'email:' || r.account_id || ':' || r.used_message_id "
     "             || ':' || r.id))")
 
-#: As :data:`_FREE_SQL`, for a run that stops in the middle: an act of this run,
+#: True when an act of a claim that has no end may have run. A run by hand writes
+#: no mark, and a deleted mail loses its marks, so both count as run.
+_MAY_HAVE_RUN = (
+    "(COALESCE(r.claimed_by, '') LIKE 'hand:%' "
+    " OR NOT EXISTS (SELECT 1 FROM email_messages m WHERE m.id = r.used_message_id) "
+    " OR " + _HAS_SIGN + ")")
+
+#: The end of a run in which nothing ran. The rule goes free, but an earlier run
+#: of the same mail may have acted: then the rule turns off.
+_FREE_SQL = text(
+    "WITH mine AS (SELECT r.id, " + _HAS_SIGN + " AS ran FROM email_rules r "
+    "WHERE r.id = CAST(:rid AS uuid) AND r.one_time AND r.enabled AND r.claimed_by = :by "
+    "FOR UPDATE OF r) "
+    "UPDATE email_rules e SET enabled = NOT s.ran, updated_at = now(), "
+    "used_message_id = CASE WHEN s.ran THEN e.used_message_id END, "
+    "used_at = CASE WHEN s.ran THEN e.used_at END, claimed_by = NULL "
+    "FROM mine s WHERE e.id = s.id")
+
+#: The give-back of a run that stops in the middle: an act of this run,
 #: or of an earlier run of the mail, may have run. The claim then stays.
 _GIVE_BACK_SQL = text(
     "UPDATE email_rules r SET used_message_id = NULL, used_at = NULL, claimed_by = NULL "
@@ -192,7 +202,7 @@ async def claim(rule: dict[str, Any], message_id: str, *, job: bool) -> str | No
 
 #: The words of an error after which the server may have done the act.
 _UNSURE = re.compile(
-    r"\b50[024]\b|time[d -]*out|redirect|disconnect|reset|closed|incomplete|protocol|read ?error", re.I)
+    r"\b50[0234]\b|did not answer|time[d -]*out|redirect|disconnect|reset|closed|incomplete|protocol|read ?error", re.I)
 
 
 def _surely_not(error: dict[str, Any]) -> bool:
@@ -241,8 +251,10 @@ async def give_back(rule_id: str, held: str) -> None:
 
 
 async def free(db: Any, rule_id: str, held: str) -> None:
-    """Nothing ran in the claim *held*, so the rule waits for the next mail."""
-    await db.execute(_FREE_SQL, {"rid": rule_id, "by": held})
+    """Nothing ran in the claim *held*, so the rule waits for the next mail, or
+    it turns off when an earlier run of this mail may have acted. Call it after
+    the audit row, because that row then holds the errors and no mark."""
+    await db.execute(_FREE_SQL, {"rid": rule_id, "by": held, "marker": _MARKER})
 
 
 async def tidy(db: Any, account_id: str) -> None:

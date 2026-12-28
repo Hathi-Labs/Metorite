@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
+from email_ingestion.providers.base import ProviderDidNotAnswer
 from fastapi import HTTPException
 from gateway.reach import mail_push, outbox
 from gateway.routes.email.automation import (
@@ -179,6 +180,8 @@ def test_r8_two_runs_of_one_mail_never_share_a_claim(box, first) -> None:
     ({"type": "DRAFT_EMAIL", "error": "The read operation timed out"}, True),
     ({"type": "DRAFT_EMAIL", "error": RUN_NOT_ENDED}, True),
     ({"type": "REPLY", "error": "Server error '502 Bad Gateway' for url"}, True),
+    ({"type": "REPLY", "error": str(ProviderDidNotAnswer("Outlook", "send"))}, True),
+    ({"type": "DRAFT_EMAIL", "error": str(ProviderDidNotAnswer("Gmail", "draft"))}, True),
     ({"type": "REPLY", "error": "Client error '403 Forbidden' for url"}, False),
     ({"type": "DRAFT_EMAIL", "error": "the model gave no draft"}, False),
     ({"type": "LABEL", "error": NO_DATABASE}, False),
@@ -236,6 +239,40 @@ def test_r8_a_wait_after_an_act_never_gives_the_rule_a_second_mail(
     _job(box)
     assert _state(box, rid).used == mid
     assert len(sent) + len(_rows(box)) == 1
+
+
+def test_r8_a_push_of_an_earlier_run_ends_the_rule_when_nothing_runs_now(
+        box, monkeypatch) -> None:
+    """The first run plans the push and waits. In the second run the tell and the
+    draft both fail, so nothing ran in it. The rule still told the member once."""
+    rid = _rule(box)
+    _sql(box, "INSERT INTO email_actions (rule_id, type, content, organization_id, created_at) "
+              "VALUES (CAST(:r AS uuid), 'DRAFT_EMAIL', 'Hi', CAST(:o AS uuid), "
+              "now() + interval '1 second')", r=rid, o=box.p.org_b)
+    real = runner.RuleRun.start
+
+    async def start(self: Any, action: Any) -> bool:
+        if action["type"] == "DRAFT_EMAIL":
+            raise RunWaits("no connection")
+        return await real(self, action)
+    mid = _message(box)
+    with monkeypatch.context() as m:
+        m.setattr(runner.RuleRun, "start", start)
+        _job(box)
+    assert len(_rows(box)) == 1 and _state(box, rid).used == mid
+    _sql(box, "UPDATE email_rules SET used_at = now() - interval '11 minutes' "
+              "WHERE id = CAST(:r AS uuid)", r=rid)
+    refuse = AsyncMock(side_effect=RuntimeError("the act was refused"))
+    with monkeypatch.context() as m:
+        m.setattr(mail_push, "plan", refuse)
+        m.setattr(actions, "_split_reply_draft", refuse)
+        _job(box)
+    assert refuse.await_count == 2
+    got = _state(box, rid)
+    assert (got.enabled, got.used) == (False, mid)
+    _message(box, at=_utc(10, 9, 40))
+    _job(box)
+    assert len(_rows(box)) == 1
 
 
 def test_r8_the_mark_of_a_live_run_does_not_end_the_rule(box) -> None:
