@@ -42,6 +42,7 @@ __all__ = [
     "split_key",
     "verify_secret",
     "without_keys",
+    "without_whole_keys",
 ]
 
 _ENV_LIVE = "live"
@@ -155,13 +156,22 @@ def is_org_key_prefix(value: str) -> bool:
     return _ORG_KEY_PREFIX.fullmatch(value) is not None
 
 
+def without_whole_keys(value: str) -> str:
+    """*value* with :data:`KEY_REMOVED` in place of each key that shows its start.
+
+    :func:`customer_console.audit.write_audit` runs this on each record. It
+    leaves the secret half alone, because a long model name has the same shape.
+    """
+    return _KEY_IN_TEXT.sub(KEY_REMOVED, value)
+
+
 def without_keys(value: str) -> str:
     """*value* with :data:`KEY_REMOVED` in place of each key of ours.
 
     It does not know the key of a vendor, a part of a secret, or a key that a
     space or a line break cuts in two.
     """
-    return _SECRET_IN_TEXT.sub(KEY_REMOVED, _KEY_IN_TEXT.sub(KEY_REMOVED, value))
+    return _SECRET_IN_TEXT.sub(KEY_REMOVED, without_whole_keys(value))
 
 
 def is_deployment_key(stored_prefix: str) -> bool:
@@ -184,14 +194,18 @@ def is_discount_code(stored_prefix: str) -> bool:
     return _names_env(stored_prefix, ENV_DISCOUNT)
 
 
-def names_another_scheme(token: str) -> bool:
+def names_another_scheme(token: str, *, than: str = "") -> bool:
     """True when *token* starts as one of the ``cc_<env>_`` credentials above.
 
     It reads the START only, so a malformed key counts too: a box that sends
     half a deployment key made an error, and it did not guess the operator key.
+
+    *than* is the key that the door expects. If a person set that key to a value
+    with such a start, a token with the SAME start can be a guess of it, so the
+    answer is False (task 7021).
     """
     return any(
-        _names_env(token, env)
+        _names_env(token, env) and not _names_env(than, env)
         for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION, ENV_SETUP)
     )
 

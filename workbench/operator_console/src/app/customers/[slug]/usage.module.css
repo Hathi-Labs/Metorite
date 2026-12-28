@@ -1,0 +1,68 @@
+/* The Usage tab: what the shared parts do not have. */
+
+.bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 16px; }
+.mark { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 500; }
+
+.top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; }
+.figures > div {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid transparent;
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  background-clip: padding-box;
+  box-shadow: var(--depth);
+}
+.figures dt { color: var(--muted); font-weight: 600; }
+.figures dd {
+  margin: 4px 0 0;
+  font-size: 40px;
+  line-height: 48px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  font-variant-numeric: proportional-nums;
+}
+.figures .unknown { color: var(--muted); font-size: 20px; letter-spacing: 0; }
+.figures .change {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.figures .change[data-way="up"] { color: var(--ok); }
+
+.module { display: inline-flex; align-items: center; gap: 12px; }
+.module > i {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-sm);
+  background: var(--fill);
+  color: var(--text);
+}
+/* The bar and its number read as one thing. */
+.share { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.track { flex: 1; min-width: 120px; height: 8px; border-radius: 4px; background: var(--fill); overflow: hidden; }
+.track i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.share > span:last-child { width: 44px; text-align: right; }
+
+@media (max-width: 900px) {
+  .figures { grid-template-columns: 1fr 1fr; gap: 12px; }
+  .figures > div { padding: 16px; }
+  .figures > div:first-child { grid-column: 1 / -1; }
+  .modules th:nth-child(3) { text-align: right; }
+  .track { display: none; }
+  .share { justify-content: flex-end; }
+  .module { gap: 8px; }
+}
+
+/* Forced colours remove a ground, so the bar takes a colour of the system. */
+@media (forced-colors: active) {
+  .track i { forced-color-adjust: none; background: Highlight; }
+}

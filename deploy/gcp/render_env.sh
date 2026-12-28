@@ -447,6 +447,12 @@ else
   operator_super_admin=""
   note "!! aroh-operator-super-admin is on, but it needs the named sign-in on and the passphrase fallback off. It stays off."
 fi
+# Which staff person sees which customer (OPC-ID-9b, task 7018). A missing key is
+# off. The value goes through as it is: it binds only a named person whose row
+# says `assigned`. So to drop a value here would OPEN customers. infra.sh refuses
+# `enforce` in an unsafe config.
+operator_customer_scope="$(operator_setting aroh-operator-customer-scope '^(off|report|enforce)$')" || exit 1
+[ "$operator_customer_scope" != off ] || operator_customer_scope=""
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -672,6 +678,7 @@ declare -A var=(
   [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
   [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
   [OPERATOR_SUPER_ADMIN]="${operator_super_admin:-}"
+  [OPERATOR_CUSTOMER_SCOPE]="${operator_customer_scope:-}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"

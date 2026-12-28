@@ -18,6 +18,8 @@
 // Fails CLOSED when the secret is unset, exactly as the Console's own operator
 // gate 503s without its operator token configured (D33.1's lesson).
 
+import { wrongStaffCookie } from "./staffLimit";
+
 export class StaffUnconfigured extends Error {}
 export class StaffForbidden extends Error {}
 
@@ -60,13 +62,24 @@ export function isStaff(
   return token.length > 0 && constantTimeEqual(token, expected);
 }
 
+// The same check for the COOKIE that a browser sends. A wrong one leaves a log
+// line, because each gated route and page compares it (task 7021).
+export function isStaffCookie(
+  presented: string | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const ok = isStaff(presented, env);
+  if (!ok && (presented ?? "").trim()) wrongStaffCookie();
+  return ok;
+}
+
 // The imperative gate for a route/page: raises StaffForbidden on a bad or
 // missing secret, StaffUnconfigured when the secret is unset.
 export function requireStaff(
   presented: string | null | undefined,
   env: Record<string, string | undefined> = process.env,
 ): void {
-  if (!isStaff(presented, env)) {
+  if (!isStaffCookie(presented, env)) {
     throw new StaffForbidden("platform-staff secret required");
   }
 }
