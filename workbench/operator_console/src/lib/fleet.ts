@@ -182,7 +182,7 @@ export function sortFleet(rows: FleetRow[], { by, dir }: FleetSort): FleetRow[] 
 
 /** The credits left. The customer list holds them too, so a customer outside
  *  the usage read still has this one figure. */
-export function creditsOf(r: FleetRow): number | null {
+export function creditsOf(r: Pick<FleetRow, "org" | "money">): number | null {
   if (r.money) return r.money.creditsLeft;
   const raw = r.org.credit_balance;
   return raw === null || raw === undefined || raw === "" || !Number.isFinite(Number(raw)) ? null : Number(raw);

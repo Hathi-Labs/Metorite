@@ -62,18 +62,22 @@ export default function AddModels({
     setBusy(true);
     setSaid(null);
     let done = 0;
-    const failed: [string, string][] = [];
+    const again: string[] = [];
+    const problems: string[] = [];
     for (const f of offered.filter((x) => picked.has(x.id))) {
-      const problem = await addFromFeed(f, send);
-      if (problem === null) done += 1;
-      else failed.push([f.id, problem]);
+      const r = await addFromFeed(f, send);
+      if (r.added) done += 1;
+      // 🔴 A model that landed with no price leaves this list. A second try
+      // would find nothing and close as if all was well.
+      else again.push(f.id);
+      if (r.problem) problems.push(r.problem);
     }
     setBusy(false);
     // Also after a part of them: a model that landed must leave this list.
     router.refresh();
-    if (failed.length === 0) return onClose();
-    setPicked(new Set(failed.map(([id]) => id)));
-    setSaid(`${done} added, ${failed.length} not. ${failed.slice(0, 3).map(([, why]) => why).join(" ")}`);
+    if (problems.length === 0) return onClose();
+    setPicked(new Set(again));
+    setSaid(`${done} added, ${again.length} not. ${problems.slice(0, 3).join(" ")}`);
   }
 
   return (
@@ -137,7 +141,7 @@ export default function AddModels({
             )}
           </section>
         )}
-        <ById vendor={vendor} catalog={catalog} accounts={accounts} accountsKnown={accountsKnown} identity={identity} busy={busy} setBusy={setBusy} onDone={onClose} />
+        <ById vendor={vendor} catalog={catalog} accounts={accounts} accountsKnown={accountsKnown} identity={identity} busy={busy} setBusy={setBusy} onDone={() => picked.size === 0 && onClose()} />
       </fieldset>
     </Drawer>
   );
@@ -191,6 +195,8 @@ function ById({
     setBusy(false);
     if (!r.ok) return setRefused(r.error);
     router.refresh();
+    // With models still ticked above, the panel stays, and this box is empty.
+    change(`${vendor}/`, task);
     onDone();
   }
 

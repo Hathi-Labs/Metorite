@@ -165,7 +165,7 @@ describe("the state", () => {
   it("🔴 earning under the limit is worst, and an unknown side is no alarm", () => {
     const m = (realisedMargin: string | null, marginFloor: string | null) =>
       words(cat({ tierMargins: [{ tier: "tier-fast", realisedMargin, marginFloor } as TierMargin] }));
-    expect(m("0.2", "0.5")).toEqual(["Low margin"]);
+    expect(m("0.2", "0.5")).toEqual(["Earns 20.0%"]);
     expect(m("0.01", null)).toEqual(["Ready"]);
     expect(m(null, "0.5")).toEqual(["Ready"]);
   });

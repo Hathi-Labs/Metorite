@@ -14,6 +14,11 @@ import { send } from "@/lib/send";
 import { IconButton } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Field, SelectField } from "../../ui/Form";
+import { Notice } from "../../ui/Layout";
+
+/** 🔴 The plan that each customer has. A price list that does not load must not
+ *  take the act away. */
+const BASE = "core";
 
 type Props = {
   slug: string;
@@ -37,7 +42,7 @@ function CountDialog({ slug, seats, plans, plansError, onClose }: Props & { onCl
   const router = useRouter();
   const line = (plan: string) => seats.find((s) => s.plan_slug === plan);
   const start = (plan: string): CountForm => ({ plan, count: String(line(plan)?.purchased ?? ""), reason: "" });
-  const [form, setForm] = useState<CountForm>(() => start(plans[0]?.slug ?? ""));
+  const [form, setForm] = useState<CountForm>(() => start(plans[0]?.slug ?? BASE));
   const now = line(form.plan);
   return (
     <Dialog
@@ -48,7 +53,7 @@ function CountDialog({ slug, seats, plans, plansError, onClose }: Props & { onCl
       act={{
         label: "Save",
         icon: "confirm",
-        blocked: plansError ?? countBlocked(form, seats),
+        blocked: countBlocked(form, seats),
         run: async () => {
           const r = await send("/api/operator/seats/count", "POST", countBody(slug, form));
           if (!r.ok) return r.error;
@@ -58,6 +63,7 @@ function CountDialog({ slug, seats, plans, plansError, onClose }: Props & { onCl
       }}
       onClose={onClose}
     >
+      {plansError && <Notice tone="warn">{plans.length === 0 ? `${plansError} This sets the ${BASE} plan.` : plansError}</Notice>}
       {plans.length > 1 && (
         <SelectField label="Plan" value={form.plan} onChange={(e) => setForm((f) => ({ ...start(e.target.value), reason: f.reason }))}>
           {plans.map((p) => (

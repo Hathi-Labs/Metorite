@@ -124,18 +124,18 @@ export function modelBody(id: string, d: ModelDraft): Record<string, unknown> {
 type Send = (path: string, method: "POST", body?: unknown) => Promise<Sent<unknown>>;
 
 /** Add one model from the vendor's list: first the job, then the facts.
- *  Returns the words of a problem, or null.
+ *  Returns the words of a problem, or null. `added`: the model itself landed.
  *
  * 🔴 A half save says so. And a model that we priced before keeps our facts:
  *  the list knows less, so a second write would erase the off-peak rates. */
-export async function addFromFeed(f: FeedModel, send: Send): Promise<string | null> {
+export async function addFromFeed(f: FeedModel, send: Send): Promise<{ added: boolean; problem: string | null }> {
   const bodies = declareBodies(f);
-  if (!bodies.capability) return `${f.id}: no job for it.`;
+  if (!bodies.capability) return { added: false, problem: `${f.id}: no job for it.` };
   const cap = await send("/api/operator/catalog/capabilities", "POST", bodies.capability);
-  if (!cap.ok) return `${f.id} not added. ${cap.error}`;
-  if (!shouldWriteProfile(f)) return null;
+  if (!cap.ok) return { added: false, problem: `${f.id} not added. ${cap.error}` };
+  if (!shouldWriteProfile(f)) return { added: true, problem: null };
   const facts = await send("/api/operator/catalog/profiles", "POST", bodies.profile);
-  return facts.ok ? null : `${f.id} added. Its price is not saved. ${facts.error}`;
+  return { added: true, problem: facts.ok ? null : `${f.id} has no price yet. Set it on the model. ${facts.error}` };
 }
 
 /** Give each model with no price the price of the vendor's list. One at a

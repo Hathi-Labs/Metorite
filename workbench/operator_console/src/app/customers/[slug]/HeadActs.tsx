@@ -227,7 +227,7 @@ function PlanDialog({
 }
 
 function CreditsDialog({ org, price, onClose, onDone }: Shared & { price: Price | null }) {
-  const [form, setForm] = useState<CreditForm>({ credits: "", kind: "grant", ref: "", paid: "" });
+  const [form, setForm] = useState<CreditForm>({ credits: "", kind: "", ref: "", paid: "" });
   const set = (k: keyof CreditForm) => (e: { target: { value: string } }) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
   const n = Number(form.credits);
@@ -271,6 +271,7 @@ function CreditsDialog({ org, price, onClose, onDone }: Shared & { price: Price 
         hint={CREDIT_KINDS.find((k) => k.key === form.kind)?.hint}
         onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value as CreditKind }))}
       >
+        <option value="">Choose</option>
         {CREDIT_KINDS.map((k) => (
           <option key={k.key} value={k.key}>
             {k.label}

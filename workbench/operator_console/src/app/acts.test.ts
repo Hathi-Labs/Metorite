@@ -168,7 +168,7 @@ const member = (act: string, name: string, over: Partial<Row>): Row => ({
 });
 
 const ACTS: Row[] = [
-  { act: "Add credits", screen: head(), opener: "Credits", fields: { Credits: "500", Reference: "gift" }, confirm: "Add", path: "/api/operator/credits", body: { org_slug: "kite", credits: "500", reason: "grant", ref: "gift" } },
+  { act: "Add credits", screen: head(), opener: "Credits", fields: { Credits: "500", Kind: "grant", Reference: "gift" }, confirm: "Add", path: "/api/operator/credits", body: { org_slug: "kite", credits: "500", reason: "grant", ref: "gift" } },
   { act: "Start a paid plan", screen: head({ subscription: null }), opener: "Start a paid plan", fields: { Seats: "7", "Payment reference": "N1" }, confirm: "Start", path: "/api/operator/activate", body: { org_slug: "kite", plan_slug: "core", seats: 7, reference: "N1" } },
   { act: "Rename", screen: () => h(RenameAct, { slug: "kite", name: "Kite" }), opener: "Rename", fields: { Name: "Kite Ltd" }, confirm: "Rename", path: "/api/operator/orgs/rename", body: { org_slug: "kite", name: "Kite Ltd" } },
   life("Suspend", "active", "suspended", { danger: true }),
@@ -317,6 +317,18 @@ describe("the paid plan", () => {
     const p = await start("trial");
     expect(sent.map((s) => s.path)).toEqual(["/api/operator/activate"]);
     expect(p.button("Start")).toBeDefined();
+  });
+});
+
+describe("the credits", () => {
+  it("🔴 are never free by default: a person chooses the kind first", async () => {
+    const p = open(head());
+    await p.press("Credits");
+    await p.fill("Credits", "500");
+    expect(p.button("Add").props.disabled).toBe(true);
+    expect(p.text()).toContain("Choose the kind");
+    await p.fill("Kind", "manual");
+    expect(p.text()).toContain("Type the bank reference");
   });
 });
 

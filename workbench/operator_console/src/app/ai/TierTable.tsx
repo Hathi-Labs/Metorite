@@ -23,7 +23,7 @@ const COLS = [
   { label: "Models" },
   { label: "We pay", num: true },
   { label: "We charge", num: true },
-  { label: "Margin", num: true },
+  { label: "Margin", num: true, tip: "Our share of the price, if all goes to the first model" },
   { label: "State" },
 ];
 

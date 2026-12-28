@@ -11,6 +11,7 @@ import {
   statusHelp,
   TOMBSTONE_RE,
 } from "@/lib/format";
+import { creditsOf } from "@/lib/fleet";
 import { dateFact, estimateWhy, needs, perDayTip, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
 import { customerMoney, daysLeftLabel, formatCr, formatInr } from "@/lib/money";
 import { rangeFrom } from "@/lib/range";
@@ -78,7 +79,7 @@ export default async function CustomerPage({
   const date = dateFact(org, now);
   const need = needs(org, now, usage.value?.row ?? null);
   const purged = TOMBSTONE_RE.test(org.slug);
-  const left = money ? money.creditsLeft : Number(org.credit_balance) || 0;
+  const left = creditsOf({ org, money });
   const profit = money?.profit ?? null;
   // The list colours the credits by the same rule.
   const runway = money ? runwayTone(money.daysLeft.days) : null;
@@ -125,7 +126,7 @@ export default async function CustomerPage({
         <Fact
           label="Credits left"
           tip={perDayTip(money)}
-          tone={left < 0 ? "danger" : runway === "danger" || runway === "warn" ? runway : null}
+          tone={left !== null && left < 0 ? "danger" : runway === "danger" || runway === "warn" ? runway : null}
           small={
             money === null
               ? null
@@ -134,7 +135,7 @@ export default async function CustomerPage({
                 : daysLeftLabel(money.daysLeft)
           }
         >
-          {formatCr(left)}
+          {left === null ? "Not known" : formatCr(left)}
         </Fact>
         <Fact
           label={`Profit, ${range.label.replace(/^last (\d+) days$/, "$1d")}`}

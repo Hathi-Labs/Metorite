@@ -22,7 +22,7 @@ import { type TierPriceRow, legMargins, plannedMargin, suggestFor } from "@/lib/
 import { identityLabel } from "@/lib/providers";
 import { capableModelsFor } from "@/lib/readiness";
 import { send } from "@/lib/send";
-import { type FieldErrors, type Mode, type TierDraft, draftErrors, draftOf, landed, priceFields, runPlan, savePlan, stopsEarning } from "@/lib/tierSave";
+import { type FieldErrors, type Mode, type TierDraft, draftErrors, dropsPrice, draftOf, landed, priceFields, runPlan, savePlan, stopsEarning } from "@/lib/tierSave";
 import { type DeadVendors, type TierRow, chainNodes, chainStates, legsText, payOf, payText, shortModel, shortUnit } from "@/lib/tierTable";
 import { Acts, Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -174,7 +174,7 @@ export default function TierDrawer({
                 </Button>
               </div>
             )}
-            {d.chain.length === 0 && was.chain.length > 0 && <Toned tone="warn">Save turns this tier off.</Toned>}
+            {d.chain.length === 0 && was.chain.length > 0 && <Toned tone="warn">Save turns this tier off.{dropsPrice(d, was, price) && " The new price is not saved."}</Toned>}
             {states.length > 0 && (
               <div className={s.states}>
                 {states.map((x) => (
@@ -193,10 +193,10 @@ export default function TierDrawer({
       </Drawer>
       {confirm && (
         <Dialog
-          title={d.mode === "absorbed" ? "Make free?" : "Remove price?"}
+          title={d.mode === "absorbed" ? "Make free?" : d.mode === "priced" ? "Price at zero?" : "Remove price?"}
           target={row.name}
           line="Customers pay nothing for this tier."
-          act={{ label: d.mode === "absorbed" ? "Make free" : "Remove price", icon: "confirm", danger: true, run: write }}
+          act={{ label: d.mode === "absorbed" ? "Make free" : d.mode === "priced" ? "Price at zero" : "Remove price", icon: "confirm", danger: true, run: write }}
           onClose={() => setConfirm(false)}
         />
       )}

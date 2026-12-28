@@ -103,9 +103,10 @@ export function priceStates(row: TierPriceRow, price: CreditPrice | null): State
   // Real traffic, not a forecast. An unknown side is no alarm.
   if (m && m.realisedMargin !== null && m.marginFloor !== null && Number(m.realisedMargin) < Number(m.marginFloor)) {
     out.push({
-      word: "Low margin",
+      // The price can look right beside this. So the word names the real figure.
+      word: `Earns ${marginPct(m.realisedMargin)}`,
       tone: "danger",
-      tip: `Earned ${marginPct(m.realisedMargin)}. The limit is ${marginPct(m.marginFloor)}.`,
+      tip: `On real use. The limit is ${marginPct(m.marginFloor)}.`,
     });
   }
   // The cached price is a mistake in both directions. Most input is cached,

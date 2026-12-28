@@ -281,6 +281,21 @@ one shared dialog. "Typed" means that the person types the name.
 Aroh. Until SGN-9 is decided, People keeps it as the button "Add a person" on
 Aroh only. SGN-9 removes one button, and the layout does not change.
 
+### 5.1 What the new console does not have
+
+Ishaan sees this list before the merge. No item writes data.
+
+- **"What if a vendor goes down?"** The old Tiers page tried it on paper. The
+  state of each tier now shows a vendor that backs itself up.
+- **"Models that no tier uses."** Each model now shows the tiers that use it.
+- **The person filter of Activity** lists our staff and the loaded rows. The old
+  one took any address.
+- **On Metorite, a seat by email with no people list.** The old form worked when
+  the list did not load. Now the act is on the row of the person.
+
+**Before Pro goes on sale on Metorite:** "Give a seat" gives the first plan that
+the price list sells. A second plan needs a choice in that dialog.
+
 ## 6. The slices
 
 The agents build on one branch, `opc/redesign`, cut from `main`. No customer or

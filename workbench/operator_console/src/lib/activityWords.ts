@@ -82,8 +82,18 @@ export const ACTION_WORDS: Record<string, string> = {
   "router.unmeasured_quantity": "Served a call with no measured size",
 };
 
+const LIFECYCLE_WORDS: Record<string, string> = {
+  active: "Made active",
+  suspended: "Suspended",
+  cancelled: "Cancelled",
+  deleted: "Deleted",
+};
+
 /** A code in words, or the code itself when it is new. */
-export function actionWords(code: string): string {
+export function actionWords(code: string, detail?: unknown): string {
+  // One code for four acts. A person looks for "Suspended", so say that.
+  const to = code === "org.lifecycle" ? (detail as { to?: unknown } | null | undefined)?.to : null;
+  if (typeof to === "string" && Object.hasOwn(LIFECYCLE_WORDS, to)) return LIFECYCLE_WORDS[to];
   return ACTION_WORDS[code] ?? code;
 }
 

@@ -13,6 +13,9 @@ describe("actionWords", () => {
   it("says what happened", () => {
     expect(actionWords("credits.grant")).toBe("Added credits");
     expect(actionWords("org.lifecycle")).toBe("Changed account access");
+    expect(actionWords("org.lifecycle", { to: "suspended" })).toBe("Suspended");
+    expect(actionWords("org.lifecycle", { to: "constructor" })).toBe("Changed account access");
+    expect(actionWords("credits.grant", { to: "suspended" })).toBe("Added credits");
   });
 
   it("keeps a new code readable rather than blank", () => {

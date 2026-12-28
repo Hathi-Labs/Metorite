@@ -79,20 +79,20 @@ describe("addFromFeed", () => {
   };
 
   it("adds the job, then the facts", async () => {
-    expect(await run(F, () => OK)).toEqual({ out: null, paths: ["capabilities", "profiles"] });
+    expect(await run(F, () => OK)).toEqual({ out: { added: true, problem: null }, paths: ["capabilities", "profiles"] });
   });
 
   it("🔴 keeps our own facts for a model that we priced before", async () => {
-    expect(await run({ ...F, profiled: true }, () => OK)).toEqual({ out: null, paths: ["capabilities"] });
+    expect(await run({ ...F, profiled: true }, () => OK)).toEqual({ out: { added: true, problem: null }, paths: ["capabilities"] });
   });
 
   it("🔴 a half save says what landed", async () => {
     const { out } = await run(F, (p) => (p.endsWith("profiles") ? NO : OK));
-    expect(out).toBe("deepseek/v4 added. Its price is not saved. bad unit");
+    expect(out).toEqual({ added: true, problem: "deepseek/v4 has no price yet. Set it on the model. bad unit" });
   });
 
   it("writes no facts for a model that was refused", async () => {
-    expect(await run(F, () => NO)).toEqual({ out: "deepseek/v4 not added. bad unit", paths: ["capabilities"] });
+    expect(await run(F, () => NO)).toEqual({ out: { added: false, problem: "deepseek/v4 not added. bad unit" }, paths: ["capabilities"] });
   });
 });
 

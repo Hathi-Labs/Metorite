@@ -368,13 +368,19 @@ describe("the list of the seat count", () => {
     await open(PLANS, oneTier());
     expect(options()).toEqual([["core", "Metorite"], ["pro", "Pro (not on sale)"], ["max", "Max (not on sale)"]]);
   });
-  it("is the catalog alone with an older Console, and off with no catalog", async () => {
+  it("is the catalog alone with an older Console, and the base plan with no catalog", async () => {
     await open(PLANS, oneTier([]));
     // One plan is no choice, so no list shows.
     expect(field("select")).toBeUndefined();
     hooks.state.clear();
     await open([]);
-    expect(act().blocked).toBe("The price list is empty.");
+    // 🔴 A price list that does not load must not take the act away.
+    expect(words(dialog()!.kids)).toContain("The price list is empty. This sets the core plan.");
+    fill(field("input"), "9");
+    fill(field("input", 1), "growth");
+    answers["/api/operator/seats/count"] = () => ({ status: 200, body: { changed: true } });
+    expect(await confirm()).toBeNull();
+    expect(sent.at(-1)!.body).toEqual({ org_slug: "kite", plan_slug: "core", seats: 9, reason: "growth" });
   });
   it("shows the seats of the pick, says what the count is, and posts it", async () => {
     await open(PLANS, oneTier(), [count("core", 3, 1, 2)]);

@@ -141,6 +141,11 @@ describe("runPlan", () => {
     expect(await runPlan(steps, async () => no)).toEqual({ saved: [], error: "Models not saved. needs admin" });
   });
 
+  it("🔴 does not say \"not saved\" when no answer came", async () => {
+    const lost: Sent<unknown> = { ok: false, status: 0, error: "No answer. Reload to see if it was saved.", raw: "" };
+    expect((await runPlan(steps, async () => lost)).error).toBe("Models not known. No answer. Reload to see if it was saved.");
+  });
+
   it("the next Save sends only the rest", () => {
     const d: TierDraft = { ...was, chain: ["openai/gpt"], ...PRICED };
     expect(savePlan("tier-fast", "chat", d, landed(was, d, ["Models"]), row()).map((s) => s.part)).toEqual(["Price"]);

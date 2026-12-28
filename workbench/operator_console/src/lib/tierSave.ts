@@ -89,7 +89,13 @@ export function draftErrors(d: TierDraft, was: TierDraft, row: TierPriceRow | nu
 
 /** A tier that earns stops earning with this Save. It needs a second yes. */
 export const stopsEarning = (steps: Step[], was: TierDraft): boolean =>
-  was.mode === "priced" && steps.some((s) => s.part === "Price" && s.body.pricing_mode !== "priced");
+  was.mode === "priced" && steps.some((s) => s.part === "Price" && (s.body.pricing_mode !== "priced" || PRICES.every((k) => Number(s.body[k]) === 0)));
+const PRICES = ["input_per_1m", "output_per_1m", "cached_input_per_1m", "credits_per_unit"];
+
+/** A tier with no model takes no price. So a price typed before the last model
+ *  left is not sent, and the drawer says so. */
+export const dropsPrice = (d: TierDraft, was: TierDraft, row: TierPriceRow | null): boolean =>
+  Boolean(row && d.chain.length === 0 && priceMoved(d, was, row.tokenPriced));
 
 export type Step = { part: "Models" | "Price" | "Goal"; path: string; method: "POST" | "DELETE"; body: Record<string, unknown> };
 
@@ -156,7 +162,8 @@ export async function runPlan(steps: Step[], send: (path: string, method: Step["
     const r = await send(s.path, s.method, s.body);
     if (!r.ok) {
       const kept = saved.length > 0 ? ` ${saved.join(" and ")} saved.` : "";
-      return { saved, error: `${s.part} not saved.${kept} ${r.error}` };
+      // No answer came, so the write can be there. "Not saved" would be a guess.
+      return { saved, error: `${s.part} ${r.status === 0 ? "not known" : "not saved"}.${kept} ${r.error}` };
     }
     saved.push(s.part);
   }

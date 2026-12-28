@@ -187,6 +187,24 @@ describe("the tier drawer", () => {
     }
   });
 
+  it("🔴 a paid price of zero needs the second yes too, and a dropped price is said", async () => {
+    sent = [];
+    const s = tiers();
+    await s.press("Fast");
+    for (const l of ["In, credits", "Out, credits", "Cached in, credits"]) await s.type(l, "0");
+    await s.press("Save");
+    await settle();
+    expect(sent).toEqual([]);
+    expect(s.all().filter((d) => d.type === "dialog").at(-1)?.props["aria-label"]).toBe("Price at zero? Fast");
+    const t = tiers();
+    await t.press("Fast");
+    await t.type("In, credits", "7");
+    await t.press("Remove pro");
+    expect(t.text()).not.toContain("is not saved");
+    await t.press("Remove lite");
+    expect(t.text()).toContain("Save turns this tier off. The new price is not saved.");
+  });
+
   it("🔴 nothing closes the drawer or changes it while a Save runs, and a refusal is on the screen", async () => {
     let free = () => {};
     answer = (path) =>
@@ -316,6 +334,18 @@ describe("the models", () => {
     await s.type("Model id", "groq/by-id");
     await s.press("Add by id");
     expect(sent).toEqual([{ path: "catalog/capabilities", method: "POST", body: { model: "groq/by-id", task: "chat", invocation: "acompletion", streams: true } }]);
+  });
+
+  it("🔴 a model that landed with no price is counted as added, and says what to do", async () => {
+    const shut = vi.fn();
+    const s = mount(() => h(AddModels, { vendor: "groq", catalog: CAT, accounts: KEYS, accountsKnown: true, identity: [], onClose: shut }));
+    tick(s, "new");
+    answer = async (path: string) => (path.includes("profiles") ? { status: 400, body: { detail: "bad unit" } } : { status: 200, body: {} });
+    await s.press("Add 1");
+    await settle();
+    expect(s.text()).toContain("1 added, 0 not. groq/new has no price yet. Set it on the model. bad unit");
+    expect(shut).not.toHaveBeenCalled();
+    expect(s.control("Add").props.disabled).toBe(true);
   });
 
   it("the add button of a vendor opens the list of that vendor", async () => {

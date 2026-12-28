@@ -8,6 +8,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 
+import { creditsOf } from "@/lib/fleet";
 import { formatDay, seatsTotals, statusHelp, type OrgRow } from "@/lib/format";
 import { statusWords } from "@/lib/lifecycle";
 import { daysLeftLabel, formatCr, formatInr, type CustomerMoney } from "@/lib/money";
@@ -131,7 +132,8 @@ function CustomerRow({ org, money: m, now }: { org: OrgRow; money: CustomerMoney
   const href = `/customers/${encodeURIComponent(org.slug)}`;
   const flags = attentionFlags(org, now);
   const seats = seatsTotals(org.seats);
-  const left = m ? m.creditsLeft : Number(org.credit_balance) || 0;
+  // Null is "not known", and never 0.
+  const left = creditsOf({ org, money: m });
   const days = m ? daysLeftLabel(m.daysLeft) : null;
   const next = nextDate(org);
   const profit = m?.profit.value ?? null;
@@ -156,8 +158,8 @@ function CustomerRow({ org, money: m, now }: { org: OrgRow; money: CustomerMoney
       <Cell num tone={seats?.oversubscribed ? "warn" : null}>
         {seats ? `${seats.assigned} / ${seats.purchased}` : "—"}
       </Cell>
-      <Cell num tone={left < 0 ? "danger" : m ? tone(runwayTone(m.daysLeft.days)) : null} tip={days ?? undefined}>
-        {formatCr(left)}
+      <Cell num tone={left !== null && left < 0 ? "danger" : m ? tone(runwayTone(m.daysLeft.days)) : null} tip={days ?? undefined}>
+        {left === null ? "—" : formatCr(left)}
       </Cell>
       <Cell num muted={!m} tip={m ? (m.charged.estimated ? "Estimate" : undefined) : "Not known"}>
         {formatInr(m?.charged.value ?? null)}

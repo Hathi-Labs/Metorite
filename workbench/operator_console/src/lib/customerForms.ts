@@ -10,7 +10,7 @@ import type { SeatRow } from "./format";
 export const ADMIN_CREDITS = 15_000;
 
 export type CreditKind = "grant" | "manual" | "adjustment";
-export type CreditForm = { credits: string; kind: CreditKind; ref: string; paid: string };
+export type CreditForm = { credits: string; /** "" until a person chooses. A first choice of Free gave paid credits away. */ kind: CreditKind | ""; ref: string; paid: string };
 
 /** The kinds, in words. Free credits earn nothing, and only paid ones count as
  *  charged. A correction is another entry. It never edits one. */
@@ -24,6 +24,7 @@ export function creditsBlocked(f: CreditForm): string | null {
   const n = Number(f.credits);
   if (!f.credits.trim()) return "Type the credits";
   if (!Number.isFinite(n) || n === 0) return "Type a number";
+  if (!f.kind) return "Choose the kind";
   if (f.kind !== "manual") return null;
   // 🔴 The reference is the dedupe key: the Console refuses the same one twice.
   // A payment with none cannot be checked later.

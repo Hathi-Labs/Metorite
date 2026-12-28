@@ -139,9 +139,9 @@ export default function Activity({
                 not look like the others. The raw code stays on hover. */}
             <Cell tip={r.action}>
               {r.action === "refused" ? (
-                <Status tone="danger">{actionWords(r.action)}</Status>
+                <Status tone="danger">{actionWords(r.action, r.detail)}</Status>
               ) : (
-                <Did icon={actIcon(r.action, r.detail)}>{actionWords(r.action)}</Did>
+                <Did icon={actIcon(r.action, r.detail)}>{actionWords(r.action, r.detail)}</Did>
               )}
             </Cell>
             <Cell>

@@ -42,7 +42,7 @@ export function staffActs(
     .slice(0, most)
     .map((r) => ({
       id: String(r.id),
-      words: actionWords(r.action as string),
+      words: actionWords(r.action as string, r.detail),
       who: r.actor === "breakglass" ? "Shared token" : String(r.actor),
       when: formatWhen(typeof r.created_at === "string" ? r.created_at : null, now),
     }));

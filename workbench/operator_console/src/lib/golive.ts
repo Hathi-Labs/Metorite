@@ -145,7 +145,8 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
         : keys.missing.length === 0
           ? "Every active customer has a key."
           : `No AI for ${keys.missing.slice(0, 3).join(", ")}${keys.missing.length > 3 ? "…" : ""}.`,
-      href: keys.missing.length === 1 ? `/customers/${keys.missing[0]}` : "/",
+      // The list does not mark them, so go to the first one. The next follows.
+      href: keys.missing.length > 0 ? `/customers/${keys.missing[0]}` : "/",
     },
   ];
 }
