@@ -32,6 +32,7 @@ import json, os, subprocess, sys
 path = os.environ["FAKE_ISSUES"]
 db = json.load(open(path, encoding="utf-8"))
 a = sys.argv[1:]
+if os.environ.get("FAIL_ON") and os.environ["FAIL_ON"] in " ".join(a): sys.exit("HTTP 502")
 flag = lambda n: a[a.index(n) + 1]
 def row(i):
     return {"body": i["texts"][0], "comments": [
@@ -48,7 +49,7 @@ elif a[:2] == ["issue", "list"]:
     hit = [i for i in db["issues"] if i["label"] == "release-stuck" and (i["open"] or flag("--state") == "all")]
     if flag("--state") == "all":
         assert flag("--json") == "body,comments"
-        cut([row(i) for i in reversed(hit)])
+        cut([{**row(i), "comments": row(i)["comments"][:100]} for i in reversed(hit)])
     elif hit: print(hit[-1]["number"])
 elif a[:2] == ["issue", "view"]:
     cut(row(db["issues"][int(a[2]) - 1]))
@@ -82,14 +83,14 @@ class _Repo:
         gh.chmod(0o755)
 
     def run(self, lines: str = "", clean: str = "", *, missing: bool = False,
-            to: str = "owner") -> list[dict]:
+            to: str = "owner", fail: str = "") -> list[dict]:
         alarm = self.tmp / "alarm.tsv"
         alarm.unlink(missing_ok=True)
         if not missing:
             alarm.write_text(lines, encoding="utf-8")
         env = {**os.environ, "PATH": f"{self.tmp / 'ghbin'}{os.pathsep}{os.environ['PATH']}",
                "FAKE_ISSUES": str(self.db), "GITHUB_REPOSITORY": "o/r", "RUN_URL": "https://run/1",
-               "ALARM_TO": to}
+               "ALARM_TO": to, "FAIL_ON": fail}
         p = subprocess.run([daily._BASH, str(SCRIPT), str(alarm), clean], env=env,
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert p.returncode == 0, p.stdout + p.stderr
@@ -186,6 +187,7 @@ def test_a_past_slot_opens_an_issue_and_the_next_clean_run_closes_it(repo: _Repo
     text = issues[0]["texts"][0]
     assert "The 2026-12-26 21:30 UTC release slot did not ship.\n" in text and "past" not in text
     assert "Merged work waits" not in text, "a later slot can have shipped it"
+    assert "if main was red" in text and "RELEASE_HOLD=1" in text, "the other causes"
     issues = repo.run(_PAST, "true")
     assert len(issues) == 1 and not issues[0]["open"]
     # The job names the slot for two days. The closed issue holds it.
@@ -207,6 +209,24 @@ def test_a_new_fault_does_not_repeat_the_past_slot_of_a_closed_issue(repo: _Repo
     assert [i["open"] for i in issues] == [False, True]
     assert "12-27 05:30" in issues[1]["texts"][0] and "12-26 21:30" not in issues[1]["texts"][0]
     assert "Merged work waits" in issues[1]["texts"][0]
+
+
+def test_a_failed_list_of_old_issues_does_not_stop_a_fault_of_now(repo: _Repo) -> None:
+    issues = repo.run(_PAST + _TWO, fail="--state all")
+    assert len(issues) == 1 and "12-27 05:30" in issues[0]["texts"][0]
+    assert "12-26 21:30" not in issues[0]["texts"][0] and "::warning::GitHub did not list" in repo.out
+    # The next run tells the past slot.
+    assert "12-26 21:30" in repo.run(_PAST + _TWO)[0]["texts"][1]
+
+
+def test_the_list_that_cuts_the_comments_does_not_hold_the_issue_open(repo: _Repo) -> None:
+    """`gh issue list` gives 100 comments of an issue, and `gh issue view` gives all."""
+    repo.run(_TWO)
+    db = json.loads(repo.db.read_text(encoding="utf-8"))
+    db["issues"][0]["texts"] += ["STRANGER hello"] * 100
+    repo.db.write_text(json.dumps(db), encoding="utf-8")
+    assert "12-26 21:30" in repo.run(_PAST)[0]["texts"][-1]
+    assert not repo.run(_PAST, "true")[0]["open"]
 
 
 def test_a_stranger_cannot_silence_a_past_slot(repo: _Repo) -> None:
@@ -325,7 +345,7 @@ def test_a_lost_slot_is_named_after_the_next_slot_shipped(
     rows = [x.split("\t") for x in alarm.read_text(encoding="utf-8").splitlines()] if alarm.exists() else []
     assert [(r[0], r[2]) for r in rows] == [(f"slot {s}", "past") for s in slots], out
     # `merged` holds for the commit before `base` too, so one commit waited.
-    assert all("left 1 commit(s) behind" in r[1] and f"moved next at {moves[0]} UTC" in r[1] for r in rows), rows
+    assert all("left 1 commit(s) behind that merged 6 h or more before it." in r[1] and f"moved next at {moves[0]} UTC" in r[1] for r in rows), rows
 
 
 @daily.needs_bash

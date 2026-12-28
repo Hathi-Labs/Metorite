@@ -828,7 +828,7 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
     answered = json.dumps([{"timestamp": at, "after": to} for at, to in rows])
     asked = "repos/o/r/activity?ref=refs/heads/release&per_page=30"
     (bin_ / "gh").write_text(
-        f"#!/bin/sh\n[ \"$*\" = 'api {asked}' ] || exit 9\necho '{answered}'\n" if moved or log is not None else "#!/bin/sh\nexit 1\n",
+        f"#!/bin/sh\n[ \"$*\" = 'api {asked}' ] || exit 9\necho '{answered}'\n" if moved or log is not None else "#!/bin/sh\necho '{\"message\": \"Server Error\"}'\nexit 1\n",
         encoding="utf-8")
     (bin_ / "gh").chmod(0o755)
     answer = f"echo '{json.dumps({'sha': None if sha == 'null' else sha})}'" if serving else "exit 7"

@@ -341,7 +341,7 @@ jobs:
           # Its line ends with TAB `past`, and scripts/release_alarm.sh sends
           # it once. ⚠️ The log does not say when RELEASE_HOLD was on, so after
           # a hold ends, the slots of the hold can get one message.
-          moves="$(gh api "repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/release&per_page=30" 2>/dev/null || true)"
+          moves="$(gh api "repos/${GITHUB_REPOSITORY}/activity?ref=refs/heads/release&per_page=30" 2>/dev/null)" || moves=""
           if [ -z "$moves" ]; then
             echo "::warning::GitHub did not give the log of release, so the earlier slots are not checked."
           elif [ "$RELEASE_HOLD" != "1" ]; then
@@ -368,10 +368,13 @@ jobs:
                 fi
                 ready="$(git log --format=%ct "${held}..origin/main" | awk -v t=$(( slot - 21600 )) '$1 <= t { n++ } END { print n + 0 }')"
                 if [ "$ready" = 0 ]; then continue; fi
+                # Say only what this part measured. A slot can ship and still
+                # leave them, because a red main holds green/main back.
                 after="They still wait."
                 if [ "$next" != 0 ]; then after="\`release\` moved next at $(date -u -d "@$next" '+%Y-%m-%d %H:%M') UTC."; fi
-                echo "::warning::The ${slot_at} UTC release slot closed and left ${ready} commit(s) behind that were ready for it. ${after}"
-                tell "slot ${slot_at}" "The ${slot_at} UTC release slot closed and left ${ready} commit(s) behind that were ready for it. ${after}"$'\t'past
+                text="The ${slot_at} UTC release slot left ${ready} commit(s) behind that merged 6 h or more before it. ${after}"
+                echo "::warning::${text}"
+                tell "slot ${slot_at}" "${text}"$'\t'past
               done
             done
           fi
