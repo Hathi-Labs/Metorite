@@ -7182,9 +7182,10 @@ _ORG_PURGE_DELETES: tuple[str, ...] = (
     # Migration 039 (SBX-7a). The admitted sandbox steps. A row holds the
     # member's address, and the bill is in the kept `usage_event`.
     "sandbox_step",
-    # Migration 051 (USG-3). The use of each person, day by day. `usage_days`
-    # locks the customer first, as this purge does.
+    # Migration 051 (USG-3). The use of each person, and the days of the reports.
+    # The purge takes `usage_days.lock_use` first, so no push comes after it.
     "usage_person_day",
+    "usage_report",
 )
 #: The org-scoped tables the purge keeps (the fence's other half). Prose for
 #: the receipt lives in `_ORG_PURGE_KEEPS`; this is the machine-checkable set.
@@ -7392,6 +7393,7 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                     "window), then mark deleted, then purge."
                 ),
             )
+        usage_days.lock_use(conn, org_id=org_id)
         deleted: dict[str, int] = {}
         for table in _ORG_PURGE_DELETES:
             deleted[table] = conn.execute(
@@ -16465,13 +16467,15 @@ class ActivePeople(BaseModel):
     days: int
     #: None is "not known", and never 0.
     people: int | None
-    #: The same count for the window before. None when the record starts later.
+    #: The same count for the window before. None unless each day of both windows
+    #: is measured.
     before: int | None
 
 
 class ActiveDay(BaseModel):
     day: date
-    people: int
+    #: 0 is a measured day with nobody. None is a day with no report of the box.
+    people: int | None
 
 
 class ActiveModule(BaseModel):
@@ -16497,10 +16501,13 @@ class ActiveUseView(BaseModel):
     """⚠️ Counts only. Never add an address, a name or an id to this answer."""
 
     windowDays: int
-    #: The first day of the record. None: this customer has no push.
+    #: ``never``: no report of the box ever came. ``stopped``: none in 26 hours.
+    tracking: Literal["never", "on", "stopped"]
+    #: The first and the last day with a report of the box.
     since: date | None
-    #: The last day with a use.
     lastDay: date | None
+    #: The days of the period from ``since`` to today with no report.
+    unmeasuredDays: int | None
     active: list[ActivePeople]
     days: list[ActiveDay]
     minutes: int | None
@@ -16527,7 +16534,8 @@ def admin_usage_active(
     with get_engine().begin() as conn:
         use = usage_days.active_use(
             conn, org_id=_org_id(conn, org_slug, staff), first=first, last=last)
-    return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"), **use)
+    return ActiveUseView(windowDays=days, lastDay=use.pop("last_day"),
+                         unmeasuredDays=use.pop("unmeasured"), **use)
 
 
 def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
@@ -16538,7 +16546,7 @@ def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
 
 @contextmanager
 def _usage_door(
-    request: Request, caller: DeploymentCaller, org_slug: str
+    request: Request, caller: DeploymentCaller, org_slug: str, *, also_off: bool = False
 ) -> Iterator[tuple[Any, str]]:
     """The connection and the customer of one call of a box, in one transaction.
 
@@ -16549,7 +16557,7 @@ def _usage_door(
     try:
         with get_engine().begin() as conn:
             org_id = usage_days.placed_org(
-                conn, deployment_id=caller.deployment_id, slug=org_slug)
+                conn, deployment_id=caller.deployment_id, slug=org_slug, also_off=also_off)
             if org_id is None:
                 raise HTTPException(status_code=404, detail="no such organization")
             yield conn, org_id
@@ -16564,7 +16572,8 @@ def _usage_door(
 def usage_days_of_box(
     req: usage_days.UsageDaysRequest, caller: ServeReadCaller, request: Request
 ) -> dict[str, list[int]]:
-    """Replace the rows of each person for one India day. The answer is the
+    """Replace the rows of each person for one India day. With no people it is the
+    report of a box that has nothing to send. The answer is the
     positions of the people with no membership, and never an address.
 
     Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
@@ -16583,9 +16592,9 @@ def usage_days_of_box(
 def usage_forget_of_box(
     req: usage_days.UsageForgetRequest, caller: ServeReadCaller, request: Request
 ) -> dict[str, bool]:
-    """Delete each named row of these people. ⚠️ It asks no flag: a person who is
-    gone must go here too. The box sends each forget twice."""
-    with _usage_door(request, _box_only(caller), req.org_slug) as (conn, org_id):
+    """Delete each named row of these people. ⚠️ It asks no flag, and it works while
+    the app of the customer is off: a person who is gone must go here too. The box sends each forget twice."""
+    with _usage_door(request, _box_only(caller), req.org_slug, also_off=True) as (conn, org_id):
         usage_days.forget(conn, org_id=org_id, emails=req.emails)
     return {"forgotten": True}
 

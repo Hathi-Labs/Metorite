@@ -352,7 +352,12 @@ gets no row, so no address stays for nothing.
   of placement is the rule of the push.
 - The Console deletes each `usage_person_day` row of that person in that org,
   and answers `{"forgotten": true}`, also when there is none. Company totals stay.
-- The Console asks no flag for a forget.
+- The Console asks no flag for a forget. It also works for a customer that is
+  suspended, cancelled or deleted, and while its app is switched off. The push of
+  an app that is off gets the 404.
+- **What remains.** When a customer moves to another box, or its placement is gone,
+  the old box gets 404. The named rows then stay until 13 months, or until the purge
+  of the customer.
 - The box sends each forget twice, the second one 1 hour later or more. The door
   takes the same forget many times. So a push that was in flight leaves no row.
 - The job deletes the row only after a 200. **A forget that fails stops the
@@ -368,9 +373,9 @@ gets no row, so no address stays for nothing.
 with the organization.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
-`usage_person_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
-The two doors lock the row of the customer first, as the purge does. So they never
-wait for each other, and a push that comes after a purge gets 404.
+`usage_person_day` and `usage_report`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
+The two doors and the purge take one advisory lock for each customer. So a push
+that comes after a purge gets 404, and no two wait for each other.
 
 ### 5.4 The Console tables (USG-3)
 
@@ -379,6 +384,7 @@ wait for each other, and a push that comes after a purge gets 404.
 | `usage_person_day` | org, `user_identity_id`, day, kind, key, app | 13 months |
 | `usage_company_day` | org, day, kind, key: people, count, minutes | Kept |
 | `usage_company_active` | org, day: active in 1, 7 and 30 days | Kept |
+| `usage_report` | org, day: the last moment of a report | Until the purge of the customer. The sweep leaves it |
 
 Our own staff are out of each count, also a person who becomes staff later. The
 next push of the customer takes that person out.
@@ -394,21 +400,31 @@ counts in their windows. So a day with no push has its counts.
 **The size of a push.** Measured on 2026-12-29 on a real Postgres, with 500 people
 of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
 2,268,000 named rows. The box waits 10 s. The read of the tab takes 1.5 s there.
-An AI call of the same customer waits for the push, because both lock the row of
-the customer.
+
+**A push never slows an AI call.** Each AI call takes the row of the customer `FOR
+UPDATE`. So a push holds no lock on that row, and the four tables have no foreign
+key to `organization`.
+
+**A day is measured when the box reported on it.** Each accepted push writes a row
+of `usage_report` for its own day and for today. A push with `people: []` is legal,
+and it touches no total. The box sends one each hour when it has nothing to send. So
+a customer with nobody active and a customer with tracking off do not look alike.
 
 **The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
 
 | Field | Meaning |
 |---|---|
-| `since`, `lastDay` | The first day of the record, and the last day with a use |
+| `tracking` | `never`: no report ever. `on`: a report in the last 26 hours. `stopped`: none |
+| `since`, `lastDay` | The first and the last measured day |
+| `unmeasuredDays` | The days of the period, from `since` to today, that are not measured |
 | `active` | The people of 1, 7 and 30 days up to today, and of the window before |
-| `days` | The active people of each day of the period |
+| `days` | The active people of each day of the period. Null when the day is not measured |
 | `minutes`, `modules` | All minutes. For each module: people, minutes, visits, share |
 | `acts` | For each act: people and count |
 
-A count is null when it is not known, and never 0. The window before is null when
-the record does not hold all of it. The people of a module are never fewer than on
+A count is null when its window has no measured day, and never 0. With some days
+missing it stays a number, and `unmeasuredDays` says how many. The window before is
+null unless each day of both windows is measured. The people of a module are never fewer than on
 its busiest day, because a forgotten person is in the totals only.
 
 **The 13 months do not depend on a push.** The Console deletes the older rows of
@@ -644,6 +660,9 @@ Each rule is advisory until its slice builds the test.
 | The company totals equal a count of the named rows, and a forget leaves them | the same file | USG-3 |
 | A call that waits more than 60 s commits nothing | the same file | USG-3 |
 | No text of an address gives 422 | the same file | USG-3 |
+| An AI call and a sign-in never wait for a push | the same file | USG-3 |
+| A forget works for a customer that is suspended, cancelled, deleted or switched off | the same file | USG-3 |
+| Tracking that is on with nobody active, off, and off for some days look different | the same file | USG-3 |
 | Our own staff is stored for nobody | the same file | USG-3 |
 | A purge, a push, a forget and the sweep never lock each other | the same file | USG-3 |
 | Named rows go after 13 months, also for an org with no push and with the flag off | the same file | USG-3 |

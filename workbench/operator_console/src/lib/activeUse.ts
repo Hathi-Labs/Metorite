@@ -10,16 +10,20 @@ export type Known = number | null;
 
 export type ActiveUse = {
   windowDays: number;
-  /** The first day of the record. Null: this customer has no record yet. */
+  /** "never": no report of the box ever came. "stopped": none in 26 hours. */
+  tracking: "never" | "on" | "stopped";
+  /** The first and the last day with a report. Null: none yet. */
   since: string | null;
-  /** The last day with a use. */
   lastDay: string | null;
+  /** The days of the period, from `since` to today, with no report. */
+  unmeasuredDays: Known;
   /** The windows of 1, 7 and 30 days, in this order. Each ends today, for each
-   *  period. `before` is the window before it, or null when the record does not
-   *  hold all of that window. */
+   *  period. `before` is the window before it, or null when a day of one of
+   *  the two windows has no report. */
   active: { days: number; people: Known; before: Known }[];
-  /** Each day of the period from `since`, also a day with nobody. */
-  days: { day: string; people: number }[];
+  /** Each day of the period from `since`. 0 is a day with nobody, and null is a day
+   *  with no report. 🔴 Never draw null as 0. */
+  days: { day: string; people: Known }[];
   /** All minutes of the period. An estimate, so say "about". */
   minutes: Known;
   /** The most minutes first. `share` is 0 to 1, or null with no minutes. */
@@ -37,20 +41,21 @@ const isShare = (v: unknown): boolean => v === null || (typeof v === "number" &&
 export function readActiveUse(body: unknown): ActiveUse | null {
   const b = body as Partial<ActiveUse> | null;
   if (!b || !isCount(b.windowDays) || !isKnown(b.minutes)) return null;
+  if (!["never", "on", "stopped"].includes(b.tracking as string) || !isKnown(b.unmeasuredDays)) return null;
   if (![b.since, b.lastDay].every((d) => d === null || isDay(d))) return null;
   if (![b.active, b.days, b.modules, b.acts].every(Array.isArray)) return null;
   const { active, days, modules, acts } = b as ActiveUse;
   if (active.map((a) => a?.days).join() !== "1,7,30") return null;
   if (!active.every((a) => isKnown(a.people) && isKnown(a.before))) return null;
-  if (!days.every((d) => isDay(d?.day) && isCount(d.people))) return null;
+  if (!days.every((d) => isDay(d?.day) && isKnown(d.people))) return null;
   if (!modules.every((m) => typeof m?.module === "string" && isKnown(m.people) && isCount(m.minutes)
     && isCount(m.visits) && isShare(m.share))) return null;
   if (!acts.every((a) => typeof a?.act === "string" && isKnown(a.people) && isCount(a.count))) return null;
   return b as ActiveUse;
 }
 
-/** A customer with no record. The page then shows the AI cards, and one line. */
-export const hasRecord = (use: ActiveUse): boolean => use.since !== null;
+/** False: no report ever came. The page then shows the AI cards, and one line. */
+export const hasRecord = (use: ActiveUse): boolean => use.tracking !== "never";
 
 /** The way of a figure against the window before. Null: nothing to compare with. */
 export function changeOf(figure: { people: Known; before: Known }): "up" | "down" | "same" | null {

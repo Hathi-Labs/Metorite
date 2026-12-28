@@ -13,10 +13,19 @@
 --   on that day. Kept. A push also writes the 29 days after its day, because it
 --   changes their counts. So a day with no push has its counts too.
 --
--- 🔴 No text of a customer: a key of a closed list, ids, counts and minutes.
--- `customer_console/usage_days.py` is the one writer of the three tables.
+-- * `usage_report`: the days on which the box of the customer reported. So a day with
+--   nobody and a day with no tracking are not the same. The purge deletes it.
 --
--- R6: expand only, three new tables. The old code reads none of them. The ladder
+-- 🔴 No text of a customer: a key of a closed list, ids, counts and minutes.
+-- `customer_console/usage_days.py` is the one writer of the four tables.
+--
+-- ⚠️ `organization_id` has no foreign key, on purpose. An INSERT with one locks the
+-- row of the customer until the commit, and each AI call of that customer takes the
+-- same row FOR UPDATE (`store.locked_balance`). So each push would stop the AI. The
+-- one writer finds the customer in `organization` first, no code deletes a row
+-- there, and `usage_days.lock_use` keeps a push and the purge apart.
+--
+-- R6: expand only, four new tables. The old code reads none of them. The ladder
 -- has no ledger, and each deploy replays each file, so each statement is IF NOT
 -- EXISTS.
 --
@@ -25,7 +34,7 @@
 -- Fence (R7): `tests/unit/test_usage_days_r8.py` (R8).
 
 CREATE TABLE IF NOT EXISTS usage_person_day (
-    organization_id  UUID NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    organization_id  UUID NOT NULL,
     user_identity_id UUID NOT NULL REFERENCES user_identity (id) ON DELETE CASCADE,
     day              DATE NOT NULL,
     kind             TEXT NOT NULL
@@ -59,7 +68,7 @@ CREATE INDEX IF NOT EXISTS usage_person_day_org_day
     ON usage_person_day (organization_id, day);
 
 CREATE TABLE IF NOT EXISTS usage_company_day (
-    organization_id  UUID NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    organization_id  UUID NOT NULL,
     day              DATE NOT NULL,
     kind             TEXT NOT NULL
                      CONSTRAINT usage_company_day_kind CHECK (kind IN ('module', 'act')),
@@ -76,7 +85,7 @@ CREATE TABLE IF NOT EXISTS usage_company_day (
 );
 
 CREATE TABLE IF NOT EXISTS usage_company_active (
-    organization_id  UUID NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    organization_id  UUID NOT NULL,
     day              DATE NOT NULL,
     active_1         INTEGER NOT NULL
                      CONSTRAINT usage_company_active_1 CHECK (active_1 >= 0),
@@ -84,6 +93,13 @@ CREATE TABLE IF NOT EXISTS usage_company_active (
                      CONSTRAINT usage_company_active_7 CHECK (active_7 >= 0),
     active_30        INTEGER NOT NULL
                      CONSTRAINT usage_company_active_30 CHECK (active_30 >= 0),
+    PRIMARY KEY (organization_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS usage_report (
+    organization_id  UUID NOT NULL,
+    day              DATE NOT NULL,
+    last_at          TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (organization_id, day)
 );
 
@@ -95,3 +111,6 @@ COMMENT ON TABLE usage_company_day IS
 COMMENT ON TABLE usage_company_active IS
     'USG-3: the different people of the 1, 7 and 30 India days that end on this day. '
     'It names nobody. Kept.';
+COMMENT ON TABLE usage_report IS
+    'USG-3: an India day with a report of the box, and the last moment of one. It '
+    'names nobody. The 13-month sweep leaves it, and the purge deletes it.';

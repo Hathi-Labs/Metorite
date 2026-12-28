@@ -9,15 +9,15 @@ import { describe, expect, it } from "vitest";
 import { actWords, changeOf, hasRecord, minutesWords, readActiveUse, shareWords, type ActiveUse } from "./activeUse";
 
 const USE: ActiveUse = {
-  windowDays: 30, since: "2026-11-23", lastDay: "2026-12-28", minutes: 100,
+  windowDays: 30, tracking: "on", since: "2026-11-23", lastDay: "2026-12-28", unmeasuredDays: 1, minutes: 100,
   active: [{ days: 1, people: 1, before: 2 }, { days: 7, people: 2, before: 1 }, { days: 30, people: 3, before: null }],
-  days: [{ day: "2026-12-28", people: 1 }],
+  days: [{ day: "2026-12-27", people: null }, { day: "2026-12-28", people: 1 }],
   modules: [{ module: "crm", people: 2, minutes: 90, visits: 4, share: 0.9 },
     { module: "chat", people: null, minutes: 10, visits: 1, share: null }],
   acts: [{ act: "app_made", people: 1, count: 3 }],
 };
 const NONE: ActiveUse = {
-  windowDays: 30, since: null, lastDay: null, minutes: null,
+  windowDays: 30, tracking: "never", since: null, lastDay: null, unmeasuredDays: null, minutes: null,
   active: [1, 7, 30].map((days) => ({ days, people: null, before: null })), days: [], modules: [], acts: [],
 };
 
@@ -32,7 +32,8 @@ describe("the answer", () => {
       null, "x", {}, { ...USE, minutes: undefined }, { ...USE, since: undefined }, { ...USE, since: "today" },
       { ...USE, active: USE.active.slice(1) }, { ...USE, active: [USE.active[1], USE.active[0], USE.active[2]] },
       { ...USE, active: USE.active.map((a) => ({ days: a.days, people: a.people })) },
-      { ...USE, days: [{ day: "2026-12-28", people: null }] }, { ...USE, days: [null] }, { ...USE, days: null },
+      { ...USE, days: [{ day: "2026-12-28" }] }, { ...USE, tracking: "off" }, { ...USE, tracking: undefined },
+      { ...USE, unmeasuredDays: undefined }, { ...USE, days: [null] }, { ...USE, days: null },
       { ...USE, modules: [{ ...USE.modules[0], minutes: "90" }] }, { ...USE, modules: [{ ...USE.modules[0], share: 1.2 }] },
       { ...USE, acts: [{ act: "app_made", people: 1 }] }, { ...USE, acts: [{ people: 1, count: 1 }] },
     ];

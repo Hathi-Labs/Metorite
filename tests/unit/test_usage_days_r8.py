@@ -53,7 +53,7 @@ STAFF = {"Authorization": f"Bearer {SHARED}"}
 TODAY = date(2026, 12, 28)
 HANG_S = 20.0
 APP = str(uuid.UUID(int=7))
-TABLES = ("usage_person_day", "usage_company_day", "usage_company_active")
+TABLES = ("usage_person_day", "usage_company_day")
 
 
 @pytest.fixture(scope="module")
@@ -137,6 +137,11 @@ class Box:
             "org_slug": getattr(org, "slug", org), "day": day.isoformat(),
             "people": [{"email": e, "department": None, "role": "unknown", "rows": rows}
                        for e, rows in use.items()]})
+
+    def report(self, org: Org, back: range) -> None:
+        """A report with nobody for each day, as the box sends one."""
+        for n in back:
+            assert self.push(org, {}, TODAY - timedelta(days=n)).json() == {"dropped": []}
 
     def forget(self, org: Org | str, *emails: str):
         return self._post(FORGET, {"org_slug": getattr(org, "slug", org), "emails": list(emails)})
@@ -262,6 +267,7 @@ def test_a_box_writes_only_the_customers_that_are_placed_on_it(client, eng, app)
     """Both kinds of placement. The other customer is on another box, off, or on
     the box of the other kind. Each one answers as a slug that is not there."""
     mine, other = Box(client, eng, app), Box(client, eng, None)
+    # An app that is off refuses the push only, so a forget has a test of its own.
     own, theirs, nowhere = mine.org(), other.org(), mine.org(on=False)
     who = own.member()
     for org in (theirs, nowhere):
@@ -269,7 +275,7 @@ def test_a_box_writes_only_the_customers_that_are_placed_on_it(client, eng, app)
     assert mine.push(own, {who: [module()]}).json() == {"dropped": []}
     other.push(theirs, {who: [module("email")]})
     refused = [mine.push(o, {who: [module()]}) for o in (theirs, nowhere, "co-nobody", "", "x' OR 1=1", "a\x00", "\ud800")]
-    refused += [mine.forget(o, who) for o in (theirs, nowhere, "co-nobody")]
+    refused += [mine.forget(o, who) for o in (theirs, *([] if app else [nowhere]), "co-nobody")]
     assert {(r.status_code, r.text) for r in refused} == {(404, '{"detail":"no such organization"}')}
     assert [len(o.held()) for o in (own, theirs, nowhere)] == [1, 1, 0]
     assert {r[3] for r in theirs.held()} == {"email"}
@@ -538,6 +544,63 @@ def test_a_push_in_flight_and_a_forget_leave_no_row(eng, box, held_push):
     assert not one.held()
 
 
+def test_an_ai_call_and_a_sign_in_never_wait_for_a_push(eng, box, held_push):
+    """The hold takes the row of the customer FOR UPDATE, and each foreign key takes
+    it FOR KEY SHARE. So a push may hold no lock on that row at all."""
+    from decimal import Decimal
+
+    from customer_console import store
+
+    inside, go = held_push
+    one = box.org()
+    who = one.member()
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO credit_ledger (organization_id, delta, reason, ref) "
+                          "VALUES (:o, 100, 'manual', 'a test')"), {"o": one.id})
+    call = f"req-{uuid.uuid4().hex}"
+    with ThreadPoolExecutor(1) as pool:
+        push = pool.submit(box.push, one, {who: [module()]})
+        assert inside.wait(HANG_S)
+        try:
+            with eng.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout = '1s'"))
+                assert store.place_hold(conn, org_id=one.id, request_id=call, credits=Decimal(5))
+            with eng.begin() as conn:
+                conn.execute(text("SET LOCAL lock_timeout = '1s'"))
+                assert store.record_usage(conn, org_id=one.id, request_id=call, billed_credits=Decimal(3),
+                                          user_email=who)
+                # The settle gave the hold back, so only the charge of 3 is left.
+                assert store.release_hold(conn, org_id=one.id, request_id=call) == 0
+                assert store.locked_balance(conn, org_id=one.id) == 97
+                store.ensure_identity(conn, email=who, display_name="A name")
+                conn.execute(text("UPDATE organization SET name = 'New' WHERE id = :o"), {"o": one.id})
+            assert not push.done(), "the push did not hold its transaction"
+        finally:
+            go.set()
+        assert push.result(HANG_S).status_code == 200
+    assert len(one.held()) == 1
+
+
+@pytest.mark.parametrize("status", ["trial", "suspended", "cancelled", "deleted"])
+@pytest.mark.parametrize("app", [None, "aroh"])
+def test_a_forget_works_in_each_state_of_the_customer(client, eng, app, status):
+    """Switched off, suspended or cancelled: the box is still the box of it."""
+    mine, other = Box(client, eng, app), Box(client, eng, None)
+    one = mine.org()
+    who = one.member()
+    mine.push(one, {who: [module()]})
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE organization SET status = :s WHERE id = :o"), {"s": status, "o": one.id})
+        conn.execute(text("UPDATE org_app SET enabled = FALSE WHERE organization_id = :o"), {"o": one.id})
+    if app:
+        assert mine.push(one, {who: [module("email")]}).status_code == 404
+    unknown, foreign = mine.forget("co-nobody", who), other.forget(one, who)
+    assert (unknown.status_code, unknown.text) == (foreign.status_code, foreign.text) == (
+        404, '{"detail":"no such organization"}')
+    assert len(one.held()) == 1
+    assert mine.forget(one, who).status_code == 200 and not one.held()
+
+
 @pytest.mark.parametrize("call", ["push", "forget"])
 def test_a_call_that_waited_too_long_commits_nothing(eng, box, monkeypatch, call):
     """The second forget comes 1 hour later, so no push may commit after it. The
@@ -552,7 +615,7 @@ def test_a_call_that_waited_too_long_commits_nothing(eng, box, monkeypatch, call
     act_ = {"push": lambda: box.push(one, {who: [module("email")]}), "forget": lambda: box.forget(one, who)}[call]
     with ThreadPoolExecutor(1) as pool:
         with eng.begin() as hold:
-            hold.execute(text("SELECT 1 FROM organization WHERE id = :o FOR UPDATE"), {"o": one.id})
+            usage_days.lock_use(hold, org_id=one.id)
             late = pool.submit(act_)
             _waits(eng, 1, late.done)
             time.sleep(0.7)
@@ -598,6 +661,7 @@ def test_a_purge_deletes_the_named_rows_and_keeps_the_totals(client, box):
     totals = (one.totals(), one.active())
     r = _purge(client, one)
     assert r.status_code == 200 and r.json()["deleted"]["usage_person_day"] == 1
+    assert r.json()["deleted"]["usage_report"] == 1
     assert not one.held() and other.held() and (one.totals(), one.active()) == totals
     assert any("usage_company_day" in k for k in r.json()["kept"])
     assert any("usage_company_active" in k for k in r.json()["kept"])
@@ -658,7 +722,7 @@ def test_a_race_of_a_purge_a_push_a_forget_and_the_sweep_makes_no_fault(client, 
 
 def _age(eng, one: Org, day: date) -> None:
     with eng.begin() as conn:
-        for table in TABLES[:2]:
+        for table in TABLES:
             conn.execute(text(f"UPDATE {table} SET day = :d WHERE organization_id = :o"),
                          {"d": day, "o": one.id})
 
@@ -760,9 +824,57 @@ def read(client):
 
 def test_a_customer_with_no_push_has_no_figure_and_never_0(box, read):
     assert read(box.org()) == {
-        "windowDays": 30, "since": None, "lastDay": None, "minutes": None,
+        "windowDays": 30, "tracking": "never", "since": None, "lastDay": None,
+        "unmeasuredDays": None, "minutes": None,
         "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": []}
+
+
+def test_tracking_on_with_nobody_is_0_and_touches_no_total(box, read):
+    one = box.org()
+    assert box.push(one, {}).json() == {"dropped": []}
+    got = read(one)
+    assert (got["tracking"], got["since"], got["lastDay"]) == ("on", "2026-12-28", "2026-12-28")
+    assert [f["people"] for f in got["active"]] == [0, 0, 0] and got["minutes"] == 0
+    assert got["days"] == [{"day": "2026-12-28", "people": 0}] and got["unmeasuredDays"] == 0
+    assert not one.held() and not one.totals() and not one.active()
+
+
+def test_tracking_off_for_10_days_does_not_read_as_0(eng, box, read, monkeypatch):
+    """On for 6 days, off for 10 days, and on again for 5 days."""
+    from customer_console import usage_days
+
+    one = box.org()
+    who, on = one.member(), [*range(20, 14, -1), *range(4, -1, -1)]
+    for back in on:
+        day = TODAY - timedelta(days=back)
+        monkeypatch.setattr(usage_days, "today", lambda d=day: d)
+        box.push(one, {who: [module()]} if back in (18, 3) else {}, day)
+    got = read(one)
+    by_day = {(TODAY - date.fromisoformat(d["day"])).days: d["people"] for d in got["days"]}
+    assert by_day == {n: None if 4 < n < 15 else int(n in (18, 3)) for n in range(21)}
+    assert (got["tracking"], got["unmeasuredDays"]) == ("on", 10)
+    assert got["active"] == [{"days": 1, "people": 0, "before": 0}, {"days": 7, "people": 1, "before": None},
+                             {"days": 30, "people": 1, "before": None}]
+    assert read(one, days=5)["unmeasuredDays"] == 0
+
+
+def test_tracking_that_stopped_says_so_and_its_new_days_are_not_0(eng, box, read, monkeypatch):
+    from customer_console import usage_days
+
+    one = box.org()
+    box.push(one, {one.member(): [module()]})
+    for hours, word in ((25, "on"), (27, "stopped")):
+        with eng.begin() as conn:
+            conn.execute(text("UPDATE usage_report SET last_at = now() - make_interval(hours => :h) "
+                              "WHERE organization_id = :o"), {"h": hours, "o": one.id})
+        assert read(one)["tracking"] == word
+    monkeypatch.setattr(usage_days, "today", lambda: TODAY + timedelta(days=8))
+    got = read(one)
+    assert [f["people"] for f in got["active"]] == [None, None, 1]
+    assert [d["people"] for d in got["days"]] == [1] + [None] * 8 and got["unmeasuredDays"] == 8
+    late = read(one, days=3)
+    assert (late["minutes"], late["modules"], late["unmeasuredDays"]) == (None, [], 3)
 
 
 def test_the_active_people_and_the_period_before(box, read):
@@ -770,8 +882,10 @@ def test_the_active_people_and_the_period_before(box, read):
     a, b, c = one.member(), one.member(), one.member()
     for back, who in ((0, [a]), (1, [a, b]), (8, [b]), (20, [c]), (35, [a, c])):
         box.push(one, {p: [module()] for p in who}, TODAY - timedelta(days=back))
+    box.report(one, range(36))
     got = read(one)
-    # The 30 days before start before the first day of the record, so they are not known.
+    assert (got["tracking"], got["unmeasuredDays"]) == ("on", 0)
+    # The 30 days before start before the first report, so they are not known.
     assert got["active"] == [{"days": 1, "people": 1, "before": 2}, {"days": 7, "people": 2, "before": 1},
                              {"days": 30, "people": 3, "before": None}]
     assert (got["since"], got["lastDay"]) == ("2026-11-23", "2026-12-28")
@@ -786,8 +900,9 @@ def test_the_30_days_before_are_known_when_the_record_is_old_enough(eng, box, re
     box.push(one, {who: [module()]}, TODAY - timedelta(days=35))
     assert read(one)["active"][2]["before"] is None
     with eng.begin() as conn:
-        conn.execute(text("INSERT INTO usage_company_active VALUES (:o, :d, 4, 4, 4)"),
-                     {"o": one.id, "d": TODAY - timedelta(days=59)})
+        conn.execute(text("INSERT INTO usage_report SELECT :o, CAST(:d AS date) - i, now() "
+                          "FROM generate_series(0, 59) i ON CONFLICT DO NOTHING"),
+                     {"o": one.id, "d": TODAY})
     assert read(one)["active"][2] == {"days": 30, "people": 0, "before": 1}
 
 
@@ -806,7 +921,9 @@ def test_the_modules_and_the_acts_of_a_period(box, read):
     assert got["acts"] == [{"act": "app_made", "people": 1, "count": 3}]
     old = read(one, **{"from": "2026-12-01", "to": "2026-12-10"})
     assert [m["module"] for m in old["modules"]] == ["email"] and old["windowDays"] == 10
-    assert [d["day"] for d in old["days"]] == ["2026-12-08", "2026-12-09", "2026-12-10"]
+    assert [(d["day"], d["people"]) for d in old["days"]] == [
+        ("2026-12-08", 1), ("2026-12-09", None), ("2026-12-10", None)]
+    assert old["unmeasuredDays"] == 2
     assert old["active"] == got["active"], "the three figures always end today"
 
 
@@ -831,8 +948,7 @@ def test_the_people_of_a_module_are_not_known_before_13_months(eng, box, read):
     box.push(one, {one.member(): [module()]})
     _age(eng, one, date(2025, 3, 3))
     with eng.begin() as conn:
-        conn.execute(text("UPDATE usage_company_active SET day = day - 700 WHERE organization_id = :o"),
-                     {"o": one.id})
+        conn.execute(text("INSERT INTO usage_report VALUES (:o, '2025-03-03', now())"), {"o": one.id})
     got = read(one, **{"from": "2025-01-01", "to": "2025-12-01"})
     assert got["modules"] == [{"module": "crm", "people": None, "minutes": 5, "visits": 1, "share": 1.0}]
 
@@ -845,6 +961,7 @@ def test_a_clean_start_counts_from_its_day_and_keeps_the_rows(eng, box):
     a, b = one.member(), one.member()
     box.push(one, {a: [module("email")]}, TODAY - timedelta(days=5))
     box.push(one, {b: [module()]}, TODAY - timedelta(days=2))
+    box.report(one, range(6))
     args = {"org_id": one.id, "first": TODAY - timedelta(days=29), "last": TODAY}
     with eng.begin() as conn:
         cut = usage_days.active_use(conn, **args, begins=TODAY - timedelta(days=3))
@@ -870,7 +987,7 @@ def test_the_read_holds_no_person_and_no_other_customer(eng, box, read):
                                 {"e": who}).scalar_one()
     for word in ("@", who, identity, APP, one.id, "email"):
         assert word not in said
-    assert set(got) == {"windowDays", "since", "lastDay", "active", "days", "minutes", "modules", "acts"}
+    assert set(got) == {"windowDays", "tracking", "unmeasuredDays", "since", "lastDay", "active", "days", "minutes", "modules", "acts"}
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:

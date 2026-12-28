@@ -1,15 +1,19 @@
 """How the people of a customer use the platform, day by day. USG-3 (task 7036).
 
 Spec: ``project-docs/specs/operator_usage_analytics.md`` §4.3, §5.3, §5.4 and §6.
-This module is the ONE writer of ``usage_person_day``, ``usage_company_day`` and
-``usage_company_active``. The two doors and the read are in ``main.py``.
+This module is the ONE writer of ``usage_person_day``, ``usage_company_day``,
+``usage_company_active`` and ``usage_report``. The two doors and the read are in ``main.py``.
 
-**The lock.** :func:`placed_org` holds the row of the customer ``FOR NO KEY
-UPDATE`` until the commit, before each other statement. So the pushes and the
-forgets of one customer run one after the other, and a purge of the customer
-waits, or comes first and leaves no such slug. The purge takes the same row first
-(task 7018), so the two cannot lock each other. ⚠️ An AI call of the customer
-waits for that row too (``store.locked_balance``), so keep a push short.
+**The lock.** :func:`lock_use` is an advisory lock for each customer, until the
+commit. The two doors and the purge of the customer take it, so they run one after
+the other. 🔴 **A push holds no lock on the row of ``organization``.** Each AI call
+takes that row ``FOR UPDATE`` (``store.locked_balance``), and usage never slows a
+page. So the tables have no foreign key to it either. The purge takes the row first
+and then this lock, and a door never takes the row, so no two wait for each other.
+
+**A day is measured when the box reported on it.** Each accepted push marks its own
+day and today in ``usage_report``, also a push with no people. The box sends one of
+those each hour when nothing changed. So 0 people and no tracking are not the same.
 
 **The totals follow the change.** A push takes the old rows of its people out of
 the two company tables and puts the new ones in. It does not count the day again
@@ -54,6 +58,7 @@ __all__ = [
     "active_use",
     "check_deadline",
     "forget",
+    "lock_use",
     "placed_org",
     "push",
     "sweep_batch",
@@ -66,6 +71,8 @@ MAX_AGE_DAYS = 35
 DEADLINE_S = 60.0
 #: How long a named row lives.
 NAMED_LIFE = "13 months"
+#: The box reports each hour. After this time with no report, tracking stopped.
+STOPPED_AFTER = "26 hours"
 #: The named rows that one statement of the sweep deletes.
 SWEEP_BATCH = 5000
 
@@ -190,35 +197,50 @@ def today() -> date:
 # ── Which customer ──────────────────────────────────────────────────────────
 
 
-def placed_org(conn: Connection, *, deployment_id: str, slug: str) -> str | None:
-    """The customer of *slug*, locked, when this box serves it. Else ``None``.
+def lock_use(conn: Connection, *, org_id: str) -> None:
+    """Put each writer of the use of one customer in line, until the commit."""
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"usage-days:{org_id}"},
+    )
+
+
+def placed_org(
+    conn: Connection, *, deployment_id: str, slug: str, also_off: bool = False
+) -> str | None:
+    """The customer of *slug*, with :func:`lock_use`, when this box serves it. Else
+    ``None``.
 
     🔴 The boundary between two boxes. The key gives *deployment_id*, and the body
     gives only the slug. An app box reads ``org_app``, enabled, and each other box
     reads ``org_placement``, as sign-in does (``auth._caller_for_member``).
 
-    The slug is read again after a wait, so a customer that a purge renamed in
-    the wait is not here.
+    *also_off* takes an app that is switched off too. A forget needs it, because the
+    box is still the box of that customer. The state of the customer counts nowhere.
+
+    ⚠️ It reads the customer again after the lock. A purge in the wait renamed the
+    slug, and a new customer can have it by then.
     """
-    row = conn.execute(
-        text(
-            """
-            SELECT o.id FROM organization o
-            JOIN deployment dep ON dep.id = CAST(:dep AS uuid)
-            WHERE o.slug = :slug
-              AND CASE WHEN dep.app IS NULL
-                  THEN EXISTS (SELECT 1 FROM org_placement p
-                               WHERE p.organization_id = o.id AND p.deployment_id = dep.id)
-                  ELSE EXISTS (SELECT 1 FROM org_app a
-                               WHERE a.organization_id = o.id AND a.deployment_id = dep.id
-                                 AND a.app = dep.app AND a.enabled)
-                  END
-            FOR NO KEY UPDATE OF o
-            """
-        ),
-        {"dep": deployment_id, "slug": slug},
-    ).scalar()
-    return None if row is None else str(row)
+    args = {"dep": deployment_id, "slug": slug, "also_off": also_off}
+    before = conn.execute(text(_PLACED_SQL), args).scalar()
+    if before is None:
+        return None
+    lock_use(conn, org_id=str(before))
+    return str(before) if conn.execute(text(_PLACED_SQL), args).scalar() == before else None
+
+
+_PLACED_SQL = """
+SELECT o.id FROM organization o
+JOIN deployment dep ON dep.id = CAST(:dep AS uuid)
+WHERE o.slug = :slug
+  AND CASE WHEN dep.app IS NULL
+      THEN EXISTS (SELECT 1 FROM org_placement p
+                   WHERE p.organization_id = o.id AND p.deployment_id = dep.id)
+      ELSE EXISTS (SELECT 1 FROM org_app a
+                   WHERE a.organization_id = o.id AND a.deployment_id = dep.id
+                     AND a.app = dep.app AND (a.enabled OR :also_off))
+      END
+"""
 
 
 # ── The push ────────────────────────────────────────────────────────────────
@@ -310,8 +332,8 @@ def _has_membership(status: str, joined_at: datetime | None) -> bool:
 def push(
     conn: Connection, *, org_id: str, day: date, people: list[UsagePerson]
 ) -> list[int]:
-    """Replace the rows of each person for one day. The same push twice changes
-    nothing. The caller holds the lock of :func:`placed_org`.
+    """Replace the rows of each person for one day, and mark the day as measured.
+    With no people it only marks. The same push twice changes nothing. The caller holds the lock of :func:`placed_org`.
 
     Returns the positions in *people* that have no membership here. A second
     spelling of one person is there too, and the first one is stored. ⚠️ A person of
@@ -324,6 +346,13 @@ def push(
         if _has_membership(r.status, r.joined_at) and r.id not in ids:
             found[r.at] = r
             ids.append(r.id)
+    conn.execute(
+        text(
+            "INSERT INTO usage_report (organization_id, day, last_at) "
+            "SELECT DISTINCT CAST(:org AS uuid), d, now() "
+            "FROM unnest(CAST(:days AS date[])) d "
+            "ON CONFLICT (organization_id, day) DO UPDATE SET last_at = excluded.last_at"
+        ), {"org": org_id, "days": [day, today()]})
     _drop_staff(conn, org_id=org_id)
     rows = [
         {"id": r.id, **row.model_dump(mode="json")}
@@ -458,30 +487,38 @@ def active_use(
 
     ⚠️ Never add an address, a name or an id to this answer.
 
-    ``since`` is the first day of the record, or *begins* when that is later. Each
-    figure starts there. With no day of the record, each figure is None, never 0.
-    The period before is None too when the record does not hold all of it, because
-    a part of a period would show a growth that did not happen.
+    A day is measured when the box reported on it. A measured day with no use is 0,
+    and each other day is None. ``since`` and ``last_day`` are the first and the last
+    measured day. A figure is None only when its window has no measured day, and
+    ``unmeasured`` says how many days of the period are missing.
+
+    ⚠️ The window before is there only when each day of both windows is measured. If
+    not, the page would show a growth or a fall that did not happen.
 
     The figures of 1, 7 and 30 days always end today. The lists hold *first* to
     *last*. *begins* is the clean start of a customer (task 7048).
     """
     now = today()
-    start, latest = conn.execute(
+    floor = begins or date.min
+    report = conn.execute(
         text(
-            "SELECT (SELECT min(day) FROM usage_company_active WHERE organization_id = :org), "
-            "(SELECT max(day) FROM usage_company_day WHERE organization_id = :org)"
-        ), {"org": org_id}).one()
-    if start is not None and begins is not None:
-        start = max(start, begins)
+            f"SELECT min(day) FILTER (WHERE day >= :floor) AS first, "
+            f"max(day) FILTER (WHERE day >= :floor) AS last, "
+            f"max(last_at) > now() - interval '{STOPPED_AFTER}' AS on_time "
+            "FROM usage_report WHERE organization_id = :org"
+        ), {"org": org_id, "floor": floor}).one()
     out: dict[str, Any] = {
-        "since": start, "last_day": latest, "minutes": None,
+        "tracking": {None: "never", True: "on", False: "stopped"}[report.on_time],
+        "since": report.first, "last_day": report.last, "unmeasured": None, "minutes": None,
         "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
         "days": [], "modules": [], "acts": [],
     }
-    if start is None or start > now:
+    if report.first is None:
         return out
-    first, last = max(first, start), min(last, now)
+    first, last = max(first, report.first), min(last, now)
+    measured = set(conn.execute(
+        text("SELECT day FROM usage_report WHERE organization_id = :org AND day >= :from"),
+        {"org": org_id, "from": max(floor, min(first, now - timedelta(days=59)))}).scalars())
     stored = {r.day: r for r in conn.execute(
         text(
             "SELECT day, active_1, active_7, active_30 FROM usage_company_active "
@@ -494,20 +531,24 @@ def active_use(
         row = stored.get(day)
         return 0 if row is None else int(getattr(row, f"active_{n}"))
 
+    def window(n: int) -> set[date]:
+        return {now - timedelta(days=i) for i in range(n)}
+
     for figure in out["active"]:
         n = figure["days"]
+        if not window(n) & measured:
+            continue
         cut = begins is not None and begins > now - timedelta(days=n - 1)
         figure["people"] = (
             _people_since(conn, org_id=org_id, first=begins, last=now) if cut else people(now, n))
-        if start <= now - timedelta(days=2 * n - 1):
+        if window(2 * n) <= measured:
             figure["before"] = people(now - timedelta(days=n), n)
-    if first > last:
-        return out
+    period = [first + timedelta(days=i) for i in range((last - first).days + 1)]
     # Each day has a row, so a chart never draws a line over a gap.
-    out["days"] = [
-        {"day": day, "people": people(day, 1)}
-        for day in (first + timedelta(days=i) for i in range((last - first).days + 1))
-    ]
+    out["days"] = [{"day": d, "people": people(d, 1) if d in measured else None} for d in period]
+    out["unmeasured"] = sum(d not in measured for d in period)
+    if out["unmeasured"] == len(period):
+        return out
     keys = conn.execute(
         text(_KEYS_SQL), {"org": org_id, "first": first, "last": last, "today": now}).all()
     total = out["minutes"] = sum(int(k.minutes) for k in keys)
