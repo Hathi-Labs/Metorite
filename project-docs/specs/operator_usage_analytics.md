@@ -69,6 +69,8 @@ People will have access control over who can see what organisation
 **Who does not count.** A background job, an agent, a sandbox call, and our own
 staff. Staff are the addresses in the Console table `operator`, in any state.
 
+An act of an outside agent holds `via` in its audit row. The totals leave it out.
+
 **AI use is not proof of an active person.** `usage_event.member_proven` is TRUE
 when the caller verified the member (migration 045). A background job can work
 for a proved member. So a page from AI rows says "Used AI", never "Active".
@@ -138,9 +140,9 @@ row again, on a real database.
 
 | Act key | Source | The person | The time |
 |---|---|---|---|
-| `app_made` | `apps` | `owner_email` | `created_at` |
-| `app_published` | `app_audit`, kind `publish`, with no `op` and no `repair_of` in `detail` | `user_email` | `at` |
-| `app_shared` | `app_audit`, kind `action`, `detail.action` = `grant_upsert` or `detail.op` = `package.share` | `user_email` | `at` |
+| `app_made` | `apps`, with no `via` in the `package.create` row of `app_audit` | `owner_email` | `created_at` |
+| `app_published` | `app_audit`, kind `publish`, with no `op`, no `repair_of` and no `via` in `detail` | `user_email` | `at` |
+| `app_shared` | `app_audit`, kind `action`, `detail.action` = `grant_upsert` or `detail.op` = `package.share`, with no `via` | `user_email` | `at` |
 | `person_invited` | `app_user` | `invited_by` | `invited_at` |
 | `tool_connected` | `integration_connections` | `connected_by` | `created_at` |
 | `assistant_connected` | `agent_connection` | `member_email` | `created_at` |
@@ -152,6 +154,14 @@ row again, on a real database.
 `workflows`. So without this rule, the acts from before a purge come back when
 the same address is invited again.
 
+**No act from before the flag.** An act counts only from the first India day with
+a presence row of the organization. A day before it gets no row, and an
+organization with no presence row gets no act.
+
+**An outside agent.** Over MCP it can make an app and publish one, and both write
+`via`. It reaches no route of the other six acts. A test holds that list of
+routes closed.
+
 **Two acts have no key.** An app that a person opens is a visit of `custom-app`,
 because no table records the open of a Studio app. A shared file has no key,
 because no code writes `artifact_shares`.
@@ -159,6 +169,8 @@ because no code writes `artifact_shares`.
 **Known limits.** The page shows a count as "about", and these are the causes.
 
 - A row that a person deletes before the totals run is not counted.
+- An app from before USG-2 has no `via`, so it counts as made by a person.
+- The floor is a day. An act of the first day counts, also from before the flag.
 - `app_shared` also counts a change of a role. It misses an install for everyone.
 - `app_published` counts a press of Publish, also when a review waits.
 - `person_invited` also counts a yes on a sign-in request. A second invitation
@@ -205,18 +217,24 @@ acts that exist --------> usage_day (tenant, 60 days)
 - It sends at a module change, and then once a minute.
 - It sends only while the tab is visible and the person acted in the last 60 s.
 - It reads that an act occurred. It never reads the key, the target or the text.
+- After a skip for no act or a hidden tab, the next act sends at once.
+- A custom app runs in a frame, and nothing reads the frame. The move of the
+  focus into the frame is one act. An open app is not a person at work, so the
+  focus alone gives no more minutes. **The minutes of a custom app are low.**
 - A send has a limit of 3 s and no retry. The hook drops each error.
 - The answer `{"on": false}` stops the hook until the next page load.
 
 **The route.** `POST /usage/presence`, through `cp/app/api/usage/presence/route.ts`.
 
 - The body is `{module, app_id?}`, with `extra: forbid`. No other field is legal.
+  A refused body gives 422, and the answer and the log hold no value of it.
+- The answer is `{"on": false}` when `JOB_QUEUE` is off, because no prune runs.
 - The org and the person come from the session. The server sets the minute.
 - A signed agent call, a sandbox call and a dispatched run write nothing. The
   rule is the rule of `_stamp_visit` in `gw/routes/admin/me.py`.
 - An `app_id` that names no app of the org is dropped.
 - The write runs under a statement limit of 1 s. A failure answers
-  `{"on": true}` and logs the class of the error only.
+  `{"on": true}` and logs the class of the error only, with no address.
 
 **The table `usage_minute`:** `organization_id`, `user_id`, `minute`, `module`,
 `app_id`, `at`. One row for each person, minute, module and app. A second send

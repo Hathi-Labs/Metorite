@@ -30,9 +30,9 @@ async function show(path: string, search = "", email: string | null = "ana@examp
   await act(async () => root!.render(createElement(Page, { path, email })));
 }
 /** One act of a person. The window hears each one, in the capture phase. */
-function press(type = "pointerdown") {
+function press(type = "pointerdown", capture = true) {
   (window as unknown as { hear: (e: MiniEvent, capture: boolean) => void }).hear(
-    new MiniEvent(type, { key: "zz-key", target: "zz-target" }), true);
+    new MiniEvent(type, { key: "zz-key", target: "zz-target" }), capture);
 }
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const bodies = () => sent.map((s) => JSON.parse(String(s.init.body)) as unknown);
@@ -106,10 +106,48 @@ it("sends nothing before the first act, while hidden, or after 60 s with no act"
   seen.visibilityState = "visible";
   await wait(60_000);
   expect(sent).toHaveLength(1);
-  await wait(55_000);
+});
+
+it.each(["idle", "hidden"])("a person who comes back after %s is seen at once, and then once a minute", async (why) => {
+  await show("/crm");
+  press();
+  await wait(50_000);
+  if (why === "hidden") {
+    press();
+    seen.visibilityState = "hidden";
+  }
+  await wait(95_000);
+  expect(sent).toHaveLength(why === "hidden" ? 1 : 2);
+  const before = sent.length;
+  seen.visibilityState = "visible";
   press("wheel");
-  await wait(5_000);
-  expect(sent).toHaveLength(2);
+  expect(sent).toHaveLength(before + 1);
+  press("wheel");
+  await wait(59_000);
+  expect(sent).toHaveLength(before + 1);
+  press();
+  await wait(1_000);
+  expect(sent).toHaveLength(before + 2);
+});
+
+it("the move of the focus into a frame is one act, and an open app gives no more", async () => {
+  await show("/studio/package-preview", `?pkg=${APP}`);
+  const focus = { tagName: "BODY" };
+  Object.defineProperty(miniDocument, "activeElement", { get: () => focus, configurable: true });
+  press("blur", false);
+  await wait(0);
+  expect(sent).toHaveLength(0); // The person went to another window.
+  press("blur", false);
+  focus.tagName = "IFRAME"; // Some browsers set it after the event.
+  await wait(0);
+  expect(bodies()).toEqual([{ module: "custom-app", app_id: APP }]);
+  await wait(300_000);
+  // The act covers the next 60 s, and the focus alone gives no more minutes.
+  expect(sent.length).toBeLessThanOrEqual(2);
+  press("blur", false);
+  await act(async () => root!.unmount());
+  root = null;
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("a scroll of the page itself is not an act", async () => {
@@ -139,6 +177,7 @@ it("stops at the answer off, until the next page load", async () => {
   expect(vi.getTimerCount()).toBe(0);
   await show("/tasks");
   press();
+  expect(vi.getTimerCount()).toBe(0);
   await wait(60_000);
   expect(sent).toHaveLength(1);
   // A second mount in the same page load stays off too.

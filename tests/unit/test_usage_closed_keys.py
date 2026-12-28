@@ -65,3 +65,38 @@ def test_a_word_outside_the_list_is_refused(module: str) -> None:
 def test_a_field_outside_the_list_is_refused(field: str) -> None:
     with pytest.raises(ValidationError):
         usage_presence.PresenceBody(**{"module": "crm", field: "x"})
+
+
+#: The first part of each route that writes a row of an act source (§4.2).
+_ACT_ROUTES = ("/apps", "/studio", "/workflows", "/admin", "/integrations", "/connections",
+               "/signin", "/auth")
+#: The Studio writes of an outside agent that make no row of an act.
+_NOT_AN_ACT = {
+    ("PUT", "/studio/packages/{package_id}/tree"),
+    ("POST", "/studio/packages/{package_id}/tree/check"),
+    ("POST", "/studio/folder/check"),
+    ("POST", "/studio/packages/{package_id}/backups"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/import"),
+    ("POST", "/studio/packages/{package_id}/backups/{backup_id}/restore"),
+    # A read with a body.
+    ("POST", "/connections/api/{name}/read"),
+}
+
+
+def test_an_outside_agent_reaches_two_act_routes_only() -> None:
+    """Both write ``via``. A new route of an agent must come here first, with
+    its ``via`` and the filter of its source, or with the reason it is no act."""
+    from acb_auth import agent_oauth
+    from acb_common import app_manifests
+
+    reach = (set(agent_oauth.MCP_ROUTES) | set(app_manifests.door_routes())
+             | set(app_manifests.SANDBOX_ROUTES) | set(app_manifests.SANDBOX_WRITE_ROUTES))
+    assert len(reach) > 50
+    acts = {pair for pair in reach if pair[0] != "GET"
+            and pair[1].startswith(tuple(f"{p}/" for p in _ACT_ROUTES) + _ACT_ROUTES)}
+    assert acts - _NOT_AN_ACT == {
+        ("POST", "/studio/packages/tree"),                    # app_made
+        ("POST", "/studio/packages/{package_id}/versions"),  # app_published
+    }
+    for key in ("app_made", "app_published", "app_shared"):
+        assert "'via'" in usage_totals.ACT_SOURCES[key]

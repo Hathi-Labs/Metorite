@@ -18,6 +18,10 @@
  * `scroll` is not in `ACTS`, because a page scrolls by itself while a chat
  * streams. The wheel, a touch and a pointer are the acts of a person.
  *
+ * The acts inside a custom app stay in its frame, and nothing reads the frame.
+ * The move of the focus into a frame is ONE act. An open app is not a person at
+ * work, so the focus alone gives no more minutes.
+ *
  * Fence: `usePresence.test.ts`.
  */
 import { useEffect, useRef } from "react";
@@ -48,10 +52,13 @@ function startPresence(): Presence {
   let actedAt = Number.NEGATIVE_INFINITY;
   let waiting = false;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let looking: ReturnType<typeof setTimeout> | undefined;
 
   function stop(): void {
     clearInterval(timer);
+    clearTimeout(looking);
     for (const act of ACTS) window.removeEventListener(act, acted, LISTEN);
+    window.removeEventListener("blur", blurred);
   }
 
   async function send(key: UsageKey): Promise<void> {
@@ -76,15 +83,31 @@ function startPresence(): Presence {
 
   function trySend(): void {
     const key = path === null ? null : usageKey(path, window.location.search);
-    if (off || !key || document.visibilityState !== "visible") return;
-    if (Date.now() - actedAt > IDLE_MS) return;
-    waiting = false;
-    void send(key);
+    if (off || !key) return;
+    // A skip waits for the next act, so a person who comes back is seen at once.
+    waiting = document.visibilityState !== "visible" || Date.now() - actedAt > IDLE_MS;
+    if (!waiting) void send(key);
   }
 
   function acted(): void {
     actedAt = Date.now();
-    if (waiting) trySend();
+    if (!waiting) return;
+    trySend();
+    if (!waiting) every();
+  }
+
+  /** The next send is one minute from now. */
+  function every(): void {
+    clearInterval(timer);
+    timer = setInterval(trySend, EVERY_MS);
+  }
+
+  /** Some browsers set `activeElement` after the event, so this looks a tick later. */
+  function blurred(): void {
+    clearTimeout(looking);
+    looking = setTimeout(() => {
+      if (document.activeElement?.tagName === "IFRAME") acted();
+    }, 0);
   }
 
   function moved(next: string): void {
@@ -95,12 +118,13 @@ function startPresence(): Presence {
     last = now;
     waiting = key !== null;
     clearInterval(timer);
-    if (!key) return;
-    timer = setInterval(trySend, EVERY_MS);
+    if (!key || off) return;
+    every();
     trySend();
   }
 
   for (const act of ACTS) window.addEventListener(act, acted, LISTEN);
+  window.addEventListener("blur", blurred);
   return { moved, stop };
 }
 

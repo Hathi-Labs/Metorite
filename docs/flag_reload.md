@@ -3343,8 +3343,12 @@ They hold no URL, no title and no name.
 
 `*` lists every org for this flag, and the default is empty. Empty means that no
 statement runs, and that `POST /usage/presence` answers `{"on": false}`. Write
-the id of the tenant org, never a slug. The totals job also needs `JOB_QUEUE`.
-The retention does not read the flag, so old rows go when it is off too.
+the id of the tenant org, never a slug. The retention does not read the flag, so
+old rows go when it is off too.
+
+The capture itself needs `JOB_QUEUE`, and so do the totals and the retention.
+With the queue off, the route answers `{"on": false}` for each org, because no
+job would delete the old rows.
 
 The one reader is `gateway.usage_presence.presence_allowed`. A reload applies a
 change. A tab that read "off" records again after its next page load. The flip is

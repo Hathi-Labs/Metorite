@@ -6,6 +6,7 @@ rule are in ``test_usage_rls_r8.py``.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import uuid
 
@@ -65,6 +66,7 @@ def seam(monkeypatch):
     monkeypatch.setattr(usage_presence, "tenant_session", s.session)
     monkeypatch.setattr(usage_presence, "_log", s.log)
     monkeypatch.setenv("USAGE_PRESENCE_ORGS", ORG)
+    monkeypatch.setenv("JOB_QUEUE", "1")
     get_settings.cache_clear()
     yield s
     get_settings.cache_clear()
@@ -107,6 +109,14 @@ def test_off_runs_no_statement_and_says_off(seam, monkeypatch, raw) -> None:
     get_settings.cache_clear()
     res = _post({"module": "crm"})
     assert (res.status_code, res.json()) == (200, {"on": False})
+    assert seam.orgs == [] and seam.ran == []
+
+
+def test_with_the_job_queue_off_the_answer_is_off(seam, monkeypatch) -> None:
+    """No prune runs then, so no row may start its life."""
+    monkeypatch.setenv("JOB_QUEUE", "0")
+    get_settings.cache_clear()
+    assert _post({"module": "crm"}).json() == {"on": False}
     assert seam.orgs == [] and seam.ran == []
 
 
@@ -179,6 +189,53 @@ def test_a_failure_answers_on_and_logs_the_class_only(seam) -> None:
     res = _post({"module": "crm"})
     assert (res.status_code, res.json()) == (200, {"on": True})
     assert seam.log.lines == [("usage_presence.write_failed", {"error": "RuntimeError"})]
+
+
+def test_the_line_of_a_failure_holds_no_address_of_the_run_context(seam, monkeypatch) -> None:
+    """The auth layer binds the address to each log line of the request."""
+    from acb_common import bind_run_context, get_run_context, run_context_scope
+
+    held: list[dict] = []
+    monkeypatch.setattr(usage_presence, "_log", type("L", (), {
+        "warning": lambda _s, _event, **_kw: held.append(dict(get_run_context()))})())
+    seam.fault = RuntimeError("x")
+
+    async def go() -> dict:
+        with run_context_scope():
+            bind_run_context(user="ana@example.com", app="crm", member_verified=True)
+            await usage_presence.record_presence(
+                usage_presence.PresenceBody(module="crm"), _user())
+            return dict(get_run_context())
+
+    after = asyncio.run(go())
+    assert held == [{}]
+    assert after["user"] == "ana@example.com", "the request keeps its context"
+
+
+# ── No echo ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("raw", [
+    '{"module":"zz-surr-\\ud800-secret"}', '{"module":"zz-secret"}', '{"module":["zz-secret"]}',
+    '{"module":"crm","zz-secret":1}', '{"module":"crm","zz-secret-\\ud800":"zz-secret"}',
+    '{"module":"custom-app","app_id":"zz-secret-\\ud800"}', '{"module":"crm","app_id":"zz-secret"}',
+    '"zz-secret"', '["zz-secret"]', 'zz-secret', '{"zz-secret":', b'{"module":"zz-secret-\xff"}',
+])
+def test_a_refused_body_comes_back_in_no_answer_and_no_log_line(
+    seam, caplog, capfd, raw,
+) -> None:
+    caplog.set_level(0)
+    app = FastAPI()
+    app.include_router(usage_presence.router)
+    app.dependency_overrides[get_current_user] = _user
+    with TestClient(app, raise_server_exceptions=False) as client:
+        res = client.post("/usage/presence", content=raw,
+                          headers={"content-type": "application/json"})
+    assert res.status_code == 422
+    out = capfd.readouterr()
+    for text in (res.text, caplog.text, out.out, out.err, str(seam.log.lines)):
+        assert "zz-" not in text and "ud800" not in text
+    assert seam.ran == []
 
 
 # ── The app ─────────────────────────────────────────────────────────────────

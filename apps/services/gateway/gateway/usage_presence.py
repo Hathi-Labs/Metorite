@@ -16,11 +16,13 @@ org is dropped, and so is one beside another module.
 run write nothing. It is the rule of ``routes/admin/me._stamp_visit``.
 
 **A failure is quiet.** The write runs under a statement limit of one second. A
-fault logs its class only, and the answer stays ``{"on": true}``. No line of
-this module logs the body.
+fault logs its class only, with no address, and the answer stays
+``{"on": true}``. No line of this module logs the body. The route class
+``NoEchoRoute`` keeps a refused value out of the 422 and out of the log.
 
 Dark behind ``USAGE_PRESENCE_ORGS``. Off, no statement runs and the answer is
-``{"on": false}``, which stops the hook until the next page load.
+``{"on": false}``, which stops the hook until the next page load. The answer is
+off too when the job queue of the box is off, because then no prune runs.
 
 Fences: ``tests/unit/test_usage_presence.py``,
 ``tests/unit/test_usage_closed_keys.py``, ``tests/unit/test_usage_rls_r8.py``.
@@ -30,14 +32,22 @@ from __future__ import annotations
 import uuid
 
 from acb_auth import UserContext, get_current_user
-from acb_common import get_logger, get_settings
+from acb_common import (
+    clear_run_context,
+    get_logger,
+    get_settings,
+    run_context_scope,
+)
 from acb_common.db import tenant_session
 from acb_common.usage_keys import CUSTOM_APP, MODULE_KEYS
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy import text
 
-router = APIRouter(prefix="/usage", tags=["usage"])
+from gateway.jobs import worker
+from gateway.no_echo import NoEchoRoute
+
+router = APIRouter(prefix="/usage", tags=["usage"], route_class=NoEchoRoute)
 
 _log = get_logger("gateway.usage_presence")
 
@@ -114,7 +124,7 @@ async def record_presence(
     body: PresenceBody, user: UserContext = Depends(get_current_user),
 ) -> PresenceAnswer:
     org = str(user.organization_id or "")
-    if not presence_allowed(org):
+    if not presence_allowed(org) or not worker.worker_enabled():
         return PresenceAnswer(on=False)
     if _is_a_person(user):
         app = str(body.app_id) if body.app_id and body.module == CUSTOM_APP else None
@@ -125,5 +135,7 @@ async def record_presence(
                     "org": org, "email": str(user.email).strip(),
                     "module": body.module, "app": app})
         except Exception as exc:  # the class only: a DB message can echo a value
-            _log.warning("usage_presence.write_failed", error=type(exc).__name__)
+            with run_context_scope():
+                clear_run_context()  # the run context of a request holds the address
+                _log.warning("usage_presence.write_failed", error=type(exc).__name__)
     return PresenceAnswer(on=True)

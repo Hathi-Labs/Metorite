@@ -38,6 +38,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 @pytest.fixture
 def w(promoted, monkeypatch):  # noqa: F811 — a fixture
     monkeypatch.setenv("USAGE_PRESENCE_ORGS", "*")
+    monkeypatch.setenv("JOB_QUEUE", "1")
     monkeypatch.setattr(usage_totals, "_now", lambda: NOW)
     get_settings.cache_clear()
     world = World(promoted)
@@ -164,6 +165,13 @@ async def test_the_totals_of_one_org_hold_no_row_of_another(w) -> None:
 # ── Acts (§4.2) ─────────────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def on(w) -> World:
+    """The flag was on before the window: one presence row of another member."""
+    w.seen(w.person(), "crm", at(10, day=FIRST - timedelta(days=5)))
+    return w
+
+
 def _each_act(w: World, who: dict, when: datetime, *, by: str | None = None) -> str:
     """One real row of each act, by *who*, or by the actor *by*."""
     actor = who["email"].upper() if by is None else by
@@ -206,7 +214,7 @@ def _acts(w: World, who: dict) -> dict[str, tuple]:
 
 
 @_DB_GATE
-async def test_each_act_counts_one_row_of_the_person(w) -> None:
+async def test_each_act_counts_one_row_of_the_person(w, on) -> None:
     ana = w.person()
     app = _each_act(w, ana, at(10))
     await _compute(w)
@@ -220,7 +228,7 @@ async def test_each_act_counts_one_row_of_the_person(w) -> None:
 
 @_DB_GATE
 @pytest.mark.parametrize("actor", ["system:internal", "scheduler", "crm", "", "gone@usg.test"])
-async def test_an_act_of_a_background_actor_does_not_count(w, actor) -> None:
+async def test_an_act_of_a_background_actor_does_not_count(w, on, actor) -> None:
     ana = w.person()
     _each_act(w, ana, at(10), by=actor)
     await _compute(w)
@@ -231,7 +239,7 @@ async def test_an_act_of_a_background_actor_does_not_count(w, actor) -> None:
 
 
 @_DB_GATE
-async def test_the_rows_that_are_not_the_act_do_not_count(w) -> None:
+async def test_the_rows_that_are_not_the_act_do_not_count(w, on) -> None:
     ana = w.person()
     old = NOW - timedelta(days=30)
     app = w.app(ana, old)
@@ -254,7 +262,47 @@ async def test_the_rows_that_are_not_the_act_do_not_count(w) -> None:
 
 
 @_DB_GATE
-async def test_an_act_falls_on_its_india_day(w) -> None:
+async def test_an_app_that_an_outside_agent_made_does_not_count(w, on) -> None:
+    ana = w.person()
+    theirs, mine, _old = (w.app(ana, at(10)) for _ in range(3))
+    w.audit(ana, theirs, "action", at(10), op="package.create", via="mcp:assistant.example")
+    w.audit(ana, mine, "action", at(10), op="package.create")
+    # `via` of another act of the app says nothing of its maker.
+    w.audit(ana, mine, "action", at(10), op="package.data_read", via="mcp:assistant.example")
+    await _compute(w)
+    got = {r[2] for r in w.totals(ana, "act") if r[1] == "app_made"}
+    assert got == {mine, _old}, "an old app has no `via`, and counts as made by a person"
+
+
+@_DB_GATE
+async def test_no_act_from_before_the_first_presence_day_counts(w) -> None:
+    """The flag came on for the org yesterday, and its people worked before it."""
+    ana, bo = w.person(), w.person(w.b)
+    days = (FIRST, YESTERDAY, TODAY)
+    for day in days:
+        w.app(ana, at(9, day=day))
+    w.seen(bo, "crm", at(10, day=FIRST - timedelta(days=9)))  # The floor of another org.
+    await _compute(w)
+    assert w.totals(ana, "act") == [], "no presence, so no proof that the flag was on"
+    w.seen(ana, "crm", at(0, 5, day=YESTERDAY))
+    await _compute(w)
+    assert [r[0] for r in w.totals(ana, "act")] == [YESTERDAY, TODAY]
+
+
+@_DB_GATE
+async def test_the_floor_stays_when_the_minute_rows_go(w) -> None:
+    ana = w.person()
+    w.app(ana, at(9, day=FIRST))
+    w.run(w.a, "INSERT INTO usage_day (organization_id, user_id, day, kind, key, count) VALUES "
+               "(CAST(:org AS uuid), CAST(:u AS uuid), :d, 'module', 'crm', 1)",
+          u=ana["id"], d=TODAY - timedelta(days=40))
+    w.seen(ana, "crm", at(10))
+    await _compute(w)
+    assert [r[0] for r in w.totals(ana, "act")] == [FIRST]
+
+
+@_DB_GATE
+async def test_an_act_falls_on_its_india_day(w, on) -> None:
     ana = w.person()
     for when in (at(23, 59, day=YESTERDAY), at(0, 0), at(23, 59, day=FIRST - timedelta(days=1))):
         w.app(ana, when)
@@ -264,7 +312,7 @@ async def test_an_act_falls_on_its_india_day(w) -> None:
 
 
 @_DB_GATE
-async def test_an_act_from_before_the_membership_does_not_count(w) -> None:
+async def test_an_act_from_before_the_membership_does_not_count(w, on) -> None:
     """A purge keeps the apps, the workflows and the audit rows. The same
     address is invited again on the same day, and only the new acts count."""
     ana = w.person()
@@ -285,7 +333,7 @@ async def test_an_act_from_before_the_membership_does_not_count(w) -> None:
 
 
 @_DB_GATE
-async def test_the_real_purge_and_a_second_invitation(w, monkeypatch) -> None:
+async def test_the_real_purge_and_a_second_invitation(w, on, monkeypatch) -> None:
     """The product's own purge, and then the same address again."""
     from gateway.routes.admin import members
     from gateway.routes.admin._common import get_member

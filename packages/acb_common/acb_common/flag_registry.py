@@ -4080,8 +4080,8 @@ class FlagRegistry(BaseSettings):
     # A comma list of TENANT organization ids, or `*` for each one. Never a
     # slug. Empty means off, the default. On, the app shell records the module
     # on the screen once a minute (`usage_minute`), and one job for each hour
-    # writes the daily totals (`usage_day`). The job also needs JOB_QUEUE. The
-    # rows hold ids, counts and keys of a closed list, and no tenant text. Off,
+    # writes the daily totals (`usage_day`). The capture and the job both need
+    # JOB_QUEUE, because no prune runs without it. The rows hold ids, counts and keys of a closed list, and no tenant text. Off,
     # no statement runs, and `POST /usage/presence` answers `{"on": false}`.
     # The retention runs with the flag on and off. The one reader is
     # `gateway.usage_presence.presence_allowed`, and only the gateway reads it.

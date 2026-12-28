@@ -100,11 +100,30 @@ SELECT organization_id, user_id, day, 'module', module, app_id, visits, minutes
  WHERE visits > 0 OR minutes > 0
 """
 
+#: The first India day with a presence row of the bound org, or NULL. It is the
+#: evidence that the flag was on. ``usage_day`` holds a day longer than
+#: ``usage_minute`` does, so the floor does not move up as the rows go.
+_FLOOR_SQL = (
+    f"SELECT LEAST((SELECT CAST(min(minute) AT TIME ZONE '{USAGE_TZ}' AS date) "
+    f"FROM usage_minute WHERE organization_id = {_BOUND_ORG}), "
+    f"(SELECT min(day) FROM usage_day WHERE organization_id = {_BOUND_ORG} "
+    "AND kind = 'module'))"
+)
+
 #: Each act of §4.2: its SELECT of ``(app_id, who, at)``, with the filters of the
-#: spec. ``test_usage_totals_r8.py`` holds the keys equal to ``ACT_KEYS``.
+#: spec. ``test_usage_closed_keys.py`` holds the keys equal to ``ACT_KEYS``.
+#:
+#: An outside agent is not a person. It can make an app and publish one, and
+#: those audit rows hold ``via``. It reaches no route of another act
+#: (``test_an_outside_agent_reaches_two_act_routes_only``). The audit row of an
+#: old app holds no ``via``, so that app counts as made by a person.
 ACT_SOURCES: dict[str, str] = {
     "app_made": (
-        f"SELECT id, owner_email, created_at FROM apps WHERE organization_id = {_BOUND_ORG}"
+        f"SELECT a.id, a.owner_email, a.created_at FROM apps a "
+        f"WHERE a.organization_id = {_BOUND_ORG} AND NOT EXISTS ("
+        f"SELECT 1 FROM app_audit c WHERE c.organization_id = {_BOUND_ORG} "
+        "AND c.app_id = a.id AND c.kind = 'action' "
+        "AND c.detail ->> 'op' = 'package.create' AND c.detail ->> 'via' IS NOT NULL)"
     ),
     "app_published": (
         f"SELECT app_id, user_email, at FROM app_audit WHERE organization_id = {_BOUND_ORG} "
@@ -182,11 +201,19 @@ def window(now: datetime) -> tuple[date, date, datetime, datetime]:
 
 async def compute(db: Any, now: datetime) -> None:
     """Replace the totals of the last :data:`DAYS` India days of the bound org,
-    in the transaction of the caller. A second run gives the same rows."""
+    in the transaction of the caller. A second run gives the same rows.
+
+    No act from before the first presence day of the org counts, and an org with
+    no presence row gets no act. So the totals hold no day from before the flag
+    came on."""
     first, last, lo, hi = window(now)
     await db.execute(text(_LOCK_SQL))
     await db.execute(text(_CLEAR_SQL), {"first": first, "last": last})
     await db.execute(text(_MODULES_SQL), {"lo": lo, "hi": hi})
+    floor = (await db.execute(text(_FLOOR_SQL))).scalar()
+    if floor is None:
+        return
+    lo = max(lo, datetime.combine(floor, time(), ZoneInfo(USAGE_TZ)))
     for key, source in ACT_SOURCES.items():
         await db.execute(text(_act_sql(source)), {"key": key, "lo": lo, "hi": hi})
 

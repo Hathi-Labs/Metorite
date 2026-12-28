@@ -42,6 +42,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 @pytest.fixture
 def w(promoted, monkeypatch):  # noqa: F811 — a fixture
     monkeypatch.setenv("USAGE_PRESENCE_ORGS", "*")
+    monkeypatch.setenv("JOB_QUEUE", "1")
     get_settings.cache_clear()
     world = World(promoted)
     yield world
@@ -295,6 +296,42 @@ def test_a_second_run_of_the_migration_changes_nothing(w) -> None:
         raw.close()
     assert shape() == before
     assert (len(w.minutes(ana)), len(w.totals(ana))) == (1, 1)
+
+
+@_DB_GATE
+def test_the_migration_alone_forces_rls_with_a_closed_policy(w) -> None:
+    """The deploy runner applies the numbered file only. The ``promoted``
+    fixture applies ``generated/04_policies.sql`` on top, so each other test
+    here passes also when the file forces nothing."""
+    schema = f"usg_alone_{uuid.uuid4().hex[:8]}"
+    rule = "(organization_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+    raw = w.ns.admin_engine.raw_connection()
+    try:
+        raw.driver_connection.autocommit = True
+        with raw.cursor() as cur:
+            cur.execute(f"CREATE SCHEMA {schema}")
+            try:
+                cur.execute(f"SET search_path = {schema}")
+                cur.execute("CREATE TABLE organization (id uuid PRIMARY KEY)")
+                cur.execute("CREATE TABLE app_user (id uuid PRIMARY KEY)")
+                cur.execute(MIGRATION.read_text(encoding="utf-8").replace("%", "%%"))
+                for table in TABLES:
+                    cur.execute(
+                        "SELECT c.relrowsecurity, c.relforcerowsecurity, p.polname, p.polcmd, "
+                        "p.polpermissive, p.polroles::text, pg_get_expr(p.polqual, p.polrelid), "
+                        "pg_get_expr(p.polwithcheck, p.polrelid) "
+                        "FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid = c.oid "
+                        "WHERE c.oid = to_regclass(%s)", (f"{schema}.{table}",))
+                    rows = cur.fetchall()
+                    assert [tuple(r) for r in rows] == [
+                        (True, True, f"{table}_tenant_isolation", "*", True, "{0}", rule, rule)]
+            finally:
+                cur.execute("RESET search_path")
+                cur.execute("RESET lock_timeout")
+                cur.execute(f"DROP SCHEMA {schema} CASCADE")
+    finally:
+        raw.driver_connection.autocommit = False
+        raw.close()
 
 
 def test_the_migration_has_one_number() -> None:
