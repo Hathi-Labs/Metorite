@@ -11,6 +11,7 @@ import type { OrgUsageView, UsageDay } from "@/lib/usage";
 import { BarChart } from "../ui/BarChart";
 import { Bar, Card, Figures, Notice } from "../ui/Layout";
 import Page, { Unconfigured } from "../ui/Page";
+import { CountsFrom } from "../ui/CountsFrom";
 import { Period } from "../ui/Period";
 import { Toned } from "../ui/Status";
 import { Tabs } from "../ui/Tabs";
@@ -70,7 +71,7 @@ async function readMoney(deps: { authToken?: string }, rangeQ: string): Promise<
 export default async function MoneyPage({
   searchParams,
 }: {
-  searchParams: Promise<{ range?: string; from?: string; to?: string; by?: string | string[] }>;
+  searchParams: Promise<{ range?: string; from?: string; to?: string; older?: string; by?: string | string[] }>;
 }) {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
@@ -115,6 +116,7 @@ export default async function MoneyPage({
     <Page title="Money" origin={spend?.origin ?? "live"} note={spend?.origin === "error" ? spend.note : undefined}>
       <Bar>
         <Period path="/money" range={range} keep={byVendor ? { by: "vendor" } : {}} />
+        {!byVendor && <CountsFrom orgs={roster} path="/money" range={range} now={now} />}
       </Bar>
       {rangeIgnored && <Notice>This Console ignored the period. These are the last 30 days.</Notice>}
       {errors.map((e) => (

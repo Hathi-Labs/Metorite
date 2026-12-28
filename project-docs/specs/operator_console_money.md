@@ -104,6 +104,48 @@ untraced credits by the customer's lifetime lot mix and labels the figure
 "estimated". A `purchase` lot with no recorded price is valued at the current
 credit price and labelled the same way.
 
+## 3a. The clean start (OPC-8, task 7048)
+
+**Decided for Aroh by Ishaan, 2026-12-29.** No Aroh customer has a real paid plan
+now. Each one is a free test customer, so each one gets a clean start. The act on
+a Metorite customer is Vijay's. The code is dark behind `OPERATOR_CLEAN_START`.
+
+`POST /orgs/clean-start` takes a list of customers, and only an admin may send it.
+For each customer, in one transaction:
+
+1. **State.** The organization and the subscription go to `trial` with the given
+   end date. The paid period and the provider go, so no Renews date and no seat
+   money stay. This is the only way from `active` back to `trial`. The graph of
+   `lifecycle.py` still refuses it.
+2. **Credits.** One `adjustment` row brings the balance to the given number, up or
+   down. The rest of each old lot moves to `credit_lot.credits_retired`, and one
+   free lot of the given number opens. So the balance and the lots agree. An open
+   hold is not spent, so the act counts it as part of the balance.
+3. **Start date.** `organization.counts_from` holds 00:00 in India of a day. The
+   operator reads of usage, charges, draws and AI cost count from it. `older=true`
+   counts everything. The 7-day burn and "last seen" ignore it, because an alert
+   needs them. The vendor bill and the customer's own pages ignore it too.
+4. **Record.** `control_audit` gets `org.clean_start` with the run, the reason and
+   the old and new values.
+
+**What it leaves alone.** People, seats, chats, files, connections, keys, usage
+rows and ledger rows stay. No mail goes out. The spend gate does not change.
+
+**Who it leaves alone.** `cancelled` and `deleted` always. `suspended` needs its own
+tick. A customer with a captured online payment needs its own tick too.
+
+**The run.** `dry_run` is true by default and writes nothing. A run has a name, and
+one name changes no customer twice. The page makes the name from the two dates and
+the credits, so a second click or a reload gives nothing again. Each customer is its
+own transaction, so one failure stops that customer only.
+
+**Two facts to know.** A trial has no credits below zero, and an active customer has
+100. The end date of a trial only shows. Nothing stops a customer on that day.
+
+Fences: `tests/unit/test_customer_console_clean_start.py` (R8),
+`tests/unit/test_aroh_operator_clean_start_setting.py`, `cleanStart.test.ts` and
+`countsFrom.test.ts`.
+
 ## 4. The slices
 
 Every slice is **AGENT-SAFE**. None flips a flag, moves money or writes a live

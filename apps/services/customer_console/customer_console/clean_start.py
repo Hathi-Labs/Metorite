@@ -1,6 +1,6 @@
 """The clean start: put a customer on a free trial with a given balance.
 
-Spec: ``customer_console.md`` §4.1f (OPC-8, task 7048).
+Spec: ``operator_console_money.md`` §3a (OPC-8, task 7048).
 
 🔴 **This is the only way from ``active`` back to ``trial``.** The graph of
 :mod:`customer_console.lifecycle` still has no such edge, so ``POST

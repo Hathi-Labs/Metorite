@@ -588,7 +588,7 @@ class LifecycleRequest(BaseModel):
 
 
 class CleanStartRequest(BaseModel):
-    """The clean start of a list of customers (OPC-8, spec §4.1f).
+    """The clean start of a list of customers (OPC-8, spec §3a).
 
     ``dry_run`` is true by default, so a caller that forgets it changes nothing.
     """
@@ -1288,6 +1288,8 @@ class OrgListView(BaseModel):
     """
 
     organizations: list[OrgSummaryView]
+    #: Whether this Console serves the clean start (OPC-8), so a screen shows it.
+    clean_start: bool = False
 
 
 class UsageRequest(BaseModel):
@@ -6868,6 +6870,10 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
 _CLEAN_START_ENV = "OPERATOR_CLEAN_START"
 
 
+def _clean_start_on() -> bool:
+    return os.environ.get(_CLEAN_START_ENV, "").strip().lower() in _TRUTHY
+
+
 class CleanStartSide(BaseModel):
     """One side of the table. Money as strings, as everywhere."""
 
@@ -6916,7 +6922,7 @@ def clean_start_orgs(req: CleanStartRequest, staff: Operator) -> CleanStartView:
     each customer**, so a failure stops that customer only, and the answer
     names it. No mail goes out.
     """
-    if os.environ.get(_CLEAN_START_ENV, "").strip().lower() not in _TRUTHY:
+    if not _clean_start_on():
         raise HTTPException(status_code=404, detail="clean_start_off")
     reason = _typed_reason(req.reason)
     if reason is None:

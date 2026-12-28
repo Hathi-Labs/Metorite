@@ -1,6 +1,6 @@
 """The clean start of a customer, on a real Postgres (OPC-8, migration 052).
 
-Spec: ``project-docs/specs/customer_console.md`` §4.1f.
+Spec: ``project-docs/specs/operator_console_money.md`` §3a.
 
 The act writes commercial state and credits, so each test asks for the case
 where it goes wrong: a lot that holds credits the balance does not have, a

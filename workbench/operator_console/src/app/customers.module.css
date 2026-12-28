@@ -71,3 +71,12 @@
 .find { display: flex; align-items: end; gap: 8px; max-width: 640px; }
 .find > div { flex: 1; min-width: 0; }
 .result { margin: 16px 0; }
+
+/* Clean start (OPC-8). */
+.start { margin-left: auto; color: var(--muted); }
+.start:hover { color: var(--text); }
+.start + * { margin-left: 0; }
+.startForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+.startTicks { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px; }
+.startTicks label, .startAll { display: inline-flex; align-items: center; gap: 8px; }
+.startTicks input, .startAll input { margin: 0; accent-color: var(--accent); }

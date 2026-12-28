@@ -4,10 +4,14 @@ import { ConsoleUnconfigured, listOrganizations, orgUsage } from "@/lib/console"
 import { fleetMoney } from "@/lib/fleet";
 import type { OrgList, OrgRow } from "@/lib/format";
 import { provisionBothPlanes } from "@/lib/provision";
+import { consoleQuery, rangeFrom } from "@/lib/range";
+import { isDeleted } from "@/lib/roster";
 import { staffSession } from "@/lib/session";
 import type { OrgUsageView } from "@/lib/usage";
 import CustomerTable from "./CustomerTable";
+import s from "./customers.module.css";
 import NewCustomer from "./NewCustomer";
+import { CountsFrom } from "./ui/CountsFrom";
 import { Notice } from "./ui/Layout";
 import Page, { Unconfigured } from "./ui/Page";
 import { SectionTabs } from "./ui/Tabs";
@@ -23,7 +27,7 @@ function defaultDeploymentLabel(): string {
   return (process.env.OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL ?? "").trim();
 }
 
-export default async function CustomersPage() {
+export default async function CustomersPage({ searchParams }: { searchParams: Promise<{ older?: string }> }) {
   const gate = await staffSession();
   if (!gate.configured) return <Unconfigured />;
   if (!gate.ok) redirect("/login");
@@ -32,17 +36,23 @@ export default async function CustomersPage() {
   // the Console as `breakglass`, which bypasses the role matrix and logs a
   // warning on every page view.
   const deps = { authToken: gate.authToken };
+  const now = new Date();
+  const range = rangeFrom({ older: (await searchParams).older }, now);
   // A usage read that fails blanks only the money columns, never the list.
-  const [list, usage] = await Promise.all([read(listOrganizations(deps)), read(orgUsage(30, deps))]);
+  const [list, usage] = await Promise.all([read(listOrganizations(deps)), read(orgUsage(30, deps, consoleQuery(range)))]);
   const orgs: OrgRow[] = list.body ? (list.body as OrgList).organizations : [];
   const view = usage.body as Partial<OrgUsageView> | null;
   // One join for the list, the Money page and the customer page, so the three
   // never quote two profits for one customer.
-  const fleet = fleetMoney(orgs, view, new Date());
+  const fleet = fleetMoney(orgs, view, now);
 
   return (
     <Page title="Customers" origin="live">
-      <SectionTabs section="customers" current="/" />
+      <SectionTabs
+        section="customers"
+        current="/"
+        end={<CountsFrom orgs={orgs.filter((o) => !isDeleted(o))} path="/" range={range} now={now} />}
+      />
       {list.error ? (
         <Notice tone="danger">The customers did not load: {list.error}</Notice>
       ) : (
@@ -54,11 +64,14 @@ export default async function CustomersPage() {
             drawsSince={view?.drawsSince ?? null}
             windowDays={fleet.windowDays}
             add={
-              <NewCustomer
-                key="add"
-                defaultDeploymentLabel={defaultDeploymentLabel()}
-                bothPlanes={provisionBothPlanes()}
-              />
+              <>
+                {(list.body as OrgList).clean_start && <a className={s.start} href="/clean-start">Clean start</a>}
+                <NewCustomer
+                  key="add"
+                  defaultDeploymentLabel={defaultDeploymentLabel()}
+                  bothPlanes={provisionBothPlanes()}
+                />
+              </>
             }
           />
         </>

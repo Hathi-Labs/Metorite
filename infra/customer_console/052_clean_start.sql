@@ -1,5 +1,5 @@
 -- 052: the clean start of a customer (OPC-8, task 7048).
--- Spec: project-docs/specs/customer_console.md §4.1f.
+-- Spec: project-docs/specs/operator_console_money.md §3a.
 --
 -- ⚠️ Do not write a bare percent sign in this file. Migration 023 says why.
 --

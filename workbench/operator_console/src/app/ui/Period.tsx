@@ -15,13 +15,14 @@ const SHORT: Record<Exclude<RangeKey, "custom">, string> = {
 export function Period({
   path,
   range,
-  keep = {},
+  keep: more = {},
 }: {
   path: string;
   range: UsageRange;
   /** Other parameters of the URL to keep, such as the tab. */
   keep?: Record<string, string>;
 }) {
+  const keep = range.older ? { ...more, older: "1" } : more;
   return (
     <div className={s.range}>
       <nav aria-label="Period">
