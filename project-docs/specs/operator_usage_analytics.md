@@ -320,6 +320,14 @@ person. The row stays until the person goes. It is the evidence for a forget.
   404, `no such organization`.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request.
+- **No text of an address gives 422.** An address that names nobody goes in
+  `dropped`, also an empty one and one that Postgres cannot hold. A forget of it
+  answers 200. If not, one bad address stops the pushes of that customer. A second
+  spelling of one person goes in `dropped` too.
+- **A call commits within 60 s of its arrival, or never.** The Console takes the
+  time before the read of the body, and checks it as the last act before the
+  commit. A later call rolls back and gets 503. So the second forget of a person
+  comes after each push that was in flight.
 - `day` is not in the future, and not more than 35 days ago.
 - Each person must have a membership in that org: `active`, or `suspended` after
   the person joined. An open invitation and a removed member do not count. The
@@ -384,9 +392,10 @@ same day counts twice for that day.
 counts in their windows. So a day with no push has its counts.
 
 **The size of a push.** Measured on 2026-12-29 on a real Postgres, with 500 people
-and 42 rows each, and MEASURED_ROWS named rows in the table: MEASURED_TIME. The
-box waits 10 s. An AI call of the same customer waits for the push, because both
-lock the row of the customer.
+of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
+2,268,000 named rows. The box waits 10 s. The read of the tab takes 1.5 s there.
+An AI call of the same customer waits for the push, because both lock the row of
+the customer.
 
 **The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
 
@@ -633,6 +642,8 @@ Each rule is advisory until its slice builds the test.
 | The same push twice changes nothing in the Console | `tests/unit/test_usage_days_r8.py` | USG-3 |
 | A box cannot write an org that is not placed on it, for both kinds of placement | the same file | USG-3 |
 | The company totals equal a count of the named rows, and a forget leaves them | the same file | USG-3 |
+| A call that waits more than 60 s commits nothing | the same file | USG-3 |
+| No text of an address gives 422 | the same file | USG-3 |
 | Our own staff is stored for nobody | the same file | USG-3 |
 | A purge, a push, a forget and the sweep never lock each other | the same file | USG-3 |
 | Named rows go after 13 months, also for an org with no push and with the flag off | the same file | USG-3 |

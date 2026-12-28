@@ -133,14 +133,18 @@ class Box:
         return Org(self.eng, org_id, slug)
 
     def push(self, org: Org | str, use: dict[str, list], day: date = TODAY):
-        return self.client.post(DAYS, headers=self.auth, json={
+        return self._post(DAYS, {
             "org_slug": getattr(org, "slug", org), "day": day.isoformat(),
             "people": [{"email": e, "department": None, "role": "unknown", "rows": rows}
                        for e, rows in use.items()]})
 
     def forget(self, org: Org | str, *emails: str):
-        return self.client.post(FORGET, headers=self.auth, json={
-            "org_slug": getattr(org, "slug", org), "emails": list(emails)})
+        return self._post(FORGET, {"org_slug": getattr(org, "slug", org), "emails": list(emails)})
+
+    def _post(self, path: str, body: dict):
+        # ``json.dumps`` escapes, so half a letter reaches the door too.
+        return self.client.post(path, content=json.dumps(body),
+                                headers={**self.auth, "Content-Type": "application/json"})
 
 
 class Org:
@@ -264,7 +268,7 @@ def test_a_box_writes_only_the_customers_that_are_placed_on_it(client, eng, app)
         org.member(email=who)
     assert mine.push(own, {who: [module()]}).json() == {"dropped": []}
     other.push(theirs, {who: [module("email")]})
-    refused = [mine.push(o, {who: [module()]}) for o in (theirs, nowhere, "co-nobody", "", "x' OR 1=1")]
+    refused = [mine.push(o, {who: [module()]}) for o in (theirs, nowhere, "co-nobody", "", "x' OR 1=1", "a\x00", "\ud800")]
     refused += [mine.forget(o, who) for o in (theirs, nowhere, "co-nobody")]
     assert {(r.status_code, r.text) for r in refused} == {(404, '{"detail":"no such organization"}')}
     assert [len(o.held()) for o in (own, theirs, nowhere)] == [1, 1, 0]
@@ -339,12 +343,28 @@ def test_a_dropped_person_is_a_position_and_the_others_stay(box):
     assert {x[0] for x in one.held()} == {a, c} and not other.held()
 
 
-def test_two_spellings_of_one_person_are_refused(box):
+def test_the_second_spelling_of_one_person_is_dropped(box):
     one = box.org()
     who = one.member()
-    r = box.push(one, {who: [module()], who.upper(): [module()]})
-    assert (r.status_code, r.json()) == (422, {"detail": "a person is there twice"})
-    assert not one.held()
+    r = box.push(one, {who.upper(): [module()], who: [module("email")]})
+    assert (r.status_code, r.json()) == (200, {"dropped": [1]})
+    assert {x[3] for x in one.held()} == {"crm"} and one.active()[TODAY] == (1, 1, 1)
+
+
+#: Text that is no address of a member, also text that Postgres cannot hold.
+ODD = ["", " ", "no-at-sign", "x" * 100_000 + "@x.example", "a\x00@x.example", "\x00", "\ud800@x.example",
+       "'; DROP TABLE operator; --", "%", "{}", "İ@x.example"]
+
+
+def test_no_text_of_an_address_gives_422(box):
+    """One bad address must not stop the people beside it."""
+    one = box.org()
+    who = one.member()
+    r = box.push(one, {**{e: [module()] for e in ODD}, who: [module()]})
+    assert (r.status_code, r.json()) == (200, {"dropped": list(range(len(ODD)))})
+    assert {x[0] for x in one.held()} == {who}
+    r = box.forget(one, *ODD, who.upper())
+    assert (r.status_code, r.json()) == (200, {"forgotten": True}) and not one.held()
 
 
 @pytest.mark.parametrize("back, code", [(-1, 422), (0, 200), (35, 200), (36, 422)])
@@ -516,6 +536,51 @@ def test_a_push_in_flight_and_a_forget_leave_no_row(eng, box, held_push):
         assert [f.result(HANG_S).status_code for f in (push, forget)] == [200, 200]
     assert box.forget(one, who).status_code == 200
     assert not one.held()
+
+
+@pytest.mark.parametrize("call", ["push", "forget"])
+def test_a_call_that_waited_too_long_commits_nothing(eng, box, monkeypatch, call):
+    """The second forget comes 1 hour later, so no push may commit after it. The
+    lock is held here for longer than the deadline."""
+    from customer_console import usage_days
+
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    before = (one.held(), one.totals(), one.active())
+    monkeypatch.setattr(usage_days, "DEADLINE_S", 0.5)
+    act_ = {"push": lambda: box.push(one, {who: [module("email")]}), "forget": lambda: box.forget(one, who)}[call]
+    with ThreadPoolExecutor(1) as pool:
+        with eng.begin() as hold:
+            hold.execute(text("SELECT 1 FROM organization WHERE id = :o FOR UPDATE"), {"o": one.id})
+            late = pool.submit(act_)
+            _waits(eng, 1, late.done)
+            time.sleep(0.7)
+        r = late.result(HANG_S)
+    assert (r.status_code, r.json()) == (503, {"detail": "the usage record failed"})
+    assert (one.held(), one.totals(), one.active()) == before
+    assert act_().status_code == 200
+
+
+def test_the_clock_starts_before_the_wait_for_a_connection(box, monkeypatch):
+    from customer_console import main, usage_days
+
+    one = box.org()
+    who, real = one.member(), main.get_engine
+
+    def slow():
+        time.sleep(0.7)
+        return real()
+
+    monkeypatch.setattr(usage_days, "DEADLINE_S", 0.5)
+    monkeypatch.setattr(main, "get_engine", slow)
+    assert box.push(one, {who: [module()]}).status_code == 503 and not one.held()
+
+
+def test_the_deadline_is_a_minute():
+    from customer_console import usage_days
+
+    assert usage_days.DEADLINE_S == 60
 
 
 # ── The purge of a customer ────────────────────────────────────────────────

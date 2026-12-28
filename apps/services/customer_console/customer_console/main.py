@@ -16537,11 +16537,14 @@ def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
 
 
 @contextmanager
-def _usage_door(caller: DeploymentCaller, org_slug: str) -> Iterator[tuple[Any, str]]:
+def _usage_door(
+    request: Request, caller: DeploymentCaller, org_slug: str
+) -> Iterator[tuple[Any, str]]:
     """The connection and the customer of one call of a box, in one transaction.
 
     ⚠️ Each fault becomes a 503 with a word of ours. A database error holds the
-    parameters of the statement, so its text can hold an address.
+    parameters of the statement, so its text can hold an address. A call that waited
+    too long is a fault too, and nothing of it commits.
     """
     try:
         with get_engine().begin() as conn:
@@ -16550,6 +16553,7 @@ def _usage_door(caller: DeploymentCaller, org_slug: str) -> Iterator[tuple[Any, 
             if org_id is None:
                 raise HTTPException(status_code=404, detail="no such organization")
             yield conn, org_id
+            usage_days.check_deadline(request)
     except HTTPException:
         raise
     except Exception as exc:
@@ -16558,7 +16562,7 @@ def _usage_door(caller: DeploymentCaller, org_slug: str) -> Iterator[tuple[Any, 
 
 
 def usage_days_of_box(
-    req: usage_days.UsageDaysRequest, caller: ServeReadCaller
+    req: usage_days.UsageDaysRequest, caller: ServeReadCaller, request: Request
 ) -> dict[str, list[int]]:
     """Replace the rows of each person for one India day. The answer is the
     positions of the people with no membership, and never an address.
@@ -16571,19 +16575,17 @@ def usage_days_of_box(
     age = (usage_days.today() - req.day).days
     if not 0 <= age <= usage_days.MAX_AGE_DAYS:
         raise HTTPException(status_code=422, detail="the day is outside the window")
-    with _usage_door(box, req.org_slug) as (conn, org_id):
-        try:
-            return {"dropped": usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)}
-        except usage_days.PersonTwice:
-            raise HTTPException(status_code=422, detail="a person is there twice") from None
+    with _usage_door(request, box, req.org_slug) as (conn, org_id):
+        dropped = usage_days.push(conn, org_id=org_id, day=req.day, people=req.people)
+    return {"dropped": dropped}
 
 
 def usage_forget_of_box(
-    req: usage_days.UsageForgetRequest, caller: ServeReadCaller
+    req: usage_days.UsageForgetRequest, caller: ServeReadCaller, request: Request
 ) -> dict[str, bool]:
     """Delete each named row of these people. ⚠️ It asks no flag: a person who is
     gone must go here too. The box sends each forget twice."""
-    with _usage_door(_box_only(caller), req.org_slug) as (conn, org_id):
+    with _usage_door(request, _box_only(caller), req.org_slug) as (conn, org_id):
         usage_days.forget(conn, org_id=org_id, emails=req.emails)
     return {"forgotten": True}
 

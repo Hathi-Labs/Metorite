@@ -75,16 +75,13 @@ BAD_DAYS = {
     "a role before USG-4": body(person(row(), role="owner")),
     "no rows": body({"email": SECRET, "department": None, "role": "unknown"}),
     "a day that is no day": body(person(row()), day="leak"),
-    "an address with a null byte": body(person(row(), email="leak\x00@x.example")),
-    "an address with half a letter": body(person(row(), email="leak\ud800@x.example")),
-    "a slug with a null byte": body(person(row()), org_slug="leak\x00"),
+    "an address that is no text": body(person(row(), email=["leak"])),
     "501 people": body(*[person(row())] * 501),
 }
 BAD_FORGET = {
     "a field of the body": {"org_slug": "acme", "emails": [SECRET], "leak": "leak"},
     "101 addresses": {"org_slug": "acme", "emails": [SECRET] * 101},
     "an address that is no text": {"org_slug": "acme", "emails": [{"leak": SECRET}]},
-    "an address with a null byte": {"org_slug": "acme", "emails": ["leak\x00"]},
     "no slug": {"emails": [SECRET]},
 }
 

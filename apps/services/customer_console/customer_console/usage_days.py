@@ -26,6 +26,8 @@ Fences: ``tests/unit/test_usage_days_door.py``, ``tests/unit/test_usage_days_r8.
 from __future__ import annotations
 
 import json
+import re
+import time
 from collections import defaultdict
 from collections.abc import Collection
 from datetime import date, datetime, timedelta
@@ -36,7 +38,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from starlette.exceptions import HTTPException
@@ -45,11 +47,12 @@ from customer_console import store, usage_keys
 
 __all__ = [
     "MAX_AGE_DAYS",
-    "PersonTwice",
     "QuietRoute",
+    "TooLate",
     "UsageDaysRequest",
     "UsageForgetRequest",
     "active_use",
+    "check_deadline",
     "forget",
     "placed_org",
     "push",
@@ -59,6 +62,8 @@ __all__ = [
 
 #: The oldest day that a push may write. The box looks at 34 days.
 MAX_AGE_DAYS = 35
+#: A call that is older than this does not commit.
+DEADLINE_S = 60.0
 #: How long a named row lives.
 NAMED_LIFE = "13 months"
 #: The named rows that one statement of the sweep deletes.
@@ -71,12 +76,16 @@ SWEEP_BATCH = 5000
 class QuietRoute(APIRoute):
     """A route whose 422 holds the kind and the place of each error, and nothing
     that the caller sent. FastAPI repeats the refused value, and here it can be an
-    address. ``gateway/no_echo.py`` is the same idea on the box."""
+    address. ``gateway/no_echo.py`` is the same idea on the box.
+
+    It also keeps the moment that the call arrived, for :func:`check_deadline`."""
 
     def get_route_handler(self) -> Any:
         handler = super().get_route_handler()
 
         async def run(request: Request) -> Response:
+            # Before the read of the body, the key check and each wait for the pool.
+            request.state.arrived = time.monotonic()
             try:
                 return await handler(request)
             except RequestValidationError as exc:
@@ -90,6 +99,20 @@ class QuietRoute(APIRoute):
         return run
 
 
+class TooLate(Exception):
+    """The call arrived more than :data:`DEADLINE_S` ago, so nothing commits."""
+
+
+def check_deadline(request: Request) -> None:
+    """Call it as the last act before the commit.
+
+    ⚠️ The box sends a forget again 1 hour later, and that one must find each row
+    of a push that was in flight. So no push commits long after it arrived.
+    """
+    if time.monotonic() - request.state.arrived > DEADLINE_S:
+        raise TooLate
+
+
 def _quiet(error: Any) -> dict[str, Any]:
     loc = tuple(error["loc"])
     # The last part of an extra field is the caller's own word.
@@ -100,8 +123,16 @@ class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-#: Postgres takes no null byte.
-_Text = Annotated[str, Field(pattern=r"^[^\x00]*$")]
+def _storable(value: Any) -> Any:
+    """Text that Postgres cannot hold becomes empty text, which names nobody."""
+    if isinstance(value, str) and re.search("[\x00\ud800-\udfff]", value):
+        return ""
+    return value
+
+
+#: An address or a slug. ⚠️ No text of it gives 422: a wrong one names nobody. One
+#: bad address must not stop the push or the forget of the people beside it.
+_Text = Annotated[str, BeforeValidator(_storable)]
 
 
 class UsageRow(_Closed):
@@ -149,10 +180,6 @@ class UsageDaysRequest(_Closed):
 class UsageForgetRequest(_Closed):
     org_slug: _Text
     emails: list[_Text] = Field(max_length=100)
-
-
-class PersonTwice(Exception):
-    """Two addresses of one push are the same person, so no answer is right."""
 
 
 def today() -> date:
@@ -208,6 +235,8 @@ SELECT p.at - 1 AS at, CAST(ui.id AS text) AS id, m.status, m.joined_at, {_IS_ST
 FROM unnest(CAST(:emails AS citext[])) WITH ORDINALITY AS p (email, at)
 JOIN user_identity ui ON ui.email = p.email
 JOIN org_membership m ON m.user_identity_id = ui.id AND m.organization_id = :org
+WHERE p.email <> ''
+ORDER BY p.at
 """
 
 #: The totals of some people for one day.
@@ -284,15 +313,17 @@ def push(
     """Replace the rows of each person for one day. The same push twice changes
     nothing. The caller holds the lock of :func:`placed_org`.
 
-    Returns the positions in *people* that have no membership here. ⚠️ A person of
-    our own staff is not one of them, and nothing is stored for that person.
+    Returns the positions in *people* that have no membership here. A second
+    spelling of one person is there too, and the first one is stored. ⚠️ A person of
+    our own staff is not there, and nothing is stored for that person.
     """
-    found = {r.at: r for r in conn.execute(
-        text(_PEOPLE_SQL), {"org": org_id, "emails": [p.email for p in people]})
-        if _has_membership(r.status, r.joined_at)}
-    ids = [r.id for r in found.values()]
-    if len(set(ids)) != len(ids):
-        raise PersonTwice
+    found: dict[int, Any] = {}
+    ids: list[str] = []
+    for r in conn.execute(
+            text(_PEOPLE_SQL), {"org": org_id, "emails": [p.email for p in people]}):
+        if _has_membership(r.status, r.joined_at) and r.id not in ids:
+            found[r.at] = r
+            ids.append(r.id)
     _drop_staff(conn, org_id=org_id)
     rows = [
         {"id": r.id, **row.model_dump(mode="json")}
@@ -374,7 +405,7 @@ def forget(conn: Connection, *, org_id: str, emails: list[str]) -> None:
         text(
             "DELETE FROM usage_person_day u USING user_identity ui "
             "WHERE u.organization_id = :org AND u.user_identity_id = ui.id "
-            "AND ui.email = ANY(CAST(:emails AS citext[]))"
+            "AND ui.email = ANY(CAST(:emails AS citext[])) AND ui.email <> ''"
         ),
         {"org": org_id, "emails": emails},
     )
