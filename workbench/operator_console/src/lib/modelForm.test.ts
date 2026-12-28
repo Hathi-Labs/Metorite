@@ -21,8 +21,8 @@ const F = {
   readsImages: true, thinksFirst: false, deprecatedOn: null, profiled: false,
 } as unknown as FeedModel;
 
-const OK: Sent<unknown> = { ok: true, body: {} };
-const NO: Sent<unknown> = { ok: false, status: 400, error: "bad unit" };
+const OK: Sent<unknown> = { ok: true, status: 200, body: {}, raw: "{}" };
+const NO: Sent<unknown> = { ok: false, status: 400, error: "bad unit", raw: "" };
 
 describe("the body of a model", () => {
   it("🔴 blank is null and never 0, and a typed price is its own string", () => {

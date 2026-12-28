@@ -116,13 +116,13 @@ describe("draftErrors", () => {
 
 describe("runPlan", () => {
   const steps = plan({ chain: ["openai/gpt"], ...PRICED, keep: "50" });
-  const no: Sent<unknown> = { ok: false, status: 403, error: "needs admin" };
+  const no: Sent<unknown> = { ok: false, status: 403, error: "needs admin", raw: "" };
 
   it("🔴 names the part that failed and the part that landed, and stops", async () => {
     const seen: string[] = [];
     const out = await runPlan(steps, async (path) => {
       seen.push(path);
-      return path.endsWith("tier-rates") ? no : { ok: true, body: {} };
+      return path.endsWith("tier-rates") ? no : { ok: true, status: 200, body: {}, raw: "{}" };
     });
     expect(out).toEqual({ saved: ["Models"], error: "Price not saved. Models saved. needs admin" });
     expect(seen).toHaveLength(2);
