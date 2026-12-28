@@ -75,6 +75,7 @@ export const ACTION_WORDS: Record<string, string> = {
   "provider.health.check": "Checked the vendor balances",
   "operator.update": "Changed an operator",
   "operator.bootstrap": "Added the first admin",
+  "operator.first_super_admin": "Made the first super admin",
   "operator.breakglass": "Used the emergency key",
   "operator.key_limited": "Refused many wrong emergency keys",
   "registry.resolve": "Looked up a customer's box",
@@ -104,6 +105,10 @@ export function actionWords(code: string, detail?: unknown): string {
   // A second create of a customer who is there. It made nobody.
   if (code === "org.provision" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
     return "Sent a customer's create again, and nothing changed";
+  }
+  // With the flag of the role on, the first person of an empty list gets it.
+  if (code === "operator.bootstrap" && (detail as { role?: unknown } | null | undefined)?.role === "super_admin") {
+    return "Added the first super admin";
   }
   return ACTION_WORDS[code] ?? code;
 }
