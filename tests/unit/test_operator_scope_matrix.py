@@ -89,8 +89,8 @@ def _inputs(route) -> set[str]:
     dep = route.dependant
     names = {p.name for p in (*dep.path_params, *dep.query_params, *dep.header_params, *dep.body_params)}
     # The annotation is a string in `main`, so read the resolved type.
-    for hint in typing.get_type_hints(route.endpoint, include_extras=True).values():
-        for model in _models(hint):
+    for name, hint in typing.get_type_hints(route.endpoint, include_extras=True).items():
+        for model in _models(hint) if name != "return" else []:
             names |= _fields(model)
     return names
 
@@ -111,7 +111,7 @@ def test_a_row_without_a_class_does_not_build():
 
 
 def test_each_row_names_a_known_class():
-    assert SCOPE_CLASSES == {"customer", "list", "total", "global", "self", "open"}
+    assert {"customer", "list", "total", "global", "self", "open"} == SCOPE_CLASSES
     wrong = {k: r.scope for k, r in MATRIX.items() if r.scope not in SCOPE_CLASSES}
     assert not wrong
 

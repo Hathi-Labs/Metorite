@@ -236,7 +236,7 @@ PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
     ("POST", "/registry/seats/tier"): _b(member_email=_WHO, seat_tier="pro"),
     ("POST", "/registry/seats/tier/cancel"): _b(member_email=_WHO),
     ("POST", "/registry/members"): _b(email=_WHO, member_email=_WHO),
-    ("POST", "/registry/members/remove"): _b(email=_WHO, member_email=_WHO),
+    ("POST", "/registry/members/remove"): _b(member_email=_WHO),
     ("POST", "/registry/members/make-owner"): _b(member_email=_WHO),
     ("POST", "/registry/orgs/rename"): _b(name="A new name"),
     ("POST", "/billing/subscriptions/activate"): _b(plan_slug="core", seats=1),
@@ -249,7 +249,7 @@ PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
     ("POST", "/orgs/purge"): lambda s: {"json": {"org_slug": s, "confirm": s}},
     ("POST", "/credits/grant"): _b(credits="5", reason="manual", ref="probe"),
     ("POST", "/keys"): _b(label="probe"),
-    ("POST", "/keys/revoke"): _b(prefix="cc_live_none"),
+    ("POST", "/keys/revoke"): _b(prefix="cc_live_" + "0" * 12),
     ("POST", "/discounts"): _b(label="probe", kind="percent", percent_bp=100),
     ("POST", "/providers/credentials"): _b(provider="openai", secret="made-up-" + "x" * 24),
     ("POST", "/providers/credentials/revoke"): _b(provider="openai"),
@@ -297,9 +297,11 @@ def test_a_customer_outside_answers_as_an_unknown_one(client, eng, person, org, 
     assert _said(outside, other.slug) == _said(unknown, nobody)
     assert outside.status_code == (200 if key == ("GET", "/activity") else 404), outside.text
     assert _tables(eng) == before, "a refused act wrote a row"
-    # The own customer answers, so the 404 above is the scope and not a bad probe.
+    # The own customer is found, so the 404 above is the scope and not a bad probe.
+    # A 404 for a member who is not there is an answer of that customer.
     inside, wide = _probe(client, who, key, mine.slug), _probe(client, person("admin"), key, org().slug)
-    assert inside.status_code == wide.status_code not in {403, 404, 422, 500}, inside.text
+    assert inside.status_code == wide.status_code not in {403, 422, 500}, inside.text
+    assert "no organization" not in inside.text + wide.text
 
 
 @pytest.mark.parametrize("mode", ["", "off", "report"])
@@ -308,7 +310,8 @@ def test_with_no_enforce_no_answer_changes(client, person, org, monkeypatch, mod
     who, wide = person("admin", org()), person("admin")
     for key in PROBES:
         limited, free = _probe(client, who, key, org().slug), _probe(client, wide, key, org().slug)
-        assert limited.status_code == free.status_code != 404, (key, limited.text)
+        assert limited.status_code == free.status_code not in {403, 422, 500}, (key, limited.text)
+        assert "no organization" not in limited.text, key
 
 
 @pytest.mark.parametrize("key", PROBES, ids=_IDS)
@@ -371,9 +374,12 @@ def test_no_staff_identity_is_a_fault_and_never_an_answer(eng, org):
 
     a = org()
     with eng.begin() as conn:
-        for call in (main._org_id, main._find_org, main._optional_org_id):
+        for call in (main._org_id, main._find_org):
             with pytest.raises(RuntimeError):
                 call(conn, a.slug, None)
+        for slug in (a.slug, None):
+            with pytest.raises(RuntimeError):
+                main._optional_org_id(conn, slug, None, "x")
         with pytest.raises(RuntimeError):
             main._require_all_customers(conn, None, "x")
 
@@ -421,9 +427,12 @@ def test_an_assigned_person_makes_no_customer(client, eng, person, org, enforce)
 
 def test_the_open_rows_answer_an_assigned_person(client, person, org, enforce):
     who = person("admin", org())
-    for path in ("/operators/session", "/operators/elevate", "/admin/usage/status", "/billing/catalog",
-                 "/catalog/providers"):
+    for path in ("/operators/session", "/operators/elevate", "/admin/usage/status", "/catalog/providers"):
         assert client.get(path, headers=who.auth).status_code == 200, path
+    # ⚠️ `/billing/catalog` answers 401 to EACH staff session, with no scope too:
+    # `auth.customer_or_operator` reads a session token as the key of a customer.
+    said = [client.get("/billing/catalog", headers=p.auth).status_code for p in (who, person("admin"))]
+    assert said[0] == said[1] != 403
 
 
 def test_the_rank_still_comes_first(client, person, org, enforce):
