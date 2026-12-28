@@ -1,6 +1,6 @@
-"""The source fences of the record — OPC-ID-3, task 6971.
+"""The source fences of the record — OPC-ID-3 and OPC-ID-4, tasks 6971 and 6972.
 
-Spec: ``operator_signin_and_record.md`` §7.1 done-whens 16, 17 and 21. The
+Spec: ``operator_signin_and_record.md`` §7.1 done-whens 16, 17, 21 and 24. The
 behaviour is in ``test_operator_record.py`` (R8). These read the source only,
 so they need no database.
 """
@@ -12,7 +12,7 @@ import re
 from typing import get_args
 
 import pytest
-from customer_console.audit import TARGET_KINDS, ActorKind
+from customer_console.audit import SECRET_FIELDS, TARGET_KINDS, ActorKind
 
 _CC = (
     pathlib.Path(__file__).resolve().parents[2]
@@ -224,6 +224,80 @@ def _bad_names(modules: list[_Module]) -> list[str]:
     return bad
 
 
+def _bad_fields(modules: list[_Module]) -> list[str]:
+    """No function that writes a record builds one with a secret field in it.
+
+    It reads each dict literal, each ``x["field"] = …`` and each
+    ``dict(field=…)`` inside the ``detail`` argument, and inside each local
+    name that the argument reads.
+    """
+    bad = []
+    for m in modules:
+        for call in m.calls(_WRITERS | {"changes"}):
+            names = {n.id for a in _detail_of(m, call) for n in ast.walk(a)
+                     if isinstance(n, ast.Name)}
+            reads = [*_detail_of(m, call)]
+            for node in ast.walk(m.function_of(call) or ast.Module(body=[], type_ignores=[])):
+                if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign) and node.value:
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    if any(isinstance(t.value if isinstance(t, ast.Subscript) else t, ast.Name)
+                           and (t.value if isinstance(t, ast.Subscript) else t).id in names
+                           for t in targets):
+                        reads.append(node)
+            for field in sorted({f for r in reads for f in _fields_in(r)} & SECRET_FIELDS):
+                bad.append(f"{m.name}:{call.lineno} puts the field {field!r} in a record. "
+                           "Write the prefix or the label of a key, never the key.")
+    return bad
+
+
+def _detail_of(m: _Module, call: ast.Call) -> list[ast.expr]:
+    """The ``detail`` of a call. For ``changes``, both sides."""
+    if m.said(call.func) == "changes":
+        return [*call.args, *(k.value for k in call.keywords)]
+    given = [k.value for k in call.keywords if k.arg == "detail"]
+    return given or [a for a in call.args if not isinstance(a, ast.Constant)]
+
+
+def _fields_in(node: ast.AST) -> set[str]:
+    found: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Dict):
+            found |= {k.value for k in n.keys if isinstance(k, ast.Constant)}
+        elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store):
+            found |= {n.slice.value} if isinstance(n.slice, ast.Constant) else set()
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "dict":
+            found |= {k.arg for k in n.keywords if k.arg}
+    return found
+
+
+def _bad_bases(modules: list[_Module]) -> list[str]:
+    """An ``api_base`` can hold a token, so a record holds the mask of it."""
+    bad = []
+    for m in modules:
+        for call in m.calls(_WRITERS):
+            fn = m.function_of(call)
+            for n in ast.walk(fn) if fn else ():
+                if not isinstance(n, ast.Dict):
+                    continue
+                for k, v in zip(n.keys, n.values, strict=True):
+                    if (isinstance(k, ast.Constant) and k.value == "api_base"
+                            and "_recorded_base(" not in ast.unparse(v)):
+                        bad.append(f"{m.name}:{v.lineno} records a raw api_base. "
+                                   "Pass it through `_recorded_base`.")
+    return bad
+
+
+def test_no_call_puts_a_secret_field_in_a_record():
+    """Done-when 24. ``test_operator_record.py`` scans the rows themselves."""
+    modules = _modules()
+    assert sum(len(m.calls({"changes"})) for m in modules) >= 9, "did `changes` change its name?"
+    assert not (bad := _bad_fields(modules)), "\n".join(bad)
+
+
+def test_each_recorded_api_base_is_masked():
+    assert not (bad := _bad_bases(_modules())), "\n".join(bad)
+
+
 def test_each_call_names_a_target():
     """``_audit_refusals``, ``_audit_try`` and ``_record`` swallow each error, so
     a missing target there would lose the record with no sign of it."""
@@ -278,6 +352,13 @@ def test_the_refusal_says_what_to_do():
     (_bad_targets, "main._audit(c, o, 'x', {}, actor=staff.audit_actor)"),
     (_bad_targets, "from a import write_audit as w\nw(c, o, 'x', {}, actor=staff.audit_actor)"),
     (_bad_targets, "w = audit.write_audit\nw(c, o, 'x', {}, actor=staff.audit_actor)"),
+    (_bad_fields, "_audit(c, o, 'x', {'token': t}, actor=a)"),
+    (_bad_fields, "_audit(c, o, 'x', {'old': {'secret_enc': t}}, actor=a)"),
+    (_bad_fields, "_audit(c, o, 'x', dict(key_hash=t), actor=a)"),
+    (_bad_fields, "def f():\n    d = {}\n    d['secret'] = t\n    _audit(c, o, 'x', d, actor=a)"),
+    (_bad_fields, "def f():\n    d = {'key': t}\n    _audit(c, o, 'x', d, actor=a)"),
+    (_bad_fields, "changes({'token': t}, new)"),
+    (_bad_bases, "def f():\n    _audit(c, o, 'x', {'api_base': b}, actor=a)"),
     (_bad_kinds, "Actor(x, some_variable)"),
     (_bad_kinds, "Actor(x, req.actor_kind)"),
     (_bad_kinds, "Actor(x, 'owner')"),
