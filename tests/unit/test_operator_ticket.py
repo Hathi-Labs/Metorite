@@ -497,6 +497,16 @@ class TestTheRecord:
         assert asked.detail["new"] == {"name": "Acme Two"}
         assert last.action == "org.act_unconfirmed" and last.detail["ticket_used"] is False
 
+    def test_the_typed_words_go_when_the_ticket_closes(self, client, db, org):
+        r = _ask(client, SHARED, org, "form_close", label="A form").json()
+        for _ in range(2):  # a retry finds no words, and it is still safe
+            assert client.post("/orgs/tickets/close", headers=SHARED, json={
+                "record": r["record"], "result": "done"}).status_code == 200
+        with db.begin() as conn:
+            assert conn.execute(text("SELECT value, label FROM operator_ticket WHERE id = :i"),
+                                {"i": r["record"]}).one() == ("", "")
+        assert _records(db, org)[-1].detail["reason"] == ACTS["form_close"][1]
+
     def test_only_the_person_who_asked_can_close(self, client, db, org):
         ada, bob = _person(db), _person(db)
         r = _ask(client, ada["auth"], org).json()

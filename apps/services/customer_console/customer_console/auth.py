@@ -534,7 +534,7 @@ def require_operator(
     # `compare_digest` raises on a str that is not ASCII, and a header can
     # hold one: a wrong key would then answer 500 and not count.
     if not secrets.compare_digest(presented.encode(), expected.encode()):
-        if names_another_scheme(presented):
+        if names_another_scheme(presented, than=expected):
             # A key of another class at the wrong door is not a guess of this
             # one. A box with a wrong setting must not raise the alarm.
             raise HTTPException(status_code=401, detail="Unauthorized")

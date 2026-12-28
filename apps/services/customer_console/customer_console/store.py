@@ -6349,10 +6349,14 @@ def operator_ticket_for_close(
 
 
 def operator_ticket_close(conn: Connection, ticket_id: str, *, result: str) -> None:
-    """Keep what came of the act. The caller holds the lock of the row."""
+    """Keep what came of the act. The caller holds the lock of the row.
+
+    The words that a person typed go. No redeem reads them after this, and the
+    record holds them with each API key taken out.
+    """
     conn.execute(
         text(
-            "UPDATE operator_ticket SET closed_at = now(), result = :r "
+            "UPDATE operator_ticket SET closed_at = now(), result = :r, value = '', label = '' "
             "WHERE id = CAST(:i AS UUID)"
         ),
         {"i": ticket_id, "r": result},

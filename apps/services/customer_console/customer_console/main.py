@@ -1651,6 +1651,8 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     ⚠️ **But our `detail` string can quote the caller**, for example the member
     address at `make-owner`. This row names no organization, so no purge
     reaches it. So `without_addresses` takes each address out before the write.
+    A person can also paste a whole API key as the customer (task 7040), so
+    `without_keys` takes each key out. The answer to the caller keeps the text.
 
     ⚠️ **Its OWN connection.** The request's transaction is already rolling
     back — that is what a raised `HTTPException` does — so a row written on it
@@ -1673,12 +1675,12 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                         "refused",
                         {
                             "method": request.method,
-                            "path": without_addresses(request.url.path),
+                            "path": without_keys(without_addresses(request.url.path)),
                             "status": exc.status_code,
                             # Our sentence, which can QUOTE the caller's input.
                             # ⚠️ Clean it first and cut it second: half an
-                            # address has no address shape.
-                            "why": without_addresses(str(exc.detail))[:500],
+                            # address has no address shape, nor half a key.
+                            "why": without_keys(without_addresses(str(exc.detail)))[:500],
                         },
                         actor=staff.audit_actor,
                         target_kind="route",
@@ -2296,6 +2298,9 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
         reason = operator_elevation.check_reason(req.reason)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    # The window keeps these words too, and its row names no organization.
+    reason = without_keys(without_addresses(reason))
+    reference = _typed_reason(req.reference, purge_reaches_it=False)
 
     expires_at = datetime.now(UTC) + operator_elevation.ttl()
     with get_engine().begin() as conn:
@@ -2303,14 +2308,14 @@ def open_elevation(req: ElevateRequest, staff: Operator) -> dict[str, Any]:
             conn,
             operator_id=staff.operator_id,
             reason=reason,
-            reference=req.reference,
+            reference=reference,
             expires_at=expires_at,
         )
         _audit(
             conn,
             None,
             "operator.elevate",
-            {"reason": reason, "reference": req.reference, "expires_at": expires_at.isoformat()},
+            {"reason": reason, "reference": reference, "expires_at": expires_at.isoformat()},
             actor=staff.audit_actor,
             target_kind="operator",
             target_id=staff.actor,
@@ -4457,7 +4462,7 @@ def _registry_entry(provider_id: str) -> provider_registry.RegistryProvider:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Metorite has no provider '{provider_id[:40]}'.{hint} For another "
+                f"Metorite has no provider '{without_keys(provider_id)[:40]}'.{hint} For another "
                 "provider, use the install form under Advanced"
             ),
         )
@@ -4828,7 +4833,7 @@ def _not_in_the_list(entry: provider_registry.RegistryProvider, model_id: str) -
     return HTTPException(
         status_code=400,
         detail=(
-            f"'{model_id[:200]}' is not in Metorite's list for {entry.label}. "
+            f"'{without_keys(model_id)[:200]}' is not in Metorite's list for {entry.label}. "
             "Declare it under Advanced"
         ),
     )
@@ -4862,7 +4867,7 @@ def _adopt_jobs(
             if task is None:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"tier '{tier[:64]}' names no job. Pick a tier from the Tiers page",
+                    detail=f"tier '{without_keys(tier)[:64]}' names no job. Pick a tier from the Tiers page",
                 )
             model = next((m for m in offered if m.job == task), None)
             label = provider_registry.JOB_LABELS.get(task, task)
@@ -5180,7 +5185,7 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
     if target is None:
         raise HTTPException(
             status_code=400,
-            detail=f"'{alias[:40]}' is not another spelling of a provider Metorite knows",
+            detail=f"'{without_keys(alias)[:40]}' is not another spelling of a provider Metorite knows",
         )
     entry = provider_registry.provider(target)
     assert entry is not None  # alias_target names registry ids only
@@ -7055,10 +7060,14 @@ def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str,
             conn,
             _org_id(conn, req.org_slug, staff),
             _FORM_TAKEDOWN_ACTIONS[req.step],
-            {"form_id": req.form_id, "form": req.form, "reason": req.reason},
+            {
+                "form_id": req.form_id,
+                "form": req.form,
+                "reason": _typed_reason(req.reason),
+            },
             actor=staff.audit_actor,
             target_kind="form",
-            target_id=req.form_id,
+            target_id=without_keys(req.form_id),
         )
     return {"slug": req.org_slug, "recorded": True}
 
@@ -8759,6 +8768,7 @@ def _write_seat_count(
     difference as a signed grant with an audit row. A count that does not
     change writes nothing.
     """
+    words = without_keys(reason.strip())  # the grant and the record keep them
     store.lock_seat_capacity(conn, org_id=org_id, plan_slug=plan_slug)
     grants, assigned = store.seat_rows(conn, org_id=org_id, plan_slug=plan_slug)
     previous = sum(grants)
@@ -8777,7 +8787,7 @@ def _write_seat_count(
             org_id=org_id,
             plan_slug=plan_slug,
             quantity=delta,
-            reason=f"operator: {reason.strip()}",
+            reason=f"operator: {words}",
         )
         _audit(
             conn,
@@ -8787,7 +8797,7 @@ def _write_seat_count(
                 "plan": plan_slug,
                 "from": previous,
                 "to": seats,
-                "reason": reason.strip(),
+                "reason": words,
             },
             actor=staff.audit_actor,
             target_kind="org",
@@ -9053,7 +9063,7 @@ def set_org_app(req: OrgAppRequest, staff: Operator) -> dict[str, Any]:
                     "from": was_enabled,
                     "to": req.enabled,
                     "seats": req.seats,
-                    "reason": req.reason.strip(),
+                    "reason": without_keys(req.reason.strip()),
                 },
                 actor=staff.audit_actor,
                 target_kind="app",

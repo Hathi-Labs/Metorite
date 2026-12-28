@@ -398,3 +398,19 @@ it("a Console that never answers the close does not hold the act", async () => {
     vi.useRealTimers();
   }
 });
+
+it("a Console that never answers the give-back does not hold the answer", async () => {
+  flag("require");
+  vi.useFakeTimers();
+  try {
+    says[ACTS.member_add.door] = { status: 409, body: { detail: { reason: "member_removed" } } };
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+      url.endsWith("/billing/seats/release") ? new Promise(() => {}) : real(url, init));
+    const done = run("member_add");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await (await done).text()).toContain("could not be given back (no answer)");
+  } finally {
+    vi.useRealTimers();
+  }
+});
