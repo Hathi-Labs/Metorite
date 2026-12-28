@@ -163,6 +163,7 @@ _CAPABILITY_GATED_ROUTES: dict[str, str] = {
     # lets the key CREATE, so a key that may create an organization here cannot
     # sensibly be refused the list of the ones it created.
     "/registry/orgs": "provision",
+    "/registry/tickets/redeem": "door_redeem",
     # AO-2 (2026-11-18) — the vendor alert read of a box, on `serve`. Not an
     # eighth capability: a box that sends its chat through the Router may ask
     # whether the Router's vendors can serve.
