@@ -15,6 +15,7 @@ export function Drawer({
   children,
   foot,
   dirty,
+  busy,
   onClose,
 }: {
   title: string;
@@ -24,10 +25,14 @@ export function Drawer({
   foot?: ReactNode;
   /** There are changes that nobody saved. Closing then asks first. */
   dirty?: boolean;
+  /** 🔴 A Save runs. Nothing closes the panel, or its later writes would go
+   *  out after "Discard" and nobody would see a refusal. */
+  busy?: boolean;
   onClose: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   const shut = () => {
+    if (busy) return;
     // A second Escape keeps the changes. Only the Discard button drops them.
     if (dirty) setAsking((a) => !a);
     else onClose();
@@ -50,10 +55,10 @@ export function Drawer({
             <h2>{title}</h2>
             {sub && <span className={s["text-muted"]}>{sub}</span>}
           </div>
-          <IconButton icon="close" label="Close" onClick={shut} />
+          <IconButton icon="close" label="Close" onClick={shut} disabled={busy} />
         </header>
         <div className={s.drawerBody}>{children}</div>
-        {asking && dirty ? (
+        {asking && dirty && !busy ? (
           <footer role="alert">
             <span>Discard changes?</span>
             <span className={s.end} />
