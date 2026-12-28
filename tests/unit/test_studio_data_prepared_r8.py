@@ -694,7 +694,7 @@ def test_r8_the_read_counts_the_version_that_the_org_has_now(world) -> None:  # 
 def test_r8_the_read_counts_a_table_that_the_door_refuses_to_the_org(world) -> None:  # noqa: F811
     """Task 6942. The version of the org gives the field too, but its table has another ``access`` than the
     live one. So the door gives other apps nothing there until the press moves the org. Mutation:
-    ``_install_gives`` leaves out the cut of ``as_installed`` -> red."""
+    ``_install_gives`` answers the installed version alone -> red."""
     def gives(d: Any) -> None:
         d["exports"] = [{"object": "invoice", "fields": ["title"], "copy": True}]
 

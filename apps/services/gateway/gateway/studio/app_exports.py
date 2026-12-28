@@ -48,7 +48,7 @@ from acb_common.studio_manifest import (
     exported_fields,
 )
 from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, as_installed, package_levels, raw_levels
+from acb_common.studio_sensitivity import LevelObject, install_levels, package_levels, raw_levels
 
 from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
@@ -123,13 +123,30 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
                               if isinstance(e, Mapping) and isinstance(e.get("object"), str)))
 
 
-def _install_gives(live: Mapping[str, Any] | None, installed: Sequence[Any]) -> list[Mapping[str, Any]]:
-    """Task 6942. What each version of *installed* gives other apps now, as the door reads it. The door asks
-    the exports, the fields and the levels of the installed version. It also refuses a table whose ``access``
-    is not the one of *live* (``as_installed``). So each version stands twice here, and a field counts as
-    open only with both. A manifest that is no document gives nothing."""
-    return [doc for m in (raw if isinstance(raw, Mapping) else {} for raw in installed)
-            for doc in (m, {**(as_installed(live, m) or {}), "exports": m.get("exports")})]
+#: What a version gives other apps: the fields of each object.
+_Given = dict[str, frozenset[str]]
+
+
+def _gives(manifest: Mapping[str, Any] | None, levels: Mapping[str, Mapping[str, str]] | None = None) -> _Given:
+    """The fields of each object that the exports of *manifest* give. *levels* is ``raw_levels`` of it by default."""
+    names = _names(manifest) if manifest else []
+    said = (raw_levels(manifest) if levels is None else levels) if names else {}
+    return {n: f for n in names if (f := exported_fields(manifest, n, said))}
+
+
+def _install_gives(live: Mapping[str, Any] | None, installed: Any, stored: frozenset[tuple[str, str]]) -> _Given:
+    """Task 6942. What an install of the version *installed* gives other apps while *live* is live, as the door
+    decides it (:func:`_open_now` and the view of the store). The door asks the installed version, and then the
+    tables, the levels and the rules of now (``install_levels``). *stored* is each field with a level in the
+    store. A manifest that is no document gives nothing."""
+    own = _gives(installed) if isinstance(installed, Mapping) else {}
+    if not own or live is None:
+        return {}
+    held: dict[str, dict[str, str]] = {}
+    for name, key in stored:
+        held.setdefault(name, {})[key] = RESTRICTED
+    now = _gives({**live, "exports": installed.get("exports")}, install_levels(live, installed, held))
+    return {n: f & now[n] for n, f in own.items() if n in now}
 
 
 def newly_open(live: Mapping[str, Any] | None, installed: Sequence[Any], after: Mapping[str, Any],
@@ -151,22 +168,23 @@ def newly_open(live: Mapping[str, Any] | None, installed: Sequence[Any], after: 
 
     Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
     was = history if was is None else was
-    before = [live, *_install_gives(live, installed)]
+    olds = [((live or {}).get("exports"), _gives(live)), *(
+        (m.get("exports") if isinstance(m, Mapping) else None, _install_gives(live, m, was.levels))
+        for m in installed)]
     own = raw_levels(after) if _names(after) else {}
+    new = after.get("exports"), _gives(after, own)
     # The store gets the levels of a prepared version at the press only.
     now = dataclasses.replace(
         history, every=(*history.every, after.get("exports")),
         levels=history.levels | {(o, k) for o, held in own.items() for k, level in held.items() if level != NORMAL})
 
-    def given(manifest: Mapping[str, Any] | None, copies: CopyTerms | None) -> set[tuple[str, str]]:
-        names = [n for n in (_names(manifest) if manifest else [])
-                 if copies is None or copies.allows((manifest or {}).get("exports"), n)]
-        said = raw_levels(manifest) if names and manifest else {}
-        return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
+    def given(version: tuple[Any, _Given], copies: CopyTerms | None) -> set[tuple[str, str]]:
+        exports, fields = version
+        return {(n, k) for n, keys in fields.items() if copies is None or copies.allows(exports, n) for k in keys}
 
     def opened(old: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
-        held = set.intersection(*(given(m, old) for m in before))
-        return [list(row) for row in sorted(given(after, copies) - held)]
+        held = set.intersection(*(given(v, old) for v in olds))
+        return [list(row) for row in sorted(given(new, copies) - held)]
 
     def effect(name: str) -> str:
         return "stops" if live and was.allows(live.get("exports"), name) else "waits"
