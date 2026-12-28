@@ -14,7 +14,8 @@
 .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
 .steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .step { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 8px 4px 12px; border: 1px solid transparent; border-radius: var(--r-sm); background: var(--fill); }
-.stepBad { border-color: var(--danger); }
+/* No fill: on it, the red fault word falls under 4.5 : 1 in dark. */
+.stepBad { border-color: var(--danger); background: none; }
 .step > span:first-child { width: 12px; color: var(--muted); }
 .model { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 13px/20px var(--mono); }
 .wide > * { width: 100%; }

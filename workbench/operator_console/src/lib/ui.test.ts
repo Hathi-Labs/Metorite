@@ -53,6 +53,10 @@ describe("the styles", () => {
     expect(css).not.toMatch(/\.bar (:is\(|select|input)/);
   });
 
+  it("🔴 a broken model step has no fill, so its red word stays readable in dark", () => {
+    expect(code(files("app", /ai\.module\.css$/)[0])).toMatch(/\.stepBad \{[^}]*background: none/);
+  });
+
   it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
     const css = code(files("app", /globals\.css$/)[0]);
     expect(css).toContain("(prefers-reduced-transparency: reduce), (forced-colors: active)");

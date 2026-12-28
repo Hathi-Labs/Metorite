@@ -731,7 +731,9 @@
   /* A finger needs 44 px. */
   .tabs { column-gap: 8px; }
   .tabsEnd { gap: 8px; }
-  .tabs nav a { height: 44px; padding: 0 10px; }
+  /* Five tabs fit at 360 px. The chosen one lines up with the cards. */
+  .tabs nav { gap: 0; }
+  .tabs nav a { height: 44px; padding: 0 7px; }
   .seg a,
   .seg summary { height: 44px; }
   .menu { left: auto; right: 0; top: 56px; }
