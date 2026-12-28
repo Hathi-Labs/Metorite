@@ -18,6 +18,7 @@ Console, and the Usage pages of the operator console.
 | The report that a customer admin reads | `launch_surface.md` §12 (D273) |
 | Staff roles and assigned customers | `operator_signin_and_record.md` §11 (D277) |
 | The look of the console | `operator_console_redesign.md` |
+| The look of the Usage tab | The lane opglass, task 7053. This file owns the data |
 
 **Intent page:** `../research/aroh_usage_2026-12/README.md`.
 
@@ -37,6 +38,15 @@ they are using
 People will have access control over who can see what organisation
 ```
 
+On 2026-12-29 he added:
+
+```text
+Don't add literally what they are searching for. Don't put top searches, related
+question, and AI score for each. Let's just build what is required only to
+improve the product and does not infringe on too much privacy.
+```
+
+
 ### 1.1 In scope
 
 - Which modules a person opens, on which days, and for about how many minutes.
@@ -47,6 +57,9 @@ People will have access control over who can see what organisation
 ### 1.2 Not in scope
 
 - The content of any work. §3 holds the hard rule.
+- **Dropped by Ishaan on 2026-12-29:** groups made from searches or chat text, top
+  searches, questions that a person repeats, and an AI score of an answer.
+- Chat with the usage data, and the effect on revenue. Neither is planned.
 - A score or a rank of a person (D192.5 stands).
 - Work that a person does outside the platform. No page may imply it.
 - A new view for the customer. D273 keeps its own report, with no unit below a
@@ -108,7 +121,8 @@ day of the first row with one does not move `knownFrom`.
 
 The record holds keys from a closed list, ids, counts and minutes. It never
 holds a URL, a page title, a search text, a chat text, a prompt, a file name or
-a record name. No code classifies the text of a chat.
+a record name. No code reads a chat or a search to put it in a group, and no AI
+model reads one for this purpose.
 
 **One exception, for slice USG-4 only: the department name.** Ishaan approved
 it in the plan. It is the `people.department` value, cut to 60 characters. The
@@ -404,9 +418,41 @@ says "None". A read that failed says so. The two never look alike.
 **The follow-up note (USG-5).** A staff person picks a reason from a closed list
 and can type a note. The act goes in Activity.
 
+### 7.1 The wider list of 2026-12-29
+
+Ishaan's rule: keep an item only when it helps to improve the product. When in
+doubt, show the total of a company or a department, and not a person. Each number
+is a count of a closed list. None of it needs a chat, a search or a field value.
+
+| Item | How it shows | Slice |
+|---|---|---|
+| Apps made, and apps that somebody opened in the 30 days after | Company total | USG-3 |
+| Habit: people with 20 or more active days in the last 30 | Count and share, by department | USG-4 |
+| Adoption: people who used the platform, of people with a seat | Count and share, by department and role | USG-4 |
+| Days from the invitation to the first use | Median of the company | USG-4 |
+| People who stopped: active in the 30 days before, and not in the last 30 | Count, by department | USG-4 |
+| Errors, failed answers and slow answers | Company total, by module | USG-6 |
+| Thumbs up and thumbs down | Company total, by module | USG-6 |
+| How people give input: typing, voice, WhatsApp, mobile | Company total. The list is closed | USG-6 |
+| Records made through the platform, by kind of record | Department total for each day | USG-6 |
+| Fields filled, such as 6 of 6 | Company mean, by kind of record. Never a value | USG-6 |
+| AI credits and tokens | By department and app. `ai_metering_and_analytics.md` owns the numbers | USG-6 |
+
+**Left out, because each one measures a person and not the product:** errors for
+each person, records for each person, records of each sales person before and after
+a date, and an estimate of saved time. Ishaan can put one back.
+
+**A small department.** A department with fewer than 5 people shows in the row
+"Small departments". If not, its total is the record of one person. A reader with
+the right `named_usage` sees each department.
+
 ## 8. Flags
 
 Each one is off by default. Task 7039 is the dated flip task, 2027-01-29.
+
+**Each flag stays off for every live customer** (Ishaan, 2026-12-29). Shaurrya
+stays off too. Ishaan gives a yes for each switch, one at a time. The code is
+shared, so it ships on Metorite too, with each flag off.
 
 | Flag | Where | What it opens |
 |---|---|---|
@@ -439,6 +485,7 @@ No agent publishes this text. Counsel writes it.
 | USG-3 the push and the full tab | 7036 | HIGH | 1. Active people of a test customer | USG-2 |
 | USG-4 departments, roles, person drawer | 7037 | HIGH | 2. Open a person, then see it in Activity | USG-3, 7018 |
 | USG-5 all customers, alerts, notes | 7038 | STANDARD | 3. The customers to call today | USG-3, 7018 |
+| USG-6 how well each module works, in totals | 7054 | HIGH | 3. The module with the most failed answers | USG-4 |
 
 All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 
@@ -503,7 +550,21 @@ after the next push. The job title is in no request to the Console.
 **Done when.** Each alert has a test at its limit, one row under and one row
 over. A person with 1 customer reads 1 row.
 
-**Before the first edit,** tell the lane opconsole. Task 7014 edits `roster.ts`.
+**Before the first edit,** tell the lane opconsole. It owns `roster.ts`.
+
+### USG-6
+
+**Scope.** The rows of §7.1 with the mark USG-6. The audit of this slice names the
+source table of each row first. A row with no source that exists is left out, and
+this file says so.
+
+**Done when.** Each number equals a count by SQL on a real Postgres. A test shows
+that no answer holds a person, a field value or a text.
+
+### The look
+
+The lane opglass owns the look of the tab (task 7053). Agree with it before an
+edit of `Usage.tsx`, `ui/BarChart` or `oc/app/ui/`.
 
 ## 11. The fences (R7)
 
@@ -548,6 +609,7 @@ cd workbench/operator_console && npm run typecheck && npm test && npm run build
 ## 12. Before production
 
 1. Named sign-in (7027 to 7031) and the scope (7018) are live on that console.
-2. A lawyer and Ishaan approved the notice of §9, and it is public.
+2. A lawyer and Ishaan approved the notice of §9, and it is public. Ishaan postponed
+   the check by the lawyer on 2026-12-29. It stays a step before each live switch.
 3. Ishaan says yes for each switch and each Aroh customer.
 4. The Metorite release goes through Vijay.

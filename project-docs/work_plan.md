@@ -7562,7 +7562,7 @@ Fence: `tests/unit/test_decision_ids.py` fails when two D278 entries exist. The 
 
 ### D279 — The operator console shows which modules each customer uses, by person, with no tenant text (DECIDED for Aroh, Ishaan, 2026-12-28. OPEN for the Metorite release: it goes through Vijay)
 
-D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs/operator_usage_analytics.md`**. Board: epic 7032, tasks 7033 to 7039.
+D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs/operator_usage_analytics.md`**. Board: epic 7032, tasks 7033 to 7039 and 7054.
 
 1. **Keys, never text.** The record holds a module key or an act key from a closed list, ids, counts and minutes. It holds no URL, title, search text, chat text, prompt, file name or record name. One exception: the department name, from slice USG-4.
 2. **Minutes are an estimate.** The page says so. Only our staff see them. The report of a customer admin (D273) keeps no unit below a day.
@@ -7570,6 +7570,12 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 4. **How long.** Minute records stay 30 days in the tenant database. Named daily totals stay 13 months in the Console. Then only company totals stay.
 5. **The direction.** The box sends the totals to the Console on its deployment key. The Console calls no box.
 6. **Dark.** Each switch is off by default and for each organization. Production needs named sign-in, the customer scope, a public notice that a lawyer approved, and Ishaan's yes for each switch.
+
+**Added by Ishaan on 2026-12-29.**
+
+7. **No search and no chat is read,** also not to make a group. No top searches, no repeated questions and no AI score of an answer.
+8. **Only what helps to improve the product.** When in doubt, the page shows the total of a company or a department, and not a person. Spec §7.1 holds the list.
+9. **Each flag stays off for every live customer.** Ishaan gives a yes for each one. The check of the notice by a lawyer is postponed, and it stays a step before a live switch.
 
 **What does not change.** D192.5 stands: no score and no rank of a person. D64.5 stands: no tenant content opens to staff.
 
