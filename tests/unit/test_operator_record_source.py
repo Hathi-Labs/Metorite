@@ -24,7 +24,9 @@ _CC = (
 _WRITERS = frozenset({"_audit", "_audit_try", "_record", "write_audit"})
 
 #: The expressions that make an actor without `Actor(...)` at the call. Each one
-#: is spelled in full, so `req.audit_actor` is not one of them.
+#: is spelled in full, so `req.audit_actor` is not one of them. A new spelling
+#: goes here only when its value is an `auth.StaffIdentity` of this request, or
+#: a constant. A bare `audit_actor` must never go here.
 ACTOR_HELPERS = frozenset({
     "staff.audit_actor",  # auth.StaffIdentity.audit_actor
     "request.state.staff.audit_actor",  # the same property
@@ -37,6 +39,16 @@ ACTOR_IN_TUPLE = {"_admin_scheme_context": 1, "_tier_door_target": 1}
 #: The expressions that give a kind and are no literal: the one property of
 #: `auth.StaffIdentity`, from its own class and from the request.
 KIND_HELPERS = frozenset({"self.actor_kind", "request.state.staff.actor_kind"})
+
+#: Where a staff or a shared-key actor gets its NAME, as (function, expression).
+#: The sign-in proved the first two. The others come from `StaffIdentity`.
+PROVED_NAMES = frozenset({
+    ("main.py:operator_sign_in", "identity.email"),
+    ("main.py:operator_sign_in", "operator.email"),
+    ("main.py:_admin_scheme_context", "name"),
+    ("operator_breakglass.py:announce_use", "actor"),
+    ("auth.py:audit_actor", "self.actor"),
+})
 
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -111,18 +123,20 @@ def _modules() -> list[_Module]:
             for p in sorted(_CC.glob("**/*.py"))]
 
 
-def _takes_an_actor(modules: list[_Module]) -> dict[str, int | None]:
-    """Each function with a parameter `actor: Actor`, and its place in a call by
-    position. An actor passes through these before it reaches the writer."""
-    out: dict[str, int | None] = {}
+def _takes_an_actor(modules: list[_Module]) -> dict[str, dict[str, int | None]]:
+    """Each function with a parameter of the type `Actor`, whatever its name, and
+    the place of each such parameter in a call by position. An actor passes
+    through these before it reaches the writer."""
+    out: dict[str, dict[str, int | None]] = {}
     for m in modules:
         for fn in ast.walk(m.tree):
             if not isinstance(fn, _FUNCTION):
                 continue
             by_place = [*fn.args.posonlyargs, *fn.args.args]
             for arg in [*by_place, *fn.args.kwonlyargs]:
-                if arg.arg == "actor" and arg.annotation and m.said(arg.annotation) == "Actor":
-                    out[fn.name] = by_place.index(arg) if arg in by_place else None
+                if arg.annotation and m.said(arg.annotation) == "Actor":
+                    out.setdefault(fn.name, {})[arg.arg] = (
+                        by_place.index(arg) if arg in by_place else None)
     return out
 
 
@@ -152,19 +166,25 @@ def _bad_targets(modules: list[_Module]) -> list[str]:
 
 
 def _bad_actors(modules: list[_Module]) -> list[str]:
-    place = {"_audit": None, "write_audit": None, **_takes_an_actor(modules)}
+    takes = {name: {"actor": None} for name in ("_audit", "write_audit")}
+    takes |= _takes_an_actor(modules)
     bad = []
     for m in modules:
-        for call in m.calls(place):
+        for call in m.calls(takes):
             if _is_release_shortcut(m, call):
                 continue
-            value = next((k.value for k in call.keywords if k.arg == "actor"), None)
-            at = place[m.said(call.func)]
-            if value is None and at is not None and len(call.args) > at:
-                value = call.args[at]
-            if not m.is_actor(value, call):
-                said = "no actor" if value is None else ast.unparse(value)
-                bad.append(f"{m.name}:{call.lineno} passes {said}, which is not an Actor")
+            for param, at in takes[m.said(call.func)].items():
+                value = next((k.value for k in call.keywords if k.arg == param), None)
+                if value is None and at is not None and len(call.args) > at:
+                    value = call.args[at]
+                if not m.is_actor(value, call):
+                    said = "nothing" if value is None else f"`{ast.unparse(value)}`"
+                    bad.append(
+                        f"{m.name}:{call.lineno} passes {said} as `{param}`, and this fence "
+                        "cannot trace it to a credential. Pass `Actor(name, kind)`, or the "
+                        "result of one of the helpers in ACTOR_HELPERS "
+                        "(tests/unit/test_operator_record_source.py). Add a helper to that "
+                        "list only when a credential makes its value.")
     return bad
 
 
@@ -179,6 +199,28 @@ def _bad_kinds(modules: list[_Module]) -> list[str]:
             literal = isinstance(kind, ast.Constant) and kind.value in allowed
             if not literal and (kind is None or ast.unparse(kind) not in KIND_HELPERS):
                 bad.append(f"{m.name}:{call.lineno} {ast.unparse(call)} has a kind from elsewhere")
+    return bad
+
+
+def _bad_names(modules: list[_Module]) -> list[str]:
+    """The name of a staff or a shared-key actor never comes from a request.
+
+    Only a literal `member`, `deployment` or `system` is free of the rule. The
+    list is closed, so a field that passes through a variable is refused too.
+    """
+    bad = []
+    for m in modules:
+        for call in m.calls({"Actor"}):
+            given = dict(zip(("name", "kind"), call.args, strict=False))
+            given |= {k.arg: k.value for k in call.keywords}
+            name, kind = given.get("name"), given.get("kind")
+            if isinstance(kind, ast.Constant) and kind.value not in ("staff", "breakglass"):
+                continue
+            fn = m.function_of(call)
+            home = f"{m.name}:{fn.name if fn else '(module)'}"
+            if name is None or (home, ast.unparse(name)) not in PROVED_NAMES:
+                bad.append(f"{m.name}:{call.lineno} {ast.unparse(call)} has a name that "
+                           "PROVED_NAMES does not hold. Use `staff.audit_actor`.")
     return bad
 
 
@@ -204,6 +246,19 @@ def test_each_kind_is_a_word_that_the_source_spells():
     assert not (bad := _bad_kinds(modules)), "\n".join(bad)
 
 
+def test_each_staff_name_comes_from_a_credential():
+    assert not (bad := _bad_names(_modules())), "\n".join(bad)
+
+
+def test_the_refusal_says_what_to_do():
+    """A valid spelling that the list lacks must send the author to the list."""
+    [said] = _bad_actors([_Module("main.py", (
+        "_audit(c, o, 'x', {}, actor=identity.audit_actor, target_kind='org', target_id=o)"))])
+    for words in ("main.py:1", "`identity.audit_actor`", "Actor(name, kind)", "ACTOR_HELPERS",
+                  "tests/unit/test_operator_record_source.py"):
+        assert words in said
+
+
 @pytest.mark.parametrize(("judge", "source"), [
     (_bad_actors, "_audit(c, o, 'x', {}, actor=req.member_email, target_kind='org', target_id=o)"),
     (_bad_actors, "_audit(c, o, 'x', {}, actor='operator', target_kind='org', target_id=o)"),
@@ -213,6 +268,13 @@ def test_each_kind_is_a_word_that_the_source_spells():
     (_bad_actors, "def f():\n    actor = req.member_email\n    _audit(c, o, 'x', {}, actor=actor)"),
     (_bad_actors, "def f(actor: Actor):\n    pass\nf(actor=req.member_email)"),
     (_bad_actors, "def f(x, actor: Actor):\n    pass\nf(1, 'operator')"),
+    (_bad_actors, "def f(x, who: Actor):\n    pass\nf(1, 'operator')"),
+    (_bad_actors, "def f(*, who: Actor):\n    pass\nf(who=req.member_email)"),
+    (_bad_names, "Actor(req.member_email, 'staff')"),
+    (_bad_names, "Actor(name=req.actor, kind='breakglass')"),
+    (_bad_names, "def f(req):\n    who = req.email\n    return Actor(who, 'staff')"),
+    (_bad_names, "def operator_sign_in(req):\n    return Actor(req.email, 'staff')"),
+    (_bad_names, "Actor(req.email, request.state.staff.actor_kind)"),
     (_bad_targets, "main._audit(c, o, 'x', {}, actor=staff.audit_actor)"),
     (_bad_targets, "from a import write_audit as w\nw(c, o, 'x', {}, actor=staff.audit_actor)"),
     (_bad_targets, "w = audit.write_audit\nw(c, o, 'x', {}, actor=staff.audit_actor)"),

@@ -18,8 +18,11 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 import pytest
 
@@ -382,7 +385,7 @@ def test_a_purge_keeps_a_model_name_and_cleans_the_typed_words(client, eng):
     _, other_org = _org(eng)
     email, session = _person(eng, "admin")
     who = "leak-me@example.com"
-    model = {"old": "vertex/claude@2024", "new": {"vertex/claude@2024": 1, "app": "hello@1.0.0"}}
+    model = {"old": "vertex/claude@2024", "new": {"vertex/claude@2024": 1, "app": "hello"}}
     typed = {"reason": f"Refund for {who}, as agreed.", "note": who, "why": f"<{who}> asked",
              "from": "active"}
     kept = _seed(eng, org_id, email, "staff", target_kind="org", target_id=org_id, detail=model)
@@ -401,21 +404,88 @@ def test_a_purge_keeps_a_model_name_and_cleans_the_typed_words(client, eng):
     assert receipt["scrubbed"]["control_audit.detail"] == 1
 
 
+#: Each form that the plain string `member_email` accepts and that has no
+#: ordinary domain. The purge of `main` dropped them all.
+ODD_ADDRESSES = [
+    "priya@corp", "a@localhost", "a@10.0.0.1", "a@[10.0.0.1]", "a'@example.com",
+    "a{b}@example.com", "priya\uFF20example\uFF0Ecom", "priya@example\uFF0Ecom", "priya\uFF20corp",
+]
+
+
+@needs_db
+@pytest.mark.parametrize("who", ODD_ADDRESSES)
+def test_a_purge_removes_an_address_of_each_shape(client, eng, who):
+    slug, org_id = _org(eng, status="deleted")
+    email, session = _person(eng, "admin")
+    row_id = _seed(eng, org_id, email, "staff", target_kind="org", target_id=org_id, detail={
+        "old": who, "new": {"by": [who], who: 1}, "reason": f"Refund for {who} today"})
+    _purge(client, session, slug)
+
+    [row] = _rows(eng, "id = :i", i=row_id)
+    said = json.dumps(row["detail"], ensure_ascii=False)
+    assert "@" not in said and "\uFF20" not in said and "10.0" not in said
+    assert row["detail"]["old"].startswith("[address]")
+    assert row["detail"]["new"].keys() == {"by"}
+    assert row["detail"]["reason"].startswith("Refund for [address]")
+    assert row["detail"]["reason"].endswith(" today")
+
+
+@needs_db
+@pytest.mark.parametrize("action", ["key.issue", "discount.issue"])
+def test_a_purge_cleans_the_label_of_a_key_and_of_a_code(client, eng, action):
+    slug, org_id = _org(eng, status="deleted")
+    email, session = _person(eng, "admin")
+    row_id = _seed(eng, org_id, email, "staff", action=action, target_kind="org",
+                   target_id=org_id,
+                   detail={"prefix": "abc", "label": "Laptop of priya@corp (old)"})
+    _purge(client, session, slug)
+    [row] = _rows(eng, "id = :i", i=row_id)
+    assert row["detail"] == {"prefix": "abc", "label": "Laptop of [address] (old)"}
+
+
 @pytest.mark.parametrize(("given", "want"), [
     ("ask a.b+c@mail.example.co.in.", "ask [address]."),
     ("{'email': 'o'brien@example.com'}", "{'email': '[address]'}"),
-    ("actor=a@example.com;b@example.com", "actor=[address];[address]"),
     ("a@example.com/b@example.com", "[address]/[address]"),
     ('"john smith"@example.com left', "[address] left"),
+    ('<"john a/b smith"@corp>', "<[address]>"),
     ("प्रिया@उदाहरण.भारत है", "[address] है"),
     ("/operators/a@example.com", "/operators/[address]"),
-    ("a@example.com.b@example.com", "[address]@example.com"),
-    ("x" * 300_000 + "@", "x" * 300_000 + "@"),
+    ("/operators/leak@example.com/role", "/operators/[address]/role"),
+    ("/operators/leak@2024/role", "/operators/[address]/role"),
+    ("(priya@corp), then", "([address]), then"),
+    # The whole token goes, also when it joins two addresses or a field name.
+    ("actor=a@example.com;b@example.com", "[address]"),
+    ("a@example.com.b@example.com", "[address]"),
+    ("x" * 300_000 + "@", "[address]"),
+    ("hello@1.0.0 @ noon", "[address] @ noon"),
+    # The one exception, and the shapes beside it that go.
     ("vertex/claude@2024", "vertex/claude@2024"),
-    ("hello@1.0.0 @ noon", "hello@1.0.0 @ noon"),
+    ("use 'vertex/claude@2024', please", "use 'vertex/claude@2024', please"),
+    ("for/priya@corp", "for/[address]"),
+    ("for/priya@163.com", "for/[address]"),
+    ("for/a@10.0.0.1", "for/[address]"),
 ])
-def test_the_shape_of_an_address(given, want):
+def test_the_token_of_an_address_goes(given, want):
     assert without_addresses(given) == want
+
+
+@pytest.mark.parametrize("who", ODD_ADDRESSES)
+def test_each_odd_shape_goes_and_the_sentence_stays(who):
+    said = without_addresses(f"ask {who} today")
+    assert re.fullmatch(r"ask \[address\]\]? today", said), said
+
+
+@pytest.mark.parametrize("unit", ["a@", "a@a@a@", "a", " ", '"', '"a', '" "@', "a/", "a/a@1.", "\uFF20"])
+def test_a_long_text_takes_linear_time(unit):
+    """A refusal can quote a very long input, inside a request."""
+    text_ = (unit * 100_000)[:100_000]
+    best = 9.0
+    for _ in range(3):  # the best of three, so a busy machine does not count
+        start = time.perf_counter()
+        without_addresses(text_)
+        best = min(best, time.perf_counter() - start)
+    assert best < 0.1, f"{best:.3f} s"
 
 
 # ── Done-when 20: a refused role check has a name ──────────────────────────
@@ -461,6 +531,27 @@ def test_a_refusal_that_quotes_a_member_keeps_no_address(client, eng, pad):
     assert "@" not in json.dumps([row["target_id"], row["detail"]])
     assert row["detail"]["why"] == (
         f"[address] is not an active or invited member of {slug}; nothing was changed")
+
+
+@needs_db
+@pytest.mark.parametrize("who", ODD_ADDRESSES)
+def test_a_refusal_keeps_no_address_of_any_shape(client, eng, who):
+    """In `why`, which quotes the body, and in `path`, which quotes the URL."""
+    slug, _ = _org(eng)
+    _, session = _person(eng, "editor")
+    r = client.post("/registry/members/make-owner", headers=session,
+                    json={"org_slug": slug, "member_email": who})
+    assert r.status_code == 409, r.text
+    r = client.patch(f"/operators/{quote(who, safe='')}", headers=session,
+                     json={"role": "admin"})
+    assert r.status_code == 403, r.text
+    why, path = (row["detail"] for row in _rows(eng, "action = 'refused'"))
+    assert why["why"].startswith("[address]")
+    assert why["why"].endswith(f" is not an active or invited member of {slug}; "
+                               "nothing was changed")
+    assert path["path"].startswith("/operators/[address]")
+    said = json.dumps([why, path], ensure_ascii=False)
+    assert "@" not in said and "\uFF20" not in said and "10.0" not in said
 
 
 @needs_db

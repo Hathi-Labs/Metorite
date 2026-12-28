@@ -6738,7 +6738,7 @@ _AUDIT_TARGET_PURGE_SQL = (
 
 #: The top-level keys of ``detail`` whose value is free: the value before and
 #: after a change, and the words that a person typed.
-_AUDIT_FREE_KEYS: tuple[str, ...] = ("old", "new", "reason", "note", "why")
+_AUDIT_FREE_KEYS: tuple[str, ...] = ("old", "new", "reason", "note", "why", "label")
 
 
 def _scrubbed(value: Any) -> Any:

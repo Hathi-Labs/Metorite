@@ -73,28 +73,55 @@ _TARGET_ID_MAX = 512
 #: The word that stands where an address stood.
 ADDRESS_REMOVED = "[address]"
 
-#: The SHAPE of an address: a local part, ``@``, and a domain with a dot whose
-#: last label starts with a letter. So ``vertex/claude@2024`` and
-#: ``hello@1.0.0`` stay. The classes say what ENDS a part, because ``\w`` does
-#: not match the vowel signs of a Hindi address.
-_LOCAL = r"[^\s@<>\"'(),;:\[\]{}|/\\=]+"
-_LABEL = r"[^\s@<>\"'(),;:\[\]{}|/\\=.?&#!*`]+"
-_DOMAIN = rf"@(?:{_LABEL}\.)+(?=[^\W\d_]){_LABEL}"
-#: Each run of words is ONE possessive match, domain or not, so no character is
-#: read twice for each start. A search for the address only is quadratic, and
-#: the text of a refusal can quote a very long input.
-_ADDRESS = re.compile(
-    rf"(?:\"[^\"\n]+\"(?=@)|{_LOCAL}+(?:'{_LOCAL}+)*+)(?P<domain>{_DOMAIN})?"
+#: A TOKEN is a run with no space. A quoted name before the sign may hold one:
+#: ``"john smith"@example.com``. Each repeat is possessive, so the read is linear.
+#: U+FF20 is the full-width form of the sign.
+_TOKEN = re.compile(r'(?:"[^"\n]++"(?=[@\uFF20])|\S)++')
+_QUOTED_NAME = re.compile(r'"[^"\n]++"(?=[@\uFF20])')
+_AT = re.compile(r"[@\uFF20]")
+
+#: The signs that wrap a word. They stay, so the sentence stays readable.
+_WRAPPING = "\"'`\u201C\u201D\u2018\u2019<>()[]{},.;:!?"
+
+#: ⚠️ The ONE exception: a model name with a version, ``vertex/claude@2024``.
+#: Its name part holds a ``/`` and its version is a number of one to three
+#: parts. In practice no address looks like this. RFC 5321 does allow a ``/``
+#: before the ``@``, and a host can be a bare number. So ``x/priya@2024`` would
+#: stay. A version in words (``vertex/claude@latest``) goes, because
+#: ``x/priya@corp`` has the same shape.
+_MODEL = re.compile(
+    r"[A-Za-z0-9._:-]++(?:/[A-Za-z0-9._:-]++)++@[0-9]++(?:\.[0-9]++){0,2}+"
 )
+
+
+def _clean_part(part: str) -> str:
+    """*part*, or :data:`ADDRESS_REMOVED` between its wrapping signs."""
+    core = part.strip(_WRAPPING)
+    if not _AT.search(core) or not core.strip("@\uFF20"):
+        return part  # no sign, or the sign alone
+    start = part.index(core)
+    return part[:start] + ADDRESS_REMOVED + part[start + len(core):]
+
+
+def _clean_token(match: re.Match[str]) -> str:
+    token = match[0]
+    if not _AT.search(token) or _MODEL.fullmatch(token.strip(_WRAPPING)):
+        return token
+    token = _QUOTED_NAME.sub("name", token)  # its signs wrap no word
+    # A path has no space, so only the segment that holds the sign goes.
+    return "/".join(_clean_part(part) for part in token.split("/"))
 
 
 def without_addresses(value: str) -> str:
     """*value* with :data:`ADDRESS_REMOVED` in place of each address.
 
     The ONE rule for "is this an address" in the free text of a record. The
-    refusal record and the purge both use it.
+    refusal record and the purge both use it. ⚠️ It does not judge the shape:
+    each token with an ``@`` goes. ``member_email`` is a plain string, so
+    ``priya@corp`` and ``a@[10.0.0.1]`` are addresses here too. A harmless word
+    such as ``hello@1.0.0`` goes with them.
     """
-    return _ADDRESS.sub(lambda m: ADDRESS_REMOVED if m["domain"] else m[0], value)
+    return _TOKEN.sub(_clean_token, value) if _AT.search(value) else value
 
 
 @dataclass(frozen=True)
