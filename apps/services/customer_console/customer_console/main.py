@@ -59,6 +59,7 @@ import urllib.parse
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -1497,14 +1498,42 @@ def _outside_scope(mode: str, operator_id: str | None, what: str) -> bool:
     return stops
 
 
+#: What :func:`_find_org` found in this request, for the record of a refusal:
+#: ``{}`` until a name is read, then ``{"customer": <the id, or None>}``. A sync
+#: handler runs in a COPY of the context, so the value is one box that each side holds.
+_looked_up: ContextVar[dict[str, str | None] | None] = ContextVar("looked_up", default=None)
+
+
+class _LookedUp:
+    """Give each request its own box. Plain ASGI, so it changes no answer."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        token = _looked_up.set({})
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _looked_up.reset(token)
+
+
+app.add_middleware(_LookedUp)
+
+
 def _find_org(conn, slug: str, staff: StaffIdentity | None) -> str | None:
     """The customer of *slug*, or None. ⚠️ One outside the scope of the person and
     one that does not exist are the SAME answer, so nobody can try a name."""
     mode, operator_id = _scoped_staff(staff)
+    looked = _looked_up.get()
+    looked = {} if looked is None else looked
+    looked["customer"] = None
+    if mode == operators.SCOPE_ENFORCE and "\x00" in slug:
+        return None  # Postgres holds no such name. Else a 500, which leaves no record.
     row = store.organization_in_scope(conn, slug=slug, operator_id=operator_id)
     if row is None:
         return None
-    org_id = str(row["id"])
+    org_id = looked["customer"] = str(row["id"])
     if not row["in_scope"] and _outside_scope(mode, operator_id, org_id):
         return None
     return org_id
@@ -1649,19 +1678,24 @@ def _tier_lists(
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
-async def _named_customer(conn, request: Request) -> str | None:
-    """The customer that a refused act NAMED, for its record, or None.
+def _refused_customer(request: Request) -> tuple[str | None, dict[str, bool]]:
+    """The customer of a refused act for its record, and the mark of a row that no
+    name could change. Only while the flag is ``enforce``, because Activity changes.
 
-    Only while the flag is ``enforce``, because the answer of Activity changes. It
-    reads the one field ``org_slug`` of the body. FastAPI has read that body before.
+    🔴 It reads what :func:`_find_org` found, and never the body. So it costs no wait
+    and no query. The mark says that the refusal came BEFORE a name was read: by the
+    rank, by the scope class, or by a check of the body. Its row is the same for a
+    real name and a free one, so the person may read it (``store.acts_visible_sql``).
+    ⚠️ With no mark and no customer, the person typed a name that nobody has.
     """
-    if operators.customer_scope_mode() != operators.SCOPE_ENFORCE:
-        return None
-    try:
-        slug = (await request.json()).get("org_slug")
-    except Exception:  # no body, or no object
-        return None
-    return store.named_customer(conn, slug.strip()) if isinstance(slug, str) else None
+    looked = _looked_up.get()
+    if operators.customer_scope_mode() != operators.SCOPE_ENFORCE or looked is None:
+        return None, {}
+    if "customer" in looked:
+        return looked["customer"], {}
+    # These two read a slug with no `_find_org`, so nobody can promise it for them.
+    template = (request.method, operator_breakglass.route_template(request))
+    return None, {} if template in operator_roles.GLOBAL_WITH_A_SLUG else {"no_name_read": True}
 
 
 @app.exception_handler(HTTPException)
@@ -1706,10 +1740,11 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
         # staff at all. Either way this is not an operator action.
         if staff is not None:
             try:
+                org_id, mark = _refused_customer(request)
                 with get_engine().begin() as conn:
                     _audit(
                         conn,
-                        await _named_customer(conn, request),
+                        org_id,
                         "refused",
                         {
                             "method": request.method,
@@ -1718,7 +1753,10 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                             # Our sentence, which can QUOTE the caller's input.
                             # ⚠️ Clean it first and cut it second: half an
                             # address has no address shape.
-                            "why": without_addresses(str(exc.detail))[:500],
+                            # ⚠️ And no NUL, because a JSONB column refuses it, and
+                            # the record would be lost.
+                            "why": without_addresses(str(exc.detail).replace("\x00", "\ufffd"))[:500],
+                            **mark,
                         },
                         actor=staff.audit_actor,
                         target_kind="route",

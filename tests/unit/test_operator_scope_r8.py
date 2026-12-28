@@ -1125,33 +1125,145 @@ def test_a_refused_row_names_its_customer_only_with_enforce(client, eng, person,
     assert (row.organization_id and str(row.organization_id)) == (one.id if mode == "enforce" else None)
 
 
-def test_nobody_tries_a_name_and_then_reads_it_in_the_own_row(client, eng, person, org, enforce):
-    """🔴 The row of a customer that exists and of one that does not stay hidden, both.
-    One hidden row and one shown row is the answer that the prober wants."""
-    mine, other, nobody = org(), org(), f"co-{uuid.uuid4().hex[:10]}"
-    who = person("admin", mine)
-    before = _lists(client, who)
-    # Rows from the time before `enforce` name no customer. They stay hidden too.
+def _all_rows(client, who) -> list:
+    """Each row of Activity, page by page, without its id and its time. A page of 2,
+    so a hidden row in between would move a page border or a cursor."""
+    out, cursor = [], None
+    while True:
+        page = client.get("/activity", headers=_auth(who),
+                          params={"limit": 2, **({"cursor": cursor} if cursor else {})}).json()
+        out.append([(r["actor"], r["action"], r["org_slug"], r["org_name"], json.dumps(r["detail"]))
+                    for r in page["activity"]])
+        cursor = page["next_cursor"]
+        if cursor is None:
+            return [*out, client.get("/activity/actions", headers=_auth(who)).json()]
+
+
+def _every_write() -> list[tuple[str, str]]:
+    from customer_console.operator_roles import MATRIX
+
+    # The sign-out takes no body and refuses nobody, and it ends the session.
+    return [k for k in MATRIX if k[0] != "GET" and k != ("DELETE", "/operators/session")]
+
+
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+@pytest.mark.parametrize("key", _every_write(), ids=lambda k: f"{k[0]} {k[1]}")
+def test_a_refused_row_never_says_which_names_are_real(client, eng, person, org, enforce, monkeypatch, key, role):
+    """🔴 Each write route, refused by the rank, the scope class, the scope or the body.
+    A real customer outside and a free name leave the same Activity for that person."""
+    monkeypatch.setenv(SUPER, "1")
+    other, free = org(), f"co-{uuid.uuid4().hex[:10]}"
+    said = []
+    for name in (other.slug, free):
+        # Two people with the same history, so each one reads the row of one name only.
+        who = person(role, org())
+        before = _all_rows(client, who)
+        codes = []
+        for body in ({}, {"slug": name, "org_slugs": [name], "name": "N", "owner_email": _WHO,
+                          "deployment_label": "box", "customer_scope": "assigned", "named_usage": True},
+                     PROBES[key](name)["json"] if key in PROBES else {},
+                     {"actor_email": _WHO, "member_email": _WHO, "plan_slug": "projects", "confirm": "no"}):
+            path = key[1].replace("{provider_id}", "openai").replace("{operator_id}", who.id)
+            codes.append(client.request(key[0], path, headers=who.auth, json={**body, "org_slug": name}).status_code)
+        assert 500 not in codes
+        text_ = json.dumps([before, _all_rows(client, who), codes])
+        said.append(text_.replace(name, "<name>").replace(who.email, "<me>").replace(who.id, "<id>"))
+    assert said[0] == said[1]
+    assert other.slug not in said[0]
+
+
+def test_the_rows_of_the_time_before_enforce_stay_hidden(client, eng, person, org, enforce):
+    who, other = person("admin", org()), org()
+    before = _all_rows(client, who)
     with eng.begin() as conn:
-        for target in ("POST /keys", None):
+        for target in ("POST /keys", "POST /catalog/feed/sync", None):
             conn.execute(text("INSERT INTO control_audit (actor, actor_kind, action, target_kind, target_id, detail) "
                               "VALUES (:a, 'staff', 'refused', 'route', :t, CAST(:d AS jsonb))"),
                          {"a": who.email, "t": target, "d": json.dumps({"why": f"no organization {other.slug!r}"})})
-    for slug in (other.slug, nobody, f" {other.slug} "):
-        for path, more in (("/keys", {"label": "x"}), ("/orgs/provision", {
-                "name": "N", "owner_email": _WHO, "deployment_label": "box"})):
-            field = "slug" if path == "/orgs/provision" else "org_slug"
-            assert client.post(path, headers=who.auth, json={field: slug, **more}).status_code in {403, 404}
-    assert _lists(client, who) == before
-    # A refusal at the own customer, and one at a route that takes no customer, are shown.
-    assert client.post("/orgs/lifecycle", headers=who.auth, json={
-        "org_slug": mine.slug, "target": "deleted", "reason": "x"}).status_code == 409
-    assert client.post("/catalog/feed/sync", headers=who.auth).status_code == 403
-    rows = client.get("/activity", headers=who.auth).json()["activity"]
-    assert [(r["org_slug"], r["detail"]["path"]) for r in rows] == [
-        (None, "/catalog/feed/sync"), (mine.slug, "/orgs/lifecycle")]
-    wide = client.get("/activity", headers=person("viewer").auth, params={"org_slug": other.slug}).json()
-    assert {r["action"] for r in wide["activity"]} == {"refused"}
+    assert _all_rows(client, who) == before
+
+
+def test_which_own_refused_rows_a_person_reads(client, eng, person, org, enforce):
+    mine, other = org(), org()
+    who, viewer = person("admin", mine), person("viewer", mine)
+    post = lambda p, path, **b: client.post(path, headers=p.auth, json=b).status_code  # noqa: E731
+    assert post(who, "/orgs/lifecycle", org_slug=mine.slug, target="deleted", reason="x") == 409
+    assert post(who, "/catalog/feed/sync", org_slug=other.slug) == 403
+    assert post(who, "/keys", org_slug=other.slug, label="x") == 404
+    assert post(viewer, "/keys", org_slug=other.slug, label="x") == 403
+    rows = lambda p, **q: [(r["org_slug"], r["detail"]["path"]) for r in  # noqa: E731
+                           client.get("/activity", headers=p.auth, params=q).json()["activity"]]
+    # The own customer, whoever acted. The refusal by the class and the one by the rank
+    # came before a name was read, so each one is an own act with no customer.
+    assert rows(who) == [(None, "/catalog/feed/sync"), (mine.slug, "/orgs/lifecycle")]
+    assert rows(viewer) == [(None, "/keys"), (mine.slug, "/orgs/lifecycle")]
+    # A person with all customers reads who tried the real one.
+    assert rows(person("viewer"), org_slug=other.slug) == [(other.slug, "/keys")]
+
+
+@pytest.mark.parametrize("bad", ["\x00", "a\x00b", "\ud800"], ids=["nul", "nul-inside", "surrogate"])
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+def test_a_name_that_postgres_cannot_hold_still_leaves_one_row(client, eng, person, org, monkeypatch, mode, bad):
+    monkeypatch.setenv(FLAG, mode)
+    who = person("viewer", org())
+    body = json.dumps({"org_slug": bad, "label": "x"})
+    for n, path in enumerate(("/keys", "/catalog/feed/sync"), start=1):
+        r = client.post(path, headers={**who.auth, "Content-Type": "application/json"}, content=body)
+        assert r.status_code == 403
+        assert len(_rows(eng, "refused")) == n
+    if mode == "enforce" and "\x00" in bad:
+        # The act reaches the lookup. It is a name that nobody has.
+        r = client.post("/keys", headers={**person("admin", org()).auth, "Content-Type": "application/json"},
+                        content=body)
+        assert r.status_code == 404 and len(_rows(eng, "refused")) == 3
+
+
+def test_a_refused_call_with_an_unfinished_body_stops_nobody(client, eng, person, org, enforce):
+    """🔴 The writer of the record never waits for the client with a connection held."""
+    import socket
+    import threading
+
+    import httpx
+    import uvicorn
+    from customer_console.main import app
+
+    who = person("viewer", org())
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    open_ = []
+    try:
+        deadline = time.monotonic() + HANG_S
+        while not server.started:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        for _ in range(16):
+            s = socket.create_connection(("127.0.0.1", port))
+            s.sendall((f"POST /catalog/feed/sync HTTP/1.1\r\nHost: x\r\nAuthorization: {who.auth['Authorization']}"
+                       "\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{").encode())
+            open_.append(s)
+        time.sleep(0.5)
+        other = person("viewer")
+        begin = time.monotonic()
+        r = httpx.get(f"http://127.0.0.1:{port}/orgs", headers=other.auth, timeout=HANG_S)
+        assert r.status_code == 200 and time.monotonic() - begin < 1
+    finally:
+        for s in open_:
+            s.close()
+        server.should_exit = True
+        thread.join(HANG_S)
+
+
+def test_the_purge_of_a_customer_outside_finds_nothing(client, eng, person, org, enforce):
+    """The console app looks in ``GET /orgs`` first, and deletes the tenant before it
+    calls ``POST /orgs/purge``. So the list must not hold the customer."""
+    mine, other = org("deleted"), org("deleted")
+    who = person("admin", mine)
+    assert [o["slug"] for o in client.get("/orgs", headers=who.auth).json()["organizations"]] == [mine.slug]
+    before = _tables(eng)
+    r = client.post("/orgs/purge", headers=who.auth, json={"org_slug": other.slug, "confirm": other.slug})
+    assert r.status_code == 404 and _tables(eng) == before
 
 
 @pytest.mark.parametrize("mode", ["", "off", "report"])

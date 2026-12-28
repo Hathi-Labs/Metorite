@@ -325,20 +325,51 @@ def test_each_statement_of_a_list_takes_the_filter():
     assert seen == 12
 
 
-def test_the_filter_refuses_a_column_with_no_table():
-    """A bare ``organization_id`` is the one of the link table, so each row passes."""
+#: A statement or a call of a list in ``store`` with no filter, and why.
+NO_FILTER_NEEDED = {
+    ("cross_org_summary", "seat_grid_plans"): "the plans of our catalog",
+}
+
+
+def _unfiltered(source: str) -> set[tuple[str, str]]:
+    """Each ``text(...)`` and each call with ``conn`` that lacks the filter, in each
+    function of *source* that takes ``held_by``."""
+    out = set()
+    filters = {"customers_held_sql", "acts_visible_sql"}
+    for fn in ast.parse(source).body:
+        if not isinstance(fn, ast.FunctionDef) or "held_by" not in {a.arg for a in fn.args.args + fn.args.kwonlyargs}:
+            continue
+        for call in _calls(fn):
+            if call.func.id == "text":
+                given = [c for c in _calls(call) if c.func.id in filters]
+                if not given or any(ast.unparse(c.args[1]) != "held_by" for c in given):
+                    out.add((fn.name, f"statement {ast.unparse(call.args[0])[:60]}"))
+            elif call.args and ast.unparse(call.args[0]) == "conn":
+                if not any(k.arg == "held_by" and ast.unparse(k.value) == "held_by" for k in call.keywords):
+                    out.add((fn.name, call.func.id))
+    return out
+
+
+def test_each_statement_of_the_store_with_held_by_has_the_filter():
     from customer_console import store
 
-    for held_by in ("x", None):
-        with pytest.raises(ValueError):
-            store.customers_held_sql("organization_id", held_by)
-    assert store.customers_held_sql("o.id", None) == "TRUE"
-    assert "held_link.organization_id = o.id" in store.customers_held_sql("o.id", "x")
+    assert _unfiltered(pathlib.Path(store.__file__).read_text(encoding="utf-8")) == set(NO_FILTER_NEEDED)
 
 
-def test_the_refused_rows_that_an_assigned_person_reads_are_of_routes_with_no_customer():
-    shown = set(operator_roles.routes_that_name_no_customer())
-    assert {f"{m} {p}" for m, p in MATRIX if not _names_a_customer(_ROUTES[(m, p)])} == shown
+def test_the_scan_sees_a_statement_with_no_filter():
+    source = """
+def a(conn, *, held_by=None):
+    conn.execute(text(f"SELECT 1 FROM x WHERE {customers_held_sql('x.o', held_by)}"))
+    conn.execute(text("SELECT count(*) FROM x"))
+    conn.execute(text(f"SELECT 2 FROM x WHERE {customers_held_sql('x.o', None)}"))
+    more(conn)
+    more(conn, held_by=held_by)
+def b(conn):
+    conn.execute(text("SELECT 3"))
+"""
+    assert {name for _, name in _unfiltered(source)} == {
+        "statement 'SELECT count(*) FROM x'",
+        'statement f"SELECT 2 FROM x WHERE {customers_held_sql(\'x.o\', None)}"', "more"}
 
 
 def test_a_route_with_no_class_is_refused_and_not_let_in():

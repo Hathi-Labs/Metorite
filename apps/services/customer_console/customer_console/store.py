@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from customer_console import operator_roles, usage_keys
+from customer_console import usage_keys
 from customer_console.credits import (
     LEDGER_REASON_ADJUSTMENT,
     LEDGER_REASON_DISCOUNT_REDEMPTION,
@@ -5358,11 +5358,16 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 
 
 def _link_sql(person: str, customer: str) -> str:
-    """Is the customer given to the person? ⚠️ The alias is long on purpose. A short
-    one can hide the alias of the caller, and the test is then true for each row."""
+    """Is the customer given to the person?
+
+    ⚠️ *customer* stays OUTSIDE the sub-select. Inside it, a bare ``organization_id``
+    is the column of the link table, and the test is then true for each row. This form
+    also reads the links one time: with 300,000 hidden rows of ``control_audit``,
+    30 ms against 150 ms for ``EXISTS``.
+    """
     return (
-        "EXISTS (SELECT 1 FROM operator_customer held_link "
-        f"WHERE held_link.operator_id = {person} AND held_link.organization_id = {customer})"
+        f"{customer} = ANY(ARRAY(SELECT held_link.organization_id "
+        f"FROM operator_customer held_link WHERE held_link.operator_id = {person}))"
     )
 
 
@@ -5376,15 +5381,10 @@ def customers_held_sql(customer: str, held_by: str | None) -> str:
 
     *customer* is the column with the id of the customer. A NULL there is no customer
     of anybody. None for *held_by* means that no filter binds. Bind ``:held_by``.
-    ⚠️ Give the column WITH the name or the alias of its table.
 
     ⚠️ Put it in EACH statement of a list, also in the one that counts. Never filter
     in Python: a page, a count or an order that saw the other rows gives them away.
     """
-    # 🔴 With a bare name, Postgres takes the column of `operator_customer`, and the
-    # filter is then true for each row of each customer.
-    if "." not in customer:
-        raise ValueError(f"name the table of {customer!r}, or the filter keeps each row")
     return "TRUE" if held_by is None else _link_sql("CAST(:held_by AS UUID)", customer)
 
 
@@ -5398,9 +5398,9 @@ def acts_visible_sql(row: str, held_by: str | None) -> str:
     A row of an own customer, whoever acted. Or the OWN act that names no customer.
     Each other row is hidden, also an own act on a customer outside the scope.
 
-    ⚠️ A refused row with no customer is shown only for a route that takes none. At
-    the other routes the person typed a name. The row of a real customer is hidden, so
-    a row for a free name says which names are real.
+    ⚠️ The own refused row is shown only with the mark ``no_name_read``
+    (``main._refused_customer``). With no mark the person typed a name. The row of a
+    real customer is hidden, so a row for a free name would say which names are real.
     """
     if held_by is None:
         return "TRUE"
@@ -5410,7 +5410,7 @@ def acts_visible_sql(row: str, held_by: str | None) -> str:
         f"AND {row}.actor = (SELECT me.email FROM operator me WHERE me.id = CAST(:held_by AS UUID)) "
         f"AND COALESCE({row}.actor_kind, 'staff') = 'staff' "
         f"AND {row}.action <> ALL(:hold_customers) "
-        f"AND ({row}.action <> 'refused' OR {row}.target_id = ANY(:no_customer))))"
+        f"AND ({row}.action <> 'refused' OR {row}.detail->>'no_name_read' = 'true')))"
     )
 
 
@@ -5421,20 +5421,7 @@ def acts_visible_params(held_by: str | None) -> dict[str, Any]:
     return {
         "held_by": held_by,
         "hold_customers": list(_ACTS_THAT_HOLD_CUSTOMERS),
-        "no_customer": operator_roles.routes_that_name_no_customer(),
     }
-
-
-def named_customer(conn: Connection, slug: str) -> str | None:
-    """The id of the customer that a REFUSED act named, for its record only.
-
-    🔴 It asks no scope, so its answer never goes to the caller. A route finds its
-    customer through ``main._org_id``.
-    """
-    row = conn.execute(
-        text("SELECT id FROM organization WHERE slug = :slug"), {"slug": slug}
-    ).first()
-    return None if row is None else str(row[0])
 
 
 def organization_in_scope(

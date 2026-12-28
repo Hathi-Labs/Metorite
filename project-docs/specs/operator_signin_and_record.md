@@ -1127,19 +1127,32 @@ A screen that hides a customer is not a control. The server does each check.
   comes from a row that the person reads.
 - The answer has the field `scope` with the word `assigned`. The field is absent for
   each other person, so no answer of today changes.
-- Give the column with the name of its table. With a bare name the filter is true for
-  each row, so the helper raises.
+- The column stays outside the sub-select of the filter. Inside it, a bare name is the
+  column of the link table, and the filter is then true for each row.
 - A new list of acts uses `store.acts_visible_sql`, which holds the rule of Activity.
 
 **A refused row gets its customer, and a prober does not read it.** While the flag is
-`enforce`, the writer sets the customer that the act named (`main._named_customer`).
-Activity shows that row only to a person whose scope holds the customer. In `off` and
-in `report` the row names no customer, as before.
+`enforce`, the writer sets the customer that `main._find_org` found for the act, also a
+customer outside the scope. Activity shows that row only to a person whose scope holds
+the customer. In `off` and in `report` the row names no customer, as before.
 
-🔴 **A refused row with no customer stays hidden** from a person with `assigned`, when
-its route takes a customer. The person typed a name that nobody has. The row of a real
-customer is hidden too. If only one of the two was hidden, the prober would know which
-names are real. The own refused row at a route that takes no customer is shown.
+🔴 **The writer never reads the body.** It takes the customer from a box of the request
+(`main._refused_customer`). A read of the body told the prober which names are real.
+It also lost a record, and it held a connection while the client was slow.
+
+**One rule for a real name and a free name.** The table says who reads the
+row of a refused act:
+
+| The refusal | The row holds | The person | A person with all customers |
+|---|---|---|---|
+| The rank, the scope class, or a check before the lookup | No customer, and the mark `no_name_read` | Reads it, as an own act | Reads it |
+| A real customer outside the scope | That customer | Does not read it | Reads it, with the customer |
+| A free name | No customer, and no mark | Does not read it | Reads it, with no customer |
+| An own customer, refused later | That customer | Reads it | Reads it |
+
+A row from before `enforce` has no mark, so it stays hidden. `POST /orgs/provision` and
+`PATCH /operators/{operator_id}/scope` read a slug with no `_find_org`. Their refused rows
+get no mark, so they stay hidden for each name.
 
 The own record `operator.scope` stays hidden as well. It holds the ids of customers.
 

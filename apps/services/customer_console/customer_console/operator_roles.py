@@ -41,7 +41,6 @@ __all__ = [
     "check_route",
     "credit_elevation",
     "rank",
-    "routes_that_name_no_customer",
     "rule_for",
     "scope_class",
 ]
@@ -406,16 +405,6 @@ def scope_class(method: str, path: str) -> str:
     """The scope class of a route. A route with no row is ``global``, the closed one."""
     rule = rule_for(method, path)
     return rule.scope if rule else GLOBAL
-
-
-def routes_that_name_no_customer() -> list[str]:
-    """``METHOD template`` of each route that takes no customer. It is the target of a
-    refused row. A route with no row here can take one, so it is not in the list."""
-    return sorted(
-        f"{method} {path}"
-        for (method, path), rule in MATRIX.items()
-        if rule.scope != CUSTOMER and (method, path) not in GLOBAL_WITH_A_SLUG
-    )
 
 
 def credit_elevation(env: dict[str, str] | None = None) -> Decimal:
