@@ -245,6 +245,41 @@ async def test_a_mem0_search_runs_on_the_loop_that_owns_the_database_pool(
     assert loops and set(loops) == {asyncio.get_running_loop()}
 
 
+async def test_a_delete_of_mem0_may_embed_too(memory, monkeypatch, org_key_box):
+    """Mem0 embeds the name of an entity in a delete, and it hides a refusal."""
+    from acb_llm import routed
+
+    async def vectors(texts, *, timeout):
+        return [[0.1] * routed.EMBED_DIMS for _ in texts]
+
+    monkeypatch.setattr(routed, "embed_on_router", vectors)
+    client, embedded = memory._get_client(), []
+
+    def delete(memory_id):
+        embedded.append(len(client.embedding_model.embed("Priya", "update")))
+
+    pages = [{"results": [{"id": "m1"}]}, {"results": []}]
+    monkeypatch.setattr(client, "delete", delete)
+    monkeypatch.setattr(client, "get_all", lambda **_: pages.pop(0))
+    await memory.delete("m0")
+    assert await memory.delete_scope("org:x") == 1
+    assert embedded == [routed.EMBED_DIMS] * 2
+
+
+async def test_many_waiting_threads_leave_the_default_pool_free(monkeypatch):
+    """The loop looks up a host name on the default pool while the threads wait."""
+    from acb_llm import routed
+
+    async def with_a_lookup(texts, *, timeout):
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 5)
+        return [[0.1] for _ in texts]
+
+    monkeypatch.setattr(routed, "embed_on_router", with_a_lookup)
+    done = await asyncio.wait_for(asyncio.gather(*(
+        routed.in_thread(lambda: routed.embed_on_router_sync(["a"])) for _ in range(80))), 20)
+    assert len(done) == 80
+
+
 async def test_the_sync_embedding_refuses_a_loop_and_an_unknown_thread():
     from acb_llm import routed
 

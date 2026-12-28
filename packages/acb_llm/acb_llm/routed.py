@@ -43,7 +43,8 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator, Callable
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from typing import Any
 
@@ -608,13 +609,17 @@ _HOME_LOOP: ContextVar[asyncio.AbstractEventLoop | None] = ContextVar(
     "acb_llm_home_loop", default=None)
 
 
+#: Each of these threads waits on the loop, and the loop looks up a host name on
+#: the default pool. In one pool, enough waiting threads would stop the lookup.
+_BLOCKING = ThreadPoolExecutor(max_workers=32, thread_name_prefix="embed-sync")
+
+
 async def in_thread[T](work: Callable[[], T]) -> T:
     """``asyncio.to_thread`` for sync code that calls :func:`embed_on_router_sync`."""
-    token = _HOME_LOOP.set(asyncio.get_running_loop())
-    try:
-        return await asyncio.to_thread(work)
-    finally:
-        _HOME_LOOP.reset(token)
+    home = asyncio.get_running_loop()
+    context = copy_context()
+    context.run(_HOME_LOOP.set, home)
+    return await home.run_in_executor(_BLOCKING, context.run, work)
 
 
 def embed_on_router_sync(

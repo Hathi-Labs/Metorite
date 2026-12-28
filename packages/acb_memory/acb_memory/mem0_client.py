@@ -150,7 +150,7 @@ class MemoryClient:
     """Thin wrapper around the mem0ai MemoryClient with lazy initialisation.
 
     Thread-safe: the underlying MemoryClient is synchronous and the public
-    API is fully async (wrapped in asyncio.to_thread).
+    API is fully async (wrapped in a thread).
     """
 
     def __init__(self) -> None:
@@ -363,7 +363,10 @@ class MemoryClient:
         if client is None:
             return
         try:
-            await asyncio.to_thread(client.delete, memory_id=memory_id)
+            from acb_llm.routed import in_thread
+
+            # Mem0 embeds in a delete too, to find the rows that name the memory.
+            await in_thread(lambda: client.delete(memory_id=memory_id))
         except Exception as exc:  # noqa: BLE001
             _log.debug("mem0.delete_error", error=str(exc)[:100])
 
@@ -435,7 +438,9 @@ class MemoryClient:
                 f"mem0 delete_scope read {DELETE_SCOPE_MAX_PAGES} pages and the scope "
                 "is not empty")
 
-        return await asyncio.to_thread(_sync)
+        from acb_llm.routed import in_thread
+
+        return await in_thread(_sync)
 
 
 @lru_cache(maxsize=1)
