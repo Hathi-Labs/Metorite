@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
@@ -202,7 +203,7 @@ async def claim(rule: dict[str, Any], message_id: str, *, job: bool) -> str | No
 
 #: The words of an error after which the server may have done the act.
 _UNSURE = re.compile(
-    r"\b50[0234]\b|did not answer|time[d -]*out|redirect|disconnect|reset|closed|incomplete|protocol|read ?error", re.I)
+    r"\b50[0234]\b|did not answer\.|broken pipe|socket error|time[d -]*out|redirect|disconnect|reset|closed|incomplete|protocol|read ?error", re.I)
 
 
 def _surely_not(error: dict[str, Any]) -> bool:
@@ -222,6 +223,15 @@ def may_have_run(taken: list[str], errors: list[dict[str, Any]]) -> bool:
     """True when an act ran, or when nobody knows. The status APPLIED does not
     say it: a run with no act and no error reads APPLIED too."""
     return bool(taken) or not all(_surely_not(e) for e in errors)
+
+
+def last_step(rule_id: str, message_id: str, held: str, *,
+              ran: bool, left_out: bool) -> Any:
+    """The step that ends the claim *held*, for after the audit row. None when
+    another run holds the act (*left_out*), because that run ends the claim."""
+    if ran:
+        return partial(done, rule_id=rule_id, message_id=message_id)
+    return None if left_out else partial(free, rule_id=rule_id, held=held)
 
 
 async def done(db: Any, rule_id: str, message_id: str) -> None:

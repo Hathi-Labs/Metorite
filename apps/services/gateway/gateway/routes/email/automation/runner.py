@@ -1516,7 +1516,7 @@ async def _apply_and_log_match(
             "reason": _suppressed_reason(match["suppressed"])}))
         return None
     pin: SenderPin | None = None
-    give_up: Any = None  # the free of a one-time rule, after the audit row
+    last: Any = None  # the end of the claim of a one-time rule, after the audit row
     action_errors: list[dict[str, str]] = []
     gone_reason: str | None = None
     # 🔴 WS-17 EM-G11c2 (§12.3.13.7, G5): a rule with `automated=false`
@@ -1581,12 +1581,11 @@ async def _apply_and_log_match(
         # ride along in action_errors.
         status, gone_reason = run_status(actions_taken, action_errors)
         if held:
-            if rule_once.may_have_run(actions_taken, action_errors) or (
-                    run is not None and str(rule["id"]) in run.stopped):
-                await mail.at_end(partial(rule_once.done, rule_id=str(rule["id"]),
-                                          message_id=str(r.id)))
-            elif not (run is not None and run.left_out):
-                give_up = partial(rule_once.free, rule_id=str(rule["id"]), held=held)
+            last = rule_once.last_step(
+                str(rule["id"]), str(r.id), held,
+                ran=rule_once.may_have_run(actions_taken, action_errors) or (
+                    run is not None and str(rule["id"]) in run.stopped),
+                left_out=run is not None and bool(run.left_out))
         # inbox-zero parity: when the AI (not a static/learned-pattern rule)
         # picks a rule, cache the sender→rule as a learned FROM pattern so future
         # mail from that sender short-circuits the LLM. Consistency-gated like
@@ -1646,8 +1645,8 @@ async def _apply_and_log_match(
         automated=not proposal)
     mark = run.marks.get(str(rule["id"])) if run is not None else None
     await mail.at_end(lambda own: log_execution(own, row, mark))
-    if give_up:
-        await mail.at_end(give_up)
+    if last:
+        await mail.at_end(last)
     return pin
 
 
