@@ -128,10 +128,39 @@ export function verbsForTask(task: string, model = ""): Verb[] {
   return matched.length > 0 ? matched : fit;
 }
 
-/** The verb to keep when the job or the model changes. The current one if it
- *  still fits, or the first one that does. */
-export function verbAfterTaskChange(current: string, task: string, model = ""): string {
+/** What a person reads for each verb. The verb itself stays off the screen. */
+export const VERB_LABEL: Record<Verb, string> = {
+  acompletion: "Chat",
+  aembedding: "Search index",
+  atranscription: "Speech to text",
+  aspeech: "Text to speech",
+  aimage_generation: "Images",
+  native_typesafe: "TypeSafe",
+  native_aimlapi: "AI/ML API",
+  native_sarvam: "Sarvam",
+  native_assemblyai: "AssemblyAI",
+  native_gemini: "Gemini",
+  native_gemini_decisions: "Gemini Decisions",
+};
+
+const USUAL: Record<string, Verb> = {
+  chat: "acompletion",
+  vision: "acompletion",
+  embed: "aembedding",
+  transcribe: "atranscription",
+  speak: "aspeech",
+  image: "aimage_generation",
+};
+
+/** The verb that a form opens on for this job and this model. A native verb of
+ *  the vendor wins, because the usual one cannot call it. The old form kept
+ *  the chat verb for a voice job, and only the first real call showed it. */
+export function usualVerb(task: string, model = ""): Verb {
   const offered = verbsForTask(task, model);
-  if (offered.includes(current as Verb)) return current;
-  return offered[0] ?? current;
+  const usual = USUAL[task];
+  return usual && offered.includes(usual) ? usual : offered[0];
 }
+
+/** The jobs whose answer can arrive in parts. The Console's `STREAMABLE_TASKS`:
+ *  `feed.test.ts` reads both. */
+export const STREAMS: readonly string[] = ["chat", "speak"];

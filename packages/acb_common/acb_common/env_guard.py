@@ -187,6 +187,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # moves what the chat can do and spends model tokens, so only the owner
     # writes it (work_plan.md §6 D4). The `TOOL_` prefix covers it too.
     "TOOL_SEARCH_ORGS",
+    # Task 6959: TRIAL_NOTICE_HIDDEN hides the free-trial notice of the
+    # workbench for every company of the box, so only the deploy sets it.
+    "TRIAL_NOTICE_HIDDEN",
     # STL-1 (D244): the orgs whose chat loads packs with no count of packs and
     # a guard of 128 tools. It moves what the chat can do and spends model
     # tokens, so only the owner writes it (work_plan.md §6 D4).

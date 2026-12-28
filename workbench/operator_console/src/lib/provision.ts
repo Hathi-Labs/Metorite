@@ -15,8 +15,6 @@
 //
 // ⚠️ Pure, and safe for a client file to import. It holds no credential.
 
-import type { MemberRow } from "./format";
-import { isSeated } from "./format";
 import { operatorRank } from "./memberRemove";
 import { slugProblem } from "./slug";
 import type { Whoami } from "./whoami";
@@ -200,35 +198,4 @@ function parse(text: string): unknown {
   } catch {
     return null;
   }
-}
-
-// ── Who joined, and who waits (SGN-8, read-only) ────────────────────────────
-
-export type WaitingRow = { email: string; why: string };
-export type JoinSplit = { joined: string[]; waiting: WaitingRow[] };
-
-/**
- * Split the roster of the billing registry into who joined and who waits.
- *
- * Joined: an `active` person with a seat. Waits: an `invited` person, or an
- * `active` one with no seat. A `removed` or `suspended` person is in neither
- * list, because no step of theirs is open. An unknown status is left out too.
- *
- * ⚠️ The registry marks an OWNER active at the create, before the first
- * sign-in. It can also keep a person `invited` after a sign-in, because on Aroh
- * no sign-in writes the registry. So the label never says "not signed in", and
- * the panel says both facts.
- */
-export function joinSplit(members: MemberRow[]): JoinSplit {
-  const joined: string[] = [];
-  const waiting: WaitingRow[] = [];
-  for (const m of members) {
-    if (m.status === "invited") {
-      waiting.push({ email: m.email, why: "Invited" });
-    } else if (m.status === "active") {
-      if (isSeated(m)) joined.push(m.email);
-      else waiting.push({ email: m.email, why: "Member with no seat" });
-    }
-  }
-  return { joined, waiting };
 }

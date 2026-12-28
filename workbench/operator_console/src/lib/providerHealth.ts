@@ -135,38 +135,6 @@ export function healthLabel(status: VendorHealthStatus, machineIdentity = false)
   return LABEL[status] ?? LABEL.unknown;
 }
 
-/** The balance, in the vendor's own currency. Nothing is converted. */
-export function describeBalance(row: VendorHealth): string {
-  if (row.balance === null) {
-    return row.balanceExposed ? "not read yet" : "not exposed";
-  }
-  const n = Number(row.balance);
-  const shown = Number.isFinite(n)
-    ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })
-    : row.balance;
-  return row.currency ? `${shown} ${row.currency}` : shown;
-}
-
-export function describeDaysLeft(row: VendorHealth): string {
-  if (row.daysLeft === null) return "—";
-  const n = Number(row.daysLeft);
-  if (!Number.isFinite(n)) return "—";
-  return n === 1 ? "about 1 day" : `about ${n} days`;
-}
-
-export function describeRefusals(row: VendorHealth): string {
-  if (row.refusals24h === 0 && row.serverErrors24h === 0) return "none in 24 h";
-  const parts: string[] = [];
-  if (row.refusals24h > 0) {
-    parts.push(
-      `${row.refusals24h} refused` +
-        (row.lastRefusalStatus !== null ? ` (last ${row.lastRefusalStatus})` : ""),
-    );
-  }
-  if (row.serverErrors24h > 0) parts.push(`${row.serverErrors24h} vendor errors`);
-  return `${parts.join(", ")} in 24 h`;
-}
-
 export type HealthAlert = {
   tone: "danger" | "warn";
   /** Names the cause: top up, fix the key, or slow down. */
@@ -270,18 +238,17 @@ export function healthAlert(rows: VendorHealth[]): HealthAlert | null {
   };
 }
 
-/** The banner's class. `globals.css` defines `.banner.danger` and
- * `.banner.warn`, and `.banner` alone already draws the warning look. The
- * warning class is named anyway, so the tone is stated and never implied. */
-export function alertBannerClass(alert: HealthAlert): string {
-  return alert.tone === "danger" ? "banner danger" : "banner warn";
-}
-
-export function alertHeadline(alert: HealthAlert): string {
-  return alert.headline;
-}
-
 function joinNames(n: string[]): string {
   if (n.length <= 1) return n.join("");
   return `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
+}
+
+/** The mark on the AI entry, on its Models tab and on a vendor row: how many
+ *  vendors need a person now. Null draws nothing. */
+export type FaultMark = { count: number; tone: "danger" | "warn"; tip: string };
+
+export function faultMark(rows: VendorHealth[]): FaultMark | null {
+  const a = healthAlert(rows);
+  if (!a) return null;
+  return { count: a.providers.length, tone: a.tone, tip: `${joinNames(a.providers)}: ${a.headline}` };
 }
