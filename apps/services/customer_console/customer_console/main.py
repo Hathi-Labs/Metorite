@@ -62,12 +62,13 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal, NoReturn
 from zoneinfo import ZoneInfo
 
 import acb_schema_budget as schema_budget
 import anyio
+from acb_common.url_mask import mask_server_url
 from fastapi import (
     FastAPI,
     File,
@@ -109,7 +110,7 @@ from customer_console import (
     vertex_identity,
 )
 from customer_console import router as router_mod
-from customer_console.audit import Actor, without_addresses
+from customer_console.audit import Actor, changes, without_addresses
 from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
     BillingPurchaseCaller,
@@ -888,6 +889,9 @@ class ManualActivationRequest(BaseModel):
     #: The operator's free-text note — e.g. the bank-transfer reference. Recorded
     #: in the audit detail and, when credits are added, as the ledger ``ref``.
     reference: str | None = None
+    #: The operator's words on why, for the record only. The ``reason`` of the
+    #: record is a code (``manual``), so typed words never go there.
+    note: str | None = Field(default=None, max_length=2000)
 
     #: A value-moving write: an unknown field is a caller mistake, refused rather
     #: than silently ignored (as ``CreateOrderRequest``/``IssueDiscountRequest``).
@@ -3215,12 +3219,13 @@ def sync_vendor_feed(staff: Operator) -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        before = feed.prices(conn)
         counts = feed.sync(conn, rows, source, started)
         _audit(
             conn,
             None,
             "catalog.feed_sync",
-            {"source": source, **counts},
+            {"source": source, **counts, **feed.price_changes(before, feed.prices(conn))},
             actor=staff.audit_actor,
             target_kind="feed",
             target_id=source,
@@ -3271,21 +3276,30 @@ def _write_capability(
     refusal = catalog_health.pair_refusal(model, task, verb)
     if refusal is not None:
         raise catalog.CatalogRefused(refusal.sentence(model))
-    conn.execute(
+    # `FOR UPDATE`, so the old value in the record is the one this write replaces.
+    old = conn.execute(
+        text(
+            "SELECT invocation, streams FROM model_capability "
+            "WHERE model = :m AND task = :t FOR UPDATE"
+        ),
+        {"m": model, "t": task},
+    ).mappings().first()
+    new = conn.execute(
         text(
             "INSERT INTO model_capability (model, task, invocation, streams) "
             "VALUES (:m, :t, :i, :s) "
             "ON CONFLICT (model, task) DO UPDATE "
             "SET invocation = EXCLUDED.invocation, "
-            "    streams = EXCLUDED.streams"
+            "    streams = EXCLUDED.streams "
+            "RETURNING invocation, streams"
         ),
         {"m": model, "t": task, "i": verb, "s": streams},
-    )
+    ).mappings().one()
     _audit(
         conn,
         None,
         "catalog.capability",
-        {"model": model, "task": task, "invocation": verb},
+        {"model": model, "task": task, "invocation": verb, **changes(old, new)},
         actor=staff.audit_actor,
         target_kind="model",
         target_id=model,
@@ -3692,6 +3706,8 @@ def _write_chain(
         text("SELECT COALESCE(CAST(:eff AS TIMESTAMPTZ), clock_timestamp())"),
         {"eff": effective_from},
     ).scalar_one()
+    # The chain that this one replaces from `eff`. The caller holds the lock.
+    old_chain = store.chain_before(conn, tier=tier, task=task, before=eff)
 
     try:
         for position, model in enumerate(chain, start=1):
@@ -3722,7 +3738,13 @@ def _write_chain(
             ),
         ) from None
 
-    detail: dict[str, Any] = {"tier": tier, "task": task, "chain": chain, **(audit_extra or {})}
+    detail: dict[str, Any] = {
+        "tier": tier,
+        "task": task,
+        "chain": chain,
+        **changes({"chain": old_chain}, {"chain": chain}),
+        **(audit_extra or {}),
+    }
     if audit_date:
         detail["effective_from"] = _iso(eff)
     _audit(
@@ -4765,7 +4787,13 @@ def undo_adopt(req: UndoRequest, staff: Operator) -> dict[str, Any]:
                         conn,
                         None,
                         "catalog.binding",
-                        {"tier": tier, "task": task, "chain": [], **audit},
+                        {
+                            "tier": tier,
+                            "task": task,
+                            "chain": [],
+                            **changes({"chain": was}, {"chain": []}),
+                            **audit,
+                        },
                         actor=staff.audit_actor,
                         target_kind="tier",
                         target_id=tier,
@@ -4886,7 +4914,7 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                     "to": target,
                     "action": action,
                     "label": label,
-                    "api_base": old.api_base if action == "copied" else None,
+                    "api_base": _recorded_base(old.api_base) if action == "copied" else None,
                 },
                 actor=staff.audit_actor,
                 target_kind="provider_key",
@@ -4922,6 +4950,49 @@ def set_rate(staff: Operator) -> dict[str, Any]:
             "is read-only history."
         ),
     )
+
+
+def _lock_target(conn, *target: str) -> None:
+    """One writer at a time on one price or one model, until the commit.
+
+    The idiom of :func:`_lock_chain`. Without it, two writers read the same old
+    value, and the record of the second one is wrong.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": json.dumps(target)},
+    )
+
+
+def _price_date(conn, effective_from: datetime | None) -> datetime:
+    """The ``effective_from`` of a new price. Call it AFTER :func:`_lock_target`.
+
+    ⚠️ ``clock_timestamp()``, not ``now()``, for the reason in
+    :func:`_write_chain`: a writer that waited on the lock would date its price
+    before the price it waited for, and the older price would stay in force.
+    """
+    return conn.execute(
+        text("SELECT COALESCE(CAST(:eff AS TIMESTAMPTZ), clock_timestamp())"),
+        {"eff": effective_from},
+    ).scalar_one()
+
+
+#: The price in force at ``:at``, for each price table. The route reads it
+#: before and after its INSERT, so both sides of the record come from a column.
+_TIER_RATE_AT = text(
+    "SELECT unit, pricing_mode, credits_per_unit, input_credits_per_1m, "
+    "output_credits_per_1m, cached_input_credits_per_1m, effective_from "
+    "FROM tier_rate_card WHERE tier = :tier AND task = :task "
+    "AND effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
+_TIER_MARGIN_AT = text(
+    "SELECT margin_multiplier, margin_floor, effective_from FROM tier_margin "
+    "WHERE tier = :tier AND effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
+_CREDIT_PRICE_AT = text(
+    "SELECT inr_per_credit, usd_to_inr, effective_from FROM credit_price "
+    "WHERE effective_from <= :at ORDER BY effective_from DESC LIMIT 1"
+)
 
 
 class TierRateRequest(BaseModel):
@@ -5046,6 +5117,10 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
         # field is converted by `_tier_rate_scales` and its price lands
         # correctly — the wire contracts on its own schedule, and a script
         # somebody wrote last month should not start pricing at zero.
+        _lock_target(conn, "tier_rate_card", req.tier, req.task)
+        eff = _price_date(conn, req.effective_from)
+        at = {"tier": req.tier, "task": req.task, "at": eff}
+        old = conn.execute(_TIER_RATE_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
@@ -5054,7 +5129,7 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     "    input_credits_per_1m, output_credits_per_1m, "
                     "    cached_input_credits_per_1m) "
                     "VALUES (:tr, :t, :u, :cpu, :pm, "
-                    "        COALESCE(:eff, now()), :i1m, :o1m, :c1m)"
+                    "        :eff, :i1m, :o1m, :c1m)"
                 ),
                 {
                     "tr": req.tier,
@@ -5062,7 +5137,7 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     "u": req.unit,
                     "cpu": req.credits_per_unit,
                     "pm": req.pricing_mode,
-                    "eff": req.effective_from,
+                    "eff": eff,
                     "i1m": per_1m["input"],
                     "o1m": per_1m["output"],
                     "c1m": per_1m["cached"],
@@ -5088,6 +5163,11 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                 "task": req.task,
                 "pricing_mode": req.pricing_mode,
                 "unit": req.unit,
+                **changes(
+                    old,
+                    conn.execute(_TIER_RATE_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
             },
             actor=staff.audit_actor,
             target_kind="tier_rate",
@@ -5177,18 +5257,22 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
                 ),
             )
 
+        _lock_target(conn, "tier_margin", req.tier)
+        eff = _price_date(conn, req.effective_from)
+        at = {"tier": req.tier, "at": eff}
+        old = conn.execute(_TIER_MARGIN_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
                     "INSERT INTO tier_margin (tier, margin_multiplier, "
                     "    margin_floor, effective_from) "
-                    "VALUES (:t, :m, :f, COALESCE(:eff, now()))"
+                    "VALUES (:t, :m, :f, :eff)"
                 ),
                 {
                     "t": req.tier,
                     "m": req.margin_multiplier,
                     "f": req.margin_floor,
-                    "eff": req.effective_from,
+                    "eff": eff,
                 },
             )
         except IntegrityError:
@@ -5209,6 +5293,11 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
                 "tier": req.tier,
                 "margin_multiplier": _fixed(req.margin_multiplier),
                 "margin_floor": _fixed(req.margin_floor),
+                **changes(
+                    old,
+                    conn.execute(_TIER_MARGIN_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
             },
             actor=staff.audit_actor,
             target_kind="tier",
@@ -5255,14 +5344,17 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
                 status_code=400, detail=f"{name} must be a positive number up to 100000, got {v}"
             )
     with get_engine().begin() as conn:
+        _lock_target(conn, "credit_price", "global")
+        at = {"at": _price_date(conn, req.effective_from)}
+        old = conn.execute(_CREDIT_PRICE_AT, at).mappings().first()
         try:
             conn.execute(
                 text(
                     "INSERT INTO credit_price (inr_per_credit, usd_to_inr, "
                     "effective_from) "
-                    "VALUES (:p, :fx, COALESCE(:eff, now()))"
+                    "VALUES (:p, :fx, :eff)"
                 ),
-                {"p": req.inr_per_credit, "fx": req.usd_to_inr, "eff": req.effective_from},
+                {"p": req.inr_per_credit, "fx": req.usd_to_inr, "eff": at["at"]},
             )
         except IntegrityError:
             raise HTTPException(
@@ -5277,7 +5369,15 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
             conn,
             None,
             "catalog.credit_price",
-            {"inr_per_credit": str(req.inr_per_credit), "usd_to_inr": str(req.usd_to_inr)},
+            {
+                "inr_per_credit": str(req.inr_per_credit),
+                "usd_to_inr": str(req.usd_to_inr),
+                **changes(
+                    old,
+                    conn.execute(_CREDIT_PRICE_AT, at).mappings().one(),
+                    beside="effective_from",
+                ),
+            },
             actor=staff.audit_actor,
             target_kind="credit_price",
             target_id="global",
@@ -5474,6 +5574,19 @@ class ProfileRequest(BaseModel):
         return v
 
 
+#: Each column of ``model_profile`` that a save writes, for its record.
+_PROFILE_ROW = text(
+    "SELECT label, context_window, max_output, vendor_input_per_1m_usd, "
+    "vendor_output_per_1m_usd, vendor_cached_input_per_1m_usd, "
+    "vendor_per_minute_usd, vendor_per_character_usd, vendor_per_image_usd, "
+    "vendor_input_offpeak_per_1m_usd, vendor_output_offpeak_per_1m_usd, "
+    "vendor_cached_input_offpeak_per_1m_usd, offpeak_start_utc, offpeak_end_utc, "
+    "context_tier_threshold, vendor_input_long_per_1m_usd, "
+    "vendor_output_long_per_1m_usd, vendor_cached_input_long_per_1m_usd, "
+    "description, reads_images, thinks_first FROM model_profile WHERE model = :model"
+)
+
+
 @app.post("/catalog/profiles")
 def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
     """Record what a model IS. **UPSERT, and that is deliberate.**
@@ -5517,6 +5630,8 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="model is required")
 
     with get_engine().begin() as conn:
+        _lock_target(conn, "model_profile", model)
+        old = conn.execute(_PROFILE_ROW, {"model": model}).mappings().first()
         conn.execute(
             text(
                 """
@@ -5608,7 +5723,10 @@ def set_model_profile(req: ProfileRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.profile",
-            {"model": model},
+            {
+                "model": model,
+                **changes(old, conn.execute(_PROFILE_ROW, {"model": model}).mappings().one()),
+            },
             actor=staff.audit_actor,
             target_kind="model",
             target_id=model,
@@ -5779,6 +5897,11 @@ def provider_health_check(staff: Operator) -> dict[str, Any]:
     return _provider_health_body()
 
 
+def _recorded_base(api_base: str | None) -> str | None:
+    """An ``api_base`` as a record keeps it: a token can sit in its query."""
+    return None if api_base is None else mask_server_url(api_base)
+
+
 def _store_credential(
     conn,
     *,
@@ -5814,7 +5937,8 @@ def _store_credential(
     # and never a fragment of it. `key.issue` set that precedent and
     # `test_operator_activity.py` fences the trail as a whole.
     detail: dict[str, Any] = {
-        "provider": provider, "label": label, "rotated": rotated, "api_base": api_base,
+        "provider": provider, "label": label, "rotated": rotated,
+        "api_base": _recorded_base(api_base),
     }
     if via is not None:
         detail["via"] = via
@@ -6738,7 +6862,9 @@ _AUDIT_TARGET_PURGE_SQL = (
 
 #: The top-level keys of ``detail`` whose value is free: the value before and
 #: after a change, and the words that a person typed.
-_AUDIT_FREE_KEYS: tuple[str, ...] = ("old", "new", "reason", "note", "why", "label")
+_AUDIT_FREE_KEYS: tuple[str, ...] = (
+    "old", "new", "reason", "note", "why", "label", "reference",
+)
 
 
 def _scrubbed(value: Any) -> Any:
@@ -7627,6 +7753,12 @@ def list_organizations(_: Operator) -> OrgListView:
     return OrgListView(organizations=organizations)
 
 
+_TERM_ROW = text(
+    "SELECT status, provider, current_period_start, current_period_end "
+    "FROM org_subscription WHERE organization_id = :i"
+)
+
+
 @app.post("/billing/subscriptions/activate")
 def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) -> dict[str, Any]:
     """MANUAL / bank-transfer activation — the offline twin of ``payments.fulfil``
@@ -7695,11 +7827,8 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
 
         # The double-grant guard (see the docstring). Read BEFORE any write, so
         # the refusal rolls nothing back.
-        current = conn.execute(
-            text("SELECT status FROM org_subscription WHERE organization_id = :i"),
-            {"i": org_id},
-        ).scalar_one_or_none()
-        if current == "active":
+        old_term = conn.execute(_TERM_ROW, {"i": org_id}).mappings().first()
+        if old_term is not None and old_term["status"] == "active":
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -7757,6 +7886,24 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         }
         if req.credits is not None:
             detail["credits"] = str(req.credits)
+        if note := (req.note or "").strip():
+            detail["note"] = note
+        granted = conn.execute(
+            text(
+                "SELECT COALESCE(sum(quantity_purchased), 0) FROM seat_grant "
+                "WHERE organization_id = :i AND plan_slug = :p"
+            ),
+            {"i": org_id, "p": req.plan_slug},
+        ).scalar_one()
+        # The seats of before are the sum now, less our own grant. A seat write
+        # of another person in between is then not in this record.
+        detail |= changes(
+            {**(old_term or {}), "quantity_purchased": granted - req.seats},
+            {
+                **conn.execute(_TERM_ROW, {"i": org_id}).mappings().one(),
+                "quantity_purchased": granted,
+            },
+        )
         _audit(
             conn,
             org_id,
@@ -7770,14 +7917,7 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
         # Surface the result from the same view models the reads use — never a
         # recompute: the seat grid is `_seat_grid` (as `billing_summary`), the
         # balance is `balance_of(credit_deltas)`.
-        sub = conn.execute(
-            text(
-                "SELECT status, provider, current_period_start, "
-                "current_period_end FROM org_subscription "
-                "WHERE organization_id = :i"
-            ),
-            {"i": org_id},
-        ).one()
+        sub = conn.execute(_TERM_ROW, {"i": org_id}).one()
         seats = _seat_grid(conn, org_id)
         balance = balance_of(store.credit_deltas(conn, org_id=org_id))
 
@@ -10226,6 +10366,15 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                 "delta": str(req.credits),
                 "reason": req.reason,
                 "price_paid_inr": paid_inr,
+                "reference": ref,
+                # The delta as the ledger column holds it, so old + delta = new.
+                **changes(
+                    {
+                        "balance": balance
+                        - req.credits.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    },
+                    {"balance": balance},
+                ),
             },
             actor=staff.audit_actor,
             target_kind="org",

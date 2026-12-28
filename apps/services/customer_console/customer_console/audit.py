@@ -21,6 +21,8 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date, time
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -28,9 +30,11 @@ from sqlalchemy.engine import Connection
 
 __all__ = [
     "ADDRESS_REMOVED",
+    "SECRET_FIELDS",
     "TARGET_KINDS",
     "Actor",
     "ActorKind",
+    "changes",
     "without_addresses",
     "write_audit",
 ]
@@ -64,6 +68,12 @@ TARGET_KINDS: frozenset[str] = frozenset({
     "route",
     "tier",
     "tier_rate",
+})
+
+#: The field names that no record may hold, at any depth (done-when 24).
+#: ``key_prefix`` and ``token_changed`` are other names, and they stay legal.
+SECRET_FIELDS: frozenset[str] = frozenset({
+    "key", "key_hash", "secret", "secret_enc", "token",
 })
 
 #: A btree refuses an entry over about 2,700 bytes, and the INSERT would fail.
@@ -122,6 +132,57 @@ def without_addresses(value: str) -> str:
     such as ``hello@1.0.0`` goes with them.
     """
     return _TOKEN.sub(_clean_token, value) if _AT.search(value) else value
+
+
+def _refuse_secret_fields(value: Any) -> None:
+    if isinstance(value, Mapping):
+        if found := SECRET_FIELDS & set(value):
+            raise ValueError(f"a record never holds the field {sorted(found)}")
+        for inner in value.values():
+            _refuse_secret_fields(inner)
+    elif isinstance(value, list | tuple):
+        for inner in value:
+            _refuse_secret_fields(inner)
+
+
+def _plain(value: Any) -> Any:
+    """A database value as JSON. ``json.dumps`` fails on a Decimal and a time."""
+    if isinstance(value, Decimal):
+        return float(value) if value.is_finite() else str(value)
+    if isinstance(value, date | time):  # a datetime is a date
+        return value.isoformat()
+    return value
+
+
+def changes(
+    old: Mapping[str, Any] | None,
+    new: Mapping[str, Any],
+    *,
+    beside: str | None = None,
+) -> dict[str, Any]:
+    """The ``old`` and the ``new`` of a record: only the fields that changed.
+
+    The ONE builder of the two sides (OPC-ID-4). Give it two rows that the
+    DATABASE returned, so a value that the column rounds is no false change.
+    ``None`` for *old* means that no row was there, so each old value is null.
+    With no change, both sides are empty and ``changed`` is false.
+
+    *beside* names a field that is no change by itself: the date of a price.
+    It goes in the record only when another field changed.
+
+    Raises ``ValueError`` for a field of :data:`SECRET_FIELDS`, also when that
+    field did not change.
+    """
+    old = old or {}
+    _refuse_secret_fields(old)
+    _refuse_secret_fields(new)
+    moved = [f for f in new if old.get(f) != new[f]]
+    if not [f for f in moved if f != beside]:
+        return {"old": {}, "new": {}, "changed": False}
+    return {
+        "old": {f: _plain(old.get(f)) for f in moved},
+        "new": {f: _plain(new[f]) for f in moved},
+    }
 
 
 @dataclass(frozen=True)
