@@ -855,6 +855,21 @@ def attention(status: str | None, last_error: str | None, template: Template | N
     )
 
 
+#: The templates that the console can start a sign-in for: the ``hasConsent``
+#: of ``lib/connectionActs.ts``. Only these get a deep link (§3.11.4).
+CONSOLE_SIGN_IN: frozenset[str] = frozenset({"zoho_books", "salesforce"})
+
+
+def connect_href(template_id: object) -> str:
+    """THE deep link that opens the connect dialog of *template_id* (FLOW-5,
+    §3.11.4), or "" for a template with no sign-in in the console. It is a
+    path of the app with no host. The page reads it in ``lib/apiConnect.ts``
+    (``connectAsk``). It starts no sign-in and changes no row."""
+    if not isinstance(template_id, str) or template_id not in CONSOLE_SIGN_IN:
+        return ""
+    return f"/integrations?view=apis&connect={template_id}"
+
+
 def _row_reasons(status: str, last_error: str | None, template: Template | None,
                  provider_meta: Mapping[str, Any] | None,
                  scopes: Sequence[str] | None) -> list[str]:
@@ -1002,6 +1017,7 @@ __all__ = [
     "client_meta",
     "client_text_ok",
     "client_token",
+    "connect_href",
     "credential_from_text",
     "credential_text",
     "empty_missing",

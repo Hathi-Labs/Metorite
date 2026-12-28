@@ -480,8 +480,9 @@ def test_the_trail_carries_no_tenant_content(client, eng):
                 "SELECT column_name FROM information_schema.columns "
                 "WHERE table_name = 'control_audit'"))
         }
-    assert columns == {"id", "organization_id", "actor", "action", "detail",
-                       "created_at"}, (
+    # OPC-ID-3 (task 6971) added the kind of the actor and the target of the act.
+    assert columns == {"id", "organization_id", "actor", "actor_kind", "action",
+                       "target_kind", "target_id", "detail", "created_at"}, (
         "control_audit grew a column — check it is still commercial record"
     )
 

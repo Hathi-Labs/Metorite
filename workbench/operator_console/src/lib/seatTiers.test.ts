@@ -248,6 +248,13 @@ describe("the words after a write", () => {
     expect(say1({ released: true })).toBe(`${ANA} holds no seat now. They stay on the list.`);
     expect(say1({ released: false })).toBe(`${ANA} held no seat any more.`);
   });
+  it("🔴 never says that a Pro member holds no seat, on a Console with no tiers", () => {
+    const answer = { status: 200, text: '{"released":false}' };
+    expect(seatWords({ kind: "release" }, member(["pro"]), answer, [], null)).toEqual({
+      ok: false,
+      text: `Nothing changed. ${ANA} still holds: pro.`,
+    });
+  });
   it("says after a release by email what the Console released", () => {
     const pro = { slug: "pro", name: "Pro" };
     const by = (status: number | undefined, body: unknown, m: MemberRow | null) =>

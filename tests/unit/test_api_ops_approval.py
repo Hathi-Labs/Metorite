@@ -327,7 +327,7 @@ async def test_a_call_of_a_missing_scope_is_needs_reconnect_and_sends_nothing(
     monkeypatch.setattr(shared_token, "fresh_credential", _never)
     r = await f.call(f.user(), "POST", READ, body=f.read("list_contacts"))
     assert r.status_code == 409, r.text
-    assert r.json()["detail"] == {"code": "needs_reconnect"}
+    assert r.json()["detail"] == {"code": "needs_reconnect", "reason": "missing_scope"}
     assert wire.sent == []
 
     # The op of a held scope still runs.
