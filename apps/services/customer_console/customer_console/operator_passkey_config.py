@@ -41,10 +41,13 @@ __all__ = [
     "SETTING",
     "SigninConfig",
     "SigninNotConfigured",
+    "code_secret",
     "signin_config",
     "signin_word",
 ]
 
+#: ⚠️ Do not turn it on before OPC-PK-2a-i, 2a-ii, 2b, 2c and 2d are live on the
+#: box. Until then nobody gets a new session.
 SETTING = "OPERATOR_PASSKEY_SIGNIN"
 ORIGIN_ENV = "OPERATOR_CONSOLE_ORIGIN"
 BRAND_NAME_ENV = "OPERATOR_SIGNIN_BRAND_NAME"
@@ -135,18 +138,27 @@ def signin_config(env: Mapping[str, str] | None = None) -> SigninConfig:
     if _value(env, operators.EMAIL_OTP_ENV).lower() in operators.TRUTHY:
         raise SigninNotConfigured(operators.EMAIL_OTP_ENV)
     origin, host = _origin(env)
-    secret = _value(env, CODE_SECRET_ENV)
-    if len(secret) < CODE_SECRET_MIN_CHARS:
+    secret = code_secret(env)
+    if secret is None:
         raise SigninNotConfigured(CODE_SECRET_ENV)
     mail = _mail(env)
     return SigninConfig(
         origin=origin,
         rp_id=host,
         brand_name=mail.brand_name,
-        code_secret=secret.encode("utf-8", "surrogateescape"),
+        code_secret=secret,
         bootstrap_email=operators.bootstrap_email(dict(_source(env))),
         mail=mail,
     )
+
+
+def code_secret(env: Mapping[str, str] | None = None) -> bytes | None:
+    """The secret of the hashes, or ``None``. It does not read :data:`SETTING`: a
+    deactivation needs it with the sign-in off too."""
+    secret = _value(env, CODE_SECRET_ENV)
+    if len(secret) < CODE_SECRET_MIN_CHARS:
+        return None
+    return secret.encode("utf-8", "surrogateescape")
 
 
 def _source(env: Mapping[str, str] | None) -> Mapping[str, str]:

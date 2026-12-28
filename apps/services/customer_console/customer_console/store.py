@@ -5173,7 +5173,9 @@ def operator_signin_lock(conn: Connection, address_hash: str) -> None:
 def operator_lock_by_email(conn: Connection, email: str) -> dict[str, Any] | None:
     """The staff row of *email*, LOCKED until the commit, or ``None``.
 
-    A sign-in that races a deactivation then ends before it, or sees it.
+    A sign-in that races a deactivation then ends before it, or sees it. The
+    form of the lock is the one of :func:`operator_by_id`: no code changes ``id``
+    or ``email``, so a child row, such as a session, does not wait.
     """
     row = (
         conn.execute(
@@ -5183,7 +5185,7 @@ def operator_lock_by_email(conn: Connection, email: str) -> dict[str, Any] | Non
                    COALESCE(setup_open_until > clock_timestamp(), FALSE) AS window_open
               FROM operator
              WHERE lower(email) = :email
-               FOR UPDATE
+               FOR NO KEY UPDATE
             """
             ),
             {"email": email},
@@ -5255,7 +5257,7 @@ def operator_code_of_flow(
         conn.execute(
             text(
                 """
-            SELECT id, salt, code_hash,
+            SELECT id, salt, code_hash, created_at,
                    (consumed_at IS NULL AND expires_at > clock_timestamp()) AS live
               FROM operator_signin_code
              WHERE address_hash = :address AND kind = 'send' AND flow_hash = :flow
@@ -5382,20 +5384,33 @@ def operator_window_open(conn: Connection, operator_id: str) -> None:
     )
 
 
-def operator_signin_stop(conn: Connection, operator_id: str) -> None:
+def operator_signin_stop(
+    conn: Connection, operator_id: str, *, address_hash: str | None = None
+) -> None:
     """End each open code and each open ticket of one person.
+
+    *address_hash* also ends a code that the address got before it had a row: the
+    code of the first admin has no ``operator_id``. ``None`` is for a box with no
+    code secret. ``operator_code.check`` refuses such a code too, by its time.
 
     The caller holds the ``operator`` row and has ended the sessions. Slice
     OPC-PK-2a-ii adds the passkeys BEFORE the codes, and the challenges last.
     """
-    for table in ("operator_signin_code", "operator_setup_ticket"):
-        conn.execute(
-            text(
-                f"UPDATE {table} SET consumed_at = clock_timestamp() "
-                "WHERE operator_id = CAST(:id AS UUID) AND consumed_at IS NULL"
-            ),
-            {"id": operator_id},
-        )
+    conn.execute(
+        text(
+            "UPDATE operator_signin_code SET consumed_at = clock_timestamp() "
+            "WHERE (operator_id = CAST(:id AS UUID) OR address_hash = CAST(:address AS TEXT)) "
+            "AND consumed_at IS NULL"
+        ),
+        {"id": operator_id, "address": address_hash},
+    )
+    conn.execute(
+        text(
+            "UPDATE operator_setup_ticket SET consumed_at = clock_timestamp() "
+            "WHERE operator_id = CAST(:id AS UUID) AND consumed_at IS NULL"
+        ),
+        {"id": operator_id},
+    )
 
 
 def operator_ticket_insert(
@@ -5415,8 +5430,11 @@ def operator_ticket_insert(
     ).scalar_one()
 
 
-def operator_signin_sweep(conn: Connection, *, code_days: int, ticket_hours: int) -> None:
-    """Delete the old rows. ``SKIP LOCKED``, so it waits for no route."""
+def operator_signin_sweep(
+    conn: Connection, *, code_days: int, ticket_hours: int, rows: int
+) -> None:
+    """Delete the oldest old rows, at most *rows* of each table. ``SKIP LOCKED``,
+    so it waits for no route."""
     for table, age in (
         ("operator_signin_code", {"days": code_days, "hours": 0}),
         ("operator_setup_ticket", {"days": 0, "hours": ticket_hours}),
@@ -5428,10 +5446,12 @@ def operator_signin_sweep(conn: Connection, *, code_days: int, ticket_hours: int
                     SELECT id FROM {table}
                      WHERE created_at < clock_timestamp()
                                         - make_interval(days => :days, hours => :hours)
+                     ORDER BY created_at
+                     LIMIT :rows
                        FOR UPDATE SKIP LOCKED)
                 """
             ),
-            age,
+            {**age, "rows": rows},
         )
 
 

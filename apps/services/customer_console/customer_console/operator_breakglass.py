@@ -59,7 +59,9 @@ SYSTEM_ACTOR = Actor("system", "system")
 WINDOW_SECONDS = 60.0
 WRONG_KEYS_ALLOWED = 5
 #: The most marks that we keep. A mark is a method and a route TEMPLATE, never
-#: a URL, so the real number is the number of routes. This bound is a backstop.
+#: a URL. For ``operator_code`` it is a word and the address of a KNOWN person,
+#: never of a stranger. So the number of routes and of staff bounds it, and this
+#: number is a backstop.
 MAX_MARKS = 2048
 
 _lock = threading.Lock()
@@ -100,6 +102,12 @@ def _claim(mark: str) -> float | None:
     return now
 
 
+def fault_name(exc: BaseException) -> str:
+    """The class of a fault, for a log line. Its text holds each parameter of the
+    statement, and that can be the address of a person."""
+    return type(getattr(exc, "orig", None) or exc).__name__
+
+
 def _record(
     action: str,
     detail: dict[str, Any],
@@ -131,12 +139,12 @@ def _record(
                 target_kind=target_kind,
                 target_id=target_id,
             )
-    except Exception:  # see the module note: a record never fails a request
+    except Exception as exc:  # see the module note: a record never fails a request
         # Give the minute back, or a failed insert would hide the next use too.
         with _lock:
             if mark is not None and _marks.get(mark) == claimed:
                 del _marks[mark]
-        _log.warning("operator.record_failed %s", action, exc_info=True)
+        _log.warning("operator.record_failed %s %s", action, fault_name(exc))
 
 
 def announce_use(request: Request, *, actor: str, alert_to: str) -> None:

@@ -105,7 +105,7 @@ INT = {"Authorization": f"Bearer {INTERNAL}"}
 #: why the skip below is per ROUTE and not per path — skipping the path would
 #: quietly drop the gated half out of clause 1.
 #: ⚠️ **Two more entries, 2026-12-28, by WS-31 OPC-PK-1b.** They are the sign-in
-#: with a code by mail (`operator_passkey_signin.md` §4.3), so they are doors
+#: with a code by mail (`operator_passkey_signin.md` §4), so they are doors
 #: too. The limits and the code guard them. A correct code gives a set-up ticket,
 #: which opens no route. They do not exist while `OPERATOR_PASSKEY_SIGNIN` is
 #: off, which is the default.

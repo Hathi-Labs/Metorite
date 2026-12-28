@@ -57,7 +57,14 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+)
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -80,11 +87,12 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from starlette.background import BackgroundTask
 from starlette.routing import Match
 from starlette.types import Scope
@@ -2153,12 +2161,30 @@ class _PasskeySigninRoute(APIRoute):
 
     It then matches nothing. So a box with the setting off answers as it did
     before the route was here: 404 for each method, with no read of the body.
+
+    It also answers two errors itself, with one fixed body for each. The 422 of
+    FastAPI repeats the input, and the error line of SQLAlchemy holds each
+    parameter. Here that is an address, a code or a flow id.
     """
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         if operator_passkey_config.signin_word() == "off":
             return Match.NONE, {}
         return super().matches(scope)
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                return await inner(request)
+            except RequestValidationError:
+                return JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
+            except SQLAlchemyError as exc:
+                operator_code.log_fault(exc)
+                return JSONResponse({"detail": _SIGNIN_BROKEN}, status_code=503)
+
+        return handler
 
 
 def _signin_config() -> operator_passkey_config.SigninConfig:
@@ -2178,7 +2204,12 @@ class _SigninCall:
 
 
 def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
-    """The first two checks of a sign-in route. They run before the body."""
+    """The first two checks of a sign-in route.
+
+    FastAPI runs them before it checks the FIELDS of the body, so a call with a
+    wrong field counts too. A body that is not JSON answers 422 before them. It
+    counts in no limit, and it reads no row.
+    """
 
     def door(request: Request) -> _SigninCall:
         config = _signin_config()
@@ -2194,6 +2225,10 @@ def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
 
 #: One text for each 429, so it does not say which limit it was.
 _SIGNIN_WAIT = "Too many requests. Wait, then try again."
+#: The one text of a 422. It repeats nothing of the body.
+_SIGNIN_NOT_VALID = "the request is not valid"
+#: The one text of a database fault, for each address.
+_SIGNIN_BROKEN = "the sign-in does not work now"
 
 
 class _SigninAddress(BaseModel):
@@ -2234,7 +2269,7 @@ def request_signin_code(
     guards it is the limits, and the mail goes to the address of the staff row.
     """
     asked = operator_code.ask(call.config, email=req.email, flow=req.flow)
-    after = BackgroundTask(operator_code.after_ask, call.config, asked, call.client)
+    after = BackgroundTask(operator_code.run_after_ask, call.config, asked, call.client)
     if not asked.allowed:
         return _signin_wait(operator_code.SEND_WINDOW_S, after)
     return JSONResponse({"ok": True}, status_code=202, background=after)
@@ -2595,17 +2630,18 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         revoked = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
+            address = operator_code.address_hash(str(target["email"]))
             if req.status != "active":
                 # The same transaction. This is the fix for spec §2's F5.
                 # The order of the calls is the lock order of `store`.
                 store.operator_window_close(conn, operator_id)
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
-                store.operator_signin_stop(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
             elif target["status"] != "active":
                 # Only a CHANGE to `active` opens the set-up window. A PATCH
                 # that leaves the status as it was opens nothing.
                 store.operator_window_open(conn, operator_id)
-                store.operator_signin_stop(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row

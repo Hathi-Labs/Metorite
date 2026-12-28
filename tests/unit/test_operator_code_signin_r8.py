@@ -68,6 +68,8 @@ FLOW = "flow-of-this-browser"
 CODE = "/operators/signin/code"
 VERIFY = "/operators/signin/code/verify"
 NOT_ACCEPTED = (401, {"detail": "not accepted"})
+NOT_VALID = (422, {"detail": "the request is not valid"})
+BROKEN = (503, {"detail": "the sign-in does not work now"})
 
 ON = {
     "OPERATOR_PASSKEY_SIGNIN": "on",
@@ -205,6 +207,11 @@ def _said(response) -> tuple[int, dict]:
     return response.status_code, response.json()
 
 
+def _raw(client, path: str, raw: str):
+    """A body as it is. With no content type, FastAPI refuses EACH body."""
+    return client.post(path, content=raw, headers={"Content-Type": "application/json"})
+
+
 def _wrong(code: str) -> str:
     return f"{(int(code) + 1) % 1_000_000:06d}"
 
@@ -340,8 +347,40 @@ def test_an_address_of_any_domain_gets_a_code(client, eng, mail) -> None:
 ])
 def test_a_body_with_no_address_answers_422(client, eng, body) -> None:
     for path in (CODE, VERIFY):
-        assert client.post(path, content=json.dumps(body)).status_code == 422, path
+        assert _said(_raw(client, path, json.dumps(body))) == NOT_VALID, path
     assert _codes(eng) == []
+
+
+def test_a_body_with_an_address_passes_the_same_door(client, eng) -> None:
+    """The other half of the case above: the 422 comes from the address."""
+    good = json.dumps({"email": "a@b.example", "flow": FLOW, "code": "no-code"})
+    assert _raw(client, CODE, good).status_code == 202
+    assert _raw(client, VERIFY, good).status_code == 401
+
+
+def test_a_422_repeats_no_field(client, eng) -> None:
+    """One body, whatever is wrong. A lone surrogate in it answered 500 before,
+    because the body of FastAPI repeats the input."""
+    who = _add(eng).email
+    bad: list[tuple[str, str]] = [
+        (path, raw) for path in (CODE, VERIFY)
+        for raw in ("[]", '"text"', "5", "null", "{", "", '{"email": 5, "flow": "f"}')]
+    for field in ("email", "flow"):
+        bad.append((CODE, json.dumps({"email": who, "flow": FLOW, field: "\ud800@b"})))
+    whole = {"email": who, "flow": FLOW, "code": "1"}
+    bad += [(VERIFY, json.dumps(whole | wrong)) for wrong in (
+        {"email": "\ud800@b"}, {"email": ["x"]}, {"flow": ["x"]}, {"code": ["x"]}, {"code": 5})]
+    for path, raw in bad:
+        operator_code.reset()
+        assert _said(_raw(client, path, raw)) == NOT_VALID, (path, raw)
+    plain = client.post(CODE, content=json.dumps({"email": who, "flow": FLOW}))
+    assert _said(plain) == NOT_VALID, "a body with no content type"
+    assert _codes(eng) == []
+    # On route 2 a wrong flow id or a wrong code is a refused try, also this one.
+    for wrong in ({"flow": "\ud800"}, {"code": "\ud800"}):
+        assert _said(_raw(client, VERIFY, json.dumps(whole | wrong))) == NOT_ACCEPTED
+    _ask(client, who)
+    assert _said(_raw(client, VERIFY, json.dumps(whole | {"code": "\ud800"}))) == NOT_ACCEPTED
 
 
 def test_route_1_needs_a_flow_id(client, eng, mail) -> None:
@@ -504,7 +543,7 @@ def _server():
     from customer_console.main import app
 
     server = uvicorn.Server(uvicorn.Config(
-        app, host="127.0.0.1", port=0, lifespan="off", log_level="error"))
+        app, host="127.0.0.1", port=0, lifespan="off", log_level="error", log_config=None))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:
@@ -583,6 +622,82 @@ def test_the_mail_send_holds_no_database_connection(client, eng, _scratch_db, mo
     assert [r["action"] for r in _records(eng)] == ["operator.code_sent"]
 
 
+@pytest.mark.parametrize("correct", [True, False])
+def test_the_answer_of_route_2_comes_before_its_record(
+    client, eng, mail, monkeypatch, correct,
+) -> None:
+    """On a true socket. The part after the answer waits for this test, so an
+    answer that needs it never comes."""
+    began, go_on, over = threading.Event(), threading.Event(), threading.Event()
+    real = operator_code.after_check
+
+    def waits(*args) -> None:
+        began.set()
+        assert go_on.wait(10), "the answer waited for its record"
+        real(*args)
+        over.set()
+
+    monkeypatch.setattr(operator_code, "after_check", waits)
+    person = _add(eng)
+    _ask(client, person.email)
+    before = _records(eng)
+    code = mail.code(person.email)
+    with _server() as http:
+        try:
+            answer = _try(http, person.email, code if correct else _wrong(code))
+            assert answer.status_code == (200 if correct else 401)
+            assert began.wait(10) and not go_on.is_set()
+            assert _records(eng) == before
+        finally:
+            go_on.set()
+        assert over.wait(10)
+    made = [(r["action"], r["detail"]) for r in _records(eng)[len(before):]]
+    assert made == ([] if correct else [("operator.signin_refused", {"why": "code"})])
+
+
+def test_slow_mails_do_not_stop_another_route(client, eng, monkeypatch) -> None:
+    """More slow mails than the Console has threads. Each ask still answers, and
+    so does each other route. A mail that waits too long is dropped, and a
+    record says it."""
+    monkeypatch.setattr(operator_code, "MAIL_WAIT_S", 0.2, raising=False)
+    go_on, lock = threading.Event(), threading.Lock()
+    at_one_time, most, sent = 0, 0, []
+
+    def slow(_config, *, to, **_rest):
+        nonlocal at_one_time, most
+        with lock:
+            at_one_time += 1
+            most = max(most, at_one_time)
+        assert go_on.wait(30)
+        with lock:
+            at_one_time -= 1
+            sent.append(to)
+
+    monkeypatch.setattr(operator_passkey_config, "send_text_mail", slow)
+    staff = [_add(eng).email for _ in range(45)]
+    try:
+        with _server() as http:
+            for n, email in enumerate(staff):
+                answer = _ask(http, email, headers=_from(f"203.0.113.{n}"), timeout=5)
+                assert _said(answer) == (202, {"ok": True})
+            at = time.monotonic()
+            assert http.get("/operators", headers=KEY, timeout=5).status_code == 200
+            assert time.monotonic() - at < 1
+            time.sleep(0.3)
+            go_on.set()
+            until = time.monotonic() + 20
+            while len(_records(eng, "operator.code_send_failed")) < 41:
+                assert time.monotonic() < until, _records(eng)[-3:]
+                time.sleep(0.05)
+    finally:
+        go_on.set()
+    assert most == len(sent) == operator_code.MAIL_SENDS == 4
+    dropped = _records(eng, "operator.code_send_failed")
+    assert {json.dumps(r["detail"], sort_keys=True) for r in dropped} == {
+        '{"transport": "smtp", "why": "busy"}'}
+    assert sorted([*sent, *(r["target_id"] for r in dropped)]) == sorted(staff)
+
+
 # ── The limits of one address: T3, T4, T5, T7 ───────────────────────────────
 
 
@@ -613,6 +728,34 @@ def test_the_fourth_send_sends_no_mail(client, eng, mail) -> None:
     assert _try(client, person.email, codes[2]).status_code == 200
     _age(eng, minutes=61)
     assert _ask(client, person.email).status_code == 202
+
+
+@pytest.mark.parametrize("which", ["send", "try"])
+def test_one_address_makes_one_limit_record_in_a_minute(client, eng, monkeypatch, which) -> None:
+    """Else a stranger who knows an address fills the log."""
+    at = [500.0]
+    monkeypatch.setattr(operator_breakglass, "_now", lambda: at[0])
+    person, other = _add(eng), _add(eng)
+
+    def hits(email: str, count: int) -> None:
+        for _ in range(count):
+            operator_code.reset()
+            last = _ask(client, email) if which == "send" else _try(client, email, "no-code")
+        assert last.status_code == 429
+
+    def limited() -> list[str]:
+        return [r["target_id"] for r in _records(eng, "operator.code_limited")]
+
+    for email in (person.email, other.email):
+        _ask(client, email)
+        hits(email, 9)
+    assert limited() == [person.email, other.email]
+    at[0] += 59
+    hits(person.email, 1)
+    assert len(limited()) == 2
+    at[0] += 1
+    hits(person.email, 1)
+    assert limited() == [person.email, other.email, person.email]
 
 
 def test_a_new_send_ends_the_older_code(client, eng, mail) -> None:
@@ -773,6 +916,48 @@ def test_no_record_and_no_log_line_holds_a_code_or_a_ticket(client, eng, mail, c
     assert not [s for s in [*seen, other, person.email, FLOW] if s in said]
 
 
+@contextlib.contextmanager
+def _broken(eng, table: str):
+    with eng.begin() as conn:
+        conn.execute(text(f"ALTER TABLE {table} RENAME TO {table}_away"))
+    try:
+        yield
+    finally:
+        with eng.begin() as conn:
+            conn.execute(text(f"ALTER TABLE {table}_away RENAME TO {table}"))
+
+
+@pytest.mark.parametrize("table", ["operator", "operator_signin_code"])
+def test_a_database_fault_logs_no_address(client, eng, caplog, table) -> None:
+    """A line of SQLAlchemy holds each parameter. Ours holds the class only. On a
+    true server, because the server writes the line of an error."""
+    caplog.set_level(logging.DEBUG)
+    kinds = _all_kinds(eng)
+    with _broken(eng, table), _server() as http:
+        answers = [
+            _said(call) for email in kinds.values()
+            for call in (_ask(http, email), _try(http, email, "no-code"))]
+    assert answers == [BROKEN] * 10
+    ours = [r.getMessage() for r in caplog.records if r.name == "platform.operator_signin"]
+    assert ours == ["operator.signin_fault UndefinedTable"] * 10
+    assert not [e for e in kinds.values() if e in caplog.text]
+    assert "parameters" not in caplog.text and "SELECT" not in caplog.text
+
+
+def test_a_database_fault_after_the_answer_logs_no_address(client, eng, mail, caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    person = _add(eng)
+    with _broken(eng, "control_audit"), _broken(eng, "operator_setup_ticket"):
+        assert _ask(client, person.email).status_code == 202
+        assert _try(client, person.email, "no-code").status_code == 401
+    assert len(mail) == 1
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("platform.")]
+    assert lines == ["operator.record_failed operator.code_sent UndefinedTable",
+                     "operator.signin_sweep_failed UndefinedTable",
+                     "operator.record_failed operator.signin_refused UndefinedTable"]
+    assert person.email not in caplog.text and "parameters" not in caplog.text
+
+
 def test_a_stranger_writes_no_record_and_one_log_line(client, eng, caplog) -> None:
     caplog.set_level(logging.WARNING)
     other = _stranger()
@@ -910,6 +1095,53 @@ def test_a_reactivation_opens_the_window(client, eng, mail) -> None:
     assert _said(_try(client, person.email, old)) == NOT_ACCEPTED
     _ask(client, person.email)
     assert _try(client, person.email, mail.code(person.email)).status_code == 200
+
+
+@pytest.mark.parametrize("secret", ["there", "gone"])
+def test_a_code_from_before_the_row_does_not_come_back(
+    client, eng, mail, monkeypatch, secret,
+) -> None:
+    """The code of the bootstrap address from an EMPTY list has no person id. The
+    row then comes by "off, add, on". A deactivation ends that code by its
+    address. With no code secret on the box it cannot, and the window still does:
+    a code opens only the window that it was sent in."""
+    _ask(client, FIRST)
+    code = mail.code(FIRST)
+    assert _codes(eng)[0]["operator_id"] is None
+    _turn(monkeypatch, "off")
+    admin = _admin(eng)
+    assert client.post("/operators", headers=admin.header,
+                       json={"email": f" {FIRST.upper()} "}).status_code == 200
+    url = f"/operators/{_row(eng, FIRST)['id']}"
+    if secret == "gone":
+        monkeypatch.delenv("OPERATOR_CODE_SECRET")
+    assert client.patch(url, headers=admin.header, json={"status": "suspended"}).status_code == 200
+    assert (_codes(eng)[0]["consumed_at"] is None) == (secret == "gone")
+    assert client.patch(url, headers=admin.header, json={"status": "active"}).status_code == 200
+    monkeypatch.setenv("OPERATOR_CODE_SECRET", ON["OPERATOR_CODE_SECRET"])
+    _turn(monkeypatch, "on")
+    assert _row(eng, FIRST)["length"] == timedelta(hours=72)
+    assert _said(_try(client, FIRST, code)) == NOT_ACCEPTED
+    assert _tickets(eng) == []
+    _ask(client, FIRST)
+    assert _try(client, FIRST, mail.code(FIRST)).status_code == 200
+
+
+def test_the_staff_row_has_one_form_of_lock(client, eng) -> None:
+    """``FOR NO KEY UPDATE`` in the sign-in, as in the PATCH. It stops a writer of
+    the row, and it does not stop a child row, such as a session."""
+    person = _add(eng)
+    with eng.connect() as holder, eng.connect() as other:
+        held = holder.begin()
+        assert store.operator_lock_by_email(holder, person.email) is not None
+        with other.begin():
+            other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            store.operator_ticket_insert(
+                other, operator_id=person.id, prefix="p", key_hash="h", life_s=1)
+        with pytest.raises(Exception, match="LockNotAvailable"), other.begin():
+            other.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            store.operator_by_id(other, person.id, for_update=True)
+        held.rollback()
 
 
 def test_a_try_that_races_a_deactivation_sees_it(client, eng, mail) -> None:
@@ -1184,6 +1416,39 @@ def test_a_ticket_is_no_session(client, eng) -> None:
     assert client.get("/operators", headers=header).status_code == 401
 
 
+def test_a_ticket_opens_no_other_door(client, eng, mail, monkeypatch) -> None:
+    """The organization key, the Router and the internal door. Each one asks for a
+    key first, so 401 comes before 422."""
+    monkeypatch.setenv("CUSTOMER_CONSOLE_INTERNAL_TOKEN", "test-internal-token")
+    person = _add(eng, role="admin")
+    _ask(client, person.email)
+    token = _try(client, person.email, mail.code(person.email)).json()["setup_token"]
+    for method, path in (("GET", "/me"), ("GET", "/me/billing"),
+                         ("POST", "/v1/chat/completions"), ("POST", "/v1/tiers/windows"),
+                         ("POST", "/usage/record"), ("POST", "/registry/resolve")):
+        r = client.request(method, path, json={}, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 401, f"{method} {path} -> {r.status_code} {r.text}"
+
+
+def test_the_code_is_random_and_the_compare_takes_one_time() -> None:
+    """Of the source. A guess of the next code, and a time that shows how much of
+    a hash is right, are both invisible to a test of the behaviour."""
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(operator_code))
+    modules = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert "secrets" in modules and "random" not in modules
+    made = [ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+            and ast.unparse(n.targets[0]) == "code"]
+    assert len(made) == 1 and "secrets.randbelow(" in made[0]
+    compares = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Compare)]
+    assert not [c for c in compares if "hash" in c and "opened" not in c]
+    good = [ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+            and ast.unparse(n.targets[0]) == "good"]
+    assert len(good) == 1 and good[0].startswith("hmac.compare_digest(")
+
+
 @pytest.mark.parametrize("source", ["supabase", "google"])
 def test_the_token_route_admits_nobody_with_the_setting_on(client, eng, monkeypatch, source) -> None:
     """403 ``signin_moved``, with a token that the old route admits."""
@@ -1332,6 +1597,32 @@ def test_a_request_removes_old_rows(client, eng, clock) -> None:
         _ask(client, _stranger())  # it does not wait for the lock
         held.rollback()
     assert left() == (3, 2)
+
+
+def test_one_removal_has_a_bound(client, eng, clock, monkeypatch) -> None:
+    """The first one after a long time does not delete all of it at one time. The
+    bound is more than the box limit can make between two removals."""
+    monkeypatch.setattr(operator_code, "_SWEEP_ROWS", 3, raising=False)
+    person = _add(eng)
+    with eng.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO operator_signin_code (kind, address_hash, salt, code_hash, flow_hash, "
+            "expires_at, created_at) SELECT 'send', 'a', 's', n::text, 'f', now(), "
+            "now() - make_interval(days => 10 + n) FROM generate_series(1, 5) n"))
+        conn.execute(text(
+            "INSERT INTO operator_setup_ticket (operator_id, prefix, key_hash, expires_at, "
+            "created_at) SELECT CAST(:o AS UUID), n::text, 'h', now(), "
+            "now() - make_interval(days => 10 + n) FROM generate_series(1, 5) n"),
+            {"o": person.id})
+    _ask(client, _stranger())
+    # The oldest go first.
+    assert sorted(r["code_hash"] for r in _codes(eng) if r["salt"] == "s") == ["1", "2"]
+    assert sorted(r["prefix"] for r in _tickets(eng)) == ["1", "2"]
+    clock[0] += 600
+    _ask(client, _stranger())
+    assert _tickets(eng) == []
+    monkeypatch.undo()
+    assert sum(operator_code.BOX_CALLS.values()) * 10 <= operator_code._SWEEP_ROWS
 
 
 def test_the_migration_runs_two_times_and_the_old_statements_still_work(_scratch_db, eng) -> None:

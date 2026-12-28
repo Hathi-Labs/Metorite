@@ -32,6 +32,7 @@ Fences: ``tests/unit/test_operator_code_signin_r8.py`` (R8),
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -40,7 +41,8 @@ import secrets
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -53,6 +55,7 @@ from acb_common.otp_rules import (  # type: ignore[import-untyped, unused-ignore
     try_allowed,
 )
 from fastapi import Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.engine import Connection
 
 from customer_console import operator_breakglass, operators
@@ -60,25 +63,30 @@ from customer_console.audit import Actor, write_audit
 from customer_console.db import get_engine
 from customer_console.keys import ENV_SETUP, mint_key
 from customer_console.operator_breakglass import SYSTEM_ACTOR
-from customer_console.operator_passkey_config import SigninConfig
+from customer_console.operator_passkey_config import SigninConfig, code_secret
 
 __all__ = [
     "BOX_CALLS",
     "CLIENT_CALLS",
     "CLIENT_HEADER",
+    "MAIL_SENDS",
+    "MAIL_WAIT_S",
     "SEND_WINDOW_S",
     "SETUP_WINDOW_HOURS",
     "TOTAL_WRONG_TRIES",
     "VERIFY_WINDOW_S",
     "Asked",
     "Checked",
+    "address_hash",
     "after_ask",
     "after_check",
     "ask",
     "call_allowed",
     "check",
     "client_group",
+    "log_fault",
     "reset",
+    "run_after_ask",
 ]
 
 _log = logging.getLogger("platform.operator_signin")
@@ -100,6 +108,9 @@ _WINDOW_S = SETUP_WINDOW_HOURS * 3600
 _CODE_ROW_DAYS = 7
 _TICKET_ROW_HOURS = 24
 _SWEEP_EVERY_S = 600.0
+#: The most rows of one table that one removal deletes. It is more than the box
+#: limit can make between two removals, so the table does not grow.
+_SWEEP_ROWS = 10_000
 
 Step = Literal["code", "verify"]
 
@@ -113,6 +124,13 @@ _CALL_WINDOW_S = 60.0
 CLIENT_HEADER = "x-operator-client-ip"
 #: The one group of each call with no address that we can trust.
 _SHARED_GROUP = "shared"
+
+#: The mails that go at the same time, on threads of their own. ⚠️ Each ``def``
+#: route of the Console shares 40 threads. Slow mails on those would stop it.
+MAIL_SENDS = 4
+#: A mail that waits longer than this for a free thread is dropped: ``busy``.
+MAIL_WAIT_S = 5.0
+_mail_threads = ThreadPoolExecutor(MAIL_SENDS, thread_name_prefix="operator-mail")
 
 _lock = threading.Lock()
 _calls: dict[Step, deque[tuple[float, str]]] = {"code": deque(), "verify": deque()}
@@ -189,9 +207,9 @@ def _bytes(value: str) -> bytes:
     return value.encode("utf-8", "surrogatepass")
 
 
-def _hmac(config: SigninConfig, use: bytes, *parts: bytes) -> str:
+def _hmac(secret: bytes, use: bytes, *parts: bytes) -> str:
     """An HMAC with the code secret. *use* and each length keep two uses apart."""
-    mac = hmac.new(config.code_secret, use, hashlib.sha256)
+    mac = hmac.new(secret, use, hashlib.sha256)
     for part in parts:
         mac.update(len(part).to_bytes(4, "big"))
         mac.update(part)
@@ -199,15 +217,25 @@ def _hmac(config: SigninConfig, use: bytes, *parts: bytes) -> str:
 
 
 def _address_hash(config: SigninConfig, address: str) -> str:
-    return _hmac(config, b"operator-address", _bytes(address))
+    return _hmac(config.code_secret, b"operator-address", _bytes(address))
+
+
+def address_hash(email: str) -> str | None:
+    """The key of the code rows of a staff address, for a staff write. ``None`` on
+    a box with no code secret. It needs no other setting, so it works with the
+    sign-in off."""
+    secret = code_secret()
+    if secret is None:
+        return None
+    return _hmac(secret, b"operator-address", _bytes(canonical_identifier(email)))
 
 
 def _flow_hash(config: SigninConfig, flow: str) -> str:
-    return _hmac(config, b"operator-flow", _bytes(flow))
+    return _hmac(config.code_secret, b"operator-flow", _bytes(flow))
 
 
 def _code_hash(config: SigninConfig, salt: str, address: str, code: str) -> str:
-    return _hmac(config, b"operator-code", _bytes(salt), _bytes(address), _bytes(code))
+    return _hmac(config.code_secret, b"operator-code", _bytes(salt), _bytes(address), _bytes(code))
 
 
 # ── Who the address is ──────────────────────────────────────────────────────
@@ -264,6 +292,8 @@ class Asked:
     known: str | None
     #: Only for a person who gets the mail.
     code: str | None = field(default=None, repr=False)
+    #: The mail waited too long for a free thread, so it does not go.
+    late: bool = False
 
 
 def ask(config: SigninConfig, *, email: str, flow: str) -> Asked:
@@ -295,6 +325,22 @@ def ask(config: SigninConfig, *, email: str, flow: str) -> Asked:
     return Asked(allowed=True, known=person.known, code=code if mails else None)
 
 
+async def run_after_ask(config: SigninConfig, asked: Asked, client: str) -> None:
+    """Run :func:`after_ask`, on a thread of the mails when a mail goes.
+
+    A mail that waits here holds no thread of the Console.
+    """
+    if asked.code is None:
+        await run_in_threadpool(after_ask, config, asked, client)
+        return
+    until = _now() + MAIL_WAIT_S
+
+    def send() -> None:
+        after_ask(config, replace(asked, late=_now() > until), client)
+
+    await asyncio.wrap_future(_mail_threads.submit(send))
+
+
 def after_ask(config: SigninConfig, asked: Asked, client: str) -> None:
     """The part of route 1 that comes after the answer.
 
@@ -306,7 +352,7 @@ def after_ask(config: SigninConfig, asked: Asked, client: str) -> None:
     elif not asked.allowed:
         _limited(asked.known, "send")
     elif asked.code is not None:
-        failure = config.send_mail(
+        failure = "busy" if asked.late else config.send_mail(
             to=asked.known,
             subject=f"{config.brand_name}: your sign-in code",
             text=_mail_text(config.brand_name, asked.code),
@@ -397,7 +443,11 @@ def check(config: SigninConfig, *, email: str, code: str, flow: str) -> Checked:
         good = hmac.compare_digest(
             _code_hash(config, sent["salt"], address, code), sent["code_hash"]
         )
-        if good and sent["live"] and person.refusal is None and total < TOTAL_WRONG_TRIES:
+        # A code opens only the window that it was sent in. So a code of before a
+        # reactivation, or of before the person had a row, stays dead.
+        in_window = person.opened_at is None or sent["created_at"] >= person.opened_at
+        admits = person.refusal is None and in_window and total < TOTAL_WRONG_TRIES
+        if good and sent["live"] and admits:
             return _accept(conn, person, sent["id"])
 
         # The 20th wrong try closes the window and ends the code. ⚠️ Both
@@ -443,8 +493,11 @@ def _first_admin(conn: Connection, address: str) -> str | None:
     can start the list, and each call holds the lock of that address. The second
     one then counts one row. :func:`operators.bootstrap` counts again here.
     """
-    # STAFF-LIST LOCK (task 7017): its call goes HERE, after the address lock.
-    # No other sign-in route takes it.
+    # STAFF-LIST LOCK (task 7017): its call goes HERE. No other sign-in route
+    # takes it. ⚠️ This transaction then holds the address lock AND the row of
+    # the used code, and the code row comes after the staff list in the lock
+    # order. It is safe: only a call with this address lock, or a staff write on
+    # this address, takes that row, and an empty list has no such person.
     try:
         operator_id = operators.bootstrap(conn, directory=False)
     except operators.BootstrapRefused:
@@ -495,6 +548,11 @@ def _limited(address: str, which: str) -> None:
     _note("operator.code_limited", {"which": which}, address, once=f"code limited {address}")
 
 
+def log_fault(exc: BaseException) -> None:
+    """One line for a database fault in a route: the class, and no value."""
+    _log.error("operator.signin_fault %s", operator_breakglass.fault_name(exc))
+
+
 def _sweep() -> None:
     """Delete the old rows, at most one time in 10 minutes. The Console has no
     scheduler, so a request does it."""
@@ -508,9 +566,12 @@ def _sweep() -> None:
     try:
         with get_engine().begin() as conn:
             store.operator_signin_sweep(
-                conn, code_days=_CODE_ROW_DAYS, ticket_hours=_TICKET_ROW_HOURS
+                conn,
+                code_days=_CODE_ROW_DAYS,
+                ticket_hours=_TICKET_ROW_HOURS,
+                rows=_SWEEP_ROWS,
             )
-    except Exception:  # the answer is out, and the next request tries again
+    except Exception as exc:  # the answer is out, and the next request tries again
         with _lock:
             _last_sweep.clear()
-        _log.warning("operator.signin_sweep_failed", exc_info=True)
+        _log.warning("operator.signin_sweep_failed %s", operator_breakglass.fault_name(exc))
