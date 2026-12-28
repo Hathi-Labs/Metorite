@@ -869,15 +869,20 @@ class StaffWriter:
 def guard_staff_writer(writer: StaffWriter) -> None:
     """May this writer change the staff list at all?
 
-    While the flag is on and an active super admin exists, only a super admin
-    may. An admin may not, and the shared key may not. In each other state an
-    admin and the shared key may, as before the flag.
+    While the flag is on, the shared key may not, with or without a super admin.
+    It names nobody, so a viewer who knows it could make the own row an admin,
+    sign in, and give ``super_admin`` to a second account. The way back is to
+    turn the flag off. While an active super admin exists, only a super admin
+    may. In each other state the writer of before the flag may.
 
     The role is read again here, because the check at the door ran before the
     lock. The person who had the lock first can have taken it away.
     """
     if not writer.shared_key and writer.role not in ADMIN_ROLES:
         raise StaffWriteForbidden("you no longer have the role for this change")
+    if writer.super_admin_on and writer.shared_key:
+        raise StaffWriteForbidden(
+            "the shared key changes no staff row while the role super admin is on")
     if writer.super_admin_on and writer.active_super_admins > 0 and not writer.is_super_admin:
         raise StaffWriteForbidden("only a super admin changes the staff list")
 

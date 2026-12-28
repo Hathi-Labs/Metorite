@@ -95,6 +95,9 @@ Nobody signs in until Google is back.
 
 ## 4. The last admin left the company
 
+⚠️ If `OPERATOR_SUPER_ADMIN` is on, the script and the staff secret both get 403
+for a staff change. Do §4a first.
+
 1. Do §2.
 2. Add the new admin.
 
@@ -128,7 +131,8 @@ the admin in **Team**, **Staff**.
 
 This case can start only when `OPERATOR_SUPER_ADMIN` is on. An admin can sign
 in, and each change in **Team**, **Staff** answers "only a super admin changes
-the staff list". The shared key gets the same answer.
+the staff list". The shared key changes no staff row at all while the flag is
+on, also when the list holds no super admin.
 
 🔴 **The owner of that product decides this. An agent never does it.**
 
@@ -148,6 +152,20 @@ the staff list". The shared key gets the same answer.
    step. So OPC-ID-8 must add that command.
 5. Turn the flag on again only with a new decision of the owner. The first super
    admin must be an active person who signed in before.
+
+**Before the flag goes on**, on each box, do these steps in this order. Spec
+§11.3 holds the reasons.
+
+1. Make sure that the passkey sign-in is live, and that two admins have passkeys.
+2. Get the yes to remove the passphrase. Ishaan gives it for Aroh, and the owner
+   gives it for Metorite.
+3. Turn the passphrase fallback off.
+4. Read the list of the admins in **Team**, **Staff**. Compare it with the people
+   that you know. Stop if you do not know a name.
+5. Turn the flag on. An admin gives the first `super_admin` at once.
+
+🔴 Never turn the fallback off only to get this flag. On `aroh-prod-1` the
+passphrase is the only rescue today.
 
 The script of §4 never gives the role `super_admin`. It also cannot reactivate a
 deactivated super admin. Add another person as an admin.

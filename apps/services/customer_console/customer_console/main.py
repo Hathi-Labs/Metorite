@@ -2374,6 +2374,11 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
     with get_engine().begin() as conn:
         writer = _staff_writer(conn, staff)
         try:
+            # Again, because the flag can go off while this call waits.
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        try:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None

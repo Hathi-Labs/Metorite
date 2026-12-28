@@ -391,21 +391,44 @@ def test_an_admin_does_not_open_an_old_super_admin_row(client, person, patch, st
     assert state(gone) == ("super_admin", "deactivated")
 
 
-def test_the_shared_key_gives_at_most_admin(client, eng, person, patch, add, on):
+def test_the_shared_key_writes_no_staff_row_while_the_flag_is_on(client, eng, person, patch, add, state, on):
+    """With no super admin too, and on an empty list. The way back is the flag."""
+    assert add(KEY, "admin").status_code == 403
+    person("admin")
     other, gone = person("editor"), person("super_admin", status="suspended")
-    assert add(KEY, "super_admin").status_code == 403
-    assert patch(KEY, other, role="super_admin").status_code == 403
-    assert patch(KEY, gone, status="active").status_code == 403
-    assert _live(eng) == 0
-    assert add(KEY, "admin").status_code == 200
-    assert patch(KEY, other, role="admin").status_code == 200
-    assert patch(KEY, gone, role="viewer").status_code == 200
+    for r in (add(KEY, "super_admin"), add(KEY, "admin"), add(KEY, "viewer"),
+              patch(KEY, other, role="super_admin"), patch(KEY, other, role="admin"),
+              patch(KEY, other, status="suspended"), patch(KEY, gone, status="active"),
+              patch(KEY, gone, role="viewer"),
+              client.delete(f"/operators/{other.id}", headers=KEY)):
+        assert r.status_code == 403 and "shared key" in r.json()["detail"], r.text
+    assert (state(other), state(gone)) == (("editor", "active"), ("super_admin", "suspended"))
+    assert _rows(eng, "operator.add") == _rows(eng, "operator.update") == []
 
 
-def test_the_last_admin_stays_while_no_super_admin_exists(client, person, patch, on):
-    admin = person("admin")
-    assert patch(KEY, admin, role="viewer").status_code == 409
-    assert patch(KEY, admin, status="suspended").status_code == 409
+def test_a_viewer_with_the_shared_key_never_becomes_a_super_admin(client, eng, person, patch, state, on):
+    """The whole path, before the first super admin exists. The person knows the
+    passphrase, holds a `viewer` row and owns a second account on the list."""
+    person("admin")
+    me, second = person("viewer"), person("viewer")
+    # Each step runs, whatever the one before it said.
+    raised = patch(KEY, me, role="admin")
+    given = patch(me, second, role="super_admin")
+    back = patch(second, me, role="super_admin")
+    assert _live(eng) == 0, "a person with the shared key made a super admin"
+    assert (state(me)[0], state(second)[0]) == ("viewer", "viewer")
+    assert [r.status_code for r in (raised, given, back)] == [403, 403, 403]
+
+
+def test_the_guard_keeps_the_last_admin_while_no_super_admin_exists():
+    """With the flag on, no route reaches it alone. So the guard is called here."""
+    from customer_console import operators
+
+    here = {"target_role": "admin", "target_status": "active", "super_admin_on": True,
+            "active_super_admins": 0, "new_role": "viewer"}
+    with pytest.raises(operators.AdminRefused, match="last active admin"):
+        operators.guard_last_admin(active_admins=1, **here)
+    operators.guard_last_admin(active_admins=2, **here)
 
 
 # ── Two writes at the same time ────────────────────────────────────────────
@@ -441,28 +464,53 @@ def test_a_person_whom_the_first_write_switched_off_adds_nobody(client, person, 
     assert b_adds().status_code == 401
 
 
-@pytest.mark.parametrize("change", ["role = 'viewer'", "status = 'deactivated'"])
-def test_the_writer_is_read_again_after_the_lock(client, eng, person, change):
-    """The deterministic half: the role or the access goes away while the add waits."""
+def _while_it_waits(eng, act: Callable[[], object], change: Callable[..., object]):
+    """Run *act*. Make *change* while it waits for the lock of the staff list."""
     from customer_console import store
 
-    a = person("admin")
-    person("admin")
     with ThreadPoolExecutor(1) as pool:
         with eng.begin() as conn:
             store.lock_staff_list(conn)
-            late = pool.submit(lambda: client.post(
-                "/operators", headers=a.auth, json={"email": "late@staff.example", "role": "admin"}))
+            late = pool.submit(act)
             deadline = time.monotonic() + HANG_S
             while not conn.execute(text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).scalar_one():
-                assert time.monotonic() < deadline and not late.done(), "the add took no lock"
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            )).scalar_one():
+                assert time.monotonic() < deadline and not late.done(), "the act took no lock"
                 time.sleep(0.05)
-            conn.execute(text(f"UPDATE operator SET {change} WHERE id = CAST(:i AS UUID)"), {"i": a.id})
-        assert late.result(timeout=HANG_S).status_code == 403
-    with eng.begin() as conn:
-        assert conn.execute(text("SELECT count(*) FROM operator WHERE email = 'late@staff.example'")
-                            ).scalar_one() == 0
+            change(conn)
+        return late.result(timeout=HANG_S)
+
+
+@pytest.mark.parametrize("change", ["role = 'viewer'", "status = 'deactivated'"])
+def test_the_writer_is_read_again_after_the_lock(client, eng, person, add, change):
+    """The deterministic half: the role or the access goes away while the add waits."""
+    a = person("admin")
+    person("admin")
+    r = _while_it_waits(eng, lambda: add(a, "admin"), lambda conn: conn.execute(
+        text(f"UPDATE operator SET {change} WHERE id = CAST(:i AS UUID)"), {"i": a.id}))
+    assert r.status_code == 403
+    assert _rows(eng, "operator.add") == []
+
+
+@pytest.mark.parametrize("who", ["admin", "key"])
+def test_a_flag_that_goes_on_during_the_wait_binds_the_write(client, eng, person, add, monkeypatch, who):
+    writer = person("admin") if who == "admin" else KEY
+    person("super_admin")
+    r = _while_it_waits(eng, lambda: add(writer, "viewer"), lambda _c: monkeypatch.setenv(FLAG, "1"))
+    assert r.status_code == 403
+    assert _rows(eng, "operator.add") == []
+
+
+@pytest.mark.parametrize("act", ["add", "patch"])
+def test_a_flag_that_goes_off_during_the_wait_makes_no_super_admin(
+        client, eng, person, add, patch, on, monkeypatch, act):
+    top, other = person("super_admin"), person("editor")
+    go = (lambda: add(top, "super_admin")) if act == "add" else (lambda: patch(top, other, role="super_admin"))
+    r = _while_it_waits(eng, go, lambda _c: monkeypatch.setenv(FLAG, ""))
+    assert r.status_code == {"add": 400, "patch": 409}[act]
+    assert _live(eng) == 1
 
 
 def test_two_first_gifts_at_once_make_one_super_admin(client, eng, person, patch, on):
