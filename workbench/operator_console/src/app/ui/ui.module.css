@@ -1,8 +1,9 @@
 /* The styles of the shared parts (operator_console_redesign.md §4.4).
 
-   The rules: four type sizes (13, 14, 16, 20, and 24 for a money figure), a
-   space is a multiple of 4 px, a table row is 44 px, no pill, no gradient, no
-   shadow, no capital letters, and motion only on the drawer. No colour is
+   The rules: a space is a multiple of 4 px. Depth and a fill separate two
+   parts, and a line only separates two rows. A card is opaque. Glass is for the
+   menu, the top bar, a dialog, a drawer, the palette and a menu that opens. A
+   state is a shape and a word. No capital letters. No colour and no shadow is
    written here: each one is a token of `globals.css`, so both brands draw from
    this one file. `ui.test.ts` is the fence. */
 
@@ -329,6 +330,8 @@
 .tabs nav a:hover { color: var(--text); }
 .tabs nav a[aria-current] { background: var(--accent-soft); color: var(--text); }
 .tabs nav b { margin-left: 4px; }
+/* On the tint of the chosen tab, the colour of a fault is under 4.5 : 1. */
+.tabs nav a[aria-current] b { color: inherit; }
 .tabsEnd {
   display: flex;
   align-items: center;
@@ -530,7 +533,7 @@
   width: 64%;
   max-width: 28px;
   min-height: 4px;
-  border-radius: 8px;
+  border-radius: 6px 6px 0 0;
   background: color-mix(in srgb, var(--accent) 72%, var(--panel));
 }
 .slot:hover i,
@@ -550,7 +553,7 @@
 
 /* ── Over the page ─────────────────────────────────────────────────────── */
 /* The acts that take something away, closed, at the bottom of what they act on. */
-.danger { margin-top: 16px; border: 1px solid transparent; border-radius: var(--r-lg); background: var(--danger-soft); }
+.danger { margin-top: 16px; border: 1px solid transparent; border-radius: var(--r-lg); background: color-mix(in srgb, var(--danger) 8%, var(--panel)); }
 .danger summary { padding: 16px 20px; font-weight: 600; cursor: pointer; }
 .danger ul { margin: 0; padding: 0 20px; list-style: none; }
 .danger li { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
@@ -685,7 +688,8 @@
 
 /* ── A phone ───────────────────────────────────────────────────────────── */
 @media (max-width: 900px) {
-  .app { display: block; }
+  /* flow-root keeps the margin of the menu inside, so a short page fits. */
+  .app { display: flow-root; }
   .side {
     position: static;
     height: auto;
@@ -745,8 +749,8 @@
   .slot i { forced-color-adjust: none; background: CanvasText; }
   .slot:hover i,
   .slot:last-child i { background: Highlight; }
-  .seg [aria-current],
-  .seg [data-on],
+  .seg > a[aria-current],
+  .seg summary[data-on],
   .tabs nav a[aria-current],
   .side nav a[aria-current] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .side nav a[aria-current] svg { color: HighlightText; }

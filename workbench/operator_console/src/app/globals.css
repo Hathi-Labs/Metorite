@@ -59,7 +59,7 @@
   /* These read a brand token when the brand has one. The ink on the accent,
      the edge of a control (3 : 1 on its ground), and the hover ground. */
   --on: var(--on-accent, #0f1115);
-  --edge: var(--aroh-control-edge, #5d6675);
+  --edge: var(--aroh-control-edge, #6b7585);
   --hover: color-mix(in srgb, var(--text) 6%, transparent);
   /* The ground behind an open dialog, in both themes. */
   --scrim: rgb(0 0 0 / 0.45);
@@ -123,12 +123,12 @@
   --ok: #157f3a;
   --ok-soft: rgba(21, 127, 58, 0.1);
   --ok-line: rgba(21, 127, 58, 0.3);
-  --warn: #8a5a00;
+  --warn: #7a4f00;
   --warn-soft: rgba(138, 90, 0, 0.1);
   --warn-line: rgba(138, 90, 0, 0.32);
 
   --on: var(--on-accent, #ffffff);
-  --edge: var(--aroh-control-edge, #7f8896);
+  --edge: var(--aroh-control-edge, #6f7887);
   --accent-2: #2158d0;
   color-scheme: light;
 
@@ -220,8 +220,8 @@
 }
 :root[data-brand="aroh"][data-theme="light"] {
   /* Colour, light (§3.1): a warm off-white page and white cards. */
-  --bg: #f0f4f1;
-  --bg-subtle: #e8eee9;
+  --bg: #f7f9f7;
+  --bg-subtle: #f0f4f1;
   --panel: #ffffff;
   --panel-2: #f7f9f7;
   --panel-3: #f0f4f1;

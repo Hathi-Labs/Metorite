@@ -75,7 +75,27 @@ function usageOf(query) {
   }];
 }
 
+// The made-up people, price list and credits of a customer, so the People and
+// Billing tabs draw rows.
+const ROSTER = [
+  ["asha.rao", "owner", "active"], ["ben.cole", "admin", "active"], ["dev.nair", "member", "active"],
+  ["mira.shah", "member", "active"], ["tom.reed", "member", "invited"],
+].map(([who, role, status], i) => ({
+  email: `${who}@kite.example`, role, status, seats: i < 4 ? [{ plan_slug: "core", name: "Core" }] : [],
+}));
+const LEDGER = { entries: [
+  { delta: "4000", reason: "grant", ref: "demo-1", created_at: "2026-12-15T06:00:00Z" },
+  { delta: "-182.5", reason: "usage", ref: null, created_at: "2026-12-14T06:00:00Z" },
+] };
+
 const byPath = new Map([
+  ["/billing/catalog", { plans: [{ slug: "core", name: "Core", kind: "seat", price_paise: 50000, sort_order: 1 }] }],
+  ["/credits/ledger", LEDGER],
+  ["/keys", { keys: [{ prefix: "demo_1", label: "Demo", created_at: "2026-12-01T06:00:00Z", revoked: false }] }],
+  ["/billing/summary", {
+    members: ROSTER,
+    credit_lots: [{ id: 1, source: "grant", credits: "4000", credits_used: "182.5", remaining: "3817.5", price_paid_inr: null, expires_at: null }],
+  }],
   ["/catalog/models", FIX["catalog/models"]],
   ["/providers/credentials", FIX["providers/credentials?include_revoked=true"]],
   ["/orgs", { ...FIX["orgs"], organizations: [...USAGE_ORGS, ...FIX["orgs"].organizations] }],
