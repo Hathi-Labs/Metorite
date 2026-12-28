@@ -36,6 +36,7 @@ import {
 import { dropSignatureForms, refreshSignatureForms } from "../../../lib/signature";
 import { cardSignature, withSignatureOf } from "../../../lib/signatureForm";
 import { SignatureEditor } from "../../SignatureEditor";
+import { SignatureImageFix } from "../../SignatureImageFix";
 import { SignatureSetup } from "../../SignatureSetup";
 import { DigestSettingsDialog } from "../DigestSettingsDialog";
 import { Modal, SectionHeader, SettingCard, Toggle } from "../ui";
@@ -545,7 +546,9 @@ export function SettingsTab({
             title="Email signature"
             description={summary(cardSignature(s), "Set your email signature to include in drafted messages.")}
             right={<EditBtn onClick={() => setDialog("signature")} set={!!cardSignature(s)} />}
-          />
+          >
+            <SignatureImageFix key={accountId} settings={s} onFixed={signatureChanged} />
+          </SettingCard>
         </div>
 
         {/* ── Knowledge ── (managed in popups) */}
