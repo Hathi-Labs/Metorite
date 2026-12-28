@@ -4406,7 +4406,7 @@ Each slice needs its own spec audit (spec-auditor, Opus) before dispatch.
 - **The arms.** The four `stl_*` chats run on `pack` and `stl`. An old chat keeps its pinned arms. It runs on `stl` only when `--arms` names `stl`. The default `--arms` of a live run leaves out `stl` until STL-8L, so a default run pays for no fifth arm.
 - **Not in STL-8.** No file under `packages/` or `apps/` changes. No live run (STL-8L).
 - **Done when.** `--scripted --arms pack,stl` runs the four chats. Each check of a chat that is not pending passes on `stl`. `one_turn_done` failed on `pack` for `stl_mail_and_tasks`, which proved the old failure. Since task 6983 it passes there too, because the first call of `send_email` loads `email` and runs.
-- **Fences.** `test_one_assistant_measure_stl.py`: `::test_stl_chats_pass_scripted`, `::test_pack_fails_one_turn_done_on_mail_and_tasks`, `::test_no_tool_talk_reads_the_product_notes`, `::test_stop_8_uses_the_seamless_guard_on_stl`, `::test_pending_list` and `::test_old_chats_keep_their_arms`.
+- **Fences.** `test_one_assistant_measure_stl.py`: `::test_stl_chats_pass_scripted`, `::test_pack_does_mail_and_tasks_in_one_turn`, `::test_no_tool_talk_reads_the_product_notes`, `::test_stop_8_uses_the_seamless_guard_on_stl`, `::test_pending_list` and `::test_old_chats_keep_their_arms`.
 - **Verify.** `timeout 900 uv run pytest tests/unit/test_one_assistant_measure_stl.py tests/unit/test_one_assistant_measure.py tests/unit/test_one_assistant_measure_oa8e.py tests/unit/test_one_assistant_measure_search.py tests/unit/test_one_assistant_measure_split.py -q`. Then `uv run python -m evals.one_assistant_measure.run --scripted --arms pack,stl` with the four chats. Check the module path in the README at dispatch.
 
 **The four chats of STL-8.** Every name and number is synthetic, from the fixtures of `scenarios.py` and `workgateway.py`.
@@ -4472,19 +4472,20 @@ A pending chat runs and is reported, and stop result 13 skips it. `::test_pendin
 
 **STL-6 (task 4686). BUILT 2026-12-01, dark behind `SEAMLESS_TOOLS_ORGS`.**
 - **Files.** `packages/acb_skills/acb_skills/unknown_tool.py` (the load condition of `UnknownToolAnswer._rewrite`). `evals/one_assistant_measure/scenarios_stl.py` (`stl_sticky_gone` is live) and `run.py` (stop result 5 counts each load of the unknown-name path). `tool_packs.py` and `tool_guard.py` do not change.
-- **The rule.** The load runs when `autoload_enabled()` or `tool_packs.seamless_on(run.org)` is true. The org comes from the bound `PackRun`, never from request input (R5). All rules of HRD-1 stay. Only a call of this run loads, and only into the live list. Each name gets one try, and no text orders a retry.
+- **The rule.** The load runs when `autoload_enabled()` or `tool_packs.seamless_on(run.org)` is true. The org comes from the bound `PackRun`, never from request input (R5). All rules of HRD-1 stay. Only a call of this run loads, and only into the live list. A refused name gets one try, except as task 6983 says below, and no text orders a retry.
 - **Done when.** A call to the name of an offered pack loads its pack, and the next call runs. A pack that left at the start of the turn loads the same way.
 - **Fences.** `tests/unit/test_unknown_name_load.py`. `test_one_assistant_measure_stl.py::test_sticky_gone_loads_by_the_unknown_name_path` and `::test_pending_list`.
 - **Not in STL-6.** No change to `PACKS_LEFT` (STL-7) or to the `NEEDS_PACK` text. A held chat sends a copy of the tool list, so it got no load, as in HRD-1. Task 6983 changed that.
+- **Verify.** `timeout 900 uv run pytest -q tests/unit/test_unknown_name_load.py tests/unit/test_unknown_tool_answer.py tests/unit/test_seamless_tools.py tests/unit/test_one_assistant_measure_stl.py tests/unit/test_load_skill_tools.py tests/unit/test_one_assistant_measure.py`, then `uv run python scripts/affected_tests.py --run`.
 
 **Task 6983: the first call runs. BUILT 2026-12-28, live where STL-6 is live.**
 - **The cause.** MAF builds its tool map when it takes the calls of a model answer. A tool that joins later does not count for these calls. HRD-1 and STL-6 loaded the pack at the next request, which is one step too late. So each first call failed, and the chat showed a failed step.
 - **The rule.** `PackAutoload` is the first chat middleware of the run. It reads the model answer, and it loads the pack of each called name before MAF builds the map. Only the exact name of a pack in the offer loads, because the call then runs. Each guard of the pack acts on the call: the hold, the card, the hand-off rule and the mark.
-- **A pack that left to make room.** The offer now holds each pack of `PackRun.left`. Before, a pack that the run held at its start was in no offer after it left.
-- **The room.** A pack with a call in the same answer never leaves for such a load (`PackRun.expects`). When there is no room for that reason, the next request tries again.
+- **A pack that left to make room.** With seamless tools on and the multi-pack loader, the offer now holds each pack of `PackRun.left`. Before, a pack that the run held at its start was in no offer after it left.
+- **The room.** A pack with a call in the same answer never leaves for such a load (`PackRun.expects`). When there is no room for that reason, the next request tries again. When one answer calls tools of two missing packs and there is room for one, the second call fails in that step. A later call of it tries again.
 - **The rules of the pack.** They follow the result of the call, for the model only. The step of the member holds the result alone (`unknown_tool.result_without_note`).
 - **Fence.** `tests/unit/test_unknown_name_first_call.py`.
-- **Verify.** `timeout 900 uv run pytest -q tests/unit/test_unknown_name_load.py tests/unit/test_unknown_tool_answer.py tests/unit/test_seamless_tools.py tests/unit/test_one_assistant_measure_stl.py tests/unit/test_load_skill_tools.py tests/unit/test_one_assistant_measure.py`, then `uv run python scripts/affected_tests.py --run`.
+- **Verify.** `timeout 900 uv run pytest -q tests/unit/test_unknown_name_first_call.py tests/unit/test_pack_room.py tests/unit/test_unknown_tool_batch_paths.py`, then the command of STL-6.
 
 **STL-7 (task 4687).** LOW. It stacks on STL-2 (PR 3306), the top of the code stack, because its texts stand on STL-1 to STL-5. It merges after STL-8 (PR 3299).
 - **The rule.** Each new text is a second constant, chosen at the call site by `seamless_on` of the bound org. With the flag off, each old constant and each stream frame keeps its bytes.

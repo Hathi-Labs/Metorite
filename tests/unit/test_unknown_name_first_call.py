@@ -18,7 +18,7 @@ Mutations, each red:
 * drop ``PackRun.expects``                       -> test_a_load_never_moves_out_a_pack_of_the_same_answer
 * load for a close name                          -> test_a_close_name_never_runs
 * read the flags as always on                    -> test_with_both_flags_off_nothing_loads
-* read the offer of no loader                    -> test_a_pack_that_is_not_offered_never_loads
+* let ``_offered_now`` name a pack of no offer    -> test_a_pack_that_is_not_offered_never_loads
 * drop the check of ``load_skill_tools``         -> test_a_withheld_loader_loads_nothing
 * drop ``_write_notes``                          -> test_the_model_reads_the_rules_and_the_member_does_not
 * drop ``result_without_note``                   -> test_the_model_reads_the_rules_and_the_member_does_not
@@ -313,11 +313,21 @@ async def test_with_both_flags_off_nothing_loads(seamless, monkeypatch) -> None:
         ut.SUGGEST_LOAD.format(name="create_task", slug="projects")]
 
 
-async def test_a_pack_that_is_not_offered_never_loads() -> None:
+async def test_a_pack_that_is_not_offered_never_loads(monkeypatch) -> None:
+    """The loader refuses such a pack too, so the test also proves that nothing asks it."""
+    asked: list[str] = []
+    real = ut.UnknownToolAnswer._autoload
+
+    async def autoload(self, name, offered, live_list, seen):
+        if name in ut._owners(offered):
+            asked.append(name)
+        return await real(self, name, offered, live_list, seen)
+
+    monkeypatch.setattr(ut.UnknownToolAnswer, "_autoload", autoload)
     ran: list[str] = []
     loader = _loader(offered=(), made={"projects": [_pack_tool("create_task", ran)]})
     await _drive([[("create_task", {})], "done"], loader)
-    assert ran == [] and loader.record.holds() == ()
+    assert ran == [] and asked == [] and loader.record.holds() == ()
 
 
 async def test_a_withheld_loader_loads_nothing() -> None:

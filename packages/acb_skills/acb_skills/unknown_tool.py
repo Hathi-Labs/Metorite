@@ -40,9 +40,12 @@ The org comes from that run, never from request input (R5). Fence:
   the middleware loads only when the request holds the same list object as
   the request before it. Otherwise the text names ``load_skill_tools``.
 * A refused load gives the loader's own refusal, which names a next step.
-* One load try for each name in a run (task 3599). A later call of the same
-  name gets the text of the first try, and the loader is not asked again. So
-  a model that calls the name again and again cannot spin the loader.
+* A refusal of the loader stays for the run (task 3599). A later call of the
+  same name gets the text of that try, and the loader is not asked again. So
+  a model that calls the name again and again cannot spin the loader. Task 6983
+  tries again in two cases only. A pack that loaded and left may come back,
+  and ``SWAP_LIMIT`` ends that. A refusal in a step that loaded another pack
+  is not kept, because that pack may leave later.
 
 Task 6983: the FIRST call runs. MAF builds its tool map from the live list when
 it takes the calls of a model answer, and a tool that joins later does not count
@@ -523,7 +526,8 @@ class UnknownToolAnswer(ChatMiddleware):
         self._last_tools: Any = None
         #: Task 3599: the names that this run tried to load, each with the
         #: slug and the text of a refused load ("" and "" after a load). A
-        #: name gets ONE load try in a run, so the loop cannot spin the loader.
+        #: refused name is not tried again, so the loop cannot spin the loader.
+        #: Task 6983 keeps no refusal of a step that loaded another pack.
         self._tried: dict[str, tuple[str, str]] = {}
         #: TOF-2c (C3): the keys of the calls of this run that the failure log
         #: holds. A call writes one record, however many requests hold it.
