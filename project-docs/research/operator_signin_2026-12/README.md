@@ -51,6 +51,7 @@ The spec, §2 and §4, holds each gap with its place in the code.
 | File | What it is |
 |---|---|
 | `vendors.md` | How Stripe, Cloudflare and the Google Admin console name staff and record changes, and the public advice on an emergency path. Each fact has its source page |
+| `roles_vendors.md` | How 8 vendors build admin roles: the top role, the number of top admins, a role for a part of the accounts, and the record of a role change. For §11 of the plan (OPC-ID-9) |
 
 ## The ladder
 

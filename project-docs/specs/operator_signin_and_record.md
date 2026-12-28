@@ -704,8 +704,8 @@ slice ships dark. A flag flip, a production act and a role write each need a
 yes on the task from the owner of that product.
 
 **The roles.** Ishaan asked for one super admin and for staff assigned to
-customers, on both consoles. Slice OPC-ID-9 owns that plan. It is not in this
-file yet.
+customers, on both consoles. §11 holds that plan (OPC-ID-9, task 7016). Its
+build waits for his answer to §11.9.
 
 ### 9.1 The owner-gated steps, and who does each
 
@@ -733,3 +733,344 @@ file yet.
 `research/operator_signin_2026-12/vendors.md` holds each fact and its source
 page. The plan takes 8 patterns from Stripe, Cloudflare, the Google Admin
 console, Microsoft Entra and OWASP. That file lists them in its last section.
+
+---
+
+## 11. Staff roles: the super admin, and staff assigned to customers (OPC-ID-9)
+
+**Status: PLAN, 2026-12-28. Verified against code at `main` `59f58934a0`.**
+Task **7016**. No slice of this section is built. A builder takes a slice
+only after Ishaan answers §11.9.
+
+**Reviewed.** An Opus review of 2026-12-28 found 8 blockers in the first
+text. §11.10 lists the repair of each one.
+
+### 11.1 The request, and the reading
+
+Ishaan's words, 2026-12-28:
+
+```text
+Staff sign-in build. Yes, this should have roles. Anybody who has access to
+the operator console, we should be able to give them in the operator console
+itself. There must be one super admin, and then other roles must be given.
+Maybe we can assign them to companies. Not all companies assign them,
+something like that. Just see how major companies do this. That model we can
+use. These changes apply to both Metorite and Aroh.
+```
+
+The reading has 3 parts.
+
+1. **Roles are given in the console.** Team, Staff is the one place. No box
+   command and no database command gives a role.
+2. **One super admin role** sits above the roles of today. Only that role
+   gives and takes roles.
+3. **A person holds all customers, or only the assigned ones.** "Companies"
+   means the customers of the console.
+
+`CC/` is `apps/services/customer_console/customer_console/`. `OC/` is
+`workbench/operator_console/src/`. `OIA` is `operator_identity_and_access.md`.
+
+### 11.2 What the code holds today
+
+| Thing | Today | Anchor |
+|---|---|---|
+| The roles | `viewer`, `editor`, `admin`, with ranks 0, 1 and 2 | `CC/operator_roles.py:47` |
+| The role of a route | One row of `MATRIX` for each route. A route with no row answers 403 | `CC/operator_roles.py:74`, `:89-326` |
+| The column | `operator.role`, with a CHECK of 3 values | `infra/customer_console/009_operator_identity.sql:66-67` |
+| Who writes a role | `admin` only: `POST /operators`, `PATCH /operators/{id}` | `CC/main.py:2250`, `:2296` |
+| A change of the own role | Refused with 409 | `CC/operators.py:719` |
+| The last admin | Refused with 409 | `CC/operators.py:734` |
+| The record of a role change | `operator.update` holds the new role. It does not hold the old role | `CC/main.py:2337-2348` |
+| A staff member and a customer | No link. Each staff member reads each customer | `OIA:351` |
+| How a route finds its customer | `_org_id(conn, slug)`. 32 routes go through it. `POST /orgs/provision` does not | `CC/main.py:1420`, `:8320`, `:6164` |
+| The screen | Team, Staff: filter, add, change role, deactivate | `OC/app/team/Staff.tsx` |
+
+### 11.3 The model
+
+**Two questions, two mechanisms.** The role answers "which acts". The scope
+answers "which customers". The plan adds no third mechanism.
+
+#### The roles
+
+| Role | It may do | New |
+|---|---|---|
+| `viewer` | Read | No |
+| `editor` | The daily changes of `MATRIX` | No |
+| `admin` | Each act on a customer, on money and on AI, as `MATRIX` says today | It loses the staff writes |
+| `super_admin` | All that an admin does, and the 4 acts of the next list | Yes |
+
+Only a super admin does these acts:
+
+1. Add a person to the staff list.
+2. Give or change a role.
+3. Take access away, and give it back.
+4. Set the customers of a person (§11.4).
+
+`super_admin` is a fourth value of `operator.role` with rank 3. It is a row of
+the same `MATRIX`. This plan adds no second role system
+(`CC/operator_roles.py:44-46`).
+
+**Each other act stays where `MATRIX` puts it today.** Purge and a large
+credit grant stay `admin` acts. A later decision can move one of them.
+
+#### The rules of a role change
+
+| Rule | How the server keeps it |
+|---|---|
+| Nobody changes the own role or the own access | `guard_not_self` stays. It answers 409 |
+| Nobody gives a role above the own role | Only a super admin writes a role, and no role is above it. "The first super admin" below holds the one exception |
+| The last active super admin stays | `guard_last_admin` counts `super_admin`. It answers 409 for a role change, a removal and a deactivation |
+| Two changes at the same time do not pass the guard | Each staff write takes one advisory lock before it counts (`CC/store.py:4822` has no lock today) |
+| A super admin holds all customers | The server refuses the scope `assigned` for a super admin with 409 |
+| Each change has a record | `operator.update` holds `detail.old` and `detail.new` for the role, the status and the scope |
+| A role change is live at once | The server reads the role and the scope from the row on each request |
+
+#### How many super admins
+
+"One super admin" is one role. This plan recommends 2 people in that role
+for each console, and at most 3.
+
+- Google, Cloudflare, Salesforce and GitHub each advise 2 or more top admins.
+  One person who is ill or who leaves locks the console.
+- Google Cloud advises a small, fixed number of emergency users.
+- The guard keeps the last one. The second person makes the guard a rare
+  case and not the usual state.
+
+`research/operator_signin_2026-12/roles_vendors.md` holds each fact and its page.
+
+#### The first super admin
+
+The bootstrap of today stays as it is: one time, and only for an empty list
+(D71.5, `CC/main.py:2017`). This plan adds no second use of
+`OPERATOR_BOOTSTRAP_EMAIL`. A standing rule on that setting is a back door.
+
+1. **An empty list.** The bootstrap makes the first row a `super_admin`.
+2. **A list with admins and no active super admin.** An admin gives the role
+   `super_admin` to one active person. The record is
+   `operator.first_super_admin`, and it raises the alarm of §5.2.
+3. **A list with an active super admin.** Only a super admin writes a staff
+   row. An admin gets 403.
+
+Case 2 gives an admin no new power. An admin administers the staff today.
+It is the state of the Metorite console on the day of the flip.
+
+#### The flag, and the shared key
+
+`OPERATOR_SUPER_ADMIN` is off by default.
+
+| State | The rule |
+|---|---|
+| The flag is off | Nobody writes the value `super_admin`. The bootstrap makes an `admin`, as today. An admin administers the staff, as today |
+| The flag is on | The 3 cases above |
+| Before the flag goes on | `OPERATOR_PASSPHRASE_FALLBACK` is off (the gate of §5.3). The flip step refuses if it is on |
+
+**The shared key writes no staff row while an active super admin exists.**
+Today the shared key passes the role check and `guard_not_self`
+(`CC/auth.py:506-524`, `CC/main.py:2312`). A person who knows the key can
+give the own row any role. An alarm records that and does not stop it. So the
+server refuses each staff write of the actor `breakglass` with 403, while
+the list holds an active super admin.
+
+**The way back.** The console has no way in for a staff write when each
+super admin has lost the account. The repair is an act of the owner of that
+product on the database, by the runbook `docs/operator_break_glass.md`. It
+is rare, it is recorded, and no agent does it.
+
+**One release knows the rank before a row holds it.** Each exact test of
+`admin` changes in OPC-ID-9a, with the flag off, in a release before the
+flip. A console app that does not know the role gives it the rank -1
+(`OC/lib/memberRemove.ts:59`). The places are:
+
+- `CC/operators.py:101`, `:253`, `:643`, `:753`, `:759`
+- `CC/store.py:4825`
+- `CC/operator_elevation.py:134`
+- `CC/operator_roles.py:47`
+- `OC/lib/memberRemove.ts:59`
+- `OC/lib/staffList.ts:18`, `:21`, `:63`
+
+### 11.4 The assignment to customers
+
+Each staff row gets a scope: `all` or `assigned`. The default is `all`, so no
+person of today loses a customer.
+
+| Thing | Shape |
+|---|---|
+| The scope | A new column `operator.customer_scope`, text, default `all` |
+| The assigned customers | A new table `operator_customer (operator_id, organization_id, added_by, created_at)` |
+| Who writes them | A super admin, in Team, Staff. The route is a row of `MATRIX` |
+| The record | `operator.scope`, with the old list and the new list |
+
+The note in `009_operator_identity.sql:20-26` says that a staff table holds no
+`organization_id`. The link table is the one exception, and the migration
+changes that note. The table is in the Console's own ladder, not in a tenant
+database.
+
+#### The server enforces the scope
+
+A screen that hides a customer is not a control. The server does each check.
+
+| Where | The rule for a person with the scope `assigned` |
+|---|---|
+| A route that names a customer (32 routes) | `_org_id` takes the staff identity. It answers the same 404 as for an unknown customer |
+| `POST /orgs/provision` | Refused with 403. Only a person with the scope `all` makes a customer |
+| A route with an optional customer, and no customer sent | Refused with 403. The act is for all customers |
+| `GET /orgs`, search, the list of own-key credentials | The SQL joins the link table. The list holds only the assigned customers |
+| `GET /activity` | Only rows of an assigned customer, and the person's own acts. A refused act on another customer shows no customer name |
+| `GET /activity/actions` | Only the actions of the rows that the person reads |
+| `/admin/usage/orgs`, and `/admin/usage/daily` with or without a customer | The rows, `total`, `silentSlugs` and the `unbilled` totals are over the assigned customers only (`CC/main.py:14456-14506`) |
+| Totals over all customers: `/providers/spend`, `/providers/health`, `POST /providers/health/check`, `/catalog/health` | Refused with 403 |
+| `GET /catalog/models` | The list of models, without the credits, the cost and the margin of all customers (`CC/main.py:3028-3044`) |
+| The 3 `/catalog/*/try` routes, and `GET /apps/connection` | Refused with 403. They use the accounts of the product |
+| `GET /operators` | The staff list, without the customers of another person |
+| A write to the catalog, the rates or an app hub | Refused with 403. The change touches each customer |
+| A typed address of a customer page | The page shows "not found", the same as for no such customer |
+| The gateway door | The scope check below, and the ticket of §4.3. The Console makes a ticket only after `_org_id` passes, and it checks the scope again when the ticket is used |
+
+**A refused row gets its customer, and a prober does not read it.** Today
+each `refused` row has no customer (`CC/main.py:1533-1544`). The writer sets
+the customer when the act named one. Activity shows that customer only to a
+person whose scope holds it. So a person cannot try a name, get 404, and then
+read the name of the customer in the own row.
+
+**Six console routes reach the tenant before the Console checks the
+customer** (`OC/app/api/operator/`):
+
+| Route | What it does first |
+|---|---|
+| `orgs/rename` | A write to the tenant |
+| `forms/find`, `forms/state`, `forms/close` | A read of the tenant |
+| `members/make-owner` | A check that returns the members and their roles |
+| `provision` | A check that says if a customer or an owner exists |
+
+`POST /registry/resolve` is not the repair: it makes an identity and takes a
+seat (`CC/main.py:6771-6804`). OPC-ID-9b adds one read-only route,
+`GET /orgs/scope`, that takes a customer and answers 200 or 404. Each of the
+6 routes calls it first. `forms/find` gets only a link, so it checks the
+customer that the tenant returns, before it answers, and it gives the same
+404. `provision` gets its 403 before the tenant check.
+
+The ticket of §4.3 does not close this path alone. It covers the writes and
+not the 4 reads and checks (§4.3). The scope check is the control.
+
+**The shared key has no person.** A session of the shared key has the scope
+`all` and the actor `breakglass`. So the scope is a control only where named
+sign-in is on (Demo A).
+
+#### What a person with the scope `assigned` sees
+
+| Section | They see |
+|---|---|
+| Customers | Only the assigned customers. No "New customer" button |
+| Money | Totals and rows of the assigned customers. No totals of the vendors |
+| AI | The list of models, to read. No write, no test call, no health totals and no totals of all customers |
+| Team, Activity | The rows of the assigned customers, and the person's own acts |
+| Team, Staff | The staff list, to read, without the customers of other people |
+
+### 11.5 The screens
+
+All of it is in Team, Staff. The plan adds no menu entry. The mock is on task
+7016, in both brands.
+
+| Act | Where | Words |
+|---|---|---|
+| Add a person | One button with a plus icon | "Add person" |
+| Give a role | The drawer of the row: 4 choices, each with an icon and one line | "Role" |
+| Assign customers | The same drawer: "All customers" or "Only these", with a search | "Customers" |
+| Take access away | The same drawer, one red text button | "Take access away" |
+| See who changed it | The last line of the drawer, from §6 | "Last changed by" |
+
+The list shows the role with an icon, and "All" or the number of customers.
+The own row shows the role as read-only, with one line that says why.
+
+The shared parts of `OC/app/ui` have no role chip, no multi-select and no
+customer picker today. OPC-ID-9c adds them to `OC/app/ui`, one time, for both
+brands. No part takes a colour outside the tokens.
+
+### 11.6 The decisions that this touches
+
+| Decision | State |
+|---|---|
+| D64.3: "Three roles", and "`admin` is the only role that administers operators" (`OIA:361`) | **Conflict.** The plan makes 4 roles and moves that act to `super_admin`. The owner of D64 must amend it (§11.9, question 4) |
+| D71.6: the security boundary is who may write a staff row, and the spec keeps that write for `admin` (`OIA:358`) | **Conflict in one word.** The writer becomes `super_admin`, which is narrower. The owner of D71 must amend it (question 4) |
+| D71.5: the bootstrap is one-time (`OIA:357`) | It stands. The bootstrap changes only the role that it gives |
+| D70: Google sign-in and the staff domain | It stands, with no change |
+| D72: the role alone decides, and elevation is off. "Revisit at the first operator who is not an owner" | It stands. Its trigger fires when the first employee gets a row. The owner of D72 decides if elevation goes on again (question 4) |
+| D70.2: "This console reaches EVERY customer organization" (`OIA:351`) | **Conflict.** The scope narrows it for a person with `assigned`. The owner of D70 must amend it (question 4) |
+| DEF-1: approval by a second admin | Not in this plan. Its default approver, "any other admin", needs a second look after this |
+
+### 11.7 The slices
+
+Each slice is HIGH: identity, a role write and a migration. Each ships dark,
+with one code path for both brands. A migration number is taken at build time
+(R1).
+
+| Slice | Task | What it does | Flag | Done when |
+|---|---|---|---|---|
+| OPC-ID-9a | 7017 | The role `super_admin`: the migration of the CHECK, each exact test of `admin` of §11.3, the `MATRIX` rows, the two guards with the lock, the 3 cases of the first super admin, the rule for the shared key, `detail.old` and `detail.new` | `OPERATOR_SUPER_ADMIN`, default off | With the flag on, an admin gets 403 on each staff write. The last super admin gets 409. The shared key gets 403 on a staff write. A role change records the old and the new role. With the flag off, the value `super_admin` gets 400 |
+| OPC-ID-9b | 7018 | The scope: the column, the link table, `_org_id` with the staff identity, `GET /orgs/scope`, each row of §11.4, the ticket check, the refused row | `OPERATOR_CUSTOMER_SCOPE`: `off`, `report`, `enforce` | On a real database, a person with 1 customer gets 404 for each other customer on all 32 routes. No list, total or record holds a word of the other customer |
+| OPC-ID-9c | 7019 | The screens of §11.5, the new shared parts, the "not found" page, the 6 console routes that call `GET /orgs/scope` first | The same 2 flags | A walk on the local stack in both brands, with captures. A person with `assigned` types the address of another customer and sees "not found" |
+| Demo D | 7020 | The walk on Aroh production with real staff rows | Both flags on, after Ishaan's yes | Ishaan gives a role and 1 customer to a person, and that person sees only that customer |
+
+With `OPERATOR_SUPER_ADMIN` off, an admin administers staff as today. So the
+slice merges with no change for a person.
+
+**The fences (R7).**
+
+| Rule | The test |
+|---|---|
+| Each `MATRIX` row names its scope class: `customer`, `list`, `total` or `global` | `tests/unit/test_operator_scope_matrix.py`. A row with no class fails |
+| No call of `_org_id` is without the staff identity | The same file, by a read of the syntax tree |
+| A person with `assigned` gets 404 on each `customer` row | `tests/unit/test_operator_scope_r8.py`, on a real database (R8). It sends a valid body, so that a 400 or a 422 does not hide the 404 |
+| No `list`, `total` or `global` row returns a word of another customer | The same R8 file. It makes 2 customers and reads each body for a name of the second one |
+| Nobody raises the own role, and the last super admin stays | `tests/unit/test_operator_super_admin.py`. It tests the last-admin guard through 2 connections, so that `guard_not_self` does not answer first |
+| The shared key writes no staff row while a super admin exists | The same file |
+| A console route that calls the tenant door calls `GET /orgs/scope` first | `OC/lib/tenantDoor.order.test.ts` |
+
+**The order.** OPC-ID-9a needs OPC-ID-1 (named sign-in). OPC-ID-9b needs
+OPC-ID-3, because both change the writer of the record. OPC-ID-9c is after
+both. Demo D is after Demo A.
+
+### 11.8 The lock-out cases, and the forged-name cases
+
+| Case | What stops it |
+|---|---|
+| The only super admin leaves the company | 2 people hold the role. If both are gone, the owner of the product repairs it by the runbook (§11.3) |
+| A super admin lowers the own role by mistake | `guard_not_self`, 409 |
+| A super admin removes the other one, and then is the last | Allowed. The guard then keeps that last one |
+| The flag goes on at a console that has no super admin | Case 2 of §11.3: an admin gives the first one. The flip step checks the list first |
+| Two super admins lower each other at the same time | The advisory lock of §11.3 |
+| The flag goes on before the console app knows the role | The release order of §11.3. OPC-ID-9a merges with the flag off, and the flip is a later release |
+| An admin gives the own account more customers | Only a super admin writes a scope, and not the own scope |
+| A person with `assigned` sends the id of another customer in a request body | `_org_id` checks each customer that a route resolves. The R8 test sends each one |
+| A person with `assigned` goes round the Console to the tenant | The 6 routes call `GET /orgs/scope` first. A ticket is checked for scope when it is used |
+| A person takes the shared key to get all customers, or to raise the own role | The fallback is off before a flag goes on. The shared key writes no staff row while a super admin exists. Each use raises the alarm of §5 |
+| An admin makes a super admin before the flag goes on | With the flag off, the value `super_admin` gets 400 |
+| A person tries the name of a customer and reads the answer in Activity | The own refused row shows no customer name |
+| A removed person keeps an open session | The server reads the row on each request. A deactivation revokes the sessions today (`CC/main.py:2335`) |
+
+### 11.9 The questions for Ishaan
+
+| # | The question | The recommendation |
+|---|---|---|
+| 1 | Is "one super admin" one person, or one role with 2 people? Who holds it on the Aroh console? | One role, 2 people: `vijay.v@dewin.in` and `ishaan.pilar@dewin.in`. Both rows are `super_admin`, not `admin` |
+| 2 | What does only a super admin do? | The 4 staff acts of §11.3. Purge and large credit stay with `admin` for now |
+| 3 | What does a person with assigned customers see outside those customers? | Nothing of another customer. No totals over all customers, and no write to the catalog or the rates |
+| 4 | D64.3 says 3 roles, D71.6 names `admin` as the writer, and D70.2 says that the console reaches each customer. Vijay decided them. Do we ask Vijay to amend them, and to decide D72 (elevation) for employees? | Yes. The code is the same for both consoles. Vijay turns it on for the Metorite console (tasks 708, 709, 712) |
+
+The owner of each product says yes on the task before each of these acts: a
+flag flip, a production act, a role write, a real staff row.
+
+### 11.10 The repairs after the review
+
+| # | What the review found | The repair |
+|---|---|---|
+| B1 | `POST /registry/resolve` writes data, and `forms/find` has no customer to send | A read-only `GET /orgs/scope`. `forms/find` checks the returned customer (§11.4) |
+| B2 | The ticket does not cover the reads | The scope check is the control. A ticket is checked for scope when it is used |
+| B3 | 6 console routes reach the tenant first, not 4 | All 6 are in §11.4, in OPC-ID-9c and in the order test |
+| B4 | The shared key gives any role to a person who knows it | The fallback is off before a flag goes on. The shared key writes no staff row while a super admin exists |
+| B5 | With the flag off, an admin makes or removes a super admin | With the flag off, nobody writes the value |
+| B6 | A bootstrap that fires again is a back door, and it does not work in the code | The bootstrap stays one-time. An admin gives the first super admin (§11.3) |
+| B7 | The console app and `may_elevate` do not know a fourth role | Each exact test changes in OPC-ID-9a, in a release before the flip |
+| B8 | 5 reads show data of all customers | Each one is a row of §11.4. The own refused row shows no customer name |
+| S1 to S6 | The guard has no lock. Two fences pass while broken. One route is in 2 rows. 4 routes have no rule. 3 decisions are missed | The lock, the stronger tests, one row for `/admin/usage/daily`, the new rows, and §11.6 |
+
