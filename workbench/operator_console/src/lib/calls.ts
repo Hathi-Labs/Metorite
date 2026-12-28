@@ -11,7 +11,7 @@ import { moduleWords } from "./peopleUse";
 import { consoleQuery, type UsageRange } from "./range";
 import { tierName } from "./tierTable";
 
-export type CallTotal = { key: string | null; calls: number; credits: string; costUsd: string };
+export type CallTotal = { key: string | null; calls: number; credits: string; costUsd: string | null };
 
 export type Call = {
   id: string;

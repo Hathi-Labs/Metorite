@@ -171,7 +171,10 @@ def test_the_period_cuts_the_list_and_the_totals(client, op, db):
 def test_no_cost_on_record_is_not_a_cost_of_zero(client, op, db):
     slug = _org(client, op)
     _call(db, slug, cost=None)
-    assert _read(client, op, slug)["calls"][0]["costUsd"] is None
+    got = _read(client, op, slug)
+    assert got["calls"][0]["costUsd"] is None and got["tiers"][0]["costUsd"] is None
+    _call(db, slug)
+    assert Decimal(_read(client, op, slug)["tiers"][0]["costUsd"]) == Decimal("0.01")
 
 
 def test_the_door(client, op):

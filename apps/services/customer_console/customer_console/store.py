@@ -2226,16 +2226,18 @@ def usage_call_totals(
     🔴 **OPERATOR ONLY** (D66). ``test_usage_breakdown.py`` fails if a customer
     route calls it. A key of None is a call that recorded none, and it stays in
     the list, so the totals of the two lists agree.
+    A cost of None is a group with no cost on record, and never a free one.
     """
     column = {"tier": "tier", "model": "model"}[by]
     return [
-        {"key": r.key, "calls": int(r.calls), "credits": Decimal(r.credits), "cost": Decimal(r.cost)}
+        {"key": r.key, "calls": int(r.calls), "credits": Decimal(r.credits),
+         "cost": None if r.cost is None else Decimal(r.cost)}
         for r in conn.execute(
             text(
                 f"""
                 SELECT {column} AS key, COUNT(*) AS calls,
                        COALESCE(SUM(billed_credits), 0) AS credits,
-                       COALESCE(SUM(provider_cost_usd), 0) AS cost
+                       SUM(provider_cost_usd) AS cost
                 FROM usage_event
                 WHERE {_CALLS_WHERE}
                 GROUP BY 1

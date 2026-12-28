@@ -16033,7 +16033,8 @@ class OpCallTotal(BaseModel):
     key: str | None
     calls: int
     credits: str
-    costUsd: str
+    #: NULL: no call of the group has a cost on record.
+    costUsd: str | None
 
 
 class OpCallRow(BaseModel):
@@ -16102,7 +16103,8 @@ def admin_usage_calls(
         totals = {
             by: None if mark else [
                 OpCallTotal(key=t["key"], calls=t["calls"],
-                            credits=str(t["credits"]), costUsd=str(t["cost"]))
+                            credits=str(t["credits"]),
+                            costUsd=None if t["cost"] is None else str(t["cost"]))
                 for t in store.usage_call_totals(conn, org_id=org_id, by=by, **window)
             ]
             for by in ("tier", "model")
