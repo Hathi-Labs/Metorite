@@ -15,6 +15,8 @@ Operator Console calls, so each guard and each record of those routes holds.
   history. It never prints the key.
 * Each act needs a reason, and it asks you to type the target again. ``add``
   can make an admin, and one wrong letter would name a stranger.
+* ``add`` cannot START a staff list while ``OPERATOR_PASSKEY_SIGNIN`` is on. The
+  Console answers 409, because only ``OPERATOR_BOOTSTRAP_EMAIL`` starts it.
 * It reads the result back. "Add" for a deactivated address answers 200 and
   changes nothing, and a revoke that found no key answers 200 too.
 

@@ -244,7 +244,7 @@ def test_the_ungated_door_is_declared_in_the_repo_s_own_fence():
     """
     src = (_ROOT / "tests" / "unit"
            / "test_customer_console_resolve.py").read_text(encoding="utf-8")
-    assert '_UNAUTHENTICATED_ROUTES = frozenset({"/health", "/operators/session"})' in src, (
+    assert '_UNAUTHENTICATED_ROUTES = frozenset({\n    "/health", "/operators/session",\n' in src, (
         "the sign-in route is no longer declared in the repo's "
         "unauthenticated-route fence"
     )

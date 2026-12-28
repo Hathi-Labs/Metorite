@@ -70,6 +70,7 @@ import acb_schema_budget as schema_budget
 import anyio
 from acb_common.url_mask import mask_server_url
 from fastapi import (
+    Depends,
     FastAPI,
     File,
     Form,
@@ -80,9 +81,13 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from starlette.background import BackgroundTask
+from starlette.routing import Match
+from starlette.types import Scope
 
 from customer_console import (
     analytics,
@@ -95,7 +100,9 @@ from customer_console import (
     key_check,
     operator_activity,
     operator_breakglass,
+    operator_code,
     operator_elevation,
+    operator_passkey_config,
     operator_roles,
     operator_sessions,
     operator_signin,
@@ -2008,6 +2015,12 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     which the code, the tests and the UI never did; the split discloses
     only what the signed-in human is told anyway.
     """
+    # ⚠️ With `OPERATOR_PASSKEY_SIGNIN` on, this door is SHUT for each token
+    # (`operator_passkey_signin.md` §4.2). Else a token of Google or Supabase
+    # goes round the passkey.
+    if operator_passkey_config.signin_word() != "off":
+        _signin_config()  # a wrong word or a missing part answers 503
+        raise HTTPException(status_code=403, detail="signin_moved")
     try:
         identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
@@ -2062,6 +2075,8 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                 # A refusal means the registry already holds a row, so the
                 # normal path applies and `admit` below refuses on the
                 # registry check.
+                # STAFF-LIST LOCK (task 7017): its call goes HERE. This path makes
+                # the first row on a box whose passkey sign-in is off.
                 with suppress(operators.BootstrapRefused):
                     if operators.bootstrap(conn) is not None:
                         # Who came in, and which address got the row. The same
@@ -2125,6 +2140,150 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
             "role": operator.role,
         },
     }
+
+
+# ── The sign-in with a code by mail (OPC-PK-1b, task 7028) ──────────────────
+#
+# Spec: operator_passkey_signin.md §4. The two steps are in `operator_code`,
+# and the settings are in `operator_passkey_config`.
+
+
+class _PasskeySigninRoute(APIRoute):
+    """A route that does not EXIST while ``OPERATOR_PASSKEY_SIGNIN`` is off.
+
+    It then matches nothing. So a box with the setting off answers as it did
+    before the route was here: 404 for each method, with no read of the body.
+    """
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if operator_passkey_config.signin_word() == "off":
+            return Match.NONE, {}
+        return super().matches(scope)
+
+
+def _signin_config() -> operator_passkey_config.SigninConfig:
+    """The settings of the sign-in, or **503** with the name of the bad one."""
+    try:
+        return operator_passkey_config.signin_config()
+    except operator_passkey_config.SigninNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@dataclass(frozen=True)
+class _SigninCall:
+    """One call that passed the settings and the limit of its client address."""
+
+    config: operator_passkey_config.SigninConfig
+    client: str
+
+
+def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
+    """The first two checks of a sign-in route. They run before the body."""
+
+    def door(request: Request) -> _SigninCall:
+        config = _signin_config()
+        client = operator_code.client_group(request)
+        if not operator_code.call_allowed(step, client):
+            raise HTTPException(
+                status_code=429, detail=_SIGNIN_WAIT, headers={"Retry-After": "60"}
+            )
+        return _SigninCall(config, client)
+
+    return door
+
+
+#: One text for each 429, so it does not say which limit it was.
+_SIGNIN_WAIT = "Too many requests. Wait, then try again."
+
+
+class _SigninAddress(BaseModel):
+    """422 for a body with no address. The answer is the same for each person."""
+
+    email: str = Field(max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def _one_address(cls, value: str) -> str:
+        value = value.strip()
+        name, _, domain = value.rpartition("@")
+        # A control character or a lone surrogate would fail in the database.
+        if not name or not domain or not value.isprintable() or " " in value:
+            raise ValueError("this is not an address")
+        return value
+
+
+class SigninCodeRequest(_SigninAddress):
+    #: The random id that the console app gave this browser. ⚠️ Necessary: a
+    #: code with no flow id works for nobody (§4.1).
+    flow: str = Field(min_length=1, max_length=200)
+
+
+class SigninCodeCheck(_SigninAddress):
+    #: A missing code or flow id is a REFUSED TRY (401), and not a 422.
+    code: str | None = None
+    flow: str | None = None
+
+
+def request_signin_code(
+    req: SigninCodeRequest,
+    call: Annotated[_SigninCall, Depends(_signin_door("code"))],
+) -> JSONResponse:
+    """Route 1. The same 202 for each address, staff or not.
+
+    ⚠️ **Deliberately UNAUTHENTICATED**, as ``POST /operators/session``. What
+    guards it is the limits, and the mail goes to the address of the staff row.
+    """
+    asked = operator_code.ask(call.config, email=req.email, flow=req.flow)
+    after = BackgroundTask(operator_code.after_ask, call.config, asked, call.client)
+    if not asked.allowed:
+        return _signin_wait(operator_code.SEND_WINDOW_S, after)
+    return JSONResponse({"ok": True}, status_code=202, background=after)
+
+
+def verify_signin_code(
+    req: SigninCodeCheck,
+    call: Annotated[_SigninCall, Depends(_signin_door("verify"))],
+) -> JSONResponse:
+    """Route 2. A correct code gives a SET-UP TICKET, and never a session.
+
+    ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the code. Each
+    refusal has one body, and the log says why.
+    """
+    checked = operator_code.check(
+        call.config, email=req.email, code=(req.code or "").strip(), flow=req.flow or ""
+    )
+    after = BackgroundTask(operator_code.after_check, checked, call.client)
+    if checked.ticket is not None:
+        return JSONResponse(
+            {"setup_token": checked.ticket, "expires_at": _iso(checked.expires_at)},
+            background=after,
+        )
+    if checked.limited == "try":
+        return _signin_wait(operator_code.VERIFY_WINDOW_S, after)
+    return JSONResponse({"detail": "not accepted"}, status_code=401, background=after)
+
+
+def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
+    return JSONResponse(
+        {"detail": _SIGNIN_WAIT},
+        status_code=429,
+        headers={"Retry-After": str(seconds)},
+        background=after,
+    )
+
+
+for _path, _endpoint in (
+    ("/operators/signin/code", request_signin_code),
+    ("/operators/signin/code/verify", verify_signin_code),
+):
+    app.router.add_api_route(
+        _path,
+        _endpoint,
+        methods=["POST"],
+        response_model=None,
+        route_class_override=_PasskeySigninRoute,
+        include_in_schema=False,  # the schema of a box does not change either
+    )
 
 
 @app.delete("/operators/session")
@@ -2347,6 +2506,18 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
+        # STAFF-LIST LOCK (task 7017): its call goes HERE, before the count. A
+        # staff write never takes the address lock of a sign-in route.
+        if operator_passkey_config.signin_word() != "off" and store.operator_count(conn) == 0:
+            # R-6: only the bootstrap address starts an empty list, also for the
+            # shared key and for the `add` act of `operator_rescue`.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the staff list is empty, and only the address in "
+                    "OPERATOR_BOOTSTRAP_EMAIL can start it. That person signs in with a code"
+                ),
+            )
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2397,6 +2568,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         raise HTTPException(status_code=400, detail="nothing to change")
 
     with get_engine().begin() as conn:
+        # STAFF-LIST LOCK (task 7017): its call goes HERE, before the row lock.
         target = store.operator_by_id(conn, operator_id, for_update=True)
         if target is None:
             raise HTTPException(status_code=404, detail="no such operator")
@@ -2425,7 +2597,15 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
             if req.status != "active":
                 # The same transaction. This is the fix for spec §2's F5.
+                # The order of the calls is the lock order of `store`.
+                store.operator_window_close(conn, operator_id)
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id)
+            elif target["status"] != "active":
+                # Only a CHANGE to `active` opens the set-up window. A PATCH
+                # that leaves the status as it was opens nothing.
+                store.operator_window_open(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id)
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row
