@@ -8,7 +8,7 @@ import {
   creditsOf,
   dayBars,
   daysCell,
-  estimateLine,
+  estimateMark,
   fleetFacts,
   fleetMoney,
   marginCell,
@@ -158,7 +158,7 @@ describe("a customer missing from the usage read", () => {
   it("is left out of the totals, and the totals say so", () => {
     expect(fleet.totals.missing).toBe(1);
     expect(fleet.totals.estimated).toBe(true);
-    expect(fleetFacts(fleet, CLEAN)).toContainEqual(expect.objectContaining({ key: "missing", text: "1 customer left out" }));
+    expect(fleetFacts(fleet, CLEAN, 0)).toContainEqual(expect.objectContaining({ key: "missing", text: "1 customer left out" }));
   });
 
   it("sorts last in both directions", () => {
@@ -210,7 +210,7 @@ describe("no credit price", () => {
 
 describe("the facts under the four figures", () => {
   const facts = (rows: OrgUsageRow[], unbilled = CLEAN) =>
-    fleetFacts(fleetMoney(rows.map((r) => org(r.slug, 100_000)), view(rows), NOW), unbilled);
+    fleetFacts(fleetMoney(rows.map((r) => org(r.slug, 100_000)), view(rows), NOW), unbilled, 0);
   const keys = (rows: OrgUsageRow[], unbilled = CLEAN) => facts(rows, unbilled).map((f) => f.key);
 
   it("says nothing when every figure is exact", () => expect(keys([usage("a")])).toEqual([]));
@@ -228,27 +228,35 @@ describe("the facts under the four figures", () => {
     );
   });
 
+  it("says how many lose money and how many are silent, and never zero of them", () => {
+    const f = fleetMoney([org("a", 0), org("b", 0)], view([usage("a", { costUsd: "10" }), usage("b", { costUsd: "10" })]), NOW);
+    const texts = (silent: number) => fleetFacts(f, CLEAN, silent).map((x) => x.text);
+    expect(texts(1)).toEqual(["2 losing money", "1 silent"]);
+    expect(texts(0)).toEqual(["2 losing money"]);
+    expect(keys([usage("a")])).toEqual([]);
+  });
+
   it("an estimate is said, and a free credit is given away", () => {
     expect(keys([usage("a", { costedShare: "0.6" })])).toContain("estimate");
     expect(keys([usage("a", { credits: "200", freeCredits: "100" })])).toContain("given");
   });
 });
 
-describe("the estimates of the table are one line", () => {
-  const rows = (est: string[], all: string[]) =>
-    fleetMoney(all.map((s) => org(s, 0)), view(all.map((s) => usage(s, est.includes(s) ? { costedShare: "0.5" } : {}))), NOW).rows;
+describe("an estimated profit is marked on its row", () => {
+  const marks = (over: Partial<OrgUsageRow>, price = {}) =>
+    estimateMark(fleetMoney([org("a", 0)], view([usage("a", over)], price), NOW).rows[0].money);
 
-  it("names them, or says each one, or says nothing", () => {
-    expect(estimateLine(rows([], ["a", "b"]))).toBeNull();
-    expect(estimateLine(rows(["a"], ["a", "b"]))).toBe("Estimated profit: A");
-    expect(estimateLine(rows(["a", "b"], ["a", "b"]))).toBe("Each profit is an estimate");
-    expect(estimateLine(rows(["a", "b", "c", "d"], ["a", "b", "c", "d", "e"]))).toBe("Estimated profit: A, B, C, and 1 more");
+  it("in a word, and only when there is a profit to mark", () => {
+    expect(marks({})).toEqual([]);
+    expect(marks({ costedShare: "0.5" })).toMatchObject([{ text: "Estimate", tip: "Some calls have no recorded cost" }]);
+    expect(marks({ costedShare: "0.5" }, { inrPerCredit: null, usdToInr: null })).toEqual([]);
+    expect(estimateMark(null)).toEqual([]);
   });
 
   it("the row says why, on the profit", () => {
     const f = fleetMoney([org("a", 0)], view([usage("a", { costedShare: "0.5" })]), NOW);
     expect(rowTips(f.rows[0].money!, f.price).profit).toBe("Estimate: some calls have no recorded cost");
-    expect(rowTips(f.rows[0].money!, f.price).aiCost).toBe("Vendor bill $1.00");
+    expect(rowTips(f.rows[0].money!, f.price).aiCost).toBe("Vendor bill $1.00 at ₹85 per $");
   });
 });
 
@@ -268,12 +276,19 @@ describe("what a person must know about a customer", () => {
   });
 
   it("below zero reads 0 days and says that we still serve them", () => {
-    const cell = (over: Partial<OrgUsageRow>) => daysCell(fleetMoney([org("a", 0)], view([usage("a", over)]), NOW).rows[0].money!);
+    const cell = (over: Partial<OrgUsageRow>) => daysCell(fleetMoney([org("a", 0)], view([usage("a", over)]), NOW).rows[0].money!, NOW);
     expect(cell({ balance: "-1" })).toMatchObject({ text: "0", tone: "danger", tip: "Below zero, and still served" });
     // No use is not zero days, and it is not "for ever".
     expect(cell({ runwayDays: null })).toMatchObject({ text: "No use", tone: null, muted: true });
     expect(cell({ runwayDays: 3 })).toMatchObject({ text: "3", tone: "danger" });
     expect(cell({ runwayDays: 90 })).toMatchObject({ text: "90", tone: null });
+  });
+
+  it("names the run-out day, in India", () => {
+    const m = fleetMoney([org("a", 0)], view([usage("a", { runwayDays: 3, creditsLast7Days: "70" })]), NOW).rows[0].money!;
+    expect(daysCell(m, new Date("2026-12-04T10:00:00Z")).tip).toBe("Runs out about 7 Dec. 10 credits a day");
+    // 20:00 UTC is the next day in India, and another year says its number.
+    expect(daysCell(m, new Date("2026-12-28T20:00:00Z")).tip).toContain("about 1 Jan 2027");
   });
 
   it("a trial that paid nothing has no margin, and the cell says Trial", () => {

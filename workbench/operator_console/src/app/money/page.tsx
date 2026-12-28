@@ -102,11 +102,13 @@ export default async function MoneyPage({
   const silent = new Set(usage?.silentSlugs ?? []);
   const bySlug = new Map((usage?.rows ?? []).map((r) => [r.slug, r]));
   const marks = Object.fromEntries(roster.map((o) => [o.slug, rowMarks(bySlug.get(o.slug), silent.has(o.slug))]));
-  const facts = fleetFacts(fleet, {
+  const quiet = Object.values(marks).filter((m) => m.some((f) => f.key === "silent")).length;
+  const unbilled = {
     orgs: usage?.unbilledOrgs ?? 0,
     calls: usage?.unbilledCallsTotal ?? 0,
     tokens: usage?.unbilledTokensTotal ?? 0,
-  });
+  };
+  const facts = fleetFacts(fleet, unbilled, quiet);
   const unusual = spikeWords(spikes);
 
   return (
@@ -142,7 +144,11 @@ export default async function MoneyPage({
                 tip: "We charged minus AI cost",
               },
               { label: "We charged", value: formatInr(totals.charged), tip: "Seats and bought credits used" },
-              { label: "AI cost", value: formatInr(totals.aiCost), tip: "What the AI vendors billed us" },
+              {
+                label: "AI cost",
+                value: formatInr(totals.aiCost),
+                tip: `What the AI vendors billed us${price ? ` at ₹${price.inrPerUsd} per $` : ""}`,
+              },
               {
                 label: "Margin",
                 value: formatPct(totals.margin),
@@ -186,7 +192,7 @@ export default async function MoneyPage({
         {/* A read that failed draws no table: the banner above says why. */}
         {spend && (spend.origin === "live" || spend.origin === "sample") && <ByVendor spend={spend.data} />}
         {!spend && ok && (
-          <ByCustomer rows={fleet.rows} deleted={fleetMoney(purged, usage, now).rows} marks={marks} price={price} />
+          <ByCustomer rows={fleet.rows} deleted={fleetMoney(purged, usage, now).rows} marks={marks} price={price} now={now} />
         )}
       </div>
     </Page>

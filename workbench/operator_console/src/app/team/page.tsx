@@ -15,15 +15,15 @@ export const dynamic = "force-dynamic";
 // ⚠️ **The commercial record only.** It holds OUR acts on a customer. It is not
 // a window into the customer's own data, and it must not become one.
 
-/** The choices of one filter. A failed read leaves the filter short, and the
- *  log below still loads and says its own errors. */
-async function choices<T>(read: Promise<{ status: number; body: string }>, pick: (body: never) => T[]): Promise<T[]> {
+/** The choices of one filter. `null`: the read failed, and the page says so.
+ *  A short filter with no word reads as "nobody else did a thing". */
+async function choices<T>(read: Promise<{ status: number; body: string }>, pick: (body: never) => T[]): Promise<T[] | null> {
   try {
     const res = await read;
-    return res.status === 200 ? pick(JSON.parse(res.body) as never) : [];
+    return res.status === 200 ? pick(JSON.parse(res.body) as never) : null;
   } catch (e) {
     if (!(e instanceof ConsoleUnconfigured)) throw e;
-    return [];
+    return null;
   }
 }
 
@@ -40,17 +40,18 @@ export default async function ActivityPage() {
   ]);
 
   // A purged customer keeps its acts, so it stays in the filter, at the end.
-  const { roster, purged } = partitionRoster(orgs);
-  const named = (list: typeof orgs, mark = "") =>
+  const { roster, purged } = partitionRoster(orgs ?? []);
+  const named = (list: typeof roster, mark = "") =>
     list.map((o) => ({ slug: o.slug, name: `${o.name}${mark}` })).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team" />
       <Activity
-        actions={actions}
-        staff={staff}
+        actions={actions ?? []}
+        staff={staff ?? []}
         orgs={[...named(roster), ...named(purged, ", deleted")]}
+        missing={[actions === null && "acts", staff === null && "staff", orgs === null && "customers"].filter((w) => w !== false)}
       />
     </Page>
   );

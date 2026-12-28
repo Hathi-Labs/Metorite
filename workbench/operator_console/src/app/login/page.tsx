@@ -58,7 +58,7 @@ export default async function LoginPage({
   if (!usesSessions()) {
     return (
       <SignIn>
-        <InterimForm />
+        <InterimForm main />
         <p className={s.note}>Staff only. Customers use {signInPlace()}.</p>
       </SignIn>
     );
@@ -126,7 +126,7 @@ export default async function LoginPage({
       {emailCode && (
         <>
           {href && <div className={s["or-rule"]}>or</div>}
-          <EmailCodeForm url={emailCode.url} anonKey={emailCode.anonKey} callback={emailCode.callback} />
+          <EmailCodeForm url={emailCode.url} anonKey={emailCode.anonKey} callback={emailCode.callback} main={!href} />
         </>
       )}
 
@@ -155,7 +155,7 @@ export default async function LoginPage({
       {fallback && (
         <>
           <div className={s["or-rule"]}>or</div>
-          <InterimForm />
+          <InterimForm main={!href && !emailCode} />
           <p className={s.note}>
             This passphrase is a BACKUP. It admits everybody and names nobody. Turn{" "}
             <code>OPERATOR_PASSPHRASE_FALLBACK</code> off when email sign-in works.

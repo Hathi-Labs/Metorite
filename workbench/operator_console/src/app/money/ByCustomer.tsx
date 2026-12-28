@@ -8,7 +8,7 @@ import { useState } from "react";
 import {
   creditsOf,
   daysCell,
-  estimateLine,
+  estimateMark,
   marginCell,
   nextSort,
   rowTips,
@@ -34,7 +34,7 @@ const HEADS: { by: FleetKey; label: string; tip?: string }[] = [
   { by: "days", label: "Days left", tip: "At the use of the last 7 days" },
 ];
 
-function FigureCells({ row, price }: { row: FleetRow; price: Price | null }) {
+function FigureCells({ row, price, now }: { row: FleetRow; price: Price | null; now: Date }) {
   const m = row.money;
   const credits = creditsOf(row);
   const left = (tip?: string) => (
@@ -59,7 +59,7 @@ function FigureCells({ row, price }: { row: FleetRow; price: Price | null }) {
     );
   }
   const tips = rowTips(m, price);
-  const days = daysCell(m);
+  const days = daysCell(m, now);
   return (
     <>
       <Cell num tip={tips.charged}>{formatInr(m.charged.value)}</Cell>
@@ -81,6 +81,7 @@ export default function ByCustomer({
   deleted,
   marks,
   price,
+  now,
 }: {
   rows: FleetRow[];
   /** 🔴 Deleted customers. They are in no total, so they show apart. */
@@ -88,6 +89,8 @@ export default function ByCustomer({
   /** What to know about a customer, by slug. */
   marks: Record<string, Fact[]>;
   price: Price | null;
+  /** The clock of the server, so both renders name the same run-out day. */
+  now: Date;
 }) {
   const [sort, setSort] = useState<FleetSort>({ by: "charged", dir: "desc" });
   const [open, setOpen] = useState(false);
@@ -105,18 +108,17 @@ export default function ByCustomer({
         <Cell>
           <Name href={href}>{row.org.name}</Name>
           <span className={s.marks}>
-            {(marks[row.org.slug] ?? []).map((f) => (
+            {[...(marks[row.org.slug] ?? []), ...estimateMark(row.money)].map((f) => (
               <span key={f.key} data-tip={f.tip}>
                 <Toned tone={f.tone}>{f.text}</Toned>
               </span>
             ))}
           </span>
         </Cell>
-        <FigureCells row={row} price={price} />
+        <FigureCells row={row} price={price} now={now} />
       </Row>
     );
   };
-  const estimate = estimateLine(rows);
 
   return (
     <Table
@@ -124,15 +126,10 @@ export default function ByCustomer({
       cols={cols}
       empty={rows.length + (open ? deleted.length : 0) === 0 ? "No customers" : null}
       foot={
-        (estimate || deleted.length > 0) && (
-          <>
-            {estimate && <span className={s.foot}>{estimate}</span>}
-            {deleted.length > 0 && (
-              <Chip on={open} count={deleted.length} onClick={() => setOpen((v) => !v)}>
-                Deleted
-              </Chip>
-            )}
-          </>
+        deleted.length > 0 && (
+          <Chip on={open} count={deleted.length} onClick={() => setOpen((v) => !v)}>
+            Deleted
+          </Chip>
         )
       }
     >

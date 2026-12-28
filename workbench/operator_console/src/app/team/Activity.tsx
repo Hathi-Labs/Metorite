@@ -33,11 +33,14 @@ export default function Activity({
   actions,
   staff,
   orgs,
+  missing,
 }: {
   /** Only the acts that happened, read from the log and not from a list. */
   actions: string[];
   staff: string[];
   orgs: { slug: string; name: string }[];
+  /** The filters whose list did not load. */
+  missing: string[];
 }) {
   /** `null`: the first page did not arrive yet. Never show that as "none". */
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
@@ -118,6 +121,7 @@ export default function Activity({
           ))}
         </select>
         <IconButton icon="refresh" label="Newest" onClick={() => void load(null)} busy={busy} />
+        {missing.length > 0 && <Toned tone="warn">Filters not loaded: {missing.join(", ")}</Toned>}
       </Bar>
       {error && <Notice tone="danger">{error}</Notice>}
       <Table

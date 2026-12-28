@@ -193,11 +193,13 @@ export function creditsOf(r: FleetRow): number | null {
 
 export type Fact = { key: string; text: string; tip: string; tone: "muted" | "warn" | "danger" };
 
+const SILENT_TIP = "Holds credits. No AI call in two weeks";
+
 const many = (n: number, one: string, more = `${one}s`): string => `${n.toLocaleString("en-IN")} ${n === 1 ? one : more}`;
 
 /** Is a figure of this row an estimate, and why? `null` when it is exact. */
 export function estimateWhy(m: CustomerMoney | null): string | null {
-  if (!m || !m.profit.estimated) return null;
+  if (!m || m.profit.value === null || !m.profit.estimated) return null;
   const why = [
     // The credits side: no lot was recorded, or the lot has no rupee price.
     m.charged.estimated && "some credits have no recorded price",
@@ -207,10 +209,17 @@ export function estimateWhy(m: CustomerMoney | null): string | null {
   return `Estimate: ${why.join(", and ")}`;
 }
 
-/** The line under the four figures. */
+/** The mark of an estimated profit, beside the name: a phone has no hover. */
+export function estimateMark(m: CustomerMoney | null): Fact[] {
+  const why = estimateWhy(m);
+  return why ? [{ key: "estimate", text: "Estimate", tip: why.replace("Estimate: s", "S"), tone: "muted" }] : [];
+}
+
+/** The line under the four figures. `silent` is how many rows say Silent. */
 export function fleetFacts(
   fleet: Fleet,
   unbilled: { orgs: number; calls: number; tokens: number },
+  silent: number,
 ): Fact[] {
   const { totals, rows } = fleet;
   const out: Fact[] = [];
@@ -234,6 +243,17 @@ export function fleetFacts(
       tone: "danger",
     });
   }
+  if (totals.losing > 0) {
+    out.push({
+      key: "losing",
+      text: `${totals.losing} losing money`,
+      tip: "Profit below zero. Sort by Profit",
+      tone: "danger",
+    });
+  }
+  if (silent > 0) {
+    out.push({ key: "silent", text: `${silent} silent`, tip: SILENT_TIP, tone: "warn" });
+  }
   // The usage read stops at a page limit. These customers have money that
   // nobody added, so the totals are not complete.
   if (totals.missing > 0) {
@@ -244,7 +264,7 @@ export function fleetFacts(
       tone: "warn",
     });
   }
-  if (rows.some((r) => r.money?.profit.estimated)) {
+  if (rows.some((r) => estimateWhy(r.money))) {
     out.push({
       key: "estimate",
       text: "Profit is an estimate",
@@ -261,17 +281,6 @@ export function fleetFacts(
     });
   }
   return out;
-}
-
-/** The line under the table: which profits are an estimate. One line, and not
- *  one mark on each row. */
-export function estimateLine(rows: FleetRow[], show = 3): string | null {
-  const known = rows.filter((r) => r.money && r.money.profit.value !== null);
-  const est = known.filter((r) => r.money?.profit.estimated).map((r) => r.org.name);
-  if (est.length === 0) return null;
-  if (est.length === known.length && est.length > 1) return "Each profit is an estimate";
-  const rest = est.length - show;
-  return `Estimated profit: ${est.slice(0, show).join(", ")}${rest > 0 ? `, and ${rest} more` : ""}`;
 }
 
 /** What a person must know about a customer, beside its name. */
@@ -291,7 +300,7 @@ export function rowMarks(row: OrgUsageRow | undefined, silent: boolean): Fact[] 
     });
   }
   if (silent || row?.silent) {
-    out.push({ key: "silent", text: "Silent", tip: "Holds credits. No AI call in two weeks", tone: "warn" });
+    out.push({ key: "silent", text: "Silent", tip: SILENT_TIP, tone: "warn" });
   }
   return out;
 }
@@ -305,7 +314,7 @@ export function rowTips(m: CustomerMoney, price: Price | null): Record<"charged"
     aiCost:
       m.aiCost.value === null || !price
         ? ""
-        : `Vendor bill ${formatUsdPlain(m.aiCost.value / price.inrPerUsd)}` +
+        : `Vendor bill ${formatUsdPlain(m.aiCost.value / price.inrPerUsd)} at ₹${price.inrPerUsd} per $` +
           (given > 0 ? `. ${formatInr(given)} given away` : ""),
     profit: estimateWhy(m) ?? "",
     margin: ai === null ? "" : `AI alone: ${formatPct(ai)}`,
@@ -313,15 +322,25 @@ export function rowTips(m: CustomerMoney, price: Price | null): Record<"charged"
   };
 }
 
+/** The day in India, `days` from now, with the year when it is another one. */
+function runOutDay(now: Date, days: number): string {
+  const india = (ms: number) => new Date(ms + 330 * 60_000).toISOString();
+  const end = india(now.getTime() + days * 86_400_000);
+  const year = end.slice(0, 4);
+  return `${dayWord(end)}${year === india(now.getTime()).slice(0, 4) ? "" : ` ${year}`}`;
+}
+
 /** The days-left cell. Below zero is not "no days": we still serve them. */
-export function daysCell(m: CustomerMoney): { text: string; tip: string; tone: "warn" | "danger" | null; muted: boolean } {
+export function daysCell(m: CustomerMoney, now: Date): { text: string; tip: string; tone: "warn" | "danger" | null; muted: boolean } {
   const { state, days, perDay } = m.daysLeft;
   if (state === "owing") return { text: "0", tip: "Below zero, and still served", tone: "danger", muted: false };
   if (state === "idle") return { text: "No use", tip: `No AI call in ${BURN_WINDOW_DAYS} days`, tone: null, muted: true };
   const tone = runwayTone(days);
   return {
     text: String(days),
-    tip: perDay === null ? "" : `${formatCr(perDay)} credits a day`,
+    tip:
+      (days === null ? "" : `Runs out about ${runOutDay(now, days)}`) +
+      (perDay === null ? "" : `. ${formatCr(perDay)} credits a day`),
     tone: tone === "danger" || tone === "warn" ? tone : null,
     muted: false,
   };

@@ -15,6 +15,7 @@
  * walk that tree for its text. That is weaker than a browser and stronger than
  * a source scan — a note deleted from the JSX reds every case below.
  */
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -31,6 +32,7 @@ import {
 } from "@/lib/otp";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Form";
+import ui from "../ui/ui.module.css";
 import css from "./login.module.css";
 import LoginPage from "./page";
 import EmailCodeForm from "./EmailCodeForm";
@@ -518,5 +520,41 @@ describe("token source google (AROH-5)", () => {
     vi.stubEnv("OPERATOR_SUPABASE_URL", SUPABASE);
     const page = await render();
     expect(hrefs(page).join(" ")).toContain("/auth/v1/authorize");
+  });
+});
+
+describe("one main button, on the strongest door (D71.4)", () => {
+  //: The word of each main button, in the HTML that a person gets.
+  async function mains() {
+    const html = renderToStaticMarkup(await render());
+    return [...html.matchAll(/<(?:a|button)[^>]*class="([^"]*)"[^>]*>([^<]*)</g)]
+      .filter((m) => m[1].split(" ").includes(ui.main))
+      .map((m) => m[2]);
+  }
+  const doorsOn = (directory: boolean, code: boolean, fallback: boolean) => {
+    vi.stubEnv(IDENTITY_FLAG, "1");
+    vi.stubEnv("OPERATOR_SUPABASE_URL", SUPABASE);
+    vi.stubEnv("OPERATOR_CONSOLE_ORIGIN", ORIGIN);
+    vi.stubEnv(DIRECTORY_SIGNIN_FLAG, directory ? "1" : "0");
+    vi.stubEnv(EMAIL_OTP_FLAG, code ? "1" : "");
+    vi.stubEnv(ANON_KEY_FLAG, "sb_publishable_test");
+    vi.stubEnv(PASSPHRASE_FALLBACK_FLAG, fallback ? "1" : "");
+  };
+
+  it.each([
+    [true, true, true, "Sign in with Microsoft"],
+    [true, true, false, "Sign in with Microsoft"],
+    [true, false, true, "Sign in with Microsoft"],
+    [false, true, true, "Email me a code"],
+    [false, true, false, "Email me a code"],
+    [false, false, true, "Sign in"],
+  ])("directory %s, code %s, passphrase %s: %s", async (directory, code, fallback, word) => {
+    doorsOn(directory, code, fallback);
+    expect(await mains()).toEqual([word]);
+  });
+
+  it("the interim passphrase keeps its main button", async () => {
+    vi.stubEnv(IDENTITY_FLAG, "");
+    expect(await mains()).toEqual(["Sign in"]);
   });
 });

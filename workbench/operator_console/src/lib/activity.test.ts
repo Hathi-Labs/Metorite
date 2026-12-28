@@ -1,6 +1,12 @@
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
+
+import Activity from "@/app/team/Activity";
 
 import { SHARED_TOKEN, actIcon, activityQuery, actorChoices, actorWords, detailWords, istTime } from "./activity";
 import { ACTION_WORDS } from "./activityWords";
@@ -58,6 +64,16 @@ describe("the filters", () => {
     expect(activityQuery({ actor: "", action: "", org: "" }, null)).toBe("/api/operator/activity");
     const q = new URL(activityQuery({ actor: "a+b@x", action: "key.issue", org: "acme" }, "c1"), "http://x").searchParams;
     expect(Object.fromEntries(q)).toEqual({ actor: "a+b@x", action: "key.issue", org_slug: "acme", cursor: "c1" });
+  });
+  it("say which list did not load, and nothing when all did", () => {
+    const draw = (missing: string[]) =>
+      renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing })).replace(/<!-- -->/g, "");
+    expect(draw(["staff", "customers"])).toContain("Filters not loaded: staff, customers");
+    expect(draw([])).not.toContain("not loaded");
+    const page = code(join(SRC, "app/team/page.tsx"));
+    expect(page).toContain('staff === null && "staff"');
+    expect(page).toContain('orgs === null && "customers"');
+    expect(page).toContain("pick(JSON.parse(res.body) as never) : null");
   });
   it("a read that failed never says No acts", () => {
     expect(code(join(SRC, "app/team/Activity.tsx"))).toContain(

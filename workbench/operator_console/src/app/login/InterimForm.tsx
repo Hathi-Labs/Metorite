@@ -17,7 +17,9 @@ import s from "./login.module.css";
 // `OPERATOR_IDENTITY_ENABLED`. Deleting it before that would lock the team out
 // of a live console — the order is in H-56.
 
-export default function InterimForm() {
+/** `main`: this is the strongest door that is on, so it holds the one main
+ *  button of the page (D71.4). */
+export default function InterimForm({ main }: { main: boolean }) {
   const [secret, setSecret] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,7 +61,7 @@ export default function InterimForm() {
         autoComplete="off"
       />
       {error && <Notice tone="danger">{error}</Notice>}
-      <Button type="submit" kind="main" disabled={busy || secret.length === 0}>
+      <Button type="submit" kind={main ? "main" : "plain"} disabled={busy || secret.length === 0}>
         {busy ? "Signing in…" : "Sign in"}
       </Button>
     </form>

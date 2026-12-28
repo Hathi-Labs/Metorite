@@ -28,11 +28,13 @@ type Props = {
   //: Where Supabase must send the person back. Empty means the LINK cannot
   //: return here, so the form says so rather than pretending.
   callback: string;
+  //: This is the strongest door that is on, so its button is the main one.
+  main: boolean;
 };
 
 type Stage = "email" | "code";
 
-export default function EmailCodeForm({ url, anonKey, callback }: Props) {
+export default function EmailCodeForm({ url, anonKey, callback, main }: Props) {
   const [stage, setStage] = useState<Stage>("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -152,7 +154,7 @@ export default function EmailCodeForm({ url, anonKey, callback }: Props) {
       )}
       {note && <Notice tone={callback ? "info" : "warn"}>{note}</Notice>}
       {error && <Notice tone="danger">{error}</Notice>}
-      <Button type="submit" kind="main" disabled={busy}>
+      <Button type="submit" kind={main ? "main" : "plain"} disabled={busy}>
         {busy ? "Working…" : stage === "email" ? "Email me a code" : "Sign in"}
       </Button>
       {stage === "code" && (
