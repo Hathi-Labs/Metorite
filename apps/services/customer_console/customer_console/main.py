@@ -258,6 +258,8 @@ def _feed_sync_once() -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        # The lock of the button, so its record cannot miss a price of this sync.
+        _lock_target(conn, "vendor_price_feed")
         counts = feed.sync(conn, rows, source, started)
     return {"source": source, **counts}
 
@@ -3219,6 +3221,7 @@ def sync_vendor_feed(staff: Operator) -> dict[str, Any]:
     raw, source = feed.fetch_feed()
     rows = feed.parse_feed(raw)
     with get_engine().begin() as conn:
+        _lock_target(conn, "vendor_price_feed")
         before = feed.prices(conn)
         counts = feed.sync(conn, rows, source, started)
         _audit(
@@ -3276,7 +3279,9 @@ def _write_capability(
     refusal = catalog_health.pair_refusal(model, task, verb)
     if refusal is not None:
         raise catalog.CatalogRefused(refusal.sentence(model))
-    # `FOR UPDATE`, so the old value in the record is the one this write replaces.
+    # The lock covers a FIRST declare, where `FOR UPDATE` finds no row to lock.
+    # `FOR UPDATE` stays for `remove_capability`, which locks the row only.
+    _lock_target(conn, "model_capability", model, task)
     old = conn.execute(
         text(
             "SELECT invocation, streams FROM model_capability "
@@ -4787,14 +4792,14 @@ def undo_adopt(req: UndoRequest, staff: Operator) -> dict[str, Any]:
                         conn,
                         None,
                         "catalog.binding",
-                        {
+                        actor=staff.audit_actor,
+                        detail={
                             "tier": tier,
                             "task": task,
                             "chain": [],
                             **changes({"chain": was}, {"chain": []}),
                             **audit,
                         },
-                        actor=staff.audit_actor,
                         target_kind="tier",
                         target_id=tier,
                     )
@@ -4909,14 +4914,14 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                 conn,
                 None,
                 "provider.credential.move",
-                {
+                actor=staff.audit_actor,
+                detail={
                     "from": alias,
                     "to": target,
                     "action": action,
                     "label": label,
                     "api_base": _recorded_base(old.api_base) if action == "copied" else None,
                 },
-                actor=staff.audit_actor,
                 target_kind="provider_key",
                 target_id=target,
             )
@@ -4953,7 +4958,8 @@ def set_rate(staff: Operator) -> dict[str, Any]:
 
 
 def _lock_target(conn, *target: str) -> None:
-    """One writer at a time on one price or one model, until the commit.
+    """One writer at a time on one target, until the commit: a price, a model
+    profile, a capability, or the vendor feed. Take it before the first read.
 
     The idiom of :func:`_lock_chain`. Without it, two writers read the same old
     value, and the record of the second one is wrong.
@@ -5158,7 +5164,8 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.tier_rate",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "tier": req.tier,
                 "task": req.task,
                 "pricing_mode": req.pricing_mode,
@@ -5169,7 +5176,6 @@ def set_tier_rate(req: TierRateRequest, staff: Operator) -> dict[str, Any]:
                     beside="effective_from",
                 ),
             },
-            actor=staff.audit_actor,
             target_kind="tier_rate",
             target_id=f"{req.tier}/{req.task}",
         )
@@ -5289,7 +5295,8 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
             conn,
             None,
             "catalog.tier_margin",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "tier": req.tier,
                 "margin_multiplier": _fixed(req.margin_multiplier),
                 "margin_floor": _fixed(req.margin_floor),
@@ -5299,7 +5306,6 @@ def set_tier_margin(req: TierMarginRequest, staff: Operator) -> dict[str, Any]:
                     beside="effective_from",
                 ),
             },
-            actor=staff.audit_actor,
             target_kind="tier",
             target_id=req.tier,
         )
@@ -5369,7 +5375,8 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
             conn,
             None,
             "catalog.credit_price",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "inr_per_credit": str(req.inr_per_credit),
                 "usd_to_inr": str(req.usd_to_inr),
                 **changes(
@@ -5378,7 +5385,6 @@ def set_credit_price(req: CreditPriceRequest, staff: Operator) -> dict[str, Any]
                     beside="effective_from",
                 ),
             },
-            actor=staff.audit_actor,
             target_kind="credit_price",
             target_id="global",
         )
@@ -7758,6 +7764,14 @@ _TERM_ROW = text(
     "FROM org_subscription WHERE organization_id = :i"
 )
 
+#: The granted seats of each plan. An activation adds a plan and removes none,
+#: so the record needs each plan here to name the OLD plan of the organization.
+_GRANTED_SEATS = text(
+    "SELECT plan_slug, sum(quantity_purchased) FROM seat_grant "
+    "WHERE organization_id = :i GROUP BY plan_slug "
+    "HAVING sum(quantity_purchased) <> 0 ORDER BY plan_slug"
+)
+
 
 @app.post("/billing/subscriptions/activate")
 def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) -> dict[str, Any]:
@@ -7888,20 +7902,23 @@ def activate_subscription_manual(req: ManualActivationRequest, staff: Operator) 
             detail["credits"] = str(req.credits)
         if note := (req.note or "").strip():
             detail["note"] = note
-        granted = conn.execute(
-            text(
-                "SELECT COALESCE(sum(quantity_purchased), 0) FROM seat_grant "
-                "WHERE organization_id = :i AND plan_slug = :p"
-            ),
-            {"i": org_id, "p": req.plan_slug},
-        ).scalar_one()
+        granted = {
+            plan_slug: int(seats)
+            for plan_slug, seats in conn.execute(_GRANTED_SEATS, {"i": org_id})
+        }
         # The seats of before are the sum now, less our own grant. A seat write
         # of another person in between is then not in this record.
+        held = granted | {req.plan_slug: granted.get(req.plan_slug, 0) - req.seats}
         detail |= changes(
-            {**(old_term or {}), "quantity_purchased": granted - req.seats},
+            {
+                **(old_term or {}),
+                "quantity_purchased": held[req.plan_slug],
+                "seats_by_plan": {p: n for p, n in held.items() if n},
+            },
             {
                 **conn.execute(_TERM_ROW, {"i": org_id}).mappings().one(),
-                "quantity_purchased": granted,
+                "quantity_purchased": granted.get(req.plan_slug, 0),
+                "seats_by_plan": granted,
             },
         )
         _audit(
@@ -10307,6 +10324,10 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
     _require_credit_privilege(staff, req.credits)
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
+        # Two grants at once would each miss the credits of the other in its old
+        # and new balance. The manual activation writes credits too, so both take
+        # ONE lock, first. No customer request takes it.
+        store.lock_org_activation(conn, org_id=org_id)
         # 🔴 The manual-payment fence (owner ask, 2026-08-30): the same
         # (reason, ref) is refused with the FIRST row as evidence. A bank
         # transfer's reference typed twice is the same money credited twice,
@@ -10338,12 +10359,9 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                 price_paid_inr=req.price_paid_inr,
             )
         except IntegrityError:
-            # The SELECT above cannot hold under concurrency: two grants
-            # both read "no prior row" and both insert (the exact race
-            # `store.lock_org_activation` documents one plane over). The
-            # 018 partial unique index makes the second INSERT fail
-            # instead of crediting one transfer twice — answer it like
-            # the sequential repeat.
+            # The lock above orders two grants, but a payment does not take
+            # it. The 018 partial unique index still stops one transfer
+            # credited twice, and this answers it like the sequential repeat.
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -10362,7 +10380,8 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "credits.grant",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "delta": str(req.credits),
                 "reason": req.reason,
                 "price_paid_inr": paid_inr,
@@ -10376,7 +10395,6 @@ def grant_credits(req: CreditGrantRequest, staff: Operator) -> dict[str, Any]:
                     {"balance": balance},
                 ),
             },
-            actor=staff.audit_actor,
             target_kind="org",
             target_id=org_id,
         )

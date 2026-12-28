@@ -20,8 +20,10 @@ import os
 import pathlib
 import re
 import threading
+import time as clock
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from urllib.parse import quote
@@ -29,7 +31,7 @@ from urllib.parse import quote
 import pytest
 
 pytest.importorskip("fastapi")
-from customer_console import feed, key_check
+from customer_console import feed, key_check, store
 from customer_console import main as console
 from customer_console.audit import (
     SECRET_FIELDS,
@@ -157,7 +159,7 @@ def _org(eng, status: str = "active") -> tuple[str, str]:
 
 def _person(eng, role: str) -> tuple[str, dict[str, str]]:
     """A named operator, and the header of a live session."""
-    from customer_console import operator_sessions, store
+    from customer_console import operator_sessions
 
     email = f"{role}-{uuid.uuid4().hex[:8]}@example.com"
     now = datetime.now(UTC)
@@ -918,14 +920,34 @@ def test_an_activation_records_the_old_term_and_the_old_seats(client, eng):
     [row] = _rows(eng, "action = 'subscription.activate_manual'")
     detail = row["detail"]
     assert detail["old"] == {"status": "trial", "provider": None, "current_period_start": None,
-                             "current_period_end": None, "quantity_purchased": 2}
+                             "current_period_end": None, "quantity_purchased": 2,
+                             "seats_by_plan": {plan: 2}}
     term = out["subscription"]
     assert detail["new"] == {
         "status": "active", "provider": "manual", "quantity_purchased": 7,
+        "seats_by_plan": {plan: 7},
         "current_period_start": term["current_period_start"],
         "current_period_end": term["current_period_end"]}
     assert (detail["reason"], detail["note"], detail["reference"], detail["seats"]) == (
         "manual", "Paid by priya@example.com", "NEFT-2", 5)
+
+
+@needs_db
+def test_an_activation_of_another_plan_names_the_old_plan(client, eng):
+    slug, org_id = _org(eng)
+    with eng.begin() as conn:
+        old, new = (conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active = :a ORDER BY slug LIMIT 1"),
+            {"a": active}).scalar_one() for active in (False, True))
+        for seats in (6, -1):  # a reduction is a negative grant
+            conn.execute(text("INSERT INTO seat_grant (organization_id, plan_slug, "
+                              "quantity_purchased) VALUES (:o, :p, :q)"),
+                         {"o": org_id, "p": old, "q": seats})
+    _post(client, "/billing/subscriptions/activate",
+          {"org_slug": slug, "plan_slug": new, "seats": 3, "reference": "NEFT-4"})
+    [(was, now, _)] = _sides(eng, "subscription.activate_manual")
+    assert (was["seats_by_plan"], now["seats_by_plan"]) == ({old: 5}, {old: 5, new: 3})
+    assert (was["quantity_purchased"], now["quantity_purchased"]) == (0, 3)
 
 
 @needs_db
@@ -985,6 +1007,74 @@ def _race_profile(tier: str, value: int):
         model=f"openai/{tier}", vendor_input_per_1m_usd=value)
 
 
+#: A hang guard, no budget: it fails a race that would never end.
+HANG_S = 30
+
+
+def _race(eng, monkeypatch, first_act: Callable[[], object], late_act: Callable[[], object],
+          *, hold: tuple[object, str] = (console, "_audit")) -> None:
+    """Run two writers on one target. The order is by events, on no clock.
+
+    ``late`` opens its transaction first, so its ``now()`` is the older one.
+    Then ``first`` writes, and after the call *hold* it keeps its transaction
+    open until ``late`` waits on the lock. With no lock, ``late`` reads the old
+    value too early, and its record is wrong.
+    """
+    late_began, first_wrote = threading.Event(), threading.Event()
+    me = threading.local()
+    held = getattr(*hold)
+
+    def in_order(lock):
+        def take(conn, *args, **kwargs):
+            if me.name == "late" and not late_began.is_set():
+                # The wait on the lock itself has a deadline too.
+                conn.execute(text(f"SET LOCAL lock_timeout = '{HANG_S}s'"))
+                conn.execute(text("SELECT now()"))
+                late_began.set()
+                assert first_wrote.wait(HANG_S), "the first writer never wrote"
+            return lock(conn, *args, **kwargs)
+        return take
+
+    def write_and_hold(*args, **kwargs):
+        out = held(*args, **kwargs)
+        if me.name == "first":
+            first_wrote.set()
+            deadline = clock.monotonic() + HANG_S
+            while not late.done() and not _a_writer_waits(eng):
+                if clock.monotonic() > deadline:
+                    pytest.fail("the late writer neither ended nor waited on a lock")
+        return out
+
+    def run_late():
+        me.name = "late"
+        try:
+            late_act()
+        finally:  # a failure must not leave the other writer in a wait
+            late_began.set()
+
+    def run_first():
+        me.name = "first"
+        try:
+            assert late_began.wait(HANG_S), "the late writer never reached its lock"
+            first_act()
+        finally:
+            first_wrote.set()
+
+    monkeypatch.setattr(console, "_lock_target", in_order(console._lock_target))
+    monkeypatch.setattr(store, "lock_org_activation", in_order(store.lock_org_activation))
+    monkeypatch.setattr(*hold, write_and_hold)
+    with ThreadPoolExecutor(2) as pool:
+        late = pool.submit(run_late)
+        first = pool.submit(run_first)
+        _, hung = wait([late, first], timeout=3 * HANG_S)
+        assert not hung, "a writer of the race never ended"
+        first.result()
+        late.result()
+
+
+STAFF = StaffIdentity("breakglass")
+
+
 @needs_db
 @pytest.mark.parametrize(("act", "action", "field"), [
     (_race_tier_rate, "catalog.tier_rate", "input_credits_per_1m"),
@@ -995,61 +1085,101 @@ def _race_profile(tier: str, value: int):
 def test_two_writers_on_one_target_each_record_the_true_old_value(
     eng, monkeypatch, act, action, field
 ):
-    """The order is by events, and nothing waits on a clock.
-
-    ``late`` opens its transaction first, so its ``now()`` is the older one.
-    Then ``first`` writes, and it holds its commit until ``late`` waits on the
-    lock. With no lock, ``late`` ends instead, with the wrong old value.
-    """
     _no_credit_price(eng)
-    tier, staff = _tier(eng), StaffIdentity("breakglass")
+    tier = _tier(eng)
 
     def write(value: int) -> None:
         route, req = act(tier, value)
-        route(req, staff)
+        route(req, STAFF)
 
     write(1)
-    late_began, first_wrote = threading.Event(), threading.Event()
-    me = threading.local()
-    lock, audit = console._lock_target, console._audit
-
-    def lock_in_order(conn, *target):
-        if me.name == "late":
-            conn.execute(text("SELECT now()"))
-            late_began.set()
-            first_wrote.wait()
-        lock(conn, *target)
-
-    def audit_in_order(conn, *args, **kwargs):
-        audit(conn, *args, **kwargs)
-        if me.name == "first":
-            first_wrote.set()
-            while not late.done() and not _a_writer_waits(eng):
-                pass
-
-    def run(name: str, value: int, before: threading.Event | None, after: threading.Event):
-        me.name = name
-        try:
-            if before:
-                before.wait()
-            write(value)
-        finally:  # a failure must not leave the other writer in a wait
-            after.set()
-
-    monkeypatch.setattr(console, "_lock_target", lock_in_order)
-    monkeypatch.setattr(console, "_audit", audit_in_order)
-    with ThreadPoolExecutor(2) as pool:
-        late = pool.submit(run, "late", 3, None, late_began)
-        first = pool.submit(run, "first", 2, late_began, first_wrote)
-        first.result()
-        late.result()
-
+    _race(eng, monkeypatch, lambda: write(2), lambda: write(3))
     pairs = {(old[field], new[field]) for old, new, _ in _sides(eng, action)}
     assert pairs == {(None, 1), (1, 2), (2, 3)}
     if act is not _race_profile:
         at = {new[field]: datetime.fromisoformat(new["effective_from"])
               for _, new, _ in _sides(eng, action)}
         assert at[1] < at[2] < at[3], "the later write must be the price in force"
+
+
+@needs_db
+def test_two_grants_at_once_each_record_the_true_balances(eng, monkeypatch):
+    slug, _ = _org(eng)
+
+    def grant(credits: int) -> None:
+        console.grant_credits(console.CreditGrantRequest(
+            org_slug=slug, credits=credits, reason="manual"), STAFF)
+
+    _race(eng, monkeypatch, lambda: grant(10), lambda: grant(20))
+    assert sorted(_sides(eng, "credits.grant"), key=str) == [
+        ({"balance": 0}, {"balance": 10}, None), ({"balance": 10}, {"balance": 30}, None)]
+
+
+@needs_db
+def test_a_grant_beside_an_activation_records_the_true_balance(eng, monkeypatch):
+    slug, _ = _org(eng)
+    with eng.begin() as conn:
+        plan = conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active ORDER BY slug LIMIT 1")).scalar_one()
+    _race(
+        eng, monkeypatch,
+        lambda: console.activate_subscription_manual(console.ManualActivationRequest(
+            org_slug=slug, plan_slug=plan, seats=1, credits=10, reference="NEFT-5"), STAFF),
+        lambda: console.grant_credits(console.CreditGrantRequest(
+            org_slug=slug, credits=20, reason="manual"), STAFF),
+    )
+    assert _sides(eng, "credits.grant") == [({"balance": 10}, {"balance": 30}, None)]
+
+
+@needs_db
+def test_two_first_declares_at_once_record_one_first(eng, monkeypatch):
+    """No row exists, so ``FOR UPDATE`` alone locks nothing."""
+    model = _model(eng, verb=None)
+
+    def declare(streams: bool) -> None:
+        console.declare_capability(console.CapabilityRequest(
+            model=model, task="chat", invocation="acompletion", streams=streams), STAFF)
+
+    _race(eng, monkeypatch, lambda: declare(False), lambda: declare(True))
+    assert {(old.get("invocation"), old["streams"], new["streams"])
+            for old, new, _ in _sides(eng, "catalog.capability")} == {
+        (None, None, False), (None, False, True)}
+
+
+@needs_db
+@pytest.mark.parametrize("first_is_scheduled", [False, True])
+def test_a_feed_sync_beside_another_records_only_its_own_change(
+    eng, monkeypatch, first_is_scheduled
+):
+    model = f"v{uuid.uuid4().hex[:6]}/m"
+    price = threading.local()
+    monkeypatch.setattr(feed, "fetch_feed", lambda: ({}, "github"))
+    monkeypatch.setattr(feed, "parse_feed", lambda _raw: [_feed_row(model, price.now)])
+
+    def sync(value: str, scheduled: bool = False) -> None:
+        price.now = value
+        console._feed_sync_once() if scheduled else console.sync_vendor_feed(STAFF)
+
+    sync("1")
+    _race(eng, monkeypatch, lambda: sync("2", first_is_scheduled), lambda: sync("2"),
+          hold=(feed, "sync") if first_is_scheduled else (console, "_audit"))
+    sides = _sides(eng, "catalog.feed_sync")
+    # The late sync wrote the price that was there, so it changed nothing.
+    assert sides.count(NO_CHANGE) == 1
+    assert len(sides) == (2 if first_is_scheduled else 3)
+
+
+@needs_db
+def test_the_scheduled_feed_sync_takes_the_lock_of_the_button(eng, monkeypatch):
+    """``late`` is the scheduled one here. With no lock it ends first, and the
+    button then finds no change to record."""
+    model = f"v{uuid.uuid4().hex[:6]}/m"
+    monkeypatch.setattr(feed, "fetch_feed", lambda: ({}, "github"))
+    monkeypatch.setattr(feed, "parse_feed", lambda _raw: [_feed_row(model, "2")])
+    _race(eng, monkeypatch, lambda: console.sync_vendor_feed(STAFF), console._feed_sync_once)
+    [(old, new, _)] = _sides(eng, "catalog.feed_sync")
+    field = "vendor_input_per_1m_usd"
+    assert (old, new) == ({model: {field: None}}, {model: {field: 2}})
 
 
 def _a_writer_waits(eng) -> bool:
