@@ -44,6 +44,7 @@ describe("a change in words", () => {
     const at = (n: number, p: string) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`v/m-${i}`, { vendor_input_per_1m_usd: p }]));
     expect(words({ source: "litellm", old: at(5, "1"), new: at(5, "2") })).toBe("Changed 5 models: v/m-0, v/m-1, v/m-2 and 2 more · source: litellm");
     expect(words({ old: { "v/m-0": null }, new: at(1, "2") })).toBe("Changed 1 model: v/m-0");
+    expect(words({ more_changed: 120, old: at(50, "1"), new: at(50, "2") })).toBe("Changed 170 models: v/m-0, v/m-1, v/m-2 and 167 more");
   });
   it("tells no value from zero, and a time in India", () => {
     expect(words({ old: { credits_per_unit: null }, new: { credits_per_unit: "0" } })).toBe("Price none to 0");

@@ -94,11 +94,14 @@ export function splitChange(
   // "Refresh prices" records one object for each model, up to 50 of them.
   const models = names.filter((n) => !Object.hasOwn(FIELD, n) && (isRow(sides.new[n]) || isRow(sides.old[n])));
   const others = names.filter((n) => !models.includes(n));
-  const more = models.length - NAMED;
+  // The Console names 50 of them, and it counts the others.
+  const all = models.length + (models.length > 0 ? Number(detail.more_changed) || 0 : 0);
+  if (models.length > 0) delete rest.more_changed;
+  const more = all - NAMED;
   const listed = `${models.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
   return {
     said: [
-      ...(models.length > 0 ? [`Changed ${models.length} model${models.length === 1 ? "" : "s"}: ${listed}`] : []),
+      ...(models.length > 0 ? [`Changed ${all} model${all === 1 ? "" : "s"}: ${listed}`] : []),
       ...others.map((n) => `${field(n)} ${value(n, show(sides.old[n]))} to ${value(n, show(sides.new[n]))}`),
     ],
     rest,
