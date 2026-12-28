@@ -29,6 +29,7 @@ from customer_console import (
     store,
 )
 from customer_console.auth import DOOR_REDEEM_CAPABILITY
+from customer_console.db import get_engine
 from customer_console.main import _ORG_PURGE_DELETES, app
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
@@ -99,14 +100,28 @@ def test_the_tickets_are_the_last_delete_of_the_purge() -> None:
 
 @pytest.fixture(scope="module")
 def db():
-    eng = create_engine(_URL, future=True)
-    with eng.begin() as conn:
-        apply_ladder(conn)
-    yield eng
-    # Other suites delete each staff person, and a ticket holds its person.
-    with eng.begin() as conn:
-        conn.execute(text("DELETE FROM operator_ticket"))
-    eng.dispose()
+    """A database of this file only. Other suites delete each staff person, and a
+    ticket that stays would refuse that."""
+    name = f"cc_ticket_{uuid.uuid4().hex[:12]}"
+    server = create_engine(_URL, future=True, isolation_level="AUTOCOMMIT")
+    with server.connect() as c:
+        c.execute(text(f'CREATE DATABASE "{name}"'))
+    own = _URL.rsplit("/", 1)[0] + "/" + name
+    eng = create_engine(own, future=True)
+    os.environ["CUSTOMER_CONSOLE_DATABASE_URL"] = own
+    get_engine.cache_clear()
+    try:
+        with eng.begin() as conn:
+            apply_ladder(conn)
+        yield eng
+    finally:
+        eng.dispose()
+        get_engine().dispose()
+        os.environ["CUSTOMER_CONSOLE_DATABASE_URL"] = _URL
+        get_engine.cache_clear()
+        with server.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        server.dispose()
 
 
 @pytest.fixture
