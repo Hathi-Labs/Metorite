@@ -23,7 +23,7 @@ pytest.importorskip("fastapi")
 
 from customer_console import operator_elevation, operator_sessions, operator_tickets, store
 from customer_console.auth import DOOR_REDEEM_CAPABILITY
-from customer_console.main import app
+from customer_console.main import _ORG_PURGE_DELETES, app
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
@@ -84,6 +84,11 @@ def test_the_acts_are_the_writes_of_the_door() -> None:
 def test_an_ask_that_binds_nothing_clear_is_refused(act, target, value) -> None:
     with pytest.raises(operator_tickets.TicketInvalid):
         operator_tickets.bound(act, target, value)
+
+
+def test_the_tickets_are_the_last_delete_of_the_purge() -> None:
+    """The purge locks the customer before it. A later table would deadlock."""
+    assert _ORG_PURGE_DELETES[-1] == "operator_ticket"
 
 
 @pytest.fixture(scope="module")
