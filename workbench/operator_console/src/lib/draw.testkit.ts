@@ -46,7 +46,7 @@ export const hooks = {
   useLayoutEffect: useEffect,
   useMemo: (make: () => unknown) => make(),
   useCallback: (f: unknown) => f,
-  useId: () => `id-${n++}`,
+  useId: () => `id-${place}#${n++}`,
   useTransition: () => [false, (f: () => void) => f()],
 };
 
