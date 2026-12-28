@@ -260,12 +260,12 @@ export const setLifecycle = (body: unknown, d?: Deps) =>
 // CP-2g — the registry half of destroying an organization. The Console refuses
 // unless the org is already `deleted` (terminal on the lifecycle graph), strips
 // personal data + live secrets, tombstone-renames the slug, and keeps the
-// financial record. Body {org_slug, confirm} where confirm must echo the slug.
+// financial record. Body {org_slug, confirm, reason?} where confirm must echo the slug.
 export const purgeOrgRegistry = (body: unknown, d?: Deps) =>
   callConsole("/orgs/purge", { method: "POST", body }, d ?? {});
 
 // The registry half of removing one member (owner request, 2026-10-15). Body
-// {org_slug, member_email}. The Console marks the membership removed and
+// {org_slug, member_email, mode?}. The Console marks the membership removed and
 // releases the person's seats. It is idempotent: a second call answers
 // {found: false} or the same row again, so a retry after a half-failure is
 // safe. The BFF calls it only AFTER the tenant plane took access away.
@@ -377,13 +377,6 @@ export const updateOperator = (id: string, body: unknown, d?: Deps) =>
   callConsole(
     `/operators/${encodeURIComponent(id)}`,
     { method: "PATCH", body },
-    d ?? {},
-  );
-
-export const deactivateOperator = (id: string, d?: Deps) =>
-  callConsole(
-    `/operators/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
     d ?? {},
   );
 

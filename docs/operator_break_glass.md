@@ -187,7 +187,8 @@ the date and the task here. Until then, done-when 13 of the spec is open.
 ## 8. After each use
 
 1. Write on the task who used the key, when, and why. The script prints a line
-   that you can copy. The staff list keeps no reason, so this line is the only one.
+   that you can copy. The record of an `add` holds no reason, so there this line
+   is the only one.
 2. Open **Team**, **Activity**. Read each row of the shared key, and find each one
    that you did not make.
 3. Change the shared key. This is gate G7.
