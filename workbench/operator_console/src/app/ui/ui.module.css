@@ -196,7 +196,7 @@
 .btn:disabled { opacity: 0.5; cursor: default; }
 
 .bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.bar select {
+.bar :is(select, input[type="date"]) {
   height: 36px;
   padding: 0 8px;
   /* No edge at all: the Aroh layer gives each edge of a control a colour. */
@@ -746,7 +746,7 @@
   a.name { display: inline-flex; }
   .icon,
   .facts dd .icon { width: 44px; height: 44px; }
-  .bar select,
+  .bar :is(select, input[type="date"]),
   .filter input,
   .field input,
   .field select { min-height: 44px; font-size: 16px; }
@@ -757,7 +757,7 @@
 /* Forced colours remove each ground and each shadow. The clear borders above
    then draw, and a bar and a chosen part take a colour of the system. */
 @media (forced-colors: active) {
-  .bar select { border: 1px solid; }
+  .bar :is(select, input[type="date"]) { border: 1px solid; }
   .slot i { forced-color-adjust: none; background: CanvasText; }
   .slot:hover i,
   .slot:last-child i { background: Highlight; }

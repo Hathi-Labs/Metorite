@@ -14,7 +14,7 @@
   border: 1px solid transparent;
   border-radius: var(--r-lg);
   background: var(--panel);
-  box-shadow: var(--glass-depth);
+  box-shadow: var(--depth);
   overflow-wrap: anywhere;
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; }

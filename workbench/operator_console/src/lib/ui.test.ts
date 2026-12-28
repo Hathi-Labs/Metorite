@@ -38,12 +38,17 @@ describe("the styles", () => {
     expect(glass.sort()).toEqual([".dialog", ".drawer", ".menu", ".palette", ".side", ".top"]);
   });
 
-  it("🔴 forced colours mark the chosen period, tab and page", () => {
+  it("🔴 forced colours mark the chosen period, tab and page, and draw the edge of a filter", () => {
     const css = code(files("app", /ui\.module\.css$/)[0]);
-    const forced = css.slice(css.indexOf("forced-colors"));
+    const rules = [...css.slice(css.indexOf("forced-colors")).matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const styleOf = (selector: string) =>
+      rules.filter((m) => m[1].split(/,\s*(?![^(]*\))/).some((x) => x.trim() === selector)).map((m) => m[2]).join();
     // The links of the period sit in a <nav>, so a child selector finds none.
-    expect(forced).toContain(".seg a[aria-current]");
-    for (const part of [".tabs nav a[aria-current]", ".side nav a[aria-current]"]) expect(forced).toContain(part);
+    for (const chosen of [".seg a[aria-current]", ".tabs nav a[aria-current]", ".side nav a[aria-current]"]) {
+      expect(styleOf(chosen), chosen).toContain("background: Highlight");
+    }
+    // A filter has no edge of its own, so this is the only one it gets.
+    expect(styleOf('.bar :is(select, input[type="date"])')).toContain("border: 1px solid");
   });
 
   it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
