@@ -26,21 +26,22 @@ describe("a refusal reaches the person word for word", () => {
 describe("send", () => {
   it("sends JSON and gives the body back", async () => {
     const f = answer(200, '{"released":true}');
-    expect(await send("/api/operator/x", "POST", { a: 1 })).toEqual({ ok: true, body: { released: true } });
+    expect(await send("/api/operator/x", "POST", { a: 1 })).toEqual({ ok: true, status: 200, body: { released: true }, raw: '{"released":true}' });
     expect(f).toHaveBeenCalledWith("/api/operator/x", {
       method: "POST", headers: { "content-type": "application/json" }, body: '{"a":1}',
     });
   });
   it("🔴 a refusal is never ok, and an empty 204 is", async () => {
     answer(403, '{"detail":"Needs an admin."}');
-    expect(await send("/x", "DELETE")).toEqual({ ok: false, status: 403, error: "Needs an admin." });
+    expect(await send("/x", "DELETE")).toEqual({ ok: false, status: 403, error: "Needs an admin.", raw: '{"detail":"Needs an admin."}' });
     answer(204, "");
-    expect(await send("/x", "DELETE")).toEqual({ ok: true, body: null });
+    expect(await send("/x", "DELETE")).toEqual({ ok: true, status: 204, body: null, raw: "" });
   });
   it("🔴 a lost request does not throw, and does not claim that nothing was saved", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network"); }));
     const got = await send("/x", "POST", {});
     expect(got.ok).toBe(false);
+    expect(got.status).toBe(0);
     if (!got.ok) expect(got.error).toContain("Reload to see");
   });
 });

@@ -30,6 +30,7 @@ import type {
   VendorFeed,
 } from "./contract";
 import { EMPTY_CATALOG, EMPTY_FEED } from "./contract";
+import { refusalText } from "./send";
 import {
   ConsoleUnconfigured,
   listProviderCreds,
@@ -466,7 +467,9 @@ async function attempt<T>(
   try {
     const res = await call();
     if (res.status === 200) return { ok: true, data: map(JSON.parse(res.body)) };
-    return { ok: false, note: `The Console answered ${res.status}. ${res.body}` };
+    const said = refusalText(res.status, res.body);
+    const head = `The Console answered ${res.status}.`;
+    return { ok: false, note: said === head ? head : `${head} ${said}` };
   } catch (e) {
     if (e instanceof ConsoleUnconfigured) return { ok: false };
     throw e;
