@@ -8,7 +8,7 @@ import {
   refusedBy,
   registryFailure,
   removeLabel,
-  removePrompt,
+  removeLine,
   requiredRole,
 } from "./memberRemove";
 import type { Whoami } from "./whoami";
@@ -100,13 +100,13 @@ describe("refusedBy", () => {
   it("names the tenant plane only for the route's tenant marker", () => {
     expect(
       refusedBy(JSON.stringify({ error: "x", refused_by: "tenant" })),
-    ).toBe("The tenant plane");
+    ).toBe("The app");
   });
 
   it("names the operator console for the BFF's own refusals", () => {
     expect(
       refusedBy(JSON.stringify({ error: "x", refused_by: "operator-console" })),
-    ).toBe("The operator console");
+    ).toBe("This console");
   });
 
   it("keeps the Console's words for every other answer", () => {
@@ -212,24 +212,11 @@ describe("the owner hand-over", () => {
   });
 });
 
-describe("removePrompt", () => {
-  // Round 4: at 390px the email column has scrolled away when the confirm
-  // opens, so the question itself must name the person and the org.
-  it("a remove names the person and the organization", () => {
-    const p = removePrompt("active", "arjun@acme.example", "acme");
-    expect(p).toContain("Remove arjun@acme.example from acme?");
-  });
-
-  it("a revoke names the invitation, the person and the organization", () => {
-    const p = removePrompt("invited", "kiran@acme.example", "acme");
-    expect(p).toContain("Revoke the invitation for kiran@acme.example to acme?");
-    expect(p).not.toContain("Remove");
-  });
-
-  it("a suspended person is removed, not revoked", () => {
-    expect(removePrompt("suspended", "s@acme.example", "acme")).toContain(
-      "Remove s@acme.example from acme?",
-    );
+describe("removeLine", () => {
+  // The dialog names the person, and `removeLabel` names the act.
+  it("tells a revoked invite from an access that stops", () => {
+    expect(removeLine("invited")).toContain("cannot accept");
+    for (const s of ["active", "suspended"]) expect(removeLine(s)).toContain("Access stops now");
   });
 });
 

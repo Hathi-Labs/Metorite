@@ -3,7 +3,7 @@
 // to remove/delete a person who's invited/logged in."
 //
 // ⚠️ Pure, and safe for a client file to import. It holds no credential. The
-// BFF route `api/operator/members/remove` and the roster in `Actions.tsx` both
+// BFF route `api/operator/members/remove` and the People tab both
 // read it, so the two cannot disagree on a label or a rule.
 
 import type { MemberRow } from "./format";
@@ -113,25 +113,12 @@ export function removeLabel(status: string): string | null {
   return "Remove";
 }
 
-/** The question a remove or revoke confirm asks. It names the person and the
- *  organization, because at 390px the email column has scrolled out of view
- *  when the confirm opens (round 4). A purge names the person in its own
- *  warning, so it needs no question here. */
-export function removePrompt(
-  status: string,
-  email: string,
-  slug: string,
-): string {
-  if (status === "invited") {
-    return (
-      `Revoke the invitation for ${email} to ${slug}? They cannot accept ` +
-      `it after this.`
-    );
-  }
-  return (
-    `Remove ${email} from ${slug}? They lose access at once. Their work ` +
-    `stays.`
-  );
+/** What a remove or a revoke does, in one line of its dialog. The dialog names
+ *  the person beside its title. */
+export function removeLine(status: string): string {
+  return status === "invited"
+    ? "They cannot accept it after this."
+    : "Access stops now. Their work stays.";
 }
 
 /** The mark the BFF puts on a refusal that is its own: a bad body, the rank
@@ -144,12 +131,12 @@ export const OWN_REFUSAL = "operator-console";
  *  answer, a body that is not JSON) keeps the words the other panels use. */
 export function refusedBy(
   text: string,
-): "The tenant plane" | "The operator console" | "The Console" {
+): "The app" | "This console" | "The Console" {
   try {
     const body = JSON.parse(text) as { refused_by?: unknown } | null;
-    if (body !== null && body.refused_by === "tenant") return "The tenant plane";
+    if (body !== null && body.refused_by === "tenant") return "The app";
     if (body !== null && body.refused_by === OWN_REFUSAL) {
-      return "The operator console";
+      return "This console";
     }
   } catch {
     // Not JSON, so not our marker.

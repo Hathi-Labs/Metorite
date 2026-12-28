@@ -1,6 +1,6 @@
 /**
  * The WIRING of the customer page to the seat tiers (PLN-5b): the real page runs
- * over a fake Console, and the test reads what it hands to `PeopleActions`.
+ * over a fake Console, and the test reads what it hands to `People`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -10,7 +10,7 @@ vi.mock("next/headers", () => ({
 }));
 
 import type { CustomerMoney } from "@/lib/money";
-import { PeopleActions } from "./Actions";
+import People from "./People";
 import CustomerDetailPage from "./page";
 
 const seat = (plan_slug: string, purchased: number) => ({
@@ -71,7 +71,7 @@ const page = async (tab: string) =>
 
 describe("the customer page", () => {
   it("hands the seats, the tiers and the roster of the summary read to the People tab", async () => {
-    const people = (await page("people")).find((e) => e.type === PeopleActions)!;
+    const people = (await page("people")).find((e) => e.type === People)!;
     expect(asked).toContain("/billing/summary?org_slug=kite");
     expect(people.props).toMatchObject({
       slug: "kite",

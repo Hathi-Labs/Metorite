@@ -45,7 +45,12 @@ vi.mock("@/lib/console", async (importOriginal) => {
 });
 
 import { DELETE, POST } from "./route";
-import { IDENTITY_FLAG, SESSION_COOKIE } from "@/lib/identity";
+import { gate } from "@/lib/route";
+import {
+  IDENTITY_FLAG,
+  PASSPHRASE_FALLBACK_FLAG,
+  SESSION_COOKIE,
+} from "@/lib/identity";
 import { STAFF_COOKIE } from "@/lib/staff";
 
 const SESSION = "cc_sess_deadbeef_thesecret";
@@ -170,6 +175,31 @@ describe("POST on the interim path", () => {
     const res = await post({ access_token: "supabase-token" });
     expect(res.status).toBe(401);
     expect(exchangeSession).not.toHaveBeenCalled();
+  });
+
+  // OPC-ID-1, gap M15: the gate reads the session cookie first, so an old one
+  // refused a person who gave the correct secret.
+  describe("beside an old session cookie, with the fallback on", () => {
+    beforeEach(() => {
+      vi.stubEnv(IDENTITY_FLAG, "1");
+      vi.stubEnv(PASSPHRASE_FALLBACK_FLAG, "1");
+      jar.set(SESSION_COOKIE, SESSION);
+    });
+
+    it("🔴 a correct secret clears it, and the gate opens on the shared key", async () => {
+      expect(await gate()).toEqual({ ok: true, authToken: SESSION });
+      expect((await post({ secret: SECRET })).status).toBe(200);
+      expect(jar.has(SESSION_COOKIE)).toBe(false);
+      expect(jar.get(STAFF_COOKIE)).toBe(SECRET);
+      expect(await gate()).toEqual({ ok: true });
+    });
+
+    it("🔴 a wrong secret clears nothing", async () => {
+      expect((await post({ secret: "nope" })).status).toBe(401);
+      expect(deleted).toEqual([]);
+      expect(jar.get(SESSION_COOKIE)).toBe(SESSION);
+      expect(jar.has(STAFF_COOKIE)).toBe(false);
+    });
   });
 });
 

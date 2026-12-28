@@ -281,6 +281,21 @@ one shared dialog. "Typed" means that the person types the name.
 Aroh. Until SGN-9 is decided, People keeps it as the button "Add a person" on
 Aroh only. SGN-9 removes one button, and the layout does not change.
 
+### 5.1 What the new console does not have
+
+Ishaan sees this list before the merge. No item writes data.
+
+- **"What if a vendor goes down?"** The old Tiers page tried it on paper. The
+  state of each tier now shows a vendor that backs itself up.
+- **"Models that no tier uses."** Each model now shows the tiers that use it.
+- **The person filter of Activity** lists our staff and the loaded rows. The old
+  one took any address.
+- **On Metorite, a seat by email with no people list.** The old form worked when
+  the list did not load. Now the act is on the row of the person.
+
+**Before Pro goes on sale on Metorite:** "Give a seat" gives the first plan that
+the price list sells. A second plan needs a choice in that dialog.
+
 ## 6. The slices
 
 The agents build on one branch, `opc/redesign`, cut from `main`. No customer or
@@ -289,11 +304,11 @@ money rule.
 
 | Slice | What it does | Files it owns | Tier |
 |---|---|---|---|
-| **OPC-1, base** (task 6962) | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
-| **OPC-2, customers** (task 6963) | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
-| **OPC-3, AI** (task 6964) | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
-| **OPC-4, money and team** (task 6965) | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
-| **OPC-5, join** (task 6966) | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
+| **OPC-1, base** (task 6962). Built and verified 2026-12-28 on `opc/redesign`, not on `main` | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
+| **OPC-2, customers** (task 6963). Built 2026-12-28 on `opc/redesign`, not on `main` | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
+| **OPC-3, AI** (task 6964). Built 2026-12-28 on `opc/redesign`, not on `main` | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
+| **OPC-4, money and team** (task 6965). Built 2026-12-28 on `opc/redesign`, not on `main` | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
+| **OPC-5, join** (task 6966). In check 2026-12-28. The old styles are gone | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
 
 **Order.** OPC-1 is first and alone. OPC-2, OPC-3 and OPC-4 then run at the same
 time, one agent and one worktree each. OPC-5 is last.

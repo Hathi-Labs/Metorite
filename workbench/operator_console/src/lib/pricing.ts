@@ -1,7 +1,7 @@
 // Pricing arithmetic — margins, suggestions, and the honesty rules for both.
 //
 // 🔴 **The credit's REAL price lives in `credit_price` (migration 017),
-// saved from the Pricing page — H-42's mechanism.** This module still runs
+// saved from the AI page — H-42's mechanism.** This module still runs
 // on ASSUMPTIONS handed to it: the page seeds them from the saved price
 // when one exists, and the operator can overtype them to explore a
 // what-if. The module itself touches no storage and no network

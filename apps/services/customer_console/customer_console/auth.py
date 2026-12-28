@@ -88,8 +88,9 @@ from typing import Annotated, Any
 
 from fastapi import Depends, Header, HTTPException, Request
 
-from customer_console import payments, store
+from customer_console import operator_breakglass, payments, store
 from customer_console.apps import app_attribution
+from customer_console.audit import Actor, ActorKind
 from customer_console.credits import (
     BUILD_ID_INVALID,
     RUN_CEILING_INVALID,
@@ -102,6 +103,7 @@ from customer_console.db import get_engine
 from customer_console.keys import (
     is_deployment_key,
     is_operator_session,
+    names_another_scheme,
     split_key,
     verify_secret,
 )
@@ -373,6 +375,16 @@ class StaffIdentity:
         """True when a PERSON proved this, not a shared secret."""
         return self.session_id is not None
 
+    @property
+    def actor_kind(self) -> ActorKind:
+        """The kind for ``control_audit.actor_kind``. Only a session is staff."""
+        return "staff" if self.is_session else "breakglass"
+
+    @property
+    def audit_actor(self) -> Actor:
+        """The name and the kind of each record that this credential writes."""
+        return Actor(self.actor, self.actor_kind)
+
 
 def _staff_session(token: str) -> StaffIdentity:
     """Resolve a ``cc_sess_`` token to the person behind it, or refuse **401**.
@@ -483,7 +495,7 @@ def require_operator(
     ⚠️ The return value changed in CP-12b from ``None`` to a
     :class:`StaffIdentity`. Routes that only need the gate keep writing
     ``_: Operator`` and are unaffected. Routes that AUDIT must pass
-    ``actor=staff.actor`` rather than the literal string, and
+    ``actor=staff.audit_actor`` rather than a literal actor, and
     ``test_operator_session.py`` fails on any that do not.
     """
     presented = ""
@@ -491,9 +503,11 @@ def require_operator(
         presented = authorization.removeprefix("Bearer ").strip()
 
     if presented and is_operator_session(presented):
-        identity = _staff_session(presented)
+        # Stash BEFORE the role check. A refusal of the check then has a name,
+        # and `main._audit_refusals` records who tried a write.
+        identity = _stash(request, _staff_session(presented))
         _enforce_role(request, identity)
-        return _stash(request, identity)
+        return identity
 
     expected = os.environ.get("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "").strip()
     if not expected:
@@ -501,25 +515,32 @@ def require_operator(
             status_code=503,
             detail="CUSTOMER_CONSOLE_OPERATOR_TOKEN is not configured",
         )
-    if not presented or not secrets.compare_digest(presented, expected):
+    if not presented:
+        # No key at all is not a guess, so it does not count.
         raise HTTPException(status_code=401, detail="Unauthorized")
+    # ⚠️ The compare comes BEFORE the limit, so a correct key always passes
+    # (``operator_signin_and_record.md`` §5.2 point 6). Bytes, because
+    # `compare_digest` raises on a str that is not ASCII, and a header can
+    # hold one: a wrong key would then answer 500 and not count.
+    if not secrets.compare_digest(presented.encode(), expected.encode()):
+        if names_another_scheme(presented):
+            # A key of another class at the wrong door is not a guess of this
+            # one. A box with a wrong setting must not raise the alarm.
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        # The operator arm of a dual-arm door counts here too, or that door
+        # would be the way around the limit.
+        raise operator_breakglass.refuse_wrong_key(request)
     # ⚠️ The SHARED token carries no role, so the matrix cannot judge it and
     # deliberately does not try. It keeps reaching everything, which is what
     # makes it the BREAK-GLASS credential (§6.4) — and is exactly why using it
     # is an owner act (work_plan.md §6.1, CP-12 block (f)).
     #
-    # Every use is announced. This WARNING is the durable record and the thing
-    # an alert rule fires on; see `_break_glass_alert`'s note on why the
-    # Console does not send the mail itself.
-    _log.warning(
-        "operator.breakglass",
-        extra={
-            "bg_method": request.method,
-            "bg_path": getattr(
-                request.scope.get("route"), "path", None
-            ) or request.url.path,
-            "bg_alert_to": os.environ.get("OPERATOR_ALERT_EMAIL", "<unset>"),
-        },
+    # Every use is announced: a WARNING that an alert rule can fire on, and one
+    # row a minute for each route. The Console does not send the mail itself.
+    operator_breakglass.announce_use(
+        request,
+        actor=SHARED_TOKEN_ACTOR,
+        alert_to=os.environ.get("OPERATOR_ALERT_EMAIL", "<unset>"),
     )
     return _stash(request, StaffIdentity(actor=SHARED_TOKEN_ACTOR))
 

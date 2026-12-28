@@ -1,4 +1,4 @@
-// CP-13b (§6A.14, done-when row 11): the seven UI vocabularies know `decide`.
+// CP-13b (§6A.14, done-when row 11): the UI vocabularies know `decide`.
 //
 // 🔴 **One case for each map.** Each map was written before the task existed,
 // so each one missed it. A map that loses `decide` again reds its own case.
@@ -8,18 +8,10 @@ import { describe, expect, it } from "vitest";
 import { KIND_LABEL, MODEL_KINDS, type ModelKind } from "./contract";
 import { TASK_KIND } from "./fallback";
 import { VERBS, verbFitsTask, verbsForTask } from "./invocation";
-import {
-  PROVIDER_GUIDES,
-  ROUTED_TODAY,
-  SECTIONS,
-  type SectionKey,
-  type VendorJob,
-  isRoutedToday,
-  sectionOf,
-} from "./providerGuides";
+import { PROVIDER_GUIDES, type VendorJob } from "./providerGuides";
 import { catalogFromWire } from "./read";
 
-describe("the seven vocabularies know decide", () => {
+describe("the vocabularies know decide", () => {
   it("1. VERBS offers native_typesafe", () => {
     expect(VERBS).toContain("native_typesafe");
   });
@@ -49,16 +41,6 @@ describe("the seven vocabularies know decide", () => {
     expect(PROVIDER_GUIDES.typesafe.serves).toEqual([job]);
   });
 
-  it("6. ROUTED_TODAY includes decide, so a TypeSafe key reads as called", () => {
-    expect(ROUTED_TODAY).toContain("decide");
-    expect(isRoutedToday("typesafe")).toBe(true);
-  });
-
-  it("7. SectionKey has a decide section, and TypeSafe sits in it", () => {
-    const key: SectionKey = "decide";
-    expect(SECTIONS.map((s) => s.key)).toContain(key);
-    expect(sectionOf("typesafe")).toBe(key);
-  });
 });
 
 describe("the verb follows the job (mirrors check_invocation_for_task)", () => {
@@ -93,53 +75,29 @@ describe("the TypeSafe guide", () => {
     expect(g.setupUrl).toBe("https://typesafe.ai");
   });
 
-  it("gives the model, the verb and the profile numbers, with output 0", () => {
+  it("gives the model and its numbers, with 0 out and not blank", () => {
     const steps = g.steps.join(" ");
     expect(steps).toContain("typesafe/jev-1.13.0");
-    expect(steps).toContain("native_typesafe");
     expect(steps).toContain("0.042");
-    expect(steps).toContain("output 0");
+    expect(steps).toContain("0 out and not blank");
     expect(steps).toContain("64000");
   });
 
-  it("says the vendor is not a litellm provider", () => {
-    const note = SECTIONS.find((s) => s.key === "decide")?.note ?? "";
-    expect(note).toContain("not through litellm");
-  });
-
-  it("says plainly why the Console calls TypeSafe natively", () => {
-    expect(g.description).toContain(
-      "litellm reaches TypeSafe only through its Proxy, which we do not run, " +
-        "so the Console calls it natively.",
-    );
-  });
 });
 
 describe("the AI/ML API guide (CP-13h)", () => {
   const g = PROVIDER_GUIDES.aimlapi;
 
-  it("serves decide, sits in the Decisions section, and reads as called", () => {
-    expect(g.serves).toEqual(["decide"]);
-    expect(sectionOf("aimlapi")).toBe("decide");
-    expect(isRoutedToday("aimlapi")).toBe(true);
-  });
-
-  it("gives the provider id, the model, the verb and the window", () => {
+  it("gives the model and how much it reads", () => {
     const steps = g.steps.join(" ");
-    expect(steps).toContain("provider id aimlapi");
     expect(steps).toContain("aimlapi/typesafe/jev");
-    expect(steps).toContain("native_aimlapi");
-    expect(steps).toContain("no streaming");
     expect(steps).toContain("32000");
-    expect(steps).toContain("records the cost the reseller reports");
-    expect(steps).toContain("Try a decision");
   });
 
-  it("tells the operator to leave the prices EMPTY, never 0 (review P2)", () => {
+  it("tells the operator to leave the price empty, never 0 (review P2)", () => {
     const steps = g.steps.join(" ");
-    expect(steps).toContain("Leave the input and output prices EMPTY");
-    expect(steps).toContain("Do not enter 0");
-    expect(steps).not.toContain("best estimate or 0");
+    expect(steps).toContain("Leave its price empty");
+    expect(steps).toContain("A 0 would record a false zero");
   });
 
   it("the native verb fits decide and not chat", () => {

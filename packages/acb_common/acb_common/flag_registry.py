@@ -422,7 +422,8 @@ class FlagRegistry(BaseSettings):
     # `api_reconnect_orgs` (WS-54 FLOW-4, task 5243, 2026-12-27) lists the
     # organization ids whose reconnect of Zoho Books takes the organization
     # of the row with no pick sheet and keeps the grant of the row
-    # (`api_connections.md` §2.11), in the grammar of `crm_orgs`, or `*`.
+    # (`api_connections.md` §2.11), and whose chat gives an admin the link to
+    # connect again (FLOW-5, `integrations_console.md` §3.11.5), in the grammar of `crm_orgs`, or `*`.
     # Default empty means NO organization: each consent works as before. The
     # routes also need `api_connections_orgs`. The one reader is
     # `acb_common.api_connections_flag.api_reconnect_allowed`. A `*_ORGS`
