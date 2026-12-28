@@ -167,7 +167,14 @@ def _db(*, settings=None, drafts: bool = False, sent: list[str] | None = None,
 
     db = AsyncMock()
     db.execute.side_effect = _exec
+    # The PUT runs the reply-rule sync in a savepoint (task 6954).
+    db.begin_nested = MagicMock(side_effect=lambda: _savepoint())
     return db
+
+
+@asynccontextmanager
+async def _savepoint():
+    yield
 
 
 def _executed(db, clause: str) -> list[tuple[str, dict]]:
