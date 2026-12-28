@@ -21,7 +21,7 @@
  */
 import { NextResponse } from "next/server";
 import { GATEWAY_URL, currentIdentity, headersActingAs, gatewayFetch } from "@/lib/gateway";
-import { NO_ACCESS } from "@/lib/access";
+import { NO_ACCESS, type Access } from "@/lib/access";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +43,8 @@ export async function GET(): Promise<NextResponse> {
     if (res.status >= 500) return unavailable(res.headers.get("Retry-After"));
     if (!res.ok) return NextResponse.json(NO_ACCESS, { status: 200 });
     const body = (await res.json()) as Record<string, unknown>;
-    return NextResponse.json(trialNoticeHidden() ? { ...body, trial_notice_hidden: true } : body);
+    const notice = trialNoticeHidden() ? ({ trial_notice_hidden: true } satisfies Partial<Access>) : {};
+    return NextResponse.json({ ...body, ...notice });
   } catch {
     // No connection, a timeout, or a body that does not parse.
     return unavailable(null);

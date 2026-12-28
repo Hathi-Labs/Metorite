@@ -155,6 +155,12 @@ describe("the banner is presentation, never a gate", () => {
     expect(source).toMatch(/if \(!access\.is_admin\) return null;/);
   });
 
+  it("passes the deployment setting on to bannerFor (task 6959)", () => {
+    // Without this argument the trial notice returns on Aroh, and every test
+    // of the pure function still passes.
+    expect(source).toMatch(/new Date\(\),\s*access\.trial_notice_hidden === true,\s*\);/);
+  });
+
   it("renders nothing before the first resolution lands", () => {
     // Flashing "your trial has ended" during load, at a customer who is fine,
     // is worse than showing nothing.
