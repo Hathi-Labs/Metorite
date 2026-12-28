@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/operator_signin_and_record.md`` §4.3 and §7.1. It
 holds done-whens 33, 36 and 38, and the Console half of 32, 34, 35, 37, 39 and
-41. The gateway half is a later slice, in ``test_operator_door.py``.
+41. The gateway half is in ``test_operator_door_ticket.py``.
 
 Without the database most tests here SKIP, and the run reads green.
 """
@@ -14,13 +14,14 @@ import os
 import pathlib
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 pytest.importorskip("fastapi")
 
-from customer_console import operator_elevation, operator_sessions, operator_tickets
+from customer_console import operator_elevation, operator_sessions, operator_tickets, store
 from customer_console.auth import DOOR_REDEEM_CAPABILITY
 from customer_console.main import app
 from fastapi.testclient import TestClient
@@ -102,6 +103,12 @@ def client(monkeypatch, db):
         for label in (BOX, OTHER_BOX):
             ensure_deployment(conn, label=label)
     return TestClient(app)
+
+
+def _box(db, label=BOX) -> str:
+    with db.begin() as conn:
+        return str(conn.execute(text("SELECT id FROM deployment WHERE label = :l"),
+                                {"l": label}).scalar_one())
 
 
 def _key(db, label=BOX, capabilities=(DOOR_REDEEM_CAPABILITY,)) -> dict:
@@ -295,6 +302,18 @@ class TestTheRedeem:
         assert _why(_redeem(client, key, ticket, away)) == "ticket_other_customer"
         assert _redeem(client, _key(db, OTHER_BOX), ticket, away).status_code == 200
 
+    @pytest.mark.parametrize("result", ["done", "failed", "unconfirmed"])
+    def test_a_closed_ticket_opens_nothing(self, client, db, key, org, result):
+        """The app gave up on a slow box and said so. The box must not act later."""
+        ada = _person(db)
+        r = _ask(client, ada["auth"], org).json()
+        assert client.post("/orgs/tickets/close", headers=ada["auth"], json={
+            "record": r["record"], "result": result}).status_code == 200
+        assert _why(_redeem(client, key, r["ticket"], org)) == "ticket_closed"
+        box = _box(db)
+        with db.begin() as conn:
+            assert not store.operator_ticket_use(conn, r["record"], deployment_id=box)
+
     @pytest.mark.parametrize("change, why", [
         ("status = 'deactivated'", "ticket_operator_not_active"),
         ("role = 'editor'", "ticket_role"),
@@ -411,6 +430,58 @@ class TestTheRecord:
             assert (row.target_kind, row.target_id) == ("form", FORM)
             assert (row.detail["form"], row.detail["reason"]) == ("Contact us", "It copies a bank")
 
+    def test_a_key_in_a_typed_reason_does_not_stay(self, client, db, key, org):
+        pasted = "cc_" + "live_" + "a" * 12 + "_" + "b" * 32
+        words = f"They sent {pasted} to me"
+        r = _ask(client, _person(db)["auth"], org, "form_close", value=words)
+        assert pasted not in json.dumps([x.detail for x in _records(db, org)])
+        # The box still sends the exact words, and they still open the act.
+        assert _redeem(client, key, r.json()["ticket"], org, "form_close",
+                       value=words).status_code == 200
+
+    @pytest.mark.parametrize("field", ["target", "value", "label"])
+    def test_a_nul_character_is_refused(self, client, db, org, field):
+        r = _ask(client, _person(db)["auth"], org, "form_close",
+                 **{field: "a" + chr(0) + "b"})
+        assert r.status_code == 422, r.text
+
+    def test_an_ask_during_the_purge_leaves_nothing(self, client, db, org):
+        """The purge holds the customer, so the ask waits and then finds nobody."""
+        ada = _person(db)
+        with ThreadPoolExecutor(1) as pool:
+            with db.begin() as conn:
+                conn.execute(text("SELECT status FROM organization WHERE id = :o FOR UPDATE"),
+                             {"o": org["id"]})
+                late = pool.submit(_ask, client, ada["auth"], org)
+                with pytest.raises(TimeoutError):
+                    late.result(timeout=1.5)
+                conn.execute(text("UPDATE organization SET slug = slug || '-purged-abc123' "
+                                  "WHERE id = :o"), {"o": org["id"]})
+            assert late.result(timeout=20).status_code == 404
+        assert _records(db, org) == []
+
+    def test_a_purge_during_an_ask_takes_that_ticket(self, client, db, org):
+        """The purge waits for the open ask, and only then it deletes."""
+        ada = _person(db)
+        with db.begin() as conn:
+            conn.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"),
+                         {"o": org["id"]})
+        with ThreadPoolExecutor(1) as pool:
+            with db.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO operator_ticket (prefix, key_hash, kind, operator_id, "
+                    "organization_id, act, target, value, label, expires_at) VALUES "
+                    "(:p, 'h', 'staff', :a, :o, 'member_add', 'ada@corp.example', '', '', now())"),
+                    {"p": f"cc_tick_{uuid.uuid4().hex[:12]}", "a": ada["id"], "o": org["id"]})
+                purge = pool.submit(client.post, "/orgs/purge", headers=SHARED, json={
+                    "org_slug": org["slug"], "confirm": org["slug"]})
+                with pytest.raises(TimeoutError):
+                    purge.result(timeout=1.5)
+            assert purge.result(timeout=20).status_code == 200
+        with db.begin() as conn:
+            assert conn.execute(text("SELECT count(*) FROM operator_ticket WHERE "
+                                     "organization_id = :o"), {"o": org["id"]}).scalar_one() == 0
+
     def test_a_refused_ask_makes_no_ticket(self, client, db, org):
         eve = _person(db, "editor")
         assert _ask(client, eve["auth"], org, "purge").status_code == 403
@@ -425,6 +496,7 @@ class TestTheRecord:
         ada = _person(db)
         _ask(client, ada["auth"], org)
         _ask(client, ada["auth"], org, "rename", value="Owned by ada@corp.example")
+        _ask(client, ada["auth"], org, "form_close", label="Write to ada@corp.example")
         with db.begin() as conn:
             conn.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"),
                          {"o": org["id"]})
@@ -434,7 +506,7 @@ class TestTheRecord:
         with db.begin() as conn:
             assert conn.execute(text("SELECT count(*) FROM operator_ticket WHERE "
                                      "organization_id = :o"), {"o": org["id"]}).scalar_one() == 0
-        asked = [x for x in _records(db, org) if x.action == "org.act_asked"]
-        assert len(asked) == 2 and "corp.example" not in json.dumps(
+        asked = [x for x in _records(db, org) if x.action.endswith("_asked")]
+        assert len(asked) == 3 and "corp.example" not in json.dumps(
             [[x.target_id, x.detail] for x in asked])
         assert {x.actor for x in asked} == {ada["email"]}
