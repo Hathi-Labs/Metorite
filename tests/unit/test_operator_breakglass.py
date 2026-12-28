@@ -29,6 +29,7 @@ import httpx
 import pytest
 
 pytest.importorskip("fastapi")
+from customer_console import operator_breakglass
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -715,6 +716,73 @@ def test_the_script_needs_the_key_from_the_environment(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         operator_rescue.main([*argv, "--token", "x"])
     capsys.readouterr()
+
+
+# ── The words of a fault in the log ────────────────────────────────────────
+
+
+class _Diag:
+    def __init__(self, table=None, constraint=None, message=None):
+        self.table_name, self.constraint_name, self.message_primary = table, constraint, message
+
+
+def _fault(name: str, state: str | None = None, text: str = "", **diag):
+    orig = type(name, (Exception,), {"sqlstate": state, "diag": _Diag(**diag)})(text)
+    return type("DBAPIError", (Exception,), {"orig": orig})("SQL and a@staff.example")
+
+
+@pytest.mark.parametrize(("fault", "words"), [
+    (_fault("UndefinedTable", "42P01", message='relation "control_audit" does not exist'),
+     "UndefinedTable sqlstate=42P01 table=control_audit"),
+    (_fault("InsufficientPrivilege", "42501", message="permission denied for table control_audit"),
+     "InsufficientPrivilege sqlstate=42501 table=control_audit"),
+    (_fault("UniqueViolation", "23505", table="operator", constraint="operator_email_key",
+            message='duplicate key: Key (email)=(a@staff.example) already exists'),
+     "UniqueViolation sqlstate=23505 table=operator constraint=operator_email_key"),
+    # A text of another shape gives no name, also when it holds an address.
+    (_fault("UndefinedTable", "42P01", message='relation "a@staff.example" does not exist'),
+     "UndefinedTable sqlstate=42P01"),
+    (_fault("InvalidText", "22P02", message='bad value: relation "word" does not exist'),
+     "InvalidText sqlstate=22P02"),
+    (_fault("OperationalError", text='connection to "10.0.0.1" failed: Connection refused'),
+     "OperationalError connection=refused"),
+    (_fault("OperationalError", text='password authentication failed for user "cc"'),
+     "OperationalError connection=auth"),
+    (_fault("ConnectionTimeout", text="connection timeout expired"),
+     "ConnectionTimeout connection=timeout"),
+    (_fault("OperationalError", text="another text"), "OperationalError"),
+    (ValueError("a@staff.example refused"), "ValueError"),
+])
+def test_the_words_of_a_fault_hold_names_and_no_value(fault, words) -> None:
+    assert operator_breakglass.fault_words(fault) == words
+
+
+def test_the_words_of_a_true_connection_fault() -> None:
+    """The texts of the driver, and not of this test. No server is on port 1."""
+    from sqlalchemy.engine import make_url
+
+    closed = make_url(_URL).set(host="127.0.0.1", port=1)
+    wrong = make_url(_URL).set(password="not-the-password", username="nobody_here")
+    for url, word in ((closed, "refused"), (wrong, "auth")):
+        engine = create_engine(url)
+        with pytest.raises(Exception) as hit:
+            engine.connect()
+        assert operator_breakglass.fault_words(hit.value) == f"OperationalError connection={word}"
+
+
+def test_a_failed_record_names_the_table_and_no_person(client, eng, caplog) -> None:
+    """Not dark: the records of the shared key use this line too."""
+    with eng.begin() as conn:
+        conn.execute(text("ALTER TABLE control_audit RENAME TO control_audit_away"))
+    try:
+        assert client.get("/operators", headers=KEY).status_code == 200
+    finally:
+        with eng.begin() as conn:
+            conn.execute(text("ALTER TABLE control_audit_away RENAME TO control_audit"))
+    [line] = [r.getMessage() for r in caplog.records if "record_failed" in r.getMessage()]
+    assert line == ("operator.record_failed operator.breakglass UndefinedTable sqlstate=42P01 "
+                    "table=control_audit")
+    assert "@" not in caplog.text and "INSERT" not in caplog.text
 
 
 # ── The R8 gate cannot silently disarm ─────────────────────────────────────
