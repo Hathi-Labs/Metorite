@@ -36,7 +36,8 @@ from customer_console import (
     operator_sessions,
     store,
 )
-from customer_console.audit import SECRET_FIELDS, write_audit
+from customer_console.audit import ADDRESS_REMOVED, SECRET_FIELDS, write_audit
+from customer_console.keys import KEY_REMOVED
 from customer_console.operator_breakglass import SYSTEM_ACTOR
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
@@ -1218,6 +1219,22 @@ def test_a_label_is_one_short_line(client, eng, mail, label) -> None:
     person = _set_up(client, eng, mail)
     raw = json.dumps({"credential": {}, "label": label})
     assert _said(_post(client, NEW, raw, **person.header)) == NOT_VALID
+
+
+def test_a_label_keeps_no_key_and_no_address(client, eng, mail) -> None:
+    """A person can paste one there. The table and the record keep the label, and no
+    purge reaches the two."""
+    person = _set_up(client, eng, mail)
+    half = ("xY" * 22)[:43]
+    for typed, kept in (("a@staff.example phone", f"{ADDRESS_REMOVED} phone"),
+                        (f"cc_setup_0123456789ab_{half}"[:60], KEY_REMOVED),
+                        (f"my {half}", f"my {KEY_REMOVED}")):
+        said = _enrol(client, person.header, SoftKey(), label=typed)
+        assert said.status_code == 200
+        label = _passkeys(eng)[-1]["label"]
+        assert said.json()["passkey"]["label"] == label
+        assert _records(eng, "operator.passkey_added")[-1]["detail"]["label"] == label
+        assert label == kept
 
 
 def test_the_largest_answer_fits_the_limit(client, eng, mail) -> None:

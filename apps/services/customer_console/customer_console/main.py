@@ -2497,7 +2497,8 @@ class PasskeyNew(BaseModel):
         value = value.strip()
         if not value.isprintable():
             raise ValueError("this is not a name")
-        return value or "Passkey"
+        # The table and the record keep these words, and no purge reaches the two.
+        return without_keys(without_addresses(value)) or "Passkey"
 
 
 class PasskeyAnswer(BaseModel):
