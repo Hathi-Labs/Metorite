@@ -282,7 +282,11 @@ Route 9 is a staff write. It takes the role that a staff write takes on that
 box: `admin` today, and `super_admin` with `OPERATOR_SUPER_ADMIN` on (D277).
 It gets a row in `MATRIX` of `CC/operator_roles.py`, because the door refuses
 a route with no row. Routes 7 and 8 take each role, because they touch only
-the person's own passkeys.
+the person's own passkeys. They get rows in `MATRIX` too.
+
+**Routes 1, 2, 5 and 6 take no session.** They are doors, as `POST
+/operators/session` is today, so `MATRIX` has no row for them. Routes 3 and 4
+check the ticket or the session themselves, and they refuse the shared key.
 
 **The shared key and route 9.** The shared key can call route 9, and the use
 writes a `breakglass` record. That is the way out when each admin lost the
@@ -592,10 +596,15 @@ address is.
 
 1. It computes the hash of the address and takes the lock on it.
 2. It counts the sends of that address in the last hour. Each address has a count.
-3. It makes a code and its hash, for each address.
-4. It writes one row, for each address. A stranger's row has no `operator_id`, and a random hash.
-5. It answers 202.
-6. After the answer, a background task sends the mail. It sends only for an active person with no passkey and an open window.
+3. It reads the staff row and the live passkeys of the address. A stranger has none.
+4. It makes a code and its hash, for each address.
+5. It writes one row, for each address. A stranger's row has no `operator_id`, and a random hash.
+6. It answers 202.
+7. After the answer, a background task sends the mail, or sends nothing.
+
+**Who gets the mail.** An active person with no passkey and an open window
+gets it. The bootstrap address gets it while the staff list is empty. Each
+other address gets nothing.
 
 So each path runs the same statements, and the mail server is not in the
 path of the answer.
@@ -809,7 +818,7 @@ slice gets the audit, a verifier that is not the builder, and an Opus review.
 23. A person removes one passkey while one stays. The last one answers 409. The sessions of the removed passkey end.
 24. A session older than 10 minutes adds no passkey and removes none.
 25. A deactivation removes each passkey and makes each code and ticket useless.
-26. Route 9 has a row in `MATRIX`, and `tests/unit/test_operator_matrix_coverage.py` passes.
+26. Routes 7, 8 and 9 have rows in `MATRIX`, and `tests/unit/test_operator_matrix_coverage.py` passes.
 27. The rescue script resets the passkeys of one person, and writes a `breakglass` record.
 28. `CC/operator_passkey.py` imports `webauthn`, and no primitive of `cryptography`.
 29. Migration B runs two times with no error, and the code of the release before runs on it.
