@@ -15,9 +15,9 @@ The body must also ARRIVE in time, or a slow caller holds a connection for ever:
 uvicorn has no such limit. The time ends with the last byte of the body, so it
 never touches the work of a route or an answer that streams.
 
-This bounds the bytes of one body. It does not bound what a parser makes of them
-(JSON of empty lists can take 25 times its size), or how many bodies come at the
-same time.
+A small text can hold very many JSON values, and each value costs memory when a
+parser reads it. So the counter also counts the marks that start a value (task
+7068). Nothing here limits how many bodies come at the same time.
 
 Fence: ``tests/unit/test_customer_console_body_limit.py``. It walks the route
 table of the running app.
@@ -70,6 +70,12 @@ _BYTES_PER_SECOND = 256 * 1024
 DRAIN_BYTES = 64 * _MIB
 DRAIN_SECONDS = 5.0
 
+#: The most JSON values of one body, counted by the marks in front of them. A mark
+#: inside a string counts too. The largest text that a route accepts is 128 texts
+#: of 32,000 characters, and almost half of those characters can be a comma.
+MARKS = 2_000_000
+_MARKS = (b",", b"[", b"{")
+
 REFUSAL = json.dumps({"detail": "The request is too large."}).encode()
 LATE = json.dumps({"detail": "The request took too long to arrive."}).encode()
 
@@ -99,15 +105,20 @@ class Counted:
 
     This is the ONE counter of the Console. :class:`BodyLimit` uses it for each
     route, and :func:`read_at_most` for a route with a limit of its own. The
-    clock starts at the first read. With no *seconds* it does not run.
+    clock starts at the first read. With no *seconds* it does not run. A form is
+    not JSON, so its *marks* do not count.
     """
 
-    def __init__(self, receive: Receive, limit: int, seconds: float | None = None) -> None:
+    def __init__(
+        self, receive: Receive, limit: int, seconds: float | None = None, *, marks: bool = True
+    ) -> None:
         self._receive = receive
         self._limit = limit
         self._seconds = seconds
         self._end: float | None = None
         self._seen = 0
+        self._marks = _MARKS if marks else ()
+        self._values = 0
         self._whole = False
         self.over = False
         self.late = False
@@ -133,8 +144,10 @@ class Counted:
             else:
                 if message["type"] != "http.request":
                     return message
-                self._seen += len(message.get("body", b""))
-                if self._seen <= self._limit:
+                body = message.get("body", b"")
+                self._seen += len(body)
+                self._values += sum(body.count(mark) for mark in self._marks)
+                if self._seen <= self._limit and self._values <= MARKS:
                     self._whole = not message.get("more_body", False)
                     return message
                 self.over = True
@@ -196,11 +209,13 @@ class BodyLimit:
             await self.app(scope, receive, send)
             return
         limit = limit_for(scope["path"])
-        if declared_over(Headers(scope=scope), limit):
+        headers = Headers(scope=scope)
+        if declared_over(headers, limit):
             await _refuse(send, receive)
             return
 
-        counted = Counted(receive, limit, seconds_for(scope["path"]))
+        form = headers.get("content-type", "").lower().startswith("multipart/")
+        counted = Counted(receive, limit, seconds_for(scope["path"]), marks=not form)
         started = False
 
         async def watched(message: Message) -> None:

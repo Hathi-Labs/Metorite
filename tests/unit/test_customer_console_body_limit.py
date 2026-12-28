@@ -1,4 +1,4 @@
-"""Tasks 7061 and 7065: each route of the Console has a limit on its request body.
+"""Tasks 7061, 7065 and 7068: each request body of the Console has its limits.
 
 FastAPI reads the body before the sign-in check of the route, so the limit is a
 layer around the app. ``TestEachRoute`` walks the route table of the running
@@ -171,6 +171,38 @@ class TestTheLayer:
 
         with pytest.raises(RuntimeError, match="a real fault"):
             _Call("/x", 10).run(BodyLimit(app))
+
+
+class TestTheValues:
+    """The number of JSON values has a limit, because each one costs memory."""
+
+    class _Marks(_Call):
+        filler = b","
+
+        async def receive(self):
+            message = await super().receive()
+            if "body" in message:
+                message["body"] = self.filler * len(message["body"])
+            return message
+
+    @pytest.mark.parametrize("mark", [b",", b"[", b"{"])
+    def test_one_value_more_is_refused(self, mark, monkeypatch):
+        monkeypatch.setattr(self._Marks, "filler", mark)
+        path = "/v1/chat/completions"
+        assert self._Marks(path, body_limit.MARKS).run(BodyLimit(_reads_all)).status == 200
+        call = self._Marks(path, body_limit.MARKS + 1).run(BodyLimit(_reads_all))
+        assert (call.status, call.body) == (413, body_limit.REFUSAL)
+
+    def test_a_clip_is_not_json(self):
+        """A sound can hold each byte in any number."""
+        call = self._Marks("/v1/audio/transcriptions", 2 * body_limit.MARKS,
+                           kind=b"multipart/form-data; boundary=b").run(BodyLimit(_reads_all))
+        assert call.status == 200
+
+    def test_a_large_correct_text_has_room(self):
+        """Almost half of the largest embedding call can be commas."""
+        most = console._MAX_EMBED_INPUTS * console._MAX_EMBED_CHARACTERS
+        assert most * 0.45 <= body_limit.MARKS
 
 
 class _Slow(_Call):
