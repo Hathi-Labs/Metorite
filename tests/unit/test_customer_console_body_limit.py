@@ -205,6 +205,53 @@ class TestTheValues:
         assert most * 0.45 <= body_limit.MARKS
 
 
+def _real_bodies() -> dict[str, tuple[str, dict[str, Any]]]:
+    """The largest calls of today. Each text is a table with a comma in each 5 characters."""
+    from acb_llm import routed
+    from gateway.routes.email.automation import draft_files
+
+    def table(characters: int) -> str:
+        return "1234," * (characters // 5)
+
+    picture = "A" * (draft_files.MAX_IMAGE_BYTES * 4 // 3)
+    tool = {"type": "function", "function": {"name": "t", "parameters": {
+        "type": "object", "properties": {f"p{i}": {"type": "string"} for i in range(20)}}}}
+    return {
+        # 4 million characters fill a model window of 1 million tokens.
+        "chat": ("/v1/chat/completions", {
+            "tools": [tool] * 200,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": table(4_000_000)},
+                *[{"type": "image_url", "image_url": {"url": picture}}] * draft_files.MAX_IMAGES,
+            ]}]}),
+        "embed": ("/v1/embeddings", {
+            "input": [table(routed.EMBED_MAX_CHARS)] * routed.EMBED_BATCH}),
+        "embed, the most that the route takes": ("/v1/embeddings", {
+            "input": [table(console._MAX_EMBED_CHARACTERS)] * console._MAX_EMBED_INPUTS}),
+        # One row for each call. The price list is not a body: the Console fetches it.
+        "usage report": ("/usage/record", {
+            name: "x" * 200 for name in console.UsageRequest.model_fields}),
+    }
+
+
+class TestRealBodies:
+    @pytest.mark.parametrize("name", list(_real_bodies()))
+    def test_the_largest_real_body_uses_at_most_half_of_the_values(self, name):
+        path, payload = _real_bodies()[name]
+        body = json.dumps(payload).encode()
+
+        class _This(_Call):
+            async def receive(self):
+                start = self.taken
+                message = await super().receive()
+                if "body" in message:
+                    message["body"] = body[start:self.taken]
+                return message
+
+        assert _This(path, len(body)).run(BodyLimit(_reads_all)).status == 200
+        assert sum(body.count(mark) for mark in body_limit._MARKS) <= body_limit.MARKS / 2
+
+
 class _Slow(_Call):
     """Sends one byte, then waits *gap* seconds before each other byte."""
 
