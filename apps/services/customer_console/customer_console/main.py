@@ -16025,6 +16025,119 @@ def admin_usage_breakdown(
     )
 
 
+# ── Each model call of one customer (task 156) ──────────────────────────────
+
+
+class OpCallTotal(BaseModel):
+    #: The tier slug, or the vendor model. NULL: the call recorded none.
+    key: str | None
+    calls: int
+    credits: str
+    costUsd: str
+
+
+class OpCallRow(BaseModel):
+    """One call. 🔴 It holds no person and no text of the customer."""
+
+    id: str
+    at: datetime
+    tier: str | None
+    #: The vendor model that served the call, as the tier held it at that time.
+    model: str | None
+    task: str | None
+    #: 1 is the first model of the tier, and 2 is its first backup. NULL: not known.
+    rank: int | None
+    module: str | None
+    credits: str
+    #: NULL: no cost is on record. That is not a free call.
+    costUsd: str | None
+    costSource: str | None
+    byok: bool
+    inputTokens: int
+    outputTokens: int
+    cachedTokens: int
+    quantity: str | None
+    unit: str | None
+
+
+class OrgCallsView(BaseModel):
+    orgSlug: str
+    windowDays: int
+    #: The totals of the whole period. NULL on a later page, which has them already.
+    tiers: list[OpCallTotal] | None
+    models: list[OpCallTotal] | None
+    calls: list[OpCallRow]
+    nextCursor: str | None
+
+
+@app.get("/admin/usage/calls")
+def admin_usage_calls(
+    _: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+    tier: str | None = None,
+    model: str | None = None,
+    cursor: str | None = None,
+    limit: int | None = None,
+) -> OrgCallsView:
+    """Which tier and which vendor model served each call of one customer.
+
+    🔴 **The history does not move with the tier.** The row holds the model that
+    served it, so a new model on a tier changes no old call.
+
+    ⚠️ The filters narrow the list and not the totals. The page puts the two
+    side by side, and a total that follows a filter would read as the period's.
+    """
+    days, lo, hi = _usage_window(days, start, end)
+    size = operator_activity.clamp_limit(limit)
+    try:
+        mark = operator_activity.decode_cursor(cursor)
+    except operator_activity.CursorInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    window = {"days": days, "start": lo, "end": hi}
+    with get_engine().begin() as conn:
+        org_id = _org_id(conn, org_slug)
+        totals = {
+            by: None if mark else [
+                OpCallTotal(key=t["key"], calls=t["calls"],
+                            credits=str(t["credits"]), costUsd=str(t["cost"]))
+                for t in store.usage_call_totals(conn, org_id=org_id, by=by, **window)
+            ]
+            for by in ("tier", "model")
+        }
+        # One more than the page, to know if there is a next one.
+        rows = store.usage_calls_page(
+            conn, org_id=org_id, tier=tier or None, model=model or None,
+            before=None if mark is None else (mark.created_at, mark.row_id),
+            limit=size + 1, **window,
+        )
+    page = rows[:size]
+    return OrgCallsView(
+        orgSlug=org_slug,
+        windowDays=days,
+        tiers=totals["tier"],
+        models=totals["model"],
+        calls=[
+            OpCallRow(
+                id=str(r.id), at=r.created_at, tier=r.tier, model=r.model, task=r.task,
+                rank=r.served_rank, module=r.module, credits=str(r.billed_credits),
+                costUsd=None if r.provider_cost_usd is None else str(r.provider_cost_usd),
+                costSource=r.cost_source, byok=bool(r.byok_served),
+                inputTokens=r.prompt_tokens or 0, outputTokens=r.completion_tokens or 0,
+                cachedTokens=r.cached_tokens or 0,
+                quantity=None if r.quantity is None else str(r.quantity), unit=r.unit,
+            )
+            for r in page
+        ],
+        nextCursor=(
+            operator_activity.encode_cursor(page[-1].created_at, str(page[-1].id))
+            if len(rows) > size else None
+        ),
+    )
+
+
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
 
 #: Opens the Usage reads. Default OFF.

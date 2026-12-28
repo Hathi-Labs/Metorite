@@ -2201,6 +2201,103 @@ def usage_cost_by(
     return out
 
 
+# ── The calls of one customer, by tier and by vendor model (task 156) ───────
+
+#: One served call of a customer in a window. The refusals are not calls.
+_CALLS_WHERE = """
+    organization_id = :org
+      AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
+      AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+      AND refusal_reason IS NULL
+"""
+
+
+def usage_call_totals(
+    conn: Connection,
+    *,
+    org_id: str,
+    by: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """The calls, the credits and our cost for each ``tier`` or each ``model``.
+
+    🔴 **OPERATOR ONLY** (D66). ``test_usage_breakdown.py`` fails if a customer
+    route calls it. A key of None is a call that recorded none, and it stays in
+    the list, so the totals of the two lists agree.
+    """
+    column = {"tier": "tier", "model": "model"}[by]
+    return [
+        {"key": r.key, "calls": int(r.calls), "credits": Decimal(r.credits), "cost": Decimal(r.cost)}
+        for r in conn.execute(
+            text(
+                f"""
+                SELECT {column} AS key, COUNT(*) AS calls,
+                       COALESCE(SUM(billed_credits), 0) AS credits,
+                       COALESCE(SUM(provider_cost_usd), 0) AS cost
+                FROM usage_event
+                WHERE {_CALLS_WHERE}
+                GROUP BY 1
+                ORDER BY 2 DESC, 1 NULLS LAST
+                """  # both fragments are literals of this module
+            ),
+            {"org": org_id, "days": days, "start": start, "end": end},
+        )
+    ]
+
+
+def usage_calls_page(
+    conn: Connection,
+    *,
+    org_id: str,
+    days: int = SPEND_WINDOW_DAYS,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    tier: str | None = None,
+    model: str | None = None,
+    before: tuple[datetime, str] | None = None,
+    limit: int = 50,
+) -> list[Any]:
+    """Single calls of one customer, the newest first. **OPERATOR ONLY** (D66).
+
+    🔴 **It never selects the person.** An operator reads what a call cost and
+    which model served it. Who made the call is not in this read. The app is a
+    key of ``usage_keys``, so the name of a customer's own app does not leave.
+    """
+    at, row_id = before or (None, None)
+    return list(
+        conn.execute(
+            text(
+                f"""
+                SELECT id, created_at, tier, model, task, served_rank,
+                       CASE WHEN starts_with(module_slug, CAST(:app_prefix AS text))
+                                 THEN CAST(:custom_app AS text)
+                            WHEN module_slug = ANY(CAST(:modules AS text[]))
+                                 THEN module_slug
+                       END AS module,
+                       billed_credits, provider_cost_usd, cost_source, byok_served,
+                       prompt_tokens, completion_tokens, cached_tokens, quantity, unit
+                FROM usage_event
+                WHERE {_CALLS_WHERE}
+                  AND (CAST(:tier AS text) IS NULL OR tier = :tier)
+                  AND (CAST(:model AS text) IS NULL OR model = :model)
+                  AND (CAST(:at AS timestamptz) IS NULL
+                       OR (created_at, id) < (CAST(:at AS timestamptz), CAST(:row_id AS uuid)))
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit
+                """  # the fragment is a literal of this module
+            ),
+            {
+                "org": org_id, "days": days, "start": start, "end": end,
+                "tier": tier, "model": model, "at": at, "row_id": row_id, "limit": limit,
+                "app_prefix": usage_keys.APP_SLUG_PREFIX, "custom_app": usage_keys.CUSTOM_APP,
+                "modules": sorted(usage_keys.MODULE_KEYS),
+            },
+        )
+    )
+
+
 # ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
 
 #: The served AI rows of one customer, with no address of our own staff.

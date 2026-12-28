@@ -12,6 +12,7 @@ vi.mock("next/headers", () => ({
 import type { CustomerMoney } from "@/lib/money";
 import People from "./People";
 import CustomerDetailPage from "./page";
+import CallsTab from "./Calls";
 import Overview from "./Overview";
 import Usage from "./Usage";
 
@@ -42,7 +43,10 @@ const USE = {
 };
 /** What the Console says to the Usage read. A throw is a lost answer. */
 let usePeople: () => Response;
+const CALLS = { orgSlug: "kite", windowDays: 30, tiers: [], models: [], calls: [], nextCursor: null };
+let sayCalls: () => Response;
 beforeEach(() => {
+  sayCalls = () => new Response(JSON.stringify(CALLS));
   usePeople = () => new Response(JSON.stringify(USE));
   orgSeats = SUMMARY.seats;
   paidBy = "manual";
@@ -64,6 +68,7 @@ beforeEach(() => {
         costedShare: "1", lastSeen: null }] });
     }
     if (path === "/admin/usage/people" || path === "/admin/usage/status") return usePeople();
+    if (path === "/admin/usage/calls") return sayCalls();
     return say({}, 404);
   });
 });
@@ -116,7 +121,7 @@ describe("the Usage tab", () => {
   it("hands the counts of the chosen period to the tab", async () => {
     const els = await page("usage");
     expect(asked).toContain("/admin/usage/people?days=30&org_slug=kite");
-    expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage"]);
+    expect(links(els)).toEqual(["Overview", "Billing", "People", "Usage", "Calls"]);
     expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: USE, error: null });
   });
   it("🔴 another tab asks for the status only, and never for the counts", async () => {
@@ -137,7 +142,7 @@ describe("the Usage tab", () => {
   ])("🔴 a Console that is %s gives no tab, and its address opens the overview", async (_n, answer) => {
     usePeople = answer;
     const els = await page("usage");
-    expect(links(els)).toEqual(["Overview", "Billing", "People"]);
+    expect(links(els)).toEqual(["Overview", "Billing", "People", "Calls"]);
     expect(els.some((e) => e.type === Usage)).toBe(false);
     expect(els.some((e) => e.type === Overview)).toBe(true);
   });
@@ -151,5 +156,27 @@ describe("the Usage tab", () => {
     const els = await page("usage");
     expect(links(els)).toContain("Usage");
     expect(els.find((e) => e.type === Usage)!.props.use).toEqual({ value: null, error });
+  });
+});
+
+describe("the Calls tab", () => {
+  const tab = (els: El[]) => els.find((e) => e.type === CallsTab);
+  it("🔴 reads the calls only while it is open, with the filter of the address", async () => {
+    for (const t of ["overview", "billing", "people", "usage"]) await page(t);
+    expect(asked.filter((a) => a.includes("/usage/calls"))).toEqual([]);
+    const els = elements(await CustomerDetailPage({
+      params: Promise.resolve({ slug: "kite" }),
+      searchParams: Promise.resolve({ tab: "calls", range: "7d", tier: "tier-fast", cursor: "abc" }),
+    }));
+    expect(asked).toContain("/admin/usage/calls?days=7&tier=tier-fast&cursor=abc&org_slug=kite");
+    expect(tab(els)!.props.got).toEqual({ value: CALLS, error: null });
+  });
+  it.each([
+    ["an old Console", () => new Response('{"detail":"Not Found"}', { status: 404 }), "The Console answered 404."],
+    ["no answer", () => { throw new Error("reset"); }, "The Console did not answer."],
+    ["a wrong shape", () => new Response('{"calls":{}}'), "This Console does not report it."],
+  ])("🔴 %s says so, and the rest of the page stays", async (_n, answer, error) => {
+    sayCalls = answer;
+    expect(tab(await page("calls"))!.props.got).toEqual({ value: null, error });
   });
 });
