@@ -4,15 +4,32 @@
 after CP-12j.** Done-whens 1, 5 and 30 to 41 are MET, and 2 to 29 stay true.
 🔴 The owner still owes H-54, and no sign-in works until they finish it.
 
+📌 **The plan to turn this on is `operator_signin_and_record.md` (task 6967,
+2026-12-28).** It owns the turn-on of each console, the shape of one record
+and the end of the shared key. It changes no decision of this file. It amends
+one line of §7: `control_audit` gets 3 columns for the kind of the actor and
+the target.
+
 ⛔ **AROH-5 added a SECOND token source on 2026-11-28 (task 4242).** Aroh has
 no Supabase, so a box can check a Google ID token against Google's keys. §4.1a
 holds it. It ships dark: `OPERATOR_TOKEN_SOURCE` defaults to `supabase`.
+
+**◐ OPC-ID-1, the code half, BUILT 2026-12-28** (task 6968). The deploy config
+of Aroh now holds each sign-in value, so a release keeps a flip. A correct staff
+secret clears an old session cookie. It ships dark: no `.conf` sets a value. The
+state of each box and the flip are open, and the owner holds them.
 
 ⛔ **CP-12i added a SECOND admission mode on 2026-09-02 (D71).** The owner
 assigns operators Gmail and outside addresses, so the Workspace directory
 cannot describe the staff. §4.1b holds the mode, the email fallback and the
 per-operator method pin. It ships dark — `OPERATOR_ADMISSION_MODE` defaults
 to `directory`, and a box nobody changes keeps all three checks.
+
+**◐ OPC-ID-2 BUILT 2026-12-28 (task 6969).** The shared key writes a record of
+each use, and wrong keys have a limit. Runbook: `docs/operator_break_glass.md`.
+
+**◐ OPC-ID-3 BUILT 2026-12-28 (task 6971).** Each record holds the kind of the
+actor and the target. A purge keeps the names of our staff.
 
 **◐ CP-12a BUILT 2026-08-26** (`ws31-cp12a-staff-identity`) — the substrate
 half. Migration 009, `customer_console/operators.py`, five `store.py` reads and
@@ -632,7 +649,10 @@ and it reads `apps/services/customer_console/.env`. The Next app reads its own.
 | **`OPERATOR_SIGNIN_PROVIDER`** | ✅ | ✅ | `operators.signin_provider` · `identity.ts::signinProvider` |
 | `OPERATOR_SUPABASE_URL` | ✅ | ✅ | `operator_signin` · `login/page.tsx` |
 | **`OPERATOR_SUPABASE_ANON_KEY`** | ✅ | ✅ **BOTH since CP-12j** | `operator_signin` · `lib/otp.ts::emailCodeConfig` |
-| `OPERATOR_GOOGLE_HD` | ✅ | — | `operators.staff_directory_id` |
+| `OPERATOR_GOOGLE_HD` | ✅ | ✅ a hint only | `operators.staff_directory_id` · `lib/googleSignin.ts` |
+| **`OPERATOR_TOKEN_SOURCE`** | ✅ | ✅ **BOTH** | `operator_signin.token_source` · `lib/googleSignin.ts` |
+| **`OPERATOR_GOOGLE_CLIENT_ID`** | ✅ | ✅ **BOTH** | `operator_google` · `lib/googleSignin.ts` |
+| `OPERATOR_GOOGLE_CLIENT_SECRET` | — | ✅ | `lib/googleSignin.ts` |
 | `OPERATOR_STAFF_DOMAINS` | ✅ | — | `operators` |
 | `OPERATOR_BOOTSTRAP_EMAIL` | ✅ | — | `operators` |
 | `OPERATOR_CONSOLE_ORIGIN` | — | ✅ | `login/page.tsx` |
@@ -655,7 +675,9 @@ unset value prints "Sign-in is not configured on this deployment" in place of
 the button. So the Next app needs THREE values before the flag flip. H-56 step
 1 named none of them until 2026-09-01.
 
-Fence: none. This is a deployment fact, and no test can see the box.
+Fence: none for the box. This is a deployment fact, and no test can see the box.
+For the Aroh templates and the Hostinger examples, the fence is
+`tests/unit/test_aroh_operator_signin_settings.py` (OPC-ID-1).
 `HANDOFF.md` H-54 carries the owner's copy of the table, and §10 G2 names the
 gate.
 
@@ -879,8 +901,10 @@ Console's ladder is not the tenant ladder, so `gen_tenant_migration.py` does not
 scan it. Say this in the pull request body. A reviewer who does not know it will
 correctly challenge it.
 
-**`control_audit` gains no column.** The `actor` column becomes the operator's
-email instead of the literal `operator`. That shape is already in use: `main.py`
+**`control_audit` gains no second actor column.** OPC-ID-3 (task 6971) adds
+`actor_kind`, `target_kind` and `target_id`: `operator_signin_and_record.md` §4.1.
+
+The `actor` column becomes the operator's email instead of the literal `operator`. That shape is already in use: `main.py`
 records an email in `actor` under the deployment-key scheme, and CP-2g's purge
 scrubber already rewrites email-shaped actors. **Reuse both. Do not add a
 second actor column.**
@@ -1261,6 +1285,7 @@ uv run pytest tests/unit/test_operator_session.py -q
 uv run pytest tests/unit/test_operator_roles.py -q
 uv run pytest tests/unit/test_operator_admin.py -q
 uv run pytest tests/unit/test_operator_elevation.py -q
+uv run pytest tests/unit/test_operator_breakglass.py -q
 uv run pytest tests/unit/test_operator_activity.py -q
 uv run pytest tests/unit/test_operator_signin.py -q
 uv run pytest tests/unit/test_operator_google_token.py -q   # AROH-5, no database

@@ -17,8 +17,15 @@ from acb_common.db import bind_tenant, release_tenant
 from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.no_person import no_person_scope
 from acb_common.paging import PAGE_MAX
+from acb_common.studio_access import (
+    Viewer,
+    parse_access,
+    rollup_hidden,
+    source_scope,
+    with_formulas,
+)
 from acb_common.studio_consent import consent, widens
-from acb_common.studio_fields import stored_field
+from acb_common.studio_fields import FieldSpec, stored_field
 from acb_common.studio_folder import unbound_views
 from acb_common.studio_manifest import (
     EXPORT_OPS,
@@ -30,6 +37,7 @@ from acb_common.studio_manifest import (
     parse_uses,
     validate_manifest,
 )
+from acb_common.studio_rules import stored_rules
 from acb_skills import studio_tools as st
 from gateway.routes.studio import actions, invoke, skills
 from gateway.studio import app_exports, app_index, package_search, packages_store
@@ -499,14 +507,14 @@ def test_a_publish_that_lowers_a_level_names_each_field_that_opens_for_a_copy():
     """BRAIN-9e. The store held a level on `qty` until this publish, so no copy worked. Mutation:
     ``newly_open`` judges the live version with the levels of after the sync -> red."""
     live, after = _marks("title", level="personal"), _marks("title", "qty")
-    said = app_exports.newly_open([live], after, _held(live), _held(live, levels=[("item", "qty")]))
+    said = app_exports.newly_open(live, [], after, _held(live), _held(live, levels=[("item", "qty")]))
     # `title` alone was marked before, and the level of `qty` is no part of that entry.
     assert said == {"exported": [["item", "qty"]], "copied": [["item", "qty"]]}
     both = _held(live, _marks("title", "qty"), levels=[("item", "qty")])
-    assert app_exports.newly_open([live], after, _held(live, _marks("title", "qty")), both)["copied"] == [
+    assert app_exports.newly_open(live, [], after, _held(live, _marks("title", "qty")), both)["copied"] == [
         ["item", "qty"], ["item", "title"]]
     same = _marks("title", "qty")
-    said = app_exports.newly_open([same], same, _held(same), _held(same, levels=[("item", "qty")]))
+    said = app_exports.newly_open(same, [], same, _held(same), _held(same, levels=[("item", "qty")]))
     assert said == {"copied": [["item", "qty"], ["item", "title"]]}
 
 
@@ -514,8 +522,76 @@ def test_a_level_of_the_new_version_stops_the_copy_before_the_store_holds_it():
     """BRAIN-9e. A restore answers before the sync, so the store holds no level yet. Mutation:
     ``newly_open`` drops the levels of *after* -> red."""
     live, after = _marks("title", "qty"), _marks("title", level="personal")
-    assert app_exports.newly_open([live], after, _held(live)) == {
+    assert app_exports.newly_open(live, [], after, _held(live)) == {
         "copy_blocked": [["item", "qty", "level", "stops"]]}
+
+
+def test_an_older_install_gives_what_its_own_version_and_the_live_one_allow():
+    """Task 6942. The door asks both. Mutations: ``_install_gives`` answers ``own`` or ``now`` alone -> one
+    case red each."""
+    after = _marks("title", "qty")
+    def exported(live, *installed):
+        return app_exports.newly_open(live, installed, after, _held(after)).get("exported")
+    assert exported(after, after) is None and exported(after) is None
+    # The table of the install has another access than the live one, so the door refuses it.
+    other = {**after, "objects": [{**after["objects"][0], "access": [{"role": "hr", "read": "all"}]}]}
+    assert exported(after, other) == [["item", "qty"], ["item", "title"]]
+    # A stored version that no check of today saw: it gives a field that it protects.
+    assert exported(after, {**_marks("title", level="personal"), "exports": after["exports"]}) == [["item", "qty"]]
+    # No live version, and a manifest that is no document: each gives nothing, so each field is new.
+    assert exported(None, after) == exported(after, None) == [["item", "qty"], ["item", "title"]]
+
+
+def _sites(*, invoice=("m",), total=True, level=None, copies=True):
+    """`site.total` adds up `invoice.amount`, `site.twice` reads `total`, and `site.plain` reads nothing."""
+    amount = {"key": "amount", "type": "number", **({"sensitivity": level} if level else {})}
+    rules = [{"name": "total", "kind": "rollup", "target": "total", "source": "invoice", "via": "site",
+              "agg": "sum", "field": "amount"}] if total else []
+    rules += [{"name": "twice", "kind": "formula", "target": "twice", "rounding": "half_up",
+               "expr": {"fn": "add", "args": [{"ref": "total"}, {"ref": "total"}]}}]
+    return {"objects": [
+        {"name": "invoice", "fields": [amount, {"key": "site", "type": "relation"}],
+         "access": [{"role": r, "read": "all"} for r in invoice]},
+        {"name": "site", "rules": rules, "access": [{"role": "m", "read": "all"}],
+         "fields": [{"key": k, "type": "number"} for k in ("plain", "total", "twice")]}],
+        "exports": [{"object": "site", "fields": ["plain", "total", "twice"], "copy": copies}]}
+
+
+TOTALS = [["site", "total"], ["site", "twice"]]
+
+
+@pytest.mark.parametrize(("live", "installed", "stored", "new"), [
+    (_sites(), _sites(), (), None),
+    # `invoice` has another access now, so the door hides each roll-up of it, and each formula of one.
+    (_sites(invoice=("m", "clerk")), _sites(), (), TOTALS),
+    # The installed version does not hold the table of the roll-up.
+    (_sites(), {**_sites(), "objects": _sites()["objects"][1:]}, (), TOTALS),
+    # Only the installed version still computes `total`, and `amount` took a level after it.
+    (_sites(total=False, level="personal"), _sites(), (), TOTALS),
+    # The live version says nothing of that level, and the store still holds it.
+    (_sites(total=False), _sites(), [("invoice", "amount")], TOTALS),
+    (_sites(total=False), _sites(), (), None),
+], ids=["same", "source closed", "source absent", "rule dropped", "level of the store", "rule dropped, no level"])
+def test_an_older_install_gives_no_value_that_the_door_hides(live, installed, stored, new):
+    """Task 6942. The press opens these fields, so the box names them. The door takes them from
+    ``rollup_hidden`` and ``_levels_now``. Mutations in ``install_levels``: no ``shut``, no ``with_formulas``,
+    no ``was``, or no ``stored`` -> red."""
+    after = _sites(total=False)
+    was = _held(live, installed, levels=stored)
+    assert app_exports.newly_open(live, [installed], after, _held(live, installed), was).get("exported") == new
+    # The same facts by the helpers of the door.
+    said = {o["name"]: o for o in live["objects"]}
+    fields = {n: tuple(FieldSpec(key=f["key"], type=f["type"], sensitivity=f.get("sensitivity") or (
+        "personal" if (n, f["key"]) in stored else None)) for f in o["fields"]) for n, o in said.items()}
+    rows = [SimpleNamespace(name=n, fields=fields[n], constraints=stored_rules(o.get("rules", [])),
+                            access=parse_access(o["access"])) for n, o in said.items()]
+    open_now = app_exports._open_now(installed, rows, ["site"]).get("site", frozenset())
+    held = {o["name"]: parse_access(o["access"]) for o in installed["objects"]}
+    viewer = Viewer("m@x.test", roles=frozenset({"m"}), installed=held)
+    rules = rows[1].constraints
+    hidden = with_formulas(rollup_hidden(rules, {
+        "invoice": source_scope(rows[0].access, viewer, name="invoice")}), rules)
+    assert [["site", k] for k in sorted({"plain", "total", "twice"} - (open_now - hidden))] == (new or [])
 
 
 def test_only_the_operator_writes_the_flag():

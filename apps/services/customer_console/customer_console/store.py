@@ -34,6 +34,7 @@ from customer_console.credits import (
     LEDGER_REASON_USAGE,
     quantize_credits,
 )
+from customer_console.operator_activity import BREAKGLASS_USE
 
 __all__ = [
     "activate_subscription",
@@ -48,6 +49,7 @@ __all__ = [
     "app_visible_orgs",
     "apply_discount_to_order",
     "block_tier_change",
+    "breakglass_uses",
     "cancel_tier_change",
     "capture_provider_refs",
     "count_redemptions",
@@ -4386,6 +4388,11 @@ def lock_org_activation(conn: Connection, *, org_id: str) -> None:
     repeat, and ``FOR UPDATE`` cannot help because a fresh org has no
     ``org_subscription`` row to lock — which is why this is an advisory lock.
 
+    ``POST /credits/grant`` takes it too (task 6972), so the old and the new
+    balance in its record hold each grant before it. Only these two operator
+    routes take it, and both take it before any other lock. No customer request
+    waits on it.
+
     Taken as the FIRST statement of the route's transaction, **before** the
     status read: a lock acquired after the read protects nothing, because the
     stale status is already in hand. Transaction-scoped (``_xact_``), so it is
@@ -5177,6 +5184,10 @@ def activity_page(
     what makes the keyset exact. Read :data:`~customer_console.operator_
     activity.CURSOR_IS_EPHEMERAL` before changing this: the ordering carries a
     known and measured limitation (H-7).
+
+    ⚠️ **The uses of the shared key are left out** unless *action* names them
+    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`).
+    :func:`breakglass_uses` counts them.
     """
     rows = (
         conn.execute(
@@ -5194,6 +5205,7 @@ def activity_page(
              WHERE (CAST(:actor AS TEXT) IS NULL OR a.actor = CAST(:actor AS TEXT))
                AND (CAST(:action AS TEXT) IS NULL
                     OR a.action = CAST(:action AS TEXT))
+               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden)
                AND (CAST(:org_slug AS TEXT) IS NULL
                     OR o.slug = CAST(:org_slug AS TEXT))
                AND (CAST(:cursor_ts AS TIMESTAMPTZ) IS NULL
@@ -5207,6 +5219,7 @@ def activity_page(
             {
                 "actor": actor,
                 "action": action,
+                "hidden": BREAKGLASS_USE,
                 "org_slug": org_slug,
                 "cursor_ts": cursor_created_at,
                 "cursor_id": cursor_id,
@@ -5217,6 +5230,23 @@ def activity_page(
         .all()
     )
     return [dict(r) for r in rows]
+
+
+def breakglass_uses(conn: Connection, *, days: int) -> int:
+    """How many uses of the shared key the last *days* days hold.
+
+    It counts the USE rows only. An act of the shared key writes its own row
+    too, and a count of the actor would count that call two times.
+    """
+    return int(
+        conn.execute(
+            text(
+                "SELECT count(*) FROM control_audit WHERE action = :use "
+                "AND created_at > now() - make_interval(days => :days)"
+            ),
+            {"use": BREAKGLASS_USE, "days": days},
+        ).scalar_one()
+    )
 
 
 def activity_actions(conn: Connection) -> list[str]:

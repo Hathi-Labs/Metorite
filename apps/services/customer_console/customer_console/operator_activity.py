@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 __all__ = [
+    "BREAKGLASS_USE",
+    "BREAKGLASS_USE_DAYS",
     "CURSOR_IS_EPHEMERAL",
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
@@ -31,6 +33,14 @@ __all__ = [
     "decode_cursor",
     "encode_cursor",
 ]
+
+#: The act of a USE of the shared key (``operator_signin_and_record.md`` §5.2).
+#: The feed leaves these rows out unless the filter names the act: on a box that
+#: runs on the shared key, each page view writes one, and they would bury the
+#: acts that a person came to read.
+BREAKGLASS_USE = "operator.breakglass"
+#: How far back the red line of Team, Activity counts them.
+BREAKGLASS_USE_DAYS = 7
 
 #: A page nobody asked to size. Big enough that the common question ("what
 #: happened today") is one request, small enough to render.

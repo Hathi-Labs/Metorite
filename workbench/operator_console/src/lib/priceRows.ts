@@ -1,15 +1,7 @@
 // One row per tier — what it costs us, what we charge, what that leaves.
 //
-// 🔴 **Why this file exists.** /pricing answered one question across three
-// panels. A list said what a tier costs a customer, a method board suggested a
-// price, and a hand form wrote one. An operator pricing "Fast" read it in the
-// first, then acted in the second or the third, with nothing joining the two.
-// The tier is the thing being priced, so the tier is the row.
-//
-// ⚠️ **Every judgement here, and none in the component.** This app carries no
-// React renderer, so logic inside JSX is untested by construction — the same
-// rule `fallback.ts` and `priceboard.ts` already follow. `priceRows.test.ts`
-// is the fence.
+// Each judgement is here and none is in the component: this app has no React
+// renderer in its suite, and `priceRows.test.ts` is the fence.
 //
 // ⚠️ **PER MILLION is the scale of record** (owner directive 2026-09-04). The
 // card reads per million, the vendor quotes per million, and this file speaks
@@ -21,7 +13,6 @@
 import type {
   AiCatalog,
   CatalogModel,
-  CreditPrice,
   Tier,
   TierMargin,
   TierRate,
@@ -33,7 +24,6 @@ import {
   roundCredits,
   vendorCostCreditsPer1k,
 } from "./pricing";
-import { savedAssumptions } from "./priceboard";
 
 /** Tokens per million. Named once, for the reason in the header. */
 export const PER_1M = 1000;
@@ -198,18 +188,13 @@ export function suggestFor(
   };
 }
 
-/** Every priceable tier, in the tier board's own grouping so the two pages
- *  never disagree about what a tier IS. */
-export function tierPriceRows(
-  cat: AiCatalog,
-): { title: string; rows: TierPriceRow[] }[] {
+/** The price row of any tier and job of one catalog. The maps are built once. */
+export function pricer(cat: AiCatalog): (tier: Tier, task: string) => TierPriceRow {
   const unitOf = new Map(cat.tasks.map((t) => [t.slug, t.natural_unit]));
   const modelById = new Map(cat.models.map((m) => [m.id, m]));
   const rateOf = new Map(cat.tierRates.map((r) => [`${r.tier}::${r.task}`, r]));
   const marginOf = new Map(cat.tierMargins.map((m) => [m.tier, m]));
-
-  const build = (tier: Tier): TierPriceRow => {
-    const task = tier.task ?? "chat";
+  return (tier, task) => {
     const unit = unitOf.get(task) ?? "tokens";
     const job = tier.jobs.find((j) => j.task === task);
     const first =
@@ -227,22 +212,6 @@ export function tierPriceRows(
       margin: marginOf.get(tier.slug) ?? null,
     };
   };
-
-  // ⚠️ Only REGISTERED, CATEGORISED tiers can carry a price — the Console
-  // refuses both a ghost and the wrong kind of job (D68). A board that
-  // offered either would arm a button the Console always refuses.
-  const priceable = cat.tiers.filter((t) => t.registered && t.task);
-  const groups = [
-    {
-      title: "Chat — the quality bands",
-      rows: priceable.filter((t) => t.task === "chat").map(build),
-    },
-    {
-      title: "One tier per capability",
-      rows: priceable.filter((t) => t.task !== "chat").map(build),
-    },
-  ];
-  return groups.filter((g) => g.rows.length > 0);
 }
 
 /** How a tier's price reads at a glance. The chip, and the sort order of
@@ -254,130 +223,6 @@ export function priceState(row: TierPriceRow): PriceState {
   if (row.rate === null || row.rate.mode === "unpriced") return "unpriced";
   if (row.rate.mode === "absorbed") return "absorbed";
   return "priced";
-}
-
-/** The ONE line at the top of the page — the thing to do next, or nothing.
- *
- * 🔴 **One blocker, said once.** The page used to state the unsaved credit
- * price in three panels, and a reader who fixed it in the first still met it
- * twice more. The order here is the order a person can act in: a credit with
- * no value blocks every other act on the page, so it outranks everything.
- *
- * ⚠️ **A tier below its floor outranks an unpriced tier.** An unpriced tier
- * bills nothing, which costs us the sale. A tier under its floor bills at a
- * loss, which costs us money on every call. */
-export function pricingAlert(
-  groups: { rows: TierPriceRow[] }[],
-  creditPrice: CreditPrice | null,
-): { tone: "danger" | "warn" | "ok"; title: string; detail: string } {
-  const rows = groups.flatMap((g) => g.rows);
-
-  if (savedAssumptions(creditPrice) === null) {
-    return {
-      tone: "danger",
-      title: "Set what a credit is worth",
-      detail:
-        "Nothing below can be priced until a credit has a rupee value. " +
-        "Every suggestion converts a vendor's dollars into credits, and a " +
-        "credit with no value converts to nothing.",
-    };
-  }
-
-  const under = rows.filter((r) => {
-    const f = r.margin?.marginFloor;
-    const got = r.margin?.realisedMargin;
-    if (f == null || got == null) return false;
-    return Number(got) < Number(f);
-  });
-  if (under.length > 0) {
-    return {
-      tone: "danger",
-      title:
-        under.length === 1
-          ? "1 tier earned less than its floor"
-          : `${under.length} tiers earned less than their floor`,
-      detail:
-        "These bill below the margin they were given. Real traffic says so, " +
-        "not a forecast. Reprice them, or lower the floor on purpose.",
-    };
-  }
-
-  // 🔴 A cached price above the fresh price is a mistake that bills the
-  // customer for the cheapest tokens at the dearest rate (2026-10-09).
-  const cachedHigh = rows.filter(cachedAboveInput);
-  const cachedFree = rows.filter((r) => cachedGivenAway(r, savedAssumptions(creditPrice)) !== null);
-  // The other open problems, said in the same banner so this one cannot hide
-  // them (review, S5b).
-  const unpricedCount = rows.filter((r) => priceState(r) === "unpriced").length;
-  const alsoNote =
-    unpricedCount > 0
-      ? ` Also: ${unpricedCount} ${plural(unpricedCount, "tier")} ${unpricedCount === 1 ? "bills" : "bill"} nothing yet.`
-      : "";
-  if (cachedHigh.length > 0 || cachedFree.length > 0) {
-    const names = (rs: TierPriceRow[]) => rs.map((r) => r.tier.label || r.tier.slug).join(", ");
-    const parts: string[] = [];
-    if (cachedHigh.length > 0) parts.push(`more than fresh input on ${names(cachedHigh)}`);
-    if (cachedFree.length > 0) parts.push(`nothing at all on ${names(cachedFree)}`);
-    return {
-      tone: "danger",
-      title: "A cached-input price is wrong",
-      detail:
-        `The cached price is ${parts.join(", and ")}. The vendor charges a small ` +
-        "fraction for a cached token, and most input tokens are cached, because " +
-        "an agent sends its context again on every call. Check the cached price " +
-        "on each card below." +
-        alsoNote,
-    };
-  }
-
-  // ⚠️ **Unbound is NOT a kind of unpriced.** A tier with no model cannot
-  // answer a customer at all, so counting it here would claim work is being
-  // done for free when no work is possible. It gets its own sentence.
-  const unbound = rows.filter((r) => priceState(r) === "unbound");
-  const unpriced = rows.filter((r) => priceState(r) === "unpriced");
-  const boundNote =
-    unbound.length === 0
-      ? ""
-      : ` ${unbound.length} more ${plural(unbound.length, "tier")} ${unbound.length === 1 ? "runs" : "run"} on no model at all — bind ${unbound.length === 1 ? "it" : "them"} on Tiers & backups first, because a price needs a cost to stand on.`;
-
-  if (unpriced.length > 0) {
-    return {
-      tone: "warn",
-      title:
-        unpriced.length === 1
-          ? "1 tier answers customers and bills nothing"
-          : `${unpriced.length} tiers answer customers and bill nothing`,
-      detail:
-        "Price each one below. Until then the work is real and the invoice is empty." +
-        boundNote,
-    };
-  }
-
-  if (unbound.length > 0) {
-    return {
-      tone: "warn",
-      title:
-        unbound.length === 1
-          ? "1 tier runs on no model"
-          : `${unbound.length} tiers run on no model`,
-      detail:
-        "Every tier that can serve carries a price. These cannot serve yet — " +
-        "bind them on Tiers & backups, then price them here.",
-    };
-  }
-
-  return {
-    tone: "ok",
-    title: "Every tier carries a price",
-    detail:
-      "Each one bills, and none is under the margin floor it was given. " +
-      "Repricing is an insert, so history stays.",
-  };
-}
-
-/** "1 tier" / "2 tiers". Display only. */
-export function plural(n: number, word: string): string {
-  return n === 1 ? word : `${word}s`;
 }
 
 // ── The margin, in the two units it lives in ───────────────────────────────

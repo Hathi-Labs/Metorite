@@ -937,6 +937,22 @@ def _reset_agent_repo_refresh_clock():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _reset_the_operator_key_limit():
+    """No test inherits a wrong key, or a used minute, from another test (task 6969).
+
+    ``customer_console.operator_breakglass`` counts the wrong keys of the whole
+    process, and many suites send one. The sixth in a minute answers 429, so
+    without this a test that expects a 401 fails by its order.
+    """
+    import sys
+
+    alarm = sys.modules.get("customer_console.operator_breakglass")
+    if alarm is not None:
+        alarm.reset()
+    yield
+
+
 # ── CIV-4e-2 (task 4499): no structlog logger is cached under test ──────────
 #
 # `acb_common.configure_logging` sets `cache_logger_on_first_use=True`, and
