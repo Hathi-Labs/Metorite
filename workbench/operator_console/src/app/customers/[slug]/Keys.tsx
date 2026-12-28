@@ -8,6 +8,7 @@ import { useState } from "react";
 
 import { KEY_UNREADABLE, keyFrom } from "@/lib/customerForms";
 import { formatDay, liveKeys, type KeyRow } from "@/lib/format";
+import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send } from "@/lib/send";
 import styles from "../../customers.module.css";
 import KeyOnce from "../../KeyOnce";
@@ -32,7 +33,6 @@ export default function Keys({
 }) {
   const [adding, setAdding] = useState(false);
   const [revoking, setRevoking] = useState<KeyRow | null>(null);
-  const router = useRouter();
   const live = liveKeys(keys ?? []);
   const revoked = (keys ?? []).length - live.length;
   return (
@@ -52,26 +52,34 @@ export default function Keys({
         {revoked > 0 && <li><Toned tone="muted">{revoked} revoked</Toned></li>}
       </ul>
       {adding && <NewKey slug={slug} onClose={() => setAdding(false)} />}
-      {revoking && (
-        <Dialog
-          title="Revoke the key?"
-          target={revoking.label ? `${revoking.prefix}, ${revoking.label}` : revoking.prefix}
-          line={live.length === 1 ? "Permanent. It is their last key, so AI stops." : "Permanent. A call with this key fails."}
-          act={{
-            label: "Revoke",
-            icon: "cancel",
-            danger: true,
-            run: async () => {
-              const r = await send("/api/operator/keys/revoke", "POST", { org_slug: slug, prefix: revoking.prefix });
-              if (!r.ok) return r.error;
-              router.refresh();
-              return null;
-            },
-          }}
-          onClose={() => setRevoking(null)}
-        />
-      )}
+      {revoking && <RevokeKey slug={slug} k={revoking} last={live.length === 1} onClose={() => setRevoking(null)} />}
     </Card>
+  );
+}
+
+function RevokeKey({ slug, k, last, onClose }: { slug: string; k: KeyRow; last: boolean; onClose: () => void }) {
+  const [reason, setReason] = useState("");
+  const router = useRouter();
+  return (
+    <Dialog
+      title="Revoke the key?"
+      target={k.label ? `${k.prefix}, ${k.label}` : k.prefix}
+      line={last ? "Permanent. It is their last key, so AI stops." : "Permanent. A call with this key fails."}
+      act={{
+        label: "Revoke",
+        icon: "cancel",
+        danger: true,
+        run: async () => {
+          const r = await send("/api/operator/keys/revoke", "POST", { org_slug: slug, prefix: k.prefix, ...typedReason(reason) });
+          if (!r.ok) return r.error;
+          router.refresh();
+          return null;
+        },
+      }}
+      onClose={onClose}
+    >
+      <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
+    </Dialog>
   );
 }
 

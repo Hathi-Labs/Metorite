@@ -38,6 +38,9 @@ export const ACTION_WORDS: Record<string, string> = {
   "member.remove": "Removed a member",
   "key.issue": "Issued an API key",
   "key.revoke": "Revoked an API key",
+  "deployment.register": "Registered a server",
+  "deployment_key.mint": "Made a server key",
+  "deployment_key.grant": "Gave a server key more access",
   "discount.issue": "Created a discount code",
   "discount.redeem": "Used a discount code",
   "order.create": "Started a payment",
@@ -97,6 +100,10 @@ export function actionWords(code: string, detail?: unknown): string {
   // One code for four acts. A person looks for "Suspended", so say that.
   const to = code === "org.lifecycle" ? (detail as { to?: unknown } | null | undefined)?.to : null;
   if (typeof to === "string" && Object.hasOwn(LIFECYCLE_WORDS, to)) return LIFECYCLE_WORDS[to];
+  // A second create of a customer who is there. It made nobody.
+  if (code === "org.provision" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
+    return "Sent a customer's create again, and nothing changed";
+  }
   return ACTION_WORDS[code] ?? code;
 }
 

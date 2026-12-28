@@ -703,6 +703,29 @@ def cancel_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> st
     ).scalar_one_or_none()
 
 
+def tier_change_asker(
+    conn: Connection, *, org_id: str, email: str, from_tier: str, to_tier: str
+) -> str | None:
+    """Who asked for the change that waits, or None when no record names them.
+
+    ``seat_tier_change`` holds no asker, so this reads the actor of the newest
+    ``seat.tier_schedule`` record of the same move. Each waiting row wrote one in
+    its own transaction. It matches ``detail``, because a record from before
+    migration 047 has no target. The address is what the admin typed, so the
+    case can differ.
+    """
+    return conn.execute(
+        text(
+            "SELECT actor FROM control_audit "
+            "WHERE organization_id = :org AND action = 'seat.tier_schedule' "
+            "AND lower(detail->>'email') = lower(:email) "
+            "AND detail->>'from' = :from_tier AND detail->>'to' = :to_tier "
+            "ORDER BY created_at DESC LIMIT 1"
+        ),
+        {"org": org_id, "email": email, "from_tier": from_tier, "to_tier": to_tier},
+    ).scalar_one_or_none()
+
+
 def block_tier_change(conn: Connection, *, org_id: str, identity_id: str) -> bool:
     """Mark that the lower tier was full at the due time. True the first time only."""
     return conn.execute(
@@ -2718,21 +2741,25 @@ def issue_key(
     return str(row[0])
 
 
-def revoke_key(conn: Connection, *, org_id: str, prefix: str) -> bool:
+def revoke_key(conn: Connection, *, org_id: str, prefix: str) -> dict[str, Any] | None:
     """Revoke a key. Scoped to the owning org so one customer's admin surface
-    can never revoke another's key by guessing a prefix."""
+    can never revoke another's key by guessing a prefix.
+
+    Returns the ``label`` of the key that this call revoked, or None when no
+    live key matched. A key can have no label, so read the None and not the
+    label."""
     row = conn.execute(
         text(
             """
             UPDATE llm_api_key SET revoked_at = now()
             WHERE prefix = :prefix AND organization_id = :org
               AND revoked_at IS NULL
-            RETURNING id
+            RETURNING label
             """
         ),
         {"prefix": prefix, "org": org_id},
-    ).first()
-    return row is not None
+    ).mappings().first()
+    return None if row is None else dict(row)
 
 
 def list_keys(conn: Connection, *, org_id: str) -> list[dict[str, Any]]:
@@ -3176,10 +3203,11 @@ def set_deployment_app(conn: Connection, *, deployment_id: str, app: str) -> Non
 
 def add_deployment_key_capabilities(
     conn: Connection, *, prefix: str, capabilities: list[str]
-) -> list[str] | None:
-    """Add capabilities to one LIVE deployment key. Returns the new set.
+) -> tuple[list[str], list[str]] | None:
+    """Add capabilities to one LIVE deployment key. Returns ``(old, new)``.
 
-    ``None`` when no live key has this prefix. The set only grows here: a
+    ``None`` when no live key has this prefix. One statement locks the row and
+    writes it, so ``old`` is the set that this call replaced. The set only grows here: a
     capability that is there stays, and the order of the stored array is kept,
     with each new one at the end.
 
@@ -3190,17 +3218,22 @@ def add_deployment_key_capabilities(
     row = conn.execute(
         text(
             """
-            UPDATE deployment_key
-               SET capabilities = capabilities || ARRAY(
+            WITH was AS (
+                SELECT id, capabilities FROM deployment_key
+                 WHERE prefix = :prefix AND revoked_at IS NULL
+                   FOR UPDATE)
+            UPDATE deployment_key k
+               SET capabilities = was.capabilities || ARRAY(
                        SELECT c FROM unnest(CAST(:caps AS TEXT[])) AS c
-                       WHERE NOT (c = ANY (deployment_key.capabilities)))
-             WHERE prefix = :prefix AND revoked_at IS NULL
-            RETURNING capabilities
+                       WHERE NOT (c = ANY (was.capabilities)))
+              FROM was
+             WHERE k.id = was.id
+            RETURNING was.capabilities, k.capabilities
             """
         ),
         {"prefix": prefix, "caps": capabilities},
     ).first()
-    return list(row[0]) if row else None
+    return (list(row[0]), list(row[1])) if row else None
 
 
 def revoke_deployment_key(conn: Connection, *, prefix: str) -> bool:
@@ -3803,7 +3836,7 @@ def lock_org_owners(conn: Connection, *, org_id: str) -> None:
     )
 
 
-def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> bool:
+def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> str | None:
     """Set one membership's registry ``role`` to ``owner``.
 
     The ONE role writer besides ``provision``'s founder INSERT. It has two
@@ -3814,22 +3847,28 @@ def make_owner(conn: Connection, *, org_id: str, identity_id: str) -> bool:
     membership status and takes :func:`lock_org_owners` first. This function
     only writes.
 
-    It returns True when this call changed the row, and False when the row
-    was already ``owner`` or does not exist. The ``role <> 'owner'`` guard is
-    in the WHERE, so a repeat writes nothing and the caller can skip its
-    audit row. It touches one row and never another owner.
+    It returns the role that this call replaced, and None when the row was
+    already ``owner`` or does not exist. The ``role <> 'owner'`` guard is in
+    the WHERE, so a repeat writes nothing and the caller can skip its audit
+    row. It touches one row and never another owner.
     """
-    result = conn.execute(
+    return conn.execute(
         text(
             """
-            UPDATE org_membership SET role = 'owner'
-             WHERE organization_id = :org AND user_identity_id = :i
-               AND role <> 'owner'
+            WITH was AS (
+                SELECT organization_id, user_identity_id, role FROM org_membership
+                 WHERE organization_id = :org AND user_identity_id = :i
+                   AND role <> 'owner'
+                   FOR UPDATE)
+            UPDATE org_membership m SET role = 'owner'
+              FROM was
+             WHERE m.organization_id = was.organization_id
+               AND m.user_identity_id = was.user_identity_id
+            RETURNING was.role
             """
         ),
         {"org": org_id, "i": identity_id},
-    )
-    return bool(result.rowcount)
+    ).scalar_one_or_none()
 
 
 def active_owner_count(
@@ -5013,13 +5052,17 @@ def operator_sessions_revoke_all(conn: Connection, operator_id: str) -> int:
 # ── Operator administration (CP-12d) ────────────────────────────────────────
 
 
-def operator_by_id(conn: Connection, operator_id: str) -> dict[str, Any] | None:
-    """One registry row by id, or ``None``."""
+def operator_by_id(
+    conn: Connection, operator_id: str, *, for_update: bool = False
+) -> dict[str, Any] | None:
+    """One registry row by id, or ``None``. ``for_update`` holds the row until
+    the commit, so no other writer changes the role between a read and a write."""
     row = (
         conn.execute(
             text(
                 "SELECT id, email, role, status, directory_subject, created_at "
                 "FROM operator WHERE id = CAST(:id AS UUID)"
+                + (" FOR NO KEY UPDATE" if for_update else "")
             ),
             {"id": operator_id},
         )
@@ -5341,8 +5384,9 @@ def provider_credential_list(
 
 def provider_credential_revoke(
     conn: Connection, *, provider: str, organization_id: str | None = None
-) -> int:
-    """Revoke the LIVE credential for one provider. Returns rows affected.
+) -> list[dict[str, Any]]:
+    """Revoke the LIVE credential for one provider. Returns the ``id`` and the
+    ``label`` of each row that it revoked: one row, or none.
 
     ⚠️ Sets ``revoked_at`` rather than deleting the row. The spec names this
     as the one permitted mutation on this table, and the partial unique index
@@ -5353,19 +5397,22 @@ def provider_credential_revoke(
     account is the NULL row, and ``NULL = NULL`` is NULL, so an ``=`` here
     would silently revoke nothing and answer as though it had.
     """
-    result = conn.execute(
-        text(
-            """
-            UPDATE provider_credential
-               SET revoked_at = now()
-             WHERE provider = :provider
-               AND organization_id IS NOT DISTINCT FROM CAST(:org AS uuid)
-               AND revoked_at IS NULL
-            """
-        ),
-        {"provider": provider, "org": organization_id},
-    )
-    return int(result.rowcount or 0)
+    return [
+        {"id": str(r[0]), "label": r[1]}
+        for r in conn.execute(
+            text(
+                """
+                UPDATE provider_credential
+                   SET revoked_at = now()
+                 WHERE provider = :provider
+                   AND organization_id IS NOT DISTINCT FROM CAST(:org AS uuid)
+                   AND revoked_at IS NULL
+                RETURNING id, label
+                """
+            ),
+            {"provider": provider, "org": organization_id},
+        )
+    ]
 
 
 # ── MS-1: the reads that catalog health judges (§6A.18) ─────────────────────

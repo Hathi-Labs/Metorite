@@ -31,6 +31,7 @@ import { headActs, type HeadAct } from "@/lib/lifecycle";
 import { refusedBy } from "@/lib/memberRemove";
 import { formatInr, type Price } from "@/lib/money";
 import { renameBlocked } from "@/lib/orgRename";
+import { REASON_MAX, typedReason } from "@/lib/reason";
 import { planLabel } from "@/lib/seatAssign";
 import { send } from "@/lib/send";
 import styles from "../../customers.module.css";
@@ -142,11 +143,12 @@ function StateDialog({ org, act, onClose, onDone }: Shared & { act: HeadAct }) {
         label: act.label,
         icon: act.icon,
         danger: act.danger,
+        blocked: reason.trim() ? null : "Say why",
         run: async () => {
           const r = await send("/api/operator/lifecycle", "POST", {
             org_slug: org.slug,
             target: act.target,
-            reason: reason.trim() || undefined,
+            reason: reason.trim(),
           });
           if (!r.ok) return r.error;
           onDone();
@@ -155,7 +157,7 @@ function StateDialog({ org, act, onClose, onDone }: Shared & { act: HeadAct }) {
       }}
       onClose={onClose}
     >
-      <Field label="Reason" hint="Optional. The log keeps it." value={reason} onChange={(e) => setReason(e.target.value)} />
+      <Field label="Reason" hint="The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
     </Dialog>
   );
 }
@@ -308,6 +310,8 @@ function CreditsDialog({ org, price, onClose, onDone }: Shared & { price: Price 
  */
 function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
   const router = useRouter();
+  // The second question keeps the reason of the first one.
+  const [reason, setReason] = useState("");
   const [absent, setAbsent] = useState(false);
   const [receipt, setReceipt] = useState<string | null>(null);
 
@@ -315,6 +319,7 @@ function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
     const a = await post("/api/operator/purge", {
       org_slug: org.slug,
       confirm: org.slug,
+      ...typedReason(reason),
       ...(absent ? { accept_absent: true } : {}),
     });
     if (succeeded(a)) {
@@ -358,7 +363,9 @@ function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
           typed={org.slug}
           act={{ label: "Purge", icon: "delete", danger: true, run: purge }}
           onClose={onClose}
-        />
+        >
+          <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Dialog>
       )}
       {absent && (
         <Dialog

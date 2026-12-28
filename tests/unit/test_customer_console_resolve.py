@@ -872,9 +872,9 @@ class TestNoExistenceOracle:
         nothing it does not have — and it needs the state to refuse correctly.
         """
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "cancelled"})
+                    json={"org_slug": box["slug"], "target": "cancelled", "reason": "test"})
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "deleted"})
+                    json={"org_slug": box["slug"], "target": "deleted", "reason": "test"})
 
         r = _resolve(client, box["key"], email=box["email"])
 
@@ -891,7 +891,7 @@ class TestNoExistenceOracle:
         pay you) and the answer carries the state so the box can lock features.
         """
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "suspended"})
+                    json={"org_slug": box["slug"], "target": "suspended", "reason": "test"})
 
         answer = _resolve(client, box["key"], email=box["email"])
 
@@ -913,9 +913,9 @@ class TestNoExistenceOracle:
         _place(db, org_id=live_id, deployment_id=box["deployment_id"])
         _member(db, org_id=live_id, email=box["email"])
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "cancelled"})
+                    json={"org_slug": box["slug"], "target": "cancelled", "reason": "test"})
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "deleted"})
+                    json={"org_slug": box["slug"], "target": "deleted", "reason": "test"})
 
         answer = _resolve(client, box["key"], email=box["email"])
 
@@ -1021,7 +1021,7 @@ class TestSeatSemantics:
         suspended precisely because they are not paying.
         """
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "suspended"})
+                    json={"org_slug": box["slug"], "target": "suspended", "reason": "test"})
 
         answer = _resolve(client, box["key"], email=box["email"])
 
@@ -1059,7 +1059,7 @@ class TestSeatSemantics:
         assert first["organizations"][0]["seat"] == "allocated"
 
         client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": box["slug"], "target": "suspended"})
+                    json={"org_slug": box["slug"], "target": "suspended", "reason": "test"})
 
         after = _resolve(client, box["key"], email=box["email"])
 
@@ -1380,7 +1380,7 @@ class TestResponseShape:
         """
         for target in _LIFECYCLE_PATH[state]:
             r = client.post("/orgs/lifecycle", headers=OP,
-                            json={"org_slug": box["slug"], "target": target})
+                            json={"org_slug": box["slug"], "target": target, "reason": "test"})
             assert r.status_code == 200, r.text
 
         expected = lifecycle.capabilities_of(state)

@@ -55,6 +55,8 @@ TARGET_KINDS: frozenset[str] = frozenset({
     "app",
     "app_release",
     "credit_price",
+    "deployment",
+    "deployment_key",
     "discount",
     "feed",
     "form",

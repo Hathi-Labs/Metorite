@@ -16,11 +16,12 @@ import { fillPrices } from "@/lib/modelForm";
 import { type SortKey, formatTokens } from "@/lib/modelSearch";
 import { type ModelRow, type VendorRow, alertsIn, dayText, filterVendors, jobText, priceAge, vendorRows } from "@/lib/modelTable";
 import { identityLabel } from "@/lib/providers";
+import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send } from "@/lib/send";
 import { shortModel } from "@/lib/tierTable";
 import { Acts, Button, IconButton } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
-import { Chip, Filter } from "../../ui/Form";
+import { Chip, Field, Filter } from "../../ui/Form";
 import { Bar, Notice } from "../../ui/Layout";
 import { Status, Toned } from "../../ui/Status";
 import { Cell, GroupRow, Name, Row, Table } from "../../ui/Table";
@@ -306,6 +307,7 @@ function RemoveModel({ m, onClose }: { m: CatalogModel; onClose: () => void }) {
 
 /** 🔴 The shared key serves each customer that has none of its own. */
 function RemoveKey({ k, onClose }: { k: ProviderAccount; onClose: () => void }) {
+  const [reason, setReason] = useState("");
   const router = useRouter();
   return (
     <Dialog
@@ -317,13 +319,15 @@ function RemoveKey({ k, onClose }: { k: ProviderAccount; onClose: () => void }) 
         icon: "delete",
         danger: true,
         run: async () => {
-          const r = await send("/api/operator/providers/revoke", "POST", { provider: k.provider, org_slug: k.orgSlug });
+          const r = await send("/api/operator/providers/revoke", "POST", { provider: k.provider, org_slug: k.orgSlug, ...typedReason(reason) });
           if (!r.ok) return r.error;
           router.refresh();
           return null;
         },
       }}
       onClose={onClose}
-    />
+    >
+      <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
+    </Dialog>
   );
 }
