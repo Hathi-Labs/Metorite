@@ -4216,7 +4216,7 @@ def _registry_entry(provider_id: str) -> provider_registry.RegistryProvider:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Metorite has no provider '{provider_id[:40]}'.{hint} For another "
+                f"Metorite has no provider '{without_keys(provider_id)[:40]}'.{hint} For another "
                 "provider, use the install form under Advanced"
             ),
         )
@@ -4583,7 +4583,7 @@ def _not_in_the_list(entry: provider_registry.RegistryProvider, model_id: str) -
     return HTTPException(
         status_code=400,
         detail=(
-            f"'{model_id[:200]}' is not in Metorite's list for {entry.label}. "
+            f"'{without_keys(model_id)[:200]}' is not in Metorite's list for {entry.label}. "
             "Declare it under Advanced"
         ),
     )
@@ -4617,7 +4617,7 @@ def _adopt_jobs(
             if task is None:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"tier '{tier[:64]}' names no job. Pick a tier from the Tiers page",
+                    detail=f"tier '{without_keys(tier)[:64]}' names no job. Pick a tier from the Tiers page",
                 )
             model = next((m for m in offered if m.job == task), None)
             label = provider_registry.JOB_LABELS.get(task, task)
@@ -4935,7 +4935,7 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
     if target is None:
         raise HTTPException(
             status_code=400,
-            detail=f"'{alias[:40]}' is not another spelling of a provider Metorite knows",
+            detail=f"'{without_keys(alias)[:40]}' is not another spelling of a provider Metorite knows",
         )
     entry = provider_registry.provider(target)
     assert entry is not None  # alias_target names registry ids only
@@ -6809,12 +6809,12 @@ def record_form_takedown(req: FormTakedownRequest, staff: Operator) -> dict[str,
             _FORM_TAKEDOWN_ACTIONS[req.step],
             {
                 "form_id": req.form_id,
-                "form": without_keys(req.form),
+                "form": req.form,
                 "reason": _typed_reason(req.reason),
             },
             actor=staff.audit_actor,
             target_kind="form",
-            target_id=req.form_id,
+            target_id=without_keys(req.form_id),
         )
     return {"slug": req.org_slug, "recorded": True}
 

@@ -393,11 +393,14 @@ field named `key`, `secret` or `token`.
 **A person can also paste a key into a free field.** Task 7040 closed these
 paths with two masks:
 
-- A door that takes free words removes the key and its secret half with
-  `keys.without_keys`. The refusal record, elevation, form takedown, seat count
-  and the app door do it.
-- `write_audit` removes a whole key from each field of each record. It leaves
-  the secret half alone, because a long model name has the same shape.
+- `write_audit` removes a whole key from each field of each record. A field with
+  typed words loses the secret half alone too: a reason, a label, a note, a
+  reference, a name and the sentence of a refusal. Any other field keeps text of
+  that shape, because a long model name looks the same.
+- A door masks the words itself when another table keeps them, or when it cuts
+  them. Elevation and the seat count do it.
+- A link with an id of 43 characters or more loses that id, for example a link to
+  a Google document.
 - The answer to the caller keeps the typed text, and a 422 does too. Only the
   person who typed the text reads it.
 

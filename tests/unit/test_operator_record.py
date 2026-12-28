@@ -1709,10 +1709,64 @@ def test_no_older_door_keeps_a_key_that_a_reason_holds(client, eng):
     assert secret not in json.dumps(beside)
 
 
+# A character whose escape in JSON ends in ``cc``, the start of a key.
+@needs_db
+@pytest.mark.parametrize("sign", ["\u00cc", "\u4ecc", "\U0001f4cc"])
+def test_a_sign_before_the_shape_of_a_key_does_not_lose_the_record(client, eng, sign):
+    slug, _ = _org(eng)
+    typed = f"{sign}_live_0a1b2c3d4e5f_x"
+    r = client.post("/orgs/lifecycle", headers=KEY,
+                    json={"org_slug": typed, "target": "suspended", "reason": "x"})
+    assert r.status_code == 404, r.text
+    [row] = _rows(eng, "action = 'refused'")
+    assert row["detail"]["why"] == f"no organization {typed!r}"
+    _post(client, "/billing/seats/count", {
+        "org_slug": slug, "plan_slug": "core", "seats": 2, "reason": typed})
+    assert [d["reason"] for d in _details(eng, "seat.count")] == [typed]
+
+
+@needs_db
+@pytest.mark.parametrize("path", ["connect", "adopt"])
+def test_a_refusal_that_cuts_the_typed_text_keeps_no_part_of_a_secret(client, eng, path):
+    secret = split_key(mint_key().token)[1]
+    r = client.post(f"/catalog/providers/{secret}/{path}", headers=KEY,
+                    json={"secret": "x" * 30, "models": []})
+    assert r.status_code == 400, r.text
+    said = json.dumps([r["detail"] for r in _rows(eng)])
+    assert secret[:20] not in said and "Metorite has no provider '[key]'" in said
+
+
+@needs_db
+def test_the_secret_half_in_a_label_a_note_or_a_reference_reaches_no_record(client, eng):
+    slug, _ = _org(eng)
+    token = mint_key().token
+    secret = split_key(token)[1]
+    said = f"was {secret} once"
+    with eng.begin() as conn:
+        plan = conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active ORDER BY slug LIMIT 1")).scalar_one()
+    _post(client, "/orgs/forms/takedown", {
+        "org_slug": slug, "form_id": secret, "reason": "They asked", "step": "asked"})
+    made = _post(client, "/keys", {"org_slug": slug, "label": said})
+    # The key row keeps the label as typed, and the revoke reads it back.
+    _post(client, "/keys/revoke", {"org_slug": slug, "prefix": made["prefix"]})
+    _post(client, "/credits/grant", {
+        "org_slug": slug, "credits": "1", "reason": "adjustment", "ref": said})
+    _post(client, "/billing/subscriptions/activate", {
+        "org_slug": slug, "plan_slug": plan, "seats": 1, "reference": said, "note": said})
+    _no_part_of(token, eng)
+    kept = "was [key] once"
+    assert [d["label"] for a in ("key.issue", "key.revoke") for d in _details(eng, a)] == [
+        kept, kept]
+    assert [d["reference"] for d in _details(eng, "credits.grant")] == [kept]
+    [paid] = _details(eng, "subscription.activate_manual")
+    assert (paid["reference"], paid["note"]) == (kept, kept)
+
+
 @needs_db
 def test_the_writer_removes_a_whole_key_from_each_field(eng):
-    """The last net, for a door that forgot. It takes a whole key only, because
-    a long model name can look like the secret half alone."""
+    """A field that no person types loses a whole key only, because a long model
+    name can look like the secret half alone."""
     token = mint_key().token
     model = "Meta-Llama-4-Maverick-17B-128E-Instruct-FP8-Turbo"
     prefix = split_key(token)[0]
