@@ -1346,10 +1346,11 @@ def open_lots(conn: Connection, *, org_id: str) -> list[Any]:
                 """
                 SELECT id, source, credits, credits_used, price_paid_inr,
                        expires_at,
-                       (credits - credits_used) AS remaining
+                       (credits - credits_used - credits_retired) AS remaining
                 FROM credit_lot
                 WHERE organization_id = CAST(:org AS uuid)
-                  AND credits_used < credits
+                  -- A clean start takes credits out of a lot (migration 052).
+                  AND credits_used + credits_retired < credits
                 ORDER BY expires_at ASC NULLS LAST,
                          (source = ANY(:free)) DESC,
                          id ASC
@@ -1446,6 +1447,7 @@ def draws_by_org(
     days: int,
     start: datetime | None = None,
     end: datetime | None = None,
+    older: bool = True,
 ) -> dict[str, Any]:
     """Paid and free credits each organization SPENT in the window. Operator-only.
 
@@ -1476,7 +1478,7 @@ def draws_by_org(
     """
     window = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug AS slug,
                    COALESCE(SUM(d.credits) FILTER
                        (WHERE l.source = ANY(:paid)), 0)        AS paid_credits,
@@ -1496,10 +1498,11 @@ def draws_by_org(
             LEFT JOIN credit_lot l ON l.id = d.lot_id
             WHERE d.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND d.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {_since_start("d")}
             GROUP BY o.slug
             """
         ),
-        {"days": days, "start": start, "end": end, "paid": list(LOT_PAID_SOURCES)},
+        {"days": days, "start": start, "end": end, "paid": list(LOT_PAID_SOURCES), "older": older},
     ).all()
     lifetime = conn.execute(
         text(
@@ -1594,6 +1597,76 @@ def add_credit_lot(
                 "expires": expires_at,
             },
         ).scalar_one()
+    )
+
+
+def restart_credits(
+    conn: Connection,
+    *,
+    org_id: str,
+    credits: Decimal,
+    delta: Decimal,
+    reason: str,
+    ref: str,
+) -> None:
+    """Close every open lot, open one free lot, and write one ledger row.
+
+    The clean start of a customer (``clean_start.py``, migration 052). After it,
+    the balance and what is left in the lots are both ``credits``.
+
+    🔴 **Not** :func:`add_credit`, because the lot and the ledger row differ here.
+    A customer at -300 needs +5,300 to reach 5,000. A lot of 5,300 would hold 300
+    credits that the balance does not have. And a negative adjustment closes no
+    lot, so the lots would hold more than the balance.
+
+    ⚠️ The credits that leave a lot go to ``credits_retired``. Nobody spent them,
+    so ``credits_used`` stays and no draw is written. A draw would read as a
+    charge on the money pages.
+
+    ⚠️ The caller holds the row lock on the organization.
+    """
+    conn.execute(
+        text(
+            "UPDATE credit_lot SET credits_retired = credits - credits_used "
+            "WHERE organization_id = CAST(:org AS uuid) "
+            "AND credits_used + credits_retired < credits"
+        ),
+        {"org": org_id},
+    )
+    lot_id = (
+        add_credit_lot(conn, org_id=org_id, source="grant", credits=credits)
+        if credits > 0
+        else None
+    )
+    # A row of zero is noise in the table that a customer reads in a dispute.
+    if delta:
+        conn.execute(
+            text(
+                "INSERT INTO credit_ledger (organization_id, delta, reason, ref, lot_id) "
+                "VALUES (CAST(:org AS uuid), :delta, :reason, :ref, :lot)"
+            ),
+            {"org": org_id, "delta": delta, "reason": reason, "ref": ref, "lot": lot_id},
+        )
+
+
+def counts_from(conn: Connection, *, org_id: str) -> datetime | None:
+    """When the operator reads of this customer start, or None for the beginning."""
+    return conn.execute(
+        text("SELECT counts_from FROM organization WHERE id = CAST(:org AS uuid)"),
+        {"org": org_id},
+    ).scalar_one()
+
+
+def _since_start(alias: str) -> str:
+    """Keep the rows from the start date of their customer (migration 052).
+
+    ``:older`` true keeps every row. Each read defaults to true, so a customer's
+    own page never changes. The operator routes send false.
+    """
+    return (
+        f"(CAST(:older AS boolean) OR {alias}.created_at >= COALESCE("
+        f"(SELECT st.counts_from FROM organization st WHERE st.id = {alias}.organization_id), "
+        "'-infinity'::timestamptz))"
     )
 
 
@@ -2268,6 +2341,7 @@ def ai_people(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    older: bool = True,
 ) -> dict[str, Any]:
     """How many people of one customer started AI. **Counts only, operator-only.**
 
@@ -2288,11 +2362,14 @@ def ai_people(
     midnight = lambda d: datetime.combine(d, datetime.min.time(), tzinfo=tz)  # noqa: E731
     tomorrow = midnight(today + timedelta(days=1))
     known = ai_known_from(conn, org_id=org_id)
+    # The start date of the customer (migration 052), always a midnight in India.
+    begins = None if older else counts_from(conn, org_id=org_id)
     # With a call of today that has no proof, no window has a known day.
     known_today = known is None or known <= today
 
     def since(at: datetime) -> datetime:
-        return at if known is None else max(at, midnight(known))
+        floors = [f for f in (None if known is None else midnight(known), begins) if f]
+        return max([at, *floors])
 
     lo = since(start or tomorrow - timedelta(days=days))
     hi = end or tomorrow
@@ -2305,9 +2382,10 @@ def ai_people(
     out: dict[str, Any] = {
         "people": None, "people7": None, "people30": None,
         "known_from": None if known is None else known.isoformat(),
+        "counts_from": None if begins is None else begins.astimezone(tz).date().isoformat(),
         "days": [], "modules": [],
     }
-    if not known_today:
+    if not known_today or (begins is not None and begins >= tomorrow):
         return out
     recent = conn.execute(
         text(
@@ -2318,7 +2396,7 @@ def ai_people(
             """  # the fragment is a literal, and each value is a parameter
         ),
         {**fixed, "start": since(tomorrow - timedelta(days=30)), "end": tomorrow,
-         "week": tomorrow - timedelta(days=7)},
+         "week": since(tomorrow - timedelta(days=7))},
     ).one()
     out.update(people7=int(recent.people7), people30=int(recent.people30))
     if lo >= hi:
@@ -2437,6 +2515,7 @@ def unbilled_fleet_total(
     days: int = SPEND_WINDOW_DAYS,
     start: datetime | None = None,
     end: datetime | None = None,
+    older: bool = True,
 ) -> dict[str, int]:
     """Consumption we served and did not bill, over EVERY organization.
 
@@ -2462,7 +2541,7 @@ def unbilled_fleet_total(
     """
     row = conn.execute(
         text(
-            """
+            f"""
             SELECT COUNT(DISTINCT organization_id) FILTER
                        (WHERE metering_fault <> :client_left) AS orgs,
                    COUNT(*) FILTER
@@ -2471,13 +2550,14 @@ def unbilled_fleet_total(
                        (WHERE metering_fault <> :client_left), 0) AS tokens,
                    COUNT(*) FILTER
                        (WHERE metering_fault = :client_left) AS client_left_calls
-            FROM usage_event
+            FROM usage_event u
             WHERE metering_fault IS NOT NULL
               AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {_since_start("u")}
             """
         ),
-        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT},
+        {"days": days, "start": start, "end": end, "client_left": FAULT_CLIENT_LEFT, "older": older},
     ).one()
     return {
         "orgs": int(row.orgs),
@@ -2518,6 +2598,7 @@ def usage_by_org(
     end: datetime | None = None,
     limit: int = SPEND_PAGE_SIZE,
     slug: str | None = None,
+    older: bool = True,
 ) -> dict[str, Any]:
     """Per-organization AI usage over the window. **Operator-only.**
 
@@ -2572,7 +2653,7 @@ def usage_by_org(
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT o.slug                                AS slug,
                    o.name                                AS name,
                    -- 🔴 **A FILTER clause, never a WHERE clause** (migration
@@ -2644,6 +2725,7 @@ def usage_by_org(
                    ON u.organization_id = o.id
                   AND u.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND u.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
+              AND {_since_start("u")}
             -- 🔴 **A WHERE on `o`, and it does NOT undo the LEFT JOIN.** The
             -- rule this file repeats is about the RIGHT-hand table: a WHERE on
             -- `u` drops the rows the join exists to keep. `o.slug` is the LEFT
@@ -2662,7 +2744,7 @@ def usage_by_org(
         {
             "days": days, "start": start, "end": end,
             "lim": max(1, int(limit)), "slug": slug,
-            "client_left": FAULT_CLIENT_LEFT,
+            "client_left": FAULT_CLIENT_LEFT, "older": older,
         },
     )
     out = [
@@ -2712,6 +2794,7 @@ def usage_daily(
     start: datetime | None = None,
     end: datetime | None = None,
     org_id: str | None = None,
+    older: bool = True,
 ) -> list[dict[str, Any]]:
     """AI usage per day. One series, two callers.
 
@@ -2732,7 +2815,7 @@ def usage_daily(
     """
     rows = conn.execute(
         text(
-            """
+            f"""
             WITH span AS (
               -- WS-50 slice 7: a chosen range draws its own days, cut at
               -- midnight in :tz. With no range, the last :days days, as before.
@@ -2760,11 +2843,12 @@ def usage_daily(
                    ON date_trunc('day', u.created_at AT TIME ZONE :tz) = s.day
                   AND (CAST(:org AS UUID) IS NULL
                        OR u.organization_id = CAST(:org AS UUID))
+                  AND {_since_start("u")}
             GROUP BY s.day
             ORDER BY s.day
             """
         ),
-        {"days": days, "start": start, "end": end, "org": org_id,
+        {"days": days, "start": start, "end": end, "org": org_id, "older": older,
          "tz": "UTC" if start is None else RANGE_TZ},
     )
     return [
@@ -4194,7 +4278,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
             text(
                 """
             SELECT o.id, o.slug, o.name, o.status, o.export_until,
-                   o.created_at,
+                   o.created_at, o.counts_from,
                    s.status AS sub_status, s.trial_ends_at, s.provider,
                    s.current_period_end,
                    COALESCE(c.balance, 0) AS credit_balance
@@ -4269,6 +4353,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
                 "trial_ends_at": o["trial_ends_at"],
                 "current_period_end": o["current_period_end"],
                 "credit_balance": o["credit_balance"],
+                "counts_from": o["counts_from"],
                 "seats": seats,
             }
         )
