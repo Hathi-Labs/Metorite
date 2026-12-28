@@ -2226,7 +2226,8 @@ class TestTheCatalogsNamedSession:
         """The arm runs the whole operator check, not the credential half."""
         monkeypatch.setitem(
             operator_roles.MATRIX, ("GET", "/billing/catalog"),
-            operator_roles.RouteRule("editor"),
+            # The scope class stays the one of the real row (OPC-ID-9b).
+            operator_roles.RouteRule("editor", operator_roles.OPEN),
         )
         codes = {
             role: client.get(
