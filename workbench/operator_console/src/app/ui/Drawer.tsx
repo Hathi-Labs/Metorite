@@ -38,11 +38,12 @@ export function Drawer({
     else onClose();
   };
   const ref = useModal(shut, "panel");
-  // The fields were off during the save, so the focus fell out of the panel.
+  // The fields were off during the save, or "Keep" left with its question. So
+  // the focus fell out of the panel.
   // Without it, Escape goes past our own question.
   useEffect(() => {
     if (!busy && ref.current && document.activeElement === document.body) ref.current.focus();
-  }, [busy, ref]);
+  }, [busy, asking, ref]);
   return (
     <dialog
       ref={ref}

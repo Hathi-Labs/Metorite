@@ -116,6 +116,10 @@ export function Dialog({
       d.querySelector<HTMLElement>("button[type=submit]")?.focus();
     }
   }, [error, ref]);
+  // "Keep" leaves with its question, and the focus with it.
+  useEffect(() => {
+    if (!asking && ref.current && document.activeElement === document.body) ref.current.focus();
+  }, [asking, ref]);
 
   return (
     <dialog ref={ref} className={s.dialog} aria-label={target ? `${title} ${target}` : title}>
