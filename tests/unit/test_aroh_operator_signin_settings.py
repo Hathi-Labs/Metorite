@@ -105,14 +105,26 @@ BAD = [
     ("STAFF_DOMAINS", ";"), ("STAFF_DOMAINS", "a.example b.example"), ("STAFF_DOMAINS", "@a.example"),
     ("STAFF_DOMAINS", "a.example;"), ("BOOTSTRAP_EMAIL", "nobody"),
 ]
+#: setting -> the end of the one message that its own check prints.
+REFUSAL = {
+    "IDENTITY": "must be on or off",
+    "PASSPHRASE_FALLBACK": "must be on or off",
+    "TOKEN_SOURCE": "must be google or supabase",
+    "SIGNIN_PROVIDER": "must be google or azure",
+    "ADMISSION_MODE": "must be directory or registry",
+    "GOOGLE_HD": "is not one domain",
+    "STAFF_DOMAINS": "is not a list of domains separated by ';'",
+    "BOOTSTRAP_EMAIL": "is not a lower-case address",
+}
 
 
 @needs_bash
 @pytest.mark.parametrize(("key", "value"), BAD)
 def test_infra_refuses_a_bad_value(key: str, value: str) -> None:
-    code, out = _infra({**ALL_ON, key: value})
-    assert code != 0
-    assert "FAIL" in out
+    """Each case sets ONE key, so no other check can hide a missing one."""
+    code, out = _infra({key: value})
+    assert code != 0, f"infra.sh takes AROH_OPERATOR_{key}={value}"
+    assert f"FAIL AROH_OPERATOR_{key} {REFUSAL[key]}\n" in out
 
 
 def test_the_comma_guard_reads_the_three_free_values() -> None:
