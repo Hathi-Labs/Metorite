@@ -465,7 +465,7 @@ jobs:
             < /tmp/smoke_state.sh || rc=$?
           case "$rc" in
             0)  echo "OK      acb-smoke-chat.service is not failed, and its timer is active" ;;
-            10) echo "::error title=Chat does not save::acb-smoke-chat.service is FAILED on the box. Its last run exited 1 (chat does not save) or 2 (the environment is wrong). See the journal lines above."
+            10) echo "::error title=Chat does not save or does not answer::acb-smoke-chat.service is FAILED on the box. Its last run exited 1 (chat does not save, or the model turn failed: a FAIL T line) or 2 (the environment is wrong). See the journal lines above."
                 exit 1 ;;
             11) echo "::error title=Chat smoke timer is off::acb-smoke-chat.timer is not active on the box, so nothing proves that chat saves. Check: systemctl status acb-smoke-chat.timer"
                 exit 1 ;;
