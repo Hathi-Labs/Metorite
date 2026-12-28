@@ -7491,7 +7491,7 @@ D277 (2026-12-28, owner, on the task board, task 7016, answer `0f1ddde0`). Ownin
 
 **What does not change.** D72 stays open: this decision does not say if elevation goes on again. D70.1 and D71.3 stand. No tenant content opens to staff (D64.5).
 
-**Nothing is built yet.** The slices are tasks 7017 to 7020, and each one ships dark. Each flip and each role write needs its own yes.
+**The slices** are tasks 7017 to 7020, and each one ships dark. The status line of spec §11 says which one is built. Each flip and each role write needs its own yes.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D277 entries exist. Spec §11.7 names the fences of the slices, and this rule is advisory until they build. **Re-check this number at merge.** Pull request 5272 held D276 on 2026-12-28.
 

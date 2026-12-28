@@ -435,6 +435,18 @@ if [ "$operator_identity" = 1 ]; then
     fi
   fi
 fi
+# The role super_admin (OPC-ID-9a, task 7017). A missing key is off. A key that
+# a person wrote by hand stays off without the named sign-in, and beside the
+# staff secret: off is the safe side, because an admin then administers the staff.
+operator_super_admin="$(operator_setting aroh-operator-super-admin '^(on|off)$')" || exit 1
+if [ "$operator_super_admin" != on ]; then
+  operator_super_admin=""
+elif [ "$operator_identity" = 1 ] && [ "$operator_fallback" != 1 ]; then
+  operator_super_admin=1
+else
+  operator_super_admin=""
+  note "!! aroh-operator-super-admin is on, but it needs the named sign-in on and the passphrase fallback off. It stays off."
+fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -659,6 +671,7 @@ declare -A var=(
   [OPERATOR_GOOGLE_HD]="${operator_hd:-}"
   [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
   [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
+  [OPERATOR_SUPER_ADMIN]="${operator_super_admin:-}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
