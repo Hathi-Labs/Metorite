@@ -102,11 +102,33 @@ plus `custom-app`. On 2026-12-28 the ids are:
 
 - `packages/acb_common/acb_common/usage_keys.py` holds `MODULE_KEYS`,
   `ACT_KEYS` and `ROLE_LABELS`. A test compares `MODULE_KEYS` with the files.
-- The web app finds the key from the path, by the longest prefix. The home page
-  is `home`. `/apps/<id>` is `custom-app`. `/studio/workflows` is `workflows`.
-- A path with no key sends nothing. The server refuses an unknown key.
-- The Console holds a copy of the lists, because it does not import tenant
-  code. A test compares the two copies.
+- The server refuses an unknown key.
+- The Console holds a copy in `cc/usage_keys.py`, because it does not import
+  tenant code. USG-1 makes that copy, and USG-3 adds the test that compares the
+  two.
+
+**From a path to a key.** The longest prefix wins, on a whole path part, as
+`featureForPath` in `cp/lib/access.ts` does. `/` is an exact match only.
+
+| Path | Key |
+|---|---|
+| `/` exactly | `home` |
+| `/studio/package-preview?pkg=<uuid>` | `custom-app`, with the id |
+| `/build/apps/<slug>` | `custom-app`, with no id. The slug is never sent |
+| `/studio/workflows`, `/workflows` | `workflows` |
+| `/studio`, each other `/build` path | `studio` |
+| `/settings/appearance` | `appearance` |
+| Each other `/settings` path | `organization` |
+| `/<id>`, for each other module id of the list | That id |
+| `/inbox`, `/foreman`, `/centers`, `/access`, `/connect`, `/machine-health`, and each path not named here | No key. Nothing is sent |
+
+`/apps/<id>` redirects on the server, so the hook never sees it. A `pkg` value
+that is not a UUID sends `custom-app` with no id.
+
+**From an AI row to a key (USG-1).** `usage_event.module_slug` is free text, and
+`app:<slug>` holds the name of a customer's app. So the Console maps it before
+it answers: `app:` and what follows is `custom-app`, a word of the list is
+itself, and each other value is Unknown. The answer never holds the raw value.
 
 ### 4.2 Act keys, and their sources
 
@@ -116,20 +138,29 @@ row again, on a real database.
 | Act key | Source | The person | The time |
 |---|---|---|---|
 | `app_made` | `apps` | `owner_email` | `created_at` |
-| `app_published` | `app_versions` | `published_by` | `published_at` |
-| `app_opened` | `app_audit`, kind `open` | `user_email` | `at` |
+| `app_published` | `app_audit`, kind `publish`, with no `op` and no `repair_of` in `detail` | `user_email` | `at` |
 | `app_shared` | `app_audit`, kind `action`, `detail.action` = `grant_upsert` or `detail.op` = `package.share` | `user_email` | `at` |
 | `person_invited` | `app_user` | `invited_by` | `invited_at` |
 | `tool_connected` | `integration_connections` | `connected_by` | `created_at` |
 | `assistant_connected` | `agent_connection` | `member_email` | `created_at` |
 | `workflow_made` | `workflows` | `owner_email` | `created_at` |
-| `workflow_run` | `workflow_runs`, `trigger_kind` = `manual` only | `started_by` | `started_at` |
-| `file_shared` | `artifact_shares` | `granted_by` | `created_at` |
+| `workflow_run` | `workflow_runs`, `trigger_kind` = `manual`, and no draft test and no safe test | `started_by` | `started_at` |
 
-**Known limits.** A row that a person deletes before the totals run is not
-counted. `integration_connections` keeps one row for each connection, so a
-second connect does not count. An address that matches no `app_user` row of the
-org does not count as a person.
+**Two acts have no key.** An app that a person opens is a visit of `custom-app`,
+because no table records the open of a Studio app. A shared file has no key,
+because no code writes `artifact_shares`.
+
+**Known limits.** The page shows a count as "about", and these are the causes.
+
+- A row that a person deletes before the totals run is not counted.
+- `app_shared` also counts a change of a role. It misses an install for everyone.
+- `app_published` counts a press of Publish, also when a review waits.
+- `person_invited` also counts a yes on a sign-in request. A second invitation
+  of a removed person does not count.
+- `tool_connected` misses a mailbox and a WhatsApp number. A reconnect can move
+  the act to another person.
+- `workflow_run` misses a run that starts from the API.
+- An address that matches no `app_user` row of the org is not a person.
 
 ### 4.3 The totals row
 
@@ -140,7 +171,7 @@ One row for each customer, person, day, kind and key.
 | `day` | date | India day |
 | `kind` | `module` or `act` | Closed |
 | `key` | text | From §4.1 or §4.2 |
-| `app_id` | uuid or null | Only for `custom-app`, `app_made`, `app_published`, `app_opened`, `app_shared` |
+| `app_id` | uuid or null | Only for `custom-app`, `app_made`, `app_published`, `app_shared` |
 | `count` | integer, 0 or more | Visits for a module, acts for an act |
 | `minutes` | integer, 0 to 1440 | 0 for an act |
 | `department` | text or null, 60 characters | From USG-4. Null before it |
@@ -188,7 +219,8 @@ in the same minute changes nothing. FORCE RLS, in the shape of migration 866.
 ### 5.2 Daily totals (USG-2)
 
 A job kind `usage_totals` runs from `worker.seed_hooks`, once an hour for each
-listed org. It computes the last 3 India days again and replaces those rows of
+listed org. The hooks run each 15 minutes, and a dedupe key holds a live job
+only. So the hook asks `queue.seen_key` first. The box needs `JOB_QUEUE` on. It computes the last 3 India days again and replaces those rows of
 `usage_day` in one transaction.
 
 **Each minute counts once.** Two tabs can write two modules in one minute. The
@@ -199,10 +231,20 @@ A prune hook deletes `usage_minute` rows after 30 days and `usage_day` rows
 after 60 days. `gw/failures/sync.py` is the pattern for the three parts. It is
 not a push to the Console.
 
+**A purge of a person.** Both tables go in `_PURGE_DELETES`
+(`gw/routes/admin/members.py`) too. That list names a cascaded table on purpose.
+
 ### 5.3 The push (USG-3)
 
-A job kind `usage_push` sends each day that changed since its last push. Direction:
-the box calls the Console, and the Console never calls the box.
+The box calls the Console, and the Console never calls the box. One job kind,
+`usage_push`, does the forgets and then the pushes of one org. It holds one
+advisory lock for each org, so the two never run at the same time.
+
+**What changed.** The table `usage_push_mark` holds `organization_id`,
+`user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
+the Console accepted. The job sends a person and day when the digest differs. A
+person with a mark and no rows now is sent with `rows: []`, and that clears the
+day in the Console. The job writes the mark only after a 200.
 
 **The door:** `POST /registry/usage/days`, on the deployment key, capability
 `serve`. The operator arm is refused.
@@ -210,8 +252,9 @@ the box calls the Console, and the Console never calls the box.
 - The body is `{org_slug, day, people}`, with 500 people at most. Each person is
   `{email, department, role, rows}`. Each level has `extra: forbid`.
 - **Placement is the boundary.** The Console takes `org_slug` only when
-  `org_placement` puts that org on the deployment of the key. Another slug gets
-  404, the same as a slug that does not exist.
+  the deployment of the key serves that org. A box with `deployment.app` reads
+  `org_app`, enabled. Each other box reads `org_placement`. This is the rule of
+  sign-in (`cc/auth.py`). Another slug gets 404, as an absent slug does.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request.
 - `day` is not in the future, and not more than 35 days ago.
@@ -220,11 +263,20 @@ the box calls the Console, and the Console never calls the box.
 - The Console replaces the rows of each person and day in one transaction. So
   the same push twice changes nothing.
 
-**A purge of a person.** The purge deletes the tenant rows by the foreign key.
-In the same transaction it writes one row in `usage_forget` when
-`USAGE_PUSH_ORGS` ever held the org. The push job sends it to
-`POST /registry/usage/forget`, and deletes it after a 200. The Console deletes
-each named row of that person. Company totals stay.
+**The forget of a person.** The purge of a member writes one row in
+`usage_forget` (`organization_id`, `email`, `created_at`), in its own
+transaction. It writes the row on each box that is wired to a Console, with no
+look at a flag. A flag has no history.
+
+- The job sends it to `POST /registry/usage/forget`, also when the push flag is
+  off. The seed hook makes the job when a row waits.
+- The body is `{org_slug, emails}`, 100 at most, with `extra: forbid`. The rule
+  of placement is the rule of the push.
+- The Console deletes each `usage_person_day` row of that person in that org,
+  and answers 200 also when there is none. Company totals stay.
+- The job deletes the row only after a 200. The address stays no longer.
+
+The purge deletes the source rows, so a later push has no row of that person.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
 `usage_person_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day`.
@@ -260,7 +312,12 @@ are out of each count. The door deletes rows of that org that are older than
   totals, search, Activity, an export and Usage.
 - Each opening of a named page writes one `control_audit` row: the act
   `usage.person.view`, the staff person, the customer and the target.
-- No page shows a name before 7018 is on `main`. USG-1 shows counts only.
+- No Usage page shows a name before 7018 is on `main`. USG-1 shows counts only.
+- **A table that exists today shows names.** "AI by person" on the Overview tab
+  shows addresses to each role. It is a report of AI cost, and USG-1 does not
+  change it. USG-4 puts it behind the same right.
+- No list sorts people by use (D192.5). A list of people is in the order of the
+  name.
 
 ## 7. The screens
 
@@ -328,8 +385,9 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 
 ### USG-1
 
-**Files.** `cc/store.py` (one read), `cc/main.py`
+**Files.** `cc/usage_keys.py` (new), `cc/store.py` (one read), `cc/main.py`
 (`GET /admin/usage/people?org_slug=`), `cc/operator_roles.py` (one row),
+`oc/lib/console.ts` and `oc/app/customers/[slug]/load.ts` (one read each),
 `oc/lib/lifecycle.ts` (`TabKey`, `TABS`),
 `oc/app/customers/[slug]/page.tsx`, a new `Usage.tsx` beside it.
 
@@ -339,21 +397,26 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
    row. It answers the calls with no proved member as their own number.
 2. It answers no address and no name. A test reads the whole answer.
 3. Staff addresses are out of the counts.
-4. Off, the route answers 404 and the page has no Usage tab.
-5. The captures pass in both brands, light and dark, at 1440 and 390 px.
+4. A row of `app:acme-payroll` shows as `custom-app`, and an unknown word shows
+   as Unknown. A test reads the whole answer for the raw words.
+5. Off, the route answers 404 and the page has no Usage tab.
+6. The captures pass in both brands, light and dark, at 1440 and 390 px.
 
 ### USG-2
 
 **Files.** `packages/acb_common/acb_common/usage_keys.py`, one migration in
 `infra/postgres/`, `gw/usage_presence.py`, `gw/usage_totals.py`,
 `cp/lib/shell/usePresence.ts`, `cp/app/api/usage/presence/route.ts`,
-`cp/components/AppShell.tsx` (one line), the flag registry.
+`cp/components/AppShell.tsx` (one line),
+`gw/routes/admin/members.py` (`_PURGE_DELETES`),
+`packages/acb_common/acb_common/flag_registry.py`, `docs/flag_reload.md`.
 
 **Done when.** Each fence of §11 with the mark USG-2 passes on a real Postgres.
 
 ### USG-3
 
-**Files.** One migration in `infra/customer_console/`, `cc/usage_days.py` (new),
+**Files.** One migration in `infra/customer_console/`, one in `infra/postgres/`
+(`usage_push_mark`, `usage_forget`), `cc/usage_days.py` (new),
 `cc/main.py` (two doors and one read), `gw/usage_push.py`,
 `packages/acb_auth/acb_auth/console_resolve.py` (two client functions),
 `gw/routes/admin/members.py` (the forget row), `Usage.tsx`.
@@ -388,13 +451,16 @@ Each rule is advisory until its slice builds the test.
 |---|---|---|
 | A field outside the closed list is refused, on the route and on the door | `tests/unit/test_usage_closed_keys.py` | USG-2, USG-3 |
 | `MODULE_KEYS` equals the shell manifests, and the two copies are equal | the same file | USG-2, USG-3 |
+| Each path of §4.1 gives its key, and no slug is sent | `cp/lib/shell/usageKey.test.ts` | USG-2 |
+| A raw `module_slug` never leaves the Console | `tests/unit/test_operator_usage_people.py` | USG-1 |
 | An org or a person in the body gets 422 | `tests/unit/test_usage_presence.py` | USG-2 |
 | Another tenant reads no row and writes no row | `tests/unit/test_usage_rls_r8.py` | USG-2 |
 | Two tabs in one minute give one minute | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A slow or failed capture changes no page | `cp/lib/shell/usePresence.test.ts` | USG-2 |
 | The same push twice changes nothing | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A box cannot write an org that is not placed on it | the same file | USG-3 |
-| A purged person has no named row in the Console | the same file | USG-3 |
+| A person whose rows fall to none is cleared | the same file | USG-3 |
+| A purged person has no named row in the Console, also after a push in flight | the same file | USG-3 |
 | Each usage route is in `MATRIX`, with a scope class | `tests/unit/test_operator_scope_matrix.py` | 7018, USG-3 to USG-5 |
 | The shared passphrase gets 403 on each named read | `tests/unit/test_usage_named.py` | USG-4 |
 | Each opening of a named page is in Activity | the same file | USG-4 |
