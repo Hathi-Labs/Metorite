@@ -1280,6 +1280,8 @@ describe("4. each brand accent passes AA", () => {
         "--bg", "--bg-subtle", "--panel", "--panel-2", "--panel-3", "--border", "--border-strong", "--text", "--muted", "--faint",
         "--accent", "--accent-soft", "--accent-line", "--accent-2", "--on-accent", "--aroh-fresh", "--aroh-control-edge", "--bg-glow",
         "--r-sm", "--r", "--r-lg", "--shadow-1", "--shadow-2", "--lift",
+        // The glass look of the console (task 7053, operator_console_redesign.md §4.4 rule 6).
+        "--depth", "--glass", "--glass-thick", "--glass-solid", "--glass-depth", "--thumb",
       ].sort(),
     );
     const dark = block(OC.layer, OC_LOOK.dark);

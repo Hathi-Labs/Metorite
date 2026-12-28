@@ -17,6 +17,22 @@ OPC-ID-9b part A (task 7018), the customers of a staff person, is built on its
 branch and ships dark behind `OPERATOR_CUSTOMER_SCOPE` (§11.4).
 The board holds the state of each slice, so read the task and not this line.
 
+⛔ **Do not build the Google flip. D278, 2026-12-28 (task 7027).** The mail of
+`dewin.in` is on Microsoft 365, so a Google token of the Aroh staff has no
+`hd` claim. The Google sign-in of §3 can admit nobody on Aroh. A walk on the
+test stack proved it on 2026-12-28. A person now signs in with a code by mail
+and then a passkey: `operator_passkey_signin.md` owns that plan.
+
+**What D278 changes in this file.** §3.1, §3.2, the Google steps of §3.3 and
+§3.4, the walk of §8.1 and the Google rows of §9.1 are history. Point 1 of the
+gate of §5.3 reads "with a passkey". Decision 1 of §9, one staff domain for
+each console, is withdrawn for Aroh: an admin adds any address. The record
+(§4), the shared key (§5), the stamp (§6) and the roles (§11) do not change.
+
+**The slices that change:** OPC-ID-1 (the flip), OPC-ID-7 and OPC-ID-8. §17
+of `operator_passkey_signin.md` has one line for each open task. Ishaan
+decided D278 for Aroh. Vijay decided it for the Metorite console on 2026-12-29.
+
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
 text. §8.3 lists the repair of each one.
 
@@ -158,6 +174,10 @@ OPC-ID-4b records the mode.
 ---
 
 ## 3. The way in
+
+⛔ **History since D278 (2026-12-28).** This section describes the Google
+sign-in. It cannot admit the Aroh staff. Read `operator_passkey_signin.md`
+for the way in. §3.3 and §3.4 stay true for who adds a person and who leaves.
 
 ### 3.1 The rule
 
@@ -496,7 +516,8 @@ path. This plan makes it loud, and then takes it out of daily use.
 
 Do step 3 only when all 4 are true. Post the evidence on the task.
 
-1. Two admins signed in with Google in the last 7 days.
+1. Two admins signed in with Google in the last 7 days. ⛔ D278: read
+   "with a passkey". The removal also needs Ishaan's yes.
 2. `control_audit` holds no `breakglass` record for 7 days.
 3. Each script that used the shared key has a deployment key, or is on a list
    that Ishaan read. OPC-ID-2 makes the list from the records.
@@ -573,6 +594,11 @@ dates. Today it has the person, the action and the customer.
 
 Three rungs (D211). Each rung ends in a demo on production. No slice is only
 a setting on Aroh, because a release writes the env files again (§2.1).
+
+⛔ **D278 changes 4 rows of this table.** The flip of OPC-ID-1 and Demo A use
+a passkey, and not Google. OPC-ID-7 loses the subject check and the reset of
+the Google link. The gate of OPC-ID-8 counts passkeys. The slices OPC-PK-1 to
+OPC-PK-4 are in `operator_passkey_signin.md` §14.
 
 **Three slices have a flag:** OPC-ID-1, OPC-ID-6 (with its flip OPC-ID-6f) and
 OPC-ID-8. Each flip is a later act, with its own yes.
@@ -711,6 +737,10 @@ own rows (§4.2).
 
 ### 8.1 The walk of OPC-ID-1
 
+⛔ **History since D278.** On 2026-12-28 this walk gave 2 answers 403 in
+`directory` mode, and case 1 passed only in `registry` mode. The walk of the
+passkey sign-in is §15.1 of `operator_passkey_signin.md`.
+
 Run it on the Aroh test stack first, with real Google accounts.
 
 | # | Who signs in | Expected |
@@ -805,6 +835,10 @@ customers, on both consoles. §11 holds that plan (OPC-ID-9, task 7016).
 Section 11.9 records his answer.
 
 ### 9.1 The owner-gated steps, and who does each
+
+⛔ **D278: do not do row 1, the Google client.** The operator console has no
+Google sign-in. §16 of `operator_passkey_signin.md` lists the gated steps of
+the passkey sign-in.
 
 | Step | Gate | Who |
 |---|---|---|
@@ -1203,7 +1237,7 @@ brands. No part takes a colour outside the tokens.
 | D64.3: "Three roles", and "`admin` is the only role that administers operators" (`OIA:361`) | **Amended by D277, 2026-12-28.** The conflict was a fourth role, and `super_admin` as the administrator of operators |
 | D71.6: the security boundary is who may write a staff row, and the spec keeps that write for `admin` (`OIA:358`) | **Amended by D277, 2026-12-28.** The conflict was one word: the writer is now `super_admin`, which is narrower |
 | D71.5: the bootstrap is one-time (`OIA:357`) | It stands. The bootstrap changes only the role that it gives |
-| D70: Google sign-in and the staff domain | It stands, with no change |
+| D70: Google sign-in and the staff domain | **Amended by D278, for both consoles.** A code by mail and a passkey replace Google, and no staff domain is read. Ishaan decided it for Aroh on 2026-12-28, and Vijay for Metorite on 2026-12-29 |
 | D72: the role alone decides, and elevation is off. "Revisit at the first operator who is not an owner" | It stands. Its trigger fires when the first employee gets a row. The owner of D72 decides if elevation goes on again (question 4) |
 | D70.2: "This console reaches EVERY customer organization" (`OIA:351`) | **Amended by D277, 2026-12-28.** The conflict was the scope, which narrows it for a person with `assigned` |
 | DEF-1: approval by a second admin | Not in this plan. Its default approver, "any other admin", needs a second look after this |

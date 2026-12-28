@@ -743,7 +743,9 @@ systems stay authoritative (root `AGENTS.md`, global constraint 8).
    so the mutation silently hands hard-delete of any member to every manager.
    The slug is read out of the dependency's closure and asserted exactly, so
    *widening* it fails too.
-7. **UI:** a filled-destructive **Delete permanently** beside the outlined
+7. **UI (its place changed, task 7049: `launch_surface.md` §6.2 item 1).** It
+   is in the closed Danger zone of the person page, and only for a removed
+   person. Before that task: a filled-destructive **Delete permanently** beside the outlined
    **Remove**, gated by `rowActions().canPurge` (never on the viewer's own row;
    *offered* on an already-removed row, because "remove, then delete once you
    are sure" is the ordinary sequence). The confirmation names both halves and
