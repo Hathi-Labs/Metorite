@@ -259,9 +259,22 @@ def test_the_specialist_answers_with_the_flag_off(monkeypatch) -> None:
     assert seen == [("specialist", "projects-assistant")]
 
 
-def test_a_consult_that_cannot_start_keeps_the_specialist(monkeypatch) -> None:
-    """Also a meeting with no owner. Mutation: drop the fallback -> red."""
+def test_a_lookup_with_no_consult_gives_no_answer(monkeypatch) -> None:
+    """A run that cannot start, and a meeting with no owner, that each member may open.
+    Mutation: fall back to ``call_agent`` -> it reads as the member of the request, or it
+    puts a refusal into the prompt -> red."""
     seen = _paths(monkeypatch, _ORG, unavailable=True)
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {}
+    assert asyncio.run(cc.consult("Which tasks?", _ORG, "")) == {}
+    assert [s[0] for s in seen] == ["consult"]
+
+
+def test_a_covered_organization_keeps_the_specialist(monkeypatch) -> None:
+    """Row K. Mutation: drop the cover from ``consult.org_retired`` -> red."""
+    from orchestrator import _tool_injection as ti
+
+    seen = _paths(monkeypatch, _ORG, unavailable=True)
+    monkeypatch.setattr(ti, "_run_covered", lambda *_a: True)
     assert asyncio.run(cc.consult("Which tasks?", _ORG, "jane@acme.test")) == {"tasks": "old"}
     assert asyncio.run(cc.consult("Which tasks?", _ORG, "")) == {"tasks": "old"}
     assert [s[0] for s in seen] == ["consult", "specialist", "specialist"]

@@ -2442,6 +2442,21 @@ gives a pack. `*` lists every org, and the default is empty. Its one reader is
 the start of each run, so a reload applies to the next run. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 
+`SEAT_WAITING_ORGS` gives a person with no free seat the waiting card at sign-in
+(`signin_and_joining.md` §3.2, SGN-7). For each listed org, the landing answers
+`seat-waiting` when the Console says `seat_cap_exceeded`, and it writes one row
+that the admins of the org read. No session starts. `*` lists every org, and the
+default is empty. Empty means that the person reads `AccessDenied` as before, and
+no row is written. Write the id of the tenant org, never a slug.
+
+Turn it on together with `SIGNIN_LANDING_ENABLED`, or before it. Without the
+landing, `SEAT_WAITING_ORGS` changes nothing for a person, because the old
+sign-in path knows no org. With the landing alone, a member with no seat,
+in a full company, reads "Ask your admin for an invite". The one reader is
+`acb_auth.seat_waiting.seat_waiting_allowed`. A reload applies a change. The flip
+is owner-only (`work_plan.md` §6 D4): Ishaan for Aroh, the owner for Metorite.
+Read the report of `signin_and_joining.md` §4.8 first.
+
 `SECRET_STARTUP_CHECK` sets what a service does at start when a secret that
 it needs is empty or public (task 574, `docs/secrets_drop.md` §6). `shadow`
 is the default, and `enforce` refuses the start. It is not a `*_ORGS` or
@@ -2503,6 +2518,9 @@ asks it at the start of each run, so a reload applies to the next run. The route
 `/agent/run` and `/agent/run/async` then answer 410 for a retired assistant (RSA-3).
 An assignment of a Projects task to a retired agent starts no run. The draft consult of
 Email and the lookups of the notes copilot run the one assistant with read tools only. A
+hand-off in a shared chat, a delegated run or a batch run does the same for the CRM and
+Projects, and it runs no other retired assistant. A WhatsApp run of an org off
+`CHAT_PACKS_BATCH_ORGS` keeps its hand-off. A
 WhatsApp turn of an org that `CHAT_PACKS_BATCH_ORGS` lists too loads the apps itself, with their read
 tools and the acts that wait for Confirm or a reply code. It keeps the Email assistant in four cases: the email
 pack is off, its module does not load, a covered org, or the member has an MCP server or an API

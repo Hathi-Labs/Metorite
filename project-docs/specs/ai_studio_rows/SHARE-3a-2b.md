@@ -1,0 +1,36 @@
+# SHARE-3a-2b
+
+Tier: HIGH
+
+Gate: AGENT-SAFE. After SHARE-3a-2a. It merges dark (D218). Rung 2 (demo task 2893). Verified against code on 2026-12-25
+
+## What
+
+**Teams and Everyone (task 6862).** An owner with `studio:publish` adds, updates and removes a team or the company in the same window.
+
+Files: the files of SHARE-3a-2a, `lib/studio/installConsent.ts`, `components/studio/InstallWords.tsx` and `AppInstallBar.tsx`, `package-preview/page.tsx`, `AppFrame.tsx` and `build/components/ShellSheets.tsx`.
+
+- Add shows the terms of `install/consent`. It reuses `ConsentBody` and `createInstallFlow`.
+- "Update" shows when a team or the company has an older version. It shows what the new version adds.
+- A 202 says that the install waits for a review.
+- A paused app cannot go to Everyone. Show the words of the server.
+- A code app with no approval cannot go to a team. Offer "Ask for approval".
+- "Remove" asks one time. A team that is gone can be removed.
+- The window shows no count of people who lose a role.
+- Before Everyone, the window names each other way that has roles. It says: "These roles stop for people who get the app through Everyone. Give the roles again."
+- Before a team, it says that a new team starts with no roles.
+- Before the removal of Everyone, it names the teams that show again, with their roles.
+- A share that stays is named by the words of the audience after the act.
+- After a removal in this window, a roles section does not say "The app is not shared in this way any more. Close this window". The window reads the audience again.
+- With the flag on, hide the install button, the install panel and the IDE install. The end-date control stays.
+- With the flag off, each screen is as before.
+
+Out: a new route, a server change, the transfer, and an admin who does not own the app.
+
+**Parity.** `DELETE .../install` gets one debt row `P-9`, with task 6863 (SHARE-3a-5) in the row.
+
+Verify: the commands of SHARE-3a-2a, and `uv run pytest tests/unit/test_studio_package_install_r8.py -q` on a database.
+
+## Done when
+
+A vitest proves add, update, remove, a 202, each 409, a paused app, a code app and flag off. With the flag on, no screen shows "Install for the team". The owner approves the captures on task 6530. They are in light and dark, at 1440 and 390, in compact density and with a changed accent

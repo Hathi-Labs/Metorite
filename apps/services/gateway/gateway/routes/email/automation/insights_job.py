@@ -1382,6 +1382,12 @@ async def more_files(db: Any, folded: str, params: dict[str, Any]) -> dict[str, 
         {"message_id": str(r.id), "files": int(r.files)} for r in rows]}
 
 
+async def _opted_in(db: Any, account_id: str) -> bool:
+    """True when the member did not choose OFF (``opt_in_sql``, D-EM-76)."""
+    row = (await db.execute(_OPT_IN_SQL, {"aid": account_id})).fetchone()
+    return row is not None and bool(row.on_)
+
+
 async def _plan(
     account_id: str, *, limit: int, backlog: bool, stats: BatchStats,
     skip_ids: frozenset[str] = frozenset(),
@@ -1393,8 +1399,7 @@ async def _plan(
     from gateway.routes.email.automation.engine import _decide_member
 
     async with _tenant_session() as db:
-        opted = (await db.execute(_OPT_IN_SQL, {"aid": account_id})).fetchone()
-        if opted is None or not opted.on_:
+        if not await _opted_in(db, account_id):
             return None
         owner = await _decide_member(db, account_id, insights_screen.FEATURE)
         await db.execute(_NO_JIT_SQL)
@@ -1448,6 +1453,32 @@ async def _plan(
     return owner, todo
 
 
+async def _stop_before(
+    account_id: str, mail: _Mail, files: list[Any], stats: BatchStats, *,
+    max_calls: int | None, daily_cap: bool,
+) -> str | None:
+    """Why the batch stops before ``mail``, or None.
+
+    OFF can come during a batch (task 6933), so the choice is read before each
+    mail. A mail that the batch did not reach keeps its mark and its tries, so
+    a later ON reads it. A choice that cannot be read stops the batch too:
+    ``choice_unread``, and no model call."""
+    # The hard cap: a screen, each file and the body. No late file reads it.
+    if max_calls is not None and (
+            stats.calls + 1 + len(files) + (mail.mark is None) > max_calls):
+        return "max_calls"
+    if daily_cap and stats.calls and not (await _budget(account_id))[0]:
+        return "daily_cap"
+    try:
+        async with _tenant_session() as db:
+            opted = await _opted_in(db, account_id)
+    except Exception as exc:  # a fault is never a yes
+        _log.warning("email.insights.choice_unread", account_id=account_id,
+                     error_type=type(exc).__name__)
+        return "choice_unread"
+    return None if opted else "opted_out"
+
+
 async def run_batch(
     account_id: str, *, limit: int = BATCH, backlog: bool | None = None,
     max_calls: int | None = None, daily_cap: bool = True,
@@ -1478,13 +1509,10 @@ async def run_batch(
     owner, todo = plan
 
     for r, mine in todo:
-        # The hard cap: a screen, each file and the body. No late file reads it.
-        if max_calls is not None and (
-                stats.calls + 1 + len(mine) + (r.mark is None) > max_calls):
-            stats.stopped = "max_calls"
-            break
-        if daily_cap and stats.calls and not (await _budget(account_id))[0]:
-            stats.stopped = "daily_cap"
+        stop = await _stop_before(account_id, r, mine, stats,
+                                  max_calls=max_calls, daily_cap=daily_cap)
+        if stop:
+            stats.stopped = stop
             break
         try:
             await _one_message(account_id, r, mine, owner, stats)

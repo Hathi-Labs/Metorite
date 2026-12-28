@@ -1825,6 +1825,13 @@ CREATE POLICY studio_record_vectors_tenant_isolation ON studio_record_vectors
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE seat_waiting ENABLE ROW LEVEL SECURITY;
+ALTER TABLE seat_waiting FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS seat_waiting_tenant_isolation ON seat_waiting;
+CREATE POLICY seat_waiting_tenant_isolation ON seat_waiting
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE studio_skills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE studio_skills FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS studio_skills_tenant_isolation ON studio_skills;
