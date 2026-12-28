@@ -197,7 +197,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - The forgets go first. A forget that fails stops the pushes of the org. The forget reads no flag.
    - Each run sends each forget that waits. The row goes only after a 200 to a send at least 1 hour after the purge, because a push with no answer can still commit late. A row that waits stops the pushes of its address only.
    - An org whose call got no answer waits for the next hour. Two such orgs in a row stop the calls of each org for 10 minutes, and the org that waited longest goes first after it (`Turns`). A job that must wait queues one job for that time.
-   - A run with the flag on and no accepted push sends `people: []` for today, so the Console knows that the org is measured.
+   - A run with no push of today sends `people: []` for today, so the Console knows that today is measured. It sends none with the capture off, and none after a refused batch of today.
    - A 422 stops no other batch, and the run fails at its end. A person that the Console dropped is tried again on the next India day.
    - The org slug comes from the tenant row and `acb_auth.org_aliases.console_slug_of`, never from a request. `console_resolve` is the one Console client.
    - A mark is written only after a 200, and never for a person that the Console dropped. The member row commits before the first send.

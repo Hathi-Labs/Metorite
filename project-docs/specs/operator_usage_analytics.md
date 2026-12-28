@@ -333,10 +333,16 @@ status is an answer.
   one such job for each org is live. A forget waits in the same way.
 - The turns are in the memory of the process, so a restart forgets them.
 
-**The report.** A run with the flag on that had no accepted push sends one push
-for today (India) with `people: []`. It names nobody, and the box keeps no state
-of it. So the Console hears from each such org in each hour, and "no use" differs
-from "not measured". A pause, a failed forget and a flag that is off send none.
+**The report.** An accepted push says that its own day is measured, and no other
+day. So a run sends one push for today (India) with `people: []` when all of these
+are true. It names nobody, and the box keeps no state of it.
+
+- The push flag is on, and the capture is on (`USAGE_PRESENCE_ORGS`).
+- The run had no accepted push for today.
+- The Console refused no batch of today in this run.
+
+With the capture off or a refusal, a report would make the Console show 0 people
+for a day that nobody measured. A pause and a failed forget send none.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
@@ -609,7 +615,7 @@ Each rule is advisory until its slice builds the test.
 | A job in the pause comes back at its end, and nothing is lost | the same file | USG-3 |
 | Seven dead orgs do not starve a healthy one, in any order | the same file, and `tests/unit/test_usage_push.py` | USG-3 |
 | A dead Console costs the worker at most 30 s in 10 minutes | `tests/unit/test_usage_push.py` | USG-3 |
-| A run with nothing to send reports in | `tests/unit/test_usage_push_r8.py` | USG-3 |
+| A run with no push of today reports in, but not with the capture off or today refused | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A Console that drips bytes holds one call for 10 s at most | `tests/unit/test_usage_push.py` | USG-3 |
 | Only `{"forgotten": true}` says that a person is forgotten | the same file | USG-3 |
 | A person who was never sent leaves no address | `tests/unit/test_usage_push_r8.py` | USG-3 |

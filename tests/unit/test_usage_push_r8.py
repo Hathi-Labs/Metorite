@@ -170,14 +170,15 @@ async def test_the_box_reports_in_when_it_has_nothing_to_send(w, monkeypatch) ->
     ana = w.member()
     w.used(ana, YESTERDAY)
     await w.push()
-    assert w.console.reports == [here], "a push of an older day is a report too"
+    assert w.held(ana) == [YESTERDAY]
+    assert w.console.reports == [here] * 2, "a push of an older day does not measure today"
     # The one person of the batch waits for a forget, so no push went.
     bo = w.member()
     w.used(bo)
     w.run(w.a, "INSERT INTO usage_forget (organization_id, email) "
                "VALUES (CAST(:org AS uuid), :e)", e=bo["email"].lower())
     await w.push()
-    assert w.console.reports == [here] * 2 and w.held(bo) == []
+    assert w.console.reports == [here] * 3 and w.held(bo) == []
     # A forget that fails and a flag that is off send no report.
     w.console.fault = lambda path: 503 if path == FORGET else None
     with pytest.raises(usage_push.UsagePushFailed, match="HTTP 503"):
@@ -185,7 +186,42 @@ async def test_the_box_reports_in_when_it_has_nothing_to_send(w, monkeypatch) ->
     w.console.fault = lambda _path: None
     _flag(monkeypatch, "")
     await w.push()
-    assert w.console.reports == [here] * 2
+    assert w.console.reports == [here] * 3
+
+
+@_DB_GATE
+async def test_an_org_with_the_capture_off_sends_no_report(w, monkeypatch) -> None:
+    """The totals stop with the capture. A report would say that nobody was active."""
+    ana = w.member()
+    w.used(ana, YESTERDAY)
+    monkeypatch.setenv("USAGE_PRESENCE_ORGS", w.b)
+    get_settings.cache_clear()
+    assert await w.push() is True
+    assert w.held(ana) == [YESTERDAY] and w.console.reports == []
+    assert await w.push() is True
+    assert w.console.reports == [], "also with nothing to send"
+
+
+@_DB_GATE
+async def test_a_refusal_of_today_sends_no_report(w, monkeypatch) -> None:
+    ana = w.member()
+    w.used(ana)
+    w.console.refuse = lambda body: body["day"] == TODAY.isoformat()
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 1 batches"):
+        await w.push()
+    assert w.console.reports == []
+    w.used(ana, YESTERDAY)
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 2 batches"):
+        await w.push()
+    assert w.console.reports == [], "a report would say that nobody was active today"
+    # A refusal of an older day only does not touch the report.
+    w.console.refuse = lambda _body: False
+    await w.push()
+    w.used(ana, YESTERDAY, "tasks")
+    w.console.refuse = lambda body: body["day"] == YESTERDAY.isoformat()
+    with pytest.raises(usage_push.UsagePushFailed, match="refused 1 of 1 batches"):
+        await w.push()
+    assert w.console.reports == [(w.slug(w.a), "2026-12-28")]
 
 
 @_DB_GATE

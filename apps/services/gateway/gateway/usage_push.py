@@ -26,9 +26,10 @@ two orgs in a row get no answer, the Console is dead, and each org waits for
 behind dead ones. A job that must wait makes one new job for that time. See
 :class:`Turns`. It is in the memory of the process, so a restart forgets it.
 
-**The report.** A run with the flag on and no accepted push sends one push for
-today with no people. So the Console tells an org with no use from an org with
-the flag off.
+**The report.** An accepted push says that its day is measured. So a run with no
+push of today sends one for today with no people. It does so only with the capture
+on (``usage_presence.presence_allowed``) and with no batch of today refused. In
+each other case, a report would say that nobody was active, and nobody knows that.
 
 **What changed.** The database makes the SHA-256 of the sorted rows of each
 person and India day, for the last :data:`DAYS` days. A digest that differs from
@@ -74,7 +75,7 @@ from acb_common import get_logger, get_settings
 from acb_common.db import tenant_session
 from sqlalchemy import text
 
-from gateway import usage_totals
+from gateway import usage_presence, usage_totals
 from gateway.jobs import queue, worker
 
 _log = get_logger("gateway.usage_push")
@@ -425,8 +426,7 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     """Send each person and day that changed. False when the time is over.
 
     A batch that the Console refuses stops no other batch. The run raises at the
-    end, with the count only. With no accepted push, the box reports in: one push
-    for today with no people. It names nobody and keeps no state."""
+    end, with the count only. Then comes the report of today (see the module)."""
     from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
 
     first, last = window(now)
@@ -438,16 +438,17 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
         days.setdefault(day, []).append(user_id)
     batches = [(day, ids[at:at + PEOPLE])
                for day, ids in days.items() for at in range(0, len(ids), PEOPLE)]
-    refused, accepted, in_time = 0, False, True
+    refused, today_done, in_time = 0, False, True
     for day, ids in batches:
         if _clock.monotonic() > until:
             in_time = False
             break
         try:
-            accepted = await _send_batch(org, slug, day, ids, last) or accepted
+            sent = await _send_batch(org, slug, day, ids, last)
         except ConsoleUsageRefused:
-            refused += 1
-    if not accepted:
+            refused, sent = refused + 1, True
+        today_done = today_done or (sent and day == last)
+    if not today_done and usage_presence.presence_allowed(org):
         in_time = in_time and _clock.monotonic() <= until
         if in_time:
             await _call(org, push_usage_days_on_console(org_slug=slug, day=last, people=[]))

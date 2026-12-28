@@ -3361,8 +3361,9 @@ deployment key. So the box needs `JOB_QUEUE`, `CUSTOMER_CONSOLE_URL` and
 `CUSTOMER_CONSOLE_DEPLOYMENT_KEY`.
 
 `*` lists every org for this flag, and the default is empty. Empty means that no
-totals go. Write the id of the tenant org, never a slug. There is nothing to send
-until `USAGE_PRESENCE_ORGS` holds the org too.
+totals go. Write the id of the tenant org, never a slug. List the ids, and do not
+use `*`. An org that the Console does not serve fails each hour with 404. There is
+nothing to send until `USAGE_PRESENCE_ORGS` holds the org too.
 
 ⚠️ The forget of a purged person does not read the flag. The Console holds the
 rows of that person until the forget, so the job sends it when the flag is off.
