@@ -490,9 +490,10 @@ async def ready(org: str, template: Template, row: store.Connection, op: Operati
 
     API-10c: an op whose scope the row's consent lacks answers 409
     ``needs_reconnect`` first, with no refresh and no request. The ops of the
-    held scopes still run (``connect.scope_missing``)."""
+    held scopes still run (``connect.scope_missing``). ``reason`` tells this
+    refusal from a dead sign-in (FLOW-5)."""
     if connect.scope_missing(template, op, row.scopes):
-        raise Refused(409, "needs_reconnect")
+        raise Refused(409, "needs_reconnect", reason=connect.REASON_MISSING_SCOPE)
     row_id = row.id
     kind = template.sign_in.kind
     static = kind in STATIC_SIGN_INS

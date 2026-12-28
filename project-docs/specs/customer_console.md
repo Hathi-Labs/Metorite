@@ -6054,7 +6054,9 @@ repair.** The rules are in `signin_and_joining.md` §4.6.
   to the first rule above. It does so only behind `OPERATOR_PROVISION_BOTH_PLANES`,
   which is OFF by default. With the flag OFF, this section stays the full story.
 - `POST /orgs/provision` now refuses an organization that `can_be_provisioned`
-  denies, on both arms. A repeat on a complete organization writes nothing.
+  denies, on both arms. A repeat by a box on a complete organization writes
+  nothing. A repeat by an operator writes one `org.provision` record with
+  `changed: false` (OPC-ID-4b).
 - The body of that door gains `created`. The owner seat passes `decide_assignment`.
 - The sweep logs the type of a refusal and never its text, because the text of
   the database names the other organization.

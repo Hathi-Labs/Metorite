@@ -77,7 +77,7 @@ from email_ingestion.post_sync import (
     run_label_learn_hook,
     triage_once_per_cycle,
 )
-from email_ingestion.providers.base import ProviderRateLimited
+from email_ingestion.providers.base import USER_FOLDERS_NAME, ProviderRateLimited
 from email_ingestion.providers.factory import build_provider
 from email_ingestion.providers.gmail import forget_quota_mailbox
 from email_ingestion.reconcile import (
@@ -134,6 +134,9 @@ _catch_up_misses: dict[str, int] = {}
 #: no watermark and does not back the loop off. Only a complete cycle clears
 #: it, and a restart does too.
 _catch_up_abandoned: set[str] = set()
+#: The loop cycles in a row whose sweep could not list the user folders, for
+#: each mailbox (task 6952, ``_count_missing_folders``).
+_folder_list_misses: dict[str, int] = {}
 
 #: After this many short LOOP cycles in a row, the catch-up is abandoned and
 #: the watermark moves on, so one folder that always fails cannot stall the
@@ -1304,6 +1307,23 @@ def _watermark_outcome(
     return _CatchUp(keep_null, _abandon_note(folders), False)
 
 
+def _count_missing_folders(
+    account_id: str, sync_result: Any, *, counts: bool,
+) -> None:
+    """Count the loop cycles in a row with user folders missing (task 6952).
+
+    An import waits for a full folder list. After ``CATCH_UP_MAX_MISSES`` such
+    cycles it goes on without the missing folders
+    (``take_short_folder_list``). The count is not the one of the abandon,
+    because a mailbox can reach that one for its inbox alone."""
+    key = _lock_key(account_id)
+    if USER_FOLDERS_NAME not in (
+            getattr(sync_result, "catch_up_folders", None) or []):
+        _folder_list_misses.pop(key, None)
+    elif counts:
+        _folder_list_misses[key] = _folder_list_misses.get(key, 0) + 1
+
+
 def _cycle_result(
     synced: int, history_id: Any, import_error: str | None, catch_up: _CatchUp,
     *, limit: bool = False, changed: int | None = None,
@@ -1409,15 +1429,19 @@ def _next_cursor(
     new = getattr(sync_result, "new_history_id", None)
     if getattr(sync_result, "rate_limited", False):
         return new, catch_up._replace(back_off=True, keep_watermark=True)
-    if not getattr(sync_result, "cursor_reset", False):
-        return new, catch_up
     fresh = getattr(sync_result, "reseed_history_id", None)
+    abandoned = bool(catch_up.note and not catch_up.back_off)
+    if not getattr(sync_result, "cursor_reset", False):
+        # A first sweep of Gmail with a label that still fails (task 6952).
+        # Its cursor names the labels to read again, so the abandon takes the
+        # seed, and the history read goes on from there.
+        return (fresh if abandoned and fresh is not None else new), catch_up
     logger.warning("gmail.history_reset account=%s complete=%s seeded=%s",
                    account_id, new is not None, fresh is not None)
     if fresh is None:
         logger.warning("gmail.reseed_failed account=%s", account_id)
         return new, catch_up._replace(back_off=True)
-    if new is None and catch_up.note and not catch_up.back_off:
+    if new is None and abandoned:
         logger.warning("email.gmail_history_gap_abandoned account=%s misses=%d",
                        account_id, CATCH_UP_MAX_MISSES)
         return fresh, catch_up
@@ -1454,17 +1478,67 @@ async def _seed_before_import(
     round 1 F2)."""
     if history_id:
         return history_id
+    _, seeded = await _ask_seed(account_id, provider)
+    return seeded or history_id
+
+
+async def _ask_seed(account_id: str, provider: Any) -> tuple[bool, Any]:
+    """Whether the provider answered, and its fresh cursor. The cursor is
+    None for a provider with no seed, such as Outlook and IMAP."""
     seed = getattr(provider, "seed_cursor", None)
     if seed is None:
-        return history_id
+        return True, None
     try:
-        return await seed() or history_id
+        return True, await seed()
     except ProviderRateLimited:
         raise
     except Exception as exc:
         logger.warning("sync.seed_failed account=%s error=%s",
                        account_id, type(exc).__name__)
-        return history_id
+        return False, None
+
+
+async def _seed_for_import(
+    org: str, account_id: str, provider: Any, stored: Any, *, resets: bool,
+) -> tuple[Any, bool, Any]:
+    """The cursor before an import, whether the import resets it, and the
+    fresh seed of that reset (task 6952).
+
+    A cycle that resets nothing stores a missing seed at once
+    (``_seed_and_store``). A Resync keeps its stored cursor and holds the
+    fresh seed in memory. When the seed fails, it resets nothing."""
+    if not resets:
+        return (await _seed_and_store(org, account_id, provider, stored),
+                False, None)
+    answered, fresh = await _ask_seed(account_id, provider)
+    return stored, answered, fresh
+
+
+async def _reset_cursor_after_import(
+    org: str, account_id: str, provider: Any, stored: Any, fresh: Any, *,
+    resets: bool, complete: bool,
+) -> Any:
+    """The cursor that the sweep after an import reads from (task 6952). With
+    ``resets`` false it is the stored one.
+
+    The stored cursor names the point where the last good sync stopped, so
+    it is the only record of the mail of a pause. It goes only when the
+    import read everything (``complete``). *fresh* then replaces it, and that
+    seed is older than the import, so the sweep reads each change made during
+    the import. It is None for Outlook and IMAP, and their sweep starts new.
+
+    After an import that failed, stopped or reached a cap, the stored cursor
+    stays, and the sweep of this cycle reads the pause from it. Before task
+    6952 the reset came first. The mailbox then counted as synced, and the
+    mail of the pause never came in."""
+    if not resets:
+        return stored
+    if not complete or getattr(provider, "import_capped", False) is True:
+        logger.warning("sync.resync_keeps_cursor account=%s", account_id)
+        return stored
+    async with tenant_session(org) as db:
+        await db.execute(_STORE_SEED, {"id": account_id, "seed": fresh})
+    return fresh
 
 
 async def _seed_and_store(
@@ -2149,8 +2223,9 @@ async def _sync_account(
     caller waits, the holder runs ONE more shallow cycle (``_rerun_once``).
     The rerun keeps the tenant binding of the holder.
 
-    ``purge`` and ``reset_cursor`` (the resync) run in phase (a) of the
-    cycle, under the lock, so a running tick cannot write the cursor back.
+    ``purge`` (the resync) runs in phase (a) of the cycle, and
+    ``reset_cursor`` after its import (``_reset_cursor_after_import``). Both
+    run under the lock, so a running tick cannot write the cursor back.
 
     ``from_loop`` is true for the background loop only. Only a loop cycle
     adds to the count of short catch-ups (fix round 4,
@@ -2254,12 +2329,12 @@ async def _rerun_once(
 
 async def _apply_resync(
     db: Any, account_id: str, row: Any, *, purge: bool, reset_cursor: bool,
-) -> Any:
-    """The purge and the cursor reset of a resync, inside phase (a).
+) -> bool:
+    """The purge of a resync, inside phase (a), and whether its cursor reset
+    runs after the import (``_reset_cursor_after_import``, task 6952).
 
-    The caller passes the open block of phase (a), so both writes run under
-    the mailbox lock. Returns the cursor that the fetch uses: ``None`` after
-    a reset, else the stored one.
+    The caller passes the open block of phase (a), so the purge runs under
+    the mailbox lock. The cursor stays as it is here.
 
     After a pause longer than the window, the stored cursor stays, whatever
     the caller asks (WS-17 EM-T6i). The import of the resync reads the window
@@ -2272,20 +2347,11 @@ async def _apply_resync(
             text("DELETE FROM email_messages WHERE account_id = :id"),
             {"id": account_id},
         )
-    if reset_cursor and not import_window.long_pause(
-            _catch_up_watermark(row), import_window.sync_floor(
-                since=None, import_since=None,
-                max_days=window_policy.window_max_days(row))):
-        await db.execute(
-            text(
-                """UPDATE email_accounts
-                   SET last_history_id = NULL, updated_at = now()
-                   WHERE id = :id"""
-            ),
-            {"id": account_id},
-        )
-        return None
-    return row.last_history_id
+    return bool(reset_cursor and row.last_history_id
+                and not import_window.long_pause(
+                    _catch_up_watermark(row), import_window.sync_floor(
+                        since=None, import_since=None,
+                        max_days=window_policy.window_max_days(row))))
 
 
 async def _record_cycle_failure(
@@ -2336,10 +2402,11 @@ async def _sync_cycle(
     Call ``_sync_account``, never this, so one cycle runs for each mailbox at
     a time (EM-T4f part 2).
 
-    ``purge`` deletes the local messages of the account, and
-    ``reset_cursor`` clears ``last_history_id``, but not after a long pause
-    (``_apply_resync``). Both run in phase (a), after the row read, so the
-    resync applies them under the mailbox lock.
+    ``purge`` deletes the local messages of the account, in phase (a), after
+    the row read. ``reset_cursor`` replaces ``last_history_id`` when the import
+    of phase (b) read everything (``_reset_cursor_after_import``), but not
+    after a long pause (``_apply_resync``). A cycle with no import resets
+    nothing. Both run under the mailbox lock.
 
     This is the same logic as POST /email/sync but usable from background tasks.
 
@@ -2435,10 +2502,11 @@ async def _sync_cycle(
                 if not row:
                     return dict(ACCOUNT_GONE)
 
-            # The resync (EM-T4f fix round 2): the purge and the cursor reset
-            # run here, under the mailbox lock, so a tick that ran before it
-            # cannot write the old cursor back.
-            history_id = await _apply_resync(
+            # The resync (EM-T4f fix round 2): the purge runs here, and the
+            # cursor reset after the import, both under the mailbox lock. So
+            # a tick that ran before it cannot write the old cursor back.
+            history_id = row.last_history_id
+            resets = await _apply_resync(
                 db, account_id, row,
                 purge=purge, reset_cursor=reset_cursor)
 
@@ -2510,6 +2578,11 @@ async def _sync_cycle(
         # window keeps 180 days. The IMAP import reads the same value.
         max_days = window_policy.window_max_days(row)
         provider.window_max_days = max_days
+        # Outlook only (task 6952): a folder that never answers does not stop
+        # the import for good.
+        provider.take_short_folder_list = (
+            _folder_list_misses.get(_lock_key(account_id), 0)
+            >= CATCH_UP_MAX_MISSES)
         floor = import_window.sync_floor(
             since=since, import_since=getattr(row, "import_since", None),
             max_days=max_days)
@@ -2554,8 +2627,10 @@ async def _sync_cycle(
             # With no cursor, the seed comes BEFORE the import, so the sweep
             # below reads each change made during the import (EM-G4b E-B3).
             # The history run (HIST-2) has a cursor, so its seed is a no-op.
-            history_id = await _seed_and_store(
-                org, account_id, provider, history_id)
+            # A Resync takes its seed here too, but it stores it only after
+            # the import (task 6952). A failed seed keeps the stored cursor.
+            history_id, resets, fresh = await _seed_for_import(
+                org, account_id, provider, history_id, resets=resets)
             # A failed import does not raise. Phase (d) records its error,
             # and the next cycle resumes it (fix round 2). The storage limit
             # stops it after a batch (EM-T6c item 5). A history run reads one
@@ -2564,6 +2639,10 @@ async def _sync_cycle(
                 await _import_in_batches(
                     org, account_id, provider, row, floor=import_floor,
                     progress=first_import, history=history_run))
+            history_id = await _reset_cursor_after_import(
+                org, account_id, provider, history_id, fresh, resets=resets,
+                complete=(import_error is None and import_stop is None
+                          and not stopped_at_limit))
 
         # The recurring sweep runs in every call, after an import too, and
         # after a failed import, so new mail always syncs (owner answer Q2,
@@ -2592,6 +2671,10 @@ async def _sync_cycle(
         import_error, resume_soon = _early_stop(
             account_id, sync_result, history_id, imported=imported,
             import_error=import_error, import_stop=import_stop)
+        # A cycle that resumes after a minute does not count, so the count
+        # needs the back-off of six real cycles.
+        _count_missing_folders(
+            account_id, sync_result, counts=from_loop and not resume_soon)
         # Fix rounds 3 and 4: whether phase (d) keeps the watermark, the note
         # of a short catch-up, and whether the loop backs off. Only a loop
         # cycle counts toward the abandon (``_watermark_outcome``).

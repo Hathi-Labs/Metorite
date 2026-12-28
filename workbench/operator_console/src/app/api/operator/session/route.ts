@@ -123,6 +123,10 @@ async function interimSignIn(
   }
   if (!ok) return json(401, { error: "invalid staff secret" });
 
+  // ⚠️ The gate reads the session cookie FIRST (`lib/route.ts`). So an old one
+  // beside a correct secret refused every page (OPC-ID-1, gap M15). A wrong
+  // secret returned above, so it clears nothing.
+  jar.delete(SESSION_COOKIE);
   jar.set(STAFF_COOKIE, (body.secret ?? "").trim(), COOKIE_OPTIONS);
   return json(200, { ok: true });
 }

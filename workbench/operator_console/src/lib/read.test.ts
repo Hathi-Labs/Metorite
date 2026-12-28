@@ -391,7 +391,7 @@ describe("a failed credential read under a working catalog", () => {
     expect(r.origin).toBe("live");
     expect(r.data.accountsKnown).toBe(false);
     expect(r.data.accounts).toEqual([]);
-    expect(r.note).toContain("UNVERIFIED");
+    expect(r.note).toContain("not proven");
   });
 
   it("a working credential read stays known and silent", async () => {

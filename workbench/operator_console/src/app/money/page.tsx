@@ -1,154 +1,200 @@
 import { redirect } from "next/navigation";
 
 import { ConsoleUnconfigured, listOrganizations, orgUsage, usageDaily } from "@/lib/console";
-import { fleetMoney } from "@/lib/fleet";
+import { dayBars, fleetFacts, fleetMoney, moneyHref, rowMarks, spikeWords } from "@/lib/fleet";
 import { partitionRoster, type OrgList, type OrgRow } from "@/lib/format";
+import { formatCr, formatInr, formatPct } from "@/lib/money";
+import { consoleQuery, rangeFrom } from "@/lib/range";
 import { readProviderSpend } from "@/lib/read";
 import { staffSession } from "@/lib/session";
-import type { OrgUsageRow, OrgUsageView, UsageDay } from "@/lib/usage";
-import { consoleQuery, rangeFrom } from "@/lib/range";
-import RangePicker from "../RangePicker";
-import Header from "../Header";
-import { Unconfigured } from "../Shell";
-import MoneyBoard from "./MoneyBoard";
-import VendorSpend from "./VendorSpend";
+import type { OrgUsageView, UsageDay } from "@/lib/usage";
+import { BarChart } from "../ui/BarChart";
+import { Bar, Card, Figures, Notice } from "../ui/Layout";
+import Page, { Unconfigured } from "../ui/Page";
+import { Period } from "../ui/Period";
+import { Toned } from "../ui/Status";
+import { Tabs } from "../ui/Tabs";
+import ByCustomer from "./ByCustomer";
+import ByVendor from "./ByVendor";
+import s from "./money.module.css";
 
 export const dynamic = "force-dynamic";
 
-// Money — WS-50 slice 4, decision D94. It replaces "AI usage" (/usage now
-// redirects here).
+// Money: do we earn? Four figures, one chart, and one table by customer or by
+// vendor (WS-50, `operator_console_money.md`). `lib/fleet.ts` holds each rule.
 //
-// ⚠️ **Read HERE, server-side, with the caller's own token.** A shared token
-// reaches the Console as `breakglass`, which bypasses the role matrix and
-// logs a warning on every page view. These reads are cross-tenant, so they
-// never go to the browser as a replayable request.
+// ⚠️ **Read HERE, with the caller's own token.** A shared token passes the role
+// matrix, and these figures are of every customer. So they never go to the
+// browser as a request that somebody can send again.
 //
-// 🔴 **Four reads, and a failed one is SAID.** The roster gives seats and
-// status, the usage read gives credits, cost and draws, the daily series
-// draws the line, and the vendor read gives the bill by vendor. An empty table
-// over a failed read would say "no customer spent anything".
+// 🔴 **A read that fails is SAID.** An empty table over a failed read says "no
+// customer spent anything".
 
 const WINDOW_DAYS = 30;
 
-export default async function MoneyPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ range?: string; from?: string; to?: string }>;
-}) {
-  const session = await staffSession();
-  if (!session.configured) return <Unconfigured />;
-  if (!session.ok) redirect("/login");
-  // WS-50 slice 7: the period comes from the URL.
-  const range = rangeFrom(await searchParams, new Date());
-  const rangeQ = consoleQuery(range);
+type View = Partial<OrgUsageView> & {
+  silentSlugs?: string[];
+  unbilledOrgs?: number;
+  unbilledCallsTotal?: number;
+  unbilledTokensTotal?: number;
+};
 
-  const deps = { authToken: session.authToken };
-  let orgs: OrgRow[] = [];
-  let view: Partial<OrgUsageView> | null = null;
-  let silentSlugs: string[] = [];
-  let unbilled = { orgs: 0, calls: 0, tokens: 0 };
-  let days: UsageDay[] = [];
-  let spikes: string[] = [];
-  let seriesError: string | null = null;
-  let error: string | null = null;
+type Reads = { orgs: OrgRow[]; usage: View | null; days: UsageDay[]; spikes: string[]; seriesError: string | null; errors: string[] };
 
+async function readMoney(deps: { authToken?: string }, rangeQ: string): Promise<Reads> {
+  const out: Reads = { orgs: [], usage: null, days: [], spikes: [], seriesError: null, errors: [] };
   try {
     const [orgRes, usageRes, seriesRes] = await Promise.all([
       listOrganizations(deps),
       orgUsage(WINDOW_DAYS, deps, rangeQ),
       usageDaily(WINDOW_DAYS, undefined, deps, rangeQ),
     ]);
-    if (orgRes.status === 200) {
-      orgs = (JSON.parse(orgRes.body) as OrgList).organizations;
-    } else {
-      error = `The customer list did not load: the Console answered ${orgRes.status}.`;
-    }
-    if (usageRes.status === 200) {
-      const body = JSON.parse(usageRes.body) as Partial<OrgUsageView> & {
-        silentSlugs?: string[];
-        unbilledOrgs?: number;
-        unbilledCallsTotal?: number;
-        unbilledTokensTotal?: number;
-      };
-      view = body;
-      silentSlugs = body.silentSlugs ?? [];
-      unbilled = {
-        orgs: body.unbilledOrgs ?? 0,
-        calls: body.unbilledCallsTotal ?? 0,
-        tokens: body.unbilledTokensTotal ?? 0,
-      };
-    } else {
-      error = `The usage figures did not load: the Console answered ${usageRes.status}.`;
-    }
+    if (orgRes.status === 200) out.orgs = (JSON.parse(orgRes.body) as OrgList).organizations;
+    else out.errors.push(`No customer list: the Console answered ${orgRes.status}.`);
+    if (usageRes.status === 200) out.usage = JSON.parse(usageRes.body) as View;
+    else out.errors.push(`No usage figures: the Console answered ${usageRes.status}.`);
     if (seriesRes.status === 200) {
       const series = JSON.parse(seriesRes.body) as { days?: UsageDay[]; spikes?: string[] };
-      days = series.days ?? [];
-      spikes = series.spikes ?? [];
+      out.days = series.days ?? [];
+      out.spikes = series.spikes ?? [];
     } else {
-      seriesError = `The daily chart did not load: the Console answered ${seriesRes.status}.`;
+      out.seriesError = `No daily chart: the Console answered ${seriesRes.status}.`;
     }
   } catch (e) {
-    if (e instanceof ConsoleUnconfigured) {
-      error = "The Customer Console is not configured on this deployment.";
-    } else {
-      throw e;
-    }
+    if (!(e instanceof ConsoleUnconfigured)) throw e;
+    out.errors.push("The Customer Console is not configured on this deployment.");
   }
+  return out;
+}
 
-  const spend = await readProviderSpend(deps, rangeQ);
+export default async function MoneyPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ range?: string; from?: string; to?: string; by?: string | string[] }>;
+}) {
+  const session = await staffSession();
+  if (!session.configured) return <Unconfigured />;
+  if (!session.ok) redirect("/login");
+
+  const params = await searchParams;
+  const byVendor = params.by === "vendor";
+  const range = rangeFrom(params, new Date());
+  const rangeQ = consoleQuery(range);
+  const deps = { authToken: session.authToken };
+
+  // The vendor bill is its own read, so it still shows when the others fail.
+  const [spend, { orgs, usage, days, spikes, seriesError, errors }] = await Promise.all([
+    byVendor ? readProviderSpend(deps, rangeQ) : null,
+    readMoney(deps, rangeQ),
+  ]);
+  const ok = errors.length === 0;
+
   // 🔴 A Console before the range read ignores `from`, answers the last 30
-  // days, and sends no `rangeFrom`. Say so rather than label 30 days as the
-  // chosen period.
-  const rangeIgnored = range.from !== null && view !== null && !("rangeFrom" in view);
-  // 🔴 Deleted customers stay OUT of the totals, the same as on the
-  // customer list, so the two pages quote one profit (review, slice 4).
-  // Their rows are computed apart and shown only on request.
+  // days, and sends no `rangeFrom`. Never label 30 days as another period.
+  const rangeIgnored = range.from !== null && usage !== null && !("rangeFrom" in usage);
+
+  // 🔴 Deleted customers stay OUT of the totals, the same as on the customer
+  // list, so the two pages quote one profit.
   const { roster, purged } = partitionRoster(orgs);
   const now = new Date();
-  const fleet = fleetMoney(roster, view, now);
-  const purgedRows = fleetMoney(purged, view, now).rows;
-  const usageRows: OrgUsageRow[] = view?.rows ?? [];
+  const fleet = fleetMoney(roster, usage, now);
+  const { totals, price } = fleet;
+  const silent = new Set(usage?.silentSlugs ?? []);
+  const bySlug = new Map((usage?.rows ?? []).map((r) => [r.slug, r]));
+  const marks = Object.fromEntries(roster.map((o) => [o.slug, rowMarks(bySlug.get(o.slug), silent.has(o.slug))]));
+  const quiet = Object.values(marks).filter((m) => m.some((f) => f.key === "silent")).length;
+  const unbilled = {
+    orgs: usage?.unbilledOrgs ?? 0,
+    calls: usage?.unbilledCallsTotal ?? 0,
+    tokens: usage?.unbilledTokensTotal ?? 0,
+  };
+  const facts = fleetFacts(fleet, unbilled, quiet);
+  const unusual = spikeWords(spikes);
 
   return (
-    <>
-      <Header />
-      <main className="wrap">
-        <div className="pagehead">
-          <div>
-            <h1>Money</h1>
-            <p className="muted">
-              What each customer paid us, what their AI cost us, and the profit,
-              in rupees. Choose the period below.
-            </p>
-          </div>
-        </div>
-        <RangePicker path="/money" range={range} />
-        {rangeIgnored && (
-          <div className="banner">
-            <strong>This Console build cannot answer a date range yet,</strong> so the
-            figures below are the last 30 days. The range works after the next
-            Console deploy.
-          </div>
-        )}
-        {error ? (
-          <div className="banner danger">{error}</div>
-        ) : (
-          <MoneyBoard
-            periodLabel={rangeIgnored ? "last 30 days" : range.label}
-            fleet={fleet}
-            purgedRows={purgedRows}
-            usageRows={usageRows}
-            days={days}
-            spikes={spikes}
-            seriesError={seriesError}
-            silentSlugs={silentSlugs}
-            unbilled={unbilled}
+    <Page title="Money" origin={spend?.origin ?? "live"} note={spend?.origin === "error" ? spend.note : undefined}>
+      <Bar>
+        <Period path="/money" range={range} keep={byVendor ? { by: "vendor" } : {}} />
+      </Bar>
+      {rangeIgnored && <Notice>This Console ignored the period. These are the last 30 days.</Notice>}
+      {errors.map((e) => (
+        <Notice key={e} tone="danger">
+          {e}
+        </Notice>
+      ))}
+      {ok && !price && (
+        <Notice>
+          {fleet.priceReported ? (
+            <>
+              No credit price, so no rupee figures. <a className={s.link} href="/ai">Set it in AI</a>.
+            </>
+          ) : (
+            "This Console sends no credit price yet, so no rupee figures."
+          )}
+        </Notice>
+      )}
+      {ok && (
+        <Card>
+          <Figures
+            items={[
+              {
+                label: "Profit",
+                value: formatInr(totals.profit),
+                tone: (totals.profit ?? 0) < 0 ? "danger" : null,
+                tip: "We charged minus AI cost",
+              },
+              { label: "We charged", value: formatInr(totals.charged), tip: "Seats and bought credits used" },
+              {
+                label: "AI cost",
+                value: formatInr(totals.aiCost),
+                tip: `What the AI vendors billed us${price ? ` at ₹${price.inrPerUsd} per $` : ""}`,
+              },
+              {
+                label: "Margin",
+                value: formatPct(totals.margin),
+                tip: totals.aiMargin === null ? "Profit as a share of We charged" : `AI alone: ${formatPct(totals.aiMargin)}`,
+              },
+            ]}
           />
+          {facts.length > 0 && (
+            <div className={s.facts}>
+              {facts.map((f) => (
+                <span key={f.key} data-tip={f.tip}>
+                  <Toned tone={f.tone}>{f.text}</Toned>
+                </span>
+              ))}
+            </div>
+          )}
+          <h2 className={s.series}>
+            Credits per day
+            {unusual && (
+              <span data-tip="Over 5 times the days before">
+                <Toned tone="warn">{unusual}</Toned>
+              </span>
+            )}
+          </h2>
+          {seriesError ? (
+            <Toned tone="warn">{seriesError}</Toned>
+          ) : (
+            <BarChart name="Credits per day" bars={dayBars(days, spikes)} format={formatCr} />
+          )}
+        </Card>
+      )}
+      <div className={s.tables}>
+        <Tabs
+          label="Money by"
+          current={moneyHref(range, byVendor ? "vendor" : "customer")}
+          tabs={[
+            { href: moneyHref(range, "customer"), label: "Customers" },
+            { href: moneyHref(range, "vendor"), label: "Vendors" },
+          ]}
+        />
+        {/* A read that failed draws no table: the banner above says why. */}
+        {spend && (spend.origin === "live" || spend.origin === "sample") && <ByVendor spend={spend.data} />}
+        {!spend && ok && (
+          <ByCustomer rows={fleet.rows} deleted={fleetMoney(purged, usage, now).rows} marks={marks} price={price} now={now} />
         )}
-        {/* What the vendors billed US, by vendor. It moved here from the
-            Providers tab: it is a bill, and a bill belongs with the money. */}
-        <VendorSpend spend={spend.data} days={rangeIgnored ? WINDOW_DAYS : range.days} />
-      </main>
-    </>
+      </div>
+    </Page>
   );
 }
