@@ -221,6 +221,7 @@ def fb(bot, clone, monkeypatch):  # noqa: F811
     monkeypatch.setattr(egress, "get_tenant_redis", lambda: redis)
     monkeypatch.setattr(files, "_ONE_FILE", asyncio.Lock())
     monkeypatch.setattr(files, "_LINES", {})
+    monkeypatch.setattr(files, "_KEEPS", {})
     monkeypatch.setattr(inbound, "_UNREAD_SENT", {})
     email, phone = _email(), _phone()
     _seed_member(p.admin_engine, org=p.org_a, email=email)
@@ -606,6 +607,140 @@ async def test_6_a_slow_store_leaves_one_file_and_one_answer(fb) -> None:
     assert _rows(fb)[0].media["path"] and len(fb.meta.fetched) == 1
 
 
+async def test_6_the_lock_holds_the_bytes_of_one_file_also_in_the_store(fb) -> None:
+    from gateway.routes import workspace
+
+    other, phone = _email("b"), _phone()
+    _seed_member(fb.p.admin_engine, org=fb.p.org_b, email=other)
+    _seed_link(fb.p.admin_engine, org=fb.p.org_b, email=other, phone=phone)
+    inside, most, real = [0], [0], workspace.store_chat_upload
+
+    async def _comes() -> None:
+        inside[0] += 1
+        most[0] = max(most[0], inside[0])
+
+    async def _slow(*a: Any, **kw: Any) -> Any:
+        await asyncio.sleep(0.3)
+        kept = await real(*a, **kw)
+        inside[0] -= 1
+        return kept
+
+    fb.meta.during = _comes
+    fb.patch.setattr(workspace, "store_chat_upload", _slow)
+    await _send(fb, _file(fb.phone, fb.meta.add(_JPEG), caption="Mine"),
+                _file(phone, fb.meta.add(_JPEG), caption="Theirs"), together=True)
+    assert most == [1] and fb.meta.sent == [_ANSWER, _ANSWER]
+
+
+def _late_store(fb, *, end: asyncio.Event) -> list[int]:
+    """The store of org A waits for *end*. Org B stores at once."""
+    from gateway.routes import workspace
+
+    fb.patch.setattr(files, "KEEP_LIMIT_S", 0.3)
+    real, started = workspace.store_chat_upload, []
+
+    async def _store(*a: Any, **kw: Any) -> Any:
+        if kw["organization_id"] == fb.p.org_a:
+            started.append(1)
+            await end.wait()
+        return await real(*a, **kw)
+
+    fb.patch.setattr(workspace, "store_chat_upload", _store)
+    return started
+
+
+async def test_6_a_store_that_never_returns_blocks_no_other_org(fb) -> None:
+    other, phone = _email("b"), _phone()
+    _seed_member(fb.p.admin_engine, org=fb.p.org_b, email=other)
+    _seed_link(fb.p.admin_engine, org=fb.p.org_b, email=other, phone=phone)
+    started = _late_store(fb, end=asyncio.Event())
+    await _send(fb, _file(fb.phone, fb.meta.add(_JPEG), caption="Mine"))
+    assert not files._ONE_FILE.locked() and fb.meta.sent == []
+    await _send(fb, _file(phone, fb.meta.add(_JPEG), caption="Theirs"))
+    assert fb.meta.sent == [_ANSWER] and _rows(fb, phone)[0].state == "replied"
+    # Each later try waits for the one store that hangs. The third one ends it.
+    row_id = str(_rows(fb)[0].id)
+    for _ in range(2):
+        _age(fb.bot, row_id, updated="10 minutes")
+        await _in_scope(fb.bot, fb.bot.bot_run.sweep_once)
+    assert started == [1] and len(files._KEEPS) == 1
+    assert _rows(fb)[0].state == "failed" and fb.meta.sent == [_ANSWER, _FAILED]
+    for task in list(files._KEEPS.values()):
+        task.cancel()
+
+
+@pytest.mark.parametrize("ends", ["before_the_retry", "during_the_retry"])
+async def test_6_a_store_that_ends_late_gives_one_file_and_one_answer(fb, ends) -> None:
+    end = asyncio.Event()
+    started = _late_store(fb, end=end)
+
+    async def _go() -> None:
+        links = await inbound._active_links_for_phone(fb.phone)
+        req = await fb.bot.bot_run.record_inbound(
+            links, fb.phone, f"wamid.{uuid.uuid4().hex}", "What is this?",
+            media={"id": fb.meta.add(_JPEG), "kind": "image", "mime": "image/jpeg",
+                   "name": "photo-late.jpg", "caption": True})
+        await fb.bot.bot_run.run_message(req)
+        (task,) = files._KEEPS.values()
+        assert _rows(fb)[0].state == "received" and fb.meta.sent == []
+        if ends == "before_the_retry":
+            before = _rows(fb)[0].updated_at
+            end.set()
+            await asyncio.wait({task}, timeout=5)
+            (row,) = _rows(fb)
+            # The path is there, and the sweep comes no later for it.
+            assert row.state == "received" and row.media["path"] and row.updated_at == before
+        else:
+            asyncio.get_running_loop().call_later(0.1, end.set)
+        await fb.bot.bot_run.run_message(req)
+
+    await _in_scope(fb.bot, _go)
+    assert started == [1] and len(fb.meta.fetched) == 1 and files._KEEPS == {}
+    assert len(_on_disk(fb)) == 1 and fb.meta.sent == [_ANSWER]
+    assert _rows(fb)[0].state == "replied"
+
+
+async def test_6_a_store_that_ends_after_the_row_shows_the_file_in_the_next_turn(fb) -> None:
+    end = asyncio.Event()
+    _late_store(fb, end=end)
+
+    async def _go() -> None:
+        links = await inbound._active_links_for_phone(fb.phone)
+        req = await fb.bot.bot_run.record_inbound(
+            links, fb.phone, f"wamid.{uuid.uuid4().hex}", "What is this?",
+            media={"id": fb.meta.add(_JPEG), "kind": "image", "mime": "image/jpeg",
+                   "name": "photo-late.jpg", "caption": True})
+        for _ in range(3):
+            await fb.bot.bot_run.run_message(req)
+        assert _rows(fb)[0].state == "failed" and fb.meta.sent == [_FAILED]
+        (task,) = files._KEEPS.values()
+        end.set()
+        await asyncio.wait({task}, timeout=5)
+
+    await _in_scope(fb.bot, _go)
+    (row,) = _rows(fb)
+    assert row.state == "failed" and row.media["path"] and "id" not in row.media
+    await _send(fb, _change(fb.phone, "And now?"))
+    assert fb.meta.sent == [_FAILED, _ANSWER] and len(_on_disk(fb)) == 1
+    assert "photo-late.jpg" in fb.model.calls[-1]["payload"]["messages"][0]["content"]
+
+
+async def test_6_a_late_store_that_fails_logs_its_class_only(fb) -> None:
+    with structlog.testing.capture_logs() as logs:
+        fb.patch.setattr(files, "_log", structlog.get_logger("t"))
+
+        async def _dies() -> Any:
+            raise RuntimeError("insert failed for secretname.pdf")
+
+        task = asyncio.create_task(_dies())
+        files._KEEPS["m1"] = task
+        await asyncio.wait({task})
+        files._store_ended("m1", task)
+    assert files._KEEPS == {}
+    assert [x["error_type"] for x in logs] == ["RuntimeError"]
+    assert "secretname" not in json.dumps(logs)
+
+
 @pytest.mark.parametrize("where", ["chat_state", "_keep_path"])
 async def test_6_a_refused_database_is_no_fault_of_meta(fb, where) -> None:
     mod = fb.bot.bot_run if where == "chat_state" else files
@@ -962,7 +1097,7 @@ async def test_10_a_database_error_that_holds_the_path_logs_its_class_only(
 ) -> None:
     """SQLAlchemy writes the parameters of a failed statement in its text."""
     fb.patch.setattr(files, "_KEEP_SQL", files._KEEP_SQL.replace(
-        "RETURNING id", "RETURNING no_such_column"))
+        "RETURNING state", "RETURNING no_such_column"))
     caplog.set_level("DEBUG")
     with structlog.testing.capture_logs() as logs:
         for mod in (fb.bot.bot_run, files, inbound):
@@ -1052,6 +1187,30 @@ async def test_12_an_old_tab_that_saves_the_turn_with_no_note_loses_no_file(fb) 
     assert "777" not in fb.meta.resolved
 
 
+async def test_12_the_note_goes_only_on_the_members_own_human_turn(fb) -> None:
+    from gateway.routes.chat import append_member_note
+
+    await _send(fb, _change(fb.phone, "Say something new"))
+    sid = _sid(fb)
+    turns = {"mine": ("human", fb.email), "theirs": ("human", "peer@wac3.test"),
+             "agents": ("agent", fb.email)}
+    with fb.p.admin_engine.begin() as c:
+        for mid, (kind, author) in turns.items():
+            c.execute(text(
+                "INSERT INTO chat_message (id, session_id, role, content, timestamp_ms, "
+                "author_kind, author_email, organization_id) VALUES (:i, :s, 'user', 'Hi', 1, "
+                ":k, :a, CAST(:o AS uuid))"),
+                {"i": mid, "s": sid, "k": kind, "a": author, "o": fb.p.org_a})
+    did = {mid: await asyncio.to_thread(
+        append_member_note, sid, mid, "NOTE", member=fb.email,
+        organization_id=fb.p.org_a) for mid in (*turns, "no-such-turn")}
+    assert did == {"mine": True, "theirs": False, "agents": False, "no-such-turn": False}
+    said = dict(tuple(r) for r in _admin_rows(
+        fb.bot, "SELECT id, content FROM chat_message WHERE session_id = :s "
+        "AND id IN ('mine', 'theirs', 'agents', 'no-such-turn')", s=sid))
+    assert said == {"mine": "Hi\n\nNOTE", "theirs": "Hi", "agents": "Hi"}
+
+
 async def test_13_a_thread_with_another_agent_still_gives_the_file(fb) -> None:
     await _send(fb, _change(fb.phone, "Say something new"))
     with fb.p.admin_engine.begin() as c:
@@ -1104,6 +1263,28 @@ async def test_15_a_chat_deleted_during_the_store_leaves_no_file_and_no_media(fb
     assert _on_disk(fb) == [] and fb.meta.sent == []
     assert _admin_rows(fb.bot, "SELECT path FROM agent_blob WHERE path LIKE :p",
                        p=f"inputs/{thread_slug(sid)}/%") == []
+
+
+async def test_15_a_chat_row_that_goes_by_another_door_gets_no_path(fb) -> None:
+    """A delete that is not the one of the chat clears the chat id of the row, and
+    leaves ``media``. The path then has no chat to belong to."""
+    from gateway.routes import workspace
+
+    await _send(fb, _change(fb.phone, "Say something new"))
+    fb.meta.sent.clear()
+    sid, real = _sid(fb), workspace.store_chat_upload
+
+    async def _store_then_gone(*a: Any, **kw: Any) -> Any:
+        kept = await real(*a, **kw)
+        with fb.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM chat_session WHERE id = :s"), {"s": sid})
+        return kept
+
+    fb.patch.setattr(workspace, "store_chat_upload", _store_then_gone)
+    await _send(fb, _file(fb.phone, fb.meta.add(_JPEG), caption="What is this?"))
+    row = _rows(fb)[-1]
+    assert (row.state, row.error_code, row.media) == ("refused", "deleted", None)
+    assert _on_disk(fb) == [] and fb.meta.sent == []
 
 
 async def test_15_with_the_registry_on_a_late_file_goes_to_the_library(fb) -> None:

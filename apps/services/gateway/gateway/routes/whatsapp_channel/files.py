@@ -54,10 +54,11 @@ NO_CAPTION = {"image": "Photo", "document": "File"}
 MAX_BYTES = {"image": 5 * 1024 * 1024, "document": 25 * 1024 * 1024}
 #: The wait for :data:`_ONE_FILE`, longer than one slow fetch of another member.
 LOCK_WAIT_S = 120.0
-#: The two calls to Meta, with the second try. The mark, the store and the path
-#: come after it. 120 + 90 = 210 s, so 90 s of ``bot_run.STALE_S`` (300 s) are
-#: left for them, and the write of the path starts the stale time again.
+#: The two calls to Meta, with the second try.
 FETCH_LIMIT_S = 90.0
+#: The wait for the mark, the store and the path (:func:`_keep`). It never cancels
+#: them. 120 + 90 + 60 = 270 s, under ``bot_run.STALE_S`` (300 s).
+KEEP_LIMIT_S = 60.0
 FETCH_TRIES = 2
 #: The same plain line goes to one phone at most once in this time.
 LINE_QUIET_S = 60
@@ -199,14 +200,16 @@ SELECT wamid, media FROM whatsapp_bot_messages
 """
 
 #: The path takes the place of the media id and the hash. A chat that a delete
-#: took has no ``chat_session_id`` any more, so the write then finds no row.
+#: took has no ``chat_session_id`` any more, so the write then finds no row. A late
+#: store (:data:`_KEEPS`) writes the path in any state: the file is there, so a
+#: retry or the next turn finds it. Only a row that runs starts its stale time again.
 _KEEP_SQL = """
 UPDATE whatsapp_bot_messages
    SET media = (media - 'id' - 'sha256') || jsonb_build_object('path', CAST(:path AS text)),
-       updated_at = now()
- WHERE id = CAST(:id AS uuid) AND state = 'running'
+       updated_at = CASE WHEN state = 'running' THEN now() ELSE updated_at END
+ WHERE id = CAST(:id AS uuid)
    AND chat_session_id IS NOT NULL AND media IS NOT NULL
-RETURNING id
+RETURNING state
 """
 
 
@@ -225,11 +228,13 @@ async def thread_media(req: RunRequest) -> dict[str, dict[str, Any]]:
         for r in rows}
 
 
-async def _keep_path(message_id: str, path: str) -> bool:
+async def _keep_path(message_id: str, path: str) -> str | None:
+    """Write the path. Returns the state of the row, or None: the chat is gone."""
     async with tenant_session() as db:
-        return (await db.execute(
+        row = (await db.execute(
             text(_KEEP_SQL), {"id": message_id, "path": path},
-        )).first() is not None
+        )).first()
+    return str(row[0]) if row is not None else None
 
 
 # ── After the 200: the fetch ────────────────────────────────────────────────
@@ -256,8 +261,8 @@ _NOT_FETCHED = Brought(line=REPLY_NOT_FETCHED, failed="media_fetch")
 
 
 class FileBusy(RuntimeError):
-    """Other files held :data:`_ONE_FILE` for :data:`LOCK_WAIT_S`. The member
-    hears nothing yet. ``bot_run._after_failure`` gives the row back with its
+    """Other files held :data:`_ONE_FILE` for :data:`LOCK_WAIT_S`, or the store
+    took longer than :data:`KEEP_LIMIT_S`. The member hears nothing yet. ``bot_run._after_failure`` gives the row back with its
     media id and with its try counted, so after ``MAX_TRIES`` it ends."""
 
 
@@ -268,6 +273,10 @@ class _Fault(Exception):
 #: One file in the memory of the gateway, over all members. In-process, like the
 #: locks of ``bot_run``.
 _ONE_FILE = asyncio.Lock()
+#: The live stores by message id. A store that is late goes on after its run let
+#: go of the lock. A second try of the message waits for it and starts no other,
+#: so one message has one store and one file.
+_KEEPS: dict[str, asyncio.Task[Brought]] = {}
 
 
 def refusal(media: dict[str, Any], org: str) -> str | None:
@@ -303,9 +312,13 @@ async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
     """
     path = media.get("path")
     if path:
-        if not await _mark(req):
-            raise RuntimeError("the chat was not marked")
+        async with asyncio.timeout(KEEP_LIMIT_S):
+            if not await _mark(req):
+                raise RuntimeError("the chat was not marked")
         return Brought(path=str(path))
+    late = _KEEPS.get(req.message_id)
+    if late is not None:
+        return await _wait_for_the_store(req, late)
     line = refusal(media, req.organization_id)
     if line is not None:
         _log.info("whatsapp_channel.file.refused", message_id=req.message_id)
@@ -317,9 +330,32 @@ async def bring(req: RunRequest, media: dict[str, Any]) -> Brought:
         raise FileBusy("another file holds the lock") from None
     try:
         got = await _fetch_tries(req, media)
-        return got if isinstance(got, Brought) else await _keep(req, media, got)
+        if isinstance(got, Brought):
+            return got
+        store = asyncio.create_task(_keep(req, media, got))
+        _KEEPS[req.message_id] = store
+        store.add_done_callback(lambda task: _store_ended(req.message_id, task))
+        return await _wait_for_the_store(req, store)
     finally:
         _ONE_FILE.release()
+
+
+async def _wait_for_the_store(req: RunRequest, store: asyncio.Task[Brought]) -> Brought:
+    """What *store* did. Past :data:`KEEP_LIMIT_S` it goes on alone, and this raises
+    :class:`FileBusy`, so a store that hangs never holds the files of others."""
+    done, _live = await asyncio.wait({store}, timeout=KEEP_LIMIT_S)
+    if not done:
+        _log.warning("whatsapp_channel.file.store_late", message_id=req.message_id)
+        raise FileBusy("the store is late")
+    return store.result()
+
+
+def _store_ended(message_id: str, store: asyncio.Task[Brought]) -> None:
+    _KEEPS.pop(message_id, None)
+    if not store.cancelled() and (exc := store.exception()) is not None:
+        # The class only: the text of a database error can hold the path.
+        _log.warning("whatsapp_channel.file.store_failed", message_id=message_id,
+                     error_type=type(exc).__name__)
 
 
 async def _fetch_tries(req: RunRequest, media: dict[str, Any]) -> bytes | Brought:
@@ -372,8 +408,9 @@ async def _fetch(media: dict[str, Any]) -> bytes | Brought:
 
 
 async def _keep(req: RunRequest, media: dict[str, Any], data: bytes) -> Brought:
-    """The mark, the store and the path. No time limit cancels it, so no file
-    stays while the member reads that it did not come. A database fault raises."""
+    """The mark, the store and the path, in a task of its own. No time limit
+    cancels it, so no file stays while the member reads that it did not come. It
+    can end after its run (:data:`_KEEPS`). A database fault raises."""
     from gateway.routes import workspace as ws
     from gateway.routes.whatsapp_channel import bot_run
 
@@ -400,7 +437,8 @@ async def _keep(req: RunRequest, media: dict[str, Any], data: bytes) -> Brought:
         if exc.reason == "too_large":
             return Brought(line=REPLY_TOO_LARGE)
         return _no_file(req, exc.reason)
-    if not await _keep_path(req.message_id, kept.path):
+    state = await _keep_path(req.message_id, kept.path)
+    if state is None:
         if await bot_run.chat_state(req.chat_session_id) != "gone":
             return Brought(stop="lost")
         await ws.purge_thread_files(req.chat_session_id, req.organization_id,
@@ -408,7 +446,7 @@ async def _keep(req: RunRequest, media: dict[str, Any], data: bytes) -> Brought:
         return Brought(stop="gone")
     _log.info("whatsapp_channel.file.kept", message_id=req.message_id,
               organization_id=req.organization_id, size=kept.size, kind=media["kind"])
-    return Brought(path=kept.path)
+    return Brought(path=kept.path) if state == "running" else Brought(stop="lost")
 
 
 def _no_file(req: RunRequest, code: str) -> Brought:

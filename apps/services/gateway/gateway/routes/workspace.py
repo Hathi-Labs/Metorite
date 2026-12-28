@@ -929,17 +929,13 @@ def _safe_write(root: Path, rel: str, data: bytes) -> None:
         raise HTTPException(status_code=400, detail="That path is not a plain file.") from exc
 
 
-def _safe_upload(
-    root: Path, folder: str, name: str, data: bytes, *, reuse_same: bool = False,
-) -> str:
+def _safe_upload(root: Path, folder: str, name: str, data: bytes) -> str:
     """Write an upload under *folder* with a free name. Returns its rel path.
 
     The exclusive create picks the name in the same call that writes, so two
-    uploads of one name never overwrite each other. *reuse_same* returns a taken
-    name that holds the same bytes, and writes nothing.
+    uploads of one name never overwrite each other.
     """
     from acb_skills import safe_open
-    from acb_skills.write_artifact import _holds_same
 
     stem, ext = Path(name).stem, Path(name).suffix
     candidate, counter = name, 1
@@ -949,12 +945,33 @@ def _safe_upload(
             safe_open.write_bytes(root, rel, data, exclusive=True)
             return rel
         except FileExistsError:
-            if reuse_same and _holds_same(root, rel, data):
-                return rel
             candidate = f"{stem} ({counter}){ext}"
             counter += 1
         except safe_open.UnsafePath as exc:
             raise HTTPException(status_code=400, detail="That folder is not a plain dir.") from exc
+
+
+def _publish_upload(root: Path, folder: str, name: str, data: bytes) -> str:
+    """:func:`_safe_upload` for a caller that can try again (FILES-5a).
+
+    A name of the row ``name``, ``name (1)``, ... that holds the same bytes is the
+    same save, so it is kept, as in ``chat_inputs._publish``, but with no last
+    name. The file comes through ``safe_open.publish_stream``: a crash leaves no
+    partial file.
+    """
+    from acb_skills import safe_open
+    from acb_skills.write_artifact import _holds_same
+
+    stem, ext = Path(name).stem, Path(name).suffix
+    counter = 0
+    while True:
+        rel = f"{folder}/{name if counter == 0 else f'{stem} ({counter}){ext}'}"
+        if safe_open.stat_file(root, rel) is None:
+            with contextlib.suppress(FileExistsError):  # taken since: compare it
+                return safe_open.publish_stream(root, [rel], lambda out: out.write(data))
+        if _holds_same(root, rel, data):
+            return rel
+        counter += 1
 
 
 # ---------------------------------------------------------------------------
@@ -2398,12 +2415,11 @@ async def store_chat_upload(
     the tenant and the owner come from the caller's server-side identity.
 
     *reuse_same* keeps a file of the same name with the same bytes, so a second
-    try of the bot adds none (``chat_inputs._publish``). The route never sets it.
+    try of the bot adds none (:func:`_publish_upload`). The route never sets it.
     It raises :class:`UploadRefused`, and never an HTTP error.
     """
     from acb_skills import safe_open
     from acb_skills.attachment_text import AttachmentRefused, check_legacy_office
-    from acb_skills.chat_inputs import _publish
 
     folder = _upload_folder(workspace, session_id, organization_id)
     safe_name, ext = _upload_name(name)
@@ -2418,12 +2434,8 @@ async def store_chat_upload(
 
     try:
         if reuse_same:
-            try:
-                rel_path = await asyncio.to_thread(
-                    _publish, workspace, f"{folder}/{safe_name}", data)
-            except FileExistsError:  # `_publish` tries 100 names
-                rel_path = await asyncio.to_thread(
-                    _safe_upload, workspace, folder, safe_name, data, reuse_same=True)
+            rel_path = await asyncio.to_thread(
+                _publish_upload, workspace, folder, safe_name, data)
         else:
             # Avoid overwrites: append (1), (2), etc. WS-43d (§7.5 rule B): the
             # name is taken and written in one exclusive create, with no link.

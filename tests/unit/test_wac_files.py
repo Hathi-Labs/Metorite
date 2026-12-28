@@ -58,9 +58,8 @@ def test_the_document_cap_is_the_cap_of_a_web_upload() -> None:
     from gateway.routes.workspace import _MAX_UPLOAD_BYTES
 
     assert files.MAX_BYTES == {"image": 5 * 1024 * 1024, "document": _MAX_UPLOAD_BYTES}
-    # The stale time of a row must outlast the wait and the fetch, with a minute
-    # for the store.
-    assert files.LOCK_WAIT_S + files.FETCH_LIMIT_S + 60 < bot_run.STALE_S
+    # The stale time of a row must outlast the wait, the fetch and the store.
+    assert files.LOCK_WAIT_S + files.FETCH_LIMIT_S + files.KEEP_LIMIT_S < bot_run.STALE_S
     # One slow fetch of another member must not end the wait.
     assert files.LOCK_WAIT_S > files.FETCH_LIMIT_S
 
@@ -110,6 +109,30 @@ def test_a_file_with_no_name_gets_its_own_name_and_a_retry_the_same_one() -> Non
             caption=False)["name"]
 
     assert _name("wamid.a") == _name("wamid.a") != _name("wamid.b")
+
+
+def test_a_crash_in_the_write_leaves_no_partial_file(monkeypatch, tmp_path) -> None:
+    """Also past 100 names. The first link dies, and the second try is whole."""
+    from acb_skills import safe_open
+    from gateway.routes import workspace
+
+    folder = tmp_path / "inputs" / "t"
+    folder.mkdir(parents=True)
+    for n in range(100):
+        (folder / ("a.pdf" if n == 0 else f"a ({n}).pdf")).write_bytes(b"%d" % n)
+
+    def _dies(*_a: Any, **_kw: Any) -> None:
+        raise OSError("the power went")
+
+    with monkeypatch.context() as m:
+        m.setattr(safe_open.os, "link", _dies)
+        with pytest.raises(OSError, match="the power"):
+            workspace._publish_upload(tmp_path, "inputs/t", "a.pdf", b"whole")
+    assert not (folder / "a (100).pdf").exists() and len(list(folder.iterdir())) == 100
+    for _ in range(2):
+        got = workspace._publish_upload(tmp_path, "inputs/t", "a.pdf", b"whole")
+        assert got == "inputs/t/a (100).pdf"
+    assert (folder / "a (100).pdf").read_bytes() == b"whole"
 
 
 def test_the_rule_says_that_a_name_is_data_too() -> None:
