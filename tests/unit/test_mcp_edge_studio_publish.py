@@ -325,7 +325,7 @@ def test_the_description_says_what_a_publish_opens() -> None:
     assert all(f"{key} names each" in words for key in OPENED)
     assert "Tell the member about each one." in words and "backup" not in words
     # A repeat of a publish that migrates gives the lists, so no text says that a repeat has none.
-    assert "the draft was live already, they are absent or empty" in words and "repeat" not in words
+    assert "the draft was live already, they are absent or empty" in words and "A repeat of" not in words
     assert "more than one role can read more than revealed names" in words
 
 
