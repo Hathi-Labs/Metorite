@@ -220,13 +220,15 @@ def test_with_the_setting_off_the_new_routes_do_not_exist(client, monkeypatch, w
                 assert (here.content, here.headers) == (nowhere.content, nowhere.headers)
 
 
-#: Each route under ``/operators`` before OPC-PK-1b, in the order of the file.
+#: Each route under ``/operators`` that no slice of OPC-PK made, in the order of
+#: the file. The two of ``scope`` and ``named-usage`` came with task 7018.
 _OPERATOR_ROUTES = [
     ("POST", "/operators/session"), ("DELETE", "/operators/session"),
     ("GET", "/operators/session"), ("POST", "/operators/elevate"),
     ("GET", "/operators/elevate"), ("DELETE", "/operators/elevate"),
     ("GET", "/operators"), ("POST", "/operators"),
-    ("PATCH", "/operators/{operator_id}"), ("DELETE", "/operators/{operator_id}"),
+    ("PATCH", "/operators/{operator_id}"), ("PATCH", "/operators/{operator_id}/scope"),
+    ("PATCH", "/operators/{operator_id}/named-usage"), ("DELETE", "/operators/{operator_id}"),
 ]
 
 
