@@ -412,6 +412,23 @@ async def test_one_person_who_presses_twice_at_once_joins_once(box) -> None:
     assert box.doors == 1, "only the press that wrote the row calls the door"
 
 
+async def test_the_press_that_lost_never_calls_the_door(box) -> None:
+    """The other press wrote the row and still waits for its own door call."""
+    co = box.company()
+    who = co.person()
+    real = signin_join.joins_today
+
+    async def then_held(db: Any, org: str) -> int:
+        count = await real(db, org)
+        box.member(co, who, status="invited")
+        box.sql(co.org, "UPDATE app_user SET joined_by = 'domain' WHERE lower(email) = :e", e=who)
+        return count
+
+    box.patch.setattr(signin_join, "joins_today", then_held)
+    assert await box.press(who, co) == "try-again"
+    assert box.doors == 0 and box.audits(co) == []
+
+
 @pytest.mark.parametrize("sent", ["another-company", "approved-before", "fault"])
 async def test_a_request_that_no_admin_sees_is_never_called_sent(box, sent) -> None:
     co, other = box.company(), box.company()

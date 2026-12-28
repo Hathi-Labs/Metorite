@@ -6803,8 +6803,8 @@ member_email}`. Another field gets 422. An operator credential gets 403.
 - The audit row is `member.domain_join`. Its actor is the joiner, and never
   `operator`. It commits in the transaction of the write.
 - The client is `console_resolve.join_by_domain_on_console`. It returns
-  `added`, `already`, `refused` or `unavailable`, and it never raises. SGN-4c
-  is its first caller.
+  `added`, `already`, `refused` or `unavailable`, and it never raises. Its one
+  caller is `acb_auth/domain_join.tell_console` (SGN-4c).
 - The client reports `unknown_org` as `unavailable`. A sign-up during a Console
   outage reaches the Console later, so a later press can pass.
 - The Console slug and the tenant slug can differ. Only

@@ -9,16 +9,19 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
-from acb_auth import domain_join
+from acb_auth import domain_join, get_current_user
+from acb_auth.deps import require_authenticated
 from acb_auth.landing import Landing, LandingCase
 from acb_auth.roles import UserContext, UserRole
 from acb_common.settings import get_settings
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from gateway.routes import signin, signin_join
 from gateway.routes.admin._common import provision_member
 from gateway.routes.signin_join import JoinWord, word_of
 from pydantic import ValidationError
 
+ANONYMOUS = UserContext(email=None, role=UserRole.EMPLOYEE)
 PROVED = {"provider": "google", "email_verified": True}
 
 
@@ -54,6 +57,15 @@ async def test_only_a_person_joins(monkeypatch, actor) -> None:
     with pytest.raises(HTTPException) as refused:
         await signin.join_company(signin.JoinRequest(company="c", landing=PROVED), who)
     assert refused.value.status_code == 403
+
+
+def test_an_anonymous_caller_never_reaches_the_join(monkeypatch) -> None:
+    """The route is mounted as ``gateway/main.py`` mounts it, and is not public."""
+    app = FastAPI(dependencies=[require_authenticated(public=())])
+    app.include_router(signin.router)
+    app.dependency_overrides[get_current_user] = lambda: ANONYMOUS
+    said = TestClient(app).post("/signin/join", json={"company": "c", "landing": PROVED})
+    assert said.status_code == 401
 
 
 @pytest.mark.parametrize(("case", "code", "raced", "word"), [
