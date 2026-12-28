@@ -344,6 +344,9 @@ by D15/D16) — read their banners before citing either.
      radius is one organization. The Operator Console reaches EVERY customer
      organization. Inbox control would then become staff access, with no
      directory, no offboarding, and nobody who can revoke.
+     ⛔ **AMENDED 2026-12-28 by D277.** A staff row has a scope, so a person can
+     reach only the assigned customers. The refusal of an email code is not part
+     of that change. D71 owns it.
   3. ⚠️ **The `hd` claim is load-bearing, and a domain match alone is not
      enough.** Google lets a person create an account on a non-Gmail address.
      Google verifies that address by mail. It then returns `email_verified:
@@ -392,6 +395,8 @@ by D15/D16) — read their banners before citing either.
   3. **Three roles: `viewer`, `editor`, `admin`**, bound in a matrix to the
      Console routes that exist today (spec §5). `admin` is the only role that
      adds, re-roles or deactivates another operator.
+     ⛔ **AMENDED 2026-12-28 by D277.** The roles become four, and only
+     `super_admin` administers operators. Read D277 before you cite this clause.
   4. **No standing destructive privilege.** An `admin` holds the *right to
      elevate*, not the privilege. Elevation is time-boxed, needs a stated reason,
      and is logged. The shared operator token is kept as the **break-glass**
@@ -2864,6 +2869,8 @@ by D15/D16) — read their banners before citing either.
      Workspace. In `registry` mode that row is the only wall. So *"who may
      write an operator row?"* is now the whole boundary of this console, and
      spec §5 reserves that write to `admin`.
+     ⛔ **AMENDED 2026-12-28 by D277.** The writer of an operator row becomes
+     `super_admin`, and not `admin`. The spec cites this clause as **D71.6**.
 
   **What it does not do.** The Operator Console page offers no code form yet.
   The backend admits an email code, and no browser sends one. HANDOFF **H-100**
@@ -7450,6 +7457,29 @@ D275 (2026-12-27, owner, on the task board). Owning specs: **`specs/team_chats.m
 
 Fence: point 2 has `test_the_end_of_the_number_takes_its_own_files_only` in `tests/unit/test_team_chats_files_export_r8.py`. Points 3 and 4 are advisory until their slices build. **Re-check this number at merge.**
 
+### D277 — The operator console gets a fourth role, `super_admin`, and staff assigned to customers. It amends D64.3, D70.2 and D71.6 (DECIDED, owner, 2026-12-28)
+
+D277 (2026-12-28, owner, on the task board, task 7016, answer `0f1ddde0`). Owning spec: **`specs/operator_signin_and_record.md`** §11. Board: **WS-31**, epic 2253. Ishaan asked for the roles, and he said yes to the plan on the same day. Vijay chose this option:
+
+```text
+"Yes: amend D64.3, D71.6 and D70.2"
+```
+
+| The clause | It said | Now |
+|---|---|---|
+| D64.3 | Three roles, and `admin` administers the operators | Four roles, with `super_admin` above `admin` |
+| D71.6 | `admin` writes a staff row | `super_admin` writes a staff row |
+| D70.2 | The console reaches every customer | A staff row has a scope: all customers, or the assigned ones |
+
+1. **Only `super_admin` administers the staff.** That role adds a person, gives a role, takes access away and assigns customers.
+2. **The server checks the scope** on each read and on each write. A screen that hides a customer is not the control.
+
+**What does not change.** D72 stays open: this decision does not say if elevation goes on again. D70.1 and D71.3 stand. No tenant content opens to staff (D64.5).
+
+**Nothing is built yet.** The slices are tasks 7017 to 7020, and each one ships dark. Each flip and each role write needs its own yes.
+
+Fence: `tests/unit/test_decision_ids.py` fails when two D277 entries exist. Spec §11.7 names the fences of the slices, and this rule is advisory until they build. **Re-check this number at merge.** Pull request 5272 held D276 on 2026-12-28.
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 
@@ -7485,7 +7515,7 @@ Fence: point 2 has `test_the_end_of_the_number_takes_its_own_files_only` in `tes
 | The People Center's surfaces (directory, org chart, capability search, seats) | **WS-28 — `specs/people_center_app.md`** (minted 2026-08-06) | It owns **surfaces, not facts**: `task_manager_hr_planning_and_memory.md` owns the HR data and the capability vectors · `org_access_control.md` owns identity, roles and overrides · `colleague_onboarding.md` owns the invite process and the role × app matrix · `department_centers.md` owns Centers and groups · `project_management_app.md` owns the work. WS-13's *People directory read view* is closed by WS-28b rather than staying open in Centers B |
 | **AI serving — how a tenant call reaches a configured model** | **WS-31 — `specs/customer_console.md` CP-11** (D57, 2026-08-26). Detail in that spec's **§6B** | ⚠️ Until CP-11 lands the tenant serves its own calls (`routes/v1_compat.py`, litellm direct) and the Console Router has **no caller** — the two facts that make operator configuration inert. Link-only: `routes/v1_compat.py` · `customer_console/main.py:4538` (the Router endpoint — this cell read `main.py:2711` until 2026-08-30, and the route had moved) · `customer_console/auth.py::KeyCaller` |
 | **AI model & provider administration** — which models exist, which model each tier resolves to, what a model costs in credits, our provider accounts and their API keys, and the AI subscriptions Metorite itself holds | **WS-31 — `specs/customer_console.md` CP-10** (D56, 2026-08-26); the artefact-by-artefact refactor inventory is that spec's **§6A** | ⚠️ Until CP-10 lands, the *implementation* lives in the tenant plane and the *decision* lives here — which is the split D56 exists to close. Link-only, after CP-10: `workbench/control_plane/src/app/settings/models/` (moving out) · gateway `routes/settings.py`'s 15 `/llm/*` routes (deleting) · `acb_llm/model_config.py` (retiring) · `infra/litellm/config.yaml` (already only a seed — migration 35's header says the DB is sole source of truth) · `acb_llm/key_store.py` (**stays** — it keeps integrations and BYOK; it stops being the platform key path) |
-| **Platform staff identity and access** — who may sign in to the Operator Console, what each role may do, how an operator is added and removed, and what `control_audit` says afterwards | **WS-31 — `specs/operator_identity_and_access.md`** (D64, 2026-08-26), ticket series **CP-12** | ⚠️ **Staff, never customers.** `customer_console.md` CP-8 keeps owning the customer-management **surface**; this spec owns the **gate in front of it** and adds no route to it. The customer's own admin is `launch_surface.md` §6.2 + `subscription_console.md` SC-2 — two audiences, two surfaces, and merging them would widen a cross-customer console to identities we do not control (D33.1's inverse, per D35.3). Link-only: `workbench/operator_console/src/lib/staff.ts` (the interim shared passphrase this retires) · `customer_console/auth.py` (the four schemes it becomes a fifth of, and the reason it earns one) · `customer_console/keys.py` (the bearer-secret seam the session token reuses as a fourth **value**) · `infra/customer_console/001_customer_console.sql:341` (`control_audit`, whose `actor` stops being the literal `operator`) |
+| **Platform staff identity and access** — who may sign in to the Operator Console, what each role may do, how an operator is added and removed, and what `control_audit` says afterwards | **WS-31 — `specs/operator_identity_and_access.md`** (D64, 2026-08-26), ticket series **CP-12**. Beside it, **`specs/operator_signin_and_record.md`** owns the rollout of the sign-in, the record of each change, and the staff roles (D277) | ⚠️ **Staff, never customers.** `customer_console.md` CP-8 keeps owning the customer-management **surface**. This spec owns the **gate in front of it** and adds no route to it. The customer's own admin is `launch_surface.md` §6.2 + `subscription_console.md` SC-2 — two audiences, two surfaces, and merging them would widen a cross-customer console to identities we do not control (D33.1's inverse, per D35.3). Link-only: `workbench/operator_console/src/lib/staff.ts` (the interim shared passphrase this retires) · `customer_console/auth.py` (the four schemes it becomes a fifth of, and the reason it earns one) · `customer_console/keys.py` (the bearer-secret seam the session token reuses as a fourth **value**) · `infra/customer_console/001_customer_console.sql:341` (`control_audit`, whose `actor` stops being the literal `operator`) |
 | **Tenancy boundary** (which company) | **`specs/saas_multitenancy.md`** (**D15** §1 · the three planes §0.9 · tickets §11) + its child **`specs/saas_multitenancy_implementation.md`** (SQL, seams, ratchets, runbooks — shapes only, no decisions) | ⚠️ **`tenancy_and_visibility.md` §1 + §6 are SUPERSEDED** (D11 re-taken 2026-08-08). Cite D15 for tenancy, never D11 |
 | **The provider-handler seam** — what `model_capability.invocation` names, and which object serves a (model, task) pair | **WS-31 — `specs/customer_console.md` §6A.10b** (H-47, minted 2026-08-30) | The Console owns its own handler table (`customer_console/handlers.py`), and `packages/acb_stt` stays the TENANT package — the plane boundary forbids the shared import, and §6A.10b clause 1 records the rejected `acb_provider` alternative. Mirror: `note_taker_app.md` **D3** (AssemblyAI as the STT default, and the native-provider argument behind it). ⚠️ `resolve_invocation` (`customer_console/router.py:488`) is a DATA READ and is allowed. A second handler-OBJECT seam is the defect. 📌 **The first caller is `native_typesafe`** (D75, CP-13a, 2026-09-23) |
 | **The `decide` task** — the door, the tenant facade `acb_llm.decide`, the chat tool, and each app's adoption mode | **WS-31 — `specs/customer_console.md` §6A.14** (CP-13, D75, minted 2026-09-23) | ONE tenant facade. A second decide client in an app is a defect. Each app's `off`, `shadow` or `on` mode lives in `gateway/decide_features.py` until H-44's feature-to-tier registry absorbs it. Mirrors: `email_app_master_plan.md` §2.1 (triage adoption), `agent_architecture.md` §8 (the chat tool), `ai_metering_and_analytics.md` §3.3 (`tier-decide` is hidden) |
