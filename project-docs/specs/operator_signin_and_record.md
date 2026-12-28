@@ -1174,6 +1174,11 @@ the customer. In `off` and in `report` the row names no customer, as before.
 (`main._refused_customer`). A read of the body told the prober which names are real.
 It also lost a record, and it held a connection while the client was slow.
 
+**Signs that Postgres cannot hold.** `audit.storable` is the one rule for a NUL and for
+half of a surrogate pair. The record keeps a replacement mark in the path and in `why`.
+While the flag is `enforce`, such a customer name is a free name. A `reason` or a key
+`label` with one gets a 422 in each mode, and before it was a 500 with no record.
+
 **One rule for a real name and a free name.** The table says who reads the
 row of a refused act:
 

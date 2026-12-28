@@ -82,7 +82,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -112,7 +112,7 @@ from customer_console import (
     vertex_identity,
 )
 from customer_console import router as router_mod
-from customer_console.audit import Actor, changes, without_addresses
+from customer_console.audit import Actor, changes, storable, without_addresses
 from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
     BillingPurchaseCaller,
@@ -557,9 +557,20 @@ class ProvisionRequest(BaseModel):
         return slug
 
 
+def _only_storable(value: Any) -> Any:
+    """⚠️ An ``HTTPException``, never a ``ValueError``. The refusal record sees only the
+    first, and the 422 of a ``ValueError`` quotes the text, which is no UTF-8."""
+    if isinstance(value, str) and storable(value) != value:
+        raise HTTPException(status_code=422, detail="a text here holds a sign that no record can keep")
+    return value
+
+
+#: On a field with the words of a person.
+Storable = BeforeValidator(_only_storable)
+
 #: The words of a person on why, for the record. Optional in the MODEL. A route
 #: that needs them answers 400 itself, through :func:`_typed_reason`.
-Reason = Annotated[str | None, Field(max_length=500)]
+Reason = Annotated[str | None, Field(max_length=500), Storable]
 
 
 def _typed_reason(raw: str | None, *, purge_reaches_it: bool = True) -> str | None:
@@ -931,7 +942,7 @@ class ManualActivationRequest(BaseModel):
 
 class IssueKeyRequest(BaseModel):
     org_slug: str
-    label: str | None = None
+    label: Annotated[str | None, Storable] = None
 
 
 class RevokeKeyRequest(BaseModel):
@@ -1528,7 +1539,7 @@ def _find_org(conn, slug: str, staff: StaffIdentity | None) -> str | None:
     looked = _looked_up.get()
     looked = {} if looked is None else looked
     looked["customer"] = None
-    if mode == operators.SCOPE_ENFORCE and "\x00" in slug:
+    if mode == operators.SCOPE_ENFORCE and storable(slug) != slug:
         return None  # Postgres holds no such name. Else a 500, which leaves no record.
     row = store.organization_in_scope(conn, slug=slug, operator_id=operator_id)
     if row is None:
@@ -1748,14 +1759,12 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                         "refused",
                         {
                             "method": request.method,
-                            "path": without_addresses(request.url.path),
+                            "path": without_addresses(storable(request.url.path)),
                             "status": exc.status_code,
                             # Our sentence, which can QUOTE the caller's input.
                             # ⚠️ Clean it first and cut it second: half an
                             # address has no address shape.
-                            # ⚠️ And no NUL, because a JSONB column refuses it, and
-                            # the record would be lost.
-                            "why": without_addresses(str(exc.detail).replace("\x00", "\ufffd"))[:500],
+                            "why": without_addresses(storable(str(exc.detail)))[:500],
                             **mark,
                         },
                         actor=staff.audit_actor,

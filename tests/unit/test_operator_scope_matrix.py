@@ -333,12 +333,18 @@ NO_FILTER_NEEDED = {
 
 def _unfiltered(source: str) -> set[tuple[str, str]]:
     """Each ``text(...)`` and each call with ``conn`` that lacks the filter, in each
-    function of *source* that takes ``held_by``."""
+    function of *source* that takes ``held_by``. A statement in a constant of the module
+    never has it, so its name counts too."""
     out = set()
+    tree = ast.parse(source)
+    constants = {n.id for a in tree.body if isinstance(a, ast.Assign | ast.AnnAssign)
+                 and "text" in {c.func.id for c in _calls(a)}
+                 for n in ast.walk(a) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     filters = {"customers_held_sql", "acts_visible_sql"}
-    for fn in ast.parse(source).body:
+    for fn in tree.body:
         if not isinstance(fn, ast.FunctionDef) or "held_by" not in {a.arg for a in fn.args.args + fn.args.kwonlyargs}:
             continue
+        out |= {(fn.name, n.id) for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id in constants}
         for call in _calls(fn):
             if call.func.id == "text":
                 given = [c for c in _calls(call) if c.func.id in filters]
@@ -364,12 +370,24 @@ def a(conn, *, held_by=None):
     conn.execute(text(f"SELECT 2 FROM x WHERE {customers_held_sql('x.o', None)}"))
     more(conn)
     more(conn, held_by=held_by)
+    conn.execute(_COUNT)
+    conn.execute(_TOTAL)
 def b(conn):
     conn.execute(text("SELECT 3"))
+_COUNT = text("SELECT count(*) FROM x")
+_TOTAL: TextClause = text("SELECT 4").bindparams()
+_PAGE = 50
 """
     assert {name for _, name in _unfiltered(source)} == {
         "statement 'SELECT count(*) FROM x'",
-        'statement f"SELECT 2 FROM x WHERE {customers_held_sql(\'x.o\', None)}"', "more"}
+        'statement f"SELECT 2 FROM x WHERE {customers_held_sql(\'x.o\', None)}"', "more", "_COUNT", "_TOTAL"}
+
+
+def test_the_record_replaces_each_sign_that_postgres_cannot_hold():
+    from customer_console.audit import storable
+
+    assert storable("a\x00b\ud800c\udfff") == "a\ufffdb\ufffdc\ufffd"
+    assert storable("Zoë \U0001f600\n\ue000") == "Zoë \U0001f600\n\ue000"
 
 
 def test_a_route_with_no_class_is_refused_and_not_let_in():

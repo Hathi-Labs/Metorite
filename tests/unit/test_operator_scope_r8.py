@@ -1201,21 +1201,91 @@ def test_which_own_refused_rows_a_person_reads(client, eng, person, org, enforce
     assert rows(person("viewer"), org_slug=other.slug) == [(other.slug, "/keys")]
 
 
-@pytest.mark.parametrize("bad", ["\x00", "a\x00b", "\ud800"], ids=["nul", "nul-inside", "surrogate"])
+#: Text that Postgres cannot hold. A lone surrogate is legal in the JSON of a call.
+BAD = pytest.mark.parametrize("bad", ["\x00", "a\x00b", "\ud800", "a\udfffb"],
+                              ids=["nul", "nul-inside", "surrogate", "surrogate-inside"])
+
+
+def _raw(client, who, path: str, **body):
+    """``json=`` of the client cannot send a lone surrogate."""
+    return client.post(path, headers={**who.auth, "Content-Type": "application/json"}, content=json.dumps(body))
+
+
+@BAD
 @pytest.mark.parametrize("mode", ["off", "enforce"])
 def test_a_name_that_postgres_cannot_hold_still_leaves_one_row(client, eng, person, org, monkeypatch, mode, bad):
     monkeypatch.setenv(FLAG, mode)
     who = person("viewer", org())
-    body = json.dumps({"org_slug": bad, "label": "x"})
     for n, path in enumerate(("/keys", "/catalog/feed/sync"), start=1):
-        r = client.post(path, headers={**who.auth, "Content-Type": "application/json"}, content=body)
-        assert r.status_code == 403
+        assert _raw(client, who, path, org_slug=bad, label="x").status_code == 403
         assert len(_rows(eng, "refused")) == n
-    if mode == "enforce" and "\x00" in bad:
-        # The act reaches the lookup. It is a name that nobody has.
-        r = client.post("/keys", headers={**person("admin", org()).auth, "Content-Type": "application/json"},
-                        content=body)
-        assert r.status_code == 404 and len(_rows(eng, "refused")) == 3
+
+
+@BAD
+def test_the_lookup_reads_it_as_a_name_that_nobody_has(client, eng, person, org, enforce, bad):
+    who = person("admin", org())
+    for n, (path, more) in enumerate((("/keys", {"label": "x"}), ("/orgs/lifecycle", {"target": "suspended"}),
+                                      ("/orgs/purge", {"confirm": bad})), start=1):
+        r = _raw(client, who, path, org_slug=bad, **more)
+        assert (r.status_code, r.json()) == (404, {"detail": f"no organization {bad!r}"})
+        assert len(_rows(eng, "refused")) == n
+
+
+@BAD
+@pytest.mark.parametrize("mode", ["off", "report", "enforce"])
+def test_typed_text_that_postgres_cannot_hold_is_refused_with_one_row(
+    client, eng, person, org, monkeypatch, mode, bad):
+    monkeypatch.setenv(FLAG, mode)
+    mine = org()
+    who = person("admin", mine)
+    for n, (path, more) in enumerate((("/keys", {"label": bad}),
+                                      ("/orgs/lifecycle", {"target": "suspended", "reason": bad})), start=1):
+        r = _raw(client, who, path, org_slug=mine.slug, **more)
+        assert r.status_code == 422 and bad not in r.json()["detail"]
+        assert len(_rows(eng, "refused")) == n
+    assert not _rows(eng, "key.issue")
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT status FROM organization WHERE slug = :s"),
+                            {"s": mine.slug}).scalar_one() == "active"
+
+
+@pytest.mark.parametrize("bad", ["%00", "%ED%A0%80"], ids=["nul", "surrogate"])
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+def test_a_path_that_postgres_cannot_hold_still_leaves_one_row(client, eng, person, monkeypatch, mode, bad):
+    monkeypatch.setenv(FLAG, mode)
+    r = client.delete(f"/operators/x{bad}", headers=person("viewer").auth)
+    assert 400 <= r.status_code < 500
+    assert [row["detail"]["path"].rstrip("\ufffd") for row in _rows(eng, "refused")] == ["/operators/x"]
+
+
+def test_a_refusal_that_quotes_such_text_still_leaves_one_row(client, eng, person, org, monkeypatch):
+    """Our sentence can quote the caller, so ``why`` is cleaned too. ⚠️ Only a NUL here:
+    a report with a raw surrogate stops xdist. ``test_operator_scope_matrix`` has both."""
+    from customer_console import main
+    from fastapi import HTTPException
+
+    def refuse(*_a, **_k):
+        raise HTTPException(status_code=409, detail="no a\x00b")
+
+    monkeypatch.setattr(main, "_typed_reason", refuse)
+    mine = org()
+    r = client.post("/orgs/lifecycle", headers=person("admin", mine).auth,
+                    json={"org_slug": mine.slug, "target": "suspended", "reason": "x"})
+    assert r.status_code == 409
+    assert [row["detail"]["why"] for row in _rows(eng, "refused")] == ["no a\ufffdb"]
+
+
+def test_a_route_that_reads_a_slug_on_its_own_never_says_no_name_was_read(client, eng, person, org, enforce):
+    """``GLOBAL_WITH_A_SLUG``: no ``_find_org`` runs there, so the record promises nothing."""
+    who, other = person("admin", org()), org()
+    calls = (("POST", "/orgs/provision", {"slug": other.slug, "name": "N", "owner_email": _WHO,
+                                          "deployment_label": "box"}),
+             ("PATCH", f"/operators/{who.id}/scope", {"customer_scope": "assigned", "org_slugs": [other.slug]}))
+    for n, (method, path, body) in enumerate(calls, start=1):
+        assert client.request(method, path, headers=who.auth, json=body).status_code == 403
+        rows = _rows(eng, "refused")
+        assert len(rows) == n and "no_name_read" not in rows[-1]["detail"]
+    assert client.get("/activity", headers=who.auth).json()["activity"] == []
 
 
 def test_a_refused_call_with_an_unfinished_body_stops_nobody(client, eng, person, org, enforce):
