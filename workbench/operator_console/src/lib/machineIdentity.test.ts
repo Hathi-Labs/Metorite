@@ -101,7 +101,7 @@ describe("the off state reads the same as before", () => {
   });
 
   it("🔴 both pages build the armed list through the one helper", () => {
-    for (const page of ["tiers", "models"]) {
+    for (const page of ["ai", "ai/models"]) {
       const src = readFileSync(join(__dirname, "..", "app", page, "page.tsx"), "utf8");
       expect(src).toContain("servingProviders(");
       expect(src).toContain("catalog.data.machineIdentityVendors");

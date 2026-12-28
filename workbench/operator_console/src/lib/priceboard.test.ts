@@ -242,7 +242,7 @@ describe("the wiring", () => {
     // The page carried five panels until 2026-09-20, and four of them
     // answered the same question. The order that survives is the only
     // one that matters: the knob everything depends on, then the board.
-    const page = read("../app/pricing/page.tsx");
+    const page = read("../app/ai/page.tsx");
     const order = [
       page.indexOf("<CreditPrice"),
       page.indexOf("<PriceBoard"),

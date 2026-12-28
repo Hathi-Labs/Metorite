@@ -9,10 +9,8 @@ import {
   orgUsage,
   usageBreakdown,
   usageDaily,
-  orgApps,
   ConsoleUnconfigured,
 } from "@/lib/console";
-import { readArohApp, type ArohApp } from "@/lib/aroh";
 import { staffSession } from "@/lib/session";
 import {
   formatPaise,
@@ -56,8 +54,8 @@ import { AccessActions, BillingActions, PeopleActions } from "./Actions";
 import CustomerBreakdown from "./CustomerBreakdown";
 import CustomerUsage from "./CustomerUsage";
 import JoinedPanel from "./JoinedPanel";
-import ArohPanel from "./Aroh";
-import Header from "../../Header";
+import { Legacy } from "../../ui/Legacy";
+import Page from "../../ui/Page";
 
 export const dynamic = "force-dynamic";
 
@@ -362,46 +360,21 @@ export default async function CustomerDetailPage({
 
   if (error) {
     return (
-      <main className="wrap">
-        <Header />
-        <p>
-          <a href="/">← All customers</a>
-        </p>
+      <Page back={{ href: "/", label: "Customers" }} origin="live">
+        <Legacy>
         <div className="banner">{error}</div>
-      </main>
+        </Legacy>
+      </Page>
     );
   }
   if (!org) {
     return (
-      <main className="wrap">
-        <Header />
-        <p>
-          <a href="/">← All customers</a>
-        </p>
+      <Page back={{ href: "/", label: "Customers" }} origin="live">
+        <Legacy>
         <div className="banner">No organization “{slug}”.</div>
-      </main>
+        </Legacy>
+      </Page>
     );
-  }
-
-  // CP-APP (task 1105): the Aroh tab reads its own door, and only when it is
-  // open. A failed read says so in the panel and never blanks the page.
-  let aroh: ArohApp | null = null;
-  let arohError: string | null = null;
-  if (tab === "aroh") {
-    try {
-      const res = await orgApps(slug, { authToken: gate.authToken });
-      if (res.status === 200) {
-        aroh = readArohApp(JSON.parse(res.body));
-        if (!aroh) arohError = "The Aroh read was not understood.";
-      } else {
-        arohError =
-          res.status === 404
-            ? "This Console build cannot show Aroh yet (it predates the Aroh app)."
-            : `The Aroh read returned ${res.status}.`;
-      }
-    } catch (e) {
-      arohError = `The Aroh read failed: ${String(e)}`;
-    }
   }
 
   const now = new Date();
@@ -430,11 +403,8 @@ export default async function CustomerDetailPage({
     t === "overview" ? `/customers/${encodeURIComponent(org.slug)}` : `/customers/${encodeURIComponent(org.slug)}?tab=${t}`;
 
   return (
-    <main className="wrap">
-      <Header />
-      <p>
-        <a href="/">← All customers</a>
-      </p>
+    <Page back={{ href: "/", label: "Customers" }} origin="live">
+      <Legacy>
       <div className="pagehead">
         <div className="orghero">
           <span className={`${categoricalBox(org.name)} lg`} aria-hidden="true">
@@ -677,7 +647,6 @@ export default async function CustomerDetailPage({
         </>
       )}
 
-      {tab === "aroh" && <ArohPanel slug={org.slug} app={aroh} error={arohError} />}
 
       {tab === "access" && (
         <AccessActions
@@ -688,6 +657,7 @@ export default async function CustomerDetailPage({
           keysError={keysError}
         />
       )}
-    </main>
+      </Legacy>
+    </Page>
   );
 }

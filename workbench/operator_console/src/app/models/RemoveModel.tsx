@@ -109,7 +109,7 @@ export default function RemoveModel({
           this model:{" "}
           {used.map((u) => `${u.tier} (${u.task}, ${rankWord(u.rank)})`).join(", ")}.
           Re-point {used.length === 1 ? "it" : "them"} first, then remove it.{" "}
-          <a href="/tiers">Open Tiers →</a>
+          <a href="/ai">Open Tiers →</a>
         </p>
       ) : (
         <p className="muted small">

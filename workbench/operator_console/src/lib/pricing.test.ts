@@ -4,10 +4,12 @@
 // division. Every "cannot say" case must answer null, never zero and never a
 // guess.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
+
+import { entry } from "./nav";
 
 import {
   type Assumptions,
@@ -204,24 +206,22 @@ describe("assumptions are the SAVED frame, stored by no surface", () => {
   });
 });
 
-describe("the /pricing page wiring", () => {
+describe("the pricing wiring", () => {
   const HERE = join(__dirname);
   const read = (p: string) => readFileSync(join(HERE, p), "utf8");
 
-  it("🔴 /pricing mounts the board, and /tiers no longer does", () => {
-    // The move is only real if the old page LOST the panel. Two mounts
-    // would be two places to set a price, and they would drift.
-    expect(read("../app/pricing/page.tsx")).toContain("<PriceBoard");
-    const tiersPage = read("../app/tiers/page.tsx");
-    expect(tiersPage).not.toContain("PriceBoard");
-    // The board still tells the operator where prices went.
-    expect(tiersPage).toContain("/pricing");
+  it("🔴 ONE page mounts the board", () => {
+    // Two mounts would be two places to set a price, and they would drift.
+    const mounts = (readdirSync(join(HERE, "..", "app"), { recursive: true }) as string[])
+      .filter((f) => f.endsWith("page.tsx"))
+      .filter((f) => read(`../app/${f}`).includes("<PriceBoard"));
+    expect(mounts).toEqual([join("ai", "page.tsx")]);
   });
 
   it("the sidebar reaches it", () => {
-    const header = read("../app/Header.tsx");
-    expect(header).toContain('href: "/pricing"');
-    expect(header).toContain('label: "Pricing"');
+    // A price belongs to a tier, so it is on the Tiers tab. The old name finds it.
+    const tiers = entry("ai").tabs.find((t) => t.href === "/ai");
+    expect(tiers?.keywords).toContain("pricing");
   });
 
   it("the board carries no what-if boxes for the credit price", () => {
@@ -254,7 +254,7 @@ describe("the /pricing page wiring", () => {
   });
 
   it("🔴 the credit price panel sits ABOVE the board it seeds (017)", () => {
-    const page = read("../app/pricing/page.tsx");
+    const page = read("../app/ai/page.tsx");
     expect(page).toContain("<CreditPrice");
     expect(page.indexOf("<CreditPrice")).toBeLessThan(
       page.indexOf("<PriceBoard"));

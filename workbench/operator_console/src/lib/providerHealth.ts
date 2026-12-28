@@ -285,3 +285,13 @@ function joinNames(n: string[]): string {
   if (n.length <= 1) return n.join("");
   return `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
 }
+
+/** The mark on the AI entry, on its Models tab and on a vendor row: how many
+ *  vendors need a person now. Null draws nothing. */
+export type FaultMark = { count: number; tone: "danger" | "warn"; tip: string };
+
+export function faultMark(rows: VendorHealth[]): FaultMark | null {
+  const a = healthAlert(rows);
+  if (!a) return null;
+  return { count: a.providers.length, tone: a.tone, tip: `${joinNames(a.providers)}: ${a.headline}` };
+}

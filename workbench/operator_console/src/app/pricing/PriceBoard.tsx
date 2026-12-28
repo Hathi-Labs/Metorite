@@ -70,7 +70,7 @@ export default function PriceBoard({ catalog }: { catalog: AiCatalog }) {
           <h2>What each tier costs, and what we charge</h2>
           <p>
             No tier is registered yet, so there is nothing to price. Tiers are
-            created on <a href="/tiers">Tiers &amp; backups</a>.
+            created on <a href="/ai">Tiers &amp; backups</a>.
           </p>
         </div>
       </section>
@@ -187,7 +187,7 @@ function TierCard({
         <dt title={HELP_PRICING.runsOn}>runs on</dt>
         <dd>
           {row.primaryId === null ? (
-            <a href="/tiers">bind a model first →</a>
+            <a href="/ai">bind a model first →</a>
           ) : (
             <span className="mono">{row.primaryId}</span>
           )}
@@ -340,7 +340,7 @@ function costLine(
   if (cost.input === null) {
     return (
       <span className="muted small">
-        the vendor price is unknown — <a href="/models">record it on the model</a>
+        the vendor price is unknown — <a href="/ai/models">record it on the model</a>
       </span>
     );
   }

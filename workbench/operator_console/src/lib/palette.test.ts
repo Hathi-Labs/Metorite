@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { NAV } from "../app/Header";
+import { NAV } from "./nav";
 import { filterJump, orgItems, pageItems, type JumpItem } from "./palette";
 
 const PAGES = pageItems(NAV);
@@ -15,21 +15,26 @@ const PAGES = pageItems(NAV);
 describe("the page list", () => {
   it("🔴 covers every sidebar destination, tabs included", () => {
     const hrefs = new Set(PAGES.map((p) => p.href));
-    for (const group of NAV) {
-      for (const item of group.items) {
-        expect(hrefs.has(item.href)).toBe(true);
-        for (const covered of item.covers ?? []) {
-          expect(hrefs.has(covered)).toBe(true);
-        }
-      }
+    for (const item of NAV) {
+      expect(hrefs.has(item.href)).toBe(true);
+      for (const tab of item.tabs) expect(hrefs.has(tab.href)).toBe(true);
     }
-    // The tab that has no sidebar entry of its own still jumps, by name.
-    expect(PAGES.find((p) => p.href === "/providers")?.label).toBe("Providers");
+    // A tab that has no sidebar entry of its own still jumps, by name.
+    expect(PAGES.find((p) => p.href === "/ai/models")?.label).toBe("Models");
   });
 
   it("keeps the sidebar's own labels", () => {
-    expect(PAGES.find((p) => p.href === "/pricing")?.label).toBe("Pricing");
+    expect(PAGES.find((p) => p.href === "/money")?.label).toBe("Money");
     expect(PAGES.find((p) => p.href === "/")?.label).toBe("Customers");
+  });
+
+  it("finds a page by its OLD name, so nobody has to learn the new menu first", () => {
+    const go = (q: string) => filterJump(PAGES, q)[0]?.href;
+    expect(go("pricing")).toBe("/ai");
+    expect(go("setup")).toBe("/ai");
+    expect(go("providers")).toBe("/ai/models");
+    expect(go("operators")).toBe("/team/staff");
+    expect(go("usage")).toBe("/money");
   });
 });
 
@@ -80,11 +85,11 @@ describe("filtering", () => {
   });
 
   it("equal ranks keep the given order — pages before customers", () => {
-    // "pri" is a label prefix of Pricing AND of Prime Robotics; the page
-    // list is concatenated first, so the page wins the tie.
-    const hit = filterJump(items, "pri");
-    expect(hit[0].label).toBe("Pricing");
-    expect(hit.map((h) => h.label)).toContain("Prime Robotics");
+    // "mo" is a label prefix of Money AND of Mona Foods; the page list is
+    // concatenated first, so the page wins the tie.
+    const hit = filterJump([...items, ...orgItems([{ name: "Mona Foods", slug: "mona" }])], "mo");
+    expect(hit[0].label).toBe("Money");
+    expect(hit.map((h) => h.label)).toContain("Mona Foods");
   });
 
   it("finds a customer by slug through keywords", () => {
@@ -103,16 +108,16 @@ describe("filtering", () => {
 describe("the wiring", () => {
   const read = (p: string) => readFileSync(join(__dirname, p), "utf8");
 
-  it("🔴 the sidebar mounts it and the shortcut is both Ctrl and Cmd", () => {
-    expect(read("../app/Header.tsx")).toContain("<CommandJump />");
-    const src = read("../app/CommandJump.tsx");
+  it("🔴 every page mounts it and the shortcut is both Ctrl and Cmd", () => {
+    expect(read("../app/ui/Page.tsx")).toContain("<Find />");
+    const src = read("../app/ui/Find.tsx");
     expect(src).toContain("ctrlKey");
     expect(src).toContain("metaKey");
     expect(src).toContain('"k"');
   });
 
   it("fetches customers ONCE, from the roster's own route", () => {
-    const src = read("../app/CommandJump.tsx");
+    const src = read("../app/ui/Find.tsx");
     expect(src).toContain('fetch("/api/operator/orgs")');
     // One fetch call in the file — not one per keystroke.
     expect(src.match(/fetch\(/g)).toHaveLength(1);

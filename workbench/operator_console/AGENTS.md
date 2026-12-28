@@ -150,19 +150,26 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   shows them. `src/lib/seatTiers.ts` holds the rules and the words. After such a
   write the page reads `GET /billing/summary` again, and it does not reload.
   `POST /catalog/decide/try` joined them on 2026-09-23 (CP-13b). It is the
-  "Try a decision" panel on `/tiers`, and it never calls the customer door.
+  "Try a decision" panel on `/ai`, and it never calls the customer door.
   `POST /catalog/transcribe/try` and `POST /catalog/vision/try` joined them on
   2026-11-08 (VOX-4). They are the "Try speech to text" and "Try image
-  analysis" panels on `/tiers`. They send a multipart body through
+  analysis" panels on `/ai`. They send a multipart body through
   `callConsoleForm`, and they never call the customer door. `src/lib/voiceTry.ts`
   holds the limits, and `voiceTry.test.ts` reads `main.py` to fence them.
-  `GET`/`POST /orgs/apps` and `/apps/connection*` joined them on 2026-10-30
-  (CP-APP, task 1105). They are the "Aroh" tab of a customer page and the
-  `/aroh` page ("Connect Aroh"). `src/lib/aroh.ts` holds the rules, and
-  `aroh.test.ts` is the fence. The Console calls the Aroh hub, never this
-  app: the hub token crosses the BFF once, to the Console, and the box key
-  never reaches this app. Connect, Rotate and Disconnect mint or revoke a
-  real key, so the page asks for the typed name `aroh`.
+  ⛔ `GET`/`POST /orgs/apps` and `/apps/connection*` (CP-APP, task 1105) left
+  this app on 2026-12-28 (OPC-1). The "Aroh" tab and the "Connect Aroh" page
+  are gone. The Console keeps the routes and the tables.
+- **The shell and the shared parts (OPC-1).** `src/lib/nav.ts` holds the four
+  menu entries, and the menu, the tabs and the quick search read it.
+  `src/lib/redirects.json` sends each old address to its new page. `src/app/ui/`
+  holds every shared part. `DESIGN.md` §5 lists them, and `nav.test.ts` is the
+  fence.
+- 🔴 **Every write route has a screen that a person can reach.** The fence is
+  `src/lib/writes.test.ts`. It walks the imports from each page, so a
+  component that nothing mounts does not count.
+- 🔴 **One console, two brands.** Only the words, the theme layer and the
+  sample data differ. A file that reads the brand is on the list in
+  `src/lib/parity.test.ts`, with its reason.
 - The invocation verbs and their pairing rule live in `src/lib/invocation.ts`.
   It mirrors the Console's `check_invocation_for_task`. Do not write a second
   verb list. `tests/unit/test_operator_console_invocations.py` fails when its

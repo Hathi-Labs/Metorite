@@ -8,8 +8,8 @@ import { staffSession } from "@/lib/session";
 import type { OrgUsageRow, OrgUsageView, UsageDay } from "@/lib/usage";
 import { consoleQuery, rangeFrom } from "@/lib/range";
 import RangePicker from "../RangePicker";
-import Header from "../Header";
-import { Unconfigured } from "../Shell";
+import { Legacy } from "../ui/Legacy";
+import Page, { Unconfigured } from "../ui/Page";
 import MoneyBoard from "./MoneyBoard";
 import VendorSpend from "./VendorSpend";
 
@@ -110,12 +110,10 @@ export default async function MoneyPage({
   const usageRows: OrgUsageRow[] = view?.rows ?? [];
 
   return (
-    <>
-      <Header />
-      <main className="wrap">
+    <Page title="Money" origin="live">
+      <Legacy>
         <div className="pagehead">
           <div>
-            <h1>Money</h1>
             <p className="muted">
               What each customer paid us, what their AI cost us, and the profit,
               in rupees. Choose the period below.
@@ -148,7 +146,7 @@ export default async function MoneyPage({
         {/* What the vendors billed US, by vendor. It moved here from the
             Providers tab: it is a bill, and a bill belongs with the money. */}
         <VendorSpend spend={spend.data} days={rangeIgnored ? WINDOW_DAYS : range.days} />
-      </main>
-    </>
+      </Legacy>
+    </Page>
   );
 }

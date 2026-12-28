@@ -454,7 +454,7 @@ describe("the wiring fences", () => {
   });
 
   it("the models page passes the catalog's feed through", () => {
-    const src = read("../app/models/page.tsx");
+    const src = read("../app/ai/models/page.tsx");
     expect(src).toMatch(/feed=\{/);
   });
 

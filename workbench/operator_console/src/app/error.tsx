@@ -20,7 +20,7 @@ export default function ConsoleError({
   reset: () => void;
 }) {
   return (
-    <main className="login-center">
+    <main className="login-center legacy">
       <div className="panel login-card">
         <h1 style={{ marginBottom: 4 }}>The Console did not answer</h1>
         <p className="muted">

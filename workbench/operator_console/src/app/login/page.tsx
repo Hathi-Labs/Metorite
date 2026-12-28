@@ -101,7 +101,7 @@ export default async function LoginPage({
   const stranded = (!href && !emailCode) || Boolean(params.error);
 
   return (
-    <main className="login-center">
+    <main className="login-center legacy">
       <div className="panel login-card">
         <h1 style={{ marginBottom: 4 }}>
           {productName()} <span className="muted">Operator Console</span>

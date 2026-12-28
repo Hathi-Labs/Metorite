@@ -55,7 +55,7 @@ PUBLIC_FILES = [
     OC / "app" / "layout.tsx",
     OC / "app" / "login" / "page.tsx",
     OC / "app" / "login" / "InterimForm.tsx",
-    OC / "app" / "Header.tsx",
+    OC / "app" / "ui" / "Sidebar.tsx",
     OC / "app" / "page.tsx",
     OC / "lib" / "format.ts",
     OC / "app" / "NewCustomer.tsx",

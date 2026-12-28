@@ -87,7 +87,7 @@ export default function CallbackPage() {
   }, []);
 
   return (
-    <main className="login-center">
+    <main className="login-center legacy">
       <div className="panel login-card">
         <p className="muted">{message}</p>
       </div>

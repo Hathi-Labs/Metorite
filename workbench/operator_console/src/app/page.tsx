@@ -16,7 +16,9 @@ import { rosterTotals } from "@/lib/roster";
 import CustomerTable from "./CustomerTable";
 import { goLiveSteps, railSummary } from "@/lib/golive";
 import NewCustomer from "./NewCustomer";
-import Header from "./Header";
+import { Legacy } from "./ui/Legacy";
+import Page, { Unconfigured } from "./ui/Page";
+import { SectionTabs } from "./ui/Tabs";
 import { productName, signInPlace } from "@/lib/brand";
 import { provisionBothPlanes } from "@/lib/provision";
 
@@ -37,17 +39,7 @@ function defaultDeploymentLabel(): string {
 
 export default async function CustomersPage() {
   const gate = await staffSession();
-  if (!gate.configured) {
-    return (
-      <main className="wrap">
-        <h1>Operator Console</h1>
-        <div className="banner">
-          The staff gate is not configured. Set{" "}
-          <code>OPERATOR_CONSOLE_STAFF_SECRET</code> on the server, then reload.
-        </div>
-      </main>
-    );
-  }
+  if (!gate.configured) return <Unconfigured />;
   if (!gate.ok) redirect("/login");
 
   let all: OrgRow[] = [];
@@ -101,11 +93,11 @@ export default async function CustomersPage() {
   const moneyBySlug = Object.fromEntries(fleet.rows.map((r) => [r.org.slug, r.money]));
 
   return (
-    <main className="wrap">
-      <Header />
+    <Page title="Customers" origin="live">
+      <SectionTabs section="customers" current="/" />
+      <Legacy>
       <div className="pagehead">
         <div>
-          <h1>Customers</h1>
           <p className="muted">
             Every customer organization on {productName()}. Click one to manage its
             plan, seats and AI credits.
@@ -124,7 +116,7 @@ export default async function CustomersPage() {
       {!railSummary(setupSteps) && nextSetup && (
         <div className="banner info">
           <strong>Setup: {setupDone} of {setupJudged} steps done.</strong> Next:{" "}
-          {nextSetup.title}. <a href="/setup">Open the setup checklist →</a>
+          {nextSetup.title}. <a href="/ai">Open AI →</a>
         </div>
       )}
 
@@ -228,6 +220,7 @@ export default async function CustomersPage() {
           </div>
         </details>
       )}
-    </main>
+      </Legacy>
+    </Page>
   );
 }

@@ -87,7 +87,7 @@ export default function CustomerUsage({
         <div className="banner">
           <strong>No credit price is saved,</strong> so credits and the
           vendor&apos;s dollar bill cannot be shown in rupees.{" "}
-          <a href="/pricing">Set the credit price →</a>
+          <a href="/ai">Set the credit price →</a>
         </div>
       )}
       {!error && !price && !priceReported && (

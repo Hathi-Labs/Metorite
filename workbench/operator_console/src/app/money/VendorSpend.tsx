@@ -186,13 +186,13 @@ export default function VendorSpend({
               same as costing nothing: a call we could not price and a call that
               was genuinely free both arrive as a zero here. Their margins read
               as unknown until a price is recorded in{" "}
-              <a href="/models">Models</a>, or the vendor starts stating its own.
+              <a href="/ai/models">Models</a>, or the vendor starts stating its own.
             </p>
           )}
 
           <p className="note">
             A vendor that reports its own cost needs no price kept in{" "}
-            <a href="/models">Models</a> — it states the charge on every call.
+            <a href="/ai/models">Models</a> — it states the charge on every call.
             One that reports nothing is costed from the prices recorded there,
             so those have to stay current for its margin to mean anything.
           </p>

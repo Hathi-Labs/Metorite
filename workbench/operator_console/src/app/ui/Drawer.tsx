@@ -1,0 +1,71 @@
+"use client";
+
+// A panel over the end of the page, to read or edit one row while the list
+// stays in place. Mount it to open it, the same as `Dialog`.
+
+import { useState, type ReactNode } from "react";
+
+import { Button, IconButton } from "./Button";
+import { useModal } from "./modal";
+import s from "./ui.module.css";
+
+export function Drawer({
+  title,
+  sub,
+  children,
+  foot,
+  dirty,
+  onClose,
+}: {
+  title: string;
+  sub?: ReactNode;
+  children: ReactNode;
+  /** The buttons: a test at the start, Save at the end. */
+  foot?: ReactNode;
+  /** There are changes that nobody saved. Closing then asks first. */
+  dirty?: boolean;
+  onClose: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const shut = () => {
+    // A second Escape keeps the changes. Only the Discard button drops them.
+    if (dirty) setAsking((a) => !a);
+    else onClose();
+  };
+  const ref = useModal(shut);
+  return (
+    <dialog
+      ref={ref}
+      className={s.drawer}
+      aria-label={title}
+      // The page behind belongs to the dialog element. A press that starts and
+      // ends there closes the panel. A drag out of a field does not.
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) shut();
+      }}
+    >
+      <div className={s.drawerIn}>
+        <header>
+          <div>
+            <h2>{title}</h2>
+            {sub && <span className={s["text-muted"]}>{sub}</span>}
+          </div>
+          <IconButton icon="close" label="Close" onClick={shut} />
+        </header>
+        <div className={s.drawerBody}>{children}</div>
+        {asking && dirty ? (
+          <footer role="alert">
+            <span>Discard changes?</span>
+            <span className={s.end} />
+            <Button onClick={() => setAsking(false)}>Keep</Button>
+            <Button kind="danger" onClick={onClose}>
+              Discard
+            </Button>
+          </footer>
+        ) : (
+          foot && <footer>{foot}</footer>
+        )}
+      </div>
+    </dialog>
+  );
+}

@@ -449,8 +449,6 @@ describe("2b. every rule of a layer names the brand, so a Metorite page matches 
     const out: { head: string; body: string }[] = [];
     for (const rule of flatRules(layer)) {
       if (rule.head.startsWith("@keyframes ")) continue;
-      // The one face of the console. It matches no element by itself.
-      if (rule.head === "@font-face" && layer === OC.layer) continue;
       if (rule.head.startsWith("@")) {
         expect([MOTION, FORCED], "the two at-rules with style rules").toContain(rule.head);
         out.push(...topRules(rule.body));
@@ -638,23 +636,22 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     for (const t of Object.keys(block(CP.layer, LOOK.light))) expect(t.startsWith("--font-"), t).toBe(false);
   });
 
-  it("hosts Geist in the console's own layer, so a Metorite console page keeps the markup of main", () => {
+  it("hosts Geist as a file of the console, for both brands, so no console page gains a font tag", () => {
     // next/font adds a preconnect link and a size-adjust meta tag to each page
     // of every build. So the console layout loads no font at all.
     const layout = read(join(OC_SRC, "app", "layout.tsx"));
     expect(layout).not.toMatch(/next\/font|className=/);
-    // One face, from a static file of the console, and only in the layer. The
-    // path starts at the root: a relative path makes the bundler emit a font
+    // One face, from a static file of the console. Both brands draw with it
+    // (operator_console_redesign.md §4.5), so it is outside the layer. The path starts at the root: a relative path makes the bundler emit a font
     // asset, and Next then adds a preconnect tag to each page of every build.
-    const rules = topRules(rulesOf(OC.layer));
+    const rules = topRules(rulesOf(OC.rest));
     const faces = rules.filter((r) => r.head === "@font-face");
     expect(faces).toHaveLength(1);
-    // The face is not scoped by the brand. So it holds one family name that no
-    // other rule of a Metorite page uses, and no `local()` source.
+    // No `local()` source: each person sees the same letters.
     const decls = faces[0].body.split(";").map((d) => d.trim()).filter(Boolean).map((d) => d.slice(0, d.indexOf(":")).trim());
     expect(decls.sort()).toEqual(["font-display", "font-family", "font-style", "font-weight", "src"]);
     expect(faces[0].body).not.toMatch(/local\(/);
-    expect(faces[0].body).toMatch(/font-family:\s*"Aroh Geist";/);
+    expect(faces[0].body).toMatch(/font-family:\s*"Geist";/);
     expect(faces[0].body).toMatch(/src:\s*url\("\/fonts\/Geist-Variable\.woff2"\) format\("woff2"\);/);
     const fonts = join(OC_SRC, "..", "public", "fonts");
     expect(statSync(join(fonts, "Geist-Variable.woff2")).size).toBeGreaterThan(20_000);
@@ -665,13 +662,10 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
         e.isDirectory() ? fontFiles(join(dir, e.name)) : /\.(woff2?|ttf|otf)$/i.test(e.name) ? [join(dir, e.name)] : [],
       );
     expect([...fontFiles(OC_SRC), ...fontFiles(CP_SRC)]).toEqual([]);
-    expect(bare(OC.layer).match(/url\(/g)).toHaveLength(1);
-    expect(bare(OC.rest)).not.toMatch(/@font-face|Aroh Geist/);
-    // A browser gets the file only for a rule that names the family. One rule
-    // does, and it needs the brand.
-    const users = rules.filter((r) => r.head !== "@font-face" && r.body.includes("Aroh Geist"));
-    expect(users.map((r) => r.head)).toEqual([':root[data-brand="aroh"] body']);
-    expect(users[0].body).toMatch(/font-family:\s*"Aroh Geist", /);
+    expect(bare(OC.rest).match(/url\(/g)).toHaveLength(1);
+    // The layer names no font and no file, so the two brands cannot differ here.
+    expect(bare(OC.layer)).not.toMatch(/@font-face|url\(|font-family|--sans/);
+    expect(bare(OC.rest)).toMatch(/--sans:\s*"Geist", /);
     // The control plane loads Geist through next/font for every brand, as on main.
     expect(bare(rulesOf(CP.layer))).not.toMatch(/@font-face/);
   });

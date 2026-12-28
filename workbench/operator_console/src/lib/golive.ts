@@ -143,7 +143,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
             (signed.length > 0 ? ` ${identityLine(signed)}` : "")
           : "No platform credential is installed, so every AI call fails. " +
             "Two vendors is the useful minimum — the second is the backup.",
-      href: "/providers",
+      href: "/ai/models",
       linkText: "Providers",
     },
     {
@@ -171,7 +171,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
                 "call is costed."
               : `${declared.length} declared, each with the vendor's prices ` +
                 "recorded — every call is costed.",
-      href: "/models",
+      href: "/ai/models",
       linkText: "Models",
     },
     {
@@ -186,7 +186,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
             ? "partial"
             : "todo",
       detail: `${tierVerdict.title}. ${tierVerdict.detail}`,
-      href: "/tiers",
+      href: "/ai",
       linkText: "Tiers",
     },
     {
@@ -227,7 +227,7 @@ export function goLiveSteps(cat: AiCatalog, orgs?: OrgRow[]): GoLiveStep[] {
               `${boundUndecided.length > 3 ? "…" : ""}. Price them, or mark ` +
               "them free on purpose. The rupee price of a credit is saved " +
               "on the same Pricing page.",
-      href: "/pricing",
+      href: "/ai",
       linkText: "Price the tiers",
     },
     {

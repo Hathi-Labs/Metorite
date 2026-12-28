@@ -21,8 +21,10 @@ import {
 } from "./elevation";
 
 const SRC = join(__dirname, "..");
-const COMPONENT = readFileSync(join(SRC, "app", "Elevation.tsx"), "utf8");
-const HEADER = readFileSync(join(SRC, "app", "Header.tsx"), "utf8");
+const COMPONENT = readFileSync(join(SRC, "app", "ui", "Elevation.tsx"), "utf8");
+const ACCOUNT = readFileSync(join(SRC, "app", "ui", "Account.tsx"), "utf8");
+const SIDEBAR = readFileSync(join(SRC, "app", "ui", "Sidebar.tsx"), "utf8");
+const PAGE = readFileSync(join(SRC, "app", "ui", "Page.tsx"), "utf8");
 
 describe("the countdown", () => {
   const NOW = Date.parse("2026-08-27T12:00:00Z");
@@ -79,16 +81,20 @@ describe("the surface exists and is reachable", () => {
     expect(COMPONENT).toContain('method: "DELETE"');
   });
 
-  it("is mounted in the top bar, not on a page nobody visits", () => {
+  it("is mounted in the menu of every page, not on a page nobody visits", () => {
     // ⚠️ A standing destructive privilege must be visible wherever you are.
     // Unmounting this is how the surface silently stops existing again.
-    expect(HEADER).toContain("<Elevation />");
-    expect(HEADER).toContain('from "./Elevation"');
+    expect(ACCOUNT).toContain("<Elevation />");
+    expect(ACCOUNT).toContain('from "./Elevation"');
+    expect(SIDEBAR).toContain("<Account />");
+    expect(PAGE).toContain("<Sidebar");
   });
 
   it("relays the Console's refusal VERBATIM", () => {
     // The Console is the authority on a refusal. Paraphrasing it here would
     // invent a second vocabulary for the same 400.
+    // The opening dialog shows what `run` returns. The close button has its own line.
+    expect(COMPONENT).toContain("if (!res.ok) return await res.text();");
     expect(COMPONENT).toContain("setError(await res.text())");
   });
 

@@ -41,7 +41,16 @@ function code(path: string): string {
 }
 
 describe("every table is wrapped", () => {
-  const files = tsxFiles(APP).filter((f) => code(f).includes("<table"));
+  // The shared `ui/Table.tsx` scrolls in its own box, checked below. The rest
+  // are the boards that OPC-2, OPC-3 and OPC-4 replace.
+  const SHARED = join(APP, "ui", "Table.tsx");
+  const files = tsxFiles(APP).filter((f) => f !== SHARED && code(f).includes("<table"));
+
+  it("the shared table scrolls inside its own box, in ui.module.css", () => {
+    expect(code(SHARED)).toMatch(/<div className=\{s\.scroll\}>\s*<table /);
+    const css = readFileSync(join(APP, "ui", "ui.module.css"), "utf8");
+    expect(css).toMatch(/\.scroll \{ position: relative; overflow-x: auto; \}/);
+  });
 
   it("finds the tables at all, so an empty sweep cannot pass", () => {
     // 🔴 Without this, deleting the glob makes the suite green.

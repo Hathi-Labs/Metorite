@@ -86,7 +86,7 @@ export default function MoneyBoard({
         <div className="banner">
           <strong>No credit price is saved,</strong> so credits and the
           vendors&apos; dollar bills cannot be shown in rupees.{" "}
-          <a href="/pricing">Set the credit price →</a>
+          <a href="/ai">Set the credit price →</a>
         </div>
       )}
       {!price && !fleet.priceReported && (

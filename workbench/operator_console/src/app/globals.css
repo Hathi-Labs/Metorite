@@ -1,48 +1,46 @@
-/* Staff styles for the Operator Console.
-   ─────────────────────────────────────────────────────────────────────────
-   ⚠️ **Theming-exempt by D35.4, and that is a BOUNDARY decision, not a
-   licence to be plain.** The exemption exists because this is a different
-   Next.js app and `customer_console.md` §2.4 measures the cross-import count
-   from `control_plane` as ZERO. It does not say a staff tool deserves less
-   care — the spec's own words are "port the primitives as plain-CSS
-   equivalents, or restyle".
+/* The styles of the Operator Console.
 
-   So this file is that port. It carries the same IDEAS as the customer design
-   system, re-expressed in plain CSS with no import crossing the boundary:
+   ONE layout draws both brands. A brand changes tokens only, and only between
+   the two BRAND-LAYER markers (operator_console_redesign.md §4.5, fence:
+   src/lib/parity.test.ts).
 
-     · one token scale, never a colour written at a call site;
-     · one tone vocabulary (`src/lib/tone.ts`) that decides what a state
-       LOOKS like, so a status cannot draw two ways on two pages;
-     · a component layer, so nothing is hand-rolled per page.
+   This file holds four things, in this order:
+     1. the tokens;
+     2. the brand layer;
+     3. the base rules of the elements;
+     4. the old styles, inside `@scope (.legacy)`. OPC-5 deletes them.
 
-   ⚠️ Every class name that existed before 2026-08-29 still resolves. Eight
-   pages depend on them and a rename would be a silent visual regression on
-   the seven this change does not touch. */
+   The shared parts are in `app/ui/`, with their styles in `ui.module.css`. The
+   style of one page is a CSS module beside that page.
 
+   The console is off the customer design system by D35.4, so nothing here
+   comes from `control_plane`. */
+
+/* ── 1. Tokens ─────────────────────────────────────────────────────────── */
 :root {
-  /* ── Surfaces ─────────────────────────────────────────────────────── */
+  /* Ground: the page, the sidebar, a panel, and two raised steps. */
   --bg: #0f1115;
   --bg-subtle: #12151b;
   --panel: #171a21;
   --panel-2: #1d212a;
   --panel-3: #232833;
 
-  /* ── Line + text ──────────────────────────────────────────────────── */
+  /* Line and text. `--faint` passes 4.5 : 1 on each ground. */
   --border: #2a2f3a;
   --border-strong: #3a4150;
   --text: #e6e8eb;
-  --muted: #9aa4b2;
-  --faint: #6b7482;
+  --muted: #a4adba;
+  --faint: #8d97a5;
 
-  /* ── Semantic hues. A tone is a MEASUREMENT (how broken, how urgent),
-        and every one carries a soft partner for tinted fills, so a call
-        site never reaches for rgba() to get a background. ────────────── */
-  --accent: #5b93f7;
-  --accent-soft: rgba(91, 147, 247, 0.13);
-  --accent-line: rgba(91, 147, 247, 0.35);
-  --danger: #ef6461;
-  --danger-soft: rgba(239, 100, 97, 0.13);
-  --danger-line: rgba(239, 100, 97, 0.38);
+  /* The accent marks the main button, the selected item and the chart. */
+  --accent: #7aa8f9;
+  --accent-soft: rgba(122, 168, 249, 0.14);
+  --accent-line: rgba(122, 168, 249, 0.38);
+
+  /* A tone is a measurement: how broken, how urgent. */
+  --danger: #f07a77;
+  --danger-soft: rgba(240, 122, 119, 0.13);
+  --danger-line: rgba(240, 122, 119, 0.38);
   --ok: #46c46a;
   --ok-soft: rgba(70, 196, 106, 0.13);
   --ok-line: rgba(70, 196, 106, 0.35);
@@ -50,54 +48,38 @@
   --warn-soft: rgba(221, 164, 55, 0.13);
   --warn-line: rgba(221, 164, 55, 0.38);
 
-  /* ── Scale. Named, so two surfaces cannot drift apart by a pixel. ─── */
-  --r-sm: 5px;
-  --r: 8px;
+  /* Shape: a control, a card. */
+  --r-sm: 6px;
+  --r: 10px;
   --r-lg: 12px;
-  --r-pill: 999px;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-2: 0 6px 20px -6px rgba(0, 0, 0, 0.55);
-  --ring: 0 0 0 3px var(--accent-soft);
-  /* The identity pair (mockup adoption, 2026-08-30): a second accent hue
-     for the brand gradient only — never for text, never for a tone. The
-     glow and the gradient read the accent tokens, so both themes move
-     them automatically. */
-  --accent-2: #58d0e8;
-  --brand-grad: linear-gradient(135deg, var(--accent), var(--accent-2));
-  --bg-glow: radial-gradient(1100px 480px at 18% -8%, var(--accent-soft), transparent 62%);
-  --lift: 0 10px 24px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-strong);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: dark;
+
+  /* These read a brand token when the brand has one. The ink on the accent,
+     the edge of a control (3 : 1 on its ground), and the hover ground. */
+  --on: var(--on-accent, #0f1115);
+  --edge: var(--aroh-control-edge, #5d6675);
+  --hover: color-mix(in srgb, var(--text) 6%, transparent);
+  /* The ground behind an open dialog, in both themes. */
+  --scrim: rgb(0 0 0 / 0.45);
+
+  /* Only the old styles read these. OPC-5 deletes them. */
+  --r-pill: 999px;
+  --shadow-1: none;
+  --shadow-2: none;
+  --ring: 0 0 0 3px var(--accent-soft);
+  --accent-2: #7aa8f9;
+  --brand-grad: var(--accent);
+  --lift: none;
 }
 
-/* ── Light mode ───────────────────────────────────────────────────────────
-   Taste Skill's rule is "dual-mode by default, contrast and hierarchy parity
-   across themes", and parity is the hard half: a palette that merely inverts
-   produces grey-on-grey chips and an accent that fails contrast on white.
-   Every hue below is re-chosen for a light ground rather than reused.
-
-   ⚠️ **Dark stays the DEFAULT, and that is a deliberate limit, not an
-   oversight.** This theme has never been looked at by a human — the agent that
-   wrote it has no browser, and `DESIGN_SYSTEM.md` §8 is explicit that the real
-   gate is switching the theme and LOOKING at the surface. Honouring
-   `prefers-color-scheme` immediately would hand an unverified palette to every
-   operator whose OS is set to light, which is most of them.
-
-   So it is opt-in until somebody has seen it. Once it has been eyeballed, the
-   whole change is to add:
-
-       @media (prefers-color-scheme: light) {
-         :root:not([data-theme="dark"]) { ...the block below... }
-       }
-
-   ⚠️ The palette is written once, here. Do not duplicate it into a media
-   query as well — two copies of a token set drift, and the drift shows up as
-   one surface disagreeing with the next, which is exactly what a token system
-   exists to stop. */
+/* The light theme. Each hue is chosen again for a light ground. Write it once:
+   two copies of a token set drift apart. */
 :root[data-theme="light"] {
   --bg: #f6f7f9;
-  --bg-subtle: #eceef2;
+  --bg-subtle: #eef0f4;
   --panel: #ffffff;
   --panel-2: #f2f4f7;
   --panel-3: #e6e9ee;
@@ -105,17 +87,15 @@
   --border: #dde1e8;
   --border-strong: #bcc3ce;
   --text: #161a21;
-  --muted: #58616e;
-  --faint: #8a929f;
+  --muted: #4f5865;
+  --faint: #626b78;
 
-  /* Darkened against white. The dark theme's #5b93f7 measures ~2.6:1 on
-     #ffffff and fails every contrast floor for text. */
   --accent: #2158d0;
   --accent-soft: rgba(33, 88, 208, 0.09);
   --accent-line: rgba(33, 88, 208, 0.3);
-  --danger: #c0322e;
-  --danger-soft: rgba(192, 50, 46, 0.09);
-  --danger-line: rgba(192, 50, 46, 0.32);
+  --danger: #b42a26;
+  --danger-soft: rgba(180, 42, 38, 0.09);
+  --danger-line: rgba(180, 42, 38, 0.32);
   --ok: #157f3a;
   --ok-soft: rgba(21, 127, 58, 0.1);
   --ok-line: rgba(21, 127, 58, 0.3);
@@ -123,13 +103,24 @@
   --warn-soft: rgba(138, 90, 0, 0.1);
   --warn-line: rgba(138, 90, 0, 0.32);
 
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --shadow-2: 0 8px 24px -8px rgba(16, 24, 40, 0.18);
-  --accent-2: #0c7fa3;
-  --lift: 0 10px 24px -10px rgba(16, 24, 40, 0.18), 0 0 0 1px var(--border-strong);
+  --on: var(--on-accent, #ffffff);
+  --edge: var(--aroh-control-edge, #7f8896);
+  --accent-2: #2158d0;
   color-scheme: light;
 }
 
+/* Geist, for both brands. The console hosts the file itself (SIL Open Font
+   License, `public/fonts/OFL.txt`). The path starts at the root, so the
+   bundler emits no asset and adds no tag to a page. */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ── 2. The brand layer ────────────────────────────────────────────────── */
 /* BRAND-LAYER-START ── The look of a brand that is not the default ────────
    AROH-3d (task 4568), widened by AROH-10b (task 6046). `layout.tsx` renders
    `data-brand` on <html> only for a brand that is not Metorite
@@ -209,52 +200,127 @@
   --shadow-2: 0 8px 24px -12px rgba(23, 33, 28, 0.1);
   --lift: 0 8px 24px -12px rgba(23, 33, 28, 0.16), 0 0 0 1px var(--border-strong);
 }
-/* Type (§4): Geist Sans. The console hosts the file itself, as a static file
-   (`public/fonts/Geist-Variable.woff2`, SIL Open Font License, `OFL.txt`
-   beside it). The path starts at the root, so the bundler emits no asset
-   and adds no font tag to a page. A browser gets a font file only when a
-   rule that matches an element names its family. Only the rule below names
-   it, and that rule needs the brand. So a Metorite page never gets the
-   file, and its markup is the markup of main: `layout.tsx` loads no font. */
-@font-face {
-  font-family: "Aroh Geist";
-  src: url("/fonts/Geist-Variable.woff2") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
 /* A field takes the control edge of the look. A card keeps `--border`. The
    focused field keeps the accent edge of the base rule. */
 :root[data-brand="aroh"] :is(input, select, textarea):not(:focus) {
   border-color: var(--aroh-control-edge);
 }
-:root[data-brand="aroh"] body {
-  font-family: "Aroh Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-}
 /* BRAND-LAYER-END */
 
+/* ── 3. The elements ───────────────────────────────────────────────────── */
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/20px var(--sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+h2,
+h3 {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+/* One visible focus ring, for each control. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The mark (`ProductMark.tsx`): a letter tile, or the figure of the brand in
+   the accent. */
+.mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--on);
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mark.figure {
+  background: none;
+  color: var(--accent);
+}
+.mark.figure svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* ── 4. The old styles ─────────────────────────────────────────────────────
+   They reach only what is inside `<Legacy>` (app/ui/Legacy.tsx). A page leaves
+   them when it draws with the shared parts. OPC-5 deletes this block and the
+   three things above it. Add nothing here. */
+:root {
+  --cat-1: #6d9eeb; --cat-2: #57bd91; --cat-3: #d99a4e; --cat-4: #c77dbb;
+  --cat-5: #4fb3c4; --cat-6: #d1795f; --cat-7: #8f9bd6; --cat-8: #9db35c;
+}
+
+:root[data-theme="light"] {
+  --cat-1: #2f66c4; --cat-2: #1f8a5e; --cat-3: #9a6608; --cat-4: #9c4a91;
+  --cat-5: #14788a; --cat-6: #a8452a; --cat-7: #5a63b0; --cat-8: #5f7521;
+}
+
+@keyframes pulse {
+  50% { opacity: 0.35; }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@scope (.legacy) {
 /* The search field's WebKit cancel button is drawn by the browser, so it needs
    the inversion removed on a light ground or it becomes invisible. */
 :root[data-theme="light"] .toolbar .search::-webkit-search-cancel-button {
   filter: none;
 }
 
-* {
-  box-sizing: border-box;
-}
 
-body {
-  margin: 0;
-  /* Atmosphere, not information: a fixed accent wash under everything so
-     the panels have a ground to sit on. */
-  background: var(--bg-glow), var(--bg);
-  background-attachment: fixed;
-  color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-  font-size: 14px;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-}
 
 a {
   color: var(--accent);
@@ -267,26 +333,12 @@ a:hover {
 /* A visible focus ring everywhere, once. Before this, focus was drawn only on
    inputs, so a keyboard operator tabbing to a destructive button saw nothing
    at all. */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: var(--r-sm);
-}
 
 /* ⚠️ `--side` is consumed by BOTH `.sidebar`'s width and `.wrap`'s padding.
    They are one measurement written once — set them separately and the content
    either hides under the rail or floats away from it, and the mistake only
    shows at one viewport width. */
-:root {
-  --side: 216px;
-}
 
-.wrap {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 20px 28px 64px;
-  padding-left: calc(var(--side) + 28px);
-}
 /* The site-wide vendor alert (ProviderAlert.tsx). It borrows `.wrap`'s column
    so it clears the fixed sidebar, and drops the bottom padding so the page's
    own `main.wrap` follows it directly. */
@@ -479,7 +531,6 @@ a:hover {
     align-items: center;
     margin-left: auto;
   }
-  .wrap { padding-left: 20px; padding-right: 20px; }
 }
 
 h1 {
@@ -1207,14 +1258,6 @@ button:disabled {
    🔴 These replaced a hand-written table of raw Tailwind palette classes that
    came with the deleted customer-side model picker. That table could not be
    ported: this app has no Tailwind, so every class would resolve to nothing. */
-:root {
-  --cat-1: #6d9eeb; --cat-2: #57bd91; --cat-3: #d99a4e; --cat-4: #c77dbb;
-  --cat-5: #4fb3c4; --cat-6: #d1795f; --cat-7: #8f9bd6; --cat-8: #9db35c;
-}
-:root[data-theme="light"] {
-  --cat-1: #2f66c4; --cat-2: #1f8a5e; --cat-3: #9a6608; --cat-4: #9c4a91;
-  --cat-5: #14788a; --cat-6: #a8452a; --cat-7: #5a63b0; --cat-8: #5f7521;
-}
 /* ⚠️ Each slot names its hue TWICE: as `color` and as `--hue`. The glyph
    below needs the parent's hue for its own background while it paints its
    letter in `--panel` — and `background: currentColor` cannot do that,
@@ -1516,7 +1559,8 @@ button:disabled {
 .nextstep.danger h2 { color: var(--danger); }
 
 /* ── Login ───────────────────────────────────────────────────────────── */
-.login-center {
+/* `:scope`, because a plain selector never matches the scope root itself. */
+:scope.login-center {
   min-height: 100vh;
   display: flex;
   align-items: center;
@@ -1589,9 +1633,6 @@ pre.token {
   border-radius: 50%;
   background: var(--warn);
   animation: pulse 2s infinite;
-}
-@keyframes pulse {
-  50% { opacity: 0.35; }
 }
 
 .elevation-error {
@@ -2759,12 +2800,6 @@ textarea {
 main.wrap {
   animation: rise 0.28s var(--ease);
 }
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
 
 .stat,
 .tier-card,
@@ -3219,3 +3254,4 @@ th .explain { margin-left: 4px; }
 .rangeform input[type="date"] { width: auto; padding: 5px 8px; font-size: 13px; }
 .rangeform button { margin: 0; padding: 6px 12px; font-size: 13px; }
 .rangebar .field-hint { flex-basis: 100%; margin: 0; }
+}

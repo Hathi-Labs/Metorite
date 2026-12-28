@@ -54,3 +54,18 @@ export function pricingTone(mode: string): Tone {
   if (m === "priced") return "ok";
   return "neutral";
 }
+
+/** The shape of a state. A colour alone never carries it: a diamond says "soon",
+ *  a square says "broken", and a hollow circle says "off".
+ *
+ * ⚠️ `accent` draws as a plain circle. The accent is for the selected item and
+ *  the main button, so a trial is a neutral fact (redesign §4.4 rule 1). */
+export type StatusTone = Tone | "off";
+export type StatusShape = "circle" | "diamond" | "square" | "hollow";
+
+export function statusShape(tone: StatusTone): StatusShape {
+  if (tone === "warn") return "diamond";
+  if (tone === "danger") return "square";
+  if (tone === "off") return "hollow";
+  return "circle";
+}

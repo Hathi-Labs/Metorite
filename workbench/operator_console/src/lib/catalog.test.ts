@@ -13,6 +13,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { entry } from "./nav";
+
 import { describeRate, singular, type ModelRate } from "./catalog";
 
 const SRC = join(__dirname, "..");
@@ -24,8 +26,7 @@ const RATECARD = readFileSync(join(SRC, "app", "pricing", "PriceBoard.tsx"), "ut
 const PRICEHELP = readFileSync(join(SRC, "lib", "help.ts"), "utf8");
 const DECLARE = readFileSync(join(SRC, "app", "models", "DeclareModel.tsx"), "utf8");
 const TIERS = readFileSync(join(SRC, "app", "tiers", "TierBoard.tsx"), "utf8");
-const PAGE = readFileSync(join(SRC, "app", "models", "page.tsx"), "utf8");
-const HEADER = readFileSync(join(SRC, "app", "Header.tsx"), "utf8");
+const PAGE = readFileSync(join(SRC, "app", "ai", "models", "page.tsx"), "utf8");
 
 /** ⚠️ Strip comments before scanning. A file that EXPLAINS why it does not do
  *  something must not fail the fence that checks it does not. Seven times in
@@ -152,13 +153,11 @@ describe("the surface", () => {
   });
 
   it("is reachable from the sidebar, and so are its neighbours", () => {
-    // ⚠️ Asserted as two facts rather than one object literal. The nav entry
-    // grew an `icon` field when the top bar became a sidebar (2026-08-29), and
-    // a test pinned to the literal broke on a change that did not touch
-    // reachability at all — which is the thing this test is actually for.
-    expect(HEADER).toContain('href: "/models"');
-    expect(HEADER).toContain('label: "Models"');
-    expect(HEADER).toContain('href: "/tiers"');
+    // Tiers and Models are the two tabs of the one AI entry (OPC-1).
+    expect(entry("ai").tabs.map((t) => [t.label, t.href])).toEqual([
+      ["Tiers", "/ai"],
+      ["Models", "/ai/models"],
+    ]);
   });
 
   it("offers no way to EDIT a binding or a rate", () => {

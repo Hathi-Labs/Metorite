@@ -23,6 +23,7 @@ import {
   describeBalance,
   describeDaysLeft,
   describeRefusals,
+  faultMark,
   healthAlert,
   healthFromWire,
   healthLabel,
@@ -177,9 +178,26 @@ describe("the site-wide banner", () => {
     expect(css).toMatch(/\.wrap\.alertbar \{/);
   });
 
-  it("is mounted in the ROOT layout, so every page carries it", () => {
-    const layout = readFileSync(join(__dirname, "..", "app", "layout.tsx"), "utf8");
-    expect(layout).toContain("<ProviderAlert />");
+  it("🔴 the count is on the AI entry of EVERY page, and a failed read draws nothing", () => {
+    // OPC-1 moved the alert from a banner to a count on the menu, then on the
+    // tab, then on the row. `Page` draws the menu, and every page is a `Page`
+    // (`nav.test.ts`).
+    const page = readFileSync(join(__dirname, "..", "app", "ui", "Page.tsx"), "utf8");
+    expect(page).toContain("<AiFault />");
+    expect(page).toContain('if (health.origin === "live") mark = faultMark(health.data);');
+    expect(page).toMatch(/catch \{\s*return null;/);
+    expect(readFileSync(join(__dirname, "..", "app", "ui", "Sidebar.tsx"), "utf8")).toContain(
+      'e.key === "ai" && aiFault',
+    );
+  });
+
+  it("🔴 the count is the same rows and the same level as the alert", () => {
+    expect(faultMark([row({ status: "ok" }), row({ status: "unknown" }), row({ status: "probe_failed" })])).toBeNull();
+    const rows = [row({ status: "refusing" }), row({ status: "ok" })];
+    const mark = faultMark(rows);
+    expect(mark?.count).toBe(1);
+    expect(mark?.tone).toBe("danger");
+    expect(healthAlert(rows)).not.toBeNull();
   });
 });
 

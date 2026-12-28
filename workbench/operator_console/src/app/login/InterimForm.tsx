@@ -45,7 +45,7 @@ export default function InterimForm() {
   }
 
   return (
-    <main className="login-center">
+    <main className="login-center legacy">
       <form className="panel login-card" onSubmit={submit}>
         <h1 style={{ marginBottom: 4 }}>
           {productName()} <span className="muted">Operator Console</span>

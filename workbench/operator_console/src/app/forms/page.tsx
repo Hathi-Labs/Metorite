@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
 
 import { staffSession } from "@/lib/session";
-import Shell, { Unconfigured } from "../Shell";
+import { Legacy } from "../ui/Legacy";
+import Page, { Unconfigured } from "../ui/Page";
+import { SectionTabs } from "../ui/Tabs";
 import CloseForm from "./CloseForm";
 
 export const dynamic = "force-dynamic";
@@ -15,12 +17,11 @@ export default async function FormsPage() {
   if (!gate.configured) return <Unconfigured />;
   if (!gate.ok) redirect("/login");
   return (
-    <Shell
-      title="Public forms"
-      lede="Take one bad form down. The customer's other forms stay up."
-      origin="live"
-    >
-      <CloseForm />
-    </Shell>
+    <Page title="Customers" origin="live">
+      <SectionTabs section="customers" current="/forms" />
+      <Legacy>
+        <CloseForm />
+      </Legacy>
+    </Page>
   );
 }

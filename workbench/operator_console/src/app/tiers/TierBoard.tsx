@@ -151,7 +151,7 @@ function Job({
               // route means the reader has to know the nav by heart.
               <a
                 className={chipClass("warn")}
-                href="/pricing"
+                href="/ai"
                 title={HELP_TIERS.noPrice}
               >
                 no price
@@ -161,7 +161,7 @@ function Job({
           return (
             <a
               className={chipClass(pricingTone(r.mode))}
-              href="/pricing"
+              href="/ai"
               title="What a customer pays for this tier and job. Opens the Pricing page, where the rate card is set."
             >
               {r.mode === "priced" ? describeTierRate(r) : r.mode}
@@ -243,7 +243,7 @@ function Job({
           {options.length === 0 && (
             <p className="field-hint">
               Every model that can do this job is already in the list.{" "}
-              <a href="/models">Add another on the Models page</a> first.
+              <a href="/ai/models">Add another on the Models page</a> first.
             </p>
           )}
           <div className="job-actions">

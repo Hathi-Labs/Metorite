@@ -18,6 +18,9 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { NAV } from "./nav";
+import redirects from "./redirects.json";
+
 import {
   type ProviderAccount,
   armedProviders,
@@ -35,9 +38,8 @@ import {
 
 const SRC = join(__dirname, "..");
 const ADMIN = readFileSync(join(SRC, "app", "providers", "ProviderAdmin.tsx"), "utf8");
-const PAGE = readFileSync(join(SRC, "app", "providers", "page.tsx"), "utf8");
+const PAGE = readFileSync(join(SRC, "app", "ai", "models", "page.tsx"), "utf8");
 const READ = readFileSync(join(SRC, "lib", "read.ts"), "utf8");
-const HEADER = readFileSync(join(SRC, "app", "Header.tsx"), "utf8");
 
 const CRED = (over: Partial<ProviderAccount> = {}): ProviderAccount => ({
   id: "c1",
@@ -221,20 +223,13 @@ describe("the secret never crosses a read path", () => {
 });
 
 describe("the surface", () => {
-  it("🔴 is a TAB of the Models section, and the nav entry covers it", () => {
-    // One sidebar entry for the whole section (owner directive 2026-08-30).
-    // /providers keeps its URL, reached through the tab bar — and `covers`
-    // keeps the Models entry lit while the operator is on this tab.
-    const TABS = readFileSync(join(SRC, "app", "SectionTabs.tsx"), "utf8");
-    expect(TABS).toContain('href: "/providers"');
-    expect(PAGE).toContain('<SectionTabs current="/providers"');
-    expect(HEADER).toContain('covers: ["/providers"]');
-    expect(HEADER).not.toContain('label: "Providers"');
-  });
-
-  it("the other AI pages stay in the same group", () => {
-    expect(HEADER).toContain('href: "/models"');
-    expect(HEADER).toContain('href: "/tiers"');
+  it("🔴 a vendor key is on the Models tab, and the menu has no entry for it", () => {
+    // A key belongs to a vendor, and a vendor sells the models. So the Models
+    // tab holds both, and the old address still arrives there.
+    expect(PAGE).toContain("<ProviderAdmin");
+    expect(PAGE).toContain('current="/ai/models"');
+    expect(redirects).toContainEqual({ from: "/providers", to: "/ai/models" });
+    expect(NAV.flatMap((e) => [e.label, ...e.tabs.map((t) => t.label)])).not.toContain("Providers");
   });
 
   it("confirms before revoking, and says what revoking costs", () => {
