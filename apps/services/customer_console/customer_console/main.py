@@ -7441,11 +7441,10 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
             )
 
             # ── A removed or suspended member burns no seat (2026-10-15) ────
-            # `deployment_visible_orgs` does not read the membership status
-            # (its recorded finding), so a removed person still reaches this
-            # branch. Without this read their next sign-in took a NEW Core
-            # seat, right after the remove door released their old one. The
-            # status is read AFTER the promotion above, so a just-activated
+            # `deployment_visible_orgs` hides an unaccepted invitation only
+            # (task 7052), so a removed person still reaches this branch.
+            # Without this read their next sign-in took a NEW Core seat, right
+            # after the remove door released their old one. The status is read AFTER the promotion above, so a just-activated
             # invitee reads `active` and is seated as before.
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
@@ -8960,10 +8959,9 @@ def _admin_scheme_for_deployment(
     actor_identity_id = org["identity_id"]
 
     # Clause 3 — the acting member's registry role, on the RESOLVED (org,
-    # identity). `deployment_visible_orgs` returns NEITHER role nor status
-    # (its join does not consult them), so this is an added read — the
-    # precedent is the resolve path's own `SELECT role, status FROM
-    # org_membership`. `org_membership.role` is registry/billing vocabulary
+    # identity). `deployment_visible_orgs` returns no role, so this is an
+    # added read — the precedent is the resolve path's own `SELECT role,
+    # status FROM org_membership`. `org_membership.role` is registry/billing vocabulary
     # (D12), and gating a BILLING write on it is using it for its stated
     # purpose, not inventing a second grant vocabulary.
     #

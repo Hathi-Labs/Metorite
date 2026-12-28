@@ -825,6 +825,70 @@ class TestServingThroughTheArohBox:
         assert r.status_code == 403 and "PROVEN" in r.text
 
 
+class TestAnUnacceptedInvitationOnBothBoxes:
+    """🔴 Task 7052. Customer B adds the owner of customer A. The owner accepted
+    nothing, so their AI calls and their seat door must not stop."""
+
+    @pytest.fixture
+    def pair(self, client, aroh_key):
+        # Both slug orders, so "take row 0" fails a test.
+        orgs = sorted((_org(client) for _ in range(2)), key=lambda o: o["slug"])
+        for org in orgs:
+            _set_app(client, org, seats=2)
+            assert client.post("/credits/grant", headers=OP, json={
+                "org_slug": org["slug"], "credits": "100"}).status_code == 200
+            assert _take(client, aroh_key, org["owner"]).status_code == 200
+        return orgs
+
+    @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
+    @pytest.mark.parametrize("own", [0, 1])
+    @pytest.mark.parametrize("end", ["invited", "removed"])
+    def test_the_own_org_is_served_and_billed(
+            self, request, client, db, platform_credential, priced_card, pair,
+            own, box_key, end):
+        key = request.getfixturevalue(box_key)
+        mine, other = pair[own], pair[1 - own]
+        r = client.post("/registry/members", headers=OP, json={
+            "org_slug": other["slug"], "member_email": mine["owner"]})
+        assert r.status_code == 200, r.text
+        _set_status(db, other, mine["owner"], end)
+        before = _balance(db, mine), _balance(db, other)
+
+        r = _chat(client, key, mine["owner"])
+        assert r.status_code == 200, r.text
+        assert before[0] - _balance(db, mine) == Decimal("1.29")
+        assert _balance(db, other) == before[1]
+
+    def test_the_aroh_seat_door_and_sign_in_still_answer_for_the_own_org(
+            self, client, db, aroh_key, monkeypatch, pair):
+        monkeypatch.setenv(_ACTIVATES, "1")
+        mine, other = pair
+        r = client.post("/registry/members", headers=OP, json={
+            "org_slug": other["slug"], "member_email": mine["owner"]})
+        assert r.status_code == 200, r.text
+        colleague = _member(client, mine, "kim")
+        before = _live_seats(db, other)
+
+        r = _take(client, aroh_key, colleague, actor=mine["owner"])
+        assert r.status_code == 200, r.text
+        assert _live_seats(db, other) == before
+        (o,) = _resolve(client, aroh_key, mine["owner"]).json()["organizations"]
+        assert o["organization_id"] == mine["id"]
+        assert _status(db, other, mine["owner"]) == "invited"
+
+    @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
+    def test_two_accepted_memberships_are_still_409(
+            self, request, client, db, pair, box_key):
+        key = request.getfixturevalue(box_key)
+        mine, other = pair
+        r = client.post("/registry/members", headers=OP, json={
+            "org_slug": other["slug"], "member_email": mine["owner"]})
+        assert r.status_code == 200, r.text
+        _set_status(db, other, mine["owner"], "active")
+        r = _chat(client, key, mine["owner"])
+        assert r.status_code == 409 and "more than one organization" in r.text
+
+
 class TestADeletedOrgOnTheArohBox:
     """🔴 Task 6641, live on Aroh on 2026-12-23. The operator deleted one of
     the two organizations of a customer. Its membership and its `org_app` row

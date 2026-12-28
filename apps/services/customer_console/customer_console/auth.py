@@ -953,8 +953,8 @@ def _caller_for_member(
                 conn, deployment_id=deployment_id, email=member
             )
             visible = _drop_closed_orgs(placed)
-            # 🔴 This read does not check the membership status, unlike the
-            # app read below. So when the drop leaves one organization, check
+            # 🔴 This read still returns a removed person, unlike the app read
+            # below (it hides an unaccepted invitation only). So when the drop leaves one organization, check
             # it here. If not, a person who was removed from that live
             # organization would spend its credits, where they got 409 before.
             if (

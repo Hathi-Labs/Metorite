@@ -318,6 +318,123 @@ class TestTheOrgIsDerived:
         assert r.status_code == 409, r.text
 
 
+# ── Task 7052 — an invitation that nobody accepted changes nothing ───────────
+
+class TestAnUnacceptedInvitationIsNotASecondOrganization:
+    """Customer B adds the owner of customer A. The owner of A accepted
+    nothing, so each door must answer as it did before B's act."""
+
+    @pytest.fixture
+    def attacked(self, client, db, member_key):
+        """``(a, b)``: B invited A's owner through the real door."""
+        a, b = _new_org(client), _new_org(client)
+        r = _add(client, member_key, member_email=a["owner"], actor_email=b["owner"])
+        assert r.status_code == 200, r.text
+        assert r.json() == {"created": True, "status": "invited"}
+        return a, b
+
+    def _a_still_works(self, client, db, member_key, a, b) -> None:
+        who = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        r = _add(client, member_key, member_email=who, actor_email=a["owner"])
+        assert r.status_code == 200, r.text
+        # The write landed in A, never in B.
+        assert _status(db, org_id=a["id"], email=who) == "invited"
+        assert _status(db, org_id=b["id"], email=who) is None
+
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert r.status_code == 200, r.text
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [a["id"]]
+
+    def test_an_invitation_changes_nothing_for_the_own_org(
+        self, client, db, member_key, attacked
+    ):
+        a, b = attacked
+        self._a_still_works(client, db, member_key, a, b)
+        # The sign-in in A did not accept B's invitation for the person.
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
+
+    @pytest.mark.parametrize("end", ["removed", "suspended"])
+    def test_an_invitation_that_ended_unaccepted_changes_nothing_either(
+        self, client, db, member_key, attacked, end
+    ):
+        """B takes the invitation back. The row stays, with no `joined_at`."""
+        a, b = attacked
+        if end == "removed":
+            assert _remove(client, member_key, member_email=a["owner"],
+                           actor_email=b["owner"]).status_code == 200
+        else:
+            _set_status(db, org_id=b["id"], email=a["owner"], status=end)
+        assert _status(db, org_id=b["id"], email=a["owner"]) == end
+        self._a_still_works(client, db, member_key, a, b)
+
+    @pytest.mark.parametrize("state", ["active", "removed", "suspended"])
+    def test_a_second_ACCEPTED_membership_is_still_409(
+        self, client, db, member_key, attacked, state
+    ):
+        """The Console never picks between two organizations a person joined."""
+        a, b = attacked
+        with db.begin() as c:
+            assert store.activate_invited_member(
+                c, org_id=b["id"],
+                identity_id=store.ensure_identity(c, email=a["owner"]))
+        _set_status(db, org_id=b["id"], email=a["owner"], status=state)
+        r = _add(client, member_key, member_email="n@x.example", actor_email=a["owner"])
+        assert r.status_code == 409, r.text
+
+    def test_two_invitations_and_no_membership_are_still_409(
+        self, client, db, member_key
+    ):
+        a, b = _new_org(client), _new_org(client)
+        who = f"twice-{uuid.uuid4().hex[:6]}@x.example"
+        for org in (a, b):
+            assert _add(client, member_key, member_email=who,
+                        actor_email=org["owner"]).status_code == 200
+        r = _add(client, member_key, member_email="n@x.example", actor_email=who)
+        assert r.status_code == 409, r.text
+
+    def test_an_invitation_that_ended_does_not_block_another_invitation(
+        self, client, db, member_key
+    ):
+        """B invites A's new colleague and takes it back. The person can still
+        make the first sign-in in A, and it does not touch B's row."""
+        a, b = _new_org(client), _new_org(client)
+        who = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        for org in (a, b):
+            assert _add(client, member_key, member_email=who,
+                        actor_email=org["owner"]).status_code == 200
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=b["owner"]).status_code == 200
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=who)
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [a["id"]]
+        assert _status(db, org_id=a["id"], email=who) == "active"
+        assert _status(db, org_id=b["id"], email=who) == "removed"
+
+    def test_a_joined_person_whom_a_removed_still_has_two_rows(
+        self, client, db, member_key, attacked
+    ):
+        """A known gap, pinned: the spec note of task 7052 names it. The rule
+        must not read a removal of a JOINED person as an ended invitation."""
+        a, b = attacked
+        _set_status(db, org_id=a["id"], email=a["owner"], status="removed")
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert {o["organization_id"] for o in r.json()["organizations"]} == {a["id"], b["id"]}
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
+
+    def test_a_deleted_own_org_does_not_hide_the_invitation(
+        self, client, db, member_key, attacked
+    ):
+        """A is gone, so B's invitation is the one place left to sign in."""
+        a, b = attacked
+        for target in ("cancelled", "deleted"):
+            assert client.post("/orgs/lifecycle", headers=OP, json={
+                "org_slug": a["slug"], "target": target, "reason": "test",
+            }).status_code == 200
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert r.status_code == 200, r.text
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [b["id"]]
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "active"
+
+
 # ── Done-when 3 — the member is visible AND seatable ─────────────────────────
 
 class TestTheInvitedMemberIsVisibleAndSeatable:
