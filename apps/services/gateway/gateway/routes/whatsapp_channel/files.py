@@ -177,7 +177,7 @@ SELECT wamid, media FROM whatsapp_bot_messages
  WHERE chat_session_id = :sid AND direction = 'in' AND media IS NOT NULL
    AND lower(member_email) = lower(:email)
    AND (wamid = :wamid OR media ->> 'path' IS NOT NULL)
- ORDER BY (wamid = :wamid) DESC, received_at DESC
+ ORDER BY (wamid = :wamid) DESC NULLS LAST, received_at DESC NULLS LAST
  LIMIT :n
 """
 
