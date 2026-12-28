@@ -474,6 +474,12 @@ function releaseWords(
         dropped(before, null, tiers),
     };
   }
+  // An older Console sends no tiers, so the act released Core. A person on
+  // another plan keeps that seat, and "held no seat" would be false.
+  if (said.released === false && !tiers.length && m.seats.length > 0 && !m.seats.includes(CORE_PLAN)) {
+    const holds = m.seats.map((x) => seatName(x, tiers)).join(", ");
+    return { ok: false, text: `Nothing changed. ${m.email} still holds: ${holds}.` };
+  }
   return said.released === false
     ? { ok: true, text: `${m.email} held no ${seat} any more.` }
     : { ok: false, text: notConfirmed(m.email, status) };

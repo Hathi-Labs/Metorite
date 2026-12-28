@@ -282,7 +282,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
         <Dialog
           title="Release the seat?"
           target={open.m.email}
-          line="No app access until a new seat."
+          line="They stay a member. To end access, use Remove."
           act={{ label: "Release", icon: "releaseSeat", danger: true, run: () => seatAct(open.m, { kind: "release" }) }}
           onClose={close}
         />

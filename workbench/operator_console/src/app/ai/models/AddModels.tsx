@@ -88,7 +88,7 @@ export default function AddModels({
       busy={busy}
       onClose={onClose}
       foot={
-        <Button kind="main" icon="add" disabled={busy || picked.size === 0} onClick={() => void add()}>
+        <Button kind="main" icon="add" disabled={busy || picked.size === 0} title={picked.size === 0 ? "Pick a model" : undefined} onClick={() => void add()}>
           Add{picked.size > 0 && ` ${picked.size}`}
         </Button>
       }
@@ -103,7 +103,7 @@ export default function AddModels({
           <section className={s.part}>
             <div className={s.head}>
               <Filter value={query} onChange={setQuery} label={`Filter ${identityLabel(vendor)} models`} />
-              <Button disabled={busy || ids.length === 0} onClick={() => setPicked(toggleAll(picked, ids))}>
+              <Button disabled={busy || ids.length === 0} title={ids.length === 0 ? "No model to pick" : undefined} onClick={() => setPicked(toggleAll(picked, ids))}>
                 {ids.length > 0 && ids.every((id) => picked.has(id)) ? "None" : "All"}
               </Button>
             </div>
@@ -240,7 +240,7 @@ function ById({
         </p>
       )}
       <div>
-        <Button icon="add" disabled={busy || !typed} onClick={() => void add()}>
+        <Button icon="add" disabled={busy || !typed} title={typed ? undefined : "Type the id"} onClick={() => void add()}>
           Add by id
         </Button>
       </div>

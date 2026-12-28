@@ -4,6 +4,12 @@
 after CP-12j.** Done-whens 1, 5 and 30 to 41 are MET, and 2 to 29 stay true.
 🔴 The owner still owes H-54, and no sign-in works until they finish it.
 
+📌 **The plan to turn this on is `operator_signin_and_record.md` (task 6967,
+2026-12-28).** It owns the turn-on of each console, the shape of one record
+and the end of the shared key. It changes no decision of this file. It amends
+one line of §7: `control_audit` gets 3 columns for the kind of the actor and
+the target.
+
 ⛔ **AROH-5 added a SECOND token source on 2026-11-28 (task 4242).** Aroh has
 no Supabase, so a box can check a Google ID token against Google's keys. §4.1a
 holds it. It ships dark: `OPERATOR_TOKEN_SOURCE` defaults to `supabase`.
