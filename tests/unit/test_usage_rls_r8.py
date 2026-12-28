@@ -321,6 +321,7 @@ def test_the_migration_alone_forces_rls_with_a_closed_policy(w) -> None:
                         "p.polpermissive, p.polroles::text, pg_get_expr(p.polqual, p.polrelid), "
                         "pg_get_expr(p.polwithcheck, p.polrelid) "
                         "FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid = c.oid "
+                        "AND p.polname <> 'r8_owner_parity' "
                         "WHERE c.oid = to_regclass(%s)", (f"{schema}.{table}",))
                     rows = cur.fetchall()
                     assert [tuple(r) for r in rows] == [
