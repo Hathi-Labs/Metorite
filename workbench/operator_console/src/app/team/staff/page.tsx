@@ -49,7 +49,8 @@ export default async function StaffPage() {
     } else {
       // ⚠️ Never swallow it. An empty table would hide a Console whose staff
       // table was never made.
-      error = staffRefusal(result.status, refusalText(result.status, result.body));
+      // A 403 here is about the reader's customers, and an admin can get it.
+      error = result.status === 403 ? "You may not see the staff list." : staffRefusal(result.status, refusalText(result.status, result.body));
     }
   } catch (e) {
     if (!(e instanceof ConsoleUnconfigured)) throw e;

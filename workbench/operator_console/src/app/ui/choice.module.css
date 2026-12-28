@@ -15,7 +15,9 @@
 .choice:disabled label { cursor: default; opacity: 0.6; }
 .choice:disabled label:hover { background: none; }
 
-.picker { display: grid; gap: 8px; }
+.picker { position: relative; display: grid; gap: 8px; }
+/* Only for a screen reader. */
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .search { position: relative; }
 .search svg { position: absolute; left: 12px; top: 10px; color: var(--muted); }
 .search input {

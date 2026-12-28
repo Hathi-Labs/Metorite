@@ -16,6 +16,8 @@ OPC-ID-5 (task 6973), the stamp and the filters of §6, is built in PR 5318.
 
 OPC-ID-9b part A (task 7018), the customers of a staff person, is built on its
 branch and ships dark behind `OPERATOR_CUSTOMER_SCOPE` (§11.4).
+OPC-ID-9c (task 7019), the staff screens of §11.5, is built in PR 5326. It ships
+dark behind the same two flags.
 The board holds the state of each slice, so read the task and not this line.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
@@ -858,8 +860,9 @@ console, Microsoft Entra and OWASP. That file lists them in its last section.
 
 **Status: OPC-ID-9a (task 7017) is BUILT, 2026-12-28, dark behind
 `OPERATOR_SUPER_ADMIN`, default off. OPC-ID-9b part A (task 7018) is BUILT,
-2026-12-28, dark behind `OPERATOR_CUSTOMER_SCOPE`, default off. Part B of 9b,
-OPC-ID-9c and Demo D are a plan.**
+2026-12-28, dark behind `OPERATOR_CUSTOMER_SCOPE`, default off. OPC-ID-9c (task
+7019) is BUILT, 2026-12-29, dark behind both flags. Part B of 9b and Demo D are a
+plan.**
 
 Plan task **7016**. Ishaan answered §11.9 on 2026-12-28, and D277 holds the answer of
 Vijay. §11.2 is the state before OPC-ID-9a.
@@ -1218,17 +1221,23 @@ brands. No part takes a colour outside the tokens.
 - The record of a refused staff write holds the path and the reason. Add the role
   that the person tried to give and the id of the target. Never add the address.
   **Built:** the path holds the id. `detail.role` holds the role, and only one of
-  the four known values.
+  the four known values. A write that the door refuses has it too.
 
 **Built by OPC-ID-9c.** `GET /operators` says who reads it (`me`), what that
 person may do (`may_write`, `may_scope`), and if the scope binds
-(`scope_enforced`). The customers of a person go to the one who gives them, and
-to the person. Another reader sees only that a limit exists. With
-`OPERATOR_SUPER_ADMIN` off, the old screen stays.
+(`scope_enforced`). The list names the customers of a person to the one who gives
+them, and to the person. Another reader sees there only that a limit exists. ⚠️ It
+is no secret from a reader with all customers. The record of the change is in
+Activity, with the ids. With `OPERATOR_SUPER_ADMIN` off, the old screen stays.
 
-A Save is two writes. The customers go first. For a super admin who gets a lower
-role, the role goes first. The drawer says which part is saved when the second
-write fails.
+"Add person" gives the role and the customers in one act. A Save in the drawer is
+two writes. The customers go first, and for a lower role the role goes first. The
+drawer says which part is saved when the second write fails. With no clear answer
+it says "not confirmed", and it offers no Save.
+
+**Two people at one list.** The write of the customers replaces the whole list. So
+the drawer sends the list that it started from (`was_scope`, `was_slugs`). The
+Console compares it after the lock and answers 409 when it changed.
 
 **Not in this slice.** The page of a customer reads the list. So a person with
 `assigned` opens an own customer only after part B of OPC-ID-9b. The

@@ -7,14 +7,14 @@
 import type { IconName } from "./icons";
 import { typedReason } from "./reason";
 import type { Sent } from "./send";
-import { capital, staffRefusal, type Customer, type StaffRow } from "./staffList";
+import { addBlocked, capital, staffRefusal, type Customer, type StaffRow } from "./staffList";
 
 export const SUPER = "super_admin";
 
 /** The four roles, each with an icon and one line. "Also staff" is gone from
  *  the admin: while a super admin exists, only that role changes staff. */
 export const ROLE_CHOICES: { value: string; label: string; line: string; icon: IconName }[] = [
-  { value: "viewer", label: "Viewer", line: "Reads everything. Changes nothing.", icon: "viewer" },
+  { value: "viewer", label: "Viewer", line: "Reads. Changes nothing.", icon: "viewer" },
   { value: "editor", label: "Editor", line: "Runs customers: seats, plans and credits.", icon: "edit" },
   { value: "admin", label: "Admin", line: "Also prices, keys, suspend and delete.", icon: "admin" },
   { value: SUPER, label: "Super admin", line: "Everything, and who is staff.", icon: "owner" },
@@ -32,6 +32,19 @@ export const staffDraft = (r: StaffRow): StaffDraft => ({
 /** A super admin holds all customers, so the role decides for that person. */
 export const holdsAll = (d: StaffDraft): boolean => d.all || d.role === SUPER;
 
+/** Why "Add person" cannot run yet, in the words of this screen. */
+export function addPersonBlocked(rows: StaffRow[], email: string): string | null {
+  return addBlocked(rows, email)?.replace("Use Reactivate", "Give access back") ?? null;
+}
+
+/** The body of an add. The customers go in the same act, so nobody sees all of
+ *  them first. A reader who may not give customers sends no such field. */
+export const addBody = (email: string, d: StaffDraft, mayScope: boolean): Record<string, unknown> => ({
+  email: email.trim(),
+  role: d.role,
+  ...(mayScope ? { customer_scope: holdsAll(d) ? "all" : "assigned", org_slugs: slugs(d) } : {}),
+});
+
 /** What the "Customers" column says. */
 export function customersWords(r: StaffRow): string {
   if (r.customer_scope === undefined) return "Not known";
@@ -47,12 +60,16 @@ const scopeChanged = (d: StaffDraft, was: StaffDraft): boolean =>
 
 export type StaffStep = { part: "role" | "customers"; path: string; body: Record<string, unknown> };
 
+const rank = (role: string): number => ROLE_CHOICES.findIndex((r) => r.value === role);
+
 /** The writes of a Save, in order.
  *
  * 🔴 The Console refuses a super admin with assigned customers, after each
- * write. So the customers go first, and for a super admin who gets a lower role
- * the role goes first. For another person that order also never gives a higher
- * role together with the wider old customers. */
+ * write. So the customers go first, and for a lower role the role goes first.
+ * That order also gives no more access half way than before or after the Save.
+ *
+ * 🔴 The list is written whole. `was_*` says which one the drawer started from,
+ * and the Console refuses the write when another person changed it. */
 export function staffSteps(id: string, d: StaffDraft, was: StaffDraft, mayScope: boolean, reason: string): StaffStep[] {
   const why = typedReason(reason);
   const steps: StaffStep[] = [];
@@ -61,12 +78,18 @@ export function staffSteps(id: string, d: StaffDraft, was: StaffDraft, mayScope:
     steps.push({
       part: "customers",
       path: `/api/operator/operators/${id}/scope`,
-      body: { customer_scope: all ? "all" : "assigned", org_slugs: slugs(d), ...why },
+      body: {
+        customer_scope: all ? "all" : "assigned",
+        org_slugs: slugs(d),
+        was_scope: was.all ? "all" : "assigned",
+        was_slugs: was.all ? [] : was.customers.map((c) => c.slug).sort(),
+        ...why,
+      },
     });
   }
   if (d.role !== was.role) {
     const role: StaffStep = { part: "role", path: `/api/operator/operators/${id}`, body: { role: d.role, ...why } };
-    if (was.role === SUPER) steps.unshift(role);
+    if (rank(d.role) < rank(was.role)) steps.unshift(role);
     else steps.push(role);
   }
   return steps;
@@ -80,19 +103,26 @@ export const staffLanded = (was: StaffDraft, d: StaffDraft, saved: StaffStep["pa
 });
 
 /** Run the writes, and stop at the first refusal. A person must read which part
- *  is saved, because the first one can cut the access of a colleague. */
+ *  is saved, because the first one can cut the access of a colleague.
+ *
+ * 🔴 `unsure`: no clear answer came, so the write can be saved. The drawer then
+ * no longer knows the server, and it must not offer a Save. */
 export async function runStaff(
   steps: StaffStep[],
   send: (path: string, method: "PATCH", body: unknown) => Promise<Sent<unknown>>,
-): Promise<{ saved: StaffStep["part"][]; error: string | null }> {
+): Promise<{ saved: StaffStep["part"][]; error: string | null; unsure: boolean }> {
   const saved: StaffStep["part"][] = [];
   for (const step of steps) {
     const got = await send(step.path, "PATCH", step.body);
     if (!got.ok) {
+      const before = saved.length ? `${capital(saved[0])} saved. ` : "";
+      if (got.status === 0 || got.status >= 500) {
+        return { saved, unsure: true, error: `${before}${capital(step.part)} not confirmed. Close this and open it again.` };
+      }
       const said = staffRefusal(got.status, got.error);
-      return { saved, error: saved.length ? `${capital(saved[0])} saved. ${capital(step.part)} not saved: ${said}` : said };
+      return { saved, unsure: false, error: before ? `${before}${capital(step.part)} not saved: ${said}` : said };
     }
     saved.push(step.part);
   }
-  return { saved, error: null };
+  return { saved, error: null, unsure: false };
 }

@@ -12,6 +12,8 @@ import { send, type Sent } from "@/lib/send";
 import {
   ROLE_CHOICES,
   SUPER,
+  addBody,
+  addPersonBlocked,
   customersWords,
   holdsAll,
   roleIcon,
@@ -25,13 +27,14 @@ import { capital, filterStaff, staffRefusal, staffState, type Customer, type Sta
 import { Acts, Button, IconButton } from "../ui/Button";
 import { Choice, Picker } from "../ui/Choice";
 import { Drawer } from "../ui/Drawer";
-import { Filter } from "../ui/Form";
+import { Field, Filter } from "../ui/Form";
 import { Icon } from "../ui/Icon";
+import { Dialog } from "../ui/Dialog";
 import { Bar } from "../ui/Layout";
 import { Stamp } from "../ui/Stamp";
 import { Status, Toned } from "../ui/Status";
 import { Cell, Name, Row, Table } from "../ui/Table";
-import { Add, Deactivate, Reactivate, ReasonField } from "./Staff";
+import { Deactivate, Reactivate, ReasonField, type Form } from "./Staff";
 import s from "./team.module.css";
 
 const COLS = [
@@ -95,7 +98,11 @@ export default function StaffRoles({ list, orgs }: { list: StaffList; orgs: Cust
               <Cell>
                 <Role role={r.role} />
               </Cell>
-              <Cell>{customersWords(r)}</Cell>
+              <Cell>
+                {customersWords(r)}
+                {/* The choice is saved, and the person still sees all. */}
+                {r.customer_scope === "assigned" && !list.scope_enforced && <Toned tone="warn">, not in force</Toned>}
+              </Cell>
               <Cell tip={state.tip}>
                 <Status tone={state.tone}>{state.text}</Status>
               </Cell>
@@ -118,21 +125,11 @@ export default function StaffRoles({ list, orgs }: { list: StaffList; orgs: Cust
         })}
       </Table>
       {open?.act === "add" && (
-        <Add
-          rows={rows}
-          done={done}
-          onClose={close}
-          title="Add person"
-          line="No mail is sent. They see all customers at first."
-          // The first super admin is a person who signed in before.
-          pick={(role, set) => (
-            <Choice label="Role" options={ROLE_CHOICES.filter((c) => c.value !== SUPER || list.may_scope)} value={role} onChange={set} />
-          )}
-        />
+        <AddPerson list={list} orgs={orgs} done={done} onClose={close} />
       )}
       {open?.act === "edit" &&
         (mine(open.row) ? (
-          <Own row={open.row} onClose={close} />
+          <Own row={open.row} asks={list.may_scope ? "super admin" : "admin"} onClose={close} />
         ) : (
           <Edit key={open.row.id} row={open.row} list={list} orgs={orgs} onAway={() => setOpen({ act: "away", row: open.row })} onClose={close} />
         ))}
@@ -142,13 +139,13 @@ export default function StaffRoles({ list, orgs }: { list: StaffList; orgs: Cust
   );
 }
 
-function Own({ row, onClose }: { row: StaffRow; onClose: () => void }) {
+function Own({ row, asks, onClose }: { row: StaffRow; asks: string; onClose: () => void }) {
   return (
     <Drawer title={row.email} sub="You" onClose={onClose}>
       <section className={s.part}>
         <h2>Role</h2>
         <Role role={row.role} />
-        <Toned tone="muted">Nobody changes their own role. Ask another super admin.</Toned>
+        <Toned tone="muted">Nobody changes their own role. Ask another {asks}.</Toned>
       </section>
       <section className={s.part}>
         <h2>Customers</h2>
@@ -164,6 +161,69 @@ const ALL = [
   { value: "some", label: "Only these" },
 ];
 const pickOf = (c: Customer) => ({ value: c.slug, label: c.name });
+
+/** All customers, or only these. The same part adds a person and edits one. */
+function Customers({
+  d,
+  set,
+  orgs,
+  enforced,
+  disabled,
+}: {
+  d: StaffDraft;
+  set: (d: StaffDraft) => void;
+  /** Null: the list of customers did not load. */
+  orgs: Customer[] | null;
+  enforced: boolean;
+  disabled?: boolean;
+}) {
+  const top = d.role === SUPER;
+  const all = holdsAll(d);
+  return (
+    <div className={s.part}>
+      <Choice label="Customers" options={ALL} value={all ? "all" : "some"} onChange={(v) => set({ ...d, all: v === "all" })} disabled={disabled || top} />
+      {top && <Toned tone="muted">A super admin has all customers.</Toned>}
+      {!all && (
+        <fieldset className={s.plain} disabled={disabled}>
+          <Picker
+            label="Add a customer"
+            placeholder="Add a customer"
+            all={(orgs ?? []).map(pickOf)}
+            chosen={d.customers.map(pickOf)}
+            onChange={(next) => set({ ...d, customers: next.map((p) => ({ slug: p.value, name: p.label })) })}
+          />
+        </fieldset>
+      )}
+      {!all && orgs === null && <Toned tone="danger">The customers did not load.</Toned>}
+      {!all && orgs !== null && d.customers.length === 0 && <Toned tone="warn">No customer yet. They see none.</Toned>}
+      {!all && !enforced && <Toned tone="warn">Not in force yet. They still see all.</Toned>}
+    </div>
+  );
+}
+
+function AddPerson({ list, orgs, done, onClose }: Form & { list: StaffList; orgs: Customer[] | null }) {
+  const [email, setEmail] = useState("");
+  const [d, setD] = useState<StaffDraft>({ role: "viewer", all: true, customers: [] });
+  const mayScope = list.may_scope === true;
+  return (
+    <Dialog
+      title="Add person"
+      line="No mail is sent. Tell them to sign in."
+      act={{
+        label: "Add",
+        icon: "add",
+        blocked: addPersonBlocked(list.operators, email),
+        run: async () => done(await send("/api/operator/operators", "POST", addBody(email, d, mayScope))),
+      }}
+      onClose={onClose}
+    >
+      <Field label="Work email" type="email" required autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />
+      {/* The first super admin is a person who signed in before. */}
+      <Choice label="Role" options={ROLE_CHOICES.filter((c) => c.value !== SUPER || mayScope)} value={d.role} onChange={(role) => setD({ ...d, role })} />
+      {mayScope && <Customers d={d} set={setD} orgs={orgs} enforced={list.scope_enforced === true} />}
+    </Dialog>
+  );
+}
 
 function Edit({
   row,
@@ -185,10 +245,11 @@ function Edit({
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  /** No clear answer came. What is on screen can be old, so no Save. */
+  const [lost, setLost] = useState(false);
   const steps = staffSteps(row.id, d, was, list.may_scope === true, reason);
-  const dirty = steps.length > 0;
-  const top = d.role === SUPER;
-  const all = holdsAll(d);
+  const dirty = steps.length > 0 && !lost;
+  const off = busy || lost;
 
   async function save() {
     if (busy || !dirty) return;
@@ -196,10 +257,10 @@ function Edit({
     setRefused(null);
     const out = await runStaff(steps, send);
     setBusy(false);
-    if (out.saved.length > 0) {
-      setWas(staffLanded(was, d, out.saved));
-      router.refresh();
-    }
+    if (out.saved.length > 0) setWas(staffLanded(was, d, out.saved));
+    // After a refusal too: another person can have changed the row.
+    router.refresh();
+    setLost(out.unsure);
     if (out.error === null) onClose();
     else setRefused(out.error);
   }
@@ -212,10 +273,10 @@ function Edit({
       onClose={onClose}
       foot={
         <>
-          <Button kind="away" disabled={busy || dirty} title={dirty ? "Save first" : undefined} onClick={onAway}>
+          <Button kind="away" disabled={off || dirty} title={dirty ? "Save first" : undefined} onClick={onAway}>
             Take access away
           </Button>
-          <Button kind="main" icon="confirm" disabled={busy || !dirty} title={dirty ? undefined : "Nothing changed"} onClick={save}>
+          <Button kind="main" icon="confirm" disabled={busy || !dirty} title={lost ? "Open it again" : dirty ? undefined : "Nothing changed"} onClick={save}>
             Save
           </Button>
         </>
@@ -226,32 +287,9 @@ function Edit({
           {refused}
         </p>
       )}
-      <Choice label="Role" options={ROLE_CHOICES} value={d.role} onChange={(role) => setD({ ...d, role })} disabled={busy} />
+      <Choice label="Role" options={ROLE_CHOICES} value={d.role} onChange={(role) => setD({ ...d, role })} disabled={off} />
       {list.may_scope ? (
-        <div className={s.part}>
-          <Choice
-            label="Customers"
-            options={ALL}
-            value={all ? "all" : "some"}
-            onChange={(v) => setD({ ...d, all: v === "all" })}
-            disabled={busy || top}
-          />
-          {top && <Toned tone="muted">A super admin has all customers.</Toned>}
-          {!all && (
-            <fieldset className={s.plain} disabled={busy}>
-              <Picker
-                label="Add a customer"
-                placeholder="Add a customer"
-                all={(orgs ?? []).map(pickOf)}
-                chosen={d.customers.map(pickOf)}
-                onChange={(next) => setD({ ...d, customers: next.map((p) => ({ slug: p.value, name: p.label })) })}
-              />
-            </fieldset>
-          )}
-          {!all && orgs === null && <Toned tone="danger">The customers did not load.</Toned>}
-          {!all && orgs !== null && d.customers.length === 0 && <Toned tone="warn">No customer yet. They see none.</Toned>}
-          {!all && !list.scope_enforced && <Toned tone="warn">Not in force yet. They still see all.</Toned>}
-        </div>
+        <Customers d={d} set={setD} orgs={orgs} enforced={list.scope_enforced === true} disabled={off} />
       ) : (
         <div className={s.part}>
           <h2>Customers</h2>

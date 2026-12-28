@@ -51,7 +51,6 @@ from customer_console.keys import (
     split_key,
     without_keys,
 )
-from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -1084,7 +1083,6 @@ def _race(eng, monkeypatch, first_act: Callable[[], object], late_act: Callable[
 
 
 STAFF = StaffIdentity("breakglass")
-REQUEST = Request({"type": "http"})
 
 
 @needs_db
@@ -1695,7 +1693,7 @@ def test_two_operator_changes_at_once_each_record_the_true_old_role(eng):
                               {"e": email}).scalar_one())
     _behind(
         eng, "UPDATE operator SET role = 'editor' WHERE email = :e",
-        lambda: console.patch_operator(op, console.OperatorPatchRequest(role="admin"), STAFF, REQUEST),
+        lambda: console.patch_operator(op, console.OperatorPatchRequest(role="admin"), STAFF),
         e=email)
     assert _sides(eng, "operator.update") == [({"role": "editor"}, {"role": "admin"}, None)]
 

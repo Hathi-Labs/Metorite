@@ -40,6 +40,7 @@ _NAMES_A_CUSTOMER = re.compile(
 GLOBAL_WITH_A_SLUG = {
     ("POST", "/orgs/provision"): "it makes the customer, so no customer exists yet",
     ("PATCH", "/operators/{operator_id}/scope"): "only a super admin, who holds all customers",
+    ("POST", "/operators"): "the same: only a super admin may send the list",
 }
 
 #: Limited routes that two credentials open, so ``_scoped_operator`` is not their

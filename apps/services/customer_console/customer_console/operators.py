@@ -820,13 +820,14 @@ def guard_known_role(role: str) -> None:
     routes that write a role answer 400 for it.
     """
     if role not in ROLES or (role == SUPER_ADMIN and not super_admin_enabled()):
-        raise AdminRefused(f"unknown role: {role!r}")
+        # ⚠️ Never the text of the caller: the record of the refusal keeps this.
+        raise AdminRefused("unknown role")
 
 
 def guard_known_status(status: str) -> None:
     """The same, for status."""
     if status not in STATUSES:
-        raise AdminRefused(f"unknown status: {status!r}")
+        raise AdminRefused("unknown status")
 
 
 # ── The super admin (OPC-ID-9a, D277) ───────────────────────────────────────

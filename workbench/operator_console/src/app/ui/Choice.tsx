@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import type { IconName } from "@/lib/icons";
 import { Icon } from "./Icon";
@@ -65,15 +65,24 @@ export function Picker({
   const q = query.trim().toLowerCase();
   const left = all.filter((a) => !chosen.some((c) => c.value === a.value));
   const hits = q ? left.filter((a) => `${a.label} ${a.value}`.toLowerCase().includes(q)) : [];
+  // The button that a person pressed goes away. The focus must stay in the
+  // panel, or its Escape rule no longer hears the key.
+  const box = useRef<HTMLInputElement>(null);
   const add = (p: Pick) => {
     onChange([...chosen, p]);
     setQuery("");
+    box.current?.focus();
+  };
+  const remove = (p: Pick) => {
+    onChange(chosen.filter((x) => x.value !== p.value));
+    box.current?.focus();
   };
   return (
     <div className={s.picker}>
       <span className={s.search}>
         <Icon name="search" />
         <input
+          ref={box}
           type="search"
           value={query}
           aria-label={label}
@@ -87,6 +96,9 @@ export function Picker({
           }}
         />
       </span>
+      <span className={s.said} role="status">
+        {q && (hits.length === 0 ? "No match" : `${hits.length} found`)}
+      </span>
       {q && (
         <ul className={s.hits} aria-label="Matches">
           {hits.slice(0, SHOWN).map((h) => (
@@ -98,7 +110,7 @@ export function Picker({
               </button>
             </li>
           ))}
-          {hits.length === 0 && <li className={s.none}>No match</li>}
+          {hits.length === 0 && <li className={s.none} aria-hidden="true">No match</li>}
           {hits.length > SHOWN && <li className={s.none}>{hits.length - SHOWN} more. Type more letters.</li>}
         </ul>
       )}
@@ -107,7 +119,7 @@ export function Picker({
           {chosen.map((c) => (
             <li key={c.value}>
               <span>{c.label}</span>
-              <button type="button" aria-label={`Remove ${c.label}`} onClick={() => onChange(chosen.filter((x) => x.value !== c.value))}>
+              <button type="button" aria-label={`Remove ${c.label}`} onClick={() => remove(c)}>
                 <Icon name="close" size={14} />
               </button>
             </li>

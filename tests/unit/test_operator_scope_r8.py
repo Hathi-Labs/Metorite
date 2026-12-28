@@ -978,5 +978,82 @@ def test_the_record_of_a_refused_staff_write_holds_the_role_and_no_address(clien
     said = [r["detail"] for r in _rows(eng, "refused")]
     assert [d.get("role") for d in said] == ["admin", "super_admin", None]
     assert who.id in said[0]["path"]
-    text_ = json.dumps(said)
-    assert "@" not in text_
+    # The door refuses a viewer before the handler runs. That try counts most.
+    assert client.patch(f"/operators/{who.id}", headers=who.auth, json={"role": "super_admin"}).status_code == 403
+    said = [r["detail"] for r in _rows(eng, "refused")]
+    assert said[3]["role"] == "super_admin"
+    kept = json.dumps(said)
+    assert "@" not in kept and "boss" not in kept
+    # No other route has a word of its body in the record.
+    assert client.post("/keys", headers=who.auth, json={"org_slug": "x", "role": "admin"}).status_code == 403
+    assert "role" not in _rows(eng, "refused")[-1]["detail"]
+
+
+# ── Two people at one list, and an add with its customers ──────────────────
+
+
+def test_a_save_from_an_old_list_changes_nothing(client, eng, person, org, give, on):
+    """The write replaces the whole list. From an old copy it would give back a
+    customer that another super admin took away."""
+    a, b = org(), org()
+    one, two, who = person("super_admin"), person("super_admin"), person("viewer", a, b)
+    seen = {"was_scope": "assigned", "was_slugs": [a.slug, b.slug]}
+    assert give(two, who, "assigned", a, **seen).status_code == 200
+    r = give(one, who, "assigned", a, b, **seen)
+    assert r.status_code == 409 and "changed" in r.json()["detail"]
+    assert _holds(eng, who) == ("assigned", {a.id})
+    # The scope counts too, and not only the list.
+    assert give(two, who, "all").status_code == 200
+    assert give(one, who, "assigned", a, was_scope="assigned", was_slugs=[]).status_code == 409
+    assert give(one, who, "assigned", b, was_scope="all").status_code == 200
+    assert _holds(eng, who) == ("assigned", {b.id})
+
+
+def _added(eng, email: str) -> tuple[str, set[str]] | None:
+    with eng.begin() as conn:
+        op = conn.execute(text("SELECT id FROM operator WHERE email = :e"), {"e": email}).scalar()
+    return None if op is None else _holds(eng, Person(str(op), email, ""))
+
+
+def test_an_add_gives_the_customers_in_the_same_act(client, eng, person, org, on):
+    top, a = person("super_admin"), org()
+    add = lambda who, email, **body: client.post(  # noqa: E731
+        "/operators", headers=_auth(who), json={"email": email, "role": "viewer", **body})
+    new = lambda: f"n{uuid.uuid4().hex[:8]}@staff.example"  # noqa: E731
+    one, two, three = new(), new(), new()
+    assert add(top, one, customer_scope="assigned", org_slugs=[a.slug]).status_code == 200
+    assert _added(eng, one) == ("assigned", {a.id})
+    said = _rows(eng, "operator.add")[-1]["detail"]
+    assert (said["customer_scope"], said["customers"]) == ("assigned", [a.id])
+    assert a.slug not in json.dumps(said)
+    # Without the field the person holds all customers, as before.
+    assert add(top, two).status_code == 200 and _added(eng, two) == ("all", set())
+    # Each refusal adds nobody.
+    assert add(top, three, customer_scope="assigned", org_slugs=[a.slug, "nobody"]).status_code == 404
+    assert add(top, three, customer_scope="all", org_slugs=[a.slug]).status_code == 400
+    assert add(top, three, org_slugs=[a.slug]).status_code == 400
+    assert add(top, three, role="super_admin", customer_scope="assigned").status_code == 409
+    assert _added(eng, three) is None
+    # A second add never changes the customers of a person.
+    assert add(top, one, customer_scope="all").status_code == 409
+    assert _added(eng, one) == ("assigned", {a.id})
+
+
+@pytest.mark.parametrize("scope", ["all", "assigned"])
+def test_only_a_super_admin_adds_a_person_with_customers(client, eng, person, monkeypatch, scope):
+    admin, email = person("admin"), f"n{uuid.uuid4().hex[:8]}@staff.example"
+    for flag in ("", "1"):
+        monkeypatch.setenv(SUPER, flag)
+        r = client.post("/operators", headers=admin.auth, json={"email": email, "customer_scope": scope})
+        assert r.status_code == 403
+    assert _added(eng, email) is None
+
+
+def test_an_admin_gives_no_role_while_a_super_admin_exists(client, eng, person, on):
+    admin, who = person("admin"), person("viewer")
+    person("super_admin")
+    for role in ("editor", "admin", "super_admin"):
+        assert client.patch(f"/operators/{who.id}", headers=admin.auth, json={"role": role}).status_code == 403
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT role FROM operator WHERE id = CAST(:i AS UUID)"),
+                            {"i": who.id}).scalar_one() == "viewer"

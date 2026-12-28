@@ -4,7 +4,7 @@
 // person. The Console decides on each one, and its refusal shows word for word.
 
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send, type Sent } from "@/lib/send";
@@ -120,26 +120,13 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
 
 export type Form = { done: (got: Sent<unknown>) => string | null; onClose: () => void };
 
-export function Add({
-  rows,
-  done,
-  onClose,
-  title = "Add staff",
-  line = "No mail is sent. Tell them to sign in.",
-  pick,
-}: Form & {
-  rows: StaffRow[];
-  title?: string;
-  line?: string;
-  /** Another control for the role, such as the one with four choices. */
-  pick?: (role: string, set: (v: string) => void) => ReactNode;
-}) {
+function Add({ rows, done, onClose }: Form & { rows: StaffRow[] }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<string>("viewer");
   return (
     <Dialog
-      title={title}
-      line={line}
+      title="Add staff"
+      line="No mail is sent. Tell them to sign in."
       act={{
         label: "Add",
         icon: "add",
@@ -156,7 +143,7 @@ export function Add({
         value={email}
         onChange={(e) => setEmail(e.target.value)}
       />
-      {pick ? pick(role, setRole) : <RoleField value={role} onChange={setRole} />}
+      <RoleField value={role} onChange={setRole} />
     </Dialog>
   );
 }

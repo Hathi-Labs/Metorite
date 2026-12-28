@@ -1622,6 +1622,29 @@ def _tier_lists(
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+#: The two writes that give a role. No other body is ever read for the record.
+_ROLE_WRITES = frozenset({("POST", "/operators"), ("PATCH", "/operators/{operator_id}")})
+
+
+async def _tried_role(request: Request) -> dict[str, str]:
+    """The role that a refused staff write tried to give (OPC-ID-9c).
+
+    From the body, because the door refuses a viewer before the handler runs, and
+    that try is the one to see. ⚠️ Only a role that we know, never the text of the
+    caller. The path names the person. ``_body`` is there when the route read it:
+    a second read of the stream would wait for ever.
+    """
+    key = (request.method, operator_breakglass.route_template(request))
+    if key not in _ROLE_WRITES or not hasattr(request, "_body"):
+        return {}
+    try:
+        body = json.loads(await request.body())
+    except ValueError:
+        return {}
+    role = body.get("role") if isinstance(body, dict) else None
+    return {"role": role} if isinstance(role, str) and role in operators.ROLES else {}
+
+
 @app.exception_handler(HTTPException)
 async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     """Record a REFUSED staff write, then answer exactly as FastAPI would.
@@ -1640,7 +1663,8 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     refuses on balance all day long — those belong in `usage_event`. A refused
     GET is a probe. Both would drown the rows this exists to surface.
 
-    ⚠️ **The request BODY is never recorded.** `POST /keys` and
+    ⚠️ **The request BODY is never recorded**, but for one known role
+    (:func:`_tried_role`). `POST /keys` and
     `POST /providers/credentials` carry secrets, and a refusal is exactly when
     somebody is retrying with a credential in hand. The path, the status and
     our own `detail` string are enough to name the cause, and none of them is
@@ -1663,11 +1687,8 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
         # No `staff` means the caller never got past authentication, or is not
         # staff at all. Either way this is not an operator action.
         if staff is not None:
-            # A refused staff write says which role it tried to give. ⚠️ A role that
-            # we know, and never the text of the caller. The path names the person.
-            role = getattr(request.state, "tried_role", None)
-            tried = {"role": role} if role in operators.ROLES else {}
             try:
+                tried = await _tried_role(request)
                 with get_engine().begin() as conn:
                     _audit(
                         conn,
@@ -2394,6 +2415,10 @@ def close_elevation(staff: Operator) -> dict[str, Any]:
 class OperatorAddRequest(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     role: str = Field(default="viewer")
+    #: The customers, in the same transaction. So a person who must see one
+    #: customer never sees all of them first. Absent: all customers.
+    customer_scope: Literal["all", "assigned"] | None = None
+    org_slugs: list[str] = Field(default_factory=list, max_length=1000)
 
 
 class OperatorPatchRequest(BaseModel):
@@ -2409,6 +2434,10 @@ class OperatorScopeRequest(BaseModel):
 
     customer_scope: Literal["all", "assigned"]
     org_slugs: list[str] = Field(default_factory=list, max_length=1000)
+    #: What the writer saw. The list is written whole, so an old copy would give
+    #: back a customer that another super admin took away. **409** when it differs.
+    was_scope: Literal["all", "assigned"] | None = None
+    was_slugs: list[str] = Field(default_factory=list, max_length=1000)
     reason: Reason = None
 
 
@@ -2505,7 +2534,7 @@ def list_operators(staff: Operator) -> dict[str, Any]:
 
 
 @app.post("/operators")
-def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> dict[str, Any]:
+def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
     """Add a platform operator. Idempotent on the email.
 
     The person becomes real on their FIRST successful directory sign-in —
@@ -2513,10 +2542,12 @@ def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> 
     knows before that has ever happened, which is why the registry is keyed
     on it rather than on a directory subject.
 
-    **409** for a person who is on the list and not active: "Reactivate".
+    **409** for a person who is on the list and not active: "Reactivate". With
+    ``customer_scope`` also for one who is active, because an add never changes a
+    person. Only a super admin sends that field.
     """
+    _check_scope_list(req)
     email = operators.normalise_email(req.email)
-    request.state.tried_role = req.role
     try:
         operators.guard_known_role(req.role)
     except operators.AdminRefused as exc:
@@ -2531,6 +2562,9 @@ def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> 
             raise HTTPException(status_code=400, detail=str(exc)) from None
         try:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
+            if req.customer_scope is not None:
+                operators.guard_scope_writer(writer)
+                operators.guard_scope_of_super_admin(req.role, req.customer_scope)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
         # A second add never opens a deactivated person (gap M11, task 6977).
@@ -2545,6 +2579,8 @@ def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> 
                 ),
             )
         known = there is not None
+        if known and req.customer_scope is not None:
+            raise HTTPException(status_code=409, detail=f"{email} is on the list already")
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2565,12 +2601,24 @@ def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> 
                     "second add"
                 ),
             )
+        given: dict[str, Any] = {}
+        if req.customer_scope is not None:
+            # ⚠️ After the staff list and the row, as in `patch_operator_scope`.
+            ids = sorted(str(c["id"]) for c in _lock_named_customers(conn, req.org_slugs))
+            store.operator_set_scope(
+                conn,
+                operator_id=operator_id,
+                scope=req.customer_scope,
+                organization_ids=ids,
+                added_by=staff.operator_id,
+            )
+            given = {"customer_scope": req.customer_scope, "customers": ids}
         _audit(
             conn,
             None,
             "operator.add",
             # A second add of the same person changes nothing, so no stamp (§6).
-            {"email": email, "role": row["role"], **({"changed": False} if known else {})},
+            {"email": email, "role": row["role"], **given, **({"changed": False} if known else {})},
             actor=staff.audit_actor,
             target_kind="operator",
             target_id=email,
@@ -2585,16 +2633,13 @@ def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> 
 # window. Measured, not guessed. Fence:
 # `test_operator_elevation.py::test_the_elevate_routes_are_not_swallowed`.
 @app.patch("/operators/{operator_id}")
-def patch_operator(
-    operator_id: str, req: OperatorPatchRequest, staff: Operator, request: Request
-) -> dict[str, Any]:
+def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator) -> dict[str, Any]:
     """Change an operator's role, their status, or both.
 
     ⚠️ **One transaction.** The status change and the session revocation that
     must follow it are the same act. Two transactions would leave a window in
     which the row reads `deactivated` and a session still works.
     """
-    request.state.tried_role = req.role
     if req.role is None and req.status is None:
         raise HTTPException(status_code=400, detail="nothing to change")
     if req.role == operators.SUPER_ADMIN:
@@ -2690,6 +2735,19 @@ def _staff_target(conn: Any, staff: StaffIdentity, operator_id: str) -> dict[str
     return target
 
 
+def _check_scope_list(req: OperatorAddRequest | OperatorScopeRequest) -> None:
+    if req.customer_scope != operators.ASSIGNED_CUSTOMERS and req.org_slugs:
+        raise HTTPException(status_code=400, detail="a person with all customers takes no list")
+
+
+def _lock_named_customers(conn: Any, slugs: Collection[str]) -> list[dict[str, Any]]:
+    """The customers of the list, locked by id. **404** names the first unknown one."""
+    customers = store.lock_customers(conn, set(slugs))
+    if missing := sorted(set(slugs) - {str(c["slug"]) for c in customers}):
+        raise _no_such_org(missing[0])
+    return customers
+
+
 @app.patch("/operators/{operator_id}/scope")
 def patch_operator_scope(
     operator_id: uuid.UUID, req: OperatorScopeRequest, staff: Operator
@@ -2702,8 +2760,7 @@ def patch_operator_scope(
     ⚠️ The order of the locks: the staff list, the row of the person, the customers
     by id, the links, the record. ``purge_org_registry`` takes the customer first.
     """
-    if req.customer_scope == operators.ALL_CUSTOMERS and req.org_slugs:
-        raise HTTPException(status_code=400, detail="a person with all customers takes no list")
+    _check_scope_list(req)
     with get_engine().begin() as conn:
         writer = _staff_writer(conn, staff)
         try:
@@ -2713,11 +2770,17 @@ def patch_operator_scope(
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
 
-        wanted = set(req.org_slugs)
-        customers = store.lock_customers(conn, wanted)
-        if missing := sorted(wanted - {str(c["slug"]) for c in customers}):
-            raise _no_such_org(missing[0])
-        old = [str(c["id"]) for c in store.operator_customers(conn, str(operator_id))]
+        customers = _lock_named_customers(conn, req.org_slugs)
+        held = store.operator_customers(conn, str(operator_id))
+        if req.was_scope is not None and (
+            req.was_scope != target["customer_scope"]
+            or set(req.was_slugs) != {str(c["slug"]) for c in held}
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="the customers of this person changed — open the person again",
+            )
+        old = [str(c["id"]) for c in held]
         new = [str(c["id"]) for c in customers]
         store.operator_set_scope(
             conn,
@@ -2803,7 +2866,7 @@ def _require_named_usage(conn: Any, staff: StaffIdentity, org_id: str) -> None:
 
 
 @app.delete("/operators/{operator_id}")
-def deactivate_operator(operator_id: str, staff: Operator, request: Request) -> dict[str, Any]:
+def deactivate_operator(operator_id: str, staff: Operator) -> dict[str, Any]:
     """Deactivate an operator. **It never deletes the row.**
 
     D63 — deactivation SEALS. The row stays so the person's `control_audit`
@@ -2813,7 +2876,7 @@ def deactivate_operator(operator_id: str, staff: Operator, request: Request) -> 
     The HTTP verb is `DELETE` because that is what an operator means by it.
     What it does is written here so nobody has to guess.
     """
-    return patch_operator(operator_id, OperatorPatchRequest(status="deactivated"), staff, request)
+    return patch_operator(operator_id, OperatorPatchRequest(status="deactivated"), staff)
 
 
 # ── CP-12f: the Activity surface (D64.5, done-whens 25-26) ─────────────────

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ICONS } from "./icons";
 import type { Sent } from "./send";
-import { ROLE_CHOICES, SUPER, customersWords, holdsAll, runStaff, staffDraft, staffLanded, staffSteps, type StaffDraft } from "./staffEdit";
+import { ROLE_CHOICES, SUPER, addBody, addPersonBlocked, customersWords, holdsAll, runStaff, staffDraft, staffLanded, staffSteps, type StaffDraft } from "./staffEdit";
 import type { StaffRow } from "./staffList";
 
 const KITE = { slug: "kite", name: "Kite" };
@@ -51,7 +51,7 @@ describe("the writes of a Save", () => {
   });
   it("the customers go before a new role, with the reason on both", () => {
     expect(parts({ role: "editor", all: false, customers: [KITE, ACME] })).toEqual([
-      ["customers", { customer_scope: "assigned", org_slugs: ["acme", "kite"], reason: "new team" }],
+      ["customers", { customer_scope: "assigned", org_slugs: ["acme", "kite"], was_scope: "all", was_slugs: [], reason: "new team" }],
       ["role", { role: "editor", reason: "new team" }],
     ]);
   });
@@ -64,6 +64,14 @@ describe("the writes of a Save", () => {
   it("🔴 a super admin who goes down gets the role first, or the Console refuses", () => {
     const top = staffDraft(row({ role: SUPER }));
     expect(parts({ role: "viewer", all: false, customers: [KITE] }, top).map((p) => p[0])).toEqual(["role", "customers"]);
+  });
+  it("🔴 a lower role goes before more customers, so half a Save never gives more", () => {
+    const admin = staffDraft(row({ role: "admin", customer_scope: "assigned", customers: [KITE] }));
+    expect(parts({ role: "viewer", all: true }, admin).map((p) => p[0])).toEqual(["role", "customers"]);
+  });
+  it("🔴 says which customers the drawer started from", () => {
+    const some = staffDraft(row({ customer_scope: "assigned", customers: [KITE, ACME] }));
+    expect(parts({ customers: [KITE] }, some)[0][1]).toMatchObject({ was_scope: "assigned", was_slugs: ["acme", "kite"] });
   });
   it("a reader who may not give customers sends the role only", () => {
     expect(parts({ role: "editor", all: false, customers: [KITE] }, was, false).map((p) => p[0])).toEqual(["role"]);
@@ -78,15 +86,35 @@ describe("a Save that stops half way", () => {
 
   it("🔴 says which part is saved, and the next Save sends the rest only", async () => {
     const out = await runStaff(steps, send("/1"));
-    expect(out).toEqual({ saved: ["customers"], error: "Customers saved. Role not saved: Refused." });
+    expect(out).toEqual({ saved: ["customers"], error: "Customers saved. Role not saved: Refused.", unsure: false });
     expect(staffSteps("1", d, staffLanded(was, d, out.saved), true, "").map((s) => s.part)).toEqual(["role"]);
   });
   it("the first refusal stops the second write, and shows alone", async () => {
-    expect(await runStaff(steps, send("/scope"))).toEqual({ saved: [], error: "Refused." });
+    expect(await runStaff(steps, send("/scope"))).toEqual({ saved: [], error: "Refused.", unsure: false });
+  });
+  it.each([0, 502])("🔴 no clear answer (%s) is never \"not saved\"", async (status) => {
+    const out = await runStaff(steps, async (path) =>
+      path.endsWith("/scope") ? { ok: true, status: 200, body: {}, raw: "" } : { ok: false, status, error: "x", raw: "" });
+    expect(out.unsure).toBe(true);
+    expect(out.error).toBe("Customers saved. Role not confirmed. Close this and open it again.");
   });
   it("all saved", async () => {
     const out = await runStaff(steps, send("/none"));
-    expect(out).toEqual({ saved: ["customers", "role"], error: null });
+    expect(out).toEqual({ saved: ["customers", "role"], error: null, unsure: false });
     expect(staffSteps("1", d, staffLanded(was, d, out.saved), true, "")).toEqual([]);
+  });
+});
+
+describe("an add", () => {
+  const d: StaffDraft = { role: "viewer", all: false, customers: [KITE] };
+  it("🔴 sends the customers in the same act", () => {
+    expect(addBody(" a@x.test ", d, true)).toEqual({ email: "a@x.test", role: "viewer", customer_scope: "assigned", org_slugs: ["kite"] });
+    expect(addBody("a@x.test", { ...d, role: SUPER }, true)).toMatchObject({ customer_scope: "all", org_slugs: [] });
+  });
+  it("sends no customers for a reader who may not give them", () => {
+    expect(addBody("a@x.test", d, false)).toEqual({ email: "a@x.test", role: "viewer" });
+  });
+  it("names the act of this screen for a person who is here already", () => {
+    expect(addPersonBlocked([row({ status: "deactivated" })], "asha@example.com")).toBe("Already here, deactivated. Give access back");
   });
 });
