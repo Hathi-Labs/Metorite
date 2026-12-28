@@ -340,6 +340,21 @@ def test_a_company_placed_on_an_app_box_with_no_app_makes_a_row(client, db, app_
     assert _listed(client, org["owner"])["box"] == label
 
 
+@pytest.mark.parametrize("wrong", ["box", "app"])
+def test_an_app_on_another_box_or_another_app_makes_a_row(client, db, app_box, wrong):
+    """The app box reads `org_app` by its own id AND its own app."""
+    org = _org(client, box=OTHER_BOX)
+    with db.begin() as c:
+        c.execute(
+            text("INSERT INTO org_app (organization_id, app, deployment_id) VALUES (:o, :a, "
+                 "CASE WHEN :other THEN (SELECT id FROM deployment WHERE label = :l) "
+                 "ELSE CAST(:d AS uuid) END)"),
+            {"o": org["id"], "a": "aroh" if wrong == "box" else "core",
+             "other": wrong == "box", "l": OTHER_BOX, "d": app_box})
+    assert _resolve(client, _key(db, app_box), org["owner"]).json()["organizations"] == []
+    assert _listed(client, org["owner"]) is not None
+
+
 def test_the_cap_is_for_each_box(client, db, key):
     from customer_console import store
 
@@ -414,6 +429,40 @@ def test_the_process_starts_the_sweeper_with_the_flag_off(monkeypatch):
             await asyncio.wait_for(ran.wait(), 5)
 
     asyncio.run(walk())
+
+
+def test_the_sweeper_sweeps_each_hour_and_outlives_an_error(client, db, key, monkeypatch):
+    """The 14 days hold only while this loop runs."""
+    import asyncio
+
+    from customer_console import main, store
+
+    assert (store.UNROUTED_SIGNIN_DAYS, store.UNROUTED_SIGNIN_MAX_ROWS,
+            main.UNROUTED_SWEEP_EVERY_SECONDS) == (14, 10_000, 3600)
+    email = _stranger()
+    _resolve(client, key, email)
+    _age(db, email, 14)
+    real, calls = main._sweep_unrouted_once, []
+
+    def once():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the database is away")
+        return real()
+
+    monkeypatch.setattr(main, "_sweep_unrouted_once", once)
+    monkeypatch.setattr(main, "UNROUTED_SWEEP_EVERY_SECONDS", 0.01)
+
+    async def walk():
+        loop = asyncio.create_task(main._unrouted_sweeper())
+        for _ in range(500):
+            if len(calls) > 2:
+                break
+            await asyncio.sleep(0.01)
+        loop.cancel()
+
+    asyncio.run(walk())
+    assert len(calls) > 2 and _row(db, email) is None
 
 
 # ── Point 8: the route ───────────────────────────────────────────────────────

@@ -307,8 +307,8 @@ the price list sells. A second plan needs a choice in that dialog.
 ## 6. The slices
 
 The agents build on one branch, `opc/redesign`, cut from `main`. No customer or
-employee sees a half-built console. No slice changes the database, a role or a
-money rule.
+employee sees a half-built console. No slice changes a role or a money
+rule. Only OPC-6 changes the database (§6.1).
 
 | Slice | What it does | Files it owns | Tier |
 |---|---|---|---|
@@ -341,6 +341,7 @@ need their own backend tasks.
 
 **Tier** HIGH. **Rung** 2, with the demo of task 2925. **Gate** the build and the
 dark merge are agent-safe. The flip is `enforcement-flip` (`work_plan.md` §6 D4).
+**Status:** built, dark.
 
 **What.** A person signs in and belongs to no company on that box. Today only
 the journal of the box knows it. Activity shows the address, the box, the last
@@ -353,7 +354,9 @@ time and the count, so staff can answer "I cannot sign in".
 
 **What it keeps.** The address, the box, two times and a count. No name and no
 IP address. A row lives 14 days at most, from the first try. The table holds
-10,000 rows at most for each box. A sweeper runs each hour, also with the flag off.
+10,000 rows at most for each box. A sweeper runs each hour, also with the flag
+off. So a row can stay one hour longer, and the table can hold more rows until the
+next sweep.
 The purge of a customer deletes the rows of its members. No act deletes one
 address on request: the row goes by itself. The 14 days are a
 proposal of the builder: the person who approves the flip decides them.

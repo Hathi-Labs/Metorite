@@ -7609,7 +7609,8 @@ def _note_unrouted(conn, req: ResolveRequest, caller: DeploymentCaller) -> None:
 
     🔴 **It never changes the answer.** The write has its own savepoint and a
     short lock timeout, and each failure ends here. The box must not tell the
-    cases apart (clause 5), so nothing of this reaches the answer.
+    cases apart (clause 5), so nothing of this reaches the answer. One case is
+    outside: a database connection that dies here fails the request.
 
     ⚠️ The log line names the kind of the fault only. The text of a database
     error can hold the address.
