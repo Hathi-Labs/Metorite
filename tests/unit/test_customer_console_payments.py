@@ -2192,7 +2192,8 @@ class TestTheCatalogsNamedSession:
 
     def test_a_key_is_never_tried_as_a_session(self, client, db):
         """The reverse: a VALID session row under a key prefix opens nothing."""
-        for env in ("live", ENV_DEPLOYMENT, ENV_DISCOUNT, "other"):
+        # "sessx" pins the last underscore of the session scheme.
+        for env in ("live", ENV_DEPLOYMENT, ENV_DISCOUNT, "other", "sessx"):
             token = _staff_session(
                 db, "admin", stored_as=f"cc_{env}_{uuid.uuid4().hex[:12]}",
             )
