@@ -53,7 +53,10 @@ export function useModal(
     };
     let gone = false;
     const onClose = (e: Event) => {
-      if (gone || e.target !== d) return;
+      // The event comes later than the close. React runs an effect twice in
+      // development, so the first close can arrive after the second opening.
+      // `d.open` tells the two apart. Without it no dialog opened there.
+      if (gone || e.target !== d || d.open) return;
       escape.current();
       requestAnimationFrame(() => {
         if (!gone && d.isConnected && !d.open) d.showModal();
