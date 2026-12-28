@@ -1608,6 +1608,13 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "approval. It decides who becomes a member, so an owner does it in person, and the "
         "gateway refuses an agent.",
     ),
+    # SGN-4a (task 6944): the same control takes the domain away from the company.
+    "DELETE /api/admin/organization/domain-join": (
+        "member-only",
+        "It takes each mail domain away from the company, so people at that address no longer "
+        "find it. It decides who can become a member, so an owner does it in person, and the "
+        "gateway refuses an agent.",
+    ),
     # ORG-USAGE-1 fix round 1 (task 6259): the check that draws the Usage tab.
     "GET /api/admin/usage/status": (
         "health",
