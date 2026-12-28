@@ -42,6 +42,15 @@ from customer_console.audit import (
     write_audit,
 )
 from customer_console.auth import StaffIdentity
+from customer_console.keys import (
+    ENV_DEPLOYMENT,
+    ENV_DISCOUNT,
+    ENV_SESSION,
+    hash_secret,
+    mint_key,
+    split_key,
+    without_keys,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -1429,24 +1438,28 @@ def test_a_lifecycle_move_needs_a_reason_and_records_both_states(client, eng, st
     assert (detail["old"]["status"], detail["new"]["status"]) == (status, target)
 
 
+def _behind(eng, first_write: str, late_act: Callable[[], object], **params) -> None:
+    """Run *late_act* while the transaction of *first_write* is still open. It
+    commits only when the late act waits on the row."""
+    with ThreadPoolExecutor(1) as pool:
+        with eng.begin() as conn:
+            conn.execute(text(first_write), params)
+            late = pool.submit(late_act)
+            deadline = clock.monotonic() + HANG_S
+            while not late.done() and not _a_writer_waits(eng):
+                assert clock.monotonic() < deadline, "the late act never waited on the row"
+        late.result(timeout=HANG_S)
+
+
 @needs_db
 def test_two_lifecycle_moves_at_once_each_record_the_true_old_state(eng):
     """The late move waits on the row, so it reads the state that the first left."""
     slug, _ = _org(eng)
-
-    def move(target: str) -> None:
-        console.set_lifecycle(
-            console.LifecycleRequest(org_slug=slug, target=target, reason="x"), STAFF)
-
-    with ThreadPoolExecutor(1) as pool:
-        with eng.begin() as conn:  # the first writer, at the end of its transaction
-            conn.execute(text("UPDATE organization SET status = 'suspended' WHERE slug = :s"),
-                         {"s": slug})
-            late = pool.submit(move, "cancelled")
-            deadline = clock.monotonic() + HANG_S
-            while not late.done() and not _a_writer_waits(eng):
-                assert clock.monotonic() < deadline, "the late move never waited on the row"
-        late.result(timeout=HANG_S)
+    _behind(
+        eng, "UPDATE organization SET status = 'suspended' WHERE slug = :s",
+        lambda: console.set_lifecycle(console.LifecycleRequest(
+            org_slug=slug, target="cancelled", reason="x"), STAFF),
+        s=slug)
     [(old, new, _)] = _sides(eng, "org.lifecycle")
     assert (old["status"], new["status"]) == ("suspended", "cancelled")
 
@@ -1477,8 +1490,6 @@ def test_a_purge_takes_the_asker_and_the_maker(client, eng):
 
 def _no_part_of(token: str, eng) -> None:
     """No record holds the key, its secret half or the hash of it."""
-    from customer_console.keys import hash_secret, split_key
-
     _, secret = split_key(token)
     said = json.dumps([[r["target_id"], r["detail"]] for r in _rows(eng)])
     for part in (token, secret, hash_secret(secret)):
@@ -1530,10 +1541,94 @@ def test_a_key_revoke_records_the_label_and_the_reason(client, eng):
     assert _details(eng, "key.revoke") == [
         {"prefix": key["prefix"], "revoked": True, "label": "Laptop", "reason": "Lost laptop"},
         {"prefix": key["prefix"], "revoked": False, "label": None, "reason": None}]
-    # A person who pastes the whole key gets a refusal, and the key gets no record.
-    whole = client.post("/keys/revoke", headers=KEY, json={**body, "prefix": key["token"]})
-    assert whole.status_code == 400 and key["token"] not in whole.text
     _no_part_of(key["token"], eng)
+
+
+#: What a person can paste in place of the prefix. The last three hold no
+#: secret, and they are no exact prefix.
+NOT_A_PREFIX: dict[str, Callable[[str, str, str], str]] = {
+    "whole key": lambda t, p, s: t,
+    "space before": lambda t, p, s: f" {t}",
+    "line end after": lambda t, p, s: f"{t}\n",
+    "quote before": lambda t, p, s: f'"{t}',
+    "quotes around": lambda t, p, s: f"'{t}'",
+    "upper case": lambda t, p, s: t.upper(),
+    "bearer": lambda t, p, s: f"Bearer {t}",
+    "no cc_": lambda t, p, s: t.removeprefix("cc_"),
+    "secret half": lambda t, p, s: s,
+    "secret behind the prefix": lambda t, p, s: f"{p} {s}",
+    "hash": lambda t, p, s: hash_secret(s),
+    "prefix with a space": lambda t, p, s: f"{p} ",
+    "prefix with a line end": lambda t, p, s: f"{p}\n",
+    "prefix in upper case": lambda t, p, s: p.upper(),
+}
+
+
+@needs_db
+@pytest.mark.parametrize("form", NOT_A_PREFIX)
+def test_a_revoke_takes_an_exact_prefix_and_records_nothing_else(client, eng, caplog, form):
+    slug, _ = _org(eng)
+    key = _post(client, "/keys", {"org_slug": slug, "label": "Laptop"})
+    prefix, secret = split_key(key["token"])
+    typed = NOT_A_PREFIX[form](key["token"], prefix, secret)
+    caplog.clear()
+    r = client.post("/keys/revoke", headers=KEY, json={"org_slug": slug, "prefix": typed})
+    assert r.status_code == 400, r.text
+    assert _rows(eng, "action = 'key.revoke'") == []
+    # The use of the shared key leaves its own row, with the route only.
+    for said in (r.text, caplog.text, json.dumps(_rows(eng), default=str)):
+        assert secret.lower() not in said.lower()
+    _no_part_of(key["token"], eng)
+    # The key still works, and the exact prefix still revokes it.
+    assert _post(client, "/keys/revoke", {"org_slug": slug, "prefix": prefix}) == {"revoked": True}
+
+
+@pytest.mark.parametrize("env", ["live", ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION])
+def test_a_reason_loses_each_key_of_ours(env):
+    for _ in range(50):  # a secret is random, and it can start or end with a sign
+        key = mint_key(env=env)
+        secret = split_key(key.token)[1]
+        for said, kept in {
+            f"Leaked {key.token} in chat.": "Leaked [key] in chat.",
+            f"'{key.token}'": "'[key]'",
+            f"was {key.token.upper()} today": "was [key] today",
+            f"Bearer {key.token}": "Bearer [key]",
+            f"cut {key.token[:-20]}, sorry": "cut [key], sorry",
+            f"no start {key.token[3:]}": "no start [key]",
+            f"half {secret}, only": "half [key], only",
+        }.items():
+            assert without_keys(said) == kept
+
+
+@pytest.mark.parametrize("words", [
+    "They asked.", "Key cc_live_0a1b2c3d4e5f leaked", str(uuid.UUID(int=7)), "a1" * 32,
+    "a-very-long-name-of-a-customer-with-many-words-in-it", "Ticket ABC-123 at example.com/a/B"])
+def test_a_reason_keeps_each_other_word(words):
+    assert without_keys(words) == words
+
+
+@needs_db
+def test_no_route_records_a_key_that_a_reason_holds(client, eng):
+    """Each act of this slice that takes a reason."""
+    slug, _ = _org(eng)
+    key = _post(client, "/keys", {"org_slug": slug, "label": "Laptop"})
+    secret = split_key(key["token"])[1]
+    email, _ = _person(eng, "viewer")
+    with eng.begin() as conn:
+        op = conn.execute(text("SELECT id FROM operator WHERE email = :e"),
+                          {"e": email}).scalar_one()
+    reason = {"reason": f"Found {key['token']} and {secret}"}
+    _post(client, "/keys/revoke", {"org_slug": slug, "prefix": key["prefix"], **reason})
+    _post(client, "/providers/credentials/revoke", {"provider": "groq", **reason})
+    r = client.patch(f"/operators/{op}", headers=KEY, json={"role": "editor", **reason})
+    assert r.status_code == 200, r.text
+    _post(client, "/orgs/lifecycle", {"org_slug": slug, "target": "cancelled", **reason})
+    _post(client, "/orgs/lifecycle", {"org_slug": slug, "target": "deleted", **reason})
+    _no_part_of(key["token"], eng)
+    _post(client, "/orgs/purge", {"org_slug": slug, "confirm": slug, **reason})
+    _no_part_of(key["token"], eng)
+    kept = [r["detail"]["reason"] for r in _rows(eng) if r["detail"].get("reason")]
+    assert kept == ["Found [key] and [key]"] * 6
 
 
 @needs_db
@@ -1587,6 +1682,20 @@ def test_an_operator_change_records_the_old_role_and_the_old_state(client, eng):
         ({"status": "active"}, {"status": "deactivated"}, None)]
     assert [d["reason"] for d in _details(eng, "operator.update")] == [
         "For [address]", None, None]
+
+
+@needs_db
+def test_two_operator_changes_at_once_each_record_the_true_old_role(eng):
+    """Without the row lock, the late change reads the role before the first ends."""
+    email, _ = _person(eng, "viewer")
+    with eng.begin() as conn:
+        op = str(conn.execute(text("SELECT id FROM operator WHERE email = :e"),
+                              {"e": email}).scalar_one())
+    _behind(
+        eng, "UPDATE operator SET role = 'editor' WHERE email = :e",
+        lambda: console.patch_operator(op, console.OperatorPatchRequest(role="admin"), STAFF),
+        e=email)
+    assert _sides(eng, "operator.update") == [({"role": "editor"}, {"role": "admin"}, None)]
 
 
 @needs_db

@@ -189,9 +189,11 @@ from customer_console.keys import (
     ENV_DISCOUNT,
     MintedKey,
     is_discount_code,
+    is_org_key_prefix,
     mint_key,
     split_key,
     verify_secret,
+    without_keys,
 )
 from customer_console.lifecycle import (
     TransitionRefused,
@@ -561,11 +563,13 @@ Reason = Annotated[str | None, Field(max_length=500)]
 def _typed_reason(raw: str | None, *, purge_reaches_it: bool = True) -> str | None:
     """The reason as a record keeps it, or None for a blank one.
 
+    A key of ours that a person pasted never gets into the record.
+
     ``/orgs/purge`` takes each address out of a reason, but only on the rows of
     that organization, and only on the rows that are there. A row with no
     organization, and the row of the purge itself, lose the address here.
     """
-    words = (raw or "").strip()
+    words = without_keys((raw or "").strip())
     return (words if purge_reaches_it else without_addresses(words)) or None
 
 
@@ -1690,6 +1694,8 @@ def _grant_starter_credits(
             "  OR s.organization_id IN ("
             "    SELECT p.organization_id FROM control_audit p "
             "    WHERE p.action = 'org.provision' "
+            # A repeat gave nobody a grant, and it can name a second owner.
+            "      AND p.detail->>'changed' IS DISTINCT FROM 'false' "
             "      AND lower(trim(p.detail->>'owner_email')) = :owner)"
             ") LIMIT 1"
         ),
@@ -6450,9 +6456,11 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
       **Both arms**, and it matters more under the key: the caller there is a
       box rather than a human who might notice a 200 that changed nothing.
 
-    Re-running against the SAME deployment writes NOTHING when the organization
-    is complete and holds a live key (SGN-8): no audit row, no ``updated_at``
-    and no ``moved_at``. The body then says ``created: false``. An organization
+    Re-running against the SAME deployment changes NOTHING when the organization
+    is complete and holds a live key (SGN-8): no ``updated_at`` and no
+    ``moved_at``. The body then says ``created: false``. A repeat by an operator
+    writes one ``org.provision`` record with ``changed: false``, and a repeat by
+    a box writes no record (task 7024). An organization
     that an earlier run left half made is completed.
 
     **The deployment-key arm CREATES an org, it never JOINS one** (WS-31 CP-2c
@@ -10628,10 +10636,13 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
 
 @app.post("/keys/revoke")
 def revoke_key(req: RevokeKeyRequest, staff: Operator) -> dict[str, Any]:
-    # A whole key would go into the record as its target.
-    if split_key(req.prefix) is not None:
+    # ⚠️ Before any write. The record keeps this text, and a person can paste the
+    # whole key. The answer repeats no part of it.
+    if not is_org_key_prefix(req.prefix):
         raise HTTPException(
-            status_code=400, detail="that is a whole key. Give its prefix only"
+            status_code=400,
+            detail="that is not a key prefix. Give `cc_live_` and its 12 characters, "
+            "and no more. If you typed a whole key, treat it as leaked",
         )
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
