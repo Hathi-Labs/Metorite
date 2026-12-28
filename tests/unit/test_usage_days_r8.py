@@ -15,6 +15,7 @@ drops. The failure modes:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ from sqlalchemy.exc import IntegrityError
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._customer_console_ladder import apply_ladder, ladder, mint_deployment_key
+from tests.unit.test_usage_days_door import longest_wait
 
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
@@ -453,7 +455,57 @@ def test_a_push_of_500_busy_people_ends_long_before_the_box_gives_up(eng, box):
     assert (one.totals(), one.active()) == one.counted()
 
 
+def test_the_largest_legal_push_stops_no_other_call(eng, box):
+    """10 MiB through the whole door, with the insert. The process also carries each
+    AI stream, so another async call never waits 100 ms. ⚠️ The best of 3, because
+    a busy machine and the collector of the test process add waits of their own."""
+    import httpx
+    from customer_console import main, usage_days
+
+    one = box.org()
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO user_identity (email) SELECT :s || i || '@big.example' "
+                          "FROM generate_series(1, 500) i"), {"s": one.slug})
+        conn.execute(text("INSERT INTO org_membership (organization_id, user_identity_id) SELECT :o, id "
+                          "FROM user_identity WHERE CAST(email AS text) LIKE :s"),
+                     {"o": one.id, "s": f"{one.slug}%@big.example"})
+    each = 170
+    rows = json.dumps([module("custom-app", 1, 5, str(uuid.UUID(int=i))) for i in range(each)],
+                      separators=(",", ":"))
+    people = ",".join(f'{{"email":"{one.slug}{i}@big.example","department":null,"role":"unknown","rows":{rows}}}'
+                      for i in range(1, 501))
+    raw = f'{{"org_slug":"{one.slug}","day":"{TODAY}","people":[{people}]}}'.encode()
+    assert usage_days.MAX_BODY * 0.85 < len(raw) <= usage_days.MAX_BODY
+
+    async def measure() -> tuple[float, float]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(main.app), base_url="http://t") as http:
+            async def push() -> float:
+                began = time.perf_counter()
+                r = await http.post(DAYS, content=raw, headers={**box.auth, "Content-Type": "application/json"})
+                assert (r.status_code, r.json()) == (200, {"dropped": []})
+                return time.perf_counter() - began
+
+            work = asyncio.create_task(push())
+            return await longest_wait(work), await work
+
+    runs = [asyncio.run(measure()) for _ in range(3)]
+    print("largest push:", len(raw), "bytes,", 500 * each, "rows; (wait ms, seconds):",
+          [(round(w * 1000), round(t, 1)) for w, t in runs])
+    assert min(w for w, _ in runs) < 0.1, runs
+    assert len(one.held()) == 500 * each
+
+
 # ── The forget ─────────────────────────────────────────────────────────────
+
+
+def test_a_forgotten_person_who_comes_back_counts_twice(box):
+    """The Console keeps no trace of a forgotten person, so it cannot know."""
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]}, TODAY - timedelta(days=2))
+    box.forget(one, who)
+    box.push(one, {who: [module()]})
+    assert one.active()[TODAY] == (1, 2, 2)
 
 
 def test_a_forget_deletes_the_named_rows_and_keeps_the_totals(box):
@@ -599,6 +651,24 @@ def test_a_forget_works_in_each_state_of_the_customer(client, eng, app, status):
         404, '{"detail":"no such organization"}')
     assert len(one.held()) == 1
     assert mine.forget(one, who).status_code == 200 and not one.held()
+
+
+@pytest.mark.parametrize("call", ["push", "forget"])
+def test_a_wait_for_a_lock_ends_and_gives_503(eng, box, monkeypatch, call):
+    """A call that waits holds a connection of the pool."""
+    from customer_console import usage_days
+
+    assert usage_days.LOCK_WAIT == "10s"
+    monkeypatch.setattr(usage_days, "LOCK_WAIT", "200ms")
+    one = box.org()
+    who = one.member()
+    with ThreadPoolExecutor(1) as pool, eng.begin() as hold:
+        usage_days.lock_use(hold, org_id=one.id)
+        late = pool.submit(box.push, one, {who: [module()]}) if call == "push" else pool.submit(
+            box.forget, one, who)
+        r = late.result(HANG_S)
+    assert (r.status_code, r.json()) == (503, {"detail": "the usage record failed"})
+    assert not one.held()
 
 
 @pytest.mark.parametrize("call", ["push", "forget"])
@@ -756,6 +826,30 @@ def test_the_sweep_never_waits_for_a_row_that_somebody_holds(eng, box):
     assert main._sweep_usage_days_once() == 1 and not one.held()
 
 
+def test_the_sweep_takes_the_rows_of_a_customer_that_is_gone(eng, box):
+    """No code deletes a row of ``organization``. A person with a shell can."""
+    from customer_console import main
+
+    one, gone = box.org(), str(uuid.uuid4())
+    box.push(one, {one.member(): [module()]})
+    kept = (one.held(), one.totals(), one.active())
+    tables = (*TABLES, "usage_company_active", "usage_report")
+    with eng.begin() as conn:
+        for table in tables:
+            columns = ", ".join(conn.execute(text(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = :t "
+                "AND column_name NOT IN ('id', 'organization_id')"), {"t": table}).scalars())
+            conn.execute(text(f"INSERT INTO {table} (organization_id, {columns}) "
+                              f"SELECT :gone, {columns} FROM {table} WHERE organization_id = :o"),
+                         {"gone": gone, "o": one.id})
+    main._sweep_usage_days_once()
+    with eng.connect() as conn:
+        for table in tables:
+            assert not conn.execute(text(f"SELECT count(*) FROM {table} WHERE organization_id = :o"),
+                                    {"o": gone}).scalar(), table
+    assert (one.held(), one.totals(), one.active()) == kept
+
+
 def test_the_console_runs_the_sweep_once_a_day(monkeypatch):
     import asyncio
     import inspect
@@ -840,13 +934,23 @@ def test_tracking_on_with_nobody_is_0_and_touches_no_total(box, read):
     assert not one.held() and not one.totals() and not one.active()
 
 
-def test_a_push_of_a_past_day_marks_today_too(box, read):
-    """The box spoke now. The days between stay unknown."""
+def test_a_push_marks_only_its_own_day(eng, box, read):
+    """The capture is off and the push is on. A late push of an old day is no sign
+    that the box counts today."""
     one = box.org()
-    box.push(one, {one.member(): [module()]}, TODAY - timedelta(days=3))
+    who = one.member()
+    box.push(one, {who: [module()]}, TODAY - timedelta(days=3))
     got = read(one)
-    assert [d["people"] for d in got["days"]] == [1, None, None, 0]
-    assert (got["tracking"], got["unmeasuredDays"]) == ("on", 2)
+    assert (got["since"], got["lastDay"], got["unmeasuredDays"]) == ("2026-12-25", "2026-12-25", 3)
+    assert [d["people"] for d in got["days"]] == [1, None, None, None]
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE usage_report SET last_at = now() - interval '27 hours' "
+                          "WHERE organization_id = :o"), {"o": one.id})
+    assert read(one)["tracking"] == "stopped"
+    box.push(one, {who: [module("email")]}, TODAY - timedelta(days=9))
+    got = read(one)
+    assert (got["tracking"], got["lastDay"]) == ("stopped", "2026-12-25")
+    assert got["active"][0] == {"days": 1, "people": None, "before": None}
 
 
 def test_tracking_off_for_10_days_does_not_read_as_0(eng, box, read, monkeypatch):

@@ -12,8 +12,9 @@ page. So the tables have no foreign key to it either. The purge takes the row fi
 and then this lock, and a door never takes the row, so no two wait for each other.
 
 **A day is measured when the box reported on it.** Each accepted push marks its own
-day and today in ``usage_report``, also a push with no people. The box sends one of
-those each hour when nothing changed. So 0 people and no tracking are not the same.
+day in ``usage_report``, and no other day, also a push with no people. The box sends
+one of those for today each hour while it counts. So 0 people and no tracking are not
+the same, and a late push of an old day is no sign that the box counts today.
 
 **The totals follow the change.** A push takes the old rows of its people out of
 the two company tables and puts the new ones in. It does not count the day again
@@ -42,10 +43,19 @@ from zoneinfo import ZoneInfo
 from fastapi import Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
-from starlette.exceptions import HTTPException
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from customer_console import store, usage_keys
 
@@ -61,12 +71,21 @@ __all__ = [
     "lock_use",
     "placed_org",
     "push",
+    "read_body",
+    "set_lock_wait",
     "sweep_batch",
+    "sweep_orphans",
     "today",
 ]
 
 #: The oldest day that a push may write. The box looks at 34 days.
 MAX_AGE_DAYS = 35
+#: The bytes of a body. 500 people with 42 rows each make 2 MB.
+MAX_BODY = 10 * 2**20
+#: The rows of a person and a day. The closed keys give 34, and each app 4 more.
+MAX_ROWS = 500
+#: A call that waits for a lock holds a connection of the pool, so the wait ends.
+LOCK_WAIT = "10s"
 #: A call that is older than this does not commit.
 DEADLINE_S = 60.0
 #: How long a named row lives.
@@ -75,6 +94,8 @@ NAMED_LIFE = "13 months"
 STOPPED_AFTER = "26 hours"
 #: The named rows that one statement of the sweep deletes.
 SWEEP_BATCH = 5000
+#: The named rows of one INSERT.
+INSERT_BATCH = 5000
 
 
 # ── The bodies ──────────────────────────────────────────────────────────────
@@ -97,11 +118,6 @@ class QuietRoute(APIRoute):
                 return await handler(request)
             except RequestValidationError as exc:
                 raise RequestValidationError([_quiet(e) for e in exc.errors()]) from None
-            except HTTPException as exc:
-                # FastAPI's own 400, for bytes that are no text or too deep.
-                if exc.status_code == 400 and "parsing the body" in str(exc.detail):
-                    raise RequestValidationError([{"type": "json_invalid", "loc": ("body",)}]) from None
-                raise
 
         return run
 
@@ -118,6 +134,51 @@ def check_deadline(request: Request) -> None:
     """
     if time.monotonic() - request.state.arrived > DEADLINE_S:
         raise TooLate
+
+
+async def read_body[Body: BaseModel](request: Request, model: type[Body]) -> Body:
+    """The body of a door as *model*. ⚠️ Call it after the check of the key.
+
+    It counts the bytes while they arrive, and stops above :data:`MAX_BODY` before
+    the parse. The answer is 422, because the box goes on only after a 422.
+    """
+    too_long = RequestValidationError([{"type": "too_long", "loc": ("body",)}])
+    length = request.headers.get("content-length", "")
+    if length.isdecimal() and int(length) > MAX_BODY:
+        raise too_long
+    raw = bytearray()
+    try:
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_BODY:
+                raise too_long
+    except ClientDisconnect:
+        raise RequestValidationError([_NO_JSON]) from None
+    return await parse_in_thread(model, raw)
+
+
+async def parse_in_thread[Body: BaseModel](model: type[Body], raw: bytes | bytearray) -> Body:
+    """The loop of the process also carries each AI stream, so the parse is not on it."""
+    return await run_in_threadpool(_parse, model, raw)
+
+
+_NO_JSON: dict[str, Any] = {"type": "json_invalid", "loc": ("body",)}
+
+
+def _parse[Body: BaseModel](model: type[Body], raw: bytes | bytearray) -> Body:
+    """⚠️ A thread alone is not enough: one call in C keeps the interpreter lock to
+    its end. The Python function for each object lets the loop take it in between."""
+    try:
+        data = json.loads(raw, object_pairs_hook=lambda pairs: dict(pairs))
+    except (ValueError, RecursionError):
+        raise RequestValidationError([_NO_JSON]) from None
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise RequestValidationError([
+            _quiet({**e, "loc": ("body", *e["loc"])})
+            for e in exc.errors(include_url=False, include_context=False, include_input=False)
+        ]) from None
 
 
 def _quiet(error: Any) -> dict[str, Any]:
@@ -163,25 +224,36 @@ class UsageRow(_Closed):
         return self
 
 
+def _plain(rows: list[UsageRow]) -> list[dict[str, Any]]:
+    """The checked rows of one person as plain dicts, each row once.
+
+    ⚠️ The garbage collector does not walk a dict of plain values. With 100,000
+    models alive, one full pass of it stopped each call of the process for 250 ms.
+    """
+    if len({(r.kind, r.key, r.app_id) for r in rows}) != len(rows):
+        raise ValueError("the same row is there twice")
+    return [
+        {"kind": r.kind, "key": r.key, "app_id": None if r.app_id is None else str(r.app_id),
+         "count": r.count, "minutes": r.minutes}
+        for r in rows
+    ]
+
+
 class UsagePerson(_Closed):
     email: _Text
     #: USG-4 opens these two.
     department: None
     role: Literal["unknown"]
     #: Empty clears the person and the day.
-    rows: list[UsageRow]
-
-    @model_validator(mode="after")
-    def _each_row_once(self) -> Self:
-        if len({(r.kind, r.key, r.app_id) for r in self.rows}) != len(self.rows):
-            raise ValueError("the same row is there twice")
-        return self
+    #: ⚠️ ``fail_fast``: a large body with a fault in each row gives one error.
+    rows: Annotated[
+        list[UsageRow], Field(max_length=MAX_ROWS, fail_fast=True), AfterValidator(_plain)]
 
 
 class UsageDaysRequest(_Closed):
     org_slug: _Text
     day: date
-    people: list[UsagePerson] = Field(max_length=500)
+    people: list[UsagePerson] = Field(max_length=500, fail_fast=True)
 
 
 class UsageForgetRequest(_Closed):
@@ -195,6 +267,11 @@ def today() -> date:
 
 
 # ── Which customer ──────────────────────────────────────────────────────────
+
+
+def set_lock_wait(conn: Connection) -> None:
+    """No statement of this transaction waits for a lock longer than :data:`LOCK_WAIT`."""
+    conn.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": LOCK_WAIT})
 
 
 def lock_use(conn: Connection, *, org_id: str) -> None:
@@ -333,7 +410,8 @@ def push(
     conn: Connection, *, org_id: str, day: date, people: list[UsagePerson]
 ) -> list[int]:
     """Replace the rows of each person for one day, and mark the day as measured.
-    With no people it only marks. The same push twice changes nothing. The caller holds the lock of :func:`placed_org`.
+    With no people it only marks. The same push twice changes nothing. The caller
+    holds the lock of :func:`placed_org`.
 
     Returns the positions in *people* that have no membership here. A second
     spelling of one person is there too, and the first one is stored. ⚠️ A person of
@@ -349,13 +427,12 @@ def push(
     conn.execute(
         text(
             "INSERT INTO usage_report (organization_id, day, last_at) "
-            "SELECT DISTINCT CAST(:org AS uuid), d, now() "
-            "FROM unnest(CAST(:days AS date[])) d "
+            "VALUES (:org, :day, now()) "
             "ON CONFLICT (organization_id, day) DO UPDATE SET last_at = excluded.last_at"
-        ), {"org": org_id, "days": [day, today()]})
+        ), {"org": org_id, "day": day})
     _drop_staff(conn, org_id=org_id)
     rows = [
-        {"id": r.id, **row.model_dump(mode="json")}
+        {"id": r.id, **row}
         for at, r in found.items() if not r.staff
         for row in people[at].rows
     ]
@@ -364,7 +441,11 @@ def push(
 
 
 def _drop_staff(conn: Connection, *, org_id: str) -> None:
-    """Take each person who became our staff out of the rows and the totals."""
+    """Take each person who became our staff out of the rows and the totals.
+
+    ⚠️ It runs only in a push of the customer. Until the next one, the stored totals
+    still count that person. The counts from the named rows do not.
+    """
     days = defaultdict(list)
     for who, day in conn.execute(
         text(
@@ -397,8 +478,11 @@ def _replace(
                 "DELETE FROM usage_person_day WHERE organization_id = :org AND day = :day "
                 "AND user_identity_id = ANY(CAST(:ids AS uuid[]))"
             ), args)
+    # In parts, because one ``dumps`` of 100,000 rows stops the loop of the process.
+    for at in range(0, len(rows), INSERT_BATCH):
+        part = json.dumps(rows[at:at + INSERT_BATCH])
+        conn.execute(text(_INSERT_SQL), {"org": org_id, "day": day, "rows": part})
     if rows:
-        conn.execute(text(_INSERT_SQL), {"org": org_id, "day": day, "rows": json.dumps(rows)})
         conn.execute(text(_PUT_IN_SQL), args)
     if had:
         conn.execute(
@@ -429,7 +513,12 @@ def _replace(
 
 def forget(conn: Connection, *, org_id: str, emails: list[str]) -> None:
     """Delete each named row of these people in this customer. The totals stay.
-    A second call finds nothing, and that is no fault."""
+    A second call finds nothing, and that is no fault.
+
+    ⚠️ So a person who comes back is a new person. That person counts twice in the
+    totals of the same day, and in the 7 and 30 days for up to 30 days. No trace of
+    the person stays here, so nothing can see it.
+    """
     conn.execute(
         text(
             "DELETE FROM usage_person_day u USING user_identity ui "
@@ -459,6 +548,23 @@ def sweep_batch(conn: Connection) -> int:
         ),
         {"today": today(), "n": SWEEP_BATCH},
     ).rowcount
+
+
+def sweep_orphans(conn: Connection) -> int:
+    """Delete each row of a customer that has no row in ``organization``.
+
+    The four tables have no foreign key to it (051). No code of ours deletes a
+    customer, so this finds nothing until a person or new code does.
+    """
+    return sum(
+        conn.execute(
+            text(
+                f"DELETE FROM {table} t WHERE NOT EXISTS "
+                "(SELECT 1 FROM organization o WHERE o.id = t.organization_id)"
+            )  # the name is a literal of the line below
+        ).rowcount
+        for table in ("usage_person_day", "usage_company_day", "usage_company_active", "usage_report")
+    )
 
 
 # ── The read for our staff ──────────────────────────────────────────────────
@@ -504,7 +610,9 @@ def active_use(
         text(
             f"SELECT min(day) FILTER (WHERE day >= :floor) AS first, "
             f"max(day) FILTER (WHERE day >= :floor) AS last, "
-            f"max(last_at) > now() - interval '{STOPPED_AFTER}' AS on_time "
+            # Of the newest day. A late push of an old day says nothing about now.
+            f"(array_agg(last_at ORDER BY day DESC))[1] > now() - interval '{STOPPED_AFTER}' "
+            "AS on_time "
             "FROM usage_report WHERE organization_id = :org"
         ), {"org": org_id, "floor": floor}).one()
     out: dict[str, Any] = {

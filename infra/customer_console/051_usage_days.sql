@@ -12,7 +12,6 @@
 -- * `usage_company_active`: the different people of the 1, 7 and 30 days that end
 --   on that day. Kept. A push also writes the 29 days after its day, because it
 --   changes their counts. So a day with no push has its counts too.
---
 -- * `usage_report`: the days on which the box of the customer reported. So a day with
 --   nobody and a day with no tracking are not the same. The purge deletes it.
 --
@@ -24,6 +23,11 @@
 -- same row FOR UPDATE (`store.locked_balance`). So each push would stop the AI. The
 -- one writer finds the customer in `organization` first, no code deletes a row
 -- there, and `usage_days.lock_use` keeps a push and the purge apart.
+--
+-- 🔴 So the database deletes nothing here by itself. New code that deletes a customer,
+-- or moves it to another box or id, must delete or move its rows in all four tables,
+-- under `usage_days.lock_use`. `usage_days.sweep_orphans` is only the net below it.
+-- Fence: `test_nothing_deletes_the_row_of_a_customer`.
 --
 -- R6: expand only, four new tables. The old code reads none of them. The ladder
 -- has no ledger, and each deploy replays each file, so each statement is IF NOT

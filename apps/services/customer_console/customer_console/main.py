@@ -7210,7 +7210,8 @@ _ORG_PURGE_KEEPS_TABLES: tuple[str, ...] = (
     "payment_order",
     "usage_event",
     "usage_rollup",
-    # Migration 051 (USG-3). Totals of the customer. They name nobody.
+    # Migration 051 (USG-3). Totals of the customer. They name nobody. They stay
+    # as long as the tombstone row, with no end date.
     "usage_company_day",
     "usage_company_active",
     "control_audit",
@@ -9820,8 +9821,10 @@ USAGE_DAYS_SWEEP_EVERY_SECONDS = 86_400
 
 
 def _sweep_usage_days_once() -> int:
-    """Delete each named usage row of more than 13 months, in small transactions."""
-    gone = 0
+    """Delete each named usage row of more than 13 months, in small transactions,
+    and each usage row of a customer that is gone."""
+    with get_engine().begin() as conn:
+        gone = usage_days.sweep_orphans(conn)
     while True:
         with get_engine().begin() as conn:
             batch = usage_days.sweep_batch(conn)
@@ -16544,6 +16547,16 @@ def _box_only(caller: DeploymentCaller | None) -> DeploymentCaller:
     return caller
 
 
+def _usage_body(model: type[BaseModel]) -> Any:
+    """The body of a usage door. 🔴 The key first, then the bytes: a caller with no
+    key makes the process read and parse nothing."""
+    async def read(request: Request, caller: ServeReadCaller) -> BaseModel:
+        _box_only(caller)
+        return await usage_days.read_body(request, model)
+
+    return Depends(read)
+
+
 @contextmanager
 def _usage_door(
     request: Request, caller: DeploymentCaller, org_slug: str, *, also_off: bool = False
@@ -16556,6 +16569,7 @@ def _usage_door(
     """
     try:
         with get_engine().begin() as conn:
+            usage_days.set_lock_wait(conn)
             org_id = usage_days.placed_org(
                 conn, deployment_id=caller.deployment_id, slug=org_slug, also_off=also_off)
             if org_id is None:
@@ -16570,11 +16584,13 @@ def _usage_door(
 
 
 def usage_days_of_box(
-    req: usage_days.UsageDaysRequest, caller: ServeReadCaller, request: Request
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageDaysRequest = _usage_body(usage_days.UsageDaysRequest),
 ) -> dict[str, list[int]]:
     """Replace the rows of each person for one India day. With no people it is the
-    report of a box that has nothing to send. The answer is the
-    positions of the people with no membership, and never an address.
+    report of a box that has nothing to send. The answer is the positions of the
+    people with no membership, and never an address.
 
     Off with ``OPERATOR_USAGE``: 404 ``usage_off``, and nothing is stored. The box
     then keeps no mark, so it sends the same days again.
@@ -16590,10 +16606,13 @@ def usage_days_of_box(
 
 
 def usage_forget_of_box(
-    req: usage_days.UsageForgetRequest, caller: ServeReadCaller, request: Request
+    request: Request,
+    caller: ServeReadCaller,
+    req: usage_days.UsageForgetRequest = _usage_body(usage_days.UsageForgetRequest),
 ) -> dict[str, bool]:
     """Delete each named row of these people. ⚠️ It asks no flag, and it works while
-    the app of the customer is off: a person who is gone must go here too. The box sends each forget twice."""
+    the app of the customer is off: a person who is gone must go here too. The box
+    sends each forget twice."""
     with _usage_door(request, _box_only(caller), req.org_slug, also_off=True) as (conn, org_id):
         usage_days.forget(conn, org_id=org_id, emails=req.emails)
     return {"forgotten": True}

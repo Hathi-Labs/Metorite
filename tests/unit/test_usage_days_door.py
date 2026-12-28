@@ -9,11 +9,17 @@ The failure modes:
      a customer.
   2. **An answer repeats a refused value**, such as an address.
   3. **The operator arm opens a door of a box.**
+  4. **A large body stops each other call of the process**, AI answers too.
 """
 from __future__ import annotations
 
+import asyncio
+import json
+import re
+import time
 import uuid
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -77,6 +83,8 @@ BAD_DAYS = {
     "a day that is no day": body(person(row()), day="leak"),
     "an address that is no text": body(person(row(), email=["leak"])),
     "501 people": body(*[person(row())] * 501),
+    "too many rows of one person": body(person(*[
+        row(key="custom-app", app_id=str(uuid.UUID(int=i))) for i in range(usage_days.MAX_ROWS + 1)])),
 }
 BAD_FORGET = {
     "a field of the body": {"org_slug": "acme", "emails": [SECRET], "leak": "leak"},
@@ -91,8 +99,6 @@ BAD_FORGET = {
     *[pytest.param(FORGET, b, id=f"forget: {n}") for n, b in BAD_FORGET.items()],
 ])
 def test_a_refused_body_gets_422_with_no_value_of_it(client, caplog, path, sent):
-    import json
-
     r = client.post(path, content=json.dumps(sent), headers={"Content-Type": "application/json"})
     assert r.status_code == 422, r.text
     assert all(set(e) == {"type", "loc"} for e in r.json()["detail"])
@@ -101,10 +107,124 @@ def test_a_refused_body_gets_422_with_no_value_of_it(client, caplog, path, sent)
 
 
 @pytest.mark.parametrize("path", [DAYS, FORGET])
-@pytest.mark.parametrize("raw", [b"{leak", b"\xff\xfeleak", b"[" * 100_000, b"", b'"leak"'])
+@pytest.mark.parametrize("raw", [b"{leak", b"\xff\xfeleak", b"[" * 100_000, b"", b'"leak"', b"9" * 5000])
 def test_bytes_that_are_no_body_get_422_with_no_value_of_them(client, path, raw):
     r = client.post(path, content=raw, headers={"Content-Type": "application/json"})
     assert r.status_code == 422 and "leak" not in r.text
+
+
+# ── The size of a body ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def never_parsed(monkeypatch):
+    def parse(*_a):
+        raise AssertionError("the body was parsed")
+
+    monkeypatch.setattr(usage_days, "_parse", parse)
+
+
+def _call(path: str, chunks, headers=()) -> tuple[int, int, bytes]:
+    """The status, the chunks that the door took, and the answer. The test client
+    of Starlette joins the chunks first, so this one talks ASGI."""
+    taken, sent = 0, []
+
+    async def receive():
+        nonlocal taken
+        taken += 1
+        return {"type": "http.request", "body": next(chunks), "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "scheme": "http", "server": ("t", 80), "client": ("t", 1),
+             "headers": [(b"content-type", b"application/json"), *headers]}
+    asyncio.run(main.app(scope, receive, send))
+    return sent[0]["status"], taken, b"".join(m.get("body", b"") for m in sent)
+
+
+def _too_long():
+    """Chunks of 1 MiB. ⚠️ It ends, so a door with no limit cannot fill the memory."""
+    yield from [b" " * 2**20] * 30
+    raise AssertionError("the door read far more than the limit")
+
+
+@pytest.mark.parametrize("path", [DAYS, FORGET])
+def test_a_body_over_the_limit_stops_while_it_arrives(client, never_parsed, path):
+    status, taken, answer = _call(path, _too_long())
+    assert status == 422 and taken == usage_days.MAX_BODY // 2**20 + 1
+    assert json.loads(answer)["detail"] == [{"type": "too_long", "loc": ["body"]}]
+
+
+@pytest.mark.parametrize("path", [DAYS, FORGET])
+def test_a_length_over_the_limit_is_refused_before_a_byte(client, never_parsed, path):
+    length = str(usage_days.MAX_BODY + 1).encode()
+    status, taken, _ = _call(path, _too_long(), [(b"content-length", length)])
+    assert (status, taken) == (422, 0)
+
+
+@pytest.mark.parametrize("path", [DAYS, FORGET])
+def test_the_key_comes_before_the_body(client, never_parsed, monkeypatch, path):
+    from fastapi import HTTPException
+
+    def refuse():
+        raise HTTPException(status_code=401, detail="no")
+
+    for arm, code in ((lambda: None, 403), (refuse, 401)):
+        monkeypatch.setitem(main.app.dependency_overrides, auth._serve_read_dependency, arm)
+        assert _call(path, _too_long())[:2] == (code, 0)
+
+
+def largest() -> bytes:
+    """The largest legal push: 500 people, and rows of apps up to the limit."""
+    n = 500
+    rows = [row(key="custom-app", app_id=str(uuid.UUID(int=i))) for i in range(usage_days.MAX_ROWS)]
+    size = len(json.dumps(rows[0], separators=(",", ":"))) + 1
+    each = min(len(rows), (usage_days.MAX_BODY - n * 120) // (n * size))
+    raw = json.dumps(body(*[person(*rows[:each])] * n), separators=(",", ":")).encode()
+    assert usage_days.MAX_BODY * 0.95 < len(raw) <= usage_days.MAX_BODY
+    return raw
+
+
+async def longest_wait(work) -> float:
+    """The longest time that another async call of the loop waits during *work*."""
+    worst, over = 0.0, False
+
+    async def other():
+        nonlocal worst
+        while not over:
+            before = time.perf_counter()
+            await asyncio.sleep(0.001)
+            worst = max(worst, time.perf_counter() - before - 0.001)
+
+    beside = asyncio.create_task(other())
+    await asyncio.sleep(0.02)
+    await work
+    over = True
+    await beside
+    return worst
+
+
+def test_the_parse_of_the_largest_push_stops_no_other_call():
+    """⚠️ The best of 3, because a busy machine adds a wait of its own."""
+    raw = largest()
+    waits = [asyncio.run(longest_wait(usage_days.parse_in_thread(usage_days.UsageDaysRequest, raw)))
+             for _ in range(3)]
+    print("the wait of another call, in ms:", [round(w * 1000) for w in waits])
+    assert min(waits) < 0.1, waits
+
+
+def test_nothing_deletes_the_row_of_a_customer():
+    """The four tables have no foreign key to ``organization`` (051). ⚠️ New code
+    that deletes or moves a customer must delete their rows too."""
+    root = Path(main.__file__).parents[4]
+    files = [*(root / "apps/services/customer_console/customer_console").glob("*.py"),
+             *(root / "infra/customer_console").glob("*.sql")]
+    found = [f.name for f in files
+             if re.search(r"(DELETE\s+FROM|TRUNCATE(\s+TABLE)?)\s+organization\b", f.read_text("utf-8"), re.I)]
+    assert len(files) > 60 and not found
 
 
 def test_each_field_of_a_person_and_a_row_is_in_the_spec():

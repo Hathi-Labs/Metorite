@@ -318,6 +318,10 @@ person. The row stays until the person goes. It is the evidence for a forget.
   `org_app`, enabled. Each other box reads `org_placement`. This is the rule of
   sign-in (`cc/auth.py`). An unknown slug and a slug of another box get the same
   404, `no such organization`.
+- **A body has 10 MiB at most, and a person 500 rows.** The Console checks the key
+  first. Then it counts the bytes while they arrive, and stops with 422 before the
+  parse. The parse runs in a thread, because the process also carries the AI streams.
+- **A call waits 10 s at most for a lock.** Then it gets 503.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
   a slug from a request.
 - **No text of an address gives 422.** An address that names nobody goes in
@@ -375,7 +379,9 @@ with the organization.
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
 `usage_person_day` and `usage_report`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
 The two doors and the purge take one advisory lock for each customer. So a push
-that comes after a purge gets 404, and no two wait for each other.
+that comes after a purge gets 404, and no two wait for each other. The two company
+tables name nobody. They stay as long as the row of the purged customer, with no end
+date.
 
 ### 5.4 The Console tables (USG-3)
 
@@ -387,12 +393,14 @@ that comes after a purge gets 404, and no two wait for each other.
 | `usage_report` | org, day: the last moment of a report | Until the purge of the customer. The sweep leaves it |
 
 Our own staff are out of each count, also a person who becomes staff later. The
-next push of the customer takes that person out.
+stored totals still count that person until the next push of the customer. When the
+customer sends no more pushes, they keep that person.
 
 **A push moves the totals by the change of its people.** It does not count the day
 again from the named rows. If it did, the next push after a forget would take the
-person out of the totals. A person who is forgotten and then comes back on the
-same day counts twice for that day.
+person out of the totals. The Console keeps no trace of a forgotten person. So a
+person who comes back counts as a new one. That person counts twice in the totals of
+the same day, and in the figures of 7 and 30 days for up to 30 days.
 
 `usage_company_active` also holds the 29 days after the last use, because that use
 counts in their windows. So a day with no push has its counts.
@@ -403,18 +411,21 @@ of 42 rows each. A push takes 0.6 to 1.7 s, also on a new table and also with
 
 **A push never slows an AI call.** Each AI call takes the row of the customer `FOR
 UPDATE`. So a push holds no lock on that row, and the four tables have no foreign
-key to `organization`.
+key to `organization`. New code that deletes or moves a customer must delete or move
+their rows too. The daily sweep also deletes the rows of a customer that is gone.
 
 **A day is measured when the box reported on it.** Each accepted push writes a row
-of `usage_report` for its own day and for today. A push with `people: []` is legal,
-and it touches no total. The box sends one each hour when it has nothing to send. So
-a customer with nobody active and a customer with tracking off do not look alike.
+of `usage_report` for its own day, and for no other day. A push with `people: []` is
+legal, and it touches no total. The box sends one for today each hour while its
+capture is on. So a customer with nobody active and a customer with tracking off do
+not look alike. With the capture off and the push on, `tracking` is `stopped` after
+26 hours.
 
 **The read for the tab.** `GET /admin/usage/active?org_slug=` answers counts only:
 
 | Field | Meaning |
 |---|---|
-| `tracking` | `never`: no report ever. `on`: a report in the last 26 hours. `stopped`: none |
+| `tracking` | `never`: no report ever. `on`: the newest measured day has a report in the last 26 hours. `stopped`: it has none |
 | `since`, `lastDay` | The first and the last measured day |
 | `unmeasuredDays` | The days of the period, from `since` to today, that are not measured |
 | `active` | The people of 1, 7 and 30 days up to today, and of the window before |
@@ -660,6 +671,10 @@ Each rule is advisory until its slice builds the test.
 | The company totals equal a count of the named rows, and a forget leaves them | the same file | USG-3 |
 | A call that waits more than 60 s commits nothing | the same file | USG-3 |
 | No text of an address gives 422 | the same file | USG-3 |
+| A body over the limit stops before the parse, and after the key | `test_usage_days_door.py` | USG-3 |
+| The parse of the largest push stops no other call for 100 ms | the same file | USG-3 |
+| No code deletes a row of `organization` | the same file | USG-3 |
+| A push marks only its own day | `test_usage_days_r8.py` | USG-3 |
 | An AI call and a sign-in never wait for a push | the same file | USG-3 |
 | A forget works for a customer that is suspended, cancelled, deleted or switched off | the same file | USG-3 |
 | Tracking that is on with nobody active, off, and off for some days look different | the same file | USG-3 |
