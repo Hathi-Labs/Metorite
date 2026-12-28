@@ -7,6 +7,8 @@ import {
   removeCopy,
   rowsFor,
   splitRoster,
+  DANGER_LINES,
+  suspendCopy,
 } from "./rosterView";
 import type { Member } from "@/app/settings/members/types";
 
@@ -130,5 +132,21 @@ describe("removeCopy", () => {
     expect(c.confirm).toBe("Remove");
     expect(c.showSeal).toBe(true);
     expect(plainText(c.after)).toContain("use Suspend instead");
+  });
+});
+
+describe("the Danger zone copy (task 7049)", () => {
+  it("each act says if it can be undone", () => {
+    expect(DANGER_LINES.suspend).toContain("You can undo this");
+    expect(DANGER_LINES.remove).toContain("To undo this");
+    expect(DANGER_LINES.revoke).toContain("To undo this");
+    expect(DANGER_LINES.purge).toContain("You cannot undo this");
+  });
+
+  it("the Suspend question names the person and the way back", () => {
+    const c = suspendCopy({ ...member("ana@acme.test", "active"), display_name: "Ana" });
+    expect(c.title).toBe("Suspend Ana?");
+    expect(c.body).toContain("ana@acme.test");
+    expect(c.body).toContain("Activate");
   });
 });

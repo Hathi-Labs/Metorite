@@ -124,9 +124,9 @@ export function removeCopy(member: Member): RemoveCopy {
       // so "their seat goes back to the pool" would be false (review round 1).
       effect: "cannot accept the invitation after this, and cannot sign in.",
       after: [
-        { text: "To bring them in later, invite them again. Use " },
+        { text: "To bring them in later, invite them again. After this step, " },
         { text: "Delete permanently", em: true },
-        { text: " if you also want their record gone." },
+        { text: " shows here if you also want their record gone." },
       ],
       confirm: "Revoke invite",
       showSeal: false,
@@ -150,5 +150,22 @@ export function removeCopy(member: Member): RemoveCopy {
     ],
     confirm: "Remove",
     showSeal: true,
+  };
+}
+
+/** One line for each act of the Danger zone: what happens, and if it can be undone. */
+export const DANGER_LINES = {
+  suspend: "Pauses their access. Their roles stay. You can undo this with Activate in the member list.",
+  remove: "Ends their access and drops every role they hold. To undo this, you must invite them again.",
+  revoke: "Ends the invitation. To undo this, you must invite them again.",
+  purge: "Deletes their record, their connected accounts and their private chats. You cannot undo this.",
+} as const;
+
+/** The words of the Suspend dialog. Before task 7049, Suspend acted on one click. */
+export function suspendCopy(member: Member): { title: string; body: string; confirmLabel: string } {
+  return {
+    title: `Suspend ${member.display_name || member.email}?`,
+    body: `${member.email} loses access immediately. Their roles stay, and Activate in the member list gives the access back.`,
+    confirmLabel: "Suspend",
   };
 }
