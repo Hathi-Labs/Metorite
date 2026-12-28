@@ -887,8 +887,8 @@ correctly challenge it.
 
 **`control_audit` gains no second actor column.** OPC-ID-3 (task 6971) adds
 `actor_kind`, `target_kind` and `target_id`: `operator_signin_and_record.md` §4.1.
-The `actor` column becomes the operator's email
-instead of the literal `operator`. That shape is already in use: `main.py`
+
+The `actor` column becomes the operator's email instead of the literal `operator`. That shape is already in use: `main.py`
 records an email in `actor` under the deployment-key scheme, and CP-2g's purge
 scrubber already rewrites email-shaped actors. **Reuse both. Do not add a
 second actor column.**
