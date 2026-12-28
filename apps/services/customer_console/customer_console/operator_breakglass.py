@@ -36,6 +36,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from sqlalchemy import text
 
+from customer_console.audit import Actor, write_audit
 from customer_console.db import get_engine
 from customer_console.operator_activity import BREAKGLASS_USE
 
@@ -53,7 +54,7 @@ _log = logging.getLogger("platform.auth")
 
 KEY_LIMITED = "operator.key_limited"
 #: Who writes the row of a limit hit. No person proved a key, so no name.
-SYSTEM_ACTOR = "system"
+SYSTEM_ACTOR = Actor("system", "system")
 
 WINDOW_SECONDS = 60.0
 WRONG_KEYS_ALLOWED = 5
@@ -99,7 +100,15 @@ def _claim(mark: str) -> float | None:
     return now
 
 
-def _record(action: str, detail: dict[str, Any], *, actor: str, mark: str) -> None:
+def _record(
+    action: str,
+    detail: dict[str, Any],
+    *,
+    actor: Actor,
+    mark: str,
+    target_kind: str,
+    target_id: str,
+) -> None:
     """Write one row for *mark* in a minute, on its OWN connection.
 
     Its own connection, because a request that ends in a refusal rolls its
@@ -109,13 +118,18 @@ def _record(action: str, detail: dict[str, Any], *, actor: str, mark: str) -> No
     if claimed is None:
         return
     try:
-        # Lazy: ``main`` imports ``auth``, and ``auth`` imports this module.
-        from customer_console.main import _audit
-
         with get_engine().begin() as conn:
             # A migration that holds the table must not hold a read.
             conn.execute(text("SET LOCAL lock_timeout = '500ms'"))
-            _audit(conn, None, action, detail, actor=actor)
+            write_audit(
+                conn,
+                None,
+                action,
+                detail,
+                actor=actor,
+                target_kind=target_kind,
+                target_id=target_id,
+            )
     except Exception:  # see the module note: a record never fails a request
         # Give the minute back, or a failed insert would hide the next use too.
         with _lock:
@@ -137,7 +151,8 @@ def announce_use(request: Request, *, actor: str, alert_to: str) -> None:
     )
     _record(
         BREAKGLASS_USE, {"method": method, "path": path},
-        actor=actor, mark=f"use {method} {path}",
+        actor=Actor(actor, "breakglass"), mark=f"use {method} {path}",
+        target_kind="route", target_id=f"{method} {path}",
     )
 
 
@@ -165,6 +180,7 @@ def refuse_wrong_key(request: Request) -> HTTPException:
     _record(
         KEY_LIMITED, {"method": method, "path": path},
         actor=SYSTEM_ACTOR, mark="key limited",
+        target_kind="route", target_id=f"{method} {path}",
     )
     return HTTPException(
         status_code=429,
