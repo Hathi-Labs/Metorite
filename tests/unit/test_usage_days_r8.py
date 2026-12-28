@@ -840,6 +840,15 @@ def test_tracking_on_with_nobody_is_0_and_touches_no_total(box, read):
     assert not one.held() and not one.totals() and not one.active()
 
 
+def test_a_push_of_a_past_day_marks_today_too(box, read):
+    """The box spoke now. The days between stay unknown."""
+    one = box.org()
+    box.push(one, {one.member(): [module()]}, TODAY - timedelta(days=3))
+    got = read(one)
+    assert [d["people"] for d in got["days"]] == [1, None, None, 0]
+    assert (got["tracking"], got["unmeasuredDays"]) == ("on", 2)
+
+
 def test_tracking_off_for_10_days_does_not_read_as_0(eng, box, read, monkeypatch):
     """On for 6 days, off for 10 days, and on again for 5 days."""
     from customer_console import usage_days
