@@ -116,7 +116,7 @@ const byPath = new Map([
                    costUsd: "0.00059576", realisedMargin: null }] },
     ],
     members: [
-      { member: "vjvarada@hathilabs.com", calls: 7, credits: "81.4140",
+      { member: "asha.rao@northwind.example", calls: 7, credits: "81.4140",
         costUsd: "0.01457135", realisedMargin: "0.98" },
       { member: "unattributed", calls: 2, credits: "0.4325",
         costUsd: "0.00059576", realisedMargin: null },
