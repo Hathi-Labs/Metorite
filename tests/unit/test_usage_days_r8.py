@@ -684,10 +684,10 @@ def test_the_sweep_never_waits_for_a_row_that_somebody_holds(eng, box):
     for org in (one, two):
         box.push(org, {org.member(): [module()]})
         _age(eng, org, TODAY - timedelta(days=500))
-    with eng.begin() as hold:
+    with ThreadPoolExecutor(1) as pool, eng.begin() as hold:
         hold.execute(text("SELECT 1 FROM usage_person_day WHERE organization_id = :o FOR UPDATE"),
                      {"o": one.id})
-        assert main._sweep_usage_days_once() == 1
+        assert pool.submit(main._sweep_usage_days_once).result(HANG_S) == 1
     assert one.held() and not two.held()
     assert main._sweep_usage_days_once() == 1 and not one.held()
 
