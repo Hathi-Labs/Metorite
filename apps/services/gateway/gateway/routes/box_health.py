@@ -1433,10 +1433,13 @@ def _person_only(machine: dict[str, Any], me: str) -> dict[str, Any]:
     ``last_switch`` to ``None``, and ``account_masked`` of each ``limits``
     item to ``None``. The time, the test and the state of the switch stay,
     and so do the other keys of each limit, so the caller still sees the
-    machine and its stop state."""
+    machine and its stop state. FORGE-W10c: ``accounts_hidden`` is there only
+    when a list was hidden, so the page can say "Private". It says no number."""
     if _is_mine(machine, me):
         return machine
     out = {**machine, "accounts": None, "accounts_at": None}
+    if machine.get("accounts") is not None:
+        out["accounts_hidden"] = True
     switch = machine.get("last_switch")
     if isinstance(switch, dict):
         out["last_switch"] = {**switch, "from": None, "to": None}
