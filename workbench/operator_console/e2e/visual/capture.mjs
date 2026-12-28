@@ -3,7 +3,8 @@ import { chromium } from "playwright-core";
 import { mkdirSync } from "node:fs";
 
 const OUT = process.argv[2];
-const BASE = process.env.BASE ?? "http://localhost:3102";
+const flag = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const BASE = flag("base") ?? "http://localhost:3102";
 mkdirSync(OUT, { recursive: true });
 
 // The console's own contexts. 1440 is the width that matters most: a row that
@@ -19,8 +20,8 @@ const ROUTES = process.env.ROUTES
   ? process.env.ROUTES.split(",")
   : ["/", "/forms", "/money", "/ai", "/ai/models", "/team", "/team/staff"];
 
-// CHROMIUM names a browser that is on the box, when the pinned one is not.
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
+// --chromium names a browser that is on the box, when the pinned one is not.
+const browser = await chromium.launch({ executablePath: flag("chromium") });
 const errors = [];
 
 for (const ctx of CONTEXTS) {

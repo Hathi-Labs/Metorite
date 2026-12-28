@@ -12,8 +12,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
+const flag = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 /** Another lane can hold 8199 on a shared box. */
-const PORT = Number(process.env.PORT ?? 8199);
+const PORT = Number(flag("port") ?? 8199);
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(join(here, "fixtures.json"), "utf8"));
@@ -37,7 +38,7 @@ const USAGE_ORGS = [
 
 /** 200 with the counts, or the failure of this customer. */
 function usageOf(query) {
-  if (process.env.USAGE === "off") return USAGE_OFF;
+  if (flag("usage") === "off") return USAGE_OFF;
   const slug = query.get("org_slug");
   if (slug === "finch-failed") return [500, { detail: "Internal Server Error" }];
   const span = query.get("from")
@@ -185,7 +186,7 @@ createServer((req, res) => {
   let body = byPath.get(path);
   res.setHeader("content-type", "application/json");
   if (path === "/admin/usage/status") {
-    [res.statusCode, body] = process.env.USAGE === "off" ? USAGE_OFF : [200, { on: true }];
+    [res.statusCode, body] = flag("usage") === "off" ? USAGE_OFF : [200, { on: true }];
   }
   if (path === "/admin/usage/people") {
     [res.statusCode, body] = usageOf(new URL(req.url, "http://rig").searchParams);
