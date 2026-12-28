@@ -318,6 +318,15 @@ def test_each_call_names_a_target():
     assert not (bad := _bad_targets(modules)), "\n".join(bad)
 
 
+def _acts_of(arg: ast.expr, names: dict[str, str]) -> set[str] | None:
+    """Each act that *arg* can be, or None when a part of it is not readable."""
+    if isinstance(arg, ast.IfExp):
+        one, other = _acts_of(arg.body, names), _acts_of(arg.orelse, names)
+        return None if one is None or other is None else one | other
+    word = arg.value if isinstance(arg, ast.Constant) else names.get(arg.id) if isinstance(arg, ast.Name) else None
+    return {word} if isinstance(word, str) and re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", word) else None
+
+
 def _unsorted_acts(modules: list[_Module]) -> list[str]:
     """The acts on a stamped kind that neither list of the stamp holds."""
     bad = []
@@ -330,10 +339,7 @@ def _unsorted_acts(modules: list[_Module]) -> list[str]:
             # `"a" if x else "b"` spells two acts. A try call that
             # passes its act to `_audit_try` spells none here.
             said = [*call.args, *(k.value for k in call.keywords if k.arg == "action")]
-            words = {n.value if isinstance(n, ast.Constant) else names.get(n.id)
-                     for arg in said if not isinstance(arg, ast.Dict | ast.Call)
-                     for n in ast.walk(arg) if isinstance(n, ast.Constant | ast.Name)}
-            acts = {w for w in words if isinstance(w, str) and re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", w)}
+            acts = set().union(*(_acts_of(arg, names) or () for arg in said))
             if not acts and m.said(call.func) != "_audit_try":
                 bad.append(f"{m.name}:{call.lineno} writes an act on {kind.value!r} that this fence "
                            "cannot read. Spell the act as a string, in the call or in a constant.")
@@ -348,7 +354,9 @@ def test_each_act_on_a_stamped_kind_is_sorted():
     assert STAMP_ACTIONS.keys() <= TARGET_KINDS
     assert not frozenset().union(*STAMP_ACTIONS.values()) & UNSTAMPED_ACTIONS
     assert not (bad := _unsorted_acts(_modules())), "\n".join(bad)
-    for act in ("'org.probe', {}", "ACT, {}", "action='org.probe', detail={}", "action=ACT, detail={}"):
+    for act in ("'org.probe', {}", "ACT, {}", "action='org.probe', detail={}", "action=ACT, detail={}",
+                "f'org.{x}', {}", "f'org.rename{x}', {}", "'org.rename' + x, {}", "make(), {}",
+                "NAMES['a'], {}", "'org.rename' if x else act, {}"):
         probe = _Module("main.py", f"_audit(c, o, {act}, actor=a, target_kind='org', target_id=o)")
         assert len(_unsorted_acts([probe])) == 1, act
     write = "_audit(c, o, ACT, {}, actor=a, target_kind='org', target_id=o)"
