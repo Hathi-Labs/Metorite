@@ -1,0 +1,165 @@
+"""The web push of an email rule: "Notify me" (task 6997).
+
+Owner ask, 2026-12-28. Spec: ``project-docs/specs/proactive_reach.md`` §11.5.
+
+The rule action ``NOTIFY_ME`` holds its choice in ``label``. ``normal`` and
+``urgent`` go to WhatsApp (``reach/requests.py``). :data:`LABEL` (``push``)
+goes here.
+
+**No second send path.** :func:`plan` writes ONE planned ``web_push`` row
+through ``outbox.plan_push``. The send phase of the reminder tick sends it
+(``push_channel.send_planned``), so the push goes within about one tick.
+
+**The kind and the key.** The outbox kind is ``interrupt``, so no migration is
+needed. The key is ``mail:<message id>:<rule id>``, so a second run of one rule
+on one mail sends no second push.
+
+**Its own count.** A mail push and an agent question share the kind and never
+the budget: ``outbox.pushes_counted`` counts the keys that start ``mail:``
+apart. :data:`DAILY_CAP` holds the mail pushes of one member and one day.
+
+**What the plan refuses.** Each refusal raises :class:`CannotNotify`, so the
+History of the rule shows the reason: push is off, no device, quiet hours.
+
+**What the send reads again.** The mail must still exist in a mailbox of the
+member of the row. Else nothing goes, so a subject never reaches another
+person. ``hide_push_details`` keeps the sender and the subject off the lock
+screen. The outbox holds no subject.
+
+**The gate** is the gate of an interrupt push: ``interrupt_push.push_allowed``.
+
+**Tenancy (R5).** The org is the bound tenant and the member is the owner of
+the mailbox. Neither comes from request input.
+
+Fences: ``tests/unit/test_mail_push.py`` and ``tests/unit/test_mail_push_r8.py``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from acb_common.db import current_tenant, tenant_session
+from sqlalchemy import text
+
+from gateway.reach import outbox, push_message
+
+KIND = push_message.INTERRUPT
+#: The value of the action's ``label`` that asks for a web push.
+LABEL = "push"
+#: The fixed outbox body. No subject goes in the outbox.
+BODY = "mail"
+KEY_PREFIX = "mail:"
+#: The most mail pushes of one member on one local date. A rule that matches
+#: too much must not ring a phone all day.
+DAILY_CAP = 30
+
+OFF = "Notifications are not on for this mailbox owner yet"
+NO_DEVICE = "Turn on notifications on your phone or browser first"
+QUIET = "No notification was sent, because it is your quiet hours"
+
+#: The mail, only while the member of the row owns its mailbox. RLS binds the
+#: tenant too.
+_MAIL_SQL = (
+    "SELECT em.id::text AS id, em.account_id::text AS account_id, em.subject, "
+    "em.from_address FROM email_messages em "
+    "JOIN email_accounts ea ON ea.id = em.account_id "
+    "WHERE em.id = CAST(:id AS uuid) AND lower(ea.user_id) = lower(:m) "
+    "AND em.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+)
+
+
+class CannotNotify(RuntimeError):
+    """No push was planned. The text is for the History of the rule."""
+
+
+def _now() -> datetime:
+    """The clock of a plan. A test freezes it."""
+    return datetime.now(UTC)
+
+
+def dedupe_key(message_id: Any, rule_id: Any) -> str:
+    return f"{KEY_PREFIX}{message_id}:{rule_id}"
+
+
+def is_mail(key: str) -> bool:
+    """True for the outbox key of a mail push."""
+    return key.startswith(KEY_PREFIX)
+
+
+def parse_key(key: str) -> str | None:
+    """The message id of a mail push key, or None."""
+    parts = key.split(":")
+    if len(parts) != 3 or not is_mail(key):
+        return None
+    try:
+        return str(uuid.UUID(parts[1]))
+    except ValueError:
+        return None
+
+
+async def status(org: str | None, member: str | None) -> tuple[bool, bool]:
+    """``(available, device)``: push may go to *member*, and the member has a
+    device that takes it. The device is read only when push is available."""
+    from gateway.push import store
+    from gateway.reach import interrupt_push
+
+    email = str(member or "").strip().lower()
+    if not org or not email or not interrupt_push.push_allowed(org):
+        return False, False
+    return True, bool(await store.devices(org, email))
+
+
+async def plan(org: str, member: str, *, message_id: str, rule_id: str) -> str | None:
+    """Plan the push of one mail for the owner of its mailbox. Answers the
+    outbox id, or None when this rule already told the member about this mail.
+    Raises :class:`CannotNotify` with the reason when no push can go."""
+    from gateway.reach import push_channel
+    from gateway.reminders.loop import member_day
+
+    email = str(member or "").strip().lower()
+    available, device = await status(org, email)
+    if not available:
+        raise CannotNotify(OFF)
+    if not device:
+        raise CannotNotify(NO_DEVICE)
+    at = _now()
+    async with tenant_session(org) as db:
+        day = await member_day(db, email)
+        if push_channel.quiet_blocks(KIND, day, at):
+            raise CannotNotify(QUIET)
+        return await outbox.plan_push(
+            db, email, kind=KIND, signal_ids=[f"email:{message_id}"],
+            key=dedupe_key(message_id, rule_id), body=BODY, local_date=day.feed_day(at))
+
+
+def _sender(value: Any) -> str:
+    """The name of the sender, or the address."""
+    if isinstance(value, dict):
+        return str(value.get("name") or value.get("email") or value.get("address") or "")
+    return str(value or "")
+
+
+async def read_facts(db: Any, row: outbox.PushRow) -> Any:
+    """The claim read of one mail push. The caller checked the TTL, the quiet
+    hours and the cap. Answers ``push_channel.Facts``."""
+    from gateway.reach import interrupt_push
+    from gateway.reach.push_channel import Facts, reader_of
+    from gateway.routes.shell.needs import _email_href
+
+    mid = parse_key(row.key)
+    if mid is None:
+        return Facts("bad_key")
+    org = current_tenant()
+    if not interrupt_push.push_allowed(org):
+        return Facts("off")
+    mail = (await db.execute(text(_MAIL_SQL), {"id": mid, "m": row.member})).first()
+    if mail is None:
+        return Facts("gone")
+    org_name, hide = await reader_of(db, row.member)
+    message = push_message.build_mail(
+        message_id=mail.id, url=_email_href(mail.id, mail.account_id),
+        sender=_sender(mail.from_address), subject=mail.subject,
+        org_name=org_name, hide_details=hide, org_id=org)
+    return Facts(None, org_name=org_name, hide=hide, message=message)

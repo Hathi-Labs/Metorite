@@ -5720,8 +5720,8 @@ async def get_sender_categories(account_id: str) -> str:
 _RULE_ENGINE_TYPES = frozenset({
     "ARCHIVE", "LABEL", "MARK_READ", "STAR", "MARK_SPAM", "TRASH",
     "MOVE_FOLDER", "REPLY", "DRAFT_EMAIL", "FORWARD", "CALL_WEBHOOK",
-    # WS-59 RE-5: "Tell me on WhatsApp" tells the mailbox owner only, so it
-    # is not outward.
+    # "Notify me" tells the mailbox owner only, by a web push or on WhatsApp
+    # (WS-59 RE-5, task 6997), so it is not outward.
     "NOTIFY_ME",
 })
 _OUTWARD_RULE_TYPES = frozenset({"FORWARD", "CALL_WEBHOOK"})
@@ -6157,6 +6157,8 @@ def _rule_acts(actions: Any) -> str:
             continue
         a_type = a.get("type")
         word = _RULE_ACT_WORDS.get(a_type) or f"does {_card_name(a_type)}"
+        if a_type == "NOTIFY_ME" and str(a.get("label") or "").strip().lower() == "push":
+            word = "sends you a notification"
         if a.get("label") and a_type in ("LABEL", "MOVE_FOLDER"):
             if a.get("label_ai"):
                 word += f' with a label that the AI picks from "{_card_name(a.get("label"))}"'
@@ -6506,8 +6508,10 @@ async def create_rule(
     Actions:
         action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
                      MOVE_FOLDER | REPLY | FORWARD | DRAFT_EMAIL | CALL_WEBHOOK |
-                     NOTIFY_ME ("Tell me on WhatsApp"; label is "normal" or
-                     "urgent").
+                     NOTIFY_ME (tells the user only. label "push" sends a
+                     notification to their phone or browser, and is the
+                     choice for "notify me". label "normal" or "urgent"
+                     sends WhatsApp, only when the user names WhatsApp).
         label: label/folder name for LABEL / MOVE_FOLDER.
         forward_to: recipient for a FORWARD action.
         draft_subject / draft_content: subject + body for REPLY / DRAFT_EMAIL

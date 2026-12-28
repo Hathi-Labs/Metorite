@@ -33,8 +33,8 @@ export const ACTION_META: Record<RuleActionType, { label: string; description: s
   DRAFT_EMAIL: { label: "Draft reply", description: "Let the AI write a reply draft for your review — never auto-sent." },
   CALL_WEBHOOK: { label: "Call webhook", description: "POST the email to a URL you specify." },
   NOTIFY_ME: {
-    label: "Tell me on WhatsApp",
-    description: "Send you a WhatsApp message about the email. Only you get it.",
+    label: "Notify me",
+    description: "Tell you about the email when it arrives. Only you get it.",
   },
 };
 
@@ -55,7 +55,7 @@ export const ACTION_ICON: Record<RuleActionType, string> = {
   FORWARD: "Forward",
   DRAFT_EMAIL: "PenLine",
   CALL_WEBHOOK: "Webhook",
-  NOTIFY_ME: "MessageCircle",
+  NOTIFY_ME: "Bell",
 };
 
 export function ActionIcon({ type, size = 11 }: { type: string; size?: number }) {
@@ -133,7 +133,8 @@ export function actionText(a: RuleAction): string {
   if (a.type === "REPLY" && a.to_address) return `Reply to ${a.to_address}`;
   if (a.type === "CALL_WEBHOOK" && a.url) return "Call webhook";
   if (a.type === "NOTIFY_ME") {
-    return a.label === "urgent" ? "Tell me on WhatsApp (urgent)" : "Tell me on WhatsApp";
+    if (a.label === "push") return "Notify me";
+    return a.label === "urgent" ? "Notify me on WhatsApp (urgent)" : "Notify me on WhatsApp";
   }
   if ((a.type === "DRAFT_EMAIL" || a.type === "REPLY") && a.content) {
     const snip = a.content.replace(/\s+/g, " ").trim().slice(0, 40);
@@ -248,7 +249,7 @@ export function statusMeta(
  */
 export function exampleActionType(text: string): RuleActionType {
   const t = text.toLowerCase();
-  if (/\bwhatsapp\b/.test(t)) return "NOTIFY_ME";
+  if (/\bwhatsapp\b|\b(notify|alert|nudge|tell) me\b/.test(t)) return "NOTIFY_ME";
   if (/\bforward(s|ed|ing)?\b/.test(t)) return "FORWARD";
   if (/\b(draft|repl(y|ies)|respond)\b/.test(t)) return "DRAFT_EMAIL";
   if (/\bspam\b/.test(t)) return "MARK_SPAM";

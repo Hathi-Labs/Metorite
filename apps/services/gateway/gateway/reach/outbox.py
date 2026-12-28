@@ -141,10 +141,13 @@ _PLAN_PUSH_SQL = (
 #: The pushes of one kind that count against its cap for one member and one
 #: local date: each one sent, and each one that another send step holds now.
 #: ``:self`` is the row that the caller holds, so it never counts itself.
+#: The pushes of email rules (key ``mail:``) count apart from the rest of
+#: their kind, so an agent question never uses up their day (task 6997).
 _PUSHES_COUNTED_SQL = (
     "SELECT count(*) FROM reach_outbox "
     f"WHERE organization_id = {_BOUND_ORG} AND member_email = :m "
     "AND channel = 'web_push' AND kind = :k AND local_date = :d "
+    "AND (dedupe_key LIKE 'mail:%') = CAST(:mail AS boolean) "
     "AND id <> CAST(:self AS uuid) "
     f"AND (state = 'sent' OR (state = 'planned' AND {_HELD}))"
 )
@@ -440,13 +443,14 @@ async def plan_push(db: Any, member: str, *, kind: str, signal_ids: list[str], k
 
 
 async def pushes_counted(db: Any, member: str, *, kind: str, local_date: date,
-                         self_id: str) -> int:
+                         self_id: str, mail: bool = False) -> int:
     """How many pushes of *kind* count against its cap for *member* on
     *local_date*: the ones sent, and the ones that another send step holds
-    now. *self_id* is the caller's own row. Read on *db*, the caller's
+    now. *self_id* is the caller's own row. *mail* counts the pushes of email
+    rules only, and else they are left out. Read on *db*, the caller's
     session."""
     return int((await db.execute(text(_PUSHES_COUNTED_SQL), {
-        "m": member, "k": kind, "d": local_date, "self": self_id,
+        "m": member, "k": kind, "d": local_date, "self": self_id, "mail": mail,
         "lease": PUSH_LEASE_S})).scalar() or 0)
 
 

@@ -26,7 +26,8 @@ import { moveFieldCopy, moveTargets } from "../../../lib/connect";
 import { guardedLoad, loadGuard } from "../../../lib/mailboxSettings";
 import { PROCESS_PAST_MAX_SPAN_DAYS } from "../../../lib/onboarding";
 import {
-  actionOptions, fetchReachStatus, REACH_OFF, type ReachStatus,
+  actionOptions, defaultChannel, fetchReachStatus, notifyChannel, notifyChannels,
+  REACH_OFF, type ReachStatus,
 } from "../../../lib/reachStatus";
 import { isPendingReview, PatternRow } from "./SettingsTab";
 import { CopyRulesDialog } from "./CopyRulesDialog";
@@ -892,8 +893,8 @@ function RuleEditor({
   // free-type for new labels), mirroring inbox-zero's LabelCombobox.
   const availableLabels = useEmailStore((s) => s.availableLabels);
 
-  // "Tell me on WhatsApp" is offered only when Reach can deliver it (WS-59
-  // RE-5, P1-4). Until the read answers, the action is not offered.
+  // "Notify me" is offered only when a channel can deliver it (WS-59 RE-5
+  // P1-4, task 6997). Until the read answers, the action is not offered.
   const [reach, setReach] = useState<ReachStatus>(REACH_OFF);
   useEffect(() => {
     let live = true;
@@ -1066,9 +1067,14 @@ function RuleEditor({
             <div key={i} className="flex items-start gap-2">
               <select
                 value={a.type}
-                onChange={(e) =>
-                  setAction(i, { type: e.target.value as RuleActionType })
-                }
+                onChange={(e) => {
+                  const type = e.target.value as RuleActionType;
+                  // `label` holds the channel of "Notify me" and the label or
+                  // folder of other types, so it never crosses between them.
+                  if (type === "NOTIFY_ME") setAction(i, { type, label: defaultChannel(reach) });
+                  else if (a.type === "NOTIFY_ME") setAction(i, { type, label: null });
+                  else setAction(i, { type });
+                }}
                 title={ACTION_META[a.type].description}
                 className={`${INPUT_BASE} w-40 flex-shrink-0`}
               >
@@ -1091,6 +1097,7 @@ function RuleEditor({
                     })
                   }
                   availableLabels={availableLabels}
+                  reach={reach}
                 />
               </div>
             </div>
@@ -1251,12 +1258,14 @@ function ActionConfig({
   set,
   onRemove,
   availableLabels,
+  reach,
 }: {
   action: RuleAction;
   idx: number;
   set: (patch: Partial<RuleAction>) => void;
   onRemove: () => void;
   availableLabels: string[];
+  reach: ReachStatus;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showAttach, setShowAttach] = useState(
@@ -1389,19 +1398,20 @@ function ActionConfig({
         />
       )}
 
-      {/* Tell me on WhatsApp (WS-59 RE-5): one option, kept in `label`. */}
+      {/* Notify me (WS-59 RE-5, task 6997): the channel, kept in `label`. */}
       {action.type === "NOTIFY_ME" && (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {/* The SelectButton carries the name "Urgency", so the visible
+          {/* The SelectButton carries the name "Send to", so the visible
               word is hidden from a screen reader: it is said once. */}
           <span aria-hidden="true">
-            <FieldLabel>Urgency</FieldLabel>
+            <FieldLabel>Send to</FieldLabel>
           </span>
           <SelectButton
-            label="Urgency"
-            value={action.label === "urgent" ? "urgent" : "normal"}
-            options={NOTIFY_URGENCY}
-            defaultValue="normal"
+            label="Send to"
+            value={notifyChannel(action.label)}
+            options={NOTIFY_CHANNELS.filter((c) =>
+              notifyChannels(reach, notifyChannel(action.label)).includes(c.value))}
+            defaultValue="push"
             onChange={(v) => set({ label: v })}
             widthClass="w-56"
           />
@@ -1525,10 +1535,11 @@ function ActionConfig({
   );
 }
 
-/** The one option of "Tell me on WhatsApp" (WS-59 RE-5), kept in `label`. */
-const NOTIFY_URGENCY = [
-  { value: "normal", label: "Normal", description: "Inside my daily limit and my working hours." },
-  { value: "urgent", label: "Urgent", description: "Also in my quiet hours. One a day past my limit." },
+/** The channels of "Notify me" (WS-59 RE-5, task 6997), kept in `label`. */
+const NOTIFY_CHANNELS = [
+  { value: "push", label: "Phone and browser", description: "A notification on each device where you turned them on. Not in my quiet hours." },
+  { value: "normal", label: "WhatsApp", description: "Inside my daily limit and my working hours." },
+  { value: "urgent", label: "WhatsApp, urgent", description: "Also in my quiet hours. One a day past my limit." },
 ] as const;
 
 /** Small field label used inside the action config card. */

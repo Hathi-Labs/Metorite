@@ -739,6 +739,22 @@ in `whatsapp_ui.WITHHELD_TOOLS`, so a WhatsApp run does not carry it.
 channel adapter. A request for one member never reaches another. A request
 of org A is invisible in org B (R8). The same key records one request.
 
+### 11.5 "Notify me" by web push (task 6997)
+
+**The owner asked for it in chat on 2026-12-28, and approved it as an exception to D238.1.** An email rule can send its mailbox owner a notification on the phone or browser. `NOTIFY_ME` keeps its type, so the set of action types does not grow.
+
+- **The choice lives in `label`.** `push` sends the web push. `normal` and `urgent` stay on WhatsApp. An empty label is WhatsApp, as before.
+- **One send path.** `reach/mail_push.py` plans one `web_push` row of the kind `interrupt` through `outbox.plan_push`. The reminder tick sends it. There is no migration.
+- **One push for each rule and mail.** The key is `mail:<message id>:<rule id>`.
+- **Its own count.** A member gets 30 mail pushes a day at most. They never use the budget of the agent questions, and the agent questions never use theirs.
+- **Quiet hours hold.** A mail that arrives in quiet hours sends nothing, and History says so.
+- **History says why** when push is off or no device takes it.
+- **The flag** is `PUSH_INTERRUPTS_ORGS`, the flag of the other interrupt pushes.
+
+**A one-time wish is a rule, not a workflow.** "Tell me when the bank replies" becomes a rule that turns itself off after its first match, with an end date. That is the next slice. A workflow starts only when a step reaches another app (D238.1).
+
+Fences: `tests/unit/test_mail_push.py` and `tests/unit/test_mail_push_r8.py`.
+
 ## 12. Decisions and the owner's answers
 
 **The owner accepted every proposal below on 2026-10-14**: "I am fine with
