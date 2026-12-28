@@ -123,6 +123,7 @@ import {
   blockRunOf,
   blockState,
   machineNameOf,
+  placeOfConnection,
   resultTiles,
   startingView,
   summaryOf,
@@ -395,7 +396,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // FORGE-10b: the member's own agent on an own machine can stop before it
   // finished, and the run still reads open. With the flag off, the block asks
   // nothing. A question or a stop keeps the run, so only a run at work can be one.
-  const seat = run?.connection_id ? placesState.places?.find((p) => p.id === run.connection_id) : undefined;
+  // FORGE-10d: a claimed run names the token of its agent, and not the machine.
+  const seat = placeOfConnection(placesState.places, run?.connection_id);
   const mayStop =
     placesState.forgeOn && seat && seat.starts !== "when_open" && run !== null && isRunMember(run, me) &&
     (run.status === "created" || run.status === "in_progress");

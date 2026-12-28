@@ -271,18 +271,28 @@ export function blockState(run: AgentRun | null, questionOpen: boolean): BlockSt
 }
 
 /**
+ * The place of a connection, also when the connection is a hidden token of
+ * that machine (`withAliases`). A claim moves a run from the machine to the
+ * token of its agent, so a run at work names that token (FORGE-10d).
+ */
+export function placeOfConnection(
+  places: readonly BlockPlace[] | null | undefined,
+  connectionId: string | null | undefined,
+): BlockPlace | undefined {
+  if (!connectionId) return undefined;
+  return places?.find((p) => p.id === connectionId) ?? places?.find((p) => p.aliases?.includes(connectionId));
+}
+
+/**
  * The name of the machine of a session: its place when the connection is
- * known, also as a hidden token of that machine (`withAliases`), else the machine that the agent reported, else the box. Null when
- * nothing names one.
+ * known (`placeOfConnection`), else the machine that the agent reported, else
+ * the box. Null when nothing names one.
  */
 export function machineNameOf(
   run: Pick<AgentRun, "connection_id" | "agent_host" | "box">,
   places: readonly BlockPlace[] | null | undefined,
 ): string | null {
-  const cid = run.connection_id;
-  const place = cid
-    ? (places?.find((p) => p.id === cid) ?? places?.find((p) => p.aliases?.includes(cid)))
-    : undefined;
+  const place = placeOfConnection(places, run.connection_id);
   if (place) return place.name;
   return placeText(run.agent_host) ?? placeText(run.box) ?? null;
 }
