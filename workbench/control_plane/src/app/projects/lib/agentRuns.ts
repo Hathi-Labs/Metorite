@@ -40,7 +40,7 @@ import { previewKind } from "./preview";
 import type { TaskHeldBy } from "./agentHolder";
 import type { RunRole } from "./agentMap";
 import type { HostSource } from "./agentPlace";
-import { STOPPED_COPY } from "./stoppedAgents";
+import { SILENT_COPY, STOPPED_COPY } from "./stoppedAgents";
 
 
 /* ── The wire types ──────────────────────────────────────────────────────── */
@@ -881,6 +881,11 @@ export interface AgentPillFacts {
    * finished (`isStopped`). The open state of the run is then old.
    */
   stopped?: boolean;
+  /**
+   * FORGE-4c-2. The run panel read that the machine of the agent is silent and
+   * that no agent read the answer. The pill may not say that one picks it up.
+   */
+  silent?: boolean;
   labels?: ReadonlyMap<string, string>;
   /** Task 1045a. The wait of a `waiting` run: `agent_waiting` of the row. */
   waiting?: Pick<AgentWaiting, "on" | "until"> | null;
@@ -946,6 +951,7 @@ export function agentPillText(
   const client = clientName(facts.clientVia);
   // Before the note: the last words of a stopped agent say that it works.
   if (facts.stopped === true) return { text: `${client} stopped`, title: STOPPED_COPY.one(client) };
+  if (facts.silent === true) return { text: SILENT_COPY.pill, title: SILENT_COPY.saved };
   const member = firstName(facts.memberEmail, facts.labels);
   const answer = pillText(state, facts, client, member);
   // The agent's newest line is the better hover than a sentence about the

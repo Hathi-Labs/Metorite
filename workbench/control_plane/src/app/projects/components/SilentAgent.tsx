@@ -56,7 +56,8 @@ export function SilentAgentView({
         <>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <PlaceLine
-              place={target}
+              // The line below says what is left, so the row says nothing of it.
+              place={left ? { ...target, startsText: "" } : target}
               places={targets}
               picking={picking}
               disabled={busy}
@@ -64,7 +65,7 @@ export function SilentAgentView({
             />
           </div>
           {target.starts === "now" ? null : <p className="break-words">{SILENT_COPY.waits(target.name)}</p>}
-          {left ? <p className="break-words text-warning" data-silent-left={left}>{SILENT_COPY.left(target.name, left)}</p> : null}
+          {left ? <p className="break-words text-warning" data-silent-left={left}>{SILENT_COPY.left(target.name, left)}{left === "folder" ? ` ${SILENT_COPY.folderFirst}` : null}</p> : null}
           {picking && targets.length > 1 ? (
             <PlaceList places={targets} placeId={pickKey(target)} onPick={onPick} />
           ) : null}
@@ -73,6 +74,8 @@ export function SilentAgentView({
             icon="RotateCw"
             className="self-start"
             loading={busy}
+            // The server takes the press for a step of the CLI, and the agent waits. With no folder, it refuses.
+            disabled={left === "folder"}
             data-silent-start={target.id}
             onClick={() => onStart(target.id)}
           >

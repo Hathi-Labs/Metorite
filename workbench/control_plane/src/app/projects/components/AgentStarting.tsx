@@ -41,7 +41,7 @@ interface Props {
 export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange, status, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
   const change = canChange ? (
-    <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" onClick={onChange}>
+    <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" aria-label={BLOCK_COPY.changeMachine} onClick={onChange}>
       {BLOCK_COPY.change}
     </Button>
   ) : null;

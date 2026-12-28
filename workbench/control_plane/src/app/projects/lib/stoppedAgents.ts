@@ -164,25 +164,36 @@ export function silentMachine(agent: SilentAgent, places: readonly BlockPlace[] 
  * now, and the silent one, where the new agent waits. An editor takes no such
  * start, and the server refuses another machine that is off. With a ready
  * machine in the list, one that names no folders at all stays out: the server
- * read the folders, so that one has no program that starts an agent.
+ * read the folders, so that one has no program that starts an agent. Only a
+ * ready machine keeps the text "Starts right away" of the server.
  */
 export function silentTargets(
   places: readonly BlockPlace[] | null | undefined, seatId: string, projectId: string,
 ): BlockPlace[] {
   const all = (places ?? []).filter((p) => p.starts === "now" || (p.id === seatId && p.starts === "offline"));
   const ready = all.some((p) => p.id !== seatId && targetRank(p, projectId) === 0);
-  return ready ? all.filter((p) => p.id === seatId || targetRank(p, projectId) < 3) : all;
+  return all
+    .filter((p) => !ready || p.id === seatId || targetRank(p, projectId) < UNKNOWN)
+    .map((p) => {
+      const rank = targetRank(p, projectId);
+      if (p.starts !== "now" || rank === 0) return p;
+      return { ...p, startsText: rank === UNKNOWN ? SILENT_COPY.mayNotStart : SILENT_COPY.notReady, unsure: true as const };
+    });
 }
 
 /**
  * How well a press on a machine works, the best first. 0: it is ready. 1: a CLI
  * is missing or signed out. The server takes the press, and the agent waits
  * for that step. 2: no folder. The server refuses until a person chooses one.
- * 3: not known. The server refuses it when no program there starts an agent.
- * The chat tool has the same order (`agent_starts.py` `_rank`).
+ * 3 is the silent machine (`silentTarget`): the server takes the press, and the
+ * agent waits. 4: not known. The server refuses it when no program there starts
+ * an agent. The chat tool has the same order (`agent_starts.py` `_rank`), and
+ * it never starts on the silent machine.
  */
-function targetRank(p: BlockPlace, projectId: string): 0 | 1 | 2 | 3 {
-  if (!Array.isArray(p.projects)) return 3;
+const SILENT_SEAT = 3;
+const UNKNOWN = 4;
+function targetRank(p: BlockPlace, projectId: string): 0 | 1 | 2 | 4 {
+  if (!Array.isArray(p.projects)) return UNKNOWN;
   const left = targetStepLeft(p, projectId);
   return left === null ? 0 : left === "folder" ? 2 : 1;
 }
@@ -193,21 +204,14 @@ export function targetStepLeft(target: BlockPlace | null, projectId: string): St
 }
 
 /**
- * The choice of the person while it stands, else a machine that starts now, and
- * the silent one last. The order of the others is `targetRank`.
+ * The choice of the person while it stands, else the best machine of
+ * `targetRank`. The silent one is fourth, before a machine that is not known.
  */
 export function silentTarget(
   targets: readonly BlockPlace[], seatId: string, projectId: string, chosen?: string | null,
 ): BlockPlace | null {
-  const now = targets
-    .filter((p) => p.starts === "now" && p.id !== seatId)
-    .sort((a, b) => targetRank(a, projectId) - targetRank(b, projectId));
-  return (
-    targets.find((p) => p.id === chosen) ??
-    now[0] ??
-    targets[0] ??
-    null
-  );
+  const rank = (p: BlockPlace) => (p.id === seatId ? SILENT_SEAT : targetRank(p, projectId));
+  return targets.find((p) => p.id === chosen) ?? [...targets].sort((a, b) => rank(a) - rank(b))[0] ?? null;
 }
 
 /** "14:05" for today, "27 Dec, 14:05" for another day, or null. */
@@ -230,6 +234,13 @@ export const SILENT_COPY = {
   once: "If the next machine goes silent too, you cannot start again here. Release the task, then ask an agent again.",
   waits: BLOCK_COPY.waitsForMachine,
   left: (name: string, left: StepLeft) => `${name} is not ready. One step is left: ${STEP_WORDS[left]?.step}.`,
+  /** The server refuses a machine with no folder, so the button waits for one. The card reads the machines each minute. */
+  folderFirst: "Do that first. After that, you can start again here in one minute or less.",
+  /** The row of a machine, in place of "Starts right away". */
+  notReady: "Not ready",
+  mayNotStart: "May not start an agent",
+  /** The pill in the header of the task. */
+  pill: "Machine is silent",
   noMachine: "No machine can start an agent now. Turn one on first.",
   startFailed: "Could not start the agent. Try again.",
   cannotStart: "This machine cannot start an agent yet. Pick another one.",

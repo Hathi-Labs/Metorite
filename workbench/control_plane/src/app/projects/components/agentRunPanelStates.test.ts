@@ -149,6 +149,8 @@ function writeOf(url: string, body: Row): Row | number {
 }
 
 const slots = () => hooks.slots;
+/** What the task panel hears of a silent machine. */
+let onRunSilent: ((taskId: string, silent: boolean) => void) | undefined;
 /** The tree of the newest render, for a press. */
 let tree: ReactElement | null = null;
 async function openCard(): Promise<string> {
@@ -156,7 +158,7 @@ async function openCard(): Promise<string> {
     do {
       Object.assign(hooks, { on: true, at: 0, dirty: false, effects: [] });
       try {
-        tree = AgentRunPanel({ task: TASK as never }) as ReactElement | null;
+        tree = AgentRunPanel({ task: TASK as never, onRunSilent }) as ReactElement | null;
       } finally {
         hooks.on = false;
       }
@@ -169,6 +171,7 @@ async function openCard(): Promise<string> {
 
 beforeEach(() => {
   forgetPlaces();
+  onRunSilent = undefined;
   hooks.slots = [];
   calls.length = 0;
   sent.length = 0;
@@ -279,6 +282,27 @@ describe("a silent machine with a saved answer (FORGE-4c-2)", () => {
     expect(html).not.toContain("<textarea");
     // Release is in the Details fold, as in each other state.
     expect(elementOf((el) => "data-agent-release" in el.props, tree)?.props.disabled).toBe(false);
+  });
+
+  // Mutations caught: the pill of the header says "agent picks up next" above this block, or stays after it.
+  it("tells the task panel that the machine is silent, and when it is not", async () => {
+    const told: unknown[][] = [];
+    onRunSilent = (...said) => void told.push(said);
+    await openCard();
+    expect(told).toEqual([[TASK.id, true]]);
+    slots().forEach((s) => s.cleanup?.());
+    expect(told.at(-1)).toEqual([TASK.id, false]);
+  });
+
+  // Mutation caught: two buttons with the name "Change" in one block.
+  it("gives each Change button its own name", async () => {
+    world.run = theRun({ state: "answered", answer: { id: "a2", seq: 2, changeable: true } });
+    world.acts = { [RUN]: ANSWERED };
+    const html = await openCard();
+    const names = [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/g)]
+      .filter(([, , inside]) => plain(inside).trim() === "Change")
+      .map(([, attrs]) => attrs.match(/aria-label="([^"]*)"/)?.[1]);
+    expect(names.sort()).toEqual(["Change answer", "Change machine"]);
   });
 
   it("reads the same for a session that no agent claimed yet", async () => {
@@ -501,6 +525,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
       world.connections = [TWO[0], facts("bad", "old-box", place), facts("good", "new-box", READY)];
       const html = await openCard();
       expect(html).toContain('data-silent-start="good"');
+      expect(html).toContain("Starts right away");
       expect(html).not.toContain("is not ready");
     },
   );
@@ -514,6 +539,33 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     const html = await openCard();
     expect(html).toContain('data-silent-start="bad"');
     expect(html).toContain(`old-box is not ready. One step is left: ${step}.`);
+    // One text: the row of the machine does not say the opposite.
+    expect(html).not.toContain("Starts right away");
+  });
+
+  // Mutation caught: a press that the server is certain to refuse. A step of the CLI stays a good press.
+  it.each([
+    [{ projects: [] }, true],
+    [{ projects: ["p-1"], agent_left: "signed_out" }, false],
+    [{ projects: ["p-1"], agent_left: "agent_missing" }, false],
+  ])("holds Start again only while the machine has no folder: %j", async (place, held) => {
+    world.connections = [TWO[0], facts("bad", "old-box", place)];
+    const html = await openCard();
+    const button = html.match(/<button[^>]*data-silent-start="bad"[^>]*>/)?.[0] ?? "";
+    expect(/ disabled=""/.test(button)).toBe(held);
+    expect(html.includes(SILENT_COPY.folderFirst)).toBe(held);
+  });
+
+  // Mutations caught: the list says "Starts right away", or it draws the row in green.
+  it("says the same in the list of machines", async () => {
+    world.connections = [TWO[0], UNKNOWN, NO_FOLDER, SIGNED_OUT];
+    await openCard();
+    silentPart().onPicking(true);
+    const list = (await openCard()).split("data-agent-places")[1];
+    expect(list.match(/>Not ready</g)).toHaveLength(2);
+    expect(list).toContain(">May not start an agent<");
+    expect(list).not.toContain("Starts right away");
+    expect(list).not.toContain("text-success");
   });
 
   /** A machine whose program never called. The server sends no `projects` for it. */
@@ -526,20 +578,26 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     ["good", [UNKNOWN, NO_FOLDER, SIGNED_OUT, facts("good", "new-box", READY)]],
     ["cli", [UNKNOWN, NO_FOLDER, SIGNED_OUT]],
     ["dir", [UNKNOWN, NO_FOLDER]],
-    ["unknown", [UNKNOWN]],
+    // The silent machine is fourth: the server takes that press, and the agent waits.
+    [SEAT, [UNKNOWN]],
   ])("is %s", async (first, others) => {
     world.connections = [TWO[0], ...others];
     expect(await openCard()).toContain(`data-silent-start="${first}"`);
   });
 
-  it("offers no unknown machine beside a ready one, and says nothing of an unknown one alone", async () => {
+  it("offers no unknown machine beside a ready one, and does not promise a start on an unknown one", async () => {
     world.connections = [TWO[0], UNKNOWN, NO_FOLDER, facts("good", "new-box", READY)];
     await openCard();
     expect(silentPart().targets.map((p) => p.id).sort()).toEqual(["dir", "good", SEAT]);
-    world.connections = [TWO[0], UNKNOWN];
+    // The silent machine is gone from the list, so the unknown one is all that is left.
+    world.connections = [UNKNOWN];
     forgetPlaces();
     hooks.slots = [];
-    expect(await openCard()).not.toContain("is not ready");
+    const html = await openCard();
+    expect(html).toContain('data-silent-start="unknown"');
+    expect(html).toContain("May not start an agent");
+    expect(html).not.toContain("is not ready");
+    expect(html).not.toContain("Starts right away");
   });
 
   // Mutation caught: the places of the first read stay, so the silent machine "Starts right away".

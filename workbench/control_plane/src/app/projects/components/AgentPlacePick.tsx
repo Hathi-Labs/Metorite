@@ -11,7 +11,7 @@ import Link from "next/link";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { type PickPlace, pickKey, placeGroups } from "../lib/agentBlock";
+import { type PickPlace, isCloudPlace, pickKey, placeGroups } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { ADD_PLACE_HREF } from "../lib/askAgent";
 import { PlaceMark } from "./AgentPlaceMark";
@@ -40,6 +40,7 @@ export function PlaceLine({
           variant="ghost"
           size="sm"
           data-agent-change-place=""
+          aria-label={BLOCK_COPY.changeMachine}
           aria-expanded={picking}
           disabled={disabled}
           onClick={onToggle}
@@ -91,7 +92,7 @@ export function PlaceList({
                 <span className="block truncate text-sm text-foreground">{p.name}</span>
                 {p.detail ? <span className="block truncate text-xs text-muted-foreground">{p.detail}</span> : null}
               </span>
-              <span className={`shrink-0 text-xs ${p.starts === "now" ? "text-success" : "text-muted-foreground"}`}>
+              <span className={`shrink-0 text-xs ${p.starts === "now" && !(!isCloudPlace(p) && p.unsure) ? "text-success" : "text-muted-foreground"}`}>
                 {p.startsText}
               </span>
             </Button>

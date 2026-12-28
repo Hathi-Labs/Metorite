@@ -45,6 +45,8 @@ export interface BlockPlace extends PlaceFacts {
   group?: string;
   /** FORGE-8d-1: the hidden connections of the same machine (`withAliases`). */
   aliases?: readonly string[];
+  /** An agent may not start here, so the picker does not draw the text in green (FORGE-4c-2). */
+  unsure?: true;
 }
 
 const STARTS: readonly PlaceStarts[] = ["now", "when_open", "offline"];

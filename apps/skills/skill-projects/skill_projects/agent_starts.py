@@ -938,14 +938,27 @@ def _step_left(place: _Place, project_id: str) -> str:
             else "install Claude Code on it and sign in")
 
 
+#: The rank of a machine that names no folders at all.
+_UNKNOWN = 4
+
+
 def _rank(place: _Place, project_id: str) -> int:
     """How well a press on *place* works, the best first (``stoppedAgents.ts``
     ``targetRank``). 0: ready. 1: a CLI is missing or signed out, so the agent waits
-    for that step. 2: no folder, so the server refuses. 3: not known."""
+    for that step. 2: no folder, so the server refuses. 4: not known. Rank 3 is the
+    silent machine: only the task offers it, and the chat never starts there."""
     if place.projects is None:
-        return 3
+        return _UNKNOWN
     left = _step_left(place, project_id)
     return 0 if not left else 2 if "folder" in left else 1
+
+
+def _silent_starts(place: _Place, project_id: str) -> str:
+    """When the new agent starts on *place*. Only a ready machine keeps the words
+    "Starts right away" of the server, as on the task (``silentTargets``)."""
+    if place.starts != _NOW or not (rank := _rank(place, project_id)):
+        return place.starts_text
+    return "May not start an agent" if rank == _UNKNOWN else "Not ready"
 
 
 async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
@@ -970,7 +983,7 @@ async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
     at = await _pick_place(
         wanted, [p for p in machines if ranks.get(p.id) == best]
         if ranks and not wanted else machines)
-    if isinstance(at, _Place) and best == 0 and ranks.get(at.id) == 3:
+    if isinstance(at, _Place) and best == 0 and ranks.get(at.id) == _UNKNOWN:
         return CANNOT_START
     return at
 
@@ -1002,7 +1015,7 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
         context = _fields_block({
             "on task": _stopped_ref(row),
             "silent machine": f"{old}, last call {_age(row.get('last_seen_at'))}",
-            "machine": f"{data(at.name)} ({data(at.starts_text)})",
+            "machine": f"{data(at.name)} ({data(_silent_starts(at, project_id))})",
             "note": ((f"That machine is not ready. One step is left: {left}. " if left else "")
                      + "A new agent goes on with your saved answer, with your sign-ins. The old "
                      "agent may still work. If its machine comes back, it stops. Work that it "
@@ -1037,7 +1050,8 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
     except httpx.TransportError:
         return RESTART_UNKNOWN
     return (f"Asked {data(at.name)} to go on with {_stopped_ref(row)} and the saved answer. "
-            f"{at.starts_text}.\n  link: /projects?task={row.get('task_id')}")
+            f"{_silent_starts(at, project_id)}.{f' One step is left: {left}.' if left else ''}"
+            f"\n  link: /projects?task={row.get('task_id')}")
 
 
 # ── The reads ───────────────────────────────────────────────────────────────

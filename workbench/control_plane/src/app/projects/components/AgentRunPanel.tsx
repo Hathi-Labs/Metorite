@@ -190,6 +190,8 @@ interface Props {
   onRunGone?: (taskId: string, gone: boolean) => void;
   /** FORGE-10c. The agent of the run stopped before it finished. It reports as `onRunGone` does. */
   onRunStopped?: (taskId: string, stopped: boolean) => void;
+  /** FORGE-4c-2. The machine of the agent is silent, and the answer waits. */
+  onRunSilent?: (taskId: string, silent: boolean) => void;
   /**
    * FORGE-W5. "Looks good, close the task": the host moves the task to its
    * done status. `null` when the project has none, or the task is done.
@@ -213,7 +215,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onCloseTask = null, taskDone = false }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -440,8 +442,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const silent = silentAgent.silent;
   /** The machine said that this agent is gone, so nothing here may say that it works. */
   const lost = isStopped(stoppedAgents.read, run?.id);
-  // The pill of the task panel reads this same fact.
+  // The pill of the task panel reads these same two facts.
   useRunReport(task.id, lost, onRunStopped);
+  useRunReport(task.id, silent !== null, onRunSilent);
   const startingNow = useStartingClock(run?.status === "created", run?.created_at);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -1257,6 +1260,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
                   icon="Pencil"
                   disabled={busy}
                   data-agent-change=""
+                  aria-label={changing ? undefined : BLOCK_COPY.changeAnswerName}
                   onClick={() => setChanging((open) => !open)}
                 >
                   {changing ? BLOCK_COPY.keepAnswer : BLOCK_COPY.changeAnswer}

@@ -14,6 +14,8 @@ export const BLOCK_COPY = {
   start: "Start",
   starting: "Starting…",
   change: "Change",
+  // The name for a screen reader. One block can hold two buttons "Change".
+  changeMachine: "Change machine",
   connect: "Connect a machine",
   boxLabel: "What should the agent do?",
   boxPlaceholder: "Tell the agent what to do on this task…",
@@ -90,6 +92,7 @@ export const BLOCK_COPY = {
   yesSend: "Yes, send it",
   goBack: "Go back",
   changeAnswer: "Change",
+  changeAnswerName: "Change answer",
   keepAnswer: "Keep my answer",
   withdrawAnswer: "Withdraw my answer",
   moreInFiles: (n: number) => `and ${n} more, in Files and Related`,

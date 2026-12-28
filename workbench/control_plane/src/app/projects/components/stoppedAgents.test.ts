@@ -9,7 +9,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AGENT_STOPPED_KEY, agentStateVisual } from "@/lib/statusAccent";
+import { AGENT_STOPPED_KEY, agentStateChip, agentStateVisual } from "@/lib/statusAccent";
 
 import { agentRunsApi } from "../lib/api";
 import {
@@ -278,10 +278,11 @@ describe("where it draws", () => {
     expect(STOPPED_COPY.one("Claude Code")).toBe("Claude Code stopped before it finished");
   });
 
+  const pill = (over: object) =>
+    renderToStaticMarkup(createElement(AgentPill, { state: "working", clientVia: "mcp:claude.ai:claude-code", note: "Running the tests", ...over }));
+
   // Mutation caught: the pill of the task header reads "working" above a block that says "stopped".
   it("the pill of the task header reads the fact of the run block", () => {
-    const pill = (over: object) =>
-      renderToStaticMarkup(createElement(AgentPill, { state: "working", clientVia: "mcp:claude.ai:claude-code", note: "Running the tests", ...over }));
     expect(pill({})).toContain("Claude Code working");
     for (const state of ["working", "stale", "queued"]) {
       const html = pill({ state, stopped: true });
@@ -299,5 +300,20 @@ describe("where it draws", () => {
     expect(host).toContain("stopped={stopped.id === task.id && stopped.stopped}");
     expect(host).toContain("onRunStopped={(id, s) => setStopped({ id, stopped: s })}");
     expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunStopped={onRunStopped}");
+  });
+
+  // Mutation caught: "Answered · agent picks up next" above a block that says that no agent read the answer.
+  it("reads silent while the machine is silent, whatever the state of the server (FORGE-4c-2)", () => {
+    for (const state of ["answered", "queued", "working"]) {
+      const html = pill({ state, silent: true, note: "I read the code" });
+      expect(html).toContain("Machine is silent<");
+      expect(html).toContain(`title="${SILENT_COPY.saved}"`);
+      expect(html.replace(/ data-agent-pill="\w+"/, "")).not.toMatch(/picks up|Queued|working/);
+      expect(html).toContain(agentStateChip(AGENT_STOPPED_KEY));
+    }
+    const host = readFileSync(resolve(__dirname, "TaskPanel.tsx"), "utf-8");
+    expect(host).toContain("silent={silent.id === task.id && silent.silent}");
+    expect(host).toContain("onRunSilent={(id, s) => setSilent({ id, silent: s })}");
+    expect(readFileSync(resolve(__dirname, "TaskBody.tsx"), "utf-8")).toContain("onRunSilent={onRunSilent}");
   });
 });

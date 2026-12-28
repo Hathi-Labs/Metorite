@@ -80,6 +80,8 @@ this file holds one test for each way past the card.
   drops the facts. ``test_a_silent_job_goes_to_a_ready_machine_first``.
 * M35. ``_rank``: an unknown machine reads as ready.
   ``test_an_unknown_machine_comes_last_and_never_beside_a_ready_one``.
+* M36. ``_silent_starts``: give the words of the server for each machine.
+  ``test_the_silent_card_says_what_is_missing``.
 * M34. ``ORDER_TTL_HOURS``: another limit, with the old texts.
   ``test_each_text_names_the_limit_of_the_server``.
 """
@@ -1361,6 +1363,7 @@ def test_a_restart_says_when_no_agent_started_and_when_the_server_refused(monkey
 SILENT_PLACES = [_conn(HOME, "metorite-home"), _conn(OFF, "VJ PC", "offline", order=1),
                  _conn(LAPTOP, "Claude Code on Ingenuity", "when_open", order=2),
                  _conn(VPS, "aroh-vj", "offline", order=3)]
+SILENT_PLACES[0]["place"]["projects"] = [PROJ]  # a machine with the folder of the task
 
 
 def _restart_silent(**kw: Any) -> Any:
@@ -1478,8 +1481,11 @@ def test_the_silent_card_says_what_is_missing(monkeypatch, facts, step, place) -
     gw = Gateway(monkeypatch, places=[*_machine(HOME, "metorite-home", **facts),
                                       *SILENT_PLACES[1:]])
     asked = approve(monkeypatch)
-    _run(_restart_silent(place=place))
+    said = _run(_restart_silent(place=place))
     assert f"That machine is not ready. One step is left: {step}." in asked[0]["context"]
+    # M36. One text: the row of the machine and the answer do not say the opposite.
+    assert "Not ready" in asked[0]["context"] and f"Not ready. One step is left: {step}." in said
+    assert "Starts right away" not in asked[0]["context"] + said
     assert _posts(gw)[0][1] == {"connection_id": HOME}
 
 
@@ -1494,8 +1500,10 @@ def test_an_unknown_machine_comes_last_and_never_beside_a_ready_one(monkeypatch)
         # The server sends the best one last here, so the order of the list decides nothing.
         places = [p for row in reversed(rows[best:]) for p in row]
         gw = Gateway(monkeypatch, places=[*places, SILENT_PLACES[1]])
-        _run(_restart_silent())
+        said = _run(_restart_silent())
         assert _posts(gw)[0][1] == {"connection_id": rows[best][0]["id"]}
+        assert ("Starts right away" in said) is (best == 0)
+        assert ("May not start an agent" in said) is (best == 3)
     asked = approve(monkeypatch)
     gw = Gateway(monkeypatch, places=[*rows[0], *rows[3], SILENT_PLACES[1]])
     assert _run(_restart_silent(place="metorite-home")) == st.CANNOT_START
