@@ -47,7 +47,7 @@ const COLS: { key: SortKey; label: string; num?: boolean; tip?: string }[] = [
   { key: "alert", label: "Alert" },
   { key: "seats", label: "Seats", num: true, tip: "Used / bought" },
   { key: "credits", label: "Credits left", num: true },
-  { key: "charged", label: "We charged, 30d", num: true, tip: "Seats and bought credits. Free credits are not in it." },
+  { key: "charged", label: "We charged, 30d", num: true, tip: "Seats with a payment on record, and bought credits used" },
   { key: "profit", label: "Profit, 30d", num: true, tip: "What we charged, less the AI cost" },
   { key: "renews", label: "Renews", num: true, tip: "Or the day the trial ends" },
 ];
