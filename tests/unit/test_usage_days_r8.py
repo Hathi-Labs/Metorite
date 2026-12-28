@@ -1,0 +1,812 @@
+"""What the two usage doors write, and what the Usage tab reads. USG-3 (task 7036).
+
+Spec: ``project-docs/specs/operator_usage_analytics.md`` §5.3, §5.4, §6 and §7.
+
+R8: each rule runs on a real Postgres, in a database that this module makes and
+drops. The failure modes:
+
+  1. **A box writes the rows of a customer of another box**, or learns that a
+     customer is there.
+  2. **A row of a purged person stays**, or comes back with a late push.
+  3. **The same push counts twice**, or two pushes lose a count.
+  4. **Our own staff count as use of the customer.**
+  5. **A forget, or a purge of a customer, waits for a push that waits for it.**
+  6. **An answer for our staff holds a person.**
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import random
+import time
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._customer_console_ladder import apply_ladder, ladder, mint_deployment_key
+
+_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
+
+pytestmark = pytest.mark.skipif(
+    not _URL,
+    reason=(
+        "CUSTOMER_CONSOLE_DATABASE_URL unset — R8 requires a REAL Postgres. "
+        "A skip here is not a pass; CI must set it."
+    ),
+)
+
+DAYS, FORGET, READ = "/registry/usage/days", "/registry/usage/forget", "/admin/usage/active"
+SHARED = "test-operator-token"
+STAFF = {"Authorization": f"Bearer {SHARED}"}
+#: A fixed day, so that no test runs over midnight.
+TODAY = date(2026, 12, 28)
+HANG_S = 20.0
+APP = str(uuid.UUID(int=7))
+TABLES = ("usage_person_day", "usage_company_day", "usage_company_active")
+
+
+@pytest.fixture(scope="module")
+def _scratch_db():
+    from customer_console.db import get_engine
+
+    name = f"cc_usage_{uuid.uuid4().hex[:12]}"
+    server = create_engine(_URL, future=True, isolation_level="AUTOCOMMIT")
+    with server.connect() as c:
+        c.execute(text(f'CREATE DATABASE "{name}"'))
+    scratch = _URL.rsplit("/", 1)[0] + "/" + name
+    eng = create_engine(scratch, future=True)
+    with eng.begin() as conn:
+        apply_ladder(conn)
+    eng.dispose()
+
+    os.environ["CUSTOMER_CONSOLE_DATABASE_URL"] = scratch
+    get_engine.cache_clear()
+    try:
+        yield scratch
+    finally:
+        get_engine().dispose()
+        os.environ["CUSTOMER_CONSOLE_DATABASE_URL"] = _URL
+        get_engine.cache_clear()
+        with server.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        server.dispose()
+
+
+@pytest.fixture
+def eng(_scratch_db):
+    e = create_engine(_scratch_db, future=True)
+    with e.begin() as conn:
+        conn.execute(text("DELETE FROM operator"))
+        conn.execute(text("UPDATE deployment SET app = NULL"))
+    yield e
+    e.dispose()
+
+
+@pytest.fixture
+def client(monkeypatch, eng):
+    from customer_console import usage_days
+    from customer_console.main import app
+
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", SHARED)
+    monkeypatch.setenv("OPERATOR_USAGE", "1")
+    monkeypatch.delenv("OPERATOR_CUSTOMER_SCOPE", raising=False)
+    monkeypatch.setattr(usage_days, "today", lambda: TODAY)
+    return TestClient(app)
+
+
+class Box:
+    """A box with its own key, and the calls that it makes."""
+
+    def __init__(self, client, eng, app: str | None = None, caps=("serve",)) -> None:
+        self.client, self.eng, self.app = client, eng, app
+        with eng.begin() as conn:
+            self.id = str(conn.execute(
+                text("INSERT INTO deployment (label, base_url, app) VALUES (:l, 'https://b.invalid', :a) "
+                     "RETURNING id"), {"l": f"box-{uuid.uuid4().hex[:10]}", "a": app}).scalar_one())
+            token = mint_deployment_key(conn, deployment_id=self.id, capabilities=list(caps))
+        self.auth = {"Authorization": f"Bearer {token}"}
+
+    def org(self, *, on: bool = True, status: str = "active") -> Org:
+        slug = f"co-{uuid.uuid4().hex[:10]}"
+        with self.eng.begin() as conn:
+            org_id = str(conn.execute(
+                text("INSERT INTO organization (slug, name, status) VALUES (:s, :s, :t) RETURNING id"),
+                {"s": slug, "t": status}).scalar_one())
+            if self.app:
+                conn.execute(text("INSERT INTO org_app (organization_id, app, deployment_id, enabled) "
+                                  "VALUES (:o, :a, :d, :e)"),
+                             {"o": org_id, "a": self.app, "d": self.id, "e": on})
+            elif on:
+                conn.execute(text("INSERT INTO org_placement (organization_id, deployment_id) "
+                                  "VALUES (:o, :d)"), {"o": org_id, "d": self.id})
+        return Org(self.eng, org_id, slug)
+
+    def push(self, org: Org | str, use: dict[str, list], day: date = TODAY):
+        return self.client.post(DAYS, headers=self.auth, json={
+            "org_slug": getattr(org, "slug", org), "day": day.isoformat(),
+            "people": [{"email": e, "department": None, "role": "unknown", "rows": rows}
+                       for e, rows in use.items()]})
+
+    def forget(self, org: Org | str, *emails: str):
+        return self.client.post(FORGET, headers=self.auth, json={
+            "org_slug": getattr(org, "slug", org), "emails": list(emails)})
+
+
+class Org:
+    def __init__(self, eng, org_id: str, slug: str) -> None:
+        self.eng, self.id, self.slug = eng, org_id, slug
+
+    def member(self, status: str = "active", joined: bool = True, email: str | None = None) -> str:
+        email = email or f"p{uuid.uuid4().hex[:10]}@customer.example"
+        with self.eng.begin() as conn:
+            who = conn.execute(text(
+                "INSERT INTO user_identity (email) VALUES (:e) "
+                "ON CONFLICT (email) DO UPDATE SET email = user_identity.email RETURNING id"),
+                {"e": email}).scalar_one()
+            conn.execute(text(
+                "INSERT INTO org_membership (organization_id, user_identity_id, status, joined_at) "
+                "VALUES (:o, :w, :s, CASE WHEN :j THEN now() END)"),
+                {"o": self.id, "w": who, "s": status, "j": joined})
+        return email
+
+    def leave(self, email: str) -> None:
+        with self.eng.begin() as conn:
+            conn.execute(text(
+                "UPDATE org_membership m SET status = 'removed' FROM user_identity ui "
+                "WHERE ui.id = m.user_identity_id AND ui.email = :e AND m.organization_id = :o"),
+                {"e": email, "o": self.id})
+
+    def held(self) -> set[tuple]:
+        """Each named row: the address, the day and the row."""
+        with self.eng.begin() as conn:
+            return {tuple(r) for r in conn.execute(text(
+                "SELECT CAST(ui.email AS text), d.day, d.kind, d.key, CAST(d.app_id AS text), "
+                "d.count, d.minutes FROM usage_person_day d "
+                "JOIN user_identity ui ON ui.id = d.user_identity_id WHERE d.organization_id = :o"),
+                {"o": self.id})}
+
+    def totals(self) -> dict[tuple, tuple]:
+        with self.eng.begin() as conn:
+            return {(r.day, r.kind, r.key): (r.people, r.count, r.minutes) for r in conn.execute(text(
+                "SELECT day, kind, key, people, count, minutes FROM usage_company_day "
+                "WHERE organization_id = :o"), {"o": self.id})}
+
+    def active(self) -> dict[date, tuple]:
+        with self.eng.begin() as conn:
+            return {r.day: (r.active_1, r.active_7, r.active_30) for r in conn.execute(text(
+                "SELECT day, active_1, active_7, active_30 FROM usage_company_active "
+                "WHERE organization_id = :o"), {"o": self.id})}
+
+    def counted(self) -> tuple[dict, dict]:
+        """The two company tables, made again from the named rows by plain SQL."""
+        with self.eng.begin() as conn:
+            days = {(r.day, r.kind, r.key): (r.p, r.c, r.m) for r in conn.execute(text(
+                "SELECT day, kind, key, count(DISTINCT user_identity_id) AS p, sum(count) AS c, "
+                "sum(minutes) AS m FROM usage_person_day WHERE organization_id = :o "
+                "GROUP BY day, kind, key"), {"o": self.id})}
+            active = {r.d: (r.a, r.b, r.c) for r in conn.execute(text(
+                "SELECT d, count(DISTINCT u.user_identity_id) FILTER (WHERE u.day = d) AS a, "
+                "count(DISTINCT u.user_identity_id) FILTER (WHERE u.day > d - 7) AS b, "
+                "count(DISTINCT u.user_identity_id) AS c FROM (SELECT DISTINCT day + i AS d "
+                "FROM usage_person_day, generate_series(0, 29) i WHERE organization_id = :o) x "
+                "JOIN usage_person_day u ON u.organization_id = :o AND u.day <= d AND u.day > d - 30 "
+                "GROUP BY d"), {"o": self.id})}
+        return days, active
+
+
+def module(key: str = "crm", count: int = 1, minutes: int = 5, app: str | None = None) -> dict:
+    return {"kind": "module", "key": key, "app_id": app, "count": count, "minutes": minutes}
+
+
+def act(key: str = "app_made", count: int = 1, app: str | None = None) -> dict:
+    return {"kind": "act", "key": key, "app_id": app, "count": count, "minutes": 0}
+
+
+@pytest.fixture
+def box(client, eng):
+    return Box(client, eng)
+
+
+def staff(eng, email: str, status: str = "active") -> None:
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO operator (email, role, status) VALUES (:e, 'viewer', :s)"),
+                     {"e": email.lower(), "s": status})
+
+
+# ── Migration 051 ──────────────────────────────────────────────────────────
+
+
+def test_the_migration_replays_and_keeps_the_rows(eng, box):
+    one = box.org()
+    who = one.member()
+    assert box.push(one, {who: [module()]}).status_code == 200
+    [path] = [p for p in ladder() if p.endswith("_usage_days.sql")]
+    with eng.begin() as conn:
+        for _ in range(2):
+            conn.exec_driver_sql(pathlib.Path(path).read_text(encoding="utf-8"))
+    assert len(one.held()) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "kind = 'x'", "key = 'Acme payroll'", "count = -1", "minutes = 1441", "role = 'boss'",
+    "department = repeat('x', 61)", "app_id = organization_id", "kind = 'act'",
+])
+def test_the_table_refuses_a_row_outside_the_shape(eng, box, change):
+    one = box.org()
+    assert box.push(one, {one.member(): [module()]}).status_code == 200
+    with pytest.raises(IntegrityError), eng.begin() as conn:
+        conn.execute(text(f"UPDATE usage_person_day SET {change} WHERE organization_id = :o"),
+                     {"o": one.id})
+
+
+# ── Which customers a box may write ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("app", [None, "aroh"])
+def test_a_box_writes_only_the_customers_that_are_placed_on_it(client, eng, app):
+    """Both kinds of placement. The other customer is on another box, off, or on
+    the box of the other kind. Each one answers as a slug that is not there."""
+    mine, other = Box(client, eng, app), Box(client, eng, None)
+    own, theirs, nowhere = mine.org(), other.org(), mine.org(on=False)
+    who = own.member()
+    for org in (theirs, nowhere):
+        org.member(email=who)
+    assert mine.push(own, {who: [module()]}).json() == {"dropped": []}
+    other.push(theirs, {who: [module("email")]})
+    refused = [mine.push(o, {who: [module()]}) for o in (theirs, nowhere, "co-nobody", "", "x' OR 1=1")]
+    refused += [mine.forget(o, who) for o in (theirs, nowhere, "co-nobody")]
+    assert {(r.status_code, r.text) for r in refused} == {(404, '{"detail":"no such organization"}')}
+    assert [len(o.held()) for o in (own, theirs, nowhere)] == [1, 1, 0]
+    assert {r[3] for r in theirs.held()} == {"email"}
+
+
+def test_a_key_with_no_serve_and_no_key_are_refused(client, eng, box):
+    one, narrow = box.org(), Box(client, eng, caps=("resolve", "billing_read"))
+    assert narrow.push(one, {}).status_code == 403
+    assert narrow.forget(one, "a@b.example").status_code == 403
+    assert client.post(DAYS, json={}).status_code == 401
+
+
+# ── The push ───────────────────────────────────────────────────────────────
+
+
+def test_a_push_stores_each_row_with_its_values(box):
+    one = box.org()
+    a, b = one.member(), one.member()
+    r = box.push(one, {a: [module("crm", 2, 9), module("custom-app", 1, 3, APP), module("custom-app", 4, 0),
+                           act("app_made", 1, APP)], b: [module("crm", 1, 1)]})
+    assert (r.status_code, r.json()) == (200, {"dropped": []})
+    assert one.held() == {
+        (a, TODAY, "module", "crm", None, 2, 9), (a, TODAY, "module", "custom-app", APP, 1, 3),
+        (a, TODAY, "module", "custom-app", None, 4, 0), (a, TODAY, "act", "app_made", APP, 1, 0),
+        (b, TODAY, "module", "crm", None, 1, 1)}
+    assert one.totals() == {
+        (TODAY, "module", "crm"): (2, 3, 10), (TODAY, "module", "custom-app"): (1, 5, 3),
+        (TODAY, "act", "app_made"): (1, 1, 0)}
+    assert one.active()[TODAY] == (2, 2, 2)
+
+
+def test_the_same_push_twice_changes_nothing(box):
+    one = box.org()
+    use = {one.member(): [module(), act()], one.member(): [module("email", 3, 2)]}
+    box.push(one, use)
+    first = (one.held(), one.totals(), one.active())
+    assert box.push(one, use).json() == {"dropped": []}
+    assert (one.held(), one.totals(), one.active()) == first
+
+
+def test_a_person_whose_rows_fall_to_none_is_cleared_and_leaves_no_total(box):
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    box.push(one, {who: [module("email")]}, TODAY - timedelta(days=1))
+    box.push(one, {who: []})
+    assert {r[1] for r in one.held()} == {TODAY - timedelta(days=1)}
+    assert (one.totals(), one.active()) == one.counted()
+    box.push(one, {who: []}, TODAY - timedelta(days=1))
+    assert not one.held() and not one.totals() and not one.active()
+
+
+@pytest.mark.parametrize("status, joined, stays", [
+    ("active", True, True), ("active", False, True), ("suspended", True, True),
+    ("suspended", False, False), ("invited", False, False), ("invited", True, False),
+    ("removed", True, False),
+])
+def test_who_has_a_membership(box, status, joined, stays):
+    one = box.org()
+    who = one.member(status, joined)
+    assert box.push(one, {who: [module()]}).json() == {"dropped": [] if stays else [0]}
+    assert bool(one.held()) == stays
+
+
+def test_a_dropped_person_is_a_position_and_the_others_stay(box):
+    one, other = box.org(), box.org()
+    a, stranger, c = one.member(), other.member(), one.member()
+    r = box.push(one, {"nobody@x.example": [module()], a: [module()], stranger: [module()],
+                       c.upper(): [module()]})
+    assert r.json() == {"dropped": [0, 2]} and "@" not in r.text
+    assert {x[0] for x in one.held()} == {a, c} and not other.held()
+
+
+def test_two_spellings_of_one_person_are_refused(box):
+    one = box.org()
+    who = one.member()
+    r = box.push(one, {who: [module()], who.upper(): [module()]})
+    assert (r.status_code, r.json()) == (422, {"detail": "a person is there twice"})
+    assert not one.held()
+
+
+@pytest.mark.parametrize("back, code", [(-1, 422), (0, 200), (35, 200), (36, 422)])
+def test_the_day_is_not_in_the_future_and_not_older_than_35_days(box, back, code):
+    one = box.org()
+    r = box.push(one, {one.member(): [module()]}, TODAY - timedelta(days=back))
+    assert r.status_code == code
+    assert bool(one.held()) == (code == 200)
+
+
+@pytest.mark.parametrize("status", ["active", "deactivated"])
+def test_our_own_staff_is_accepted_and_stored_for_nobody(eng, box, status):
+    one = box.org()
+    ours, theirs = one.member(email=f"S{uuid.uuid4().hex[:8]}@Staff.example"), one.member()
+    staff(eng, ours, status)
+    assert box.push(one, {ours: [module()], theirs: [module()]}).json() == {"dropped": []}
+    assert {r[0] for r in one.held()} == {theirs}
+    assert one.active()[TODAY] == (1, 1, 1)
+
+
+def test_a_person_who_becomes_our_staff_goes_out_of_each_count(eng, box):
+    one = box.org()
+    ours, theirs = one.member(), one.member()
+    for back in (0, 3, 30):
+        box.push(one, {ours: [module()], theirs: [module()]}, TODAY - timedelta(days=back))
+    staff(eng, ours)
+    box.push(one, {theirs: [module()]})
+    assert {r[0] for r in one.held()} == {theirs}
+    assert (one.totals(), one.active()) == one.counted()
+
+
+def test_the_company_totals_equal_a_count_of_the_named_rows(box):
+    """Pushes in a random order, some of them twice, some that clear."""
+    rng, one = random.Random(7036), box.org()
+    people = [one.member() for _ in range(6)]
+    keys = [module("crm", 1, 4), module("email", 2, 0), module("custom-app", 1, 9, APP),
+            act("app_made", 2, APP), act("person_invited")]
+    for _ in range(90):
+        some = rng.sample(people, rng.randint(1, 4))
+        r = box.push(one, {p: rng.sample(keys, rng.randint(0, 4)) for p in some},
+                     TODAY - timedelta(days=rng.randint(0, 35)))
+        assert r.json() == {"dropped": []}
+    assert len(one.active()) > 30
+    assert (one.totals(), one.active()) == one.counted()
+
+
+def test_two_pushes_at_once_lose_no_count(box):
+    one = box.org()
+    people = [one.member() for _ in range(12)]
+    with ThreadPoolExecutor(6) as pool:
+        codes = list(pool.map(lambda p: box.push(one, {p: [module()]}).status_code, people))
+    assert codes == [200] * 12
+    assert one.active()[TODAY] == (12, 12, 12) and (one.totals(), one.active()) == one.counted()
+
+
+def full_day(n: int) -> list[dict]:
+    """The rows of a busy person: each module, eight custom apps, each act."""
+    from customer_console.usage_keys import ACT_KEYS, MODULE_KEYS
+
+    return [*(module(k, n % 5, n % 90) for k in sorted(MODULE_KEYS)),
+            *(module("custom-app", 1, 2, str(uuid.UUID(int=i))) for i in range(1, 9)),
+            *(act(k, 1 + n % 3) for k in sorted(ACT_KEYS))]
+
+
+def test_a_push_of_500_busy_people_ends_long_before_the_box_gives_up(eng, box):
+    """The box waits 10 s for a call. The numbers of a full table are in the spec."""
+    one = box.org()
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO user_identity (email) SELECT :s || i || '@big.example' "
+                          "FROM generate_series(1, 500) i"), {"s": one.slug})
+        conn.execute(text("INSERT INTO org_membership (organization_id, user_identity_id) SELECT :o, id "
+                          "FROM user_identity WHERE CAST(email AS text) LIKE :s"),
+                     {"o": one.id, "s": f"{one.slug}%@big.example"})
+    use = {f"{one.slug}{i}@big.example": full_day(i) for i in range(1, 501)}
+    for _ in range(2):
+        before = time.monotonic()
+        assert box.push(one, use).json() == {"dropped": []}
+        assert time.monotonic() - before < 8
+    assert len(one.held()) == 500 * 42 and one.active()[TODAY] == (500, 500, 500)
+    assert (one.totals(), one.active()) == one.counted()
+
+
+# ── The forget ─────────────────────────────────────────────────────────────
+
+
+def test_a_forget_deletes_the_named_rows_and_keeps_the_totals(box):
+    one, other = box.org(), box.org()
+    gone, stays = one.member(), one.member()
+    other.member(email=gone)
+    for back in (0, 20):
+        box.push(one, {gone: [module()], stays: [module()]}, TODAY - timedelta(days=back))
+    box.push(other, {gone: [module()]})
+    totals = (one.totals(), one.active())
+    r = box.forget(one, gone.upper(), "nobody@x.example")
+    assert (r.status_code, r.json()) == (200, {"forgotten": True})
+    assert {x[0] for x in one.held()} == {stays}
+    assert len(other.held()) == 1, "the same person in another customer lost a row"
+    assert (one.totals(), one.active()) == totals
+    # The push of another person counts the day again. The person who is gone stays in it.
+    one.leave(gone)
+    box.push(one, {stays: [module(), module("email")]})
+    assert one.totals()[(TODAY, "module", "crm")] == (2, 2, 10)
+    assert one.active()[TODAY] == (2, 2, 2)
+
+
+def test_the_same_forget_many_times_and_a_forget_of_nobody_answer_200(box):
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    said = [box.forget(one, who), box.forget(one, who), box.forget(one, "n@x.example"), box.forget(one)]
+    assert [(r.status_code, r.json()) for r in said] == [(200, {"forgotten": True})] * 4
+
+
+def test_a_late_push_after_a_forget_stores_nothing(box):
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    one.leave(who)
+    assert box.forget(one, who).status_code == 200
+    assert box.push(one, {who: [module()]}).json() == {"dropped": [0]}
+    assert not one.held()
+
+
+def _waits(eng, n: int, done: Callable[[], bool]) -> None:
+    """Return when *n* backends of this database wait for a lock."""
+    deadline = time.monotonic() + HANG_S
+    while True:
+        with eng.connect() as conn:
+            if conn.execute(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock'")).scalar_one() >= n:
+                return
+        assert time.monotonic() < deadline and not done(), "nothing waited"
+        time.sleep(0.02)
+
+
+@pytest.fixture
+def held_push(eng, monkeypatch):
+    """Stops each push after its rows are in, until the test lets it go."""
+    import threading
+
+    from customer_console import usage_days
+
+    inside, go, real = threading.Event(), threading.Event(), usage_days.push
+
+    def slow(*a, **k):
+        out = real(*a, **k)
+        inside.set()
+        assert go.wait(HANG_S)
+        return out
+
+    monkeypatch.setattr(usage_days, "push", slow)
+    yield inside, go
+    go.set()
+
+
+def test_a_push_in_flight_and_a_forget_leave_no_row(eng, box, held_push):
+    """The push read the membership before the purge. The box sends each forget twice."""
+    inside, go = held_push
+    one = box.org()
+    who = one.member()
+    with ThreadPoolExecutor(2) as pool:
+        push = pool.submit(box.push, one, {who: [module()]})
+        assert inside.wait(HANG_S)
+        one.leave(who)
+        forget = pool.submit(box.forget, one, who)
+        _waits(eng, 1, forget.done)
+        go.set()
+        assert [f.result(HANG_S).status_code for f in (push, forget)] == [200, 200]
+    assert box.forget(one, who).status_code == 200
+    assert not one.held()
+
+
+# ── The purge of a customer ────────────────────────────────────────────────
+
+
+def _purge(client, one: Org):
+    return client.post("/orgs/purge", headers=STAFF,
+                       json={"org_slug": one.slug, "confirm": one.slug, "reason": "a test"})
+
+
+def test_a_purge_deletes_the_named_rows_and_keeps_the_totals(client, box):
+    one, other = box.org(status="deleted"), box.org()
+    for org in (one, other):
+        box.push(org, {org.member(): [module()]})
+    totals = (one.totals(), one.active())
+    r = _purge(client, one)
+    assert r.status_code == 200 and r.json()["deleted"]["usage_person_day"] == 1
+    assert not one.held() and other.held() and (one.totals(), one.active()) == totals
+    assert any("usage_company_day" in k for k in r.json()["kept"])
+    assert any("usage_company_active" in k for k in r.json()["kept"])
+
+
+def test_a_push_in_flight_makes_the_purge_wait_and_leaves_no_row(client, eng, box, held_push):
+    inside, go = held_push
+    one = box.org(status="deleted")
+    with ThreadPoolExecutor(2) as pool:
+        push = pool.submit(box.push, one, {one.member(): [module()]})
+        assert inside.wait(HANG_S)
+        purge = pool.submit(_purge, client, one)
+        _waits(eng, 1, purge.done)
+        go.set()
+        assert [f.result(HANG_S).status_code for f in (push, purge)] == [200, 200]
+    assert not one.held()
+
+
+def test_a_push_and_a_forget_that_wait_for_a_purge_get_404(client, eng, box):
+    one = box.org(status="deleted")
+    who = one.member()
+    box.push(one, {who: [module()]})
+    with ThreadPoolExecutor(3) as pool:
+        with eng.begin() as hold:
+            hold.execute(text("SELECT 1 FROM usage_person_day WHERE organization_id = :o FOR UPDATE"),
+                         {"o": one.id})
+            purge = pool.submit(_purge, client, one)
+            _waits(eng, 1, purge.done)
+            late = [pool.submit(box.push, one, {who: [module()]}), pool.submit(box.forget, one, who)]
+            _waits(eng, 3, lambda: any(f.done() for f in late))
+        assert purge.result(HANG_S).status_code == 200
+        assert [f.result(HANG_S).status_code for f in late] == [404, 404]
+    assert not one.held()
+
+
+def test_a_race_of_a_purge_a_push_a_forget_and_the_sweep_makes_no_fault(client, eng, box):
+    from customer_console import main
+
+    rng = random.Random(3)
+    with ThreadPoolExecutor(4) as pool:
+        for _ in range(25):
+            one = box.org(status="deleted")
+            who = [one.member() for _ in range(4)]
+            box.push(one, {w: [module(), module("email")] for w in who})
+            _age(eng, one, TODAY - timedelta(days=500))
+            box.push(one, {w: [module()] for w in who})
+            jobs = [lambda o=one: _purge(client, o).status_code, main._sweep_usage_days_once,
+                    lambda o=one, w=who: box.push(o, {x: [module("chat")] for x in reversed(w)}).status_code,
+                    lambda o=one, w=who: box.forget(o, *w).status_code]
+            rng.shuffle(jobs)
+            said = [f.result(HANG_S) for f in [pool.submit(j) for j in jobs]]
+            assert 500 not in said and 503 not in said
+            assert not one.held()
+
+
+# ── The 13 months ──────────────────────────────────────────────────────────
+
+
+def _age(eng, one: Org, day: date) -> None:
+    with eng.begin() as conn:
+        for table in TABLES[:2]:
+            conn.execute(text(f"UPDATE {table} SET day = :d WHERE organization_id = :o"),
+                         {"d": day, "o": one.id})
+
+
+def test_named_rows_go_after_13_months_with_no_push_and_the_flag_off(eng, box, monkeypatch):
+    from customer_console import main, usage_days
+
+    old, edge = box.org(), box.org()
+    for one, day in ((old, date(2025, 11, 27)), (edge, date(2025, 11, 28))):
+        box.push(one, {one.member(): [module(), act()]})
+        _age(eng, one, day)
+    monkeypatch.delenv("OPERATOR_USAGE")
+    monkeypatch.setattr(usage_days, "SWEEP_BATCH", 1)
+    assert main._sweep_usage_days_once() == 2
+    assert not old.held() and len(old.totals()) == 2
+    assert len(edge.held()) == 2
+
+
+def test_the_sweep_never_waits_for_a_row_that_somebody_holds(eng, box):
+    from customer_console import main
+
+    one, two = box.org(), box.org()
+    for org in (one, two):
+        box.push(org, {org.member(): [module()]})
+        _age(eng, org, TODAY - timedelta(days=500))
+    with eng.begin() as hold:
+        hold.execute(text("SELECT 1 FROM usage_person_day WHERE organization_id = :o FOR UPDATE"),
+                     {"o": one.id})
+        assert main._sweep_usage_days_once() == 1
+    assert one.held() and not two.held()
+    assert main._sweep_usage_days_once() == 1 and not one.held()
+
+
+def test_the_console_runs_the_sweep_once_a_day(monkeypatch):
+    import asyncio
+    import inspect
+
+    from customer_console import main
+
+    naps: list[float] = []
+
+    def broken():
+        raise RuntimeError("no database")
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main, "_sweep_usage_days_once", broken)
+    monkeypatch.setattr(main.asyncio, "sleep", nap)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._usage_days_sweeper())
+    assert naps == [86_400, 86_400]
+    assert "_usage_days_sweeper()" in inspect.getsource(main._lifespan)
+
+
+# ── The flag ───────────────────────────────────────────────────────────────
+
+
+def test_off_a_push_stores_nothing_and_a_forget_still_deletes(client, box, monkeypatch):
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    monkeypatch.setenv("OPERATOR_USAGE", "0")
+    for org in (one, "co-nobody"):
+        r = box.push(org, {who: [module("email")]})
+        assert (r.status_code, r.json()) == (404, {"detail": "usage_off"})
+    r = client.get(READ, headers=STAFF, params={"org_slug": one.slug})
+    assert (r.status_code, r.json()) == (404, {"detail": "usage_off"})
+    assert {x[3] for x in one.held()} == {"crm"}
+    assert box.forget(one, who).status_code == 200 and not one.held()
+
+
+def test_no_answer_and_no_log_line_holds_an_address(client, eng, box, caplog):
+    caplog.set_level(logging.DEBUG)
+    one = box.org()
+    who = one.member()
+    said = [box.push(one, {who: [module()], "stranger@x.example": [module()]}),
+            box.push("co-nobody", {who: [module()]}), box.forget(one, who), box.forget("co-nobody", who),
+            box.push(one, {who: [module()]}, TODAY + timedelta(days=1)),
+            client.get(READ, headers=STAFF, params={"org_slug": one.slug})]
+    assert all("@" not in r.text for r in said)
+    ours = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("sqlalchemy"))
+    assert "@" not in ours
+
+
+# ── The read for the tab ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+def read(client):
+    def get(one: Org, **params) -> dict:
+        r = client.get(READ, headers=STAFF, params={"org_slug": one.slug, **params})
+        assert r.status_code == 200, r.text
+        return r.json()
+    return get
+
+
+def test_a_customer_with_no_push_has_no_figure_and_never_0(box, read):
+    assert read(box.org()) == {
+        "windowDays": 30, "since": None, "lastDay": None, "minutes": None,
+        "active": [{"days": n, "people": None, "before": None} for n in (1, 7, 30)],
+        "days": [], "modules": [], "acts": []}
+
+
+def test_the_active_people_and_the_period_before(box, read):
+    one = box.org()
+    a, b, c = one.member(), one.member(), one.member()
+    for back, who in ((0, [a]), (1, [a, b]), (8, [b]), (20, [c]), (35, [a, c])):
+        box.push(one, {p: [module()] for p in who}, TODAY - timedelta(days=back))
+    got = read(one)
+    # The 30 days before start before the first day of the record, so they are not known.
+    assert got["active"] == [{"days": 1, "people": 1, "before": 2}, {"days": 7, "people": 2, "before": 1},
+                             {"days": 30, "people": 3, "before": None}]
+    assert (got["since"], got["lastDay"]) == ("2026-11-23", "2026-12-28")
+    assert len(got["days"]) == 30 and got["days"][-1] == {"day": "2026-12-28", "people": 1}
+    assert {d["day"]: d["people"] for d in got["days"] if d["people"]} == {
+        "2026-12-28": 1, "2026-12-27": 2, "2026-12-20": 1, "2026-12-08": 1}
+
+
+def test_the_30_days_before_are_known_when_the_record_is_old_enough(eng, box, read):
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]}, TODAY - timedelta(days=35))
+    assert read(one)["active"][2]["before"] is None
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO usage_company_active VALUES (:o, :d, 4, 4, 4)"),
+                     {"o": one.id, "d": TODAY - timedelta(days=59)})
+    assert read(one)["active"][2] == {"days": 30, "people": 0, "before": 1}
+
+
+def test_the_modules_and_the_acts_of_a_period(box, read):
+    one = box.org()
+    a, b = one.member(), one.member()
+    box.push(one, {a: [module("crm", 2, 30), module("custom-app", 1, 5, APP), module("custom-app", 1, 5)],
+                   b: [module("crm", 1, 20), act("app_made", 2, APP), act("app_made")]})
+    box.push(one, {a: [module("crm", 1, 40)]}, TODAY - timedelta(days=2))
+    box.push(one, {a: [module("email", 9, 99)]}, TODAY - timedelta(days=20))
+    got = read(one, days=7)
+    assert got["windowDays"] == 7 and got["minutes"] == 100
+    assert got["modules"] == [
+        {"module": "crm", "people": 2, "minutes": 90, "visits": 4, "share": 0.9},
+        {"module": "custom-app", "people": 1, "minutes": 10, "visits": 2, "share": 0.1}]
+    assert got["acts"] == [{"act": "app_made", "people": 1, "count": 3}]
+    old = read(one, **{"from": "2026-12-01", "to": "2026-12-10"})
+    assert [m["module"] for m in old["modules"]] == ["email"] and old["windowDays"] == 10
+    assert [d["day"] for d in old["days"]] == ["2026-12-08", "2026-12-09", "2026-12-10"]
+    assert old["active"] == got["active"], "the three figures always end today"
+
+
+def test_minutes_of_0_give_no_share(box, read):
+    one = box.org()
+    box.push(one, {one.member(): [module("crm", 1, 0)]})
+    got = read(one)
+    assert got["minutes"] == 0 and got["modules"][0]["share"] is None
+
+
+def test_a_forgotten_person_leaves_no_module_with_0_people(box, read):
+    one = box.org()
+    who = one.member()
+    box.push(one, {who: [module()]})
+    before = read(one)
+    box.forget(one, who)
+    assert read(one) == before
+
+
+def test_the_people_of_a_module_are_not_known_before_13_months(eng, box, read):
+    one = box.org()
+    box.push(one, {one.member(): [module()]})
+    _age(eng, one, date(2025, 3, 3))
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE usage_company_active SET day = day - 700 WHERE organization_id = :o"),
+                     {"o": one.id})
+    got = read(one, **{"from": "2025-01-01", "to": "2025-12-01"})
+    assert got["modules"] == [{"module": "crm", "people": None, "minutes": 5, "visits": 1, "share": 1.0}]
+
+
+def test_a_clean_start_counts_from_its_day_and_keeps_the_rows(eng, box):
+    """``begins`` is the one argument that task 7048 sets from ``counts_from``."""
+    from customer_console import usage_days
+
+    one = box.org()
+    a, b = one.member(), one.member()
+    box.push(one, {a: [module("email")]}, TODAY - timedelta(days=5))
+    box.push(one, {b: [module()]}, TODAY - timedelta(days=2))
+    args = {"org_id": one.id, "first": TODAY - timedelta(days=29), "last": TODAY}
+    with eng.begin() as conn:
+        cut = usage_days.active_use(conn, **args, begins=TODAY - timedelta(days=3))
+        later = usage_days.active_use(conn, **args, begins=TODAY + timedelta(days=1))
+        whole = usage_days.active_use(conn, **args)
+    assert cut["since"] == TODAY - timedelta(days=3) and [d["people"] for d in cut["days"]] == [0, 1, 0, 0]
+    assert [f["people"] for f in cut["active"]] == [0, 1, 1]
+    assert [f["before"] for f in cut["active"]] == [0, None, None]
+    assert [m["module"] for m in cut["modules"]] == ["crm"]
+    assert [f["people"] for f in later["active"]] == [None] * 3 and later["days"] == []
+    assert [f["people"] for f in whole["active"]] == [0, 2, 2] and len(one.held()) == 2
+
+
+def test_the_read_holds_no_person_and_no_other_customer(eng, box, read):
+    one, other = box.org(), box.org()
+    who = one.member()
+    box.push(one, {who: [module("custom-app", 1, 1, APP)]})
+    box.push(other, {other.member(): [module("email")]})
+    got = read(one)
+    said = json.dumps(got)
+    with eng.begin() as conn:
+        identity = conn.execute(text("SELECT CAST(id AS text) FROM user_identity WHERE email = :e"),
+                                {"e": who}).scalar_one()
+    for word in ("@", who, identity, APP, one.id, "email"):
+        assert word not in said
+    assert set(got) == {"windowDays", "since", "lastDay", "active", "days", "minutes", "modules", "acts"}
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_usage_days_r8.py" in r8_lists.must_run()
