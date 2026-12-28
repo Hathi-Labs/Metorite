@@ -193,6 +193,7 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "ConsoleUsageUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
     "assign_seat_on_console",
@@ -201,12 +202,14 @@ __all__ = [
     "create_order_on_console",
     "decide_on_console",
     "embeddings_on_console",
+    "forget_usage_on_console",
     "images_on_console",
     "invalidate",
     "invite_member_on_console",
     "is_wired",
     "provider_health_on_console",
     "provision_org_on_console",
+    "push_usage_days_on_console",
     "read_order_on_console",
     "reconcile",
     "redeem_code_on_console",
@@ -1277,6 +1280,74 @@ async def run_spend_on_console(
         {"actor_email": actor_email, "run_id": run_id},
         unavailable=ConsoleBillingUnavailable,
     )
+
+
+# ── The usage doors (USG-3, operator_usage_analytics.md §5.3) ───────────────
+#
+# The gateway half of `POST /registry/usage/days` and `/forget`, on the same
+# deployment key and the same transport. The one caller is
+# `gateway/usage_push.py`, a job. Neither door allocates a seat.
+#
+# ⚠️ Unlike the member doors, the body names the ORG. The caller finds the slug
+# from the tenant row and the server map (`org_aliases`), never from a request,
+# and the Console takes it only when this deployment serves that org.
+
+#: The two doors of the record of module use.
+USAGE_DAYS_DOOR = "/registry/usage/days"
+USAGE_FORGET_DOOR = "/registry/usage/forget"
+
+#: One day of 500 people is one write. The job worker waits on it, so it is short.
+_USAGE_TIMEOUT_SECONDS = 10.0
+
+
+class ConsoleUsageUnavailable(Exception):
+    """The Console did not take a usage call: the box is not wired, the network
+    failed, or the status is not 200. The message is our own word, an HTTP status
+    or the class of an error. It holds no address and no text of the answer."""
+
+
+async def _post_usage(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if not is_wired():
+        raise ConsoleUsageUnavailable("unwired")
+    try:
+        status, body = await _post_deployment_door(
+            endpoint, payload, unavailable=ConsoleUsageUnavailable,
+            timeout=_USAGE_TIMEOUT_SECONDS)
+    except ConsoleUsageUnavailable as exc:
+        cause = exc.__cause__
+        if cause is None:
+            raise  # Ours: an HTTP status.
+        # The text of a transport error can echo a request. Keep the class.
+        raise ConsoleUsageUnavailable(type(cause).__name__) from None
+    if status != 200:
+        raise ConsoleUsageUnavailable(f"HTTP {status}")
+    return body
+
+
+async def push_usage_days_on_console(
+    *, org_slug: str, day: date, people: list[dict[str, Any]],
+) -> list[int]:
+    """Replace the usage rows of each of *people* for one India day.
+
+    Each person is ``{email, department, role, rows}``, 500 at most. The answer
+    is the positions in *people* that the Console dropped, because they have no
+    membership there. Raises :class:`ConsoleUsageUnavailable` for each other
+    answer, and for a 200 that names no legal positions: the caller must not
+    mark a person whose rows the Console may not hold.
+    """
+    body = await _post_usage(USAGE_DAYS_DOOR, {
+        "org_slug": org_slug, "day": day.isoformat(), "people": people})
+    dropped = body.get("dropped")
+    if not isinstance(dropped, list) or not all(
+            type(at) is int and 0 <= at < len(people) for at in dropped):
+        raise ConsoleUsageUnavailable("a 200 with no legal positions")
+    return dropped
+
+
+async def forget_usage_on_console(*, org_slug: str, emails: list[str]) -> None:
+    """Delete each named usage row of *emails* in the org, 100 at most. It
+    returns only after a 200. Raises :class:`ConsoleUsageUnavailable`."""
+    await _post_usage(USAGE_FORGET_DOOR, {"org_slug": org_slug, "emails": emails})
 
 
 # ── The sandbox meter doors (SBX-7b, agent_sandbox.md §12.9) ────────────────

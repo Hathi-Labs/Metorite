@@ -408,9 +408,17 @@ def test_a_create_audits_the_op_a_hash_and_a_size_and_no_manifest(world):
 
 async def test_a_create_by_an_outside_agent_names_it_in_the_audit_row(world):
     """USG-2: ``app_made`` of the usage totals leaves out an app with ``via``."""
-    user = SimpleNamespace(email=ANA, agent=SimpleNamespace(actor_via="mcp:assistant.example"))
+    user = SimpleNamespace(email=ANA, agent=SimpleNamespace(actor_via="mcp:assistant.example"),
+                           run_agent=None)
     await packages._audit_create(user, SimpleNamespace(id="p"), "{}")
     assert world.audits[0]["detail"]["via"] == "mcp:assistant.example"
+
+
+async def test_a_create_by_a_dispatched_run_names_its_agent_in_the_audit_row(world):
+    """USG-3: the agent of a Projects run is not a person, so ``app_made`` leaves it out."""
+    user = SimpleNamespace(email=ANA, agent=None, run_agent="builder")
+    await packages._audit_create(user, SimpleNamespace(id="p"), "{}")
+    assert world.audits[0]["detail"]["via"] == "dispatch:builder"
 
 
 def test_the_same_manifest_id_twice_is_409_with_the_first_id(world):

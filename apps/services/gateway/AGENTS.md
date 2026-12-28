@@ -193,6 +193,14 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `usage_totals.ACT_SOURCES` is the ONE list of the act counts. An act counts only for an actor with a live `app_user` row, and only from its `created_at` on. No act from before the first presence day of the org counts.
    - `presence_allowed` is the one reader of the flag. The prune does not read it, so a flip off keeps no row for longer.
    - Fences: `tests/unit/test_usage_presence.py`, `test_usage_closed_keys.py`, `test_usage_rls_r8.py` (R8) and `test_usage_totals_r8.py` (R8).
+0y. usage_push.py -- **The push of the daily totals to the Customer Console, and the forget** (USG-3, task 7036, dark behind `USAGE_PUSH_ORGS`). One detached job `usage_push` for each org and hour, with one try.
+   - The forgets go first. A forget that fails stops the pushes of the org. The forget reads no flag.
+   - The org slug comes from the tenant row and `acb_auth.org_aliases.console_slug_of`, never from a request. `console_resolve` is the one Console client.
+   - A mark is written only after a 200, and never for a person that the Console dropped. The member row commits before the first send.
+   - One advisory lock for each org holds through the calls, in a transaction that does nothing else. No new call starts after 30 s, because the worker runs one job at a time.
+   - `record_forget` is the half of the purge. It locks the totals, then the person row, and then it reads the evidence. Keep that order.
+   - 🔴 No address in a log line or an error. Each fault becomes `UsagePushFailed` with our own word.
+   - Fences: `tests/unit/test_usage_push.py` and `test_usage_push_r8.py` (R8).
 0w. routes/maps.py + maps/street_map.py -- **The tiles of our own street map and the boundary files** (STU-MAPS MAPS-1a D6, D9 and D10, task 6249). `GET /maps/tiles/{z}/{x}/{y}` and `GET /maps/boundary/{name}`. The BFF `/api/maps` is the one caller.
    - The checks run in this order: the flag (`acb_common.maps_flag.tiles_on`, `MAPS_ORGS` or `CRM_MAP_ORGS`), the grammar, the cap and the file. An org on neither flag gets the one 404 body. For an org on a flag, a bad part and any other path of `/maps` get 400 `bad_map_request`, never 404, because the page reads a tile 404 as "maps are off". No file opens before these checks.
    - The cap is 1,200 calls a minute for each member and 3,600 for each org, over both routes, through `acb_common.door_limiter`. Past either: 429 `maps_busy` with `Retry-After`. With no Redis: 503 `store_busy`. The org cap bounds the CPU of one org in the one gateway process. Do not drop it.

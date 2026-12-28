@@ -143,6 +143,8 @@ const PURGE_LABELS: Record<string, string> = {
   seat_waiting: "seat waiting record",
   usage_minutes: "module use record",
   usage_days: "daily use total",
+  usage_push_marks: "sent use total",
+  usage_push_members: "sent use record",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",

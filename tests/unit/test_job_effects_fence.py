@@ -54,7 +54,7 @@ _MODULES = ("gateway.jobs.worker", "gateway.brief.run", "gateway.brief.monitor",
             "gateway.routes.crm.form_retry",
             "gateway.routes.email.transport.attachment_texts",
             "gateway.routes.email.automation.thread_counterparts",
-            "gateway.usage_totals")
+            "gateway.usage_totals", "gateway.usage_push")
 
 #: The ONLY gateway modules that the brief may import (an allowlist, so a new
 #: send seam is refused until someone adds it here on purpose). ``reach.loop``

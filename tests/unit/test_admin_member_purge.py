@@ -535,6 +535,8 @@ async def test_the_response_says_what_happened_table_by_table(
         # USG-2: the fake holds no usage row of the member.
         "usage_minutes": 0,
         "usage_days": 0,
+        "usage_push_marks": 0,
+        "usage_push_members": 0,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,

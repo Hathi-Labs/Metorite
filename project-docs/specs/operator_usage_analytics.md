@@ -4,8 +4,9 @@
 
 **Status: ACTIVE, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Epic task **7032**, spec task 7033. Decision **D279**. Ishaan
-approved the plan and the build on 2026-12-28. USG-1 is built and dark. The
-board holds the state of each slice.
+approved the plan and the build on 2026-12-28. USG-1, USG-2 and the box half of
+USG-3 are built and dark. The Console half of USG-3 is not. The board holds the
+state of each slice.
 
 **This file owns** the record of module use, its daily totals, the push to the
 Console, and the Usage pages of the operator console.
@@ -191,6 +192,12 @@ organization with no presence row gets no act.
 `via`. It reaches no route of the other six acts. A test holds that list of
 routes closed.
 
+**An agent of Projects.** A run that a person gives to an agent reaches no route
+of an act. The run gate (`gw/routes/projects/run_gate.py`) answers 404 there, and
+a test holds its list closed. A workflow that an agent starts has the
+`trigger_kind` `api`, so it does not count. The audit row of a new app also names
+such a run, as `dispatch:<agent>` in `via`.
+
 **Two acts have no key.** An app that a person opens is a visit of `custom-app`,
 because no table records the open of a Studio app. A shared file has no key,
 because no code writes `artifact_shares`.
@@ -199,8 +206,6 @@ because no code writes `artifact_shares`.
 
 - A row that a person deletes before the totals run is not counted.
 - An app from before USG-2 has no `via`, so it counts as made by a person.
-- A run that a person gives to an agent in Projects writes no `via`. Its acts
-  count for that person. `PROJECTS_AGENT_DISPATCH` is off, and USG-3 repairs it.
 - The floor is a day. An act of the first day counts, also from before the flag.
 - `app_shared` also counts a change of a role. It misses an install for everyone.
 - `app_published` counts a press of Publish, also when a review waits.
@@ -284,6 +289,13 @@ only. So the hook asks `queue.seen_key` first. The box needs `JOB_QUEUE` on. It 
 job gives the minute to the module with the earliest `at`. The other module
 keeps its visit.
 
+**The cost of the acts.** `app_audit` has no index on the organization and the
+time, on purpose. It was measured on 2026-12-28 with 300,000 rows of 20
+organizations. With the index on the organization that production has, each of
+the two reads takes 3 ms. With the new index, each takes 0.2 ms. The new index
+holds 12 MB, and each action of each app pays for it. The job runs once an hour,
+so 6 ms is cheap. Measure again when one organization holds 1 million rows.
+
 A prune hook deletes `usage_minute` rows after 30 days and `usage_day` rows
 after 60 days. `gw/failures/sync.py` is the pattern for the three parts. It is
 not a push to the Console.
@@ -295,7 +307,13 @@ not a push to the Console.
 
 The box calls the Console, and the Console never calls the box. One job kind,
 `usage_push`, does the forgets and then the pushes of one org. It holds one
-advisory lock for each org, so the two never run at the same time.
+advisory lock for each org, so the two never run at the same time. The lock is in
+a transaction that does nothing else, because the pooler allows no session lock.
+
+**The job.** The seed hook makes one job for each org and hour, 2 minutes after
+the totals. The job has one try, so a Console that is down costs one call. A call
+has 10 s, and no new call starts after 30 s. The marks hold what is left, and the
+next hour goes on.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
@@ -315,13 +333,15 @@ person. The row stays until the person goes. It is the evidence for a forget.
 `serve`. The operator arm is refused.
 
 - The body is `{org_slug, day, people}`, with 500 people at most. Each person is
-  `{email, department, role, rows}`. Each level has `extra: forbid`.
+  `{email, department, role, rows}`. A row is `{kind, key, app_id, count, minutes}`.
+  Each level has `extra: forbid`.
 - **Placement is the boundary.** The Console takes `org_slug` only when
   the deployment of the key serves that org. A box with `deployment.app` reads
   `org_app`, enabled. Each other box reads `org_placement`. This is the rule of
   sign-in (`cc/auth.py`). Another slug gets 404, as an absent slug does.
 - The box finds the Console slug by the server map `org_aliases`. It never takes
-  a slug from a request.
+  a slug from a request. An org whose own slug is the alias of another org sends
+  nothing (`console_slug_of`).
 - `day` is not in the future, and not more than 35 days ago.
 - Each person must have a membership in that org. The Console drops the others
   and answers their positions in the list, never their addresses.
@@ -334,7 +354,8 @@ does so in the transaction of the purge, before the deletes. So a purge that
 rolls back leaves no forget. The purge first locks the `app_user` row with `FOR
 UPDATE`, and then it reads `usage_push_member`. So the job cannot add the person
 between the read and the delete. A person who was never sent
-gets no row, so no address stays for nothing.
+gets no row, so no address stays for nothing. The purge takes the lock of the
+totals job before the person row. If not, the two could wait for each other.
 
 - The job sends it to `POST /registry/usage/forget`, also when the push flag is
   off. The seed hook makes the job when a row waits.

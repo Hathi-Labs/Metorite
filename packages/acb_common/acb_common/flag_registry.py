@@ -4091,6 +4091,23 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_usage_presence.py, tests/unit/test_usage_totals_r8.py.
     usage_presence_orgs: str = ""
 
+    # ── Aroh Usage: the push to the Customer Console (USG-3, task 7036,
+    #    operator_usage_analytics.md §5.3 and §8) ───────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, one job for each hour sends the
+    # daily totals of each person that changed to the Customer Console, on the
+    # deployment key of the box. The box must hold CUSTOMER_CONSOLE_URL and
+    # CUSTOMER_CONSOLE_DEPLOYMENT_KEY, and it needs JOB_QUEUE. The rows hold
+    # counts and keys of a closed list, and each one names a person by address.
+    # Off, no totals go. ⚠️ The forget of a purged person goes with the flag on
+    # and off, because the Console holds the rows until then. The one reader is
+    # `gateway.usage_push.push_allowed`, and only the gateway reads it. A SIGHUP
+    # reload applies a change (docs/flag_reload.md). 🔴 OWNER-ONLY on a box: it
+    # moves named people to another plane. Task 7039 is the dated flip task.
+    # Fences: tests/unit/test_usage_push.py, tests/unit/test_usage_push_r8.py.
+    usage_push_orgs: str = ""
+
     # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
     #
     # A DENY list: the organization ids whose `tools` target is off, or `*`
@@ -4423,6 +4440,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     tool_search_orgs
     triage_verdict_orgs
     usage_presence_orgs
+    usage_push_orgs
     user_tool_share_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs

@@ -1,0 +1,124 @@
+"""A FAKE of the two usage doors of the Customer Console (USG-3, task 7036).
+
+It holds the contract of ``project-docs/specs/operator_usage_analytics.md`` §5.3
+and nothing else. The box talks to it through the real client of
+``acb_auth.console_resolve``, over ``httpx.MockTransport``.
+``test_the_real_console_and_the_box_agree`` runs the same box on the real app.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
+from typing import Any, Literal
+from uuid import UUID
+
+import httpx
+from acb_common.settings import get_settings
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+KEY = "test-deployment-key"
+DAYS, FORGET = "/registry/usage/days", "/registry/usage/forget"
+
+
+class _Closed(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=False)
+
+
+class Row(_Closed):
+    """§4.3. The day is on the body, and the department and the role on the person."""
+
+    kind: Literal["module", "act"]
+    key: str
+    app_id: UUID | None
+    count: int = Field(ge=0)
+    minutes: int = Field(ge=0, le=1440)
+
+
+class Person(_Closed):
+    email: str
+    department: None
+    role: Literal["unknown"]
+    rows: list[Row]
+
+
+class DaysBody(_Closed):
+    org_slug: str
+    day: date
+    people: list[Person] = Field(max_length=500)
+
+
+class ForgetBody(_Closed):
+    org_slug: str
+    emails: list[str] = Field(max_length=100)
+
+
+class FakeConsole:
+    def __init__(self, today: date) -> None:
+        self.today = today
+        #: The members of each org that is placed on this box, by Console slug.
+        self.members: dict[str, set[str]] = {}
+        #: ``(slug, email, day)`` to the rows that the Console holds.
+        self.held: dict[tuple[str, str, date], list[dict[str, Any]]] = {}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        #: Answers a status or raises before the door runs, by path.
+        self.fault: Callable[[str], int | None] = lambda _path: None
+        #: Runs after the rows of a push arrive and before the answer.
+        self.during: Callable[[], Awaitable[None]] | None = None
+
+    def paths(self) -> list[str]:
+        return [path for path, _body in self.calls]
+
+    def sent(self) -> list[tuple[str, date, int]]:
+        """``(address, day, rows)`` of each person of each push, in order."""
+        return [(p["email"], date.fromisoformat(b["day"]), len(p["rows"]))
+                for path, b in self.calls if path == DAYS for p in b["people"]]
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.headers["authorization"] == f"Bearer {KEY}"
+        path, raw = request.url.path, json.loads(request.content)
+        self.calls.append((path, raw))
+        status = self.fault(path)
+        if status is not None:
+            return httpx.Response(status, json={"detail": f"refused {raw}"})
+        try:
+            body = {DAYS: DaysBody, FORGET: ForgetBody}[path].model_validate(raw)
+        except ValidationError:
+            return httpx.Response(422, json={"detail": "refused"})
+        if body.org_slug not in self.members:
+            return httpx.Response(404, json={"detail": "not found"})
+        if isinstance(body, ForgetBody):
+            for key in [k for k in self.held if k[0] == body.org_slug and k[1] in body.emails]:
+                del self.held[key]
+            return httpx.Response(200, json={})
+        if not self.today - timedelta(days=35) <= body.day <= self.today:
+            return httpx.Response(422, json={"detail": "refused"})
+        dropped = []
+        for at, person in enumerate(body.people):
+            assert re.fullmatch(r"[^\sA-Z]+@[^\sA-Z]+", person.email)
+            if person.email not in self.members[body.org_slug]:
+                dropped.append(at)
+                continue
+            place = (body.org_slug, person.email, body.day)
+            self.held.pop(place, None)
+            if person.rows:
+                self.held[place] = [r.model_dump(mode="json") for r in person.rows]
+        return httpx.Response(200, json={"dropped": dropped})
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        out = self.handle(request)
+        if self.during is not None and request.url.path == DAYS:
+            await self.during()
+        return out
+
+    def wire(self, monkeypatch: Any) -> FakeConsole:
+        monkeypatch.setenv("CUSTOMER_CONSOLE_URL", "http://console.invalid")
+        monkeypatch.setenv("CUSTOMER_CONSOLE_DEPLOYMENT_KEY", KEY)
+        monkeypatch.delenv("GATEWAY_OPERATOR_ORG_ALIASES", raising=False)
+        get_settings.cache_clear()
+        monkeypatch.setattr(
+            "acb_auth.console_resolve._new_http_client",
+            lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(self.answer)))
+        return self
