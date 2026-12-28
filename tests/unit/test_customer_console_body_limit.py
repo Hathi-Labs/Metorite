@@ -418,7 +418,7 @@ class TestARealServer:
 
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-#: systemd's own default. The unit sets no `TimeoutStopSec`.
+#: `TimeoutStopSec` of the unit. A candidate of a release has systemd's default, the same.
 KILLED_AFTER = 90
 
 
@@ -431,7 +431,9 @@ class TestAStop:
         text = (REPO / path).read_text(encoding="utf-8")
         starts = [line for line in text.splitlines()
                   if "customer_console.main:app" in line and not line.startswith("#")]
-        assert starts and "TimeoutStopSec" not in "".join(starts)
+        assert starts
+        if path.endswith(".service"):
+            assert f"TimeoutStopSec={KILLED_AFTER}" in text.splitlines()
         for line in starts:
             bound = re.search(r"--timeout-graceful-shutdown (\d+)", line)
             assert bound, line
