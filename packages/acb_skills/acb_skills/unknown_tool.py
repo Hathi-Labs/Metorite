@@ -212,6 +212,8 @@ MEMBER_LINE = (
 #: Task 6983: the first line of the note after the result of a call whose pack the
 #: runtime loaded for it. The loader's rules follow. It orders no call.
 LOADED_FOR_CALL = "The «{slug}» pack was loaded for this call. Its tools are in your tools now."
+#: The same line when the pack loaded and its build left the called tool out.
+LOADED_WITHOUT = "The «{slug}» pack is loaded now, and it does not hold {name} in this chat."
 #: The key in ``additional_properties`` of a tool result that holds its note.
 _NOTE_KEY = "metorite_load_note"
 
@@ -617,7 +619,12 @@ class UnknownToolAnswer(ChatMiddleware):
                         name, offered, live_list, self._loads_before)
                 except Exception as exc:  # a failed load still gets the text
                     _log.warning("unknown_tool.autoload_failed", error_type=type(exc).__name__)
-                self._tried[name] = (tried, load_answer)
+                if tried and self._loaded_in_step(run):
+                    # Task 6983: a pack that this step loaded holds the room, and it
+                    # may leave at a later step. So a later call tries again.
+                    del self._tried[name]
+                else:
+                    self._tried[name] = (tried, load_answer)
             text = answer_for(
                 name, live=_live_names(tools), offered=offered, held=held, gone=gone,
                 loaded=loaded, tried=tried, load_answer=load_answer, withheld=self._withheld)
@@ -631,6 +638,11 @@ class UnknownToolAnswer(ChatMiddleware):
             if shown:
                 _note_withheld_skip(name)
         self._write_notes(messages)
+
+    def _loaded_in_step(self, run: Any) -> bool:
+        """True when a pack came into *run* after the request before this one."""
+        before = self._loads_before
+        return run is not None and before is not None and run.last_load() > before
 
     def _write_notes(self, messages: Any) -> None:
         """Put each note of :meth:`load_for_calls` after its result. A request
@@ -689,11 +701,15 @@ class UnknownToolAnswer(ChatMiddleware):
                 if loaded:
                     self._tried[name] = ("", "")
                     if call_id:
-                        head = LOADED_FOR_CALL.format(slug=loaded)
+                        # A build can leave out a tool, such as a held write. The
+                        # call then does not run, and the note must say so.
+                        there = name in _live_names(live)
+                        head = (LOADED_FOR_CALL if there else LOADED_WITHOUT).format(
+                            slug=loaded, name=_clean(name))
                         self._notes[call_id] = f"{head}\n\n{answer.strip()}".strip()
                 elif not busy and run.last_load() == seen:
                     # A final refusal. With a sibling call or load in this step,
-                    # the room can come free, so the next request tries again.
+                    # the room can come free, so the next request or call tries again.
                     self._tried[name] = (tried, answer)
                 _log.info("unknown_tool.loaded_for_call", tool=_clean(name),
                           loaded=loaded or None, refused=tried or None)

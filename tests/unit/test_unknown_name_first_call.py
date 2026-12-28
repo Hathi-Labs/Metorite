@@ -23,6 +23,8 @@ Mutations, each red:
 * drop ``_write_notes``                          -> test_the_model_reads_the_rules_and_the_member_does_not
 * drop ``result_without_note``                   -> test_the_model_reads_the_rules_and_the_member_does_not
 * ask the loader again after a refusal           -> test_a_refused_load_asks_the_loader_once
+* keep a refusal that a sibling load caused      -> test_the_second_missing_pack_of_one_answer_runs_later
+* write LOADED_FOR_CALL for a tool left out      -> test_a_pack_that_loads_without_the_tool_says_so
 
 Run: ``uv run pytest tests/unit/test_unknown_name_first_call.py -q``.
 """
@@ -250,6 +252,37 @@ async def test_a_load_never_moves_out_a_pack_of_the_same_answer(monkeypatch) -> 
     assert ran[-1] == "move_project:p", "the other call ran at the next step"
     assert steps[-1] == ("made", True)
     assert not any(loader.record.flight.values()), "no mark stays"
+
+
+async def test_the_second_missing_pack_of_one_answer_runs_later(monkeypatch) -> None:
+    """One answer calls tools of TWO missing packs, and there is room for one. The
+    second call is refused in that step. A later call of it loads its pack, because
+    the first pack may leave then."""
+    monkeypatch.setattr(tp, "tool_cap", lambda _on: 4)
+    monkeypatch.setattr(tp, "SEAMLESS_REQUEST_TOOLS", 4)
+    ran: list[str] = []
+    loader = _loader(offered=("projects-bulk", "projects-plan"), made={
+        "projects-bulk": [_marked("projects-bulk", "move_project", ran)],
+        "projects-plan": [_marked("projects-plan", "set_recurrence", ran)]})
+    client, steps = await _drive(
+        [[("move_project", {"title": "a"}), ("set_recurrence", {"title": "b"})],
+         [("set_recurrence", {"title": "b"})], "done"], loader)
+    assert "set_recurrence" not in client.tools[1], "non-vacuity: there was room for one"
+    assert ran == ["move_project:a", "set_recurrence:b"]
+    assert [ok for _text, ok in steps] == [True, False, True]
+
+
+async def test_a_pack_that_loads_without_the_tool_says_so() -> None:
+    """The build left the called tool out, as it does for a held write. The call does
+    not run, and no text says that the pack was loaded for it."""
+    ran: list[str] = []
+    loader = _loader(offered=("projects",), made={"projects": [_pack_tool("find_tasks", ran)]})
+    client, steps = await _drive([[("create_task", {})], "done"], loader)
+    text = _tool_texts(client.wire[1])[0]
+    assert ran == [] and steps == [(ut.MEMBER_LINE, False)]
+    assert text.startswith("Not run") and "PROJECTS TOOLS." in text
+    assert ut.LOADED_WITHOUT.format(slug="projects", name="create_task") in text
+    assert "was loaded for this call" not in text
 
 
 def test_expects_leaves_no_mark() -> None:
