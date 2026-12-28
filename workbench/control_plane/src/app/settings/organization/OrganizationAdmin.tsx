@@ -1269,7 +1269,10 @@ function PurgeDialog({
             task and project that came from the task workspace.
           </li>
           <li>Their private chat sessions, and any sign-in request on record</li>
-          <li>Their personal settings, and what the assistant remembered about them</li>
+          <li>
+            Their personal settings, their record of module use, and what the
+            assistant remembered about them
+          </li>
         </ul>
 
         <p className="mt-3 text-[11px] font-medium text-success">Kept</p>
