@@ -79,8 +79,8 @@ the name in `usage_event.agent`. `cc/usage_keys.py` is the one place of the rule
 A proved member counts as a person in these cases:
 
 1. The call is of a custom app (`app:<slug>`).
-2. The name is in `PERSON_FEATURES`. Only a signed-in person can cause these
-   names: `chat.direct`, `chat.voice`, `crm.value_groups` and
+2. The name is in `PERSON_FEATURES`. A signed-in person causes these names:
+   `chat.direct`, `chat.voice`, `crm.value_groups`, `email.compose_assist` and
    `projects.rules_propose`. A test reads the code of each one.
 3. The name is set, it is not blank, and it is not the name of automatic work.
 
@@ -91,7 +91,7 @@ calls, and never as a person.
 
 **The number is an estimate until USG-3, and the page says so.** Some buttons
 share a name with an agent tool or a job, so those people do not count. An example
-is an AI draft in Email. An agent step of a workflow, and a task that a person
+is the discovery of a new connection. An agent step of a workflow, and a task that a person
 gives to an agent, count the owner as a person.
 
 **A day with no proof is not known.** Rows from before migration 045 have no

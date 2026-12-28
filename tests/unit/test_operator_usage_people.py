@@ -79,7 +79,7 @@ AGENTS = [
     ("projects.rules_propose", "projects", 1),
     # A background path can cause each of these.
     ("team_chats.voice", "team-chats", 0),
-    ("email.compose_assist", "email", 0),
+    ("email.compose_assist", "email", 1),
     ("integrations.discover", "integrations", 0),
     ("chat.analyze_image", "chat", 0),
     ("chat.compact", "chat", 0),
@@ -121,6 +121,10 @@ PERSON_PROOF = {
                    r'agent="chat\.voice"', r'post\("/transcribe".*?get_current_user'),
     "crm.value_groups": ({_GW + "routes/crm/value_groups.py", _GW + "decide_features.py"},
                          r"payer\(FEATURE", r'"/value-groups/suggest".*?get_current_user'),
+    # Both doors of "Draft with AI", and one model step behind them.
+    "email.compose_assist": ({_GW + "routes/email/automation/drafting.py"},
+                             r"await _llm_compose_assist\(",
+                             r'"/compose-assist"\)\n.*?get_current_user.*?"/compose-assist/stream"\)\n.*?get_current_user'),
     "projects.rules_propose": ({_GW + "routes/project_rules_propose.py"},
                                r"feature=FEATURE", r'/propose"\)\n.*?get_current_user.*?_refuse_agent'),
 }

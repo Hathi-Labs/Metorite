@@ -42,8 +42,10 @@ AUTOMATIC_AGENT = (
     + r")\.automation$"
 )
 
-#: The names of that shape that only a signed-in person can cause. Each has one
-#: caller, behind the session of the member, and no agent tool or job reaches it.
+#: The names of that shape that a signed-in person causes. Each has one caller,
+#: behind the session of the member, and no job reaches it. No agent tool reaches
+#: it, with one exception: the email assistant calls ``email.compose_assist``. A
+#: chat with that assistant already counts its owner, so no new person appears.
 #: ``test_a_person_feature_is_still_the_act_of_a_signed_in_person`` is the fence.
 #:
 #: 🔴 **A person started the AI** when the module is ``app:<slug>``, or when the
@@ -56,9 +58,10 @@ AUTOMATIC_AGENT = (
 #: task that a member gives to an agent (``projects/agent_dispatch.py``), and a
 #: specialist that a mail draft or the meeting copilot asks. These buttons do not
 #: count, because an agent or a job can cause the same name:
-#: ``email.compose_assist``, ``email.draft``, ``integrations.discover`` and more.
+#: ``email.draft``, ``integrations.discover`` and more.
 PERSON_FEATURES = frozenset({
-    "chat.direct", "chat.voice", "crm.value_groups", "projects.rules_propose",
+    "chat.direct", "chat.voice", "crm.value_groups", "email.compose_assist",
+    "projects.rules_propose",
 })
 
 #: The acts of a person that a table already records.
