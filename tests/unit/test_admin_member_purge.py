@@ -532,6 +532,9 @@ async def test_the_response_says_what_happened_table_by_table(
         "team_chat_matches": 0,
         # SGN-7: the fake holds no waiting row of the member.
         "seat_waiting": 0,
+        # USG-2: the fake holds no usage row of the member.
+        "usage_minutes": 0,
+        "usage_days": 0,
         "room_participations": 1,
         "app_grants": 1,
         "app_tool_grants": 1,

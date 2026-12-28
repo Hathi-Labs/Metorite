@@ -141,6 +141,8 @@ const PURGE_LABELS: Record<string, string> = {
   team_chat_matches: "WhatsApp group match",
   // SGN-7: the member waited for a seat.
   seat_waiting: "seat waiting record",
+  usage_minutes: "module use record",
+  usage_days: "daily use total",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",
