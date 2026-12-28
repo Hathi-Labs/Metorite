@@ -868,6 +868,8 @@ test.describe("phone, unchanged", () => {
     const drawerFoot = page.getByRole("region", { name: "Account and settings" });
     await expect(drawerFoot.getByRole("link", { name: "My Profile" })).toBeVisible();
     await expect(drawerFoot.getByRole("button", { name: "Sign out of all accounts" })).toBeVisible();
+    // HLP-1: the same row as in the menu of the foot.
+    await expect(drawerFoot.getByRole("link", { name: /^Contact us/ })).toHaveAttribute("href", "mailto:vjvarada@hathilabs.com");
     await expect(page.getByRole("button", { name: /^Account and settings: / })).toHaveCount(0);
   });
 });

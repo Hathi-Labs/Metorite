@@ -758,12 +758,15 @@ sidebar's foot (`MetoriteFoot.tsx`). This change deletes both.
    - **Settings**: Appearance, "Assistant settings" (when the profile is on
      for the organization, WS-63 PZ-28), the colour mode and "Change my
      layout" while the shell nav is on
+   - **Help**: "Get started", "Take the tour" and "Contact us", each by its
+     own rule (`onboarding.md` §6, HLP-1). With no Help group, the tour is in
+     Settings
    - "Sign out". With one account it signs out. With more, it leaves this
      account and lands on the next one (`signOutThis`: the `switch` action,
      then `remove` of the same slot). "Sign out of all accounts" follows.
    - our signature, the last row: the comet and the word "Metorite" (item 7)
    With the switcher flag off, the menu shows the current account, You,
-   Settings and "Sign out". With the shell nav off, the rail itself lists My
+   Settings, Help and "Sign out". With the shell nav off, the rail itself lists My
    Profile and Appearance, so the menu has no You group, and Settings holds
    the colour mode only.
 3. **One list.** `accountMenu` in `src/lib/shell/shellNav.ts` builds every
@@ -869,7 +872,8 @@ accounts.
   control, and "Add another account". Nothing else.
 - **The apps come next,** because opening an app is the frequent act.
 - **The foot holds the rare acts,** under "Account and settings": My Profile,
-  My access, Appearance, Dark mode, Desktop view and sign-out. Organisation is
+  My access, Appearance, "Contact us" (HLP-1), Dark mode, Desktop view and
+  sign-out. Organisation is
   in the drawer's Admin group, with the apps.
 - The sheet is solid. A translucent sheet let the page's words read through.
 

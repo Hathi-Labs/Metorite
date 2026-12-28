@@ -246,7 +246,7 @@ describe("the foot's menu: the accounts, You, Settings, then sign-out", () => {
       vi.unstubAllEnvs();
     }
     // The phone drawer draws the same row, under the same rule.
-    expect(SWITCHER()).toMatch(/\{you && supportMail\(\) && \(\s*<a href=\{`mailto:\$\{supportMail\(\)\}`\} onClick=\{onNavigate\}/);
+    expect(SWITCHER()).toMatch(/\{you && supportMail\(\) && \(\s*<a href=\{`mailto:\$\{supportMail\(\)\}`\} className=/);
   });
 
   // ⚠️ Fails CLOSED (review of 2026-10-12, P1). Moved, not rewritten.

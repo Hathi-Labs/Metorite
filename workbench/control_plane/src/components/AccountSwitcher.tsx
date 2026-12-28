@@ -697,7 +697,7 @@ export function AccountFoot({
   const usage = useMyUsageEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
-  // HLP-1: the Help group, only while My Day draws the Get started card.
+  // HLP-1: "Get started" in Help, only while My Day draws the card.
   const getStarted = useGetStartedOffered();
   const router = useRouter();
   // With the switcher off, the session names the account. Access answers
@@ -861,7 +861,8 @@ const ACTIONS: Record<Extract<AccountMenuItem, { kind: "action" }>["id"], (go: (
 
 /**
  * HLP-1: "Contact us", with the address in sight. A browser with no mail
- * program does nothing on a `mailto:`, and the member can still read it.
+ * program does nothing on a `mailto:`. So the menu stays open on the press,
+ * and the member can read the address and copy it.
  */
 function ContactText({ mail }: { mail: string }) {
   return (
@@ -924,9 +925,9 @@ export function AccountFootMenu({
   agents?: boolean;
   /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
   usage?: boolean;
-  /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
+  /** True adds "Take the tour" to Help, or to Settings with no Help group (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
-  /** True adds Help with "Get started" (HLP-1). `AccountFoot` reads the card's flag. */
+  /** True adds "Get started" to Help (HLP-1). `AccountFoot` reads the card's flag. */
   getStarted?: boolean;
   /**
    * Moves the page: the app router's `push`, which `AccountFoot` passes. Absent
@@ -1084,7 +1085,7 @@ export function AccountFootMenu({
         );
       case "contact":
         return (
-          <a href={`mailto:${item.mail}`} onClick={done} className={`flex items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition ${ROW}`}>
+          <a href={`mailto:${item.mail}`} className={`flex items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition ${ROW}`}>
             <ContactText mail={item.mail} />
           </a>
         );
@@ -1422,7 +1423,7 @@ export function DrawerAccountFoot({
       )}
       {/* HLP-1: a mail to the support address of the brand. */}
       {you && supportMail() && (
-        <a href={`mailto:${supportMail()}`} onClick={onNavigate} className={row}>
+        <a href={`mailto:${supportMail()}`} className={row}>
           <ContactText mail={supportMail()} />
         </a>
       )}
