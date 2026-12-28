@@ -119,7 +119,10 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   Console's status + body verbatim (a refusal stays a refusal).
 - `src/app/page.tsx` — the customers list. `src/app/customers/[slug]/` — one customer.
   `load.ts` holds its reads. `HeadActs.tsx`, `SeatCount.tsx`, `Keys.tsx` and
-  `People.tsx` hold its acts. `src/app/forms/` takes a public form down.
+  `People.tsx` hold its acts. An act that takes something away goes in
+  `src/app/ui/Danger.tsx`, never in a row of people or in the head (task 7049).
+  `src/lib/dangerActs.ts` says which role sees it. Fences: `acts.test.ts` and
+  `dangerActs.test.ts`. `src/app/forms/` takes a public form down.
   `src/app/login/` — interim sign-in.
 - `src/app/login/page.tsx` — **ONE door at a time.** `usesSessions()` picks the
   path, and the gate refuses the interim cookie while `OPERATOR_IDENTITY_ENABLED`
@@ -157,6 +160,9 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   text tier and the Read images tier. They send a multipart body through
   `callConsoleForm`, and they never call the customer door. `src/lib/voiceTry.ts`
   holds the limits, and `voiceTry.test.ts` reads `main.py` to fence them.
+  `GET /admin/usage/people` joined them on 2026-12-28 (USG-1). It gives the
+  Usage tab of a customer, in counts only. `src/lib/peopleUse.ts` holds the rules.
+  `GET /admin/usage/status` says if the tab is there. Each other tab reads only that.
   ⛔ `GET`/`POST /orgs/apps` and `/apps/connection*` (CP-APP, task 1105) left
   this app on 2026-12-28 (OPC-1). The "Aroh" tab and the "Connect Aroh" page
   are gone. The Console keeps the routes and the tables.

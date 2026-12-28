@@ -1,7 +1,8 @@
 "use client";
 
-// The acts on the whole customer, in the head of its page: the name, the paid
-// plan, the account state, the purge and the credits.
+// The acts on the whole customer. The head of its page holds the name, the paid
+// plan, the acts that give access back, and the credits. `AccountDanger` is at
+// the bottom of the page, and it holds the acts that take something away.
 //
 // The Console decides each one, and its refusal shows word for word. The rules
 // are in `lib/lifecycle.ts` and `lib/customerForms.ts`.
@@ -31,10 +32,12 @@ import { headActs, type HeadAct } from "@/lib/lifecycle";
 import { refusedBy } from "@/lib/memberRemove";
 import { formatInr, type Price } from "@/lib/money";
 import { renameBlocked } from "@/lib/orgRename";
+import { REASON_MAX, typedReason } from "@/lib/reason";
 import { planLabel } from "@/lib/seatAssign";
 import { send } from "@/lib/send";
 import styles from "../../customers.module.css";
 import { Acts, Button, IconButton } from "../../ui/Button";
+import { Danger } from "../../ui/Danger";
 import { Dialog } from "../../ui/Dialog";
 import { Field, SelectField } from "../../ui/Form";
 import { Notice } from "../../ui/Layout";
@@ -46,6 +49,7 @@ export function HeadActs({
   plans,
   plansError,
   price,
+  canMove,
 }: {
   org: Org;
   plans: CatalogPlan[];
@@ -53,6 +57,8 @@ export function HeadActs({
   plansError: string | null;
   /** The saved credit price, for the worth of a grant. */
   price: Price | null;
+  /** This staff role may move the state of the account. */
+  canMove: boolean;
 }) {
   const [open, setOpen] = useState<HeadAct | "plan" | "credits" | null>(null);
   const router = useRouter();
@@ -66,8 +72,9 @@ export function HeadActs({
         {!gone && canActivate(org.subscription) && (
           <IconButton framed icon="plan" label="Start a paid plan" onClick={() => setOpen("plan")} />
         )}
-        {headActs(org).map((a) => (
-          <IconButton key={a.target} framed icon={a.icon} label={a.label} danger={a.danger} onClick={() => setOpen(a)} />
+        {/* 🔴 Never an act that takes something away (task 7049). */}
+        {headActs(org).filter((a) => canMove && !a.danger).map((a) => (
+          <IconButton key={a.target} framed icon={a.icon} label={a.label} onClick={() => setOpen(a)} />
         ))}
       </Acts>
       {!gone && (
@@ -77,11 +84,23 @@ export function HeadActs({
       )}
       {open === "plan" && <PlanDialog {...shared} plans={plans} plansError={plansError} />}
       {open === "credits" && <CreditsDialog {...shared} price={price} />}
-      {typeof open === "object" && open !== null && (open.target === "purge" ? (
-        <PurgeDialog {...shared} act={open} />
-      ) : (
-        <StateDialog {...shared} act={open} />
-      ))}
+      {typeof open === "object" && open !== null && <StateDialog {...shared} act={open} />}
+    </>
+  );
+}
+
+/** Suspend, cancel, mark deleted and purge: the last thing on the page. */
+export function AccountDanger({ org, canMove }: { org: Org; canMove: boolean }) {
+  const [open, setOpen] = useState<HeadAct | null>(null);
+  const router = useRouter();
+  const shared = { org, onClose: () => setOpen(null), onDone: () => router.refresh() };
+  const rows = headActs(org)
+    .filter((a) => canMove && a.danger)
+    .map((a) => ({ name: a.label, label: a.label, line: [a.line, a.undo].filter(Boolean).join(" "), run: () => setOpen(a) }));
+  return (
+    <>
+      <Danger rows={rows} />
+      {open !== null && (open.target === "purge" ? <PurgeDialog {...shared} act={open} /> : <StateDialog {...shared} act={open} />)}
     </>
   );
 }
@@ -142,11 +161,12 @@ function StateDialog({ org, act, onClose, onDone }: Shared & { act: HeadAct }) {
         label: act.label,
         icon: act.icon,
         danger: act.danger,
+        blocked: reason.trim() ? null : "Say why",
         run: async () => {
           const r = await send("/api/operator/lifecycle", "POST", {
             org_slug: org.slug,
             target: act.target,
-            reason: reason.trim() || undefined,
+            reason: reason.trim(),
           });
           if (!r.ok) return r.error;
           onDone();
@@ -155,7 +175,7 @@ function StateDialog({ org, act, onClose, onDone }: Shared & { act: HeadAct }) {
       }}
       onClose={onClose}
     >
-      <Field label="Reason" hint="Optional. The log keeps it." value={reason} onChange={(e) => setReason(e.target.value)} />
+      <Field label="Reason" hint="The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
     </Dialog>
   );
 }
@@ -308,6 +328,8 @@ function CreditsDialog({ org, price, onClose, onDone }: Shared & { price: Price 
  */
 function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
   const router = useRouter();
+  // The second question keeps the reason of the first one.
+  const [reason, setReason] = useState("");
   const [absent, setAbsent] = useState(false);
   const [receipt, setReceipt] = useState<string | null>(null);
 
@@ -315,6 +337,7 @@ function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
     const a = await post("/api/operator/purge", {
       org_slug: org.slug,
       confirm: org.slug,
+      ...typedReason(reason),
       ...(absent ? { accept_absent: true } : {}),
     });
     if (succeeded(a)) {
@@ -358,7 +381,9 @@ function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
           typed={org.slug}
           act={{ label: "Purge", icon: "delete", danger: true, run: purge }}
           onClose={onClose}
-        />
+        >
+          <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Dialog>
       )}
       {absent && (
         <Dialog

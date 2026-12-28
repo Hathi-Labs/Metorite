@@ -409,16 +409,20 @@ export function seatsTotals(
   return { assigned, purchased, oversubscribed };
 }
 
-// Whole days from `now` until the ISO timestamp (negative = past). Takes `now`
-// as a parameter so the maths is testable; callers default it. Null/garbage in,
-// null out — never a coerced sentinel date.
+/** The number of the India calendar day that holds an instant. India has one
+ *  offset all year, so a fixed shift is exact. */
+const indiaDay = (ms: number): number => Math.floor((ms + 330 * 60_000) / 86_400_000);
+
+// Calendar days in India from `now` until the ISO timestamp (negative = past).
+// 🔴 `formatDay` shows the India day, so this counts India days too. A count of
+// 24-hour blocks, rounded up, said "in 2 days" beside the date of tomorrow
+// (Ishaan's screenshot, 2026-12-28). Takes `now` as a parameter so the maths is
+// testable. Null/garbage in, null out — never a coerced sentinel date.
 export function daysUntil(iso: string | null, now: Date): number | null {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
-  // `|| 0` normalises Math.ceil's -0 (a few hours into the past) to +0, so
-  // "today" compares equal under Object.is in callers and tests alike.
-  return Math.ceil((t - now.getTime()) / 86_400_000) || 0;
+  return indiaDay(t) - indiaDay(now.getTime());
 }
 
 // A human trial-expiry hint: "ends in 12 days" / "ends today" / "ended 3 days
