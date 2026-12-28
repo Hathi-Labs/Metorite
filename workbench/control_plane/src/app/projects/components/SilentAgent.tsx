@@ -1,0 +1,147 @@
+"use client";
+
+/**
+ * The agent of a task whose machine is silent while a saved answer waits, and
+ * the one press that starts a new one with that answer (FORGE-4c-2,
+ * `metorite_forge.md` §14.2, K12). The rules and the words are in
+ * `lib/stoppedAgents.ts`, and the read is the one of `StoppedAgents.tsx`.
+ *
+ * ⚠️ One press, with the machine beside it, and no second dialog. So the text
+ * above the button says what the press gives up. Silence proves nothing: the
+ * old agent can still work, and the text says so.
+ */
+import { useState } from "react";
+
+import Button from "@/components/ui/Button";
+import { failureWords } from "@/lib/failureWords";
+
+import { type BlockPlace, pickKey } from "../lib/agentBlock";
+import { ProjectsApiError, agentRunsApi } from "../lib/api";
+import {
+  SILENT_COPY,
+  type SilentAgent,
+  silentMachine,
+  silentOf,
+  silentTarget,
+  silentTargets,
+} from "../lib/stoppedAgents";
+import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { useAgentNotice } from "./StoppedAgents";
+
+export interface SilentAgentViewProps {
+  /** The name of the silent machine, or null. */
+  machine: string | null;
+  targets: readonly BlockPlace[];
+  /** The machine of the new agent, or null when none can take it. */
+  target: BlockPlace | null;
+  picking: boolean;
+  busy: boolean;
+  onPicking: (on: boolean) => void;
+  onPick: (placeId: string) => void;
+  onStart: (placeId: string) => void;
+}
+
+/** The look, with no read and no state of its own, so a test draws each state. */
+export function SilentAgentView({
+  machine, targets, target, picking, busy, onPicking, onPick, onStart,
+}: SilentAgentViewProps) {
+  return (
+    <div data-silent-agent="" className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
+      <p className="break-words">{SILENT_COPY.risk(machine)}</p>
+      {target ? (
+        <>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              icon="RotateCw"
+              loading={busy}
+              data-silent-start={target.id}
+              onClick={() => onStart(target.id)}
+            >
+              {SILENT_COPY.again}
+            </Button>
+            <PlaceLine
+              place={target}
+              places={targets}
+              picking={picking}
+              disabled={busy}
+              onToggle={() => onPicking(!picking)}
+            />
+          </div>
+          {target.starts === "now" ? null : <p className="break-words">{SILENT_COPY.waits(target.name)}</p>}
+          {picking && targets.length > 1 ? (
+            <PlaceList places={targets} placeId={pickKey(target)} onPick={onPick} />
+          ) : null}
+          <p className="break-words">{SILENT_COPY.once}</p>
+        </>
+      ) : (
+        <p className="break-words" data-silent-no-machine="">{SILENT_COPY.noMachine}</p>
+      )}
+    </div>
+  );
+}
+
+/** The reason of a press that failed. The server names a program that a member never sees. */
+export function silentFailure(err: unknown): string {
+  const code = err instanceof ProjectsApiError ? (err.detail as { error?: unknown } | undefined)?.error : undefined;
+  return code === "no_foreman" ? SILENT_COPY.cannotStart : failureWords(err, SILENT_COPY.startFailed);
+}
+
+/**
+ * The silent agent of `runId`, and the press. `runId` null reads nothing.
+ * `silent` is null while no machine is silent, and then nothing draws.
+ */
+export function useSilentAgent({
+  runId,
+  places,
+  actAt,
+  onStarted,
+  onReread,
+}: {
+  runId: string | null;
+  places: readonly BlockPlace[] | null;
+  actAt?: string | null;
+  /** The new session. It ends before the notice changes. */
+  onStarted: (newRunId: string) => void | Promise<void>;
+  onReread?: () => void;
+}) {
+  const notice = useAgentNotice<SilentAgent>({
+    source: runId === null ? null : "silent",
+    load: agentRunsApi.silentAgents,
+    runId: runId ?? "",
+    actAt,
+    onReread,
+  });
+  /** What the person picked, for this run only. */
+  const [choice, setChoice] = useState<{ runId: string | null; place: string | null; picking: boolean }>({
+    runId: null, place: null, picking: false,
+  });
+  const mine = choice.runId === runId ? choice : { runId, place: null, picking: false };
+
+  const silent = silentOf(notice.read, runId);
+  const targets = silent ? silentTargets(places, silent.seatId) : [];
+  const target = silent ? silentTarget(targets, silent.seatId, mine.place) : null;
+
+  async function start(placeId: string) {
+    if (runId === null) return;
+    await notice.press(
+      async () => {
+        const next = await agentRunsApi.restartSilent(runId, placeId);
+        if (next) await onStarted(next);
+      },
+      { failed: silentFailure, said: () => null },
+    );
+  }
+
+  const view: SilentAgentViewProps = {
+    machine: silent ? silentMachine(silent, places) : null,
+    targets,
+    target,
+    picking: mine.picking,
+    busy: notice.busy,
+    onPicking: (picking) => setChoice({ ...mine, picking }),
+    onPick: (place) => setChoice({ runId, place, picking: false }),
+    onStart: (place) => void start(place),
+  };
+  return { silent, view, error: notice.error, reload: notice.reload };
+}

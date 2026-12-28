@@ -130,7 +130,7 @@ import {
   tookText,
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
-import { STOPPED_COPY, isStopped } from "../lib/stoppedAgents";
+import { SILENT_COPY, STOPPED_COPY, isStopped, silentSince } from "../lib/stoppedAgents";
 import { stopNote } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
 import { AgentBlockDetails } from "./AgentBlockDetails";
@@ -139,6 +139,7 @@ import { AgentBlockHead } from "./AgentBlockHead";
 import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
 import { AgentStarting, useStartingClock } from "./AgentStarting";
+import { SilentAgentView, useSilentAgent } from "./SilentAgent";
 import { StoppedAgentsView, useStoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
 import { useHandoffWatch } from "./useHandoffWatch";
@@ -401,24 +402,40 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const mayStop =
     placesState.forgeOn && seat && seat.starts !== "when_open" && run !== null && isRunMember(run, me) &&
     (run.status === "created" || run.status === "in_progress");
+  /** A press made a new session of this task: the block shows it now. */
+  async function showNewRun(next: string | undefined) {
+    const from = run?.id;
+    if (!from || !next) return;
+    try {
+      const detail = await agentRunsApi.get(next);
+      // The member can be on another task now.
+      if (runRef.current?.id === from) started({ run: detail.run, created: true });
+    } catch {
+      void refresh(from).catch(() => undefined);
+    }
+  }
   const stoppedAgents = useStoppedAgents({
     connectionId: mayStop ? seat.id : null,
     runId: run?.id ?? "",
     actAt: run?.last_agent_activity_at,
     onReread: placesState.reload,
-    onStarted: async (result) => {
-      const from = run?.id;
-      const next = result.newRunIds[0];
-      if (!from || !next) return;
-      try {
-        const detail = await agentRunsApi.get(next);
-        // The member can be on another task now.
-        if (runRef.current?.id === from) started({ run: detail.run, created: true });
-      } catch {
-        void refresh(from).catch(() => undefined);
-      }
-    },
+    onStarted: (result) => showNewRun(result.newRunIds[0]),
   });
+  // FORGE-4c-2: the machine of the agent is silent, and an answer of the member
+  // waits there. The machine of the run can be gone from the list, so this asks
+  // for any own machine. With none, no press can start an agent.
+  const maySilent =
+    placesState.forgeOn && placesState.places?.some((p) => p.starts !== "when_open") && run !== null &&
+    isRunMember(run, me) && (run.status === "created" || run.status === "in_progress");
+  const silentAgent = useSilentAgent({
+    runId: maySilent ? run.id : null,
+    places: placesState.places,
+    actAt: run?.last_agent_activity_at,
+    onStarted: showNewRun,
+    onReread: placesState.reload,
+  });
+  /** No agent read the answer, so nothing here may say that the agent works. */
+  const silent = silentAgent.silent;
   /** The machine said that this agent is gone, so nothing here may say that it works. */
   const lost = isStopped(stoppedAgents.read, run?.id);
   // The pill of the task panel reads this same fact.
@@ -797,6 +814,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     if (ok) setSeed({ text, picking, n: (seed?.n ?? 0) + 1 });
   }
 
+  /** No agent is there to read a message, or nobody knows if one is. */
+  const quiet = lost || silent !== null;
   const blk = blockState(live, cardOpen);
   const asking = blk === "asks";
   const place = placesState.places?.find((p) => p.id === live.connection_id) ?? null;
@@ -809,7 +828,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     <AgentBlockDetails>
       {/* The plan waits here while the agent asks: the question comes first. */}
       {asking ? <AgentRunPlan plan={live.plan} /> : null}
-      {lost && !asking ? <AgentRunPlan plan={live.plan} /> : null}
+      {quiet && !asking ? <AgentRunPlan plan={live.plan} /> : null}
       {/* EA-14a: who holds the task, and the Release control. The holder
           wraps and never truncates. A strand takes a second row, and Release
           sits at its end, so the narrow panel clips nothing (task 1045c). */}
@@ -896,6 +915,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     />
   ) : null;
 
+  const silentNode = silent ? <SilentAgentView {...silentAgent.view} /> : null;
+  // It stays after the row left: "This agent cannot start again from here now."
+  const silentError = silentAgent.error ? (
+    <p role="alert" className="break-words text-xs text-destructive" data-silent-error="">
+      {silentAgent.error}
+    </p>
+  ) : null;
+
   const confirms = (
     <>
       <ConfirmDialog
@@ -960,7 +987,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     </p>
   ) : null;
 
-  if (blk === "starting" && !lost) {
+  if (blk === "starting" && !lost && !silent) {
     return (
       <>
         <AgentStarting
@@ -975,6 +1002,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           details={details}
         />
         {stoppedNode}
+        {silentError}
         {errorLine}
         {confirms}
       </>
@@ -1022,12 +1050,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   return (
     <>
       <AgentBlockFrame
-        state={lost ? "stopped" : blk}
+        state={lost ? "stopped" : silent ? "silent" : blk}
         status={live.status}
-        tone={asking || lost ? "warn" : "plain"}
+        tone={asking || quiet ? "warn" : "plain"}
         label={`Agent session of ${client}`}
         foot={
-          canReply && !lost ? (
+          canReply && !quiet ? (
             <AgentReplyBox
               value={reply}
               onChange={setReply}
@@ -1050,6 +1078,14 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             title={STOPPED_COPY.one(who)}
             wrap
             sub={machine ? BLOCK_COPY.onMachine(machine) : undefined}
+          />
+        ) : silent ? (
+          <AgentBlockHead
+            icon="CircleAlert"
+            iconClass="text-warning"
+            title={SILENT_COPY.title(silentAgent.view.machine, silentSince(silent.lastSeenAt))}
+            wrap
+            sub={SILENT_COPY.saved}
           />
         ) : (
           <AgentBlockHead
@@ -1089,7 +1125,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         )}
 
         {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
-        {pausedLimitOf(live.paused_limit) && !lost ? (
+        {pausedLimitOf(live.paused_limit) && !quiet ? (
           <div className="flex" data-agent-run-paused="">
             <PausedLimitChip limit={pausedLimitOf(live.paused_limit)} onTask resetsAt={live.paused_resets_at} />
           </div>
@@ -1097,18 +1133,20 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
         {strandNode}
         {stoppedNode}
+        {silentNode}
+        {silentError}
 
         {/* SW-64b: the agent did not read a steer in 10 minutes. */}
-        {lost ? null : <SteerNotReadLine value={live.steer_unread} />}
+        {quiet ? null : <SteerNotReadLine value={live.steer_unread} />}
 
-        {lastSteer && !lost ? (
+        {lastSteer && !quiet ? (
           <p className="text-xs text-muted-foreground" data-agent-steer={lastSteer.read ? "read" : "sent"}>
             {lastSteer.read ? BLOCK_COPY.messageRead : BLOCK_COPY.messageSent}
           </p>
         ) : null}
 
         {/* The newest thought, and the images that the agent put on it. */}
-        {!asking && !lost && ephemeral && live.status !== "failed" ? (
+        {!asking && !quiet && ephemeral && live.status !== "failed" ? (
           <p
             className="min-w-0 truncate text-xs text-muted-foreground"
             title={ephemeral}
@@ -1117,13 +1155,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             <MarkdownBody content={ephemeral} inline />
           </p>
         ) : null}
-        {!asking && !lost && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
+        {!asking && !quiet && ephemeral && live.status !== "failed" && lineImages.length > 0 ? (
           <div data-agent-ephemeral-images="">
             <AgentImageStrip images={lineImages} agentLabel={client} />
           </div>
         ) : null}
 
-        {asking || lost ? null : <AgentRunPlan plan={live.plan} />}
+        {asking || quiet ? null : <AgentRunPlan plan={live.plan} />}
 
         {elicitation ? (
           // EA-18b: the answer part is ONE component, shared with the Questions list.
@@ -1181,7 +1219,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           </div>
         ) : null}
 
-        {withdrawShown(live, answer, archiveMine, canReply) ? (
+        {/* A silent machine has no reply box, and no agent has the answer. */}
+        {withdrawShown(live, answer, archiveMine, canReply && !silent) ? (
           live.answer?.changeable ? (
             <div className="space-y-1.5" data-agent-withdraw="">
               <div className="flex flex-wrap items-center gap-2">

@@ -199,7 +199,10 @@ NAMED_RUN_PATHS: dict[str, frozenset[str]] = {
     "question_answers.py": frozenset({"agent-runs/{rid}", "agent-runs/{rid}/activities"}),
     # FORGE-W4 (metorite_forge.md §11.5): `stop_agent` reads one run and posts ONE
     # `prompt` with `signal: stop`, after a card. A stop answers no question.
-    "agent_starts.py": frozenset({"agent-runs/{rid}", "agent-runs/{rid}/activities"}),
+    # FORGE-4c-2: `restart_silent_agent` posts the machine of a new agent, after a
+    # card. The new agent gets the answer that the member saved before.
+    "agent_starts.py": frozenset({"agent-runs/{rid}", "agent-runs/{rid}/activities",
+                                  "agent-runs/{rid}/restart-silent"}),
 }
 
 ACTIVITIES_MODULE = "question_answers.py"

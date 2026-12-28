@@ -15,6 +15,7 @@ import { agentRunsApi } from "../lib/api";
 import {
   type StoppedAgent,
   type StoppedRead,
+  SILENT_COPY,
   STOPPED_COPY,
   STOPPED_MAX,
   STOPPED_REREAD_MS,
@@ -209,7 +210,7 @@ describe("the wire", () => {
 
 describe("the words", () => {
   const said = [
-    ...Object.values(STOPPED_COPY).map((v) => (typeof v === "string" ? v : (v as (x: never) => string)(2 as never))),
+    ...Object.values({ ...STOPPED_COPY, ...SILENT_COPY }).map((v) => (typeof v === "string" ? v : (v as (x: never) => string)(2 as never))),
     stoppedTitle(1), stoppedTitle(2), stoppedTitle(64), startedText({ started: 0, left: 0 }), startedText({ started: 1, left: 0 }),
     startedText({ started: 3, left: 0 }), agentTask(agent(1)), agentTask(agent(1, { title: " ", taskNumber: null })),
   ];
@@ -220,6 +221,14 @@ describe("the words", () => {
       for (const word of ["Forge", "Foreman", "lane", "seat", "run", "job", "runner", "order"]) {
         expect(text).not.toMatch(new RegExp(`\\b${word}s?\\b`, "i"));
       }
+    }
+  });
+
+  // Silence proves nothing: the machine can be alive under a new sign-in.
+  it("never says that a silent machine is off or that its agent is gone", () => {
+    for (const v of Object.values(SILENT_COPY)) {
+      const text = typeof v === "string" ? v : (v as (...x: string[]) => string)("VJ PC", "14:05");
+      expect(text).not.toMatch(/\b(is off|crashed|dead|died|lost|gone|stopped)\b/i);
     }
   });
 
@@ -263,7 +272,8 @@ describe("where it draws", () => {
     expect(head).toContain("title={STOPPED_COPY.one(who)}");
     expect(head).not.toMatch(/time=|end=|elapsed|Control/);
     for (const part of [
-      "canReply && !lost ?", 'blk === "starting" && !lost', '!asking && !lost && ephemeral && live.status !== "failed" ? (',
+      "const quiet = lost || silent !== null;", "canReply && !quiet ?", 'blk === "starting" && !lost && !silent',
+      '!asking && !quiet && ephemeral && live.status !== "failed" ? (',
     ]) expect(panel).toContain(part);
     expect(STOPPED_COPY.one("Claude Code")).toBe("Claude Code stopped before it finished");
   });

@@ -670,6 +670,7 @@ The name of the machine shows in the line only when the person has two or more.
 | `stop_agent` | B, one card | Stops one session of the member |
 | `stopped_agents` | A | The agents that stopped before they finished, for each machine (FORGE-10b, §14.2) |
 | `restart_agents` | B, one card | Starts the stopped agents of one machine again (FORGE-10b, §14.2) |
+| `restart_silent_agent` | B, one card | Starts the agent of a silent machine again, with the saved answer (FORGE-4c-2, §14.2) |
 
 | # | Rule |
 |---|---|
@@ -1342,7 +1343,17 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **FORGE-4c-1, the target.** It is a live own seat with a Foreman. Another seat than the old one must not be silent, and it must report a folder of the project (409 `no_folder`). On the old seat, the order waits for the machine. The new order keeps the CLI when the target reports it and it is not signed out. Else the target picks one.
 - **FORGE-4c-1, the writes.** The press locks the run and then its newest order. It writes `ended` and `lost` on that order, and `start_answer_run` makes the new run in the same transaction. When no new run starts, the press answers 409 and stores nothing. One fixed system line on the old run says that a person declared the agent gone. So a reader can tell this `lost` from a report of a Foreman.
 - **FORGE-4c, known limit: a read with no mark.** A read stamps the answer only while `AGENT_ANSWER_CHANGE_ENABLED` is on. With the flag off, a live agent whose Foreman stopped can read the answer and post nothing. The press then abandons its run. So the flag must be on before FORGE-11.
-- **FORGE-4c, known limit: a second silence.** The new run holds no saved answer of its own. When its machine also goes silent, this press does not offer the job. Release and a new start stay the way out, and the answer stays on the old run. FORGE-4c-2 must say this.
+- **FORGE-4c, known limit: a second silence.** The new run holds no saved answer of its own. When its machine also goes silent, this press does not offer the job. Release and a new start stay the way out, and the answer stays on the old run. The card and the chat say this before the press.
+- **FORGE-4c-2, the interaction.** A member opens a task whose agent is on a silent machine. The member keeps the machine that shows, or picks another one, and presses "Start again". The same block then shows the new agent, which starts on that machine.
+- **FORGE-4c-2, the card.** `SilentAgent.tsx` draws it in the agent block of the task, with the rules and the words of `lib/stoppedAgents.ts`. The read and the press are the ones of FORGE-10b (`useAgentNotice`).
+  - The head reads "VJ PC is silent since 14:05. Your answer is saved, but no agent read it." The name comes from the place whose id is `seat_connection_id`. A revoked machine has no place, so it reads "The machine".
+  - One press, with the machine beside it, and no second dialog. The first choice is a machine that starts now. The list also holds the silent machine, where the new agent waits. It holds no editor and no other machine that is off.
+  - The text never says that the machine is off. A machine that signed in again has a new id, and it can be alive.
+  - While the job is in the list, the block shows no work, no Stop and no reply box. Release stays in the Details.
+  - The block reads the list for an own run at work, when the member has a machine. It reads again each minute, and after a press.
+- **FORGE-4c-2, the chat (D-OP-9).** `stopped_agents` also lists the silent jobs, with the run id of each one. `restart_silent_agent` (class B) starts one of them after one card. `restart_agents` stays as it was. The new tool has the six rules of §11.5, and no late press stands for it (`egress.PRESS_ONLY_TOOLS`).
+  - It starts only on a machine that starts now. The member picks the silent machine on the task.
+  - After the press, it reads the flag, the job and the machine again. A new answer, another task or another machine starts nothing.
 - **FORGE-4c, done when.** Each of K1 to K11 has a test in `test_forge_silent_r8.py`. The K10 tests read the source, so they are in `test_forge_silent_writer.py`.
   - **K1, one press.** The old order reads `ended`, `lost`, and the old run reads `abandoned`. One `created` run and one `waiting` order exist on the target, and a sync of the target takes the order. The prompt of the new run names the old run, and it holds no text of the answer.
   - **K2, no press.** Silence, the read and an answer change no order and no run, at any age. C3 of FORGE-10a stays true.
@@ -1355,11 +1366,12 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **K9, a sync at the same moment.** There is no deadlock. The old job gets a stop, or the press is refused.
   - **K10, one writer.** One statement of the gateway stores `lost` by itself, in `agent_run_starts.declare_order_lost`. FORGE-20 must call this function. `_JOB_ENDED_SQL` stores only the word of the Foreman.
   - **K11, dark.** With `FORGE_ORGS` off, both routes answer 404, also for a bad body.
-  - **K12, the card and the chat (FORGE-4c-2).** The task card and one chat tool offer the press. Each one names the task and the machine before the press. An empty list draws nothing.
+  - **K12, the card and the chat (FORGE-4c-2).** The task card and one chat tool offer the press. Each one names the task and the machine before the press. An empty list draws nothing. `agentRunPanelStates.test.ts` runs the real block in each state, also for a run that the agent claimed. `test_start_agent_tool.py` holds the chat: nothing starts before Approve, and nothing starts when the job or the machine changed.
 - **A known limit.** Silence proves no death. With another machine as the target, two agents can work until the old one syncs or writes. Metorite refuses each write of the old agent. Nothing protects its files, and work that it did not push stays on the old machine.
 - **Verify.** `uv run pytest tests/unit/test_forge_silent_r8.py tests/unit/test_forge_silent_writer.py tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_claim_r8.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_forge_server_prompt_fence.py -q`
-- **Fence.** `test_forge_silent_r8.py` and `test_forge_silent_writer.py` (new).
-- **Status (2026-12-27).** FORGE-4c-1 is built on branch `forge-silent-job`, and not merged. It ships dark behind `FORGE_ORGS`, with no migration and no change of the Foreman. No real machine ran it. FORGE-4c-2 is not built.
+- **Verify (FORGE-4c-2).** `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_projects_ui_actions.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_held_card_writes.py -q`, and in `workbench/control_plane`: `npx vitest run src/app/projects`
+- **Fence.** `test_forge_silent_r8.py`, `test_forge_silent_writer.py`, `test_start_agent_tool.py`, `agentRunPanelStates.test.ts` and `stoppedAgents.test.ts`.
+- **Status (2026-12-28).** FORGE-4c-1 is merged as `4973755a02` (pull request 5245). FORGE-4c-2 is built on branch `forge-4c2`, and not merged. Both ship dark behind `FORGE_ORGS`, and the chat tool also needs `AGENT_CHAT_START_ORGS`. There is no migration and no change of the Foreman. No real machine ran them.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
 
@@ -2216,8 +2228,8 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
 ### 20.8 Needs an update (CLI-4, task 6655)
 
-**Status (2026-12-27): CLI-4a is BUILT, dark behind `FORGE_CLI_ORGS`, on the branch
-`forge-cli4a`. CLI-4b is not built, so no Foreman sends the value yet.**
+**Status (2026-12-28): CLI-4a is MERGED as `c55b694532` (pull request 5246), dark behind
+`FORGE_CLI_ORGS`. CLI-4b is not built, so no Foreman sends the value yet.**
 
 **Decision (owner, 2026-12-27, answer `7b2fa491-594f-47cd-9920-5a3835b70db4`): "report".**
 After a start fails because the coding CLI is too old, Metorite shows "needs an update".
@@ -2284,6 +2296,7 @@ Verify:
 
 ## Changelog
 
+- 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.
 - 2026-12-10. FORGE-W4 (task 5993) is built and dark: §11.5 holds what was built.

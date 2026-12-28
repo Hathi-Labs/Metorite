@@ -7,6 +7,8 @@
 //
 // Pure and framework-free, so `stoppedAgents.test.ts` holds every rule.
 
+import type { BlockPlace } from "./agentBlock";
+
 /** One agent that stopped, with the task it worked on. */
 export interface StoppedAgent {
   runId: string;
@@ -23,12 +25,13 @@ export interface StartAgainResult {
   left: number;
 }
 
-/** What the notice knows. `off` covers a flag that is off and a machine that never reports. */
-export type StoppedRead =
+/** What a notice knows. `off` covers a flag that is off and a machine that never reports. */
+export type NoticeRead<A> =
   | { kind: "loading" }
   | { kind: "off" }
   | { kind: "error" }
-  | { kind: "ready"; agents: StoppedAgent[] };
+  | { kind: "ready"; agents: A[] };
+export type StoppedRead = NoticeRead<StoppedAgent>;
 
 /** The most agents that one read lists and that one press starts (`RECOVER_MAX`). */
 export const STOPPED_MAX = 64;
@@ -37,18 +40,25 @@ export const STOPPED_REREAD_MS = 60_000;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** The rows of the read. A row with no id is left out: a press could not name it. */
-export function parseStopped(raw: unknown): StoppedAgent[] {
+type WireRow = Record<string, unknown> | null;
+
+/** The rows of a read. A row with no id is left out: a press could not name it. */
+function rowsOf<A extends StoppedAgent>(raw: unknown, more: (r: WireRow) => Omit<A, keyof StoppedAgent>): A[] {
   const rows = (raw as { jobs?: unknown } | null)?.jobs;
   if (!Array.isArray(rows)) return [];
-  return rows
+  return (rows as WireRow[])
     .map((r) => ({
       runId: text(r?.run_id),
       taskId: text(r?.task_id),
       title: text(r?.title),
       taskNumber: typeof r?.task_number === "number" ? r.task_number : null,
-    }))
+      ...more(r),
+    }) as A)
     .filter((a) => a.runId !== "");
+}
+
+export function parseStopped(raw: unknown): StoppedAgent[] {
+  return rowsOf<StoppedAgent>(raw, () => ({}));
 }
 
 export function parseStartAgain(raw: unknown): StartAgainResult {
@@ -90,7 +100,7 @@ export function agentTask(a: Pick<StoppedAgent, "title" | "taskNumber">): string
 }
 
 /** The read that stands after a new one. A failed read never drops the agents on the screen. */
-export function afterStoppedRead(prev: StoppedRead, next: StoppedRead): StoppedRead {
+export function afterStoppedRead<A>(prev: NoticeRead<A>, next: NoticeRead<A>): NoticeRead<A> {
   return next.kind === "error" && prev.kind === "ready" ? prev : next;
 }
 
@@ -113,3 +123,78 @@ export function startedText(r: Pick<StartAgainResult, "started" | "left">, one =
   if (r.started === 0) return r.left > 0 ? STOPPED_COPY.noneYet : one ? STOPPED_COPY.noneOne : STOPPED_COPY.none;
   return r.started === 1 ? "1 agent starts again." : `${r.started} agents start again.`;
 }
+
+/* ── A machine that is silent while an answer waits (FORGE-4c) ──────────── */
+//
+// The person answered, and the machine of the agent does not call. Silence
+// proves nothing, so no word here says that the machine is off or that the
+// agent is gone: the machine can be alive under a new sign-in.
+
+/** One agent on a silent machine. The answer of the person waits, and no agent read it. */
+export interface SilentAgent extends StoppedAgent {
+  /** The machine of the agent, as the start knew it. A claim does not move this id. */
+  seatId: string;
+  /** The last call of that machine, or null. */
+  lastSeenAt: string | null;
+}
+
+export function parseSilent(raw: unknown): SilentAgent[] {
+  return rowsOf<SilentAgent>(raw, (r) => ({
+    seatId: text(r?.seat_connection_id),
+    lastSeenAt: text(r?.last_seen_at) || null,
+  }));
+}
+
+/** The row of this run, or null. While it is there, the block may not say that the agent works. */
+export function silentOf(read: NoticeRead<SilentAgent>, runId: string | null | undefined): SilentAgent | null {
+  if (!runId || read.kind !== "ready") return null;
+  return read.agents.find((a) => a.runId === runId) ?? null;
+}
+
+/** The name of the silent machine: the place with that very id, or null. */
+export function silentMachine(agent: SilentAgent, places: readonly BlockPlace[] | null | undefined): string | null {
+  return places?.find((p) => p.id === agent.seatId)?.name.trim() || null;
+}
+
+/**
+ * The machines of the picker, in the order of the server: each one that starts
+ * now, and the silent one, where the new agent waits. An editor takes no such
+ * start, and the server refuses another machine that is off.
+ */
+export function silentTargets(places: readonly BlockPlace[] | null | undefined, seatId: string): BlockPlace[] {
+  return (places ?? []).filter((p) => p.starts === "now" || (p.id === seatId && p.starts === "offline"));
+}
+
+/** The choice of the person while it stands, else a machine that starts now, and the silent one last. */
+export function silentTarget(targets: readonly BlockPlace[], seatId: string, chosen?: string | null): BlockPlace | null {
+  return (
+    targets.find((p) => p.id === chosen) ??
+    targets.find((p) => p.starts === "now" && p.id !== seatId) ??
+    targets[0] ??
+    null
+  );
+}
+
+/** "14:05" for today, "27 Dec, 14:05" for another day, or null. */
+export function silentSince(iso: string | null, now: Date = new Date()): string | null {
+  const at = new Date(iso ?? "");
+  if (Number.isNaN(at.getTime())) return null;
+  const clock = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === now.toDateString()) return clock;
+  return `${at.getDate()} ${at.toLocaleDateString("en", { month: "short" })}, ${clock}`;
+}
+
+export const SILENT_COPY = {
+  title: (name: string | null, since: string | null) =>
+    `${name ?? "The machine"} is silent${since ? ` since ${since}` : ""}`,
+  saved: "Your answer is saved, but no agent read it.",
+  again: "Start again",
+  risk: (name: string | null) =>
+    `The agent on ${name ?? "that machine"} may still work. If that machine comes back, its agent stops. Work that it did not push stays there.`,
+  /** The new session holds no answer of its own, so the same press is not there a second time. */
+  once: "If the next machine goes silent too, you cannot start again here. Release the task, then ask an agent again.",
+  waits: (name: string) => `The agent starts when ${name} comes back.`,
+  noMachine: "No machine can start an agent now. Turn one on first.",
+  startFailed: "Could not start the agent. Try again.",
+  cannotStart: "This machine cannot start an agent yet. Pick another one.",
+} as const;
