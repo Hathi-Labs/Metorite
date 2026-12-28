@@ -65,7 +65,7 @@ const NO_ROOTS: readonly ProjectNode[] = [];
 
 // ── The steps ──────────────────────────────────────────────────────────────
 
-function Command({ text, label }: { text: string; label: string }) {
+export function Command({ text, label }: { text: string; label: string }) {
   const copy = useCopy();
   return (
     <div className="flex items-center gap-2">
@@ -80,7 +80,7 @@ function Command({ text, label }: { text: string; label: string }) {
   );
 }
 
-function Step({ id, title, children }: { id: string; title: string; children?: ReactNode }) {
+export function Step({ id, title, children }: { id: string; title: string; children?: ReactNode }) {
   return (
     <li data-testid={`run-agents-step-${id}`} className="marker:text-muted-foreground">
       <div className="flex min-w-0 flex-col gap-1.5">
@@ -91,7 +91,7 @@ function Step({ id, title, children }: { id: string; title: string; children?: R
   );
 }
 
-const Note = ({ children }: { children: ReactNode }) => (
+export const Note = ({ children }: { children: ReactNode }) => (
   <span className="text-xs text-muted-foreground">{children}</span>
 );
 
