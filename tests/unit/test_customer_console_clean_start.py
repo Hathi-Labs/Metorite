@@ -596,10 +596,30 @@ class TestTheStartDate:
         use(db, org, "7", cost="1", who="b@example.test")
         return org
 
-    def test_the_fleet_read(self, client, started):
+    @pytest.fixture()
+    def fleet_row(self, client, monkeypatch):
+        """The row of ONE customer from the fleet route.
+
+        The route sends the 100 customers with the most credits used. A shared
+        test database holds more, and a customer after the act has none.
+        """
+        from customer_console import store
+
+        real = store.usage_by_org
+
+        def _row(slug: str, q: str = "") -> dict:
+            with monkeypatch.context() as m:
+                m.setattr(store, "usage_by_org", lambda c, **k: real(c, **{**k, "slug": slug}))
+                r = client.get(f"/admin/usage/orgs?days=30{q}", headers=AUTH)
+            (row,) = r.json()["rows"]
+            assert row["slug"] == slug
+            return row
+
+        return _row
+
+    def test_the_fleet_read(self, fleet_row, started):
         def row(q=""):
-            r = client.get(f"/admin/usage/orgs?days=30{q}", headers=AUTH).json()["rows"]
-            return next(x for x in r if x["slug"] == started["slug"])
+            return fleet_row(started["slug"], q)
 
         new, old = row(), row("&older=true")
         assert (D(new["credits"]), D(old["credits"])) == (7, 107)
@@ -610,21 +630,29 @@ class TestTheStartDate:
         assert D(new["creditsLast7Days"]) == D(old["creditsLast7Days"]) == 107
 
     def test_a_customer_that_used_ai_this_week_is_not_silent_after_the_act(
-        self, db, client, make
+        self, db, client, make, fleet_row
     ):
         org = make("active", lots=[("grant", "900")])
         use(db, org, "100", ago=timedelta(days=2))
-
-        def row(q=""):
-            r = client.get(f"/admin/usage/orgs?days=30{q}", headers=AUTH).json()["rows"]
-            return next(x for x in r if x["slug"] == org["slug"])
-
-        was = row()
+        was = fleet_row(org["slug"])
         run(client, org)
-        now = row()
+        now = fleet_row(org["slug"])
         assert was["lastSeen"] and now["lastSeen"] == was["lastSeen"]
         assert (was["silent"], now["silent"]) == (False, False)
         assert (now["calls"], D(now["credits"]), D(now["costUsd"])) == (0, 0, 0)
+
+    def test_the_full_list_keeps_a_customer_after_the_act(self, db, client, make):
+        """The page of 100 can leave out a customer with no use. The read may not."""
+        from customer_console import store
+
+        org = make("active", lots=[("grant", "900")])
+        use(db, org, "100", ago=timedelta(days=2))
+        run(client, org)
+        with db.begin() as c:
+            full = store.usage_by_org(c, limit=store.usage_by_org(c)["total"], older=False)
+        (row,) = [r for r in full["rows"] if r["slug"] == org["slug"]]
+        assert (row["calls"], row["credits"]) == (0, 0)
+        assert full["shown"] == full["total"]
 
     def test_no_count_of_the_fleet_read_holds_an_older_row(self, db, client, make):
         """One old row for each count, so a count that loses the cut shows here."""
