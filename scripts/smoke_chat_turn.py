@@ -21,7 +21,8 @@ and gives them to the persist run in its environment:
     SMOKE_TURN_STATE         the count file. Default
                              /var/lib/acb/smoke-chat-turn.json.
 
-T1 has TWO guards, and either one skips the turn:
+T1 has TWO guards, and either one skips the turn. The count guard holds the
+cap. The metering guard can only stop a turn earlier:
 
   * The count guard does not need Redis. The smoke keeps its own count of
     the turns of this UTC month in ``SMOKE_TURN_STATE``. It skips when
@@ -32,13 +33,21 @@ T1 has TWO guards, and either one skips the turn:
     an earlier month, is a count of 0.
   * The metering guard. ``GET /api/observability/cost?days=31`` gives the
     smoke org's daily cost rollup (``acb_common.activity.cost_summary``).
-    The sum of this UTC month is the spend. The rollup is in Redis, and a
-    model with no price writes no cost, so it is a second guard only. An
-    empty rollup is UNKNOWN. A rollup of only zeros with ``totals.calls``
-    0 is UNKNOWN too, when the count says a turn ran this month.
+    The sum of this UTC month is the spend. A known spend at or over the cap
+    skips the turn. An empty rollup is UNKNOWN. A rollup of only zeros with
+    ``totals.calls`` 0 is UNKNOWN too, when the count says a turn ran this
+    month.
 
-A skip is a WARNING line and not a red. The guards write nothing but the
-count file.
+An UNKNOWN spend does not skip the turn (task 6936). It is the NORMAL case:
+the Customer Console meters a routed chat turn, and the gateway then writes
+no cost to the rollup (``acb_llm.routed``). Up to 2026-12-28 an unknown spend
+skipped the turn, so one good turn stopped each later turn of its month. The
+count guard still bounds the turns, because it needs no metering. T1 prints a
+``note`` line that names the case.
+
+A skip is a WARNING line and not a red, and ``run`` returns ``SKIPPED``. No
+caller may print a skip as a pass. The guards write nothing but the count
+file.
 
   T2 the stream. ``POST /api/agent/chat`` runs one turn through the BFF, the
      path of the browser. The stream must end with the ``done`` event, and
@@ -103,6 +112,9 @@ ON_WORDS = frozenset({"1", "true", "on", "yes"})
 EST_USD_DEFAULT = 0.25
 STATE_DEFAULT = "/var/lib/acb/smoke-chat-turn.json"
 HITS_SHOWN = 5           # T4 prints at most this many hit times
+#: ``run`` gives this when T1 skipped the turn. It is not a pass and not a red.
+#: ``deploy/smoke_chat.sh --turn-only`` exits with it.
+SKIPPED = 3
 
 AGENT = "orchestrator"
 #: A tiny fixed prompt. ``list_integrations`` is a core tool of the
@@ -226,9 +238,8 @@ def give_back_turn(path: str, month: str) -> str:
 
     T1 counts a turn BEFORE it runs, so a crash still counts. But a turn whose
     stream open is refused (a 403 of the Console, a 5xx of the BFF) spends
-    nothing. Left in the count, it makes the cap guard read the month's
-    all-zero rollup as "unknown" (verifier F1), and every later turn of the
-    month skips. Under the same lock. Never below zero. Returns a line for
+    nothing. Left in the count, it uses up a part of the cap that no model
+    call spent. Under the same lock. Never below zero. Returns a line for
     the log."""
     with count_lock(path) as held:
         if held:
@@ -275,6 +286,21 @@ def month_spend(status: int, body: object, now: datetime,
     if turns_this_month > 0 and _all_zero(body, days):
         return None
     return spend
+
+
+def why_unknown(status: int, body: object, now: datetime) -> str:
+    """The case of a spend that ``month_spend`` cannot tell. No tenant data."""
+    if status != 200:
+        return f"the cost read gave HTTP {status}"
+    days = body.get("days") if isinstance(body, dict) else None
+    if not isinstance(days, list):
+        return "the cost read gave no list of days"
+    if not days:
+        return "the cost read gave no days, so the gateway refused or failed"
+    if month_spend(status, body, now) is not None:  # only the count made it unknown
+        return ("the cost rollup holds no call after a counted turn. The Console "
+                "meters a routed turn, or Redis lost the rollup")
+    return "the cost read gave a day that does not parse"
 
 
 def _all_zero(body: dict, days: list) -> bool:
@@ -474,15 +500,20 @@ def _claim_turn(base: str, cookie: str, cfg: Config, call: Call,
                     f"at or over the cap of ${cap:.2f}")
         status, body = call(base, cookie, "GET", "/api/observability/cost?days=31")
         spend = month_spend(status, body, at, turns)
-        if spend is None:
-            return f"the metered spend of this month could not be read (HTTP {status})"
-        if spend >= cap:
+        # An unknown spend does not skip (task 6936). The count guard above
+        # already holds the cap, and it needs no metering.
+        if spend is not None and spend >= cap:
             return (f"the smoke org spent ${spend:.2f} this month, at or over the "
                     f"cap of ${cap:.2f}")
         # Before the turn, so a crash in the turn still counts it.
         if not write_count(cfg.state_path, month, turns + 1):
             return f"the count file {cfg.state_path} cannot be written"
-    print(f"ok   T1 turn {turns + 1} this month, metered ${spend:.2f} of ${cap:.2f}")
+    if spend is None:
+        print(f"note T1 the metered spend is not known: {why_unknown(status, body, at)}. "
+              "The count guard holds the cap alone.")
+    metered = "unknown" if spend is None else f"${spend:.2f}"
+    print(f"ok   T1 turn {turns + 1} this month, counted "
+          f"${(turns + 1) * cfg.est_usd:.2f} and metered {metered} of ${cap:.2f}")
     return None
 
 
@@ -491,7 +522,8 @@ def run(base: str, cookie: str, sid: str, cfg: Config, call: Call, *,
         journal: Callable[[float, float], tuple[int, str]] = read_journal,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         nap: Callable[[float], None] = time.sleep) -> int:
-    """Run the turn in session ``sid``. 0 = passed, skipped or off. 1 = red."""
+    """Run the turn in session ``sid``. 0 = passed or off, 1 = red, and
+    ``SKIPPED`` = T1 skipped it."""
     if not cfg.on:
         print("skip T0 turn: SMOKE_CHAT_TURN is off. No model turn ran.")
         return 0
@@ -499,7 +531,7 @@ def run(base: str, cookie: str, sid: str, cfg: Config, call: Call, *,
     skip = _claim_turn(base, cookie, cfg, call, at)
     if skip:
         print(f"WARNING T1 turn skipped: {skip}. No model turn ran.")
-        return 0
+        return SKIPPED
 
     aid = f"smoke-turn-a-{uuid.uuid4().hex[:12]}"
     started = time.time()

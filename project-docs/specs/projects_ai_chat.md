@@ -4107,6 +4107,12 @@ orchestrator, with its tools on, in the smoke session. The module is
 - T1 has two guards, and either one skips the turn. A skip prints a
   `WARNING T1` line, the smoke stays green, and `deploy.yml` shows a
   `Model turn skipped` warning.
+- **A skip is never a pass (task 6936, 2026-12-28).** `--turn-only` prints
+  `SKIP chat turn on`, no PASS line, and exits 3. `flag_flip.sh` then says
+  `SMOKE SKIPPED` and exits 4. The full run keeps exit 0, because the save
+  steps passed, and it prints `NOTE chat ANSWERS were not checked`. The
+  release job says "one real model turn answered" only after an `ok   T3`
+  line. Without that line it shows a `Chat answers not checked` warning.
 - The count guard does not need Redis. The smoke keeps its own count of this
   UTC month's turns in `/var/lib/acb/smoke-chat-turn.json`. It writes the
   count + 1 before the turn, so a crash still counts the turn. It skips when
@@ -4114,10 +4120,15 @@ orchestrator, with its tools on, in the smoke session. The module is
   cap. A corrupt file, a file it cannot write, or a lock that another smoke
   holds skips the turn.
 - The metering guard reads the smoke org's cost rollup of this UTC month
-  through `GET /api/observability/cost`. The rollup is in Redis, and a model
-  with no price writes no cost, so it is a second guard and not the cap. An
-  empty rollup is unknown. Zeros with no calls are also unknown after a
-  counted turn of this month.
+  through `GET /api/observability/cost`. A known spend at the cap skips the
+  turn. An empty rollup is unknown. Zeros with no calls are also unknown
+  after a counted turn of this month.
+- An unknown spend does not skip the turn, because the count guard holds the
+  cap alone. T1 prints a `note T1` line that names the case. An unknown spend
+  is normal after the first turn of a month. The Customer Console meters a
+  routed turn, and the gateway then writes no cost to the rollup
+  (`acb_llm/routed.py`). Until task 6936, one good turn stopped each later
+  turn of its month, and each release and flip still read as passed.
 - T2 needs the `done` event, and T3 needs an assistant row with text. Each
   failure is exit 1, with no PASS line.
 - T4 reads `journalctl -u acb-gateway -o json` from the turn start to now. A
@@ -4132,9 +4143,8 @@ orchestrator, with its tools on, in the smoke session. The module is
 - T4 can be red only with `LOG_FORMAT=json` in the gateway environment.
   The box used the console format on 2026-11-27. Then a Traceback spans
   many journal lines, its line holds no thread id, and T4 only warns.
-- After the first turn, the owner checks that the cost rollup of the smoke
-  org shows `calls > 0`. A model with no price writes no calls. Then each
-  later turn of the month skips with a warning.
+- The count times the estimate is the cap, so set `SMOKE_CHAT_TURN_EST_USD`
+  above the real cost of a turn. The Console holds the real cost.
 - The cap needs about 7 turns a day times `SMOKE_CHAT_TURN_EST_USD` (0.25)
   for a month, which is about 53 USD. A lower cap stops the turn early in
   the month, with a warning on each deploy.

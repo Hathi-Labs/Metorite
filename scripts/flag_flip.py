@@ -54,7 +54,8 @@ after the flip.
 Exit codes: 0 the files and the services hold the value, 2 refused before
 any write, 3 a write failed (the tool puts the files back) or the flip is not
 proved (the files keep the new value, and the output names the rollback), 4
-the smoke failed after a proved flip.
+the smoke failed or checked nothing after a proved flip. The message names
+which one.
 
 Fence: ``tests/unit/test_flag_flip.py``.
 """
@@ -509,6 +510,8 @@ def smoke_on(app: Path) -> bool:
 
 #: The exit code of smoke_chat.sh when a deploy holds the lock.
 SMOKE_BUSY = 75
+#: Its exit code when a spend guard skipped the turn (smoke_chat_turn.SKIPPED).
+SMOKE_SKIPPED = 3
 
 
 def run_smoke(app: Path) -> int:
@@ -784,11 +787,16 @@ def _smoke_after(a: argparse.Namespace, app: Path) -> int:
             print("flag_flip: SMOKE NOT RUN: a deploy holds the lock. Run deploy/smoke_chat.sh --turn-only later.",
                   file=sys.stderr)
             return 4
+        if rc == SMOKE_SKIPPED:
+            print("flag_flip: SMOKE SKIPPED: no model turn ran, so chat answers are NOT checked after this flip. "
+                  "The WARNING T1 line above gives the reason. Send one chat message by hand.",
+                  file=sys.stderr)
+            return 4
         if rc != 0:
             print("flag_flip: SMOKE FAILED after the flip. Read the smoke output, and roll back when the flip caused it.",
                   file=sys.stderr)
             return 4
-        print("flag_flip: the smoke passed.")
+        print("flag_flip: the smoke passed. One real model turn answered.")
     return 0
 
 

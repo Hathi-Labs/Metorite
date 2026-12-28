@@ -169,17 +169,41 @@ def test_a_spend_that_cannot_be_read_is_unknown_and_never_zero(turn, status, bod
 @pytest.mark.parametrize(("spent", "cap"), [(5.0, "5"), (7.5, "5")])
 def test_a_spend_at_or_over_the_cap_skips_the_turn(turn, capsys, spent, cap) -> None:
     fake = Fake(spend=(200, _rollup(("2026-11-02", spent))))
-    assert _run(turn, fake, _on(turn, cap)) == 0
+    assert _run(turn, fake, _on(turn, cap)) == turn.SKIPPED
     out = capsys.readouterr().out
     assert "WARNING T1 turn skipped" in out and "at or over the cap" in out
     assert fake.posted is None, "no model call over the cap"
 
 
-def test_an_unread_spend_skips_the_turn(turn, capsys) -> None:
-    fake = Fake(spend=(200, {"days": [], "totals": {}}))
+@pytest.mark.parametrize(("spend", "why"), [
+    ((200, {"days": [], "totals": {}}), "gave no days"),
+    ((403, {"detail": "no"}), "gave HTTP 403"),
+    ((0, "the box did not answer"), "gave HTTP 0"),
+    ((200, None), "gave no list of days"),
+    ((200, {"days": [{"date": "2026-11-27", "cost": "x"}]}), "does not parse"),
+    ((200, {"days": ["x"]}), "does not parse"),
+])
+def test_an_unknown_spend_runs_the_turn_and_names_the_case(turn, capsys, spend, why) -> None:
+    """Task 6936: the count guard holds the cap, so the metering may be blind."""
+    fake = Fake(spend=spend)
     assert _run(turn, fake, _on(turn)) == 0
-    assert "could not be read" in capsys.readouterr().out
-    assert fake.posted is None
+    out = capsys.readouterr().out
+    assert fake.posted is not None and _state(turn)["turns"] == 1
+    assert "note T1 the metered spend is not known" in out and why in out, out
+    assert "metered unknown of $5.00" in out
+    assert "WARNING T1" not in out, "deploy.yml reads a WARNING T1 as a skipped turn"
+
+
+@pytest.mark.parametrize("spend", [(200, {"days": [], "totals": {}}), (403, None)])
+def test_an_unknown_spend_never_runs_past_the_cap(turn, spend) -> None:
+    """A cap of $1 at $0.25 a turn is 4 turns, and no more, with no metering."""
+    posted = 0
+    for _ in range(10):
+        fake = Fake(spend=spend)
+        rc = _run(turn, fake, _on(turn, "1"))
+        assert rc == (0 if fake.posted else turn.SKIPPED)
+        posted += fake.posted is not None
+    assert posted == 4 and _state(turn)["turns"] == 4
 
 
 # ── 3. The turn ─────────────────────────────────────────────────────────────
@@ -189,7 +213,7 @@ def test_a_good_turn_passes_all_four_checks(turn, capsys) -> None:
     fake = Fake()
     assert _run(turn, fake, _on(turn)) == 0
     out = capsys.readouterr().out
-    for line in ("ok   T1 turn 1 this month, metered $1.25 of $5.00", "ok   T2 stream done (tools: list_integrations)",
+    for line in ("ok   T1 turn 1 this month, counted $0.25 and metered $1.25 of $5.00", "ok   T2 stream done (tools: list_integrations)",
                  "ok   T3 saved answer", "ok   T4 no Traceback"):
         assert line in out, out
     body = fake.posted
@@ -321,7 +345,7 @@ def test_counted_turns_at_the_cap_skip_with_no_spend_read(turn, capsys, turns, e
                                       encoding="utf-8")
     extra = {"SMOKE_CHAT_TURN_EST_USD": est} if est else {}
     fake = Fake()
-    assert _run(turn, fake, _on(turn, "5", **extra)) == 0
+    assert _run(turn, fake, _on(turn, "5", **extra)) == (0 if runs else turn.SKIPPED)
     out = capsys.readouterr().out
     if runs:
         assert fake.posted is not None and _state(turn)["turns"] == turns + 1
@@ -348,7 +372,7 @@ def test_the_month_rolls_over(turn) -> None:
 def test_a_corrupt_count_file_fails_closed(turn, capsys, body) -> None:
     Path(turn._test_state).write_text(body, encoding="utf-8")
     fake = Fake()
-    assert _run(turn, fake, _on(turn)) == 0
+    assert _run(turn, fake, _on(turn)) == turn.SKIPPED
     assert "does not parse" in capsys.readouterr().out
     assert fake.posted is None and fake.calls == []
     assert Path(turn._test_state).read_text(encoding="utf-8") == body, "never repaired by hand"
@@ -357,7 +381,7 @@ def test_a_corrupt_count_file_fails_closed(turn, capsys, body) -> None:
 def test_a_count_dir_that_does_not_exist_skips(turn, tmp_path, capsys) -> None:
     fake = Fake()
     cfg = _on(turn, SMOKE_TURN_STATE=str(tmp_path / "no-such-dir" / "c.json"))
-    assert _run(turn, fake, cfg) == 0
+    assert _run(turn, fake, cfg) == turn.SKIPPED
     assert "cannot be opened" in capsys.readouterr().out
     assert fake.posted is None
 
@@ -365,7 +389,7 @@ def test_a_count_dir_that_does_not_exist_skips(turn, tmp_path, capsys) -> None:
 def test_a_count_that_cannot_be_written_skips(turn, monkeypatch, capsys) -> None:
     monkeypatch.setattr(turn, "write_count", lambda *a: False)
     fake = Fake()
-    assert _run(turn, fake, _on(turn)) == 0
+    assert _run(turn, fake, _on(turn)) == turn.SKIPPED
     assert "cannot be written" in capsys.readouterr().out
     assert fake.posted is None
 
@@ -374,7 +398,7 @@ def test_a_count_held_by_another_smoke_skips(turn, capsys) -> None:
     with open(turn._test_state + ".lock", "a", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         fake = Fake()
-        assert _run(turn, fake, _on(turn)) == 0
+        assert _run(turn, fake, _on(turn)) == turn.SKIPPED
     assert "another smoke holds the turn count" in capsys.readouterr().out
     assert fake.posted is None
 
@@ -386,14 +410,17 @@ def test_the_write_is_atomic_and_leaves_no_temp_file(turn) -> None:
     assert turn.read_count(turn._test_state, "2026-11") == 7
 
 
-def test_a_redis_rollup_of_zeros_is_unknown_after_a_counted_turn(turn, capsys) -> None:
-    """Verifier F1: a failed Redis read or a flush gives 31 days of 0.0."""
+def test_a_rollup_of_zeros_after_a_counted_turn_does_not_stop_the_month(turn, capsys) -> None:
+    """Task 6936: the Console meters a routed turn, so the rollup stays at zero
+    after a good turn. That is unknown (verifier F1), and it is no skip."""
     Path(turn._test_state).write_text(json.dumps({"month": "2026-11", "turns": 2}),
                                       encoding="utf-8")
     fake = Fake(spend=(200, ZERO_ROLLUP))
+    assert turn.month_spend(200, ZERO_ROLLUP, NOW, turns_this_month=2) is None
     assert _run(turn, fake, _on(turn)) == 0
-    assert "metered spend of this month could not be read" in capsys.readouterr().out
-    assert fake.posted is None and _state(turn)["turns"] == 2
+    out = capsys.readouterr().out
+    assert "holds no call after a counted turn" in out and "WARNING T1" not in out
+    assert fake.posted is not None and _state(turn)["turns"] == 3
 
 
 def test_a_redis_rollup_of_zeros_is_zero_before_the_first_turn(turn) -> None:
@@ -541,6 +568,27 @@ def test_turn_only_skips_the_save_steps(persist, monkeypatch, capsys) -> None:
     assert "2 save one row" not in out and "swept" not in out
     sid = persist.turn_runs[0][2]
     assert ("DELETE", f"/api/chat/sessions/{sid}") in persist.calls
+
+
+def test_a_skipped_turn_alone_is_no_pass(persist, monkeypatch, capsys) -> None:
+    """Task 6936: a flip said "the smoke passed" when no turn ran."""
+    monkeypatch.setenv("SMOKE_CHAT_TURN", "1")
+    monkeypatch.setenv("SMOKE_CHAT_TURN_CAP_USD", "5")
+    monkeypatch.setenv("SMOKE_TURN_ONLY", "1")
+    persist.with_turn(3)
+    assert persist.main() == 3
+    out = capsys.readouterr().out
+    assert "PASS" not in out and "SKIP chat turn on" in out
+    assert "NOTE chat ANSWERS were not checked" in out and "ok   4 delete session" in out
+
+
+def test_a_skipped_turn_keeps_the_save_pass_and_says_so(persist, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("SMOKE_CHAT_TURN", "1")
+    monkeypatch.setenv("SMOKE_CHAT_TURN_CAP_USD", "5")
+    persist.with_turn(3)
+    assert persist.main() == 0
+    out = capsys.readouterr().out
+    assert out.index("NOTE chat ANSWERS were not checked") < out.index("PASS chat persistence")
 
 
 def test_turn_only_with_the_switch_off_writes_nothing(persist, monkeypatch, capsys) -> None:
