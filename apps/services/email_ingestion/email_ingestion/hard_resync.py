@@ -51,24 +51,26 @@ PROBE_MAILS = 10
 EDGE = timedelta(days=1)
 
 GONE = "Account not found"
-PAUSED = "Sync is off for this mailbox. Nothing was deleted. Turn sync on, then try again."
+# Each text speaks for its own request. An earlier act can have deleted after
+# its browser lost the answer, so none says that nothing was deleted.
+PAUSED = "Sync is off for this mailbox. This request deleted nothing. Turn sync on, then try again."
 STILL_IMPORTS = (
-    "The mail of this mailbox is still coming in. Nothing was deleted. "
+    "The mail of this mailbox is still coming in. This request deleted nothing. "
     "Try again when the import ends.")
 FULL = (
     "This mailbox is at its storage limit, so the mail could not come back. "
-    "Nothing was deleted. Remove older mail first.")
+    "This request deleted nothing. Remove older mail first.")
 LONG_PAUSE = (
-    "This mailbox did not sync for a long time. Nothing was deleted. "
+    "This mailbox did not sync for a long time. This request deleted nothing. "
     "Sync the new mail first, then try again.")
-BUSY = "A sync of this mailbox runs now. Nothing was deleted. Try again in a minute."
+BUSY = "A sync of this mailbox runs now. This request deleted nothing. Try again in a minute."
 NO_SIGN_IN = (
-    "The sign-in to this mailbox failed. Nothing was deleted. "
+    "The sign-in to this mailbox failed. This request deleted nothing. "
     "Connect the mailbox again, then try again.")
 NO_ANSWER = (
-    "The mail provider did not give the mail. Nothing was deleted. Try again later.")
+    "The mail provider did not give the mail. This request deleted nothing. Try again later.")
 NO_MAIL = (
-    "The mail provider shows no mail to read again. Nothing was deleted.")
+    "The mail provider shows no mail to read again. This request deleted nothing.")
 
 
 class HardResyncRefused(Exception):
@@ -87,7 +89,7 @@ class Plan(NamedTuple):
     reaches: bool
 
 
-_ROW = """SELECT id, provider, credentials_encrypted, sync_enabled, shared_since,
+_ROW = """SELECT id, email_address, provider, credentials_encrypted, sync_enabled, shared_since,
               initial_sync_done, import_phase, import_since, window_chosen_at,
               created_at, last_synced_at, history_before, stored_bytes
        FROM email_accounts
@@ -186,6 +188,7 @@ def confirm_lines(row: Any, now: datetime | None = None) -> list[str]:
     since = plan_of(row, now).floor
     day = f"{since.day} {since:%B %Y}"
     lines = [
+        f"Mailbox: {row.email_address}",
         f"This deletes the stored mail of this mailbox since {day}, and reads it "
         "again from the mail provider. The newest mail comes first. It can take hours.",
     ]
@@ -195,6 +198,12 @@ def confirm_lines(row: Any, now: datetime | None = None) -> list[str]:
         "Your drafts, your scheduled mail and older mail stay."
         + (" Only the Inbox and Sent are read again, so the mail of each other folder stays."
            if row.provider == "imap" else ""),
+    ]
+    if row.provider == "imap":
+        # Its row says Inbox, and the read of the Inbox no longer gives it.
+        lines.append("Mail that you moved out of the Inbox or Sent in another mail app "
+                     "also goes, and it does not come back here.")
+    lines += [
         "Some things do not come back: snoozes, labels that exist only in this app, "
         "links from a task or a chat to this mail, and mail that is no longer at "
         "the provider.",

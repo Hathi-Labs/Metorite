@@ -295,6 +295,12 @@ def _recording_request(g: Gateway) -> Any:
     return fake_request
 
 
+async def _not_held() -> bool:
+    """The Hard resync acts only in the main chat, before it reads any email.
+    ``test_email_p2b_writes.py`` holds that rule. This file tests its card."""
+    return False
+
+
 @pytest.fixture()
 def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     g = Gateway()
@@ -312,6 +318,7 @@ def gw(monkeypatch: pytest.MonkeyPatch) -> Gateway:
     monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", card)
     monkeypatch.setattr("acb_skills.ask_tools.confirmation_channel_open",
                         lambda: g.channel)
+    monkeypatch.setattr(agents, "_older_mail_held", _not_held)
     return g
 
 
@@ -439,6 +446,7 @@ async def test_a_headless_caller_writes_nothing(
 
     monkeypatch.undo()
     monkeypatch.setattr(agents, "_request", _recording_request(gw))
+    monkeypatch.setattr(agents, "_older_mail_held", _not_held)
     if refused:
         with ask_tools.refuse_cards():
             out = await getattr(agents, tool)(**WRITE_CASES[tool])

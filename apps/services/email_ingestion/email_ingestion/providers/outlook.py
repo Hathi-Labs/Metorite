@@ -2281,12 +2281,19 @@ class OutlookProvider(BaseEmailProvider):
         403 or a 404 of ``childFolders`` stays a skip."""
         try:
             folders = await self.list_folders()
-        except Exception:
+        except Exception as exc:
             if strict:
+                # The status only: an error text can hold a name.
+                logger.warning(
+                    "outlook.import_folder_list_failed status=%s",
+                    getattr(getattr(exc, "response", None), "status_code", None)
+                    or type(exc).__name__)
                 raise
             return [], False
-        if strict and any(code not in _ABSENT_STATUSES
-                          for code in self._folder_list_failures):
+        failed = [c for c in self._folder_list_failures if c not in _ABSENT_STATUSES]
+        if strict and failed:
+            logger.warning("outlook.import_folder_list_failed status=%s",
+                           ",".join(str(c) for c in sorted(set(failed))))
             raise RuntimeError("a part of the Outlook folder list did not answer")
         system = [canonical_folder(f.name) for f in folders if f.type == "system"]
         self._folders_not_read = {n for n in system if system.count(n) > 1}

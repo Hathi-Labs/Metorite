@@ -33,15 +33,18 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
   const [resyncMsg, setResyncMsg] = useState<string | null>(null);
   // The mailbox that the Hard resync dialog asks about (EM-T6h).
   const [hardFor, setHardFor] = useState<string | null>(null);
-  const hardStarted = () => {
-    setHardFor(null);
-    setResyncMsg("Hard resync started. Your mail comes in again, newest first.");
+  const readAgain = () => {
     // The open mail has a new id when it comes back.
     store.selectEmail(null);
     store.clearEmailSelection();
     void store.refreshAccounts();
     void store.fetchFolders(selectedAccountId ?? undefined);
     void store.fetchEmails();
+  };
+  const hardStarted = () => {
+    setHardFor(null);
+    setResyncMsg("Hard resync started. Your mail comes in again, newest first.");
+    readAgain();
   };
   const doResync = async () => {
     if (!selectedAccountId || resyncing) return;
@@ -159,7 +162,7 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
           </>
         )}
       </div>
-      <HardResyncDialog accountId={hardFor} onStarted={hardStarted} onClose={() => setHardFor(null)} />
+      <HardResyncDialog accountId={hardFor} onStarted={hardStarted} onUnclear={readAgain} onClose={() => setHardFor(null)} />
     </div>
   );
 }

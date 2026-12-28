@@ -1546,7 +1546,8 @@ async def update_account(
 # 5. A load from the chat reads at most 3 pages (300 mails) for each card.
 #
 # The two writes act only in a pack call of the main chat whose session reads
-# clear (:func:`_older_mail_held`). The chat of the Email app, a run of the
+# clear (:func:`_older_mail_held`). The Hard resync obeys the same rule, and
+# refuses a shared mailbox too (EM-T6h). The chat of the Email app, a run of the
 # email agent itself, never removes or loads.
 #
 # The email tools are not in ``egress.HELD_WRITE_OWNERS``, so a chat that read
@@ -13343,20 +13344,57 @@ async def digest(account_id: str, period: str = "day", send: bool = False) -> st
 
 # ── Account sync ─────────────────────────────────────────────────────────────
 
+_RESYNC_SHARED = (
+    "Nothing changed. {box} is a shared mailbox, and the chat does not run a Hard "
+    "resync of a shared mailbox. A member with the right to manage it uses "
+    "\"Hard resync\" in the mailbox menu of the Email app.")
+#: The gateway goes on after a lost answer, so the delete can still land. The
+#: menu of the Email app says the same.
+_RESYNC_LATE = (
+    "The Hard resync of {box} gave no clear answer. It can still run. Look at the "
+    "mailbox before you try again.")
+
+
 async def _hard_resync(account_id: str) -> str:
-    """The Hard resync, after ONE card (WS-17 EM-T6h). The words of the card
-    and of a refusal come from the gateway, as in the Email app. A mailbox
-    that cannot have one now gets its reason and no card."""
-    plan = await _get(f"/email/accounts/{account_id}/hard-resync")
+    """The Hard resync, after ONE card (WS-17 EM-T6h). It obeys the stricter
+    rule of its two siblings, the removal and the load of older mail:
+
+    1. A held run refuses before any read (:func:`_older_mail_held`).
+    2. The mailbox must be in the member's own list, and not shared.
+    3. The words of the card and of a refusal come from the gateway, as in the
+       Email app. A mailbox that cannot have one now gets no card.
+    4. The act runs once. An answer that is lost never says "nothing ran"."""
+    if await _older_mail_held():
+        return _in_words_of_mark(_OLDER_HELD).format(
+            act="run a Hard resync",
+            where='Use "Hard resync" in the mailbox menu of the Email app.')
+    row, refusal = await _own_mailbox_row(account_id, "sync_account")
+    if row is None:
+        return refusal
+    box, label = str(row["id"]), _mailbox_text(row)
+    if _mailbox_is_shared(row):
+        return _RESYNC_SHARED.format(box=label)
+    plan = await _get(f"/email/accounts/{box}/hard-resync")
     if not plan.get("allowed"):
-        return str(plan.get("reason") or "Nothing was deleted. Try again later.")
+        why = plan.get("reason") or "This request deleted nothing. Try again later."
+        return f"No Hard resync of {label}. {why}"
     refusal = await _card_refusal(
-        "Hard resync this mailbox?", "\n\n".join(plan.get("lines") or []),
+        f"Hard resync {label}?", "\n\n".join(plan.get("lines") or []),
         "Nothing was deleted.")
     if refusal:
         return refusal
-    await _post(f"/email/accounts/{account_id}/resync?purge=true", {})
-    return "Hard resync started. The mail comes in again, newest first."
+    try:
+        await _request("POST", f"/email/accounts/{box}/resync?purge=true",
+                       timeout=_REMOVAL_TIMEOUT_S, json={})
+    except httpx.TransportError:  # a timeout is one
+        return _RESYNC_LATE.format(box=label)
+    except GatewayError as exc:
+        if exc.status >= 500:
+            return _RESYNC_LATE.format(box=label)
+        if not exc.detail:
+            raise
+        return f"No Hard resync of {label}. {exc.detail}"
+    return f"Hard resync of {label} started. The mail comes in again, newest first."
 
 
 @_annotate_risk(destructive=True, open_world=False)
@@ -13366,13 +13404,13 @@ async def sync_account(
 ) -> str:
     """Sync the account with the provider now, incrementally. ``full=true``
     re-syncs all and deletes nothing first. ``purge=true`` (Hard resync)
-    deletes the stored mail and reads it again, after a card.
+    deletes the stored mail and reads it again.
 
     ``load_older=true`` reads the NEWEST mail of one ``folder`` (default
     "inbox") again: ``pages`` 1 to 3 of 100, 180 days back at most. It reaches
     nothing older: for that, use "Load older messages from server" in the
-    Email app. It shows a card, goes alone, and acts only in the main chat,
-    before it reads any email."""
+    Email app. Each of these two shows a card, goes alone, and acts only in
+    the main chat, before it reads any email."""
     if load_older:
         if full or purge:
             return "Nothing changed. A load of older mail is its own call. Ask for it alone."

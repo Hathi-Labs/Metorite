@@ -413,7 +413,7 @@ async def test_each_stream_takes_the_window_and_a_resume_point() -> None:
     assert len(got) == 21 - 9
 
 
-async def test_a_folder_list_that_fails_fails_the_import() -> None:
+async def test_a_folder_list_that_fails_fails_the_import(caplog) -> None:
     """EM-T6h (task 6919). Else the import ends as done with no mail of the
     member's own folders."""
     graph = _FakeGraph(_interleaved(T0, 2, _THREE))
@@ -421,9 +421,14 @@ async def test_a_folder_list_that_fails_fails_the_import() -> None:
     p._folder_list_failures = [503]
     with pytest.raises(RuntimeError, match="folder list"):
         await _collect(p.import_batches(since=FLOOR))
-    p.list_folders.side_effect = ConnectionError("dropped")
+    p.list_folders.side_effect = ConnectionError("dropped by kim@contoso.test")
     with pytest.raises(ConnectionError):
         await _collect(p.import_batches(since=FLOOR))
+    # The log gives the status, and no name of a folder or of a mailbox.
+    said = [r.getMessage() for r in caplog.records
+            if "import_folder_list_failed" in r.getMessage()]
+    assert said == ["outlook.import_folder_list_failed status=503",
+                    "outlook.import_folder_list_failed status=ConnectionError"]
     assert graph.pages == [] and p.import_folders == frozenset()
 
 

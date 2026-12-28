@@ -15,6 +15,7 @@ import {
   AI_SLOW_TIMEOUT_MS,
   DEFAULT_POST_TIMEOUT_MS,
   FILE_SEND_POST_PATHS,
+  isResync,
   isStorageRemoval,
   postTimeoutMs,
 } from "./postTimeout";
@@ -47,6 +48,17 @@ describe("email-storage-proxy-budget (A12)", () => {
       ["accounts"],
     ]) {
       expect(isStorageRemoval(path), path.join("/")).toBe(false);
+      expect(postTimeoutMs(path), path.join("/")).toBe(30_000);
+    }
+  });
+
+  // WS-17 EM-T6h: a Hard resync signs in and reads the first mail before it
+  // deletes. At 30 s the proxy answered 502 while the gateway still ran it.
+  it("gives the resync of one mailbox 120,000 ms", () => {
+    expect(postTimeoutMs(["accounts", ID, "resync"])).toBe(120_000);
+    for (const path of [["accounts", "", "resync"], ["accounts", "resync"], ["messages", ID, "resync"],
+      ["accounts", ID, "resync", "x"], ["accounts", ID, "hard-resync"]]) {
+      expect(isResync(path), path.join("/")).toBe(false);
       expect(postTimeoutMs(path), path.join("/")).toBe(30_000);
     }
   });
@@ -108,6 +120,10 @@ describe("the real POST handler hands that budget to the gateway call", () => {
 
   it("120,000 ms for the removal", async () => {
     expect(await postThrough(["accounts", ID, "storage", "remove-older"])).toContain(120_000);
+  });
+
+  it("120,000 ms for a resync", async () => {
+    expect(await postThrough(["accounts", ID, "resync"])).toContain(120_000);
   });
 
   it("30,000 ms for another POST of the same mailbox", async () => {

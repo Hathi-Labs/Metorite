@@ -126,7 +126,8 @@ OWNER_FILES: dict[str, str] = {
 #: a time limit (``_PLAIN_CARD_TIMEOUT_S``). A timeout gives None or nothing,
 #: as a fault does, so the entry stays as it was.
 #: Task 6919 (2026-12-27) turned Hard resync off in ``sync_account``, and
-#: EM-T6h brought it back after a card. It answers fixed words, or the reason of
+#: EM-T6h brought it back after a card. It answers fixed words with the name of
+#: the member's own mailbox, as the removal does, or the reason of
 #: the gateway, which is one of the fixed texts of ``hard_resync``. The card
 #: takes the lines of ``hard_resync.confirm_lines``, which hold a date and no
 #: word of a mail. So it stays ``False``.
@@ -161,7 +162,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "fe91633ade4e4a96d42633815ae87e5f84e892f0d98cdc2efad7421ec0d18feb",
         (EA, "sync_account"):
-            "3b94ac94d29d935cf7fb926c89ffd58b911f0fd6dab757a4ad6064d915bca5c9",
+            "f9b985bfe465a42d8bbc34a6b04d693fb21dc6995772dbf136195ee7040ca163",
         (EA, "update_account"):
             "419494644b75333a633bc39ca553fc0392e0e84a4ad406308453c87d1dc0ff8b",
         (EA, "update_assistant_settings"):
@@ -195,7 +196,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "18446de1f26c67b725464ab6daed9a255d4a66483878dbaf4a347a2565128d9c",
         (EA, "sync_account"):
-            "1d50a8079c4169c1c545bd9b404c9d8d76ee0f958411cf96083c5f92d7c0c9d6",
+            "00e7183687fcd38db2a40092e2b2e0f3eb4313395fe9e1b1e6fd5652d22db42f",
         (EA, "update_account"):
             "268702745e6d8a22292a70c55c851ab2afcafeafb96ab0cc839be106afea2df7",
         (EA, "update_assistant_settings"):

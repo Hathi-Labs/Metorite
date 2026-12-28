@@ -5339,7 +5339,9 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - It is no draft. So a scheduled mail still goes out.
     - It has a date.
   - **E. The marks.** `history_before` takes the later of its value, the last good sync, and "now less `max_days`". Each deleted mail is older than that point, so it comes back as history (D-EM-74). It starts no rule, webhook, notice or auto-lead. A mail of the last hour stays in place, with its marks. New mail of a pause still runs the rules, and mail older than the window does not (D-EM-86).
-  - **F. What a member loses.** Snoozes, labels that only Metorite holds, and a mail that is no longer at the provider. A mail comes back with a new row id, so a link from a task or a chat to it no longer opens. Insights reads the mail again with AI credits, below half of the daily calls. The confirm and the chat card name all of them. Both take their words from `hard_resync.confirm_lines`.
+  - **F. What a member loses.** Snoozes, labels that only Metorite holds, and a mail that is no longer at the provider. A mail comes back with a new row id, so a link from a task or a chat to it no longer opens. Insights reads the mail again with AI credits, below half of the daily calls. The confirm and the chat card name all of them. Both take their words from `hard_resync.confirm_lines`. The first line names the mailbox. For IMAP, the confirm also names a mail that the member moved out of the Inbox or Sent in another mail app. Its row says Inbox, so it goes. The read sees the Inbox and Sent only, so it does not come back.
+  - **F2. The chat.** The card and each answer name the mailbox. The chat obeys the stricter rule of its two siblings, the removal and the load of older mail (decision of the coordinator, 2026-12-28). It acts only in the main chat, before that chat reads any email. It refuses a shared mailbox. Each refusal points to the mailbox menu of the Email app.
+  - **F3. A slow act.** The proxy and the chat wait 120 s. After a 5xx or a lost answer, the act can still run. So both say "It can still run. Look at the mailbox before you try again.", and the page reads the accounts and the list again. A refusal says "This request deleted nothing.", because an earlier act can have deleted.
   - **G. The import does not end with a folder missing.** A failed folder list of Outlook now fails the import, and the next cycle goes on. Before, the import read the system folders only and wrote `done`. A Sent folder of IMAP that answers `[UNAVAILABLE]` or `[INUSE]` fails it too.
   - **A crash.** Before the commit, nothing changed. After it, the row says `initial_sync_done = false`, and the loop goes on from the point that it reached, also after a restart or a long lost sign-in.
   - **Named limits.**
@@ -5347,6 +5349,7 @@ node ../../.claude/hooks/ste-lint.mjs --staged
     - A folder that refuses with 403 or 404 after the delete stays out of the read. Its mail is at the provider only.
     - The first share of a read has no cap for Outlook and IMAP, so new mail waits for it.
     - The storage limit can stop the read. The phase `limit` says so, and the read goes on when room comes back.
+    - The new cursor of Gmail starts at the act. It does not replay the changes since the last sync to mail that stays. So a draft that a member deleted in Gmail in that time can stay.
     - A removal of older mail after a Hard resync can stop the fill of older file texts (`history_cut_sql`).
     - An IMAP server can build a folder again, with new UIDs. Before the act, only the mail that stays can get a second row. Between two shares, the mail since the last good sync can come in twice (task 6952). No mail is lost.
   - **Non-goals.** No change to the plain Resync. No repair of a mailbox that an old Hard resync emptied.

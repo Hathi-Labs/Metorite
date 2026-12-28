@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { hardResyncWords } from "../components/HardResyncDialog";
+import { hardResyncFailure, hardResyncWords } from "../components/HardResyncDialog";
 import { getHardResyncPlan, hardResyncAccount } from "./api";
 
 const LINES = ["This deletes the stored mail since 27 June 2026.", "Your drafts stay."];
@@ -27,6 +27,34 @@ describe("the words of the confirm", () => {
     const words = hardResyncWords(plan, failure);
     expect(words.canConfirm).toBe(false);
     expect(words.body).not.toBe("");
+  });
+});
+
+// The gateway goes on after the browser lost the answer, so the act can still
+// delete. The words then never say that nothing ran.
+describe("an act with no clear answer", () => {
+  const LATE = "It can still run. Look at the mailbox before you try again.";
+  afterEach(() => vi.unstubAllGlobals());
+  it.each([
+    ["a 502 of the proxy", async () => new Response(JSON.stringify({ error: "TimeoutError" }), { status: 502 }), LATE, true],
+    ["a 500 with words", async () => new Response(JSON.stringify({ detail: "Oops" }), { status: 500 }), LATE, true],
+    ["a lost connection", async () => { throw new TypeError("Failed to fetch"); }, LATE, true],
+    ["a refusal", async () => new Response(JSON.stringify({ detail: "Sync is off." }), { status: 409 }), "Sync is off.", false],
+  ])("%s", async (_case, answer, message, unclear) => {
+    vi.stubGlobal("fetch", answer);
+    const failed = await hardResyncAccount("a1").then(() => null, (e: unknown) => hardResyncFailure(e));
+    expect(failed).toEqual({ message, unclear });
+  });
+  it("turns the button off, so the member does not send it again", () => {
+    const words = hardResyncWords({ allowed: true, reason: null, lines: LINES }, LATE, true);
+    expect(words.canConfirm).toBe(false);
+    expect(words.body).not.toContain(LINES[0]);
+  });
+  it("the page then reads the mailbox and the list again", () => {
+    const read = (f: string) => readFileSync(join(__dirname, "..", "components", f), { encoding: "utf-8" });
+    expect(read("HardResyncDialog.tsx")).toContain("if (failed.unclear) onUnclear();");
+    expect(read("MailboxActions.tsx")).toContain("onUnclear={readAgain}");
+    expect(read("MailboxActions.tsx")).toMatch(/const readAgain = \(\) => \{[^}]*refreshAccounts\(\)[^}]*fetchEmails\(\)/);
   });
 });
 

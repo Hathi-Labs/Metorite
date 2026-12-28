@@ -349,42 +349,38 @@ async def test_a_hard_resync_runs_only_after_its_card(
     calls, monkeypatch, full, answer,
 ) -> None:
     """EM-T6h (task 6919): the card shows the words of the gateway, and a
-    declined card sends nothing."""
+    declined card sends nothing. ``test_email_p2b_writes.py`` holds the runs
+    that refuse and the name of the mailbox."""
     cards: list[dict] = []
+    sent: list[str] = []
+    fake_get = agents._get
+
+    async def _not_held():
+        return False
+
+    async def _request(method, path, **kw):
+        sent.append(f"{method} {path}")
 
     async def _card(**kw):
         cards.append(kw)
         return answer
 
     async def _plan(path, params=None):
+        if path == "/email/accounts":
+            return await fake_get(path, params)
         assert path == "/email/accounts/acc/hard-resync"
         return {"allowed": True, "reason": None, "lines": _LINES}
     monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", _card)
     monkeypatch.setattr(agents, "_get", _plan)
-    before = list(calls["post"])
+    monkeypatch.setattr(agents, "_older_mail_held", _not_held)
+    monkeypatch.setattr(agents, "_request", _request)
     out = await agents.sync_account("acc", full=full, purge=True)
     assert len(cards) == 1 and all(line in cards[0]["detail"] for line in _LINES)
-    sent = [c[0] for c in calls["post"][len(before):]]
     if answer:
-        assert sent == ["/email/accounts/acc/resync?purge=true"]
-        assert out.startswith("Hard resync started.")
+        assert sent == ["POST /email/accounts/acc/resync?purge=true"]
+        assert out.startswith("Hard resync of me@x.com started.")
     else:
         assert sent == [] and "Nothing was deleted" in out
-
-
-async def test_a_refused_hard_resync_shows_its_reason_and_no_card(
-    calls, monkeypatch,
-) -> None:
-    async def _card(**kw):
-        raise AssertionError("a card for an act that cannot run")
-
-    async def _plan(path, params=None):
-        return {"allowed": False, "reason": "Sync is off.", "lines": _LINES}
-    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", _card)
-    monkeypatch.setattr(agents, "_get", _plan)
-    before = list(calls["post"])
-    assert await agents.sync_account("acc", purge=True) == "Sync is off."
-    assert calls["post"] == before
 
 
 # ── save_knowledge ───────────────────────────────────────────────────────────

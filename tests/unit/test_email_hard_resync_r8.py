@@ -679,11 +679,29 @@ async def test_the_confirm_says_what_goes_and_what_stays(
         assert seen.allowed and seen.reason is None
         for words in (f"since {start.day} {start:%B %Y}", "hours", "drafts",
                       "scheduled mail", "snoozes", "labels", "AI credits",
-                      "Only the Inbox and Sent"):
+                      "Only the Inbox and Sent",
+                      "Mail that you moved out of the Inbox or Sent in another mail "
+                      "app also goes, and it does not come back here."):
             assert words in said, words
         assert "each person" not in said
+        assert seen.lines[0] == f"Mailbox: {m.owner}"
+        for provider in ("gmail", "microsoft"):
+            _set(m, provider=provider)
+            async with _as_member(m):
+                seen = await sync_mod.hard_resync_preview(m.aid, user=m.me)
+            assert "moved out" not in " ".join(seen.lines)
     finally:
         _drop(m)
+
+
+def test_no_refusal_speaks_for_an_earlier_act() -> None:
+    """A slow act can delete after its request ended. The next request then
+    meets a refusal, so the refusal speaks for itself only."""
+    for name in ("PAUSED", "STILL_IMPORTS", "FULL", "LONG_PAUSE", "BUSY", "NO_SIGN_IN",
+                 "NO_ANSWER", "NO_MAIL"):
+        said = getattr(hard_resync, name)
+        assert "This request deleted nothing." in said, name
+        assert "Nothing was deleted" not in said, name
 
 
 # ── 6. The marks, the runs that wait, and the meter ─────────────────────────
