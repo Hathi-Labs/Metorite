@@ -766,6 +766,12 @@ export function SettingsTab({
         <WritingStyleDialog
           settings={s}
           accountId={accountId}
+          onStored={(writing_style) => setSettings((now) =>
+            now?.account_id === s.account_id ? { ...now, writing_style } : now)}
+          onUnconfirmed={async () => {
+            const held = await getAssistantSettings(s.account_id).catch(() => null);
+            if (held) setSettings((now) => withSettings(now, held, ["writing_style"]));
+          }}
           onSave={(patch, opened) => {
             persist(patch, false, opened);
             setDialog(null);
@@ -886,23 +892,36 @@ function EditBtn({
 function WritingStyleDialog({
   settings,
   accountId,
+  onStored,
+  onUnconfirmed,
   onSave,
   onClose,
 }: {
   settings: AssistantSettings;
   accountId: string;
+  /** "Generate" stored this style on the server, with no Save. */
+  onStored: (writingStyle: string) => void;
+  /** "Generate" gave no clear answer, so the server may hold a new style. */
+  onUnconfirmed: () => void;
   onSave: (patch: Partial<AssistantSettings>, opened: AssistantSettings) => void;
   onClose: () => void;
 }) {
-  const [opened] = useState(settings);
+  // What the server holds, as far as this dialog knows.
+  const [opened, setOpened] = useState(settings);
   const [draft, setDraft] = useState(settings);
+  const [lost, setLost] = useState(false);
+  const save = () => {
+    const patch = changedSettings(opened, draft);
+    // The server may hold another style, so a save always names this one.
+    onSave(lost ? { ...patch, writing_style: draft.writing_style } : patch, opened);
+  };
   return (
     <Modal
       title="Writing style"
       description="Define your tone and style — used to draft replies in your voice."
       onClose={onClose}
       footer={
-        <Button layout="flex items-center" onClick={() => onSave(changedSettings(opened, draft), opened)} className="ml-auto">
+        <Button layout="flex items-center" onClick={save} className="ml-auto">
           <Icon name="Check" size={13} /> Save
         </Button>
       }
@@ -916,7 +935,15 @@ function WritingStyleDialog({
       />
       <WritingStyleGenerator
         accountId={accountId}
-        onGenerated={(ws) => setDraft({ ...draft, writing_style: ws })}
+        onGenerated={(writing_style) => {
+          setOpened((o) => ({ ...o, writing_style }));
+          setDraft((d) => ({ ...d, writing_style }));
+          onStored(writing_style);
+        }}
+        onLost={() => {
+          setLost(true);
+          onUnconfirmed();
+        }}
       />
     </Modal>
   );
@@ -1221,9 +1248,12 @@ function FollowUpDialog({
 function WritingStyleGenerator({
   accountId,
   onGenerated,
+  onLost,
 }: {
   accountId: string;
   onGenerated: (style: string) => void;
+  /** The answer had no status or was a 5xx. */
+  onLost: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -1235,6 +1265,7 @@ function WritingStyleGenerator({
       const res = await generateWritingStyle(accountId);
       onGenerated(res.writing_style);
     } catch (e) {
+      if (saveUnconfirmed(e)) onLost();
       setErr((e as Error).message || "Could not analyze your sent mail.");
     } finally {
       setBusy(false);

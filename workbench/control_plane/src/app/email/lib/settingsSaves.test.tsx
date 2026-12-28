@@ -37,6 +37,8 @@ interface Put {
 const server = vi.hoisted(() => ({
   store: {} as Record<string, Record<string, unknown>>,
   puts: [] as unknown[],
+  // The answer of "Generate from my sent mail" is lost after the write.
+  generateLost: false,
 }));
 
 vi.mock("./api", () => {
@@ -65,6 +67,12 @@ vi.mock("./api", () => {
     getAssistantSettings: vi.fn(read),
     saveAssistantSettings: vi.fn(save),
     getVoiceProfile: async () => null,
+    // The route stores the style at once.
+    generateWritingStyle: async (id: string) => {
+      server.store[id].writing_style = "Generated.";
+      if (server.generateLost) throw Object.assign(new Error("Failed to fetch"), {});
+      return { writing_style: "Generated." };
+    },
     getAlwaysCopy: async () => ({ rules: [], version: "1" }),
     listColdSenders: async () => [],
     listRules: async () => [{ name: "Newsletter" }],
@@ -131,6 +139,7 @@ const THREE = ["Auto draft replies", "Multi-rule execution", "Sensitive data pro
 beforeEach(async () => {
   server.store = { [A]: { ...stored(A) }, [B]: { ...stored(B) } };
   server.puts = [];
+  server.generateLost = false;
   box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
@@ -303,6 +312,75 @@ describe("the other saves of the tab", () => {
     await answer(puts()[0]);
     await press(toggle(THREE[0]));
     expect(puts()[1].body.auto_run_choice).toBeUndefined();
+  });
+});
+
+describe("a form that stays open", () => {
+  const openStyle = () => press(card("Writing style").querySelector("button")!);
+  const generate = async () => {
+    await press(all("button").find((b) => b.textContent.includes("Generate from my sent mail"))!);
+    await settle();
+  };
+  const type = (words: string) => act(async () => { all("textarea")[0].enter(words); });
+
+  it("saves the old text over a generated style", async () => {
+    await openStyle();
+    await generate();
+    await type("");
+    await press(button("Save"));
+    expect(puts()[0].body.changed).toEqual(["writing_style"]);
+    await answer(puts()[0]);
+    expect(server.store[A].writing_style).toBe("");
+  });
+
+  it("shows a generated style on the card after a close with no save", async () => {
+    await openStyle();
+    await generate();
+    await press(all("button").find((b) => b.textContent === "")!);
+    expect(card("Writing style").textContent).toContain("Generated.");
+  });
+
+  it("names the style after a generate whose answer is lost", async () => {
+    server.generateLost = true;
+    await openStyle();
+    await generate();
+    await press(button("Save"));
+    expect(puts()[0].body.changed).toEqual(["writing_style"]);
+  });
+
+  it("shows the server's style after a lost answer", async () => {
+    server.generateLost = true;
+    await openStyle();
+    await generate();
+    expect(card("Writing style").textContent).toContain("Generated.");
+  });
+
+  it.each([undefined, 502])("the digest dialog names again what it could not confirm (%s)", async (status) => {
+    await press(toggle("Digest"));
+    await answer(puts()[0]);
+    await press(card("Digest").querySelectorAll("button").find((b) => b.textContent.includes("Configure"))!);
+    await settle();
+    await press(button("Newsletter"));
+    await press(button("Save"));
+    await fail(puts()[1], status, true);
+    await press(button("Newsletter"));
+    await press(button("Save"));
+    expect(puts()[2].body.changed).toEqual(["digest_categories"]);
+    await answer(puts()[2]);
+    expect(server.store[A].digest_categories).toEqual([]);
+  });
+
+  it("the digest dialog does not name a refused change again", async () => {
+    await press(toggle("Digest"));
+    await answer(puts()[0]);
+    await press(card("Digest").querySelectorAll("button").find((b) => b.textContent.includes("Configure"))!);
+    await settle();
+    await press(button("Newsletter"));
+    await press(button("Save"));
+    await fail(puts()[1], 403);
+    await press(button("Newsletter"));
+    await press(button("Save"));
+    expect(puts()[2].body.changed).toEqual([]);
   });
 });
 

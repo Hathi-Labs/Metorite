@@ -18,7 +18,8 @@ import {
   getAssistantSettings, listRules, saveAssistantSettings,
 } from "../../lib/api";
 import {
-  changedSettings, saveErrorText, settingNames, withoutAutoRunChoice, type SettingName,
+  changedSettings, saveErrorText, saveUnconfirmed, SETTING_NAMES, settingNames,
+  withoutAutoRunChoice, type SettingName,
 } from "../../lib/assistantSettings";
 import {
   AssistantSettings, DigestFrequency, WEEKDAYS,
@@ -42,6 +43,9 @@ export function DigestSettingsDialog({
   const [s, setS] = useState<AssistantSettings | null>(null);
   // The body that the dialog opened with. A save names what differs from it.
   const opened = useRef<AssistantSettings | null>(null);
+  // The names of a save that the server may hold. The next save sends them
+  // again, so a move back to the opened value reaches the server.
+  const unconfirmed = useRef<SettingName[]>([]);
   const [ruleNames, setRuleNames] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -69,14 +73,18 @@ export function DigestSettingsDialog({
 
   const save = async () => {
     if (!s || !opened.current) return;
-    const changed = settingNames(changedSettings(opened.current, s));
+    const moved = settingNames(changedSettings(opened.current, s));
+    const changed = SETTING_NAMES.filter(
+      (name) => moved.includes(name) || unconfirmed.current.includes(name));
     setSaving(true);
     setErr(null);
     try {
       const next = await saveAssistantSettings({ ...withoutAutoRunChoice(s), changed });
+      unconfirmed.current = [];
       onSaved?.(next, changed);
       onClose();
     } catch (e) {
+      if (saveUnconfirmed(e)) unconfirmed.current = changed;
       setErr(saveErrorText(e, (e as Error).message || "Couldn't save."));
     } finally {
       setSaving(false);
