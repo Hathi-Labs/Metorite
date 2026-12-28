@@ -44,6 +44,7 @@ from acb_common import get_logger
 from acb_common.db import current_tenant, tenant_session
 from sqlalchemy import text
 
+from gateway.connections.store import connected_acts_sql
 from gateway.jobs import queue, worker
 from gateway.usage_presence import presence_allowed
 
@@ -139,10 +140,7 @@ ACT_SOURCES: dict[str, str] = {
         "SELECT CAST(NULL AS uuid), invited_by, invited_at FROM app_user "
         f"WHERE organization_id = {_BOUND_ORG}"
     ),
-    "tool_connected": (
-        "SELECT CAST(NULL AS uuid), connected_by, created_at FROM integration_connections "
-        f"WHERE organization_id = {_BOUND_ORG}"
-    ),
+    "tool_connected": connected_acts_sql(_BOUND_ORG),
     "assistant_connected": (
         "SELECT CAST(NULL AS uuid), member_email, created_at FROM agent_connection "
         f"WHERE organization_id = {_BOUND_ORG}"
