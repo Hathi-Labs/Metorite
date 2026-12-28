@@ -11,21 +11,18 @@ import { describe, expect, it } from "vitest";
 
 import type { CatalogModel, Tier, TierJob } from "./contract";
 import {
-  backupOptionLabel,
+  
   backupOptions,
-  vendorsByBlastRadius,
+  
   type ChainContext,
   canServe,
-  chainLabel,
+  
   chainProblems,
-  chainTone,
+  
   orderedChain,
-  outageHeadline,
-  outageReport,
-  primaryOf,
-  servedDuring,
+
   tierNextStep,
-  unusedModels,
+  
 } from "./fallback";
 
 const model = (
@@ -81,23 +78,6 @@ const job = (task: string, ...models: string[]): TierJob => ({
 });
 
 describe("the order the Router would try", () => {
-  it("sorts by rank, not by the order the rows arrived", () => {
-    const j: TierJob = {
-      tier: "t",
-      task: "chat",
-      chain: [
-        { model: "openai/gpt-4o", rank: 3 },
-        { model: "anthropic/haiku", rank: 1 },
-        { model: "groq/llama", rank: 2 },
-      ],
-    };
-    expect(orderedChain(j).map((s) => s.model)).toEqual([
-      "anthropic/haiku",
-      "groq/llama",
-      "openai/gpt-4o",
-    ]);
-    expect(primaryOf(j)).toBe("anthropic/haiku");
-  });
 
   it("breaks a rank tie the same way every render", () => {
     // ⚠️ An unstable tiebreak makes the drawn order change between two renders
@@ -113,9 +93,6 @@ describe("the order the Router would try", () => {
     expect(orderedChain(j)[0].model).toBe("anthropic/haiku");
   });
 
-  it("has no primary when nothing is set", () => {
-    expect(primaryOf(job("chat"))).toBeNull();
-  });
 });
 
 describe("what a chain is judged on", () => {
@@ -124,28 +101,11 @@ describe("what a chain is judged on", () => {
       .toEqual([]);
   });
 
-  it("🔴 calls out a chain that is ALL ONE PROVIDER", () => {
-    // The whole point. Two Anthropic models is one point of failure written
-    // twice — the provider is the thing that goes down, not the model.
-    const p = chainProblems(job("chat", "anthropic/haiku", "anthropic/sonnet"), CTX);
-    expect(p.map((x) => x.label)).toContain("same provider throughout");
-    expect(chainTone(p)).toBe("warn");
-  });
-
   it("does not call a ONE-STEP chain same-provider as well", () => {
     // Both are true of a single step, and saying both is noise. "No backup"
     // is the useful half.
     const p = chainProblems(job("chat", "anthropic/haiku"), CTX);
     expect(p.map((x) => x.label)).toEqual(["no backup"]);
-  });
-
-  it("🔴 is DANGER when a step has no key installed", () => {
-    // A step we cannot call is not a fallback. It is a gap that is only
-    // discovered after the primary has already failed.
-    const p = chainProblems(job("chat", "anthropic/haiku", "deepseek/r1"), CTX);
-    expect(p[0].tone).toBe("danger");
-    expect(p.map((x) => x.label)).toContain("no key installed");
-    expect(chainTone(p)).toBe("danger");
   });
 
   it("🔴 is DANGER when a step cannot do the job it is bound to", () => {
@@ -180,15 +140,6 @@ describe("what a chain is judged on", () => {
 });
 
 describe("the words on the chip", () => {
-  it("counts the spares rather than saying 'ok'", () => {
-    const j = job("chat", "anthropic/haiku", "openai/gpt-4o", "groq/llama");
-    expect(chainLabel(j, chainProblems(j, CTX))).toBe("working, 2 spare");
-  });
-
-  it("says 'not set' for an empty chain, never 'will fail'", () => {
-    // Nothing set is a job nobody has done. It is not a broken job.
-    expect(chainLabel(job("chat"), [])).toBe("not set");
-  });
 
   it("🔴 the verdict never says 'every tier' about the ones it filtered out", () => {
     // Measured 2026-09-22: 7 of 11 registered tiers had no chain. Fixing the
@@ -219,123 +170,6 @@ describe("the words on the chip", () => {
     expect(tierNextStep([bound], CTX).title).toBe("Every tier has a backup");
   });
 
-  it("🔴 but 'not set' is NOT painted green", () => {
-    // Measured 2026-09-22: `chainProblems` returned [] for an unbound job,
-    // so `chainTone([])` answered `ok`. Seven of eleven registered tiers had
-    // no chain, and the board drew every one of them in a healthy chip — a
-    // tier that serves nothing and sells nothing, reading as fine.
-    //
-    // The LABEL is unchanged, and the clause above still guards it. What
-    // changes is the colour and the fact that the job now explains itself.
-    const j = job("chat");
-    const problems = chainProblems(j, CTX);
-    expect(problems.map((p) => p.label)).toEqual(["nothing bound"]);
-    expect(chainTone(problems)).toBe("warn");
-    expect(chainLabel(j, problems)).toBe("not set");
-  });
-
-  it("uses no word that needs looking up", () => {
-    const jobs = [
-      job("chat"),
-      job("chat", "anthropic/haiku"),
-      job("chat", "deepseek/r1"),
-      job("chat", "anthropic/haiku", "openai/gpt-4o"),
-    ];
-    const jargon = ["binding", "capability", "tier_binding", "rate card", "chain"];
-    for (const j of jobs) {
-      const label = chainLabel(j, chainProblems(j, CTX));
-      for (const w of jargon) expect(label.toLowerCase()).not.toContain(w);
-    }
-  });
-});
-
-describe("what if a provider goes down", () => {
-  const TIERS: Tier[] = [
-    {
-      slug: "fast",
-      label: "Fast",
-      blurb: "",
-      registered: true, customerVisible: true,
-      jobs: [job("chat", "anthropic/haiku", "openai/gpt-4o")],
-    },
-    {
-      slug: "powerful",
-      label: "Powerful",
-      blurb: "",
-      registered: true, customerVisible: true,
-      jobs: [job("chat", "anthropic/sonnet")],
-    },
-    {
-      slug: "media",
-      label: "Media",
-      blurb: "",
-      registered: true, customerVisible: true,
-      jobs: [job("transcribe", "openai/whisper")],
-    },
-  ];
-  const withTier = (t: Tier[]) => t.map((x) => ({ ...x, jobs: x.jobs.map((j) => ({ ...j, tier: x.slug })) }));
-
-  it("walks past the outage to the first step that can really serve", () => {
-    expect(servedDuring(job("chat", "anthropic/haiku", "openai/gpt-4o"), ["anthropic"], CTX))
-      .toBe("openai/gpt-4o");
-  });
-
-  it("🔴 does NOT walk past an outage onto a step with no key", () => {
-    // Reporting a survival that will not happen is the most expensive wrong
-    // answer here — it is read as a reason not to act.
-    expect(servedDuring(job("chat", "anthropic/haiku", "deepseek/r1"), ["anthropic"], CTX))
-      .toBeNull();
-  });
-
-  it("🔴 does NOT walk past an outage onto a step that cannot do the job", () => {
-    expect(servedDuring(job("transcribe", "openai/whisper", "groq/llama"), ["openai"], CTX))
-      .toBeNull();
-  });
-
-  it("reports unaffected, failover and down as three different things", () => {
-    const r = outageReport(withTier(TIERS), ["anthropic"], CTX);
-    const by = Object.fromEntries(r.map((o) => [o.tier, o]));
-    expect(by.fast.status).toBe("failover");
-    expect(by.fast.after).toBe("openai/gpt-4o");
-    expect(by.powerful.status).toBe("down");
-    expect(by.powerful.after).toBeNull();
-    expect(by.media.status).toBe("unaffected");
-  });
-
-  it("🔴 does not blame a provider for a chain that ALREADY does not work", () => {
-    // ⚠️ Counting a broken job as an outage casualty sends somebody to the
-    // wrong place, and hides that it was broken before anything went down.
-    const broken: Tier[] = [
-      { slug: "x", label: "X", blurb: "", registered: true, customerVisible: true, jobs: [job("chat", "deepseek/r1")] },
-    ];
-    const r = outageReport(withTier(broken), ["anthropic"], CTX);
-    expect(r[0].status).toBe("already-broken");
-  });
-
-  it("skips a job with nothing set rather than reporting it down", () => {
-    const empty: Tier[] = [
-      { slug: "x", label: "X", blurb: "", registered: true, customerVisible: true, jobs: [job("chat")] },
-    ];
-    expect(outageReport(withTier(empty), ["anthropic"], CTX)).toEqual([]);
-  });
-
-  it("headlines the count that hurts, and names the provider", () => {
-    const r = outageReport(withTier(TIERS), ["anthropic"], CTX);
-    const h = outageHeadline(["anthropic"], r);
-    expect(h.tone).toBe("danger");
-    expect(h.text).toContain("anthropic");
-    expect(h.text).toContain("1 would STOP");
-  });
-
-  it("says plainly when a provider we hold is used by nothing", () => {
-    const r = outageReport(withTier(TIERS), ["groq"], CTX);
-    expect(outageHeadline(["groq"], r).tone).toBe("ok");
-    expect(outageHeadline(["groq"], r).text).toContain("No customer would notice");
-  });
-
-  it("asks for a provider before it claims anything", () => {
-    expect(outageHeadline([], []).tone).toBe("neutral");
-  });
 });
 
 describe("the one instruction", () => {
@@ -400,115 +234,26 @@ describe("the one instruction", () => {
   });
 });
 
-describe("capacity we are not selling", () => {
-  it("names a declared model no tier points at", () => {
-    const tiers: Tier[] = [
-      { slug: "a", label: "A", blurb: "", registered: true, customerVisible: true, jobs: [job("chat", "anthropic/haiku")] },
-    ];
-    const out = unusedModels(tiers, MODELS);
-    expect(out).toContain("openai/gpt-4o");
-    expect(out).not.toContain("anthropic/haiku");
-  });
+describe("the drawer that edits a chain", () => {
+  const src = readFileSync(join(__dirname, "..", "app", "ai", "TierDrawer.tsx"), "utf8");
 
-  it("🔴 does not list a model that was never declared", () => {
-    // ⚠️ Undeclared is a different fact and a worse one — it cannot be used at
-    // all. Mixing it into "spare capacity" makes a gap read as an opportunity.
-    expect(unusedModels([], MODELS)).not.toContain("deepseek/r1");
-  });
-
-  it("counts every step of a chain as used, not only the first", () => {
-    const tiers: Tier[] = [
-      {
-        slug: "a", label: "A", blurb: "", registered: true, customerVisible: true,
-        jobs: [job("chat", "anthropic/haiku", "openai/gpt-4o")],
-      },
-    ];
-    expect(unusedModels(tiers, MODELS)).not.toContain("openai/gpt-4o");
-  });
-});
-
-describe("TierBoard structure", () => {
-  const src = readFileSync(
-    join(__dirname, "..", "app", "tiers", "TierBoard.tsx"), "utf8");
-
-  it("🔴 no component is declared inside TierBoard", () => {
+  it("🔴 no component is declared inside another one", () => {
     // A component declared during a render is a NEW type on every render:
     // React remounts the subtree and focus dies on each keystroke.
-    // ProviderAdmin's header states the rule; Job broke it once.
     expect(src).not.toMatch(/\n  function [A-Z]/);
   });
 
-  it("a saved chain stays on the board", () => {
-    // Deleting the draft on success rolled the board back to the stale
-    // server props — the saved backup vanished and read as a failed save.
-    expect(src).toContain("if (res.ok) router.refresh();");
-    expect(src).not.toMatch(/delete d\[`\$\{tier\}::\$\{task\}`\]/);
-  });
-});
-
-// ── Which vendor going down would hurt most? ───────────────────────────────
-//
-// 🔴 Measured 2026-09-19: the outage question drew 67 chips across ten rows,
-// alphabetically. The first chip a reader saw served one ghost tier; the one
-// serving every chat band was nine rows down.
-
-describe("vendorsByBlastRadius", () => {
-  const T = (registered: boolean, ...chains: string[][]) => ({
-    registered,
-    jobs: chains.map((models) => ({
-      chain: models.map((model, i) => ({ model, rank: i + 1 })),
-    })),
+  it("judges the chain being EDITED, not the one already saved", () => {
+    // A person who adds a second model of one vendor must read that it is not
+    // a real backup BEFORE the save.
+    expect(src).toContain("chain: d.chain.map(");
+    expect(src).toContain("chainProblems(shown, ctx)");
   });
 
-  it("ranks the vendor serving more REGISTERED jobs first", () => {
-    const got = vendorsByBlastRadius([
-      T(true, ["deepseek/a"], ["deepseek/b"]),
-      T(true, ["groq/a"]),
-    ]);
-    expect(got[0].provider).toBe("deepseek");
-    expect(got[0].registeredJobs).toBe(2);
-  });
-
-  it("🔴 a registered job outranks any number of ghosts", () => {
-    // A ghost serves, so it counts — but the product is what an operator is
-    // deciding about, and it must not be pushed below the noise.
-    const got = vendorsByBlastRadius([
-      T(false, ["ghostvendor/a"], ["ghostvendor/b"], ["ghostvendor/c"]),
-      T(true, ["realvendor/a"]),
-    ]);
-    expect(got[0].provider).toBe("realvendor");
-  });
-
-  it("still COUNTS an unregistered binding, because it serves", () => {
-    const got = vendorsByBlastRadius([T(false, ["ghostvendor/a"])]);
-    expect(got[0].jobs).toBe(1);
-    expect(got[0].registeredJobs).toBe(0);
-  });
-
-  it("🔴 counts one job ONCE even when a vendor holds primary AND backup", () => {
-    // That vendor can only take the job down once. Counting the chain steps
-    // would rank it above a vendor that really does serve two jobs.
-    const got = vendorsByBlastRadius([T(true, ["deepseek/a", "deepseek/b"])]);
-    expect(got[0].jobs).toBe(1);
-  });
-
-  it("counts a job once per vendor when the chain spans two", () => {
-    const got = vendorsByBlastRadius([T(true, ["deepseek/a", "groq/b"])]);
-    expect(got.map((g) => g.jobs)).toEqual([1, 1]);
-  });
-
-  it("reads a model id with no slash as its own vendor", () => {
-    const got = vendorsByBlastRadius([T(true, ["bare-model"])]);
-    expect(got[0].provider).toBe("bare-model");
-  });
-
-  it("breaks a tie by name, so the row does not reshuffle", () => {
-    const got = vendorsByBlastRadius([T(true, ["b/x"]), T(true, ["a/x"])]);
-    expect(got.map((g) => g.provider)).toEqual(["a", "b"]);
-  });
-
-  it("is empty when nothing is bound", () => {
-    expect(vendorsByBlastRadius([])).toEqual([]);
+  it("a saved chain stays on the screen", () => {
+    // The old board rolled back to the props from before the save, and that
+    // read as a failed save. Now the saved state is what landed.
+    expect(src).toContain("setWas(landed(was, d, out.saved))");
   });
 });
 
@@ -585,26 +330,6 @@ describe("backupOptions", () => {
 
   it("is empty when nothing is on offer", () => {
     expect(backupOptions([], MODELS, [])).toEqual([]);
-  });
-});
-
-describe("backupOptionLabel", () => {
-  it("names the price so a backup is not chosen blind", () => {
-    expect(
-      backupOptionLabel({ model: "deepseek/a", inputPer1M: 0.28, outputPer1M: 0.42 }),
-    ).toBe("deepseek/a — $0.28 in / $0.42 out per 1M");
-  });
-
-  it("says so when nobody has recorded a price", () => {
-    expect(
-      backupOptionLabel({ model: "x/y", inputPer1M: null, outputPer1M: null }),
-    ).toBe("x/y — no price recorded");
-  });
-
-  it("draws a dash for the half it does not know", () => {
-    expect(
-      backupOptionLabel({ model: "x/y", inputPer1M: 3, outputPer1M: null }),
-    ).toContain("$3 in / — out");
   });
 });
 

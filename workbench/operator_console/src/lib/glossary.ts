@@ -46,7 +46,7 @@ export const GLOSSARY = {
     means:
       "What the AI vendors (OpenRouter and others) billed US for this customer's calls. " +
       "This is our cost, not the customer's price.",
-    formula: "Vendor bill in US dollars × the planning rate saved on the Pricing page",
+    formula: "Vendor bill in US dollars × the planning rate saved on the AI page",
   },
   givenAway: {
     title: "Given away",

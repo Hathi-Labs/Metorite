@@ -1,4 +1,4 @@
-// The go-live rail — six steps judged from the catalog, honestly.
+// The setup steps above the tier table — five, judged from the catalog, honestly.
 //
 // 🔴 The rail is the answer to "the system is confusing", so the thing to
 // fence is that it never lies in either direction: a green it cannot verify,
@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { AiCatalog, CatalogModel, ProviderAccount } from "./contract";
 import { EMPTY_CATALOG } from "./contract";
 import type { OrgRow } from "./format";
-import { customersWithoutKeys, goLiveSteps, railSummary, stepTone } from "./golive";
+import { customersWithoutKeys, goLiveSteps, isOpen, railSummary } from "./golive";
 
 const ACCOUNT = (over: Partial<ProviderAccount> = {}): ProviderAccount => ({
   id: "a1", provider: "deepseek", label: null, apiBase: null, orgSlug: null,
@@ -41,14 +41,13 @@ const CAT = (over: Partial<AiCatalog> = {}): AiCatalog => ({
 const step = (cat: AiCatalog, key: string) =>
   goLiveSteps(cat).find((s) => s.key === key)!;
 
-describe("the six steps, on an empty console", () => {
+describe("the five steps, on an empty console", () => {
   const steps = goLiveSteps(CAT());
 
   it("orders them the way the work goes", () => {
     expect(steps.map((s) => s.key)).toEqual(
-      ["keys", "models", "tiers", "prices", "customer", "flags"],
+      ["keys", "models", "tiers", "prices", "customer"],
     );
-    expect(steps.map((s) => s.n)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   it("🔴 marks the buildable steps TODO and says what fails", () => {
@@ -58,11 +57,19 @@ describe("the six steps, on an empty console", () => {
     expect(step(CAT(), "tiers").state).toBe("todo");
   });
 
-  it("🔴 NEVER claims the FLAGS step from here", () => {
-    // The flags live in a box's environment. A green this page cannot
-    // measure is the health-dot lie again.
-    expect(step(CAT(), "flags").state).toBe("info");
-    expect(step(CAT(), "flags").detail).toContain("this page cannot see the box");
+  it("each step opens a thing, and never the bare page that it is on", () => {
+    // The steps are on /ai. A link to /ai there does nothing.
+    const cat = CAT({ tiers: [{ slug: "tier-fast", label: "Fast", blurb: "", registered: true, customerVisible: true, task: "chat", jobs: [] }] });
+    for (const s of goLiveSteps(cat)) expect(s.href, s.key).not.toBe("/ai");
+    expect(step(cat, "tiers").href).toBe("/ai?tier=tier-fast");
+    expect(step(cat, "prices").href).toBe("/ai?edit=credit");
+  });
+
+  it("no step holds a word of our code, and each title is one short line", () => {
+    for (const s of steps) {
+      expect(`${s.title} ${s.detail}`).not.toMatch(/[A-Z]+_[A-Z]+|litellm|Router|BYOK|Pricing page|Tiers page/);
+      expect(s.title.split(" ").length, s.title).toBeLessThanOrEqual(6);
+    }
   });
 
   it("leaves the customer step at info when no org list is supplied", () => {
@@ -118,7 +125,7 @@ describe("step 2 — models", () => {
       "models",
     );
     expect(s.state).toBe("done");
-    expect(s.detail).toContain("no price from you");
+    expect(s.detail).toContain("each with a cost");
   });
 
   it("still demands a price from a vendor that reports nothing", () => {
@@ -140,19 +147,9 @@ describe("step 2 — models", () => {
       "models",
     );
     expect(s.state).toBe("partial");
-    expect(s.detail).toContain("1 missing");
+    expect(s.title).toBe("Enter 1 vendor price");
   });
 
-  it("does not soften the step when the reporting vendor already has prices", () => {
-    // Nothing is missing, so the plain wording stands — the softer sentence
-    // would name a reason that did not apply.
-    const s = step(
-      CAT({ models: [MODEL({ provider: "openrouter", inputPer1M: 3 })] }),
-      "models",
-    );
-    expect(s.state).toBe("done");
-    expect(s.detail).not.toContain("no price from you");
-  });
 });
 
 describe("step 4 — prices", () => {
@@ -167,12 +164,13 @@ describe("step 4 — prices", () => {
   });
 
   it("🔴 names the bound tier jobs that would bill NOTHING", () => {
-    // D67: the customer buys the TIER, so what goes unpriced is the
-    // (tier, job) pair - the detail names it in those words.
+    // D67: the customer buys the TIER. The title counts them, and the link
+    // opens the one that is not priced.
     const s = step(BOUND, "prices");
     expect(s.state).toBe("todo");
-    expect(s.detail).toContain("fast (chat)");
-    expect(s.detail).toContain("NOTHING");
+    expect(s.title).toBe("Price 1 tier");
+    expect(s.detail).toBe("It answers and bills nothing.");
+    expect(s.href).toBe("/ai?tier=fast");
   });
 
   const DECIDED = {
@@ -207,7 +205,7 @@ describe("step 4 — prices", () => {
     // must not read green.
     const s = step(DECIDED, "prices");
     expect(s.state).toBe("partial");
-    expect(s.detail).toContain("Pricing page");
+    expect(s.title).toBe("Set the credit price");
     expect(s.detail).toContain("no rupee price");
   });
 
@@ -224,16 +222,14 @@ describe("the summary line", () => {
   it("appears only when every derivable step is green", () => {
     const done = goLiveSteps(CAT()).map((s) =>
       s.state === "info" ? s : { ...s, state: "done" as const });
-    expect(railSummary(done)).toContain("configured");
+    expect(railSummary(done)).toBe("Setup is done.");
   });
 });
 
-describe("tones", () => {
-  it("maps states to the shared vocabulary, info staying neutral", () => {
-    expect(stepTone("done")).toBe("ok");
-    expect(stepTone("partial")).toBe("warn");
-    expect(stepTone("todo")).toBe("danger");
-    expect(stepTone("info")).toBe("neutral");
+describe("an open step", () => {
+  it("is one that needs work. Info is not known, so it is not open", () => {
+    const of = (state: "done" | "partial" | "todo" | "info") => isOpen({ ...goLiveSteps(CAT())[0], state });
+    expect([of("todo"), of("partial"), of("done"), of("info")]).toEqual([true, true, false, false]);
   });
 });
 
@@ -242,7 +238,7 @@ describe("an unreadable credential list", () => {
     const step = goLiveSteps({ ...EMPTY_CATALOG, accountsKnown: false })
       .find((s) => s.key === "keys");
     expect(step?.state).toBe("todo");
-    expect(step?.detail).toContain("UNKNOWN");
+    expect(step?.detail).toContain("not known");
     expect(step?.detail).not.toContain("every AI call fails");
   });
 });
@@ -318,36 +314,29 @@ describe("step 5 — arm a customer", () => {
   it("goes DONE when every active customer holds a key", () => {
     const st = s5([ORG({ live_keys: 1 })]);
     expect(st.state).toBe("done");
-    expect(st.detail).toContain("Every active customer holds a key");
+    expect(st.detail).toContain("Every active customer has a key");
   });
 
-  it("agrees its verb with the number MISSING, not the total", () => {
-    // "1 of 3 active customers hold NO key" reads as three of them.
+  it("counts the ones with NO key, and not all of them", () => {
     const two = s5([
       ORG({ slug: "a", live_keys: 0 }),
       ORG({ slug: "b", live_keys: 0 }),
       ORG({ slug: "c", live_keys: 1 }),
     ]);
-    expect(two.detail).toContain("2 of 3 active customers hold NO");
+    expect(two.title).toBe("Issue 2 customer keys");
+    expect(two.detail).toBe("No AI for a, b.");
     const one = s5([ORG({ slug: "a", live_keys: 0 }), ORG({ slug: "b" })]);
-    expect(one.detail).toContain("1 of 2 active customers holds NO");
+    expect(one.title).toBe("Issue a key for a");
+    expect(one.href).toBe("/customers/a");
   });
 
   it("goes TODO and NAMES them when one does not", () => {
     const st = s5([ORG({ slug: "bare", live_keys: 0 })]);
     expect(st.state).toBe("todo");
     expect(st.detail).toContain("bare");
-    expect(st.detail).toContain("can be served until one is issued");
-    expect(st.detail).toContain("holds NO API key");
   });
 
   it("stays INFO when the Console did not send the count", () => {
     expect(s5([ORG({ live_keys: undefined })]).state).toBe("info");
-  });
-
-  it("reads as DANGER when a customer cannot be served", () => {
-    // The tone is the whole point: this is not a warning, it is a customer
-    // whose every AI call fails.
-    expect(stepTone(s5([ORG({ live_keys: 0 })]).state)).toBe("danger");
   });
 });

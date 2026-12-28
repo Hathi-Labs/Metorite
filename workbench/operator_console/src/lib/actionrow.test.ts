@@ -28,7 +28,7 @@ const CSS = readFileSync(join(SRC, "app", "globals.css"), "utf8");
  * ⚠️ `customers/[slug]` carries the "Add AI credits" panel. Every other page
  * here exists so that panel can be used correctly, so leaving it out would
  * fence the journey and not its destination. */
-const PAGES = ["tiers", "pricing", "models", "providers", "customers"] as const;
+const PAGES = ["ai", "customers"] as const;
 
 function sourcesFor(page: string): [string, string][] {
   // ⚠️ Recursive, because `customers` holds its components one level down in
@@ -123,15 +123,12 @@ describe("a paired action row uses ONE size", () => {
 });
 
 describe("a control that refuses says why", () => {
-  it("🔴 the tier Save explains the empty chain instead of greying out mutely", () => {
-    // The owner emptied a chain to rebuild it and reported: "I do not see a
-    // way in which I can save my changes." The refusal is correct — an empty
-    // chain takes the tier off the air — so it stays, and it speaks.
-    const src = readFileSync(join(SRC, "app", "tiers", "TierBoard.tsx"), "utf8");
-    expect(src).toContain("This job has no model left");
-    // 📌 The wording moved on with H-178: an emptied chain now offers to
-    // take the job OFF THE AIR instead of only explaining a dead Save.
-    expect(src).toContain("Take it off the air");
+  it("🔴 the tier drawer says what a Save of an empty chain does", () => {
+    // The owner emptied a chain to rebuild it, and Save went grey with no
+    // word (H-178). An empty chain is a real act: it turns the tier off. So
+    // Save stays live, and the drawer says it before the click.
+    const src = readFileSync(join(SRC, "app", "ai", "TierDrawer.tsx"), "utf8");
+    expect(src).toContain("Save turns this tier off.");
   });
 
   it("every disabled button on these pages carries a title", () => {

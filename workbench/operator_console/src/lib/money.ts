@@ -145,7 +145,7 @@ export type MoneyInput = {
 };
 
 const NO_PRICE =
-  "Save the credit price on the Pricing page to see this in rupees.";
+  "Set the credit price on the AI page to see rupees.";
 
 /** Every money figure for one customer over one window. */
 export function customerMoney(input: MoneyInput): CustomerMoney {

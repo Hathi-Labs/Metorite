@@ -6,48 +6,58 @@ import { servingProviders } from "@/lib/providers";
 import { faultMark } from "@/lib/providerHealth";
 import { readAiCatalog, readProviderHealth } from "@/lib/read";
 import { staffSession } from "@/lib/session";
-import GoLiveRail from "../GoLiveRail";
-import CreditPrice from "../pricing/CreditPrice";
-import PriceBoard from "../pricing/PriceBoard";
-import TierBoard from "../tiers/TierBoard";
-import { Legacy } from "../ui/Legacy";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
+import CreditPrice from "./CreditPrice";
+import Setup from "./Setup";
+import TierTable from "./TierTable";
 
 export const dynamic = "force-dynamic";
 
-// AI, tab Tiers. OPC-1 puts the old boards of Tiers, Pricing and Setup on this
-// one address. OPC-3 replaces them with one table and one drawer.
-export default async function AiPage() {
+type Search = Promise<Record<string, string | string[] | undefined>>;
+
+// AI, tab Tiers. `?tier=tier-fast` opens the drawer of one tier, and
+// `?edit=credit` opens the price of a credit. The setup steps and the Models
+// tab use both.
+export default async function AiPage({ searchParams }: { searchParams: Search }) {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
   if (!session.ok) redirect("/login");
 
   const deps = { authToken: session.authToken };
-  const [catalog, health, orgs] = await Promise.all([
+  const [q, catalog, health, orgs] = await Promise.all([
+    searchParams,
     readAiCatalog(deps),
     readProviderHealth(deps),
     roster(deps),
   ]);
 
-  // Live AND platform, both. A revoked row and an org-scoped BYOK row each look
-  // like coverage in a list, and neither is coverage for everybody else. A
+  // Live AND platform, both. A revoked row and the own key of one customer each
+  // look like coverage in a list, and neither is coverage for everybody else. A
   // vendor that signs with the platform's identity (Vertex on aroh) is armed
   // with no row (AROH-4c).
   const armed = servingProviders(
     catalog.data.accounts,
     catalog.data.machineIdentityVendors,
   );
+  const live = catalog.origin === "live" || catalog.origin === "sample";
 
   return (
     <Page title="AI" origin={catalog.origin} note={catalog.note}>
-      <SectionTabs section="ai" current="/ai" faults={{ "/ai/models": faultMark(health.data) }} />
-      <Legacy>
-        <GoLiveRail catalog={catalog.data} orgs={orgs.length > 0 ? orgs : undefined} />
-        <TierBoard catalog={catalog.data} armed={armed} />
-        <CreditPrice price={catalog.data.creditPrice} />
-        <PriceBoard catalog={catalog.data} />
-      </Legacy>
+      <SectionTabs
+        section="ai"
+        current="/ai"
+        faults={{ "/ai/models": faultMark(health.data) }}
+        end={live && <CreditPrice price={catalog.data.creditPrice} open={q.edit === "credit"} />}
+      />
+      {/* A read that failed proves nothing, so it assigns no work. */}
+      {live && <Setup catalog={catalog.data} orgs={orgs.length > 0 ? orgs : undefined} />}
+      <TierTable
+        catalog={catalog.data}
+        armed={armed}
+        start={typeof q.tier === "string" ? q.tier : undefined}
+        empty={live ? undefined : "Not loaded"}
+      />
     </Page>
   );
 }

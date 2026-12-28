@@ -135,38 +135,6 @@ export function healthLabel(status: VendorHealthStatus, machineIdentity = false)
   return LABEL[status] ?? LABEL.unknown;
 }
 
-/** The balance, in the vendor's own currency. Nothing is converted. */
-export function describeBalance(row: VendorHealth): string {
-  if (row.balance === null) {
-    return row.balanceExposed ? "not read yet" : "not exposed";
-  }
-  const n = Number(row.balance);
-  const shown = Number.isFinite(n)
-    ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })
-    : row.balance;
-  return row.currency ? `${shown} ${row.currency}` : shown;
-}
-
-export function describeDaysLeft(row: VendorHealth): string {
-  if (row.daysLeft === null) return "—";
-  const n = Number(row.daysLeft);
-  if (!Number.isFinite(n)) return "—";
-  return n === 1 ? "about 1 day" : `about ${n} days`;
-}
-
-export function describeRefusals(row: VendorHealth): string {
-  if (row.refusals24h === 0 && row.serverErrors24h === 0) return "none in 24 h";
-  const parts: string[] = [];
-  if (row.refusals24h > 0) {
-    parts.push(
-      `${row.refusals24h} refused` +
-        (row.lastRefusalStatus !== null ? ` (last ${row.lastRefusalStatus})` : ""),
-    );
-  }
-  if (row.serverErrors24h > 0) parts.push(`${row.serverErrors24h} vendor errors`);
-  return `${parts.join(", ")} in 24 h`;
-}
-
 export type HealthAlert = {
   tone: "danger" | "warn";
   /** Names the cause: top up, fix the key, or slow down. */

@@ -88,77 +88,6 @@ export function identityLabel(provider: string): string {
   return Object.hasOwn(IDENTITY_NAMES, provider) ? IDENTITY_NAMES[provider] : provider;
 }
 
-/** One sentence for the vendors that need no key, or null when there are none. */
-export function identityLine(machineIdentityVendors: string[] = []): string | null {
-  if (machineIdentityVendors.length === 0) return null;
-  const names = machineIdentityVendors.map(identityLabel).join(", ");
-  return `${names} signs with the platform's Google identity, so it needs no key.`;
-}
-
-/** The class of the coverage line on Providers.
- *
- * Danger when no live row exists, because then every AI call fails. A vendor
- * that signs with the platform's identity still serves, so the line is then a
- * plain note (AROH-4c). With no such vendor the class is the same as before.
- */
-export function coverageClass(
-  creds: ProviderAccount[],
-  machineIdentityVendors: string[] = [],
-): "banner danger" | "note" {
-  return creds.filter(isLive).length === 0 && machineIdentityVendors.length === 0
-    ? "banner danger"
-    : "note";
-}
-
-/** Organizations that insist on their own vendor account (§3.4 BYOK). */
-export function byokOrgs(creds: ProviderAccount[]): string[] {
-  return [
-    ...new Set(
-      creds.filter((c) => isLive(c) && !isPlatform(c)).map((c) => c.orgSlug as string),
-    ),
-  ].sort();
-}
-
-/** The banner an operator reads before anything else.
- *
- * 🔴 The zero case is the shipped state and it is the reason no AI call
- * works. It must not read as an empty table — an empty table looks like a
- * page nobody has used yet, not like a system that cannot serve.
- */
-export function coverageLine(
-  creds: ProviderAccount[],
-  machineIdentityVendors: string[] = [],
-): string {
-  const armed = armedProviders(creds);
-  // AROH-4c (review P1): a vendor that signs with the platform's identity
-  // serves with no row. With none, every sentence below is unchanged.
-  const identity = identityLine(machineIdentityVendors);
-  if (identity !== null) {
-    if (armed.length === 0) return identity;
-    return `${coverageLine(creds)} ${identity}`;
-  }
-  if (armed.length === 0) {
-    return (
-      "No platform credential is installed, so every AI call fails. " +
-      "Install one below."
-    );
-  }
-  // 🔴 **A COUNT, not the whole list.** This named every armed vendor inline
-  // and drew a five-line paragraph of slugs above the page — measured
-  // 2026-09-19 — which is the same information every card below already
-  // carries, in a form nobody can scan. The names go up to four, because
-  // "armed for anthropic, deepseek" is a fact somebody reads; thirty names is
-  // a wall that hides the one sentence that matters underneath it.
-  const HEAD = 4;
-  if (armed.length <= HEAD) {
-    return `Platform account armed for: ${armed.join(", ")}.`;
-  }
-  return (
-    `Platform account armed for ${armed.length} vendors, including ` +
-    `${armed.slice(0, HEAD).join(", ")}. Every card below says which.`
-  );
-}
-
 /** Would installing this provider REPLACE a live credential?
  *
  * ⚠️ The POST that installs is also the POST that rotates — it revokes the
@@ -178,11 +107,6 @@ export function wouldRotate(
       c.provider.toLowerCase() === target &&
       (c.orgSlug ?? null) === (orgSlug || null),
   );
-}
-
-/** What one row says about itself, in an operator's words. */
-export function describeScope(c: ProviderAccount): string {
-  return isPlatform(c) ? "platform (everyone)" : `BYOK — ${c.orgSlug}`;
 }
 
 // ── One card per vendor ─────────────────────────────────────────────────────
@@ -287,44 +211,9 @@ export function reportsCost(provider: string): boolean {
  * operator to quietly undo it. */
 export type GroupStatus = "connected" | "byok-only" | "dropped" | "untouched";
 
-/** Has anybody actually set this vendor up?
- *
- * 🔴 **One rule, two readers.** `ProviderAdmin` judged this inline for its
- * filter chips, and the card sections needed the same judgement to separate
- * what is configured from what is not. A second copy is how the chip count and
- * the section split start disagreeing.
- *
- * ⚠️ **`dropped` is NOT set up.** A vendor whose only key was revoked cannot
- * serve a call, which is the question this answers. The card still says
- * "dropped" rather than "not set up", because WHY it is unusable is a
- * different fact and the two must not merge. */
-export function isConfigured(s: GroupStatus): boolean {
-  return s === "connected" || s === "byok-only";
-}
-
 export function groupStatus(g: ProviderGroup): GroupStatus {
   if (g.platform) return "connected";
   if (g.byok.length > 0) return "byok-only";
   return g.revoked.length > 0 ? "dropped" : "untouched";
 }
 
-/** What one vendor card says in its header, in one line. */
-export function groupLine(g: ProviderGroup): string {
-  if (!g.platform) {
-    if (g.byok.length > 0) {
-      return `No account for everyone — ${g.byok.length} organization${
-        g.byok.length === 1 ? "" : "s"
-      } bring their own.`;
-    }
-    // ⚠️ Two different zeroes. See `groupStatus`.
-    return g.revoked.length > 0
-      ? "The key was removed. Nothing here can be called."
-      : "Not set up.";
-  }
-  const since = g.platform.createdAt
-    ? `Serving every customer since ${g.platform.createdAt.slice(0, 10)}.`
-    : "Serving every customer.";
-  return g.byok.length > 0
-    ? `${since} ${g.byok.length} bring their own.`
-    : since;
-}

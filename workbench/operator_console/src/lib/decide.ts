@@ -55,7 +55,7 @@ export function criteriaOf(rows: CriterionDraft[]): Record<string, string> {
  * takes 2 to 10 levels) are stated here too, because the Console would refuse
  * the same request with a 400, and the button can say so first. */
 export function tryBlocker(d: TryDraft): string | null {
-  if (!d.state.trim()) return "Type the state the question is about.";
+  if (!d.state.trim()) return "Type the text first.";
   if (!d.instructions.trim()) return "Type the question.";
   const n = Object.keys(criteriaOf(d.criteria)).length;
   if (d.type === "choice" && n < 2) return "A choice needs two or more options.";
@@ -152,6 +152,6 @@ export function costText(usd: string | null): string {
  *  8, not a success. The panel says so. */
 export function meteringWarning(r: TryResult): string | null {
   return r.inputTokens === 0
-    ? "The vendor reported zero input tokens. The meter cannot read this call."
+    ? "The vendor counted no input, so this call has no cost."
     : null;
 }

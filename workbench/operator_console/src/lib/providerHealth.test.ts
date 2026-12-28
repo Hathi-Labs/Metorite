@@ -20,9 +20,9 @@ import { readConsoleEnv, type FetchLike } from "./console";
 import {
   alertBannerClass,
   alertHeadline,
-  describeBalance,
-  describeDaysLeft,
-  describeRefusals,
+  
+  
+  
   faultMark,
   healthAlert,
   healthFromWire,
@@ -198,24 +198,6 @@ describe("the site-wide banner", () => {
     expect(mark?.count).toBe(1);
     expect(mark?.tone).toBe("danger");
     expect(healthAlert(rows)).not.toBeNull();
-  });
-});
-
-describe("the words in a row", () => {
-  it("names the currency and converts nothing", () => {
-    expect(describeBalance(row({ balance: "110", currency: "CNY" }))).toBe("110.00 CNY");
-  });
-
-  it("says 'not exposed' for a vendor with no probe, and 'not read yet' for one with", () => {
-    expect(describeBalance(row({ balance: null, balanceExposed: false }))).toBe("not exposed");
-    expect(describeBalance(row({ balance: null, balanceExposed: true }))).toBe("not read yet");
-  });
-
-  it("days left and refusals", () => {
-    expect(describeDaysLeft(row({ daysLeft: "2.5" }))).toBe("about 2.5 days");
-    expect(describeDaysLeft(row({ daysLeft: null }))).toBe("—");
-    expect(describeRefusals(row())).toBe("12 refused (last 402) in 24 h");
-    expect(describeRefusals(row({ refusals24h: 0, serverErrors24h: 0 }))).toBe("none in 24 h");
   });
 });
 

@@ -499,10 +499,7 @@ export async function readAiCatalog(deps: Deps): Promise<Sourced<AiCatalog>> {
           accountsKnown: creds.ok,
         },
         note: credsFailed
-          ? "The vendor credential list did not load — " +
-            (creds.note ?? "the Console is not configured for it") +
-            " Every armed / needs-key / no-key mark below is UNVERIFIED; " +
-            "open Providers to see the refusal itself."
+          ? `The vendor keys did not load. ${creds.note ?? "The Console is not configured for it."} "No key" below is not proven.`
           : undefined,
       }
     : cat;

@@ -2,12 +2,13 @@
 // Console's answer, and the panel that draws it.
 //
 // ⚠️ vitest here is node-env with no DOM. `DecisionResult` has no hooks, so
-// the case calls it and walks the element tree it returns, as
-// `login.test.ts` does.
+// the case draws it to a string.
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import DecisionResult from "@/app/tiers/DecisionResult";
+import { DecisionResult } from "@/app/ai/Try";
 import {
   answerText,
   costText,
@@ -17,14 +18,6 @@ import {
   tryBody,
   type TryDraft,
 } from "./decide";
-
-function text(node: unknown): string {
-  if (node === null || node === undefined || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(text).join("");
-  const el = node as { props?: { children?: unknown } };
-  return el.props && "children" in el.props ? text(el.props.children) : "";
-}
 
 const DRAFT: TryDraft = {
   state: "Sixteen pumps are overdue.",
@@ -63,7 +56,7 @@ describe("the form", () => {
 
   it("says what is missing before it lets the operator send", () => {
     expect(tryBlocker(DRAFT)).toBeNull();
-    expect(tryBlocker({ ...DRAFT, state: " " })).toMatch(/state/);
+    expect(tryBlocker({ ...DRAFT, state: " " })).toMatch(/text/);
     expect(tryBlocker({ ...DRAFT, criteria: [{ key: "a", text: "" }] })).toMatch(/two or more/);
     expect(
       tryBlocker({ ...DRAFT, type: "score", criteria: [{ key: "a", text: "" }] }),
@@ -109,18 +102,18 @@ describe("the answer", () => {
 
   it("🔴 flags zero input tokens as the metering fault, not a success", () => {
     const r = readTryResult({ ...ANSWER, usage: { input_tokens: 0, output_tokens: 0 } });
-    expect(r && meteringWarning(r)).toMatch(/zero input tokens/);
+    expect(r && meteringWarning(r)).toMatch(/counted no input/);
   });
 
   it("the panel draws the answer, the latency, both token counts and the cost", () => {
     const r = readTryResult(ANSWER);
     expect(r).not.toBeNull();
-    const shown = text(DecisionResult({ result: r! }));
+    const shown = renderToStaticMarkup(createElement(DecisionResult, { result: r! }));
     expect(shown).toContain("fyi (confidence 81%)");
     expect(shown).toContain("142 ms");
     expect(shown).toContain("312");
     expect(shown).toContain("$0.00001310");
     expect(shown).toContain("typesafe/jev-1.13.0");
-    expect(shown).not.toContain("zero input tokens");
+    expect(shown).not.toContain("counted no input");
   });
 });
