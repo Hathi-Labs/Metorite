@@ -201,7 +201,7 @@ export function RunAgentsSteps({
       {step === "folder" ? (
         <div data-testid="run-agents-folder-left" className="flex flex-col gap-1.5">
           <Command text={allowCommand(projectId)} label="Copy the folder command" />
-          <Note>Put your folder and a short name in place of the examples. Add --commands at the end if agents may run commands there, such as tests.</Note>
+          <Note>Put your folder and a short name in place of the examples. If the machine does not know foreman, use the full command that the installer printed. Add --commands at the end if agents may run commands there, such as tests.</Note>
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
