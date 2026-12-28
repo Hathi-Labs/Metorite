@@ -21,8 +21,11 @@ import os
 import pathlib
 import threading
 import uuid
+from collections import deque
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -339,6 +342,85 @@ def test_the_limit_does_not_touch_a_session_or_a_key_arm(client, eng, clock):
     assert client.get("/billing/catalog", headers=_auth(live)).status_code == 401
 
 
+def test_a_key_of_another_class_is_not_a_guess(client, eng, clock):
+    """A box with a wrong setting sends its own key. That is no attack."""
+    whole = "_".join(["cc", "live", "0" * 12, "s" * 20])
+    half = "_".join(["cc", "depl", "0" * 12])
+    code = "_".join(["cc", "disc", "0" * 12, "s" * 20])
+
+    def go(token: str):
+        return client.post("/registry/resolve", headers=_auth(token), json={"email": "a@b.co"})
+
+    for token in (whole, half, code):
+        for _ in range(8):
+            r = go(token)
+            assert (r.status_code, r.json()["detail"]) == (401, "Unauthorized"), token[:7]
+    assert _rows(eng, LIMITED) == []
+
+    # A real wrong key still has its five, and the sixth is the alarm.
+    assert [go("wrong").status_code for _ in range(6)] == [401] * 5 + [429]
+    assert len(_rows(eng, LIMITED)) == 1
+    # The limit is shut now, and the other class still gets its own answer.
+    assert go(whole).status_code == 401
+
+
+# ── The lock of the state. The hook runs the second call INSIDE the first ──
+
+
+def _second_call(run, into: list):
+    """A hook that starts *run* on a thread, one time, and lets it try.
+
+    With the lock the thread waits, so the join ends at its limit. Without the
+    lock the thread finishes there, on the state that the first call read. A
+    slow machine can only make the thread later, which never fails the test.
+    """
+    threads: list[threading.Thread] = []
+
+    def hook() -> None:
+        if not threads:
+            threads.append(threading.Thread(target=lambda: into.append(run())))
+            threads[0].start()
+            threads[0].join(timeout=1)
+
+    return hook, threads
+
+
+def test_two_calls_at_the_last_free_place_do_not_both_take_it(monkeypatch, clock):
+    from customer_console import operator_breakglass as alarm
+
+    request = SimpleNamespace(method="GET", scope={})
+    monkeypatch.setattr(alarm, "_record", lambda *a, **k: None)
+    codes: list[int] = []
+    hook, threads = _second_call(lambda: alarm.refuse_wrong_key(request).status_code, codes)
+
+    class Slow(deque):
+        def append(self, at):
+            hook()
+            super().append(at)
+
+    monkeypatch.setattr(alarm, "_wrong", Slow([clock[0]] * 4, maxlen=5))
+    first = alarm.refuse_wrong_key(request).status_code
+    threads[0].join(timeout=30)
+    assert (first, codes) == (401, [429])
+
+
+def test_two_calls_in_one_minute_do_not_both_take_the_mark(monkeypatch, clock):
+    from customer_console import operator_breakglass as alarm
+
+    claims: list[float | None] = []
+    hook, threads = _second_call(lambda: alarm._claim("m"), claims)
+
+    class Slow(dict):
+        def __setitem__(self, mark, at):
+            hook()
+            super().__setitem__(mark, at)
+
+    monkeypatch.setattr(alarm, "_marks", Slow())
+    first = alarm._claim("m")
+    threads[0].join(timeout=30)
+    assert (first, claims) == (clock[0], [None])
+
+
 # ── Done-when 11: the message holds the facts ──────────────────────────────
 
 
@@ -443,6 +525,8 @@ def test_the_count_reads_the_uses_of_seven_days_and_only_them(client, eng):
     assert count() == 2
     # It answers for the box, whatever the filter of the page says.
     assert count(action="operator.add") == 2
+    # The page of one customer ignores the count, so the read skips it.
+    assert count(org_slug="acme") is None
     # A later page does not count again.
     page = client.get("/activity", headers=_auth(token), params={"limit": 1}).json()
     assert page["next_cursor"]
@@ -539,6 +623,40 @@ def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
     gone = "cc_live_" + "0" * 12
     code, _, err = rescue("revoke-key", "--org", slug, "--prefix", gone, typed=gone)
     assert code == 2 and "no live key" in err
+
+
+@pytest.mark.parametrize("fault", ["500", "timeout"])
+@pytest.mark.parametrize("command", ["add", "promote", "reactivate"])
+def test_an_accepted_write_with_no_read_back_is_not_refused(
+    rescue, client, eng, monkeypatch, command, fault
+):
+    if command == "add":
+        email, more = "new@fracktal.in", ("--role", "admin")
+    elif command == "promote":
+        email, more = _person(eng, "viewer")[0], ("--role", "admin")
+    else:
+        email, more = _person(eng, "admin", status="deactivated")[0], ()
+
+    real, wrote = client.request, []
+
+    def request(method, path, **kw):
+        if method == "GET" and wrote:
+            if fault == "timeout":
+                raise httpx.ReadTimeout("slow")
+            return httpx.Response(500, text="boom")
+        answer = real(method, path, **kw)
+        if method != "GET":
+            wrote.append(answer.status_code)
+        return answer
+
+    monkeypatch.setattr(client, "request", request)
+    code, out, err = rescue(command, "--email", email, *more, typed=email)
+    assert (code, wrote) == (3, [200])
+    assert err.startswith("The write was accepted, and the read-back failed")
+    assert "refused:" not in err and "done:" not in out
+    # The line for the task is there, with the address and the reason.
+    assert f"{command}: {email}" in out and "Google is down" in out
+    assert _state(eng, email) == ("admin", "active")
 
 
 def test_the_script_refuses_before_any_write(rescue, eng):

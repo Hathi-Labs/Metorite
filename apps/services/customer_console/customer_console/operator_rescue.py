@@ -26,7 +26,8 @@ Commands::
     uv run python -m customer_console.operator_rescue suspend --org acme --reason "..."
     uv run python -m customer_console.operator_rescue revoke-key --org acme --prefix cc_live_... --reason "..."
 
-Exit codes: 0 done and read back, 2 refused or not proven.
+Exit codes: 0 done and read back, 2 refused or not proven, 3 the write was
+accepted and the read-back failed.
 """
 from __future__ import annotations
 
@@ -53,6 +54,14 @@ DEFAULT_URL = "http://127.0.0.1:8090"
 
 class RescueRefused(Exception):
     """The act did not happen, or the read-back does not prove it."""
+
+
+class ReadBackFailed(Exception):
+    """The Console accepted the write, and nobody could read the result.
+
+    Not a :class:`RescueRefused`: "refused" would say that the change is not
+    there, and it probably is.
+    """
 
 
 def _client() -> httpx.Client:
@@ -84,13 +93,12 @@ def _call(client: httpx.Client, method: str, path: str, **body: Any) -> dict[str
     return r.json()
 
 
-def _find(client: httpx.Client, email: str) -> dict[str, Any] | None:
-    rows = _call(client, "GET", "/operators")["operators"]
-    return next((o for o in rows if normalise_email(o["email"]) == email), None)
+def _staff(client: httpx.Client) -> list[dict[str, Any]]:
+    return _call(client, "GET", "/operators")["operators"]
 
 
-def _known(client: httpx.Client, email: str) -> dict[str, Any]:
-    row = _find(client, email)
+def _pick(rows: list[dict[str, Any]], email: str) -> dict[str, Any]:
+    row = next((o for o in rows if normalise_email(o["email"]) == email), None)
     if row is None:
         raise RescueRefused(f"{email} is not on the staff list. Use `add`")
     return row
@@ -107,7 +115,11 @@ def _confirm(ask: Callable[[str], str], what: str, target: str) -> None:
 
 def _prove(client: httpx.Client, email: str, *, role: str | None = None) -> str:
     """Read the row back. A 200 is not proof (gap M11 of the spec)."""
-    row = _known(client, email)
+    try:
+        rows = _staff(client)
+    except RescueRefused as exc:
+        raise ReadBackFailed(str(exc)) from exc
+    row = _pick(rows, email)
     if row["status"] != "active":
         raise RescueRefused(f"{email} is {row['status']}, and cannot sign in. Use `reactivate`")
     if role is not None and row["role"] != role:
@@ -127,7 +139,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
             _call(client, "POST", "/operators", email=email, role=args.role)
             return _prove(client, email, role=args.role)
 
-        row = _known(client, email)
+        row = _pick(_staff(client), email)
         if args.command == "reactivate":
             _confirm(ask, f"Reactivate {email}, with the role {row['role']}.", email)
             _call(client, "PATCH", f"/operators/{row['id']}", status="active")
@@ -201,18 +213,27 @@ def main(
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
 ) -> int:
-    """Run one act. ``0`` when it is done and read back, ``2`` when it is not."""
+    """Run one act, and return the exit code of the module note."""
     args = _parser().parse_args(argv)
+
+    def for_the_task(what: str) -> None:
+        # The staff routes keep no reason, so the task must hold it.
+        print("Now write on the task: who ran this, when, and why:", file=out)
+        print(f"  {args.command}: {what}. Reason: {args.reason.strip()}", file=out)
+        print("Then change the shared key (docs/operator_break_glass.md).", file=out)
+
     try:
         done = _run(args, client if client is not None else _client(), ask)
     except RescueRefused as exc:
         print(f"refused: {exc}", file=err)
         return 2
+    except ReadBackFailed as exc:
+        # Only the three staff acts read back, so there is an address.
+        print(f"The write was accepted, and the read-back failed: {exc}", file=err)
+        for_the_task(f"{normalise_email(args.email)}, accepted and not read back")
+        return 3
     print(f"done: {done}", file=out)
-    # The staff routes keep no reason, so the task must hold it.
-    print("Now write on the task: who ran this, when, and why:", file=out)
-    print(f"  {args.command}: {done}. Reason: {args.reason.strip()}", file=out)
-    print("Then change the shared key (docs/operator_break_glass.md).", file=out)
+    for_the_task(done)
     return 0
 
 

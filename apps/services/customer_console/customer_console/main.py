@@ -2428,11 +2428,12 @@ def read_activity(
             action=action,
             org_slug=org_slug,
         )
-        # The red line of Team, Activity. It answers for the box and not for
-        # the filter, and only the first page draws it.
+        # The red line of Team, Activity. It answers for the box, and only the
+        # first page draws it. The page of one customer does not, and the count
+        # scans the table, so that read skips it.
         uses = (
             store.breakglass_uses(conn, days=operator_activity.BREAKGLASS_USE_DAYS)
-            if mark is None
+            if mark is None and org_slug is None
             else None
         )
 

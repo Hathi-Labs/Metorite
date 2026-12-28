@@ -102,6 +102,7 @@ from customer_console.db import get_engine
 from customer_console.keys import (
     is_deployment_key,
     is_operator_session,
+    names_another_scheme,
     split_key,
     verify_secret,
 )
@@ -509,8 +510,12 @@ def require_operator(
     # `compare_digest` raises on a str that is not ASCII, and a header can
     # hold one: a wrong key would then answer 500 and not count.
     if not secrets.compare_digest(presented.encode(), expected.encode()):
+        if names_another_scheme(presented):
+            # A key of another class at the wrong door is not a guess of this
+            # one. A box with a wrong setting must not raise the alarm.
+            raise HTTPException(status_code=401, detail="Unauthorized")
         # The operator arm of a dual-arm door counts here too, or that door
-        # would be the way around the limit. Its key arm never gets here.
+        # would be the way around the limit.
         raise operator_breakglass.refuse_wrong_key(request)
     # ⚠️ The SHARED token carries no role, so the matrix cannot judge it and
     # deliberately does not try. It keeps reaching everything, which is what

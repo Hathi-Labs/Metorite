@@ -48,11 +48,20 @@ export CUSTOMER_CONSOLE_OPERATOR_TOKEN="$(grep '^CUSTOMER_CONSOLE_OPERATOR_TOKEN
 ```
 
 5. Do not type the key in a command. The shell keeps each command in its history.
-6. Close the shell when you are done. The key goes away with it.
+6. Keep the full path of `uv` in each command. The service unit uses the same
+   path, and a shell of `acb` can lack it.
+7. Close the shell when you are done. The key goes away with it.
 
 The script asks you to type the target again. It reads the result back. It
 prints `done:` only when the change is there. It prints `refused:` and exits
 with 2 when it is not.
+
+One case is between the two. "The write was accepted, and the read-back failed"
+means that the change is probably there, and the script exits with 3.
+
+1. Copy the line for the task. The script prints it in this case too.
+2. Read the state in **Team**, **Staff**, or run the command again.
+3. If you run `promote` again, "is `<role>` already" means that the change is there.
 
 ⚠️ **"No answer" is not "no".** The write can be there when the answer got
 lost. Read the state in the console, or run the command again.
@@ -69,9 +78,12 @@ off, the staff secret opens the console, and Google has no part in it.
    | Metorite | `workbench/operator_console/.env.local` on the box. Then restart `acb-operator-console` |
    | Aroh | The deploy config `deploy/gcp/gcp.prod.conf`, or `gcp.conf` for the test stack. Merge it, and release |
 
-2. Open the console and type the staff secret on the sign-in page.
-3. Do the urgent act. Its record says `breakglass`.
-4. Remove the setting when Google sign-in works again.
+2. Select **Sign out** in the console, or open a private window. The console
+   takes an old sign-in cookie before the staff secret. If that sign-in is
+   over, each call answers 401.
+3. Open the console and type the staff secret on the sign-in page.
+4. Do the urgent act. Its record says `breakglass`.
+5. Remove the setting when Google sign-in works again.
 
 ⚠️ **On Aroh, change the deploy config and not the file on the box.** A release
 writes the file again, and your change goes away. OPC-ID-1 (task 6968) adds
@@ -86,21 +98,21 @@ Nobody signs in until Google is back.
 2. Add the new admin.
 
 ```bash
-uv run python -m customer_console.operator_rescue add \
+/home/acb/.local/bin/uv run python -m customer_console.operator_rescue add \
   --email <address> --role admin --reason "<why>"
 ```
 
 3. If the script says that the person is deactivated, reactivate that person.
 
 ```bash
-uv run python -m customer_console.operator_rescue reactivate \
+/home/acb/.local/bin/uv run python -m customer_console.operator_rescue reactivate \
   --email <address> --reason "<why>"
 ```
 
 4. If the script says that the person has another role, promote that person.
 
 ```bash
-uv run python -m customer_console.operator_rescue promote \
+/home/acb/.local/bin/uv run python -m customer_console.operator_rescue promote \
   --email <address> --role admin --reason "<why>"
 ```
 
@@ -113,8 +125,24 @@ the admin in **Team**, **Staff**.
 
 ## 5. A wrong setting refuses each person
 
-1. Read the last lines of the log of `acb-customer-console`. A wrong setting
-   answers 503, and the text names the setting.
+1. Try to sign in, and read the red text on the login page. The log of
+   `acb-customer-console` does not name the setting.
+
+   | The red text | The cause | What to check |
+   |---|---|---|
+   | It names a setting that starts with `OPERATOR_` | The Console answered 503. A setting is empty, unknown or against another one | The setting in the text |
+   | "The customer console is not configured" | The console app has no address of the Console | `CUSTOMER_CONSOLE_URL` of the console app |
+   | "You are not on the operator registry" | The Console answered 403 | The next paragraph |
+
+   A 403 names no setting, and the text is the same for each cause. If a person
+   who is active in **Team**, **Staff** gets it, check these settings of the Console:
+
+   - `OPERATOR_STAFF_DOMAINS`: it must hold the mail domain of the person.
+   - `OPERATOR_GOOGLE_HD`: it must be our Google Workspace domain. For a
+     Microsoft directory, check `OPERATOR_ENTRA_TENANT_ID`.
+   - `OPERATOR_ADMISSION_MODE`: only the mode `directory`, the default, reads
+     the settings above.
+
 2. Unset `OPERATOR_IDENTITY_ENABLED` where §3 step 1 says. Then release, or
    restart `acb-operator-console`.
 3. Sign in with the staff secret.
@@ -130,14 +158,14 @@ and it locks each person out. Correct the wrong value and release.
    lose the features. The data stays.
 
 ```bash
-uv run python -m customer_console.operator_rescue suspend \
+/home/acb/.local/bin/uv run python -m customer_console.operator_rescue suspend \
   --org <slug> --reason "<why>"
 ```
 
 3. To revoke an API key of a customer, use the prefix. Never give the whole key.
 
 ```bash
-uv run python -m customer_console.operator_rescue revoke-key \
+/home/acb/.local/bin/uv run python -m customer_console.operator_rescue revoke-key \
   --org <slug> --prefix cc_live_<prefix> --reason "<why>"
 ```
 
@@ -181,13 +209,17 @@ the date and the task here. Until then, done-when 13 of the spec is open.
 - Activity hides the `operator.breakglass` rows. Choose the act **Used the
   emergency key** to see them. The rows of the acts themselves always show.
 - A person who signed in by name sees a red line in Activity. It counts the
-  uses of the last 7 days. A person on the shared key does not see it.
+  uses of the last 7 days. A person on the shared key does not see it. The line
+  goes away while a customer filter is on.
 - A route is a method and a path. So a read and a write of one path make two
   records.
 
 **The limit on wrong keys.** The sixth wrong key in a minute answers 429. The
 limit is one for the whole box, not one for each person. The Console listens on
 127.0.0.1 only, so each call has the same address.
+
+A key of another class, such as `cc_live_` or `cc_depl_`, does not count. It
+answers 401. So a box with a wrong setting does not raise this alarm.
 
 **A correct key always passes.** The Console compares the key before it looks at
 the limit. So a person who guesses cannot stop you.
