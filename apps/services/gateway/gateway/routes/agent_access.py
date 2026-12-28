@@ -924,9 +924,9 @@ def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
     """CLD-1. With the flag off, a place reads as it did before. FORGE-8c and
     FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a value."""
     place = connection.get("place") or {}
-    for key in ("same_as", "projects", "agent_left"):
-        if place.get(key) is None:
-            place.pop(key, None)
+    for name in ("same_as", "projects", "agent_left"):
+        if place.get(name) is None:
+            place.pop(name, None)
     if not grouped:
         for key in _GROUPED_KEYS:
             place.pop(key, None)
