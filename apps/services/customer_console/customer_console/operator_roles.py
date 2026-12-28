@@ -161,6 +161,8 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # discount PREFIXES only, never a token, and a test pins that.
     ("GET", "/activity"): _R(VIEWER, CUSTOMER),
     ("GET", "/activity/actions"): _R(VIEWER, LIST),
+    # The newest change of each target. LIST: it reads rows of many customers.
+    ("GET", "/activity/last"): _R(VIEWER, LIST),
     # Cross-org AI usage (WS-31). VIEWER, for the same reason the audit trail
     # is: what our customers spend on AI is a thing the team should see
     # without asking, and a number nobody may read is a number nobody

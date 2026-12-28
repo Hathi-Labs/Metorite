@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -27,11 +28,16 @@ __all__ = [
     "CURSOR_IS_EPHEMERAL",
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
+    "MAX_TARGETS",
+    "STAMP_ACTIONS",
+    "UNSTAMPED_ACTIONS",
     "Cursor",
     "CursorInvalid",
+    "TargetInvalid",
     "clamp_limit",
     "decode_cursor",
     "encode_cursor",
+    "parse_targets",
 ]
 
 #: The act of a USE of the shared key (``operator_signin_and_record.md`` §5.2).
@@ -72,6 +78,84 @@ MAX_LIMIT = 200
 #: endpoint with a different ordering guarantee, and H-7 must be answered first
 #: rather than inherited.
 CURSOR_IS_EPHEMERAL = True
+
+
+#: The acts that CHANGE a thing, by the kind of the thing. ``GET /activity/last``
+#: reads these and no other, so the stamp "Changed by" never names a person who
+#: only tried (``operator_signin_and_record.md`` §6, done-when 28).
+STAMP_ACTIONS: Mapping[str, frozenset[str]] = {
+    "tier_rate": frozenset({"catalog.tier_rate"}),
+    "tier": frozenset({"catalog.binding", "catalog.unbind", "catalog.tier_margin"}),
+    "credit_price": frozenset({"catalog.credit_price"}),
+    "provider_key": frozenset({
+        "provider.credential.install",
+        "provider.credential.move",
+        "provider.credential.revoke",
+    }),
+    "org_key": frozenset({"key.issue", "key.revoke"}),
+    "model": frozenset({
+        "catalog.capability", "catalog.capability_removed", "catalog.profile",
+    }),
+    "org": frozenset({
+        "credits.grant",
+        "org.lifecycle",
+        "org.provision",
+        "org.purge",
+        "org.rename",
+        "seat.count",
+        "subscription.activate_manual",
+    }),
+    "operator": frozenset({
+        "operator.add",
+        "operator.bootstrap",
+        "operator.first_super_admin",
+        "operator.update",
+    }),
+}
+
+#: The other acts on those kinds. They change nothing that a person set, so they
+#: set no stamp. ``test_operator_record_source.py`` refuses an act that is in
+#: neither list, so a new act must choose.
+UNSTAMPED_ACTIONS: frozenset[str] = frozenset({
+    "catalog.chat_try",
+    "catalog.decide_try",
+    "catalog.transcribe_try",
+    "catalog.vision_try",
+    "credits.starter",  # a part of `org.provision`
+    "credits.starter_skipped",
+    "operator.elevate",
+    "operator.elevate_close",
+    "operator.signin",
+    "operator.signout",
+    "provider.health.check",
+})
+
+#: The most targets of one ``GET /activity/last``.
+MAX_TARGETS = 100
+
+
+class TargetInvalid(Exception):
+    """A target that the stamp cannot read. Callers map this to **400**."""
+
+
+def parse_targets(raw: Iterable[str]) -> list[tuple[str, str]]:
+    """Each ``kind:id`` as a pair, with no repeat.
+
+    Only the FIRST colon divides, because the name of a model can hold one.
+
+    Raises :class:`TargetInvalid` for a word that is no stamped kind, for an
+    empty id, and for more than :data:`MAX_TARGETS`. It never cuts the list: a
+    target with no answer reads as "no record", and that would be false.
+    """
+    pairs: dict[tuple[str, str], None] = {}
+    for one in raw:
+        kind, _, target_id = one.partition(":")
+        if kind not in STAMP_ACTIONS or not target_id.strip():
+            raise TargetInvalid("a target is `kind:id`, and the kind must be one that has a stamp")
+        pairs[(kind, target_id)] = None
+    if len(pairs) > MAX_TARGETS:
+        raise TargetInvalid(f"at most {MAX_TARGETS} targets in one read")
+    return list(pairs)
 
 
 class CursorInvalid(Exception):
