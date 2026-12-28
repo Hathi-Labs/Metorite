@@ -5,7 +5,7 @@
 // `lib/usage.ts`. So this page and Money never quote two figures for one
 // customer.
 
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import type { Bar as ChartBar } from "../../ui/BarChart";
 import { BarChart } from "../../ui/BarChart";
@@ -14,7 +14,7 @@ import { Period } from "../../ui/Period";
 import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 import { formatDay, type MemberRow } from "@/lib/format";
-import { paysBy } from "@/lib/lifecycle";
+import { estimateWhy, paysBy } from "@/lib/lifecycle";
 import { formatCr, formatInr, formatPct, formatUsdPlain, rowMoney, type CustomerMoney, type Price } from "@/lib/money";
 import type { UsageRange } from "@/lib/range";
 import { appWords, breakdownCut, customerUsageState, hasUnbilled, type UsageDay } from "@/lib/usage";
@@ -81,7 +81,11 @@ export default function Overview({
         }
       >
         <Card title="Credits per day">
-          <BarChart name="Credits per day" bars={bars(days, now)} format={formatCr} />
+          {days.value === null ? (
+            <Toned tone="warn">Not known. {days.error}</Toned>
+          ) : (
+            <BarChart name="Credits per day" bars={bars(days.value, now)} format={formatCr} />
+          )}
         </Card>
         {breakdown.value === null ? (
           <Card title="AI by app">
@@ -120,38 +124,52 @@ export default function Overview({
 
 /** What they paid us and what they cost us, for the chosen period. */
 function MoneyCard({ customer, money }: { customer: Customer; money: CustomerMoney | null }) {
-  const state = customerUsageState(customer.usage.value?.row ?? null, customer.days);
   if (customer.usage.error) return null;
+  const row = customer.usage.value?.row ?? null;
+  const { days } = customer;
+  const state = customerUsageState(row, days.value ?? []);
   if (state.kind !== "full" || !money) {
     return (
       <Card title="Money">
         {/* H-76: the list of customers stops at a page. A customer below the
             cut made calls, and "none" would be false. */}
-        {state.kind === "truncated" ? <Toned tone="warn">Not known. Below the cut of the list.</Toned> : <Toned tone="muted">No AI use</Toned>}
+        {state.kind === "truncated" ? (
+          <Toned tone="warn">Not known. Below the cut of the list.</Toned>
+        ) : days.value === null ? (
+          <Toned tone="warn">Not known. {days.error}</Toned>
+        ) : (
+          <Toned tone="muted">No AI use</Toned>
+        )}
       </Card>
     );
   }
-  const row = state.row;
-  const about = (f: { value: number | null; estimated: boolean }): ReactNode => (
+  const use = state.row;
+  const about = (f: { value: number | null; estimated: boolean }, tip: string, why = estimateWhy(money.estimateNotes)): ReactNode => (
     <>
-      {formatInr(f.value)}
-      {f.estimated && f.value !== null && <Toned tone="muted"> estimate</Toned>}
+      <span data-tip={tip}>{formatInr(f.value)}</span>
+      {f.estimated && f.value !== null && (
+        <span data-tip={why}>
+          <Toned tone="muted"> estimate</Toned>
+        </span>
+      )}
     </>
   );
   const items: [string, ReactNode][] = [
-    ["We charged", <span key="c" data-tip={`Seats ${formatInr(money.seats.value)}. Credits ${formatInr(money.paidCredits.value)}`}>{about(money.charged)}</span>],
-    ["AI cost", <span key="a" data-tip={`${formatUsdPlain(Number(row.costUsd) || 0)} billed by vendors`}>{about(money.aiCost)}</span>],
+    ["We charged", about(money.charged, `Seats ${formatInr(money.seats.value)}. Credits ${formatInr(money.paidCredits.value)}`)],
+    ["AI cost", about(money.aiCost, `${formatUsdPlain(Number(use.costUsd) || 0)} billed by vendors`)],
     ["Margin", formatPct(money.margin.value)],
+    ["AI calls", use.calls.toLocaleString("en-IN")],
+    ["Credits used", formatCr(money.creditsUsed)],
   ];
   if (money.givenAway.value) {
-    items.push(["Given away", <span key="g" data-tip="The AI cost of free credits">{about(money.givenAway)}</span>]);
+    items.push(["Given away", about(money.givenAway, "The AI cost of free credits", "Shared out by credits")]);
   }
-  if (row.refusals > 0) items.push(["Refused", <Toned key="r" tone="warn">{plural(row.refusals)}</Toned>]);
+  if (use.refusals > 0) items.push(["Refused", <Toned key="r" tone="warn">{plural(use.refusals)}</Toned>]);
   // 🔴 One is enough to show. We paid the vendor and did not charge.
-  if (hasUnbilled(row)) {
+  if (hasUnbilled(use)) {
     items.push(["Not billed", (
-      <span key="u" data-tip={`About ${(row.unbilledTokens ?? 0).toLocaleString("en-IN")} tokens`}>
-        <Toned tone="danger">{plural(row.unbilledCalls ?? 0)}</Toned>
+      <span key="u" data-tip={`About ${(use.unbilledTokens ?? 0).toLocaleString("en-IN")} tokens`}>
+        <Toned tone="danger">{plural(use.unbilledCalls ?? 0)}</Toned>
       </span>
     )]);
   }
@@ -243,5 +261,21 @@ function bars(days: UsageDay[], now: Date): ChartBar[] {
 function owners(members: MemberRow[] | null, error: string | null): ReactNode {
   if (error || !members) return <Toned tone="warn">Not known</Toned>;
   const list = members.filter((m) => m.role === "owner" && m.status !== "removed").map((m) => m.email);
-  return list.length ? list.join(", ") : <Toned tone="warn">None</Toned>;
+  if (!list.length) return <Toned tone="warn">None</Toned>;
+  return list.map((e) => (
+    <span key={e} className={styles.email}>
+      {address(e)}
+    </span>
+  ));
+}
+
+/** An address that a narrow column breaks after its "@" or at a dot, and never
+ *  in the middle of a word. */
+function address(email: string): ReactNode {
+  return email.split(/(?<=@)|(?=\.)/).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
 }

@@ -11,13 +11,14 @@ import {
   ConsoleUnconfigured,
   creditLedger,
   listKeys,
+  listOperators,
   listOrganizations,
   orgUsage,
   readActivity,
   usageBreakdown,
   usageDaily,
 } from "@/lib/console";
-import { staffActs, type StaffAct } from "@/lib/customerActs";
+import { staffActs, staffEmails, type StaffAct } from "@/lib/customerActs";
 import {
   plansNotice,
   readCreditLots,
@@ -62,12 +63,14 @@ export type Customer = {
     priceReported: boolean;
     drawsSince: string | null;
   }>;
-  days: UsageDay[];
+  days: Got<UsageDay[]>;
   breakdown: Got<UsageBreakdown>;
   acts: Got<StaffAct[]>;
 };
 
 type Res = { status: number; body: string };
+
+const listOf = <T,>(v: unknown): T[] | null => (Array.isArray(v) ? (v as T[]) : null);
 
 const answered = (status: number) => `The Console answered ${status}.`;
 
@@ -104,6 +107,7 @@ export async function loadCustomer(
       usageBreakdown(30, slug, d, q),
       // More than the page draws: the acts of the customer's own admin go.
       readActivity(`org_slug=${encodeURIComponent(slug)}&limit=50`, d),
+      listOperators(d),
     ]);
   } catch (e) {
     return {
@@ -111,18 +115,23 @@ export async function loadCustomer(
       error: e instanceof ConsoleUnconfigured ? "The Console is not configured." : "The Console did not answer.",
     };
   }
-  const [list, cat, summary, keyRes, ledgerRes, usageRes, daysRes, brkRes, actRes] = res;
-  if (list.status !== 200) return { customer: null, error: answered(list.status) };
-  const org = (JSON.parse(list.body) as OrgList).organizations.find((o) => o.slug === slug);
+  const [list, cat, summary, keyRes, ledgerRes, usageRes, daysRes, brkRes, actRes, staffRes] = res;
+  // 🔴 A proxy can answer 200 with a page of its own. That is a failed read, and
+  // it must not crash the page.
+  const orgs = got(list, (b) => listOf<OrgList["organizations"][number]>((b as Partial<OrgList> | null)?.organizations));
+  if (orgs.error !== null) return { customer: null, error: orgs.error };
+  const org = orgs.value.find((o) => o?.slug === slug);
   if (!org) return { customer: null, error: null };
 
-  const plans = cat.status === 200 ? (JSON.parse(cat.body) as Catalog).plans : [];
+  const sold = got(cat, (b) => listOf<CatalogPlan>((b as Partial<Catalog> | null)?.plans));
+  const plans = sold.value ?? [];
   const members = got(summary, (b) => {
     // A Console from before the roster answers 200 with no `members`. That is
     // not "this customer has nobody".
     const rows = readMembers(b);
     return rows.length > 0 ? rows : null;
   });
+  const staff = got(staffRes, staffEmails);
   const usage = got(usageRes, (b) => {
     const view = b as Partial<OrgUsageView>;
     return {
@@ -136,18 +145,24 @@ export async function loadCustomer(
     customer: {
       org,
       plans,
-      plansError: plansNotice(cat.status, plans.length),
+      plansError: cat.status === 200 && sold.error ? `The price list is not readable. ${sold.error}` : plansNotice(cat.status, plans.length),
       members,
       picture: got(summary, (b) => readSeatPicture(b, now.getTime())).value,
       lots: got(summary, (b) => readCreditLots(b) ?? null),
       keys: got(keyRes, readKeys),
       ledger: got(ledgerRes, readLedger),
       usage,
-      // ⚠️ The chart is the decoration. A series that will not parse must not
-      // hide the figures beside it.
-      days: got(daysRes, (b) => (b as { days?: UsageDay[] }).days ?? []).value ?? [],
+      // 🔴 A failed read is "Not known". An empty series is "no use".
+      days: got(daysRes, (b) => listOf<UsageDay>((b as { days?: unknown } | null)?.days)),
       breakdown: got(brkRes, readBreakdown),
-      acts: got(actRes, (b) => staffActs(b, (members.value ?? []).map((m) => m.email), now)),
+      // 🔴 Without the roster or the staff list, an act of the customer's own
+      // admin would show as ours. So all three reads must come.
+      acts:
+        members.value === null
+          ? { value: null, error: members.error }
+          : staff.value === null
+            ? { value: null, error: staff.error }
+            : got(actRes, (b) => staffActs(b, staff.value, members.value.map((m) => m.email), now)),
     },
     error: null,
   };

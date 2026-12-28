@@ -9,8 +9,9 @@ import {
   seatsOnOnePlan,
   seatsTotals,
   statusHelp,
+  TOMBSTONE_RE,
 } from "@/lib/format";
-import { dateFact, needs, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
+import { dateFact, estimateWhy, needs, perDayTip, planFact, statusWords, tabFrom, tabHref, TABS } from "@/lib/lifecycle";
 import { customerMoney, daysLeftLabel, formatCr, formatInr } from "@/lib/money";
 import { rangeFrom } from "@/lib/range";
 import { isDeleted } from "@/lib/roster";
@@ -75,7 +76,8 @@ export default async function CustomerPage({
   const plan = planFact(org);
   const seats = seatsTotals(org.seats);
   const date = dateFact(org, now);
-  const need = needs(org, now);
+  const need = needs(org, now, usage.value?.row ?? null);
+  const purged = TOMBSTONE_RE.test(org.slug);
   const left = money ? money.creditsLeft : Number(org.credit_balance) || 0;
   const profit = money?.profit ?? null;
   // The list colours the credits by the same rule.
@@ -116,12 +118,13 @@ export default async function CustomerPage({
         </Fact>
         <Fact label="Seats" tip="Used / bought" tone={seats?.oversubscribed ? "warn" : null}>
           {seats ? `${seats.assigned} / ${seats.purchased}` : "None"}{" "}
-          {!isDeleted(org) && (
+          {!purged && (
             <SeatCount slug={org.slug} seats={org.seats} plans={seatCountPlans(plans, picture)} plansError={plansError} />
           )}
         </Fact>
         <Fact
           label="Credits left"
+          tip={perDayTip(money)}
           tone={left < 0 ? "danger" : runway === "danger" || runway === "warn" ? runway : null}
           small={
             money === null
@@ -137,11 +140,19 @@ export default async function CustomerPage({
           label={`Profit, ${range.label.replace(/^last (\d+) days$/, "$1d")}`}
           tip="What we charged, less the AI cost"
           tone={profit?.value != null && profit.value < 0 ? "danger" : null}
-          small={profit?.value == null ? "not known" : profit.estimated ? "estimate" : null}
+          small={
+            profit?.value == null ? (
+              "not known"
+            ) : profit.estimated ? (
+              <span data-tip={estimateWhy(money?.estimateNotes ?? [])}>estimate</span>
+            ) : null
+          }
         >
           {formatInr(profit?.value ?? null)}
         </Fact>
-        <Fact label={date.label}>{date.value}</Fact>
+        <Fact label={date.label} small={date.small}>
+          {date.value}
+        </Fact>
       </Facts>
 
       <Tabs

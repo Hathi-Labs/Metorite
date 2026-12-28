@@ -13,9 +13,10 @@ import {
   type OrgRow,
 } from "./format";
 import type { IconName } from "./icons";
-import { formatInr } from "./money";
+import { formatCr, formatInr, type DaysLeft } from "./money";
 import { attentionFlags, nextDate } from "./roster";
 import type { StatusTone } from "./tone";
+import { isOwing, isWalled, type OrgUsageRow } from "./usage";
 
 export type TabKey = "overview" | "billing" | "people";
 
@@ -89,8 +90,9 @@ export function headActs(org: { slug: string; status: string }): HeadAct[] {
       target: "purge",
       label: "Purge data",
       icon: "delete",
-      // What the purge does not reach yet is a fact the old panel had.
-      line: "Permanent. Invoices, chat, email, WhatsApp, meetings and CRM stay.",
+      // What the purge does not reach yet, as the old panel said it. The
+      // receipt says what the books keep.
+      line: "Permanent. Chat, email, WhatsApp, meetings, My Tasks and CRM stay.",
       danger: true,
       typed: true,
     }];
@@ -104,7 +106,7 @@ export type Need = { tone: StatusTone; text: string };
  * What a person must do or know now, worst first. It is the one line under the
  * facts, and it is empty for a healthy customer.
  */
-export function needs(org: OrgRow, now: Date): Need[] {
+export function needs(org: OrgRow, now: Date, use: OrgUsageRow | null = null): Need[] {
   const out: Need[] = [];
   if (org.status === "suspended") out.push({ tone: "warn", text: statusHelp("suspended") });
   if (org.status === "cancelled") {
@@ -126,7 +128,34 @@ export function needs(org: OrgRow, now: Date): Need[] {
     out.push({ tone: "danger", text: "Payment failed" });
   }
   for (const f of attentionFlags(org, now)) out.push({ tone: f.tone, text: f.label });
+  if (use) {
+    // The balance reads the same with the gate on and off. This says that we
+    // still serve them, so each call adds to what they owe.
+    if (isOwing(use)) out.push({ tone: "danger", text: "Below zero, still served" });
+    if (isWalled(use)) {
+      out.push({ tone: "danger", text: Number(use.balance) <= 0 ? "Blocked at zero" : "Every AI call refused" });
+    }
+    if (use.silent) out.push({ tone: "warn", text: "No AI use lately" });
+  }
   return out;
+}
+
+/** Why a figure is an estimate, in a few words, from the notes of `money.ts`. */
+export function estimateWhy(notes: readonly string[]): string {
+  const why = notes.map((n) =>
+    /recorded vendor cost/.test(n)
+      ? "No cost on some calls"
+      : /no rupee amount/.test(n)
+        ? "No price on some credits"
+        : "No source for older credits",
+  );
+  return why.length ? why.join(". ") : "Not exact";
+}
+
+/** The use of a day, for the tip of the credits. */
+export function perDayTip(money: { daysLeft: DaysLeft } | null): string | undefined {
+  const n = money?.daysLeft.perDay;
+  return n === null || n === undefined ? undefined : `Uses ${formatCr(n)} a day, over 7 days`;
 }
 
 /** The plan of a customer: what they pay a month, or the state in a word. */
@@ -140,9 +169,15 @@ export function planFact(org: OrgRow): { value: string; small: string | null; to
 }
 
 /** "Ends 30 Dec", "Export ends 5 Jan" or "Renews 15 Jan". */
-export function dateFact(org: OrgRow, now: Date): { label: string; value: string } {
+export function dateFact(org: OrgRow, now: Date): { label: string; value: string; small: string | null } {
   const d = nextDate(org);
-  return { label: d.label, value: formatDay(d.iso, now) };
+  // A paid period can run under a trial, and both dates matter then.
+  const paid = d.iso !== org.current_period_end && org.current_period_end && org.status !== "deleted";
+  return {
+    label: d.label,
+    value: formatDay(d.iso, now),
+    small: paid ? `paid to ${formatDay(org.current_period_end, now)}` : null,
+  };
 }
 
 /** How the customer pays. The Console calls an offline payment `manual`. */

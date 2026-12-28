@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { OrgRow } from "./format";
-import { dateFact, headActs, needs, paysBy, planFact, statusWords, tabFrom, tabHref } from "./lifecycle";
+import { customerMoney } from "./money";
+import type { OrgUsageRow } from "./usage";
+import { dateFact, estimateWhy, headActs, needs, paysBy, perDayTip, planFact, statusWords, tabFrom, tabHref } from "./lifecycle";
 
 const NOW = new Date("2026-12-28T06:00:00Z");
 const ORG = (over: Partial<OrgRow> = {}): OrgRow => ({
@@ -53,8 +55,10 @@ describe("the acts of a state", () => {
     const line = acts("active")[0].line;
     expect(line).toContain("Sign-in and payment stay");
   });
-  it("says what the purge does not reach", () => {
-    expect(acts("deleted")[0].line).toMatch(/Invoices.*stay/);
+  it("🔴 says what the purge does not reach", () => {
+    const line = acts("deleted")[0].line;
+    expect(line).toMatch(/^Permanent\. Chat, email, WhatsApp, meetings, My Tasks and CRM stay\.$/);
+    expect(line).not.toContain("Invoices");
   });
 });
 
@@ -80,12 +84,50 @@ describe("the facts", () => {
     expect(planFact(ORG({ status: "trial", subscription_status: null, mrr_paise: 0 })).value).toBe("Trial");
   });
   it("names the day that matters next", () => {
-    expect(dateFact(ORG(), NOW)).toEqual({ label: "Renews", value: "15 Jan" });
-    expect(dateFact(ORG({ status: "trial", trial_ends_at: "2026-12-30T00:00:00Z" }), NOW)).toEqual({ label: "Ends", value: "30 Dec" });
-    expect(dateFact(ORG({ status: "cancelled" }), NOW)).toEqual({ label: "Export ends", value: "—" });
+    expect(dateFact(ORG(), NOW)).toEqual({ label: "Renews", value: "15 Jan", small: null });
+    expect(dateFact(ORG({ status: "trial", trial_ends_at: "2026-12-30T00:00:00Z", current_period_end: null }), NOW)).toEqual({ label: "Ends", value: "30 Dec", small: null });
+    expect(dateFact(ORG({ status: "cancelled" }), NOW)).toMatchObject({ label: "Export ends", value: "—" });
+  });
+  it("🔴 shows the paid period beside a trial end, when both exist", () => {
+    expect(dateFact(ORG({ status: "trial", trial_ends_at: "2026-12-30T00:00:00Z" }), NOW)).toEqual({
+      label: "Ends", value: "30 Dec", small: "paid to 15 Jan" });
+    expect(dateFact(ORG({ status: "deleted" }), NOW).small).toBeNull();
   });
   it("says how they pay, and a word for the state", () => {
     expect([paysBy(null), paysBy("manual"), paysBy("razorpay"), paysBy("x")]).toEqual(["Nothing yet", "Bank", "Razorpay", "x"]);
     expect(statusWords({ slug: "acme", status: "past_due" })).toBe("Past due");
+  });
+});
+
+const USE = (over: Partial<OrgUsageRow> = {}): OrgUsageRow => ({
+  slug: "acme", name: "Acme", calls: 10, credits: "100", members: 1, costUsd: "1", balance: "500", lastSeen: null,
+  marginRatio: null, runwayDays: 30, silent: false, refusals: 0, unbilledCalls: 0, unbilledTokens: 0,
+  paidCredits: "100", paidValueInr: "100", unpricedPaidCredits: "0", freeCredits: "0", unbackedCredits: "0",
+  costedShare: "1", creditsLast7Days: "70", ...over,
+});
+
+describe("what the use says", () => {
+  const text = (u: Partial<OrgUsageRow>) => needs(ORG(), NOW, USE(u)).map((n) => n.text);
+  it("🔴 names a customer who is blocked, silent, or served below zero", () => {
+    expect(text({})).toEqual([]);
+    expect(text({ balance: "-20" })).toEqual(["Below zero, still served"]);
+    expect(text({ balance: "0", refusals: 3, calls: 0 })).toEqual(["Blocked at zero"]);
+    // Refused for another reason: the balance is not the cause.
+    expect(text({ balance: "9", refusals: 3, calls: 0 })).toEqual(["Every AI call refused"]);
+    expect(text({ silent: true })).toEqual(["No AI use lately"]);
+  });
+  const money = (u: Partial<OrgUsageRow>) => customerMoney({
+    row: USE(u), price: { inrPerCredit: 1, inrPerUsd: 85 }, seatsMonthlyInr: 0, seatsBought: null, windowDays: 30, drawsSince: null, now: NOW });
+  it("🔴 says why a figure is an estimate, for each note of the money model", () => {
+    const why = (u: Partial<OrgUsageRow>) => estimateWhy(money(u).estimateNotes);
+    expect(money({}).estimateNotes).toEqual([]);
+    expect(why({ costedShare: "0.5" })).toBe("No cost on some calls");
+    expect(why({ unpricedPaidCredits: "40" })).toBe("No price on some credits");
+    expect(why({ paidCredits: "0" })).toBe("No source for older credits");
+  });
+  it("says the credits a day, and nothing when that is not known", () => {
+    expect(perDayTip(money({}))).toBe("Uses 10 a day, over 7 days");
+    expect(perDayTip(money({ creditsLast7Days: null }))).toBeUndefined();
+    expect(perDayTip(null)).toBeUndefined();
   });
 });

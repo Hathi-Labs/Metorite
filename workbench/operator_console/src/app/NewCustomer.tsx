@@ -115,6 +115,8 @@ function NewCustomerDialog({
     const tenant = bothPlanes ? tenantOutcomeFrom(done.text) : null;
     return (
       <Dialog
+        // A new dialog: it starts on its panel, so an Enter does nothing.
+        key="made"
         title={alreadyThere(done.text) ? "Already a customer" : "Customer created"}
         target={name.trim()}
         dirty={minted !== null}

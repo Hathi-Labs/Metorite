@@ -109,6 +109,8 @@ export function asksAbsent(text: string): boolean {
   }
 }
 export const ABSENT = "The app has no such company. Is the server right?";
+/** 🔴 What a finish on the wrong server costs. */
+export const ERASES = "This erases our only record of where their data is.";
 
 /** The receipt of a purge, for a person to keep. */
 export function receiptText(text: string): string {

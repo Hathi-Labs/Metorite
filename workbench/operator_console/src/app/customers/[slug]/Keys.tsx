@@ -84,6 +84,8 @@ function NewKey({ slug, onClose }: { slug: string; onClose: () => void }) {
   if (token !== null) {
     return (
       <Dialog
+        // A new dialog: it starts on its panel, so an Enter does nothing.
+        key="made"
         title="New API key"
         target={slug}
         dirty

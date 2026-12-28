@@ -115,7 +115,7 @@ export default function People({ slug, plans, members, membersError, seats = [],
   const tiers = isTiered(plane?.picture.tiers ?? []) ? namedTiers(plane?.picture ?? null) : [];
   const rows = findPeople(all, query);
   // Both halves come from one read, or nothing is said.
-  const lost = plane && all.length > 0 ? lostSeats(plane.picture.seats, plane.picture.members) : [];
+  const lost = plane ? lostSeats(plane.picture.seats, plane.picture.members) : [];
   const brandKey = brand().key;
   // The plan of a new seat: the first one that the catalog sells.
   const plan = plans[0]?.slug ?? "core";

@@ -17,6 +17,7 @@ import {
   CREDIT_KINDS,
   creditsBlocked,
   creditsBody,
+  ERASES,
   halfStarted,
   planBlocked,
   planBody,
@@ -24,7 +25,7 @@ import {
   type CreditForm,
   type CreditKind,
 } from "@/lib/customerForms";
-import { canActivate, formatPaise, type CatalogPlan } from "@/lib/format";
+import { canActivate, formatPaise, TOMBSTONE_RE, type CatalogPlan } from "@/lib/format";
 import { headActs, type HeadAct } from "@/lib/lifecycle";
 import { refusedBy } from "@/lib/memberRemove";
 import { formatInr, type Price } from "@/lib/money";
@@ -34,6 +35,7 @@ import styles from "../../customers.module.css";
 import { Acts, Button, IconButton } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Field, SelectField } from "../../ui/Form";
+import { Notice } from "../../ui/Layout";
 
 type Org = { slug: string; name: string; status: string; subscription: string | null };
 
@@ -54,7 +56,8 @@ export function HeadActs({
   const router = useRouter();
   const close = () => setOpen(null);
   const shared = { org, onClose: close, onDone: () => router.refresh() };
-  const gone = org.status === "deleted";
+  // A purged customer is a record for the books. A deleted one can still pay.
+  const gone = TOMBSTONE_RE.test(org.slug);
   return (
     <>
       <Acts end>
@@ -328,6 +331,7 @@ function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
   if (receipt !== null) {
     return (
       <Dialog
+        key="receipt"
         title="Purged"
         target={org.slug}
         line="Keep this receipt. It shows once."
@@ -340,21 +344,31 @@ function PurgeDialog({ org, act, onClose }: Shared & { act: HeadAct }) {
       </Dialog>
     );
   }
+  // The second question is its own dialog, so its typed name starts empty.
   return (
-    <Dialog
-      // The second question is a new dialog, so its typed name starts empty.
-      key={String(absent)}
-      title={absent ? "Finish the purge?" : "Purge the data?"}
-      target={org.slug}
-      line={absent ? ABSENT : act.line}
-      typed={org.slug}
-      act={{
-        label: absent ? "Finish" : "Purge",
-        icon: "delete",
-        danger: true,
-        run: purge,
-      }}
-      onClose={onClose}
-    />
+    <>
+      {!absent && (
+        <Dialog
+          title="Purge the data?"
+          target={org.slug}
+          line={act.line}
+          typed={org.slug}
+          act={{ label: "Purge", icon: "delete", danger: true, run: purge }}
+          onClose={onClose}
+        />
+      )}
+      {absent && (
+        <Dialog
+          title="Finish the purge?"
+          target={org.slug}
+          line={ABSENT}
+          typed={org.slug}
+          act={{ label: "Finish", icon: "delete", danger: true, run: purge }}
+          onClose={onClose}
+        >
+          <Notice tone="danger">{ERASES}</Notice>
+        </Dialog>
+      )}
+    </>
   );
 }
