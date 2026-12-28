@@ -231,8 +231,8 @@ class _FakeSession:
         # no tenant yet and cannot get one from a table whose policy needs
         # one. Matched on BOTH names: the claims alone would lose the queue of
         # each company of before SGN-3.
-        if ("FROM organization_domain WHERE domain = :domain UNION "
-                "SELECT id FROM organization WHERE") in s:
+        if ("FROM organization_domain WHERE domain = :domain AND CAST(:claims AS boolean) "
+                "UNION ALL SELECT id, true AS firm FROM organization WHERE") in s:
             # `_Rows.fetchall` does `tuple(r.values())`, so rows are DICTS
             # here and become 1-tuples on the way out — the shape
             # `_organization_for_email` reads with `rows[0][0]`.

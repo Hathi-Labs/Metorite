@@ -65,10 +65,11 @@ def _flag(monkeypatch, value: str) -> None:
     get_settings.cache_clear()
 
 
-async def _both(user) -> list[int]:
+async def _each(user) -> list[int]:
     codes = []
     for call in (route.read_domain_join(user),
-                 route.set_domain_join(route.DomainJoinChange(join=True), user)):
+                 route.set_domain_join(route.DomainJoinChange(join=True), user),
+                 route.withdraw_domain_join(user)):
         with pytest.raises(HTTPException) as err:
             await call
         codes.append(err.value.status_code)
@@ -98,9 +99,9 @@ def test_the_reader_of_the_flag(world, value, allowed) -> None:
 
 
 @pytest.mark.parametrize("value", ["", OTHER])
-async def test_both_doors_answer_404_with_the_flag_off(world, value) -> None:
+async def test_each_door_answers_404_with_the_flag_off(world, value) -> None:
     _flag(world, value)
-    assert await _both(_user()) == [404, 404]
+    assert await _each(_user()) == [404, 404, 404]
 
 
 @pytest.mark.parametrize("who", [
@@ -110,14 +111,14 @@ async def test_both_doors_answer_404_with_the_flag_off(world, value) -> None:
 ])
 async def test_an_agent_is_refused_although_its_member_is_an_owner(world, who) -> None:
     _flag(world, "*")
-    assert await _both(_user(**who)) == [403, 403]
+    assert await _each(_user(**who)) == [403, 403, 403]
 
 
 async def test_the_service_principal_is_refused_although_it_holds_the_wildcard(world) -> None:
     _flag(world, "*")
     service = UserContext(email="system:internal", role=UserRole.AGENT, access=SERVICE_ACCESS)
     assert service.has_permission("admin:settings:manage")
-    assert await _both(service) == [403, 403]
+    assert await _each(service) == [403, 403, 403]
 
 
 async def test_a_person_reaches_the_owner_read(world) -> None:
@@ -137,12 +138,12 @@ def test_the_body_takes_one_word_and_never_a_domain(extra) -> None:
         route.DomainJoinChange(join="yes")
 
 
-async def test_both_routes_carry_the_settings_gate() -> None:
+async def test_each_route_carries_the_settings_gate() -> None:
     found = {}
     for r in router.routes:
         if getattr(r, "path", "").endswith("/organization/domain-join"):
             found.update(dict.fromkeys(r.methods, r))
-    assert set(found) == {"GET", "PUT"}
+    assert set(found) == {"GET", "PUT", "DELETE"}
     member = _user(access=build_access(["admin:members:read"], roles=["manager"]))
     for r in found.values():
         gate = r.dependencies[0].dependency
@@ -167,10 +168,14 @@ async def test_the_doors_over_http(world) -> None:
         _flag(world, "")
         assert (await http.get(path)).status_code == 404
         assert (await http.put(path, json={"join": True})).status_code == 404
+        assert (await http.delete(path)).status_code == 404
         _flag(world, "*")
         assert (await http.put(path, json={"join": True, "domain": "rival.com"})).status_code == 422
         with pytest.raises(_Reached):
             await http.put(path, json={"join": True})
+        with pytest.raises(_Reached):
+            await http.delete(path)
         app.dependency_overrides[get_current_user] = lambda: _user(
             access=build_access(["admin:members:read"], roles=["manager"]))
         assert (await http.put(path, json={"join": True})).status_code == 403
+        assert (await http.delete(path)).status_code == 403
