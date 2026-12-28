@@ -42,7 +42,7 @@ import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { ProductMark } from "@/components/ProductMark";
-import { productName } from "@/lib/brand";
+import { productName, supportMail } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
@@ -859,6 +859,22 @@ const ACTIONS: Record<Extract<AccountMenuItem, { kind: "action" }>["id"], (go: (
   "get-started": (go) => openGetStarted(go),
 };
 
+/**
+ * HLP-1: "Contact us", with the address in sight. A browser with no mail
+ * program does nothing on a `mailto:`, and the member can still read it.
+ */
+function ContactText({ mail }: { mail: string }) {
+  return (
+    <>
+      <Icon name="Mail" size={16} className="shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block">Contact us</span>
+        <span className="block truncate text-[11px]">{mail}</span>
+      </span>
+    </>
+  );
+}
+
 /** One rhythm for every row of the menu, a link or a button. */
 const ROW = "w-full gap-3 px-3 py-2 text-[13px]";
 
@@ -954,7 +970,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted, contact: supportMail() });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -1065,6 +1081,12 @@ export function AccountFootMenu({
             <Icon name={item.icon} size={16} className="shrink-0" />
             {item.label}
           </Button>
+        );
+      case "contact":
+        return (
+          <a href={`mailto:${item.mail}`} onClick={done} className={`flex items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition ${ROW}`}>
+            <ContactText mail={item.mail} />
+          </a>
         );
       case "sign-out":
         return (
@@ -1397,6 +1419,12 @@ export function DrawerAccountFoot({
           <Icon name={TAKE_TOUR_ITEM.icon} size={16} className="shrink-0" />
           {TAKE_TOUR_ITEM.label}
         </button>
+      )}
+      {/* HLP-1: a mail to the support address of the brand. */}
+      {you && supportMail() && (
+        <a href={`mailto:${supportMail()}`} onClick={onNavigate} className={row}>
+          <ContactText mail={supportMail()} />
+        </a>
       )}
       {children}
       <button type="button" onClick={() => void signOutAll()} className={row}>

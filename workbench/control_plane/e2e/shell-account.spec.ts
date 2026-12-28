@@ -321,7 +321,7 @@ test.describe("the foot's one menu", () => {
     await page.goto("/settings/appearance");
     await trigger(page).click();
     await expect(menu(page)).toBeVisible();
-    expect(await groupsOf(page)).toEqual(["current", "accounts", "you", "settings", "sign-out", "brand"]);
+    expect(await groupsOf(page)).toEqual(["current", "accounts", "you", "settings", "help", "sign-out", "brand"]);
     const current = menu(page).locator("[data-current-account]");
     await expect(current).toHaveAttribute("aria-current", "true");
     await expect(current).toContainText("Vijay Varada");
@@ -344,6 +344,7 @@ test.describe("the foot's one menu", () => {
       "Agents",
       expect.stringMatching(/^(Light|Dark) mode$/),
       "Change my layout",
+      expect.stringMatching(/^Contact us\s*vjvarada@hathilabs\.com$/),
       "Sign out",
       "Sign out of all accounts",
     ]);
@@ -353,6 +354,7 @@ test.describe("the foot's one menu", () => {
     await expect(settings.getByRole("link", { name: "Appearance" })).toBeVisible();
     await expect(settings.getByRole("button", { name: /^(Light|Dark) mode$/ })).toBeVisible();
     await expect(settings.getByRole("button", { name: "Change my layout" })).toBeVisible();
+    await expect(menu(page).getByRole("group", { name: "Help" }).getByRole("link", { name: /^Contact us/ })).toHaveAttribute("href", "mailto:vjvarada@hathilabs.com");
     // It opens upward, from the foot, inside the window.
     const m = await box(menu(page));
     const t = await box(trigger(page));
@@ -367,7 +369,7 @@ test.describe("the foot's one menu", () => {
     await page.goto("/settings/appearance");
     await trigger(page).click();
     await expect(menu(page).getByRole("list", { name: "Other accounts" })).toHaveCount(0);
-    expect(await groupsOf(page)).toEqual(["current", "accounts", "you", "settings", "sign-out", "brand"]);
+    expect(await groupsOf(page)).toEqual(["current", "accounts", "you", "settings", "help", "sign-out", "brand"]);
     await expect(menu(page).getByRole("button", { name: "Add another account" })).toBeVisible();
     await expect(menu(page).getByRole("button", { name: /^Sign out/ })).toHaveCount(1);
   });
@@ -378,7 +380,7 @@ test.describe("the foot's one menu", () => {
     await page.goto("/settings/appearance");
     await trigger(page).click();
     await expect(menu(page).locator("[data-current-account]")).toContainText("vjvarada@hathilabs.com");
-    expect(await groupsOf(page)).toEqual(["current", "you", "settings", "sign-out", "brand"]);
+    expect(await groupsOf(page)).toEqual(["current", "you", "settings", "help", "sign-out", "brand"]);
     await expect(menu(page).getByRole("button", { name: "Add another account" })).toHaveCount(0);
     await expect(menu(page).getByRole("button", { name: /^Sign out/ })).toHaveCount(1);
     await expect(menu(page).getByRole("link", { name: "My Profile" })).toBeVisible();
@@ -844,9 +846,10 @@ test.describe("the other frames", () => {
     // neither, and keeps the colour mode.
     await expect(aside(page).getByRole("link", { name: "My Profile" })).toBeVisible();
     await trigger(page).click();
-    expect(await groupsOf(page)).toEqual(["current", "accounts", "settings", "sign-out", "brand"]);
+    expect(await groupsOf(page)).toEqual(["current", "accounts", "settings", "help", "sign-out", "brand"]);
     await expect(menu(page).getByRole("button", { name: "Change my layout" })).toHaveCount(0);
-    await expect(menu(page).getByRole("link")).toHaveCount(0);
+    // The one link is "Contact us" (HLP-1, task 673). It needs no app.
+    await expect(menu(page).getByRole("link")).toHaveCount(1);
     await expect(menu(page).getByRole("button", { name: /^(Light|Dark) mode$/ })).toBeVisible();
   });
 });
