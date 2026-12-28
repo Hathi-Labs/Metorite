@@ -2475,6 +2475,8 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
     this only records that they may. An email is the one identifier a human
     knows before that has ever happened, which is why the registry is keyed
     on it rather than on a directory subject.
+
+    **409** for a person who is on the list and not active: "Reactivate".
     """
     email = operators.normalise_email(req.email)
     try:
@@ -2493,7 +2495,18 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
             operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
         except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
-        known = store.operator_by_email(conn, email) is not None
+        # A second add never opens a deactivated person (gap M11, task 6977).
+        # It answered 200 and recorded an add. The PATCH is the one way back.
+        there = store.operator_by_email(conn, email)
+        if there is not None and there["status"] != "active":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{email} is {there['status']}, and a second add does not "
+                    "change that. Reactivate the person on the staff list"
+                ),
+            )
+        known = there is not None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2587,9 +2600,12 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         revoked = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
-            if req.status != "active":
+            if req.status != "active" or target["status"] != "active":
                 # The same transaction. This is the fix for spec §2's F5.
+                # A reactivation closes them too (task 6977): a sign-in that ran
+                # during the deactivation can have made one after it.
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
+                store.operator_elevation_close(conn, operator_id)
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row

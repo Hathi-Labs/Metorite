@@ -101,7 +101,12 @@ const byPath = new Map([
   ["/orgs", { ...FIX["orgs"], organizations: [...USAGE_ORGS, ...FIX["orgs"].organizations] }],
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
   ["/activity", { activity: [], next_cursor: null }],
-  ["/operators", { operators: [] }],
+  // Made-up staff: one of each state that the list shows.
+  ["/operators", { operators: [
+    { id: "1", email: "asha@example.com", role: "admin", status: "active", has_signed_in: true, live_sessions: 1 },
+    { id: "2", email: "dev@example.com", role: "viewer", status: "active", has_signed_in: false, live_sessions: 0 },
+    { id: "3", email: "old@example.com", role: "editor", status: "deactivated", has_signed_in: true, live_sessions: 0 },
+  ] }],
   ["/operators/session", { method: "session", actor: "demo.staff@example.com", role: "admin" }],
   ["/operators/elevate", { elevated: false, can_elevate: false, required: false }],
   ["/providers/spend", { rows: [] }],

@@ -150,6 +150,40 @@ def test_adding_the_same_person_twice_is_not_a_duplicate(client, eng):
     )
 
 
+@pytest.mark.parametrize("status", ["deactivated", "suspended"])
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+def test_an_add_of_a_person_who_is_not_active_says_reactivate(client, eng, role, status):
+    """Gap M11 (task 6977). It answered 200 and recorded an add, and the person
+    stayed locked out. The answer comes before "exists as another role", because
+    a role change does not let the person in."""
+    _, _, admin = _make(eng, "admin")
+    gone, email, _ = _make(eng, "viewer")
+    _, _, viewer = _make(eng, "viewer")
+    r = client.patch(f"/operators/{gone}", headers=_auth(admin), json={"status": status})
+    assert r.status_code == 200, r.text
+
+    typed = f"  {email.upper()} "
+    r = client.post("/operators", headers=_auth(admin), json={"email": typed, "role": role})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == (
+        f"{email} is {status}, and a second add does not change that. "
+        "Reactivate the person on the staff list")
+    # The add opened nothing, and it recorded no add.
+    assert _status(eng, gone) == ("viewer", status)
+    with eng.begin() as conn:
+        assert conn.execute(text(
+            "SELECT count(*) FROM control_audit WHERE action = 'operator.add' "
+            "AND target_id = :e"), {"e": email}).scalar_one() == 0
+    # A person who may not add learns nothing about the address.
+    r = client.post("/operators", headers=_auth(viewer), json={"email": email, "role": role})
+    assert (r.status_code, r.json()["detail"]) == (403, "Forbidden")
+
+    # After the reactivation, the same add is the idempotent 200 again.
+    client.patch(f"/operators/{gone}", headers=_auth(admin), json={"status": "active"})
+    r = client.post("/operators", headers=_auth(admin), json={"email": email, "role": "viewer"})
+    assert (r.status_code, r.json()["id"]) == (200, gone)
+
+
 def test_an_unknown_role_is_a_400_not_a_database_error(client, eng):
     _, _, admin = _make(eng, "admin")
     r = client.post("/operators", headers=_auth(admin),
@@ -347,6 +381,47 @@ def test_deactivation_revokes_every_session_in_one_transaction(client, eng):
 
     assert client.get("/orgs", headers=_auth(first)).status_code == 401
     assert client.get("/orgs", headers=_auth(second.token)).status_code == 401
+
+
+@pytest.mark.parametrize("status", ["deactivated", "suspended"])
+def test_a_reactivation_opens_no_old_session_and_no_old_window(client, eng, status):
+    """Task 6977. A sign-in that was in flight commits its session AFTER the
+    deactivation closed the others. The status check blocked it, and the
+    reactivation opened it again."""
+    from customer_console import operator_sessions, store
+
+    _, _, admin = _make(eng, "admin")
+    person, _, _ = _make(eng, "editor")
+    now = datetime.now(UTC)
+    late = operator_sessions.issue(now=now)
+
+    def change(to: str) -> dict:
+        r = client.patch(f"/operators/{person}", headers=_auth(admin), json={"status": to})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    with eng.begin() as conn:
+        store.operator_elevation_open(
+            conn, operator_id=person, reason="r", reference=None,
+            expires_at=now + timedelta(minutes=30))
+    change(status)
+    with eng.begin() as conn:
+        assert store.operator_elevation_live(conn, person) is None
+        store.operator_session_insert(
+            conn, operator_id=person, prefix=late.prefix, key_hash=late.key_hash,
+            expires_at=now + timedelta(hours=12))
+    assert change("active")["sessions_revoked"] == 1
+    assert client.get("/orgs", headers=_auth(late.token)).status_code == 401
+    assert _status(eng, person) == ("editor", "active")
+
+    # A person who is active already keeps the session.
+    fresh = operator_sessions.issue(now=now)
+    with eng.begin() as conn:
+        store.operator_session_insert(
+            conn, operator_id=person, prefix=fresh.prefix, key_hash=fresh.key_hash,
+            expires_at=now + timedelta(hours=12))
+    assert change("active")["sessions_revoked"] == 0
+    assert client.get("/orgs", headers=_auth(fresh.token)).status_code == 200
 
 
 def test_deactivation_seals_the_row_rather_than_deleting_it(client, eng):

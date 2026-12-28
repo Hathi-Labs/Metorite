@@ -143,7 +143,7 @@ a flip. The flip is a change of the config, and it needs no code.
 | M8 | A refused sign-in writes a log line only. The first admin from the bootstrap writes no record | `cc/operators.py:505-630`, `:696` | OPC-ID-7, OPC-ID-2 |
 | M9 | The session keeps the IP address of the console app, and not of the person | `cc/main.py:2038` | OPC-ID-7 |
 | M10 | The Console keeps the Google subject at the first sign-in and does not compare it later | `cc/store.py:4864` | OPC-ID-7 |
-| M11 | "Add" for a deactivated address answers 200 and changes nothing. The record says `operator.add` | `cc/main.py:2261-2285`, `cc/store.py:4830-4861` | OPC-ID-7 |
+| M11 | **Closed by task 6977.** "Add" for a deactivated address answered 200 and changed nothing. The record said `operator.add` | `cc/main.py:2261-2285`, `cc/store.py:4830-4861` | OPC-ID-7 |
 | M12 | No page shows "last changed by". Only the customer has an index for it | §6 | OPC-ID-5 |
 | M13 | The deployment-key tool writes no record | `mint`, `register` and `grant` in `cc/deployment_keys.py` | OPC-ID-4b |
 | M14 | A new API key keeps the maker as the word `operator` | `issue_key` and `_mint_missing_key` in `cc/main.py` | OPC-ID-4b |
@@ -244,8 +244,8 @@ the list first.
 | A role changes | An admin | The next request uses the new role. The Console reads the row on each request (`cc/store.py:4921`) |
 | A person leaves | An admin | Deactivate. Each session ends in the same transaction. The row and the records stay |
 | A person leaves, part 2 | The Workspace admin | Remove the Google account. Then check 1 fails too |
-| A person comes back | An admin | Reactivate the same row. OPC-ID-7 makes "Add" say this (M11) |
-| Google made a new account for an address | An admin | Reset the Google link of the row, with a reason. OPC-ID-7 adds this act with the subject check |
+| A person comes back | An admin | Reactivate the same row. "Add" answers 409 and says this (M11, built by OPC-ID-7) |
+| Google made a new account for an address | An admin | Reset the Google link of the row, with a reason. Not built: done-whens 42 to 45 |
 
 **Roles for employees.** Give `editor` to an employee, and `admin` to 2
 people. D72 says to look at elevation again when the first operator is not an
@@ -704,6 +704,19 @@ own rows (§4.2).
 46. "Add" for a deactivated address answers 409, and the text says "Reactivate".
 47. The session holds the address that the console app read from the browser
     request, and a mark that the console app stated it.
+
+**What of OPC-ID-7 is built, 2026-12-29.** Task 6977 builds 46, with a
+"Reactivate" act on the staff list. 47 waits for the reader of the address in
+the passkey slice (task 7028). The plan of task 7027 changes the sign-in to a
+passkey, so 42 to 45 serve only a console that keeps Google. They wait for the
+answer on that task.
+
+⚠️ **The risk that stays (M10).** A company can give an old address to a new
+person. Nothing compares the Google account, so a reactivation gives that person
+the old role and the old history. The dialog says "Only for the same person".
+Today the way out is to change the role after the reactivation. A reactivation
+closes each old session and each elevation window. Fence:
+`test_operator_admin.py` (R8).
 
 **OPC-ID-8**
 
