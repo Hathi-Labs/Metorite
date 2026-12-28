@@ -81,10 +81,12 @@ __all__ = [
     "lock_membership",
     "lock_org_owners",
     "lock_seat_capacity",
+    "lock_staff_list",
     "locked_balance",
     "make_owner",
     "membership_status",
     "operator_active_admin_count",
+    "operator_active_super_admin_count",
     "operator_by_email",
     "operator_by_id",
     "operator_count",
@@ -4866,11 +4868,40 @@ def operator_count(conn: Connection) -> int:
 
 
 def operator_active_admin_count(conn: Connection) -> int:
-    """How many ``active`` admins exist — the last-admin guard's input."""
+    """How many ``active`` admins exist — the last-admin guard's input.
+
+    It counts no super admin. :func:`operator_active_super_admin_count` does.
+    """
     row = conn.execute(
         text("SELECT count(*) FROM operator WHERE role = 'admin' AND status = 'active'")
     ).first()
     return int(row[0]) if row else 0
+
+
+def operator_active_super_admin_count(conn: Connection) -> int:
+    """How many ``active`` super admins exist (D277)."""
+    return int(
+        conn.execute(
+            text("SELECT count(*) FROM operator WHERE role = 'super_admin' AND status = 'active'")
+        ).scalar_one()
+    )
+
+
+def lock_staff_list(conn: Connection) -> None:
+    """Make each staff write wait for the one before it (OPC-ID-9a, task 7017).
+
+    The guards of the staff list COUNT rows, and no row lock covers a count.
+    So two admins who demote each other at once would both pass.
+
+    ⚠️ **The order, for each writer of an ``operator`` row:** this lock first,
+    then the row ``FOR UPDATE``, then the sessions. Read the writer and the old
+    role AFTER this lock. It ends with the transaction, and it takes no other
+    lock. A sign-in takes it only for the first row of an empty list.
+    """
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": "operator:staff-list"},
+    )
 
 
 def operator_insert(

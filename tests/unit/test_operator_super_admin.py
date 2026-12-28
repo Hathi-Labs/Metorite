@@ -351,7 +351,7 @@ def test_an_admin_keeps_the_staff_writes_until_the_first_super_admin(client, per
 
 def test_the_first_gift_has_its_own_record_and_one_warning(client, eng, person, patch, add, state, on, caplog):
     admin, other = person("admin"), person("admin")
-    with caplog.at_level(logging.WARNING, logger="platform.operators"):
+    with caplog.at_level(logging.WARNING):
         r = patch(admin, other, role="super_admin", reason="Ishaan said yes")
     assert r.status_code == 200, r.text
     assert state(other) == ("super_admin", "active")

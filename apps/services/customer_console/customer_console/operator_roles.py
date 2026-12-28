@@ -26,7 +26,7 @@ import os
 from dataclasses import dataclass
 from decimal import Decimal
 
-from customer_console.operators import ADMIN, EDITOR, VIEWER
+from customer_console.operators import ADMIN, EDITOR, SUPER_ADMIN, VIEWER
 
 _log = logging.getLogger("platform.operators")
 
@@ -44,7 +44,7 @@ __all__ = [
 #: Narrowest first. A role admits a route when its rank is at least the
 #: route's, which is the whole of the comparison — there is no second
 #: vocabulary of per-route grants (D12 keeps ``group:<slug>`` for TENANTS).
-_RANK = {VIEWER: 0, EDITOR: 1, ADMIN: 2}
+_RANK = {VIEWER: 0, EDITOR: 1, ADMIN: 2, SUPER_ADMIN: 3}
 
 #: ⚠️ **CREDITS, not paise — a deliberate correction to spec §5.**
 #:
@@ -305,6 +305,9 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # Adding a colleague is ordinary work an admin does often, and a
     # window on it would train people to keep one open. The four guards
     # in `operators.py` are what make it safe, not a time box.
+    # ⚠️ The three writes stay at ADMIN, also for `super_admin` (D277). Who may
+    # write depends on the flag and on the staff list, and `_staff_writer` in
+    # `main.py` decides that inside the transaction.
     ("GET", "/operators"): _R(VIEWER),
     # Signing MYSELF out is not a privilege (CP-12f2). ⚠️ There is no row
     # for `POST /operators/session`, and there must not be: that route is

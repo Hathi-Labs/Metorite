@@ -131,6 +131,10 @@ AROH_OPERATOR_ADMISSION_MODE="${AROH_OPERATOR_ADMISSION_MODE:-}"
 AROH_OPERATOR_GOOGLE_HD="${AROH_OPERATOR_GOOGLE_HD:-}"
 AROH_OPERATOR_STAFF_DOMAINS="${AROH_OPERATOR_STAFF_DOMAINS:-}"
 AROH_OPERATOR_BOOTSTRAP_EMAIL="${AROH_OPERATOR_BOOTSTRAP_EMAIL:-}"
+# The role super_admin of the operator console (OPC-ID-9a, task 7017): on or
+# off. `on` renders OPERATOR_SUPER_ADMIN=1 for the Customer Console. Then only a
+# super admin changes the staff list. Ishaan approves each flip.
+AROH_OPERATOR_SUPER_ADMIN="${AROH_OPERATOR_SUPER_ADMIN:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -277,6 +281,15 @@ if [ "$AROH_OPERATOR_IDENTITY" = on ]; then
   [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] \
     || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_PASSPHRASE_FALLBACK=on: with no way back, one wrong value locks out every operator"
 fi
+# The role super_admin needs people with names, and no shared door beside them
+# (operator_signin_and_record.md §11.3). ⚠️ The check above refuses the fallback
+# off, so no Aroh box can turn this on before OPC-ID-8 (task 6978).
+case "$AROH_OPERATOR_SUPER_ADMIN" in ""|on|off) ;; *) fail "AROH_OPERATOR_SUPER_ADMIN must be on or off" ;; esac
+if [ "$AROH_OPERATOR_SUPER_ADMIN" = on ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_SUPER_ADMIN=on needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
 
 cmd="${1:-plan}"
 shift || true
@@ -400,6 +413,8 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
   # The waiting card (task 6956). Always written: `off` clears an old `on`.
   m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
+  # The role super_admin (task 7017). Always written: `off` clears an old `on`.
+  m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
