@@ -360,7 +360,8 @@ waits for the person who decides (§7).
 `SEAT_WAITING_ORGS` go on together, or `SEAT_WAITING_ORGS` goes on first. Never
 turn `SIGNIN_LANDING_ENABLED` on alone. A member with no seat, in
 a full company, would then read a refusal that names the wrong cause. To turn
-them off, turn `SEAT_WAITING_ORGS` off last.
+them off, turn `SEAT_WAITING_ORGS` off last. The Aroh deploy refuses the
+landing alone: `AROH_SIGNIN_LANDING=on` needs `AROH_SEAT_WAITING=on` (task 6956).
 
 **No flip before the report is clean.** SGN-1 ships one read-only report,
 `scripts/signin_landing_report.py`. It lists these things:
