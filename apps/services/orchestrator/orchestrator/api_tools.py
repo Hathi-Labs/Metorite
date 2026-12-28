@@ -39,7 +39,10 @@ happened, what the platform tried and the next step, through the ONE seam
 time for a busy API (:func:`busy_notice`), and the ``mcp.call`` line holds the
 true outcome (:func:`note_refusal`). The text of a template that is
 not T1 goes in an untrusted frame (:func:`_answer`). The gate frames each answer
-of ``api_read``. Nothing here marks the session (D-API-9).
+of ``api_read``. FLOW-5 (``integrations_console.md`` §3.11.5): while
+``API_RECONNECT_ORGS`` holds the org, a connection that needs a new sign-in or
+more access names what it needs. Only a member with ``integrations:manage``
+gets the gateway's deep link (:func:`_connect_link`). Nothing here marks the session (D-API-9).
 
 Fences: ``tests/unit/test_api_chat_tools.py``,
 ``tests/unit/test_maf_mcp_confirm.py`` and
@@ -266,13 +269,73 @@ def note_refusal(exc: Any = None) -> None:
                        status=status or None)
 
 
-def refusal_text(exc: Any, *, connection: object = "") -> str:
+#: The right that connects an API: the gate of the connect routes.
+MANAGE = "integrations:manage"
+#: FLOW-5: the first sentence of a refusal of an op whose scope is missing.
+MORE_ACCESS_TEXT = "Only this operation needs new access. The other operations still work."
+
+
+def _connect_link(binding: Binding, label: str, href: str) -> str:
+    """The deep link *href* as the member's screen shows it, or "" (FLOW-5).
+
+    "" while ``API_RECONNECT_ORGS`` does not hold the org, for a member
+    without :data:`MANAGE` (the folded check, so a shared chat needs it of
+    each member), and with no *href*. The chat draws a path of the app.
+    WhatsApp opens a full address only."""
+    from acb_common.api_connections_flag import api_reconnect_allowed
+
+    if not href or not api_reconnect_allowed(binding.org) or not binding.has(MANAGE):
+        return ""
+    from acb_skills.whatsapp_ui import current_run
+
+    if current_run() is not None:
+        from gateway.routes.whatsapp_channel.views import APP_URL
+
+        return f"{APP_URL}{href}"
+    return f"[Connect {label} again]({href})"
+
+
+def sign_in_fix(exc: Any, connection: object, binding: Binding) -> str:
+    """The sentence of FLOW-5 for a refusal that a new sign-in repairs, or "".
+    It goes in the ``fix`` of ``outside_failures.failure_text``, so the seam
+    keeps the text of the failure."""
+    from acb_common.api_connections_flag import api_reconnect_allowed
+
+    failure = failure_of(exc)
+    if failure is None or failure.kind != "needs_sign_in" or not api_reconnect_allowed(binding.org):
+        return ""
+    from gateway.connections.api import connect
+
+    link = _connect_link(binding, connection_name(connection), connect.connect_href(connection))
+    return " ".join(part for part in (
+        MORE_ACCESS_TEXT if _parts(exc)[2].get("reason") == connect.REASON_MISSING_SCOPE else "",
+        f"This member can connect it. Give this link: {link}" if link else "") if part)
+
+
+def _note_line(binding: Binding, found: Any) -> str:
+    """The brief line of a connection that is not usable. With no FLOW-5 text
+    it is the fixed ``reconnect`` line of before."""
+    from acb_common.api_connections_flag import api_reconnect_allowed
+    from acb_skills import server_brief
+
+    if found.first_party and found.connect_href and api_reconnect_allowed(binding.org):
+        return server_brief.api_attention_line(
+            found.label, found.name, found.reasons,
+            link=_connect_link(binding, found.label, found.connect_href))
+    # The label of a template that is not T1 is third-party text, so its
+    # line names the connection only.
+    return server_brief.reason_line(
+        found.label if found.first_party else found.name, found.name, "reconnect")
+
+
+def refusal_text(exc: Any, *, connection: object = "", sign_in: str = "") -> str:
     """The fixed text of one refusal of a route (an ``HTTPException``).
 
     It reads the status, the code and numbers only. It never passes on the
     text of an error, a reason, a host, a message of the API or an argument.
     A failure of the API gives the text of ``acb_common.outside_failures``,
-    with the name of *connection* (:func:`connection_name`)."""
+    with the name of *connection* (:func:`connection_name`). *sign_in* is the
+    sentence of :func:`sign_in_fix`."""
     status, code, extra = _parts(exc)
     if status == 404 and code is None:
         return NOT_FOUND_TEXT
@@ -287,7 +350,8 @@ def refusal_text(exc: Any, *, connection: object = "") -> str:
                 page=f" with {page}" if isinstance(page, str) and _KEY.fullmatch(page) else "")))
     failure = failure_of(exc)
     if failure is not None:
-        fix = (_FIX_ARGUMENTS if failure.kind == "refused" and failure.status in _FIXABLE else "")
+        fix = (_FIX_ARGUMENTS if failure.kind == "refused" and failure.status in _FIXABLE
+               else sign_in if failure.kind == "needs_sign_in" else "")
         return failure_text(connection_name(connection), failure, fix=fix)
     if code == "bad_summary":
         return _bad_summary_text(extra)
@@ -442,8 +506,8 @@ def _answer(out: Mapping[str, Any], *, first_party: bool) -> str:
     return f"{frame.note(_DOCUMENT_WHAT)}\n{frame.wrap('TOOL DATA', body)}"
 
 
-async def _guarded(tool: str, connection: str,
-                   call: Callable[[], Any]) -> tuple[Any, str | None]:
+async def _guarded(tool: str, connection: str, call: Callable[[], Any],
+                   binding: Binding) -> tuple[Any, str | None]:
     """Run *call*. A refusal gives its fixed text, and any other fault gives
     :data:`FAILED_TEXT` with the class of the fault in the log only."""
     from fastapi import HTTPException
@@ -454,7 +518,8 @@ async def _guarded(tool: str, connection: str,
         return await call(), None
     except HTTPException as exc:
         note_refusal(exc)
-        return None, refusal_text(exc, connection=connection)
+        return None, refusal_text(exc, connection=connection,
+                                  sign_in=sign_in_fix(exc, connection, binding))
     except Exception as exc:  # the class only: a text can hold a value
         _log.warning("api.tool_failed", tool=tool, error=type(exc).__name__)
         _maf_mcp.note_call("error", failure="our_fault")
@@ -577,7 +642,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         if caller is None or not isinstance(connection, str):
             return NOT_FOUND_TEXT
         out, refused = await _guarded(FIND_TOOL, connection, lambda: routes.find_for(
-            caller, connection, str(words or "")[:MAX_WORDS]))
+            caller, connection, str(words or "")[:MAX_WORDS]), binding)
         return refused or _answer(out, first_party=_first_party(connection))
 
     async def api_describe_operation(connection: str, op: str) -> str:
@@ -585,7 +650,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         if caller is None or not isinstance(connection, str) or not isinstance(op, str):
             return NOT_FOUND_TEXT
         out, refused = await _guarded(DESCRIBE_TOOL, connection, lambda: routes.describe_for(
-            caller, connection, op))
+            caller, connection, op), binding)
         return refused or _answer(out, first_party=_first_party(connection))
 
     async def api_read(connection: str, op: str, args: dict[str, Any] | None = None,
@@ -607,7 +672,7 @@ def build_tools(binding: Binding) -> tuple[Any, Any, Any]:
         rows: list[dict[str, Any]] | None = [] if file is True else None
         out, refused = await _guarded(READ_TOOL, connection, lambda: routes.read_for(
             caller, connection, routes.chat_body(op, args, total, summary), rows_out=rows,
-            walk_seconds=walk_seconds(), on_wait=busy_notice(connection)))
+            walk_seconds=walk_seconds(), on_wait=busy_notice(connection)), binding)
         if refused is not None:
             return refused
         if rows is not None and isinstance(summary, dict):
@@ -674,7 +739,7 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     the status rule and the grant of the routes). Nothing attaches when no
     connection is usable, or when the agent holds a tool of one of the three
     names. A connection whose ops changed, or that needs a reconnect, gets the
-    fixed ``reconnect`` line and no tool. Returns the names that attached."""
+    line of :func:`_note_line` and no tool. Returns the names that attached."""
     from acb_skills import server_brief
     from gateway.routes import api_connections as routes
 
@@ -685,11 +750,7 @@ async def attach(agent: Any, *, org: str, member: str, has: Callable[[str], bool
     caller = routes.ChatCaller(organization_id=org, email=member, has_permission=has)
     rows = await routes.chat_connections(caller)
     usable = [c for c in rows if c.usable]
-    # The label of a template that is not T1 is third-party text, so its
-    # reconnect line names the connection only.
-    notes = [(f"api:{c.name}", server_brief.reason_line(
-        c.label if c.first_party else c.name, c.name, "reconnect"))
-             for c in rows if not c.usable]
+    notes = [(f"api:{c.name}", _note_line(binding, c)) for c in rows if not c.usable]
     clash = sorted(_maf_mcp._names_held(agent) & set(TOOL_NAMES)) if usable else []
     if clash:
         _log.warning("api.name_collision", tools=clash)

@@ -2752,8 +2752,9 @@ of another kind gets no `attention` value, and it draws as today.
 - **PR 3799 is open and not merged** (2026-12-05). It puts "Connect by API" and
   "Connect again" on the card of the API connections view.
 - The chat gives a `reconnect` line to a row that is not usable
-  (`orchestrator/api_tools.py` line 356). The line has no link. A row with a
-  missing scope stays usable there, and only its op refuses.
+  (`orchestrator/api_tools.py` `_note_line`). While `API_RECONNECT_ORGS` holds
+  the org, the line says what the row needs and has the link (FLOW-5). A row
+  with a missing scope stays usable there, and only its op refuses.
 - The one needs provider of Integrations gives the connection asks only
   (`routes/shell/needs.py`, `_connection_asks`). No row there says that a
   connection needs a reconnect.
@@ -2896,6 +2897,11 @@ needs a change of this table first.
   admin". The gateway builds the link, never the model and never provider text.
 - A connection with `more_access` keeps its tools. Only the refused operation
   gets the line.
+- `connect.connect_href` builds the link, and `api_tools._connect_link` gives it.
+  In WhatsApp the link is a full address, because a path opens nothing there.
+- **Today a member without `integrations:manage` gets no line at all.** Each
+  grant asks for that right (D-API-3), so the chat never names the connection
+  to that member. The "ask an admin" words wait for a wider grant.
 - **The bell.** One item for each connection that reads `reconnect` or
   `more_access`, for members who hold `integrations:manage`. The item has the
   deep link.
@@ -3102,7 +3108,7 @@ advisory.
 | **FLOW-2** (task 5241) | The rest of the soft re-approval (`api_connections.md` §2.2): a new write refuses only itself, and the org templates follow | HIGH | **Part built** by PR 3798 (task 5219). The rest is not built | `test_api_ops_approval.py` and `test_api_org_templates.py` (extended) |
 | **FLOW-3** (task 5242) | One state and one act on the card, the Connected row, the side panel and the "Connect an API" dialog. No client computes a state | STANDARD (UI) | **Built** (2026-12-27). `lib/connectionActs.ts` is the one table. PR 3799 and PR 3803 were its first parts. **Finish setup** starts the sign-in again, because no answer carries the pick. An org template gets its state and no button, because the console has no add-API path for it yet | `connectionActs.test.tsx`: one case for each state of §3.11.2 on each surface, and the non-admin case. `e2e/integrations-connection-acts.spec.ts`: the disconnect, then Connect again, then the consent |
 | **FLOW-4** (task 5243) | Safe disconnect, Undo, and one-click reconnect (`api_connections.md` §2.11) | HIGH, AGENT-SAFE. The flip of `API_RECONNECT_ORGS` waits for the owner preview | **Built dark** (2026-12-27): the reconnect and the mark in the pick sheet. On main before: the Undo (PR 3803), the two audit events, and the used-by text of the confirm (IN-10a, PR 3780) | The same row, the kept grant, the auto-pick: `test_api_connect_reconnect.py` and `test_api_connect_r8.py` (R8). Undo: `connections.test.ts`. The mark: `apiConnect.test.ts`, `ApiConnect.test.tsx` and `e2e/integrations-connection-acts.spec.ts` |
-| **FLOW-5** (task 5244) | The deep link and the chat reconnect line (§3.11.4, §3.11.5) | STANDARD | Not built | The link grammar and the non-admin line: `apiConnect.test.ts`. The chat line by permission: `test_api_chat_tools.py` (extended) |
+| **FLOW-5** (task 5244) | The deep link and the chat reconnect line (§3.11.4, §3.11.5) | STANDARD | **Built** (2026-12-28). The chat line is dark behind `API_RECONNECT_ORGS`. The page answers the link with no flag, and nothing gives the link while the flag is empty | The link grammar and the non-admin line: `apiConnect.test.ts`. The dialog, one time, then the consent: `e2e/integrations-connection-acts.spec.ts`. The chat line by permission: `test_api_chat_tools.py` (`test_flow5_*`) |
 | **FLOW-6** (task 5245) | The admin bell (§3.11.5) | STANDARD | Not built | One item until the state changes, admins only: `test_shell_needs.py` (extended) |
 | **NAV-1** (task 5237) | The sidebar is dead after a reload | LOW | **Built** (2026-12-27), a test only. The cause was not reproduced. The page reloads one time when a release removed its code file (`UpdateNotice.tsx`), and the rail waits for the shell read | `e2e/integrations-rail.spec.ts` |
 | **CONN-7h** (task 5791) | Scope: the Windows service serves a local named pipe (`windows/setup_pipe.py`). The tray click asks it first, then falls back to the consent prompt. The installer records the SID of the person in its session. The setup guard takes the live pipe key through one extra key check. Acceptance: (1) the installer, and an administrator whose token is elevated or has UAC off, open setup with no consent prompt. (2) Each request makes a new key, which ends the older key, and a key ends after 15 minutes. (3) The service and the WebView2 window never put the key in a file, in the log or on a command line. Open gap: on a PC with no WebView2, the browser fallback starts the browser with the address, so the key is on that command line and in the browser history for 15 minutes. (4) The pipe DACL admits SYSTEM, the administrators and the installer SID, and nobody else. (5) When the pipe fails, the click shows the consent prompt, and the stored setup secret works as before. Open gap: an administrator with a filtered token gets the consent prompt | HIGH: secrets, identity | **Built** (2026-12-09), program only. The Windows job must run the real pipe tests | `test_tally_bridge_setup_pipe.py`. The real pipe tests run only on Windows, and the "must pass, not skip" step of `tally-bridge-windows.yml` holds them |
