@@ -7,6 +7,11 @@
 .setup a { display: inline-flex; align-items: center; min-height: 28px; }
 .setup a:hover { text-decoration: underline; }
 
+/* The credit price beside the tabs. A price never breaks inside, and on a phone
+   the stamp takes a line of its own. */
+.credit { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; }
+.credit > * { white-space: nowrap; }
+
 /* ── The drawer of a tier or a model ───────────────────────────────────── */
 .form { display: contents; }
 .part { display: grid; gap: 12px; }

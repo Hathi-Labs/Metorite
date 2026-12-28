@@ -51,16 +51,16 @@ export default function CreditPrice({ price, open: start = false }: { price: Pri
   return (
     <>
       {price ? (
-        <>
+        <span className={s.credit}>
           <span data-tip={price.effectiveFrom ? `Since ${dayText(price.effectiveFrom)}` : undefined}>
             1 credit = ₹{trim(price.inrPerCredit)}
           </span>
           <span data-tip="Our planning rate, not a live rate">$1 = ₹{trim(price.usdToInr)}</span>
-        </>
+          <Stamp kind="credit_price" id="global" />
+        </span>
       ) : (
         <Toned tone="danger">No credit price</Toned>
       )}
-      {price && <Stamp kind="credit_price" id="global" />}
       <IconButton icon="edit" label="Edit credit price" onClick={show} />
       {open && (
         <Dialog
