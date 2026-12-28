@@ -1,11 +1,14 @@
 import { redirect } from "next/navigation";
 
-import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations } from "@/lib/console";
+import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations, listUnroutedSignins } from "@/lib/console";
 import { partitionRoster } from "@/lib/format";
 import { staffSession } from "@/lib/session";
+import { unroutedView } from "@/lib/unrouted";
+import { Notice } from "../ui/Layout";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
 import Activity from "./Activity";
+import Unrouted from "./Unrouted";
 
 export const dynamic = "force-dynamic";
 
@@ -27,16 +30,28 @@ async function choices<T>(read: Promise<{ status: number; body: string }>, pick:
   }
 }
 
+/** The sign-ins that found no customer. An unset Console has its own words. */
+async function unrouted(deps: Parameters<typeof listUnroutedSignins>[0]) {
+  try {
+    const res = await listUnroutedSignins(deps);
+    return unroutedView(res.status, res.body);
+  } catch (e) {
+    if (!(e instanceof ConsoleUnconfigured)) throw e;
+    return null;
+  }
+}
+
 export default async function ActivityPage() {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
   if (!session.ok) redirect("/login");
 
   const deps = { authToken: session.authToken };
-  const [actions, staff, orgs] = await Promise.all([
+  const [actions, staff, orgs, strangers] = await Promise.all([
     choices(activityActions(deps), (b: { actions: string[] }) => b.actions),
     choices(listOperators(deps), (b: { operators: { email: string }[] }) => b.operators.map((o) => o.email)),
     choices(listOrganizations(deps), (b: { organizations: { slug: string; name: string }[] }) => b.organizations),
+    unrouted(deps),
   ]);
 
   // A purged customer keeps its acts, so it stays in the filter, at the end.
@@ -47,6 +62,7 @@ export default async function ActivityPage() {
   return (
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team" />
+      {strangers && ("error" in strangers ? <Notice tone="danger">{strangers.error}</Notice> : <Unrouted read={strangers.read} />)}
       <Activity
         // Only a session of a person carries a token of its own (`session.ts`).
         named={session.authToken !== undefined}

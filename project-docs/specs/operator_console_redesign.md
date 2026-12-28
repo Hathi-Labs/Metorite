@@ -333,9 +333,71 @@ The Console API routes and tables stay for a later release (R6).
 
 **Board work that gets a place, and is not in these slices:** the tier of each
 model call (156) in the customer Overview. Failed sign-ins (711) in
-Activity. Failure counts (3550, 3431) and WhatsApp number health (2709) as tabs
+Activity: §6.1 has it. Failure counts (3550, 3431) and WhatsApp number health (2709) as tabs
 beside the AI pages. App promotion (5583) in Team. The reads of G23 and G24
 need their own backend tasks.
+
+### 6.1 OPC-6: the sign-ins that found no customer (task 711, H-176)
+
+**Tier** HIGH. **Rung** 2, with the demo of task 2925. **Gate** the build and the
+dark merge are agent-safe. The flip is `enforcement-flip` (`work_plan.md` §6 D4).
+
+**What.** A person signs in and belongs to no company on that box. Today only
+the journal of the box knows it. Activity shows the address, the box, the last
+time and the count, so staff can answer "I cannot sign in".
+
+**How.** The Console writes one row for each address and box, in
+`unrouted_signin` (migration 054). It writes at the two places of
+`POST /registry/resolve` that answer an empty list. The flag is
+`CUSTOMER_CONSOLE_RECORD_UNROUTED_SIGNINS`, off by default.
+
+**What it keeps.** The address, the box, two times and a count. No name and no
+IP address. A row lives 14 days at most, and the table holds 10,000 rows at
+most. A sweeper runs each hour, also with the flag off. The 14 days are a
+proposal of the builder: the person who approves the flip decides them.
+
+**Know this before you read the list:**
+
+- An address is what the box sent. Not each box proves it, so no text may say
+  "verified".
+- A new customer passes here before the company exists. The list hides that
+  person when the company is there.
+- The list is wider than the log line `access_request_no_matching_org`. That
+  line skips a person whose mail domain belongs to a customer.
+- The count can be low, because the box keeps an answer for some time.
+- A box that does not call resolve records nothing. Check
+  `CUSTOMER_CONSOLE_RESOLVE_ENABLED` and `SIGNIN_LANDING_ENABLED` before a flip.
+
+**Not in this slice:** the flip, a mail or an alert, an "invite" act, and any
+change of a sign-in answer.
+
+**Done when:**
+
+1. With the flag on, a resolve that lists no organization makes one row. A
+   second one adds 1 to the count and moves the last time. The case of the
+   letters makes no second row.
+2. The status and the body are the same bytes with the flag on, with the flag
+   off, with a write that fails, and with the row locked by another connection.
+   The locked case answers in less than 1 second.
+3. With the flag off, resolve writes no row.
+4. These make no row: a 403 for a closed company, a resolve by staff, and a
+   removed or suspended member or a company with the app off, on an app box.
+5. The list hides a person who then gets a company on that box. It keeps a
+   person whose company is on another box, or on none.
+6. One sweep deletes a row of 14 days, a row of a person who got a company, and
+   each row above the cap. It does so with the flag off.
+7. A swept person does not come back when the company is purged.
+8. `GET /signins/unrouted` gives a viewer 200 rows at most, newest first. A box
+   key and a caller with no key get a refusal.
+9. After OPC-ID-9b, a person with a scope of assigned customers gets 403,
+   because a row names no customer.
+10. Activity hides the block while the Console does not record and holds no row.
+    A failed read shows an error, and never an empty list.
+11. No log line of this slice holds the address.
+
+**Fences.** 1 to 8 and 11: `tests/unit/test_unrouted_signin_r8.py` (R8). 10:
+`workbench/operator_console/src/lib/unrouted.test.ts`. 9 is advisory until
+OPC-ID-9b is on `main`.
 
 ## 7. How we check it
 

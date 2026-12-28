@@ -9,6 +9,7 @@
   overflow-wrap: anywhere;
 }
 .older { display: flex; margin-top: 12px; }
+.unrouted { margin-bottom: 16px; }
 @media (max-width: 900px) {
   /* Two in a row, so the log starts higher. */
   .pick { flex: 1 1 132px; min-width: 0; }
