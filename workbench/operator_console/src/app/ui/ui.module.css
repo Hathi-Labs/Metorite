@@ -303,6 +303,8 @@
 .sort { display: inline-flex; gap: 4px; padding: 0; border: 0; background: none; font-weight: 500; }
 .sort:hover { color: var(--text); }
 .sort span { width: 8px; }
+/* The arrow goes first, so the heading ends where its figures end. */
+.num .sort { flex-direction: row-reverse; }
 .opens { cursor: pointer; }
 .opens:hover { background: var(--hover); }
 .name,
