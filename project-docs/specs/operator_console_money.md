@@ -84,8 +84,8 @@ One vocabulary, on every page. `src/lib/money.ts` is its only home.
 3. **"We charged" is the value of what the customer used in the period**, not
    cash received. Cash received (credits bought) is on the customer's
    "Credits and billing" tab. Seats count only when a payment is on record: a
-   provider, and a paid period that reaches into the window (Ishaan,
-   2026-12-28, task 7044). An operator can set a customer active with no
+   provider and a paid period, also one that ended (Ishaan, 2026-12-28, task
+   7044). An operator can set a customer active with no
    payment, and that customer earns us nothing.
 4. **One PR per slice**, in order, each merged and deployed before the next.
 

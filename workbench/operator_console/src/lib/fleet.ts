@@ -86,7 +86,7 @@ export function fleetMoney(
       money: customerMoney({
         row,
         price,
-        seatsMonthlyInr: seatMoneyInr(org, now, windowDays),
+        seatsMonthlyInr: seatMoneyInr(org),
         seatsBought: seatsOnOnePlan(org.seats),
         windowDays,
         drawsSince: view?.drawsSince ?? null,

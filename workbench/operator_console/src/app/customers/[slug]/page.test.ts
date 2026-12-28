@@ -16,8 +16,9 @@ import CustomerDetailPage from "./page";
 const seat = (plan_slug: string, purchased: number) => ({
   plan_slug, purchased, assigned: 1, available: purchased - 1, oversubscribed: false,
 });
+let paidBy: string | null = "manual";
 const org = (slug: string, seats: object[]) => ({
-  slug, name: slug, status: "active", subscription_status: "active", provider: "manual",
+  slug, name: slug, status: "active", subscription_status: "active", provider: paidBy,
   trial_ends_at: null, current_period_end: "2099-01-15", export_until: null, credit_balance: "0",
   mrr_paise: 500_000, live_keys: 0, seats,
 });
@@ -35,6 +36,7 @@ let orgSeats: object[];
 let asked: string[];
 beforeEach(() => {
   orgSeats = SUMMARY.seats;
+  paidBy = "manual";
   asked = [];
   vi.stubEnv("OPERATOR_IDENTITY_ENABLED", "true");
   vi.stubEnv("CUSTOMER_CONSOLE_URL", "http://console.test");
@@ -86,5 +88,12 @@ describe("the customer page", () => {
     expect(await how()).toMatch(/^₹5,000 a month/);
     orgSeats = [seat("core", 10)];
     expect(await how()).toMatch(/^10 seats × ₹500 a month/);
+  });
+  it("🔴 an active customer with no payment on record earns no seat money", async () => {
+    const money = async () =>
+      ((await page("overview")).find((e) => e.props.money)!.props.money as CustomerMoney).charged.value;
+    expect(await money()).toBe(5000);
+    paidBy = null;
+    expect(await money()).toBe(0);
   });
 });

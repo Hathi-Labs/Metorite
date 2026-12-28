@@ -67,14 +67,14 @@ export default async function CustomerPage({
     ? customerMoney({
         row: usage.value.row,
         price: usage.value.price,
-        seatsMonthlyInr: seatMoneyInr(org, now, range.days),
+        seatsMonthlyInr: seatMoneyInr(org),
         seatsBought: seatsOnOnePlan(org.seats),
         windowDays: range.days,
         drawsSince: usage.value.drawsSince,
         now,
       })
     : null;
-  const plan = planFact(org, now);
+  const plan = planFact(org);
   const seats = seatsTotals(org.seats);
   const date = dateFact(org, now);
   const need = needs(org, now, usage.value?.row ?? null);

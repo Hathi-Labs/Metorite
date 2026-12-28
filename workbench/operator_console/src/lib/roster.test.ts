@@ -258,6 +258,9 @@ describe("ordering", () => {
   });
 
   it("does not mutate the array it was given", () => {
+    // A big plan that nobody paid for does not lead a small one that pays.
+    const plans = [ORG({ slug: "free", mrr_paise: 900_000, provider: null, current_period_end: null }), ORG({ slug: "pays", mrr_paise: 1 })];
+    expect(sortRoster(plans, NOW).map((o) => o.slug)).toEqual(["pays", "free"]);
     const rows = [ORG({ slug: "a", mrr_paise: 1 }), ORG({ slug: "b", mrr_paise: 2 })];
     sortRoster(rows, NOW);
     expect(rows.map((o) => o.slug)).toEqual(["a", "b"]);

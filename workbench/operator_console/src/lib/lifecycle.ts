@@ -13,7 +13,7 @@ import {
   type OrgRow,
 } from "./format";
 import type { IconName } from "./icons";
-import { formatCr, formatInr, hasPaidTerm, type DaysLeft } from "./money";
+import { formatCr, formatInr, hasSeatPayment, type DaysLeft } from "./money";
 import { attentionFlags, nextDate } from "./roster";
 import type { StatusTone } from "./tone";
 import { isOwing, isWalled, type OrgUsageRow } from "./usage";
@@ -163,13 +163,13 @@ export function perDayTip(money: { daysLeft: DaysLeft } | null): string | undefi
 }
 
 /** The plan of a customer: what they pay a month, or the state in a word. */
-export function planFact(org: OrgRow, now: Date): { value: string; small: string | null; tone: "warn" | "danger" | null } {
+export function planFact(org: OrgRow): { value: string; small: string | null; tone: "warn" | "danger" | null } {
   const sub = org.subscription_status;
   const words = org.status === "trial" && !sub ? "Trial" : subscriptionWords(sub);
   if (!org.mrr_paise) return { value: words, small: null, tone: null };
   const value = `${formatInr(org.mrr_paise / 100)} / month`;
   // The price of the plan is not money that we got. Say so, or Profit reads wrong.
-  if (sub === "active") return { value, small: hasPaidTerm(org, now) ? null : "No payment on record", tone: null };
+  if (sub === "active") return { value, small: hasSeatPayment(org) ? null : "Not paid", tone: null };
   return { value, small: words, tone: sub === "past_due" || sub === "unpaid" ? "danger" : "warn" };
 }
 

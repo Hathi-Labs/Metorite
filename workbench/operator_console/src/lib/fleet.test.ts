@@ -53,11 +53,14 @@ describe("seat money needs a payment on record", () => {
     expect(charged({}).seats.value).toBe(2500);
     expect(charged({}).profit.value! - free.profit.value!).toBe(2500);
   });
-  it("needs both the provider and a paid period that reaches into the window", () => {
+  it("needs both the provider and a paid period", () => {
     expect(charged({ provider: null }).seats.value).toBe(0);
     expect(charged({ current_period_end: null }).seats.value).toBe(0);
-    expect(charged({ current_period_end: "2026-09-08" }).seats.value).toBe(0);
-    expect(charged({ current_period_end: "2026-09-10" }).seats.value).toBe(2500);
+  });
+  it("🔴 keeps the money of a customer who pays by bank after the first month", () => {
+    // The Console refuses a second activation, so the end date stays in the past.
+    expect(charged({ current_period_end: "2026-02-01" }).seats.value).toBe(2500);
+    expect(charged({ current_period_end: "2026-02-01" }, 7).seats.value).toBeCloseTo(583.33, 2);
   });
 });
 

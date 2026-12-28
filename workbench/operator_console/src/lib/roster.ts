@@ -153,7 +153,7 @@ export function sortRoster(rows: OrgRow[], now: Date): OrgRow[] {
     const aFlags = urgency(a, now);
     const bFlags = urgency(b, now);
     if (aFlags !== bFlags) return bFlags - aFlags;
-    const paid = (seatMoneyInr(b, now) ?? 0) - (seatMoneyInr(a, now) ?? 0);
+    const paid = (seatMoneyInr(b) ?? 0) - (seatMoneyInr(a) ?? 0);
     if (paid !== 0) return paid;
     return a.name.localeCompare(b.name);
   });

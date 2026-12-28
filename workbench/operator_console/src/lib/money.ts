@@ -155,26 +155,24 @@ const NO_PRICE =
  * 🔴 **An active customer is not a paying customer.** The Console sends seats x
  * plan price for each active subscription. An operator can set a customer active
  * with no payment, and that act saves no provider and no paid period. A payment
- * (Razorpay, or a bank transfer that an operator records) always saves both. So
- * both must be there, and the paid period must reach into the window.
+ * (Razorpay, or a bank transfer that an operator records) saves both.
+ *
+ * ⚠️ **The end of the period is not a test.** The Console refuses a second
+ * activation while the first one is active, so the date of a customer who pays
+ * by bank each month stays in the past. They still pay.
+ *
+ * ⚠️ An order of ₹0 (a 100% code) saves the period with no provider, so it earns
+ * nothing here. After such an order, an earlier payment of the same customer is
+ * not visible in this row either.
  */
-export function seatMoneyInr(
-  org: Pick<OrgRow, "mrr_paise" | "provider" | "current_period_end">,
-  now: Date,
-  windowDays = 30,
-): number | null {
+export function seatMoneyInr(org: Pick<OrgRow, "mrr_paise" | "provider" | "current_period_end">): number | null {
   if (!Number.isFinite(org.mrr_paise)) return null;
-  return hasPaidTerm(org, now, windowDays) ? org.mrr_paise / 100 : 0;
+  return hasSeatPayment(org) ? org.mrr_paise / 100 : 0;
 }
 
-/** Does the Console hold a payment for the seats, for a term in this window? */
-export function hasPaidTerm(
-  org: Pick<OrgRow, "provider" | "current_period_end">,
-  now: Date,
-  windowDays = 30,
-): boolean {
-  const end = Date.parse(org.current_period_end ?? "");
-  return !!org.provider && end >= now.getTime() - windowDays * 86_400_000;
+/** Does the Console hold a payment for the seats of this customer? */
+export function hasSeatPayment(org: Pick<OrgRow, "provider" | "current_period_end">): boolean {
+  return !!org.provider && !!org.current_period_end;
 }
 
 /** Every money figure for one customer over one window. */
@@ -244,7 +242,7 @@ export function customerMoney(input: MoneyInput): CustomerMoney {
       seatsMonthly === null
         ? "The subscription read did not answer, so seat revenue is unknown."
         : seatsMonthly === 0
-          ? "No payment for the seats is on record, so seats earn nothing." + SEATS_NOW
+          ? "No active paid subscription today, so seats earn nothing." + SEATS_NOW
           : (perSeat !== null
               ? `${input.seatsBought} seats × ${formatInr(perSeat)} a month = ${formatInr(seatsMonthly)} a month`
               : `${formatInr(seatsMonthly)} a month`) +
