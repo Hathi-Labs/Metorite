@@ -1039,8 +1039,8 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
             "note": ((f"That machine is not ready. {_left_words(left)} " if left else "")
                      + "A new agent goes on with your saved answer, with your sign-ins. The old "
                      "agent may still work. If its machine comes back, it stops. Work that it "
-                     "did not push stays there. If the next machine goes silent too, you cannot "
-                     "do this again. Release the task then, and ask an agent again."),
+                     "did not push stays there. This works once. If the next machine goes silent "
+                     "too, release the task and ask an agent again."),
         })
     except CardWontFit:
         return ("The name of the task does not fit on the card, so nothing was started. The "
