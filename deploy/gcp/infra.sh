@@ -268,10 +268,12 @@ fi
 # has no Supabase, so only Google works. The fallback stays on until OPC-ID-8
 # (task 6978) removes the staff secret, and that slice changes this check.
 if [ "$AROH_OPERATOR_IDENTITY" = on ]; then
-  [ "$AROH_OPERATOR_TOKEN_SOURCE" = google ] && [ "$AROH_OPERATOR_SIGNIN_PROVIDER" = google ] \
-    || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_TOKEN_SOURCE=google and AROH_OPERATOR_SIGNIN_PROVIDER=google"
-  [ -n "$AROH_OPERATOR_GOOGLE_HD" ] && [ -n "$AROH_OPERATOR_STAFF_DOMAINS" ] \
-    || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_GOOGLE_HD and AROH_OPERATOR_STAFF_DOMAINS"
+  if [ "$AROH_OPERATOR_TOKEN_SOURCE" != google ] || [ "$AROH_OPERATOR_SIGNIN_PROVIDER" != google ]; then
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_TOKEN_SOURCE=google and AROH_OPERATOR_SIGNIN_PROVIDER=google"
+  fi
+  if [ -z "$AROH_OPERATOR_GOOGLE_HD" ] || [ -z "$AROH_OPERATOR_STAFF_DOMAINS" ]; then
+    fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_GOOGLE_HD and AROH_OPERATOR_STAFF_DOMAINS"
+  fi
   [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] \
     || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_PASSPHRASE_FALLBACK=on: with no way back, one wrong value locks out every operator"
 fi
