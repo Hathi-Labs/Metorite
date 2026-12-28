@@ -114,7 +114,7 @@ export function seatAnswer(email: string, status: number, text: string): SeatAns
       const registryError = field(field(body, "registry"), "error");
       const roster =
         typeof registryError === "string" && registryError
-          ? ` The Console roster was not updated (${registryError}). Press Assign seat again to retry it.`
+          ? ` The Console roster was not updated (${registryError}). Add the person again to retry it.`
           : "";
       return {
         ok: true,
@@ -137,7 +137,7 @@ export function seatAnswer(email: string, status: number, text: string): SeatAns
  * The Core seat IS membership (D19.3), and an Aroh box has sign-in resolve
  * off. So a Core seat with no membership lets nobody in. On Metorite the act
  * stays a seat only: a member there joins by an invite of the company's own
- * admin (`Actions.tsx`, `MembersPanel`).
+ * admin.
  */
 export function seatAddsMember(brandKey: string, planSlug: string): boolean {
   return brandKey === "aroh" && planSlug === CORE_PLAN;
