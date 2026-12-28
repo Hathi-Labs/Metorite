@@ -577,7 +577,8 @@ export type RuleActionType =
   | "FORWARD"
   | "DRAFT_EMAIL"
   | "CALL_WEBHOOK"
-  // WS-59 RE-5: "Tell me on WhatsApp". `label` holds "normal" or "urgent".
+  // "Notify me". `label` holds "push" (task 6997), or "normal" or "urgent" for
+  // WhatsApp (WS-59 RE-5).
   | "NOTIFY_ME";
 
 /** A draft attachment sourced from the email-assistant workspace. */

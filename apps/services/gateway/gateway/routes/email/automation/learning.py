@@ -332,6 +332,14 @@ async def _sender_consistent_for_rule(
                   AND message_id IS NOT NULL
                   AND status = 'APPLIED'
                   AND LOWER(COALESCE(from_address, '')) = :sender
+                  -- Task 6997: a rule that only tells the member files no
+                  -- mail, so it says nothing about where the sender belongs.
+                  AND NOT (
+                      EXISTS (SELECT 1 FROM email_actions a
+                               WHERE a.rule_id = email_executed_rules.rule_id)
+                      AND NOT EXISTS (SELECT 1 FROM email_actions a
+                               WHERE a.rule_id = email_executed_rules.rule_id
+                                 AND a.type <> 'NOTIFY_ME'))
                 GROUP BY rule_id"""
         ), {"aid": account_id, "sender": sender})).fetchall()
     except Exception as exc:  # noqa: BLE001
