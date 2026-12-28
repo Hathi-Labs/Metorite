@@ -283,3 +283,30 @@ async def test_r8_no_right_changes_nothing(
                 await _save(stranger, body, ["about"], about="theirs")
         assert refused.value.status_code == 404
         assert _stored(p, box.aid) == before
+
+
+@_DB_GATE
+async def test_r8_a_first_save_stores_the_defaults_of_the_get(
+    promoted, app_engine,  # noqa: F811
+) -> None:
+    """With no row, a save stores the named setting and what the GET answered.
+    The reply rule drafts here, so the GET answers ``draft_replies`` ON."""
+    p = promoted
+    async with _mailbox(p) as box:
+        with p.admin_engine.begin() as c:
+            rid = c.execute(text(
+                "INSERT INTO email_rules (account_id, organization_id, name, system_type) "
+                "VALUES (CAST(:a AS uuid), CAST(:o AS uuid), 'Reply', 'TO_REPLY') "
+                "RETURNING id"), {"a": box.aid, "o": p.org_a}).scalar_one()
+            c.execute(text(
+                "INSERT INTO email_actions (rule_id, organization_id, type) "
+                "VALUES (:r, CAST(:o AS uuid), 'DRAFT_EMAIL')"), {"r": rid, "o": p.org_a})
+        body = await _read(box)
+        assert body["draft_replies"] is True
+        answer = await _save(box, body, ["about"], about="x")
+        # A row with Auto-run ON reads as chosen (``auto_run_chosen``), as after
+        # a save without ``changed``. No other value differs.
+        assert answer == {**body, "about": "x", "auto_run_chosen": body["auto_run"]}
+        stored = _stored(p, box.aid)
+        assert stored["draft_replies"] is True
+        assert [stored[c] for c in ("signature", "writing_style", "personal_instructions")] == ["", "", ""]
