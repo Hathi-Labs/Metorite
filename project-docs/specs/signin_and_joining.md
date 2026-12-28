@@ -2,7 +2,8 @@
 
 **Status: ACTIVE for SGN-1 to SGN-8, 2026-12-27. SGN-9 is PROPOSED, and it
 waits for Q4 of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
-built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
+built behind `SIGNIN_LANDING_ENABLED`. The flag is on at Aroh production since
+2026-12-28 (task 6733, Ishaan's approval). Metorite has the flag off. A
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
 
@@ -34,8 +35,8 @@ on the Console provision are not behind the flag (§4.6).
 new company (§4.5).
 
 Vijay approved SGN-7 (task 6620) on 2026-12-27, on task 6610: question 3,
-"Approve all". It is built dark behind `SEAT_WAITING_ORGS`, and no box has the
-flag on. The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
+"Approve all". It is built behind `SEAT_WAITING_ORGS`. On Aroh production it
+is on since 2026-12-28, with the landing (task 6733). The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
