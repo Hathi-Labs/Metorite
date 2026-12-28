@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 from acb_auth import access, public_mail
 from acb_auth.public_mail import PUBLIC_MAIL_DOMAINS, domain_of, is_public_mail_domain
+from acb_common import get_settings
+from acb_common.domain_join_flag import domain_join_orgs
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "packages/acb_auth/acb_auth/public_mail_domains.txt"
@@ -40,26 +42,40 @@ async def test_the_live_queue_keeps_its_own_short_guard(monkeypatch) -> None:
     assert access._PUBLIC_MAIL_DOMAINS == BEFORE
     listed = "samsung.co.in"
     assert is_public_mail_domain(listed)
-    asked: list[str] = []
+    asked: list[tuple[str, bool]] = []
 
     async def one_company(_sql, params):
-        asked.append(params["domain"])
+        asked.append((params["domain"], params["claims"]))
         return [("org-1",)]
 
     monkeypatch.setattr(access, "_read_with_no_tenant", one_company)
     assert await access._organization_for_email(f"a@{listed}") == "org-1"
     assert await access._organization_for_email("a@gmail.com") is None
-    assert asked == [listed]
+    assert await access._organization_for_email("a@acmelabs.com") == "org-1"
+    # A claim never takes a domain of the wide list, and the old column can (SGN-4a).
+    assert asked == [(listed, False), ("acmelabs.com", True)]
 
 
-async def test_a_claim_reads_the_wide_list(monkeypatch) -> None:
+@pytest.fixture
+def join_on(monkeypatch):
+    """The flag on, for each company. The settings are cached, so an env change
+    alone leaves the flag off, and a reader that stops there asks no database."""
     monkeypatch.setenv("DOMAIN_JOIN_ORGS", "*")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+async def test_a_claim_reads_the_wide_list(monkeypatch, join_on) -> None:
+    assert domain_join_orgs() == {"*"}, "the flag is off, so this test proves nothing"
 
     async def never(*_args):
         raise AssertionError("a public domain must not reach the database")
 
     monkeypatch.setattr(access, "_read_with_no_tenant", never)
     assert await access.companies_open_to_domain("a@mailinator.com") == []
+    with pytest.raises(AssertionError, match="must not reach"):
+        await access.companies_open_to_domain("a@acmelabs.com")
     with pytest.raises(access.DomainNotClaimable):
         await access.open_company_to_domain(None, "org-1", "a@mailinator.com")
 

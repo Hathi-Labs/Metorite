@@ -28,7 +28,7 @@
 #
 # `run` refuses outside 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00
 # UTC. The tests take about 20 min in 8 shards (CIV-4d, task 4065), and the windows of deploy.yml close at
-# 02:00, 10:00 and 18:00. A late start of the timer (Persistent=true after
+# 04:00, 12:00 and 20:00. A late start of the timer (Persistent=true after
 # the box was down) must not ship a release outside its slot.
 #
 # ⚠️ `install` copies this file to ~/.local/lib/metorite. After a change to

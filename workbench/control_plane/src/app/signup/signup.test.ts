@@ -246,10 +246,22 @@ describe("the form ASKS how many people, instead of silently meaning one", () =>
     expect(form).toMatch(/team_size: Number\(teamSize\.trim\(\)\),/);
   });
 
-  it("defaults to ONE, so a solo founder buys nothing extra", () => {
-    // The floor was never wrong — only the silence was. A default above 1 would
-    // hand every solo signup seats they did not ask for.
-    expect(form).toMatch(/useState\("1"\)/);
+  it("starts at the gateway's number in BOTH forms, which is 5 (SGN-6)", () => {
+    // `signin_and_joining.md` §4.5. Both forms SEND the field, so the gateway
+    // default alone changes nothing for a founder. The gateway number is read
+    // from its source, so the two cannot drift.
+    const settings = readFileSync(
+      new URL("../../../../../packages/acb_common/acb_common/settings.py", import.meta.url),
+      "utf-8",
+    );
+    const gateway = settings.match(/signup_default_core_seats: int = Field\(default=(\d+),/)?.[1];
+    expect(gateway).toBe("5");
+    expect(form).toContain(`const START_TEAM_SIZE = "${gateway}";`);
+    const states = form.match(/\[teamSize, setTeamSize\] = useState\([^)]*\)/g);
+    expect(states).toEqual(Array(2).fill("[teamSize, setTeamSize] = useState(START_TEAM_SIZE)"));
+    const [classic, aroh] = form.split("function ArohSignUpForm(");
+    expect(classic).toContain("useState(START_TEAM_SIZE)");
+    expect(aroh).toContain("useState(START_TEAM_SIZE)");
   });
 
   it("blocks submit on a team size the gateway would refuse", () => {
