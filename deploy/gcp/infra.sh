@@ -194,6 +194,13 @@ case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or 
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
 case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
+# The customers of a person. The staff secret names nobody and has all customers.
+case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
+if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_CUSTOMER_SCOPE=enforce needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
 case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
 # Never the landing alone (signin_and_joining.md §4.8). A member with no free
 # seat would read "Ask your admin for an invite", which is the wrong cause.
@@ -297,13 +304,6 @@ case "$AROH_OPERATOR_SUPER_ADMIN" in ""|on|off) ;; *) fail "AROH_OPERATOR_SUPER_
 if [ "$AROH_OPERATOR_SUPER_ADMIN" = on ]; then
   if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
     fail "AROH_OPERATOR_SUPER_ADMIN=on needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
-  fi
-fi
-# The customers of a person. The staff secret names nobody and has all customers.
-case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
-if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
-  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
-    fail "AROH_OPERATOR_CUSTOMER_SCOPE=enforce needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
   fi
 fi
 

@@ -41,7 +41,7 @@ def test_infra_refuses_enforce_without_names_or_beside_the_staff_secret(
         value: str, identity: str, fallback: str, want: str) -> None:
     text = _read(GCP / "infra.sh")
     start = text.index('case "$AROH_OPERATOR_CUSTOMER_SCOPE" in')
-    block = text[start:text.index('\ncmd="${1:-plan}"', start)]
+    block = text[start:text.index("\nfi\n", start) + 4]
     assert _run(f"AROH_OPERATOR_CUSTOMER_SCOPE='{value}'\nAROH_OPERATOR_IDENTITY='{identity}'\n"
                 f"AROH_OPERATOR_PASSPHRASE_FALLBACK='{fallback}'\n{block}\necho ok\n") == want
 
