@@ -566,7 +566,8 @@ class TestEveryEmailHandlerProvesOwnership:
         path = _EMAIL / "signature_settings.py"
         routes = dict(handlers_of(path.read_text(encoding="utf-8-sig")))
         assert routes == {"get_signature_settings": True,
-                          "put_signature_settings": True}
+                          "put_signature_settings": True,
+                          "fix_signature_images": True}
         assert not set(routes) & set(OWNER_SCOPE_EXEMPT)
 
 
