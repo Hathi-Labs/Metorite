@@ -495,18 +495,25 @@ _CHILD_PROJECTS_SQL = (
 
 #: FORGE-8c (§11.4). Each box connection that claimed an order of each seat,
 #: for the one row of a machine. A machine can hold more than one agent token,
-#: such as an old one that nobody revoked. A claim moves the run from the
-#: seat to the connection of the agent (``agent_runs.take_seat_run``).
+#: such as an old one that nobody revoked.
+#: ⚠️ FORGE-8e (task 6999): it never reads ``r.connection_id``. Each agent
+#: write moves that column (``agent_runs._move_run``), so one write from
+#: another machine of the member hid that machine for 30 days. The claim sets
+#: the stamp ``client_via`` (``agent_runs.take_seat_run``), and no later write
+#: moves it. The last 8 characters of a box stamp are the start of the
+#: connection id (``agent_oauth._box_stamp``), so a new box name keeps the pair.
 #: ``pm_agent_runs_member`` (organization, member, created_at) serves it.
 _SEAT_AGENTS_SQL = (
     "SELECT DISTINCT CAST(s.seat_connection_id AS text) AS seat,"
-    "       CAST(r.connection_id AS text) AS agent"
+    "       CAST(b.id AS text) AS agent"
     "  FROM pm_agent_runs r JOIN pm_agent_run_starts s ON s.run_id = r.id"
+    "  JOIN unnest(CAST(:boxes AS uuid[])) AS b(id)"
+    "    ON right(r.client_via, 8) = left(CAST(b.id AS text), 8)"
     f" WHERE r.organization_id = {BOUND_ORG_SQL}"
     "   AND r.member_email = :me AND s.member_email = :me"
     "   AND r.created_at >= :since AND r.task_id IS NOT NULL"
     "   AND s.seat_connection_id = ANY(CAST(:seats AS uuid[]))"
-    "   AND r.connection_id = ANY(CAST(:boxes AS uuid[]))"
+    "   AND starts_with(r.client_via, :box_stamp)"
 )
 
 
@@ -519,7 +526,7 @@ async def seat_agents(
     async with _tenant_session() as db:
         rows = (await db.execute(text(_SEAT_AGENTS_SQL), {
             "me": me.strip().lower(), "seats": seats, "boxes": boxes,
-            "since": since})).fetchall()
+            "since": since, "box_stamp": agent_oauth.BOX_STAMP_PREFIX})).fetchall()
     found: dict[str, set[str]] = {}
     for row in rows:
         found.setdefault(row.seat, set()).add(row.agent)
