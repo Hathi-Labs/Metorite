@@ -222,10 +222,11 @@ From the `unslop` skill (Damir Sokolovsky, CC BY 4.0):
 ### 4.5 One code base, two brands
 
 **Aroh and Metorite have parity.** One layout draws both, from the same files.
-No page, part or style file exists for one brand only. A brand changes tokens
-only. Aroh keeps the colours of `aroh_look.md` §3, between the `BRAND-LAYER` markers. When that file
-and `unslop` differ, `aroh_look.md` wins. Metorite keeps its blue and graphite,
-without the glow.
+No page, part or style file exists for one brand only.
+
+**A brand changes tokens only.** Aroh keeps the colours of `aroh_look.md` §3,
+between the `BRAND-LAYER` markers. When that file and `unslop` differ,
+`aroh_look.md` wins. Metorite keeps its blue and graphite, without the glow.
 
 Both skins use Geist, which the app already ships. The console
 imports nothing from `control_plane` (D35.4).
@@ -235,8 +236,7 @@ the allowlist reads `BRAND`. The allowlist starts with the files that need a
 different fact today: the mark, the product name, the forms address, and "Make
 owner" until SGN-9.
 
-The same test compares the menu of both brands. OPC-1 adds
-the test.
+The same test compares the menu of both brands. OPC-1 adds it.
 
 ## 5. Each write act and its new place
 
@@ -289,11 +289,11 @@ money rule.
 
 | Slice | What it does | Files it owns | Tier |
 |---|---|---|---|
-| **OPC-1, base** | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
-| **OPC-2, customers** | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
-| **OPC-3, AI** | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
-| **OPC-4, money and team** | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
-| **OPC-5, join** | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
+| **OPC-1, base** (task 6962) | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
+| **OPC-2, customers** (task 6963) | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
+| **OPC-3, AI** (task 6964) | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
+| **OPC-4, money and team** (task 6965) | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
+| **OPC-5, join** (task 6966) | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
 
 **Order.** OPC-1 is first and alone. OPC-2, OPC-3 and OPC-4 then run at the same
 time, one agent and one worktree each. OPC-5 is last.
@@ -351,6 +351,9 @@ uses the recommendation of each row. He can change one until the merge.
 | Q3 | Task 6129 wants the onboarding gradient and pill buttons on the Aroh console, and a Metorite console that does not change | This plan replaces 6129. Both consoles change, and both are flat |
 | Q4 | The first theme of each console | No change: Aroh light, Metorite dark |
 | Q5 | The merge to `main` | It waits for Ishaan's yes on the captures |
+
+**Named staff sign-in** has its own plan, task 6967. This redesign changes the
+look of the sign-in screen only.
 
 **Vijay's console.** The same code draws the Metorite console, so this
 work changes it too. D243 lets this fleet merge. Post the captures on the task,
