@@ -4388,6 +4388,11 @@ def lock_org_activation(conn: Connection, *, org_id: str) -> None:
     repeat, and ``FOR UPDATE`` cannot help because a fresh org has no
     ``org_subscription`` row to lock — which is why this is an advisory lock.
 
+    ``POST /credits/grant`` takes it too (task 6972), so the old and the new
+    balance in its record hold each grant before it. Only these two operator
+    routes take it, and both take it before any other lock. No customer request
+    waits on it.
+
     Taken as the FIRST statement of the route's transaction, **before** the
     status read: a lock acquired after the read protects nothing, because the
     stale status is already in hand. Transaction-scoped (``_xact_``), so it is

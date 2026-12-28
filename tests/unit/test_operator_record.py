@@ -1,7 +1,7 @@
-"""One shape for each record: the kind of the actor and the target — OPC-ID-3,
-task 6971.
+"""One shape for each record: the kind of the actor and the target (OPC-ID-3,
+task 6971), and the old and the new value of each money act (OPC-ID-4, task 6972).
 
-Spec: ``operator_signin_and_record.md`` §4.1 and §7.1 done-whens 15 to 21.
+Spec: ``operator_signin_and_record.md`` §4.1, §4.2 and §7.1 done-whens 15 to 24.
 
 ⚠️ **R8.** The purge rule turns on how SQL compares a NULL, and the record of a
 refusal turns on a transaction that rolls back. A fake agrees with the broken
@@ -19,14 +19,28 @@ import json
 import os
 import pathlib
 import re
+import threading
+import time as clock
 import uuid
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
+from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from urllib.parse import quote
 
 import pytest
 
 pytest.importorskip("fastapi")
-from customer_console.audit import Actor, without_addresses, write_audit
+from customer_console import feed, key_check, store
+from customer_console import main as console
+from customer_console.audit import (
+    SECRET_FIELDS,
+    Actor,
+    changes,
+    without_addresses,
+    write_audit,
+)
+from customer_console.auth import StaffIdentity
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -96,7 +110,19 @@ def eng(_scratch_db):
     with e.begin() as conn:
         conn.execute(text("DELETE FROM control_audit"))
     yield e
+    # Done-when 24, over each row that each case of this suite wrote.
+    for row in _rows(e):
+        assert not (SECRET_FIELDS & _field_names(row["detail"])), row
     e.dispose()
+
+
+def _field_names(value) -> set[str]:
+    """Each field name in *value*, at any depth."""
+    if isinstance(value, list):
+        return set().union(*map(_field_names, value))
+    if isinstance(value, dict):
+        return set(value).union(*map(_field_names, value.values()))
+    return set()
 
 
 @pytest.fixture
@@ -133,7 +159,7 @@ def _org(eng, status: str = "active") -> tuple[str, str]:
 
 def _person(eng, role: str) -> tuple[str, dict[str, str]]:
     """A named operator, and the header of a live session."""
-    from customer_console import operator_sessions, store
+    from customer_console import operator_sessions
 
     email = f"{role}-{uuid.uuid4().hex[:8]}@example.com"
     now = datetime.now(UTC)
@@ -594,6 +620,573 @@ def test_a_release_record_goes_through_the_writer(eng):
         ("system:app-release-sync", "system", "app_release")}
     assert {r["action"]: r["target_id"] for r in rows} == {
         app_releases.ACTION_STAGED: "hello@1.0.0", app_releases.ACTION_CAPPED: "7"}
+
+
+# ── Done-whens 22 to 24 (OPC-ID-4): the old and the new value of a money act ──
+
+
+def test_the_two_sides_hold_the_changed_fields_as_json():
+    made = changes(
+        {"a": Decimal("2.50"), "b": time(16, 30), "same": Decimal("1.0"), "n": None},
+        {"a": Decimal("3"), "b": None, "same": Decimal("1.000"), "n": None},
+    )
+    assert json.loads(json.dumps(made)) == {
+        "old": {"a": 2.5, "b": "16:30:00"}, "new": {"a": 3, "b": None}}
+    assert changes(None, {"a": 1, "n": None}) == {"old": {"a": None}, "new": {"a": 1}}
+    assert changes({"a": 1, "at": 1}, {"a": 1, "at": 2}, beside="at") == {
+        "old": {}, "new": {}, "changed": False}
+
+
+@pytest.mark.parametrize("field", ["key", "key_hash", "secret", "secret_enc", "token"])
+def test_the_two_sides_refuse_a_secret_field_at_any_depth(field):
+    for row in ({field: "x"}, {"a": {"b": [{field: "x"}]}}):
+        for old, new in ((row, {}), ({}, row), (row, row)):
+            with pytest.raises(ValueError, match="never holds"):
+                changes(old, new)
+    assert changes({}, {"key_prefix": "p", "token_changed": True})["new"]
+
+
+def _post(client, path: str, body: dict | None = None) -> dict:
+    r = client.post(path, headers=KEY, json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _sides(eng, action: str) -> list[tuple]:
+    """(old, new, changed) of each record of *action*, the oldest first."""
+    return [(r["detail"]["old"], r["detail"]["new"], r["detail"].get("changed"))
+            for r in _rows(eng, "action = :a", a=action)]
+
+
+NO_CHANGE = ({}, {}, False)
+
+
+def _tier(eng) -> str:
+    slug = f"tier-{uuid.uuid4().hex[:8]}"
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO tier_catalog (slug, label) VALUES (:t, :t)"), {"t": slug})
+    return slug
+
+
+def _model(eng, *, verb: str | None = "acompletion", streams: bool = False) -> str:
+    """A model name, with a chat capability unless *verb* is None."""
+    model = f"openai/m-{uuid.uuid4().hex[:8]}"
+    if verb:
+        with eng.begin() as conn:
+            conn.execute(text("INSERT INTO model_capability (model, task, invocation, streams) "
+                              "VALUES (:m, 'chat', :v, :s)"),
+                         {"m": model, "v": verb, "s": streams})
+    return model
+
+
+def _dates(eng, table: str, where: str = "TRUE", **params) -> list[datetime]:
+    with eng.begin() as conn:
+        return list(conn.execute(text(
+            f"SELECT effective_from FROM {table} WHERE {where} ORDER BY effective_from"
+        ), params).scalars())
+
+
+def _without_dates(sides: list[tuple], dates: list[datetime]) -> list[tuple]:
+    """*sides* with no ``effective_from``, once that field was proved."""
+    was = None
+    changed = [s for s in sides if s != NO_CHANGE]
+    assert len(changed) == len(dates)
+    for (old, new, _), at in zip(changed, dates, strict=True):
+        assert old.pop("effective_from") == was
+        was = new.pop("effective_from")
+        assert datetime.fromisoformat(was) == at
+    return sides
+
+
+@needs_db
+def test_a_tier_price_records_the_old_and_the_new_price(client, eng):
+    tier = _tier(eng)
+    body = {"tier": tier, "task": "chat", "unit": "tokens", "pricing_mode": "priced",
+            "input_per_1m": "10.5", "output_per_1m": "20"}
+    _post(client, "/catalog/tier-rates", body)
+    _post(client, "/catalog/tier-rates", {**body, "input_per_1m": "12.25"})
+    # The same price again. The column rounds the seventh place away.
+    _post(client, "/catalog/tier-rates", {**body, "input_per_1m": "12.2500001"})
+
+    dates = _dates(eng, "tier_rate_card", "tier = :t", t=tier)
+    assert len(dates) == 3
+    first, second, same = _without_dates(_sides(eng, "catalog.tier_rate"), dates[:2])
+    assert set(first[0].values()) == {None}
+    assert first[1] == {
+        "unit": "tokens", "pricing_mode": "priced", "credits_per_unit": 0,
+        "input_credits_per_1m": 10.5, "output_credits_per_1m": 20,
+        "cached_input_credits_per_1m": 0}
+    assert second == ({"input_credits_per_1m": 10.5}, {"input_credits_per_1m": 12.25}, None)
+    assert same == NO_CHANGE
+    row = _rows(eng)[1]
+    assert {k: row["detail"][k] for k in ("tier", "task", "unit", "pricing_mode")} == {
+        "tier": tier, "task": "chat", "unit": "tokens", "pricing_mode": "priced"}
+
+
+@needs_db
+def test_the_old_price_is_the_one_in_force_at_the_date_of_the_new_one(client, eng):
+    """A price dated between two others replaces the earlier one, not the last."""
+    tier = _tier(eng)
+    start = datetime.now(UTC) + timedelta(days=30)
+    for multiplier, days in (("2", 0), ("4", 20), ("3", 10)):
+        _post(client, "/catalog/tier-margins", {
+            "tier": tier, "margin_multiplier": multiplier,
+            "effective_from": (start + timedelta(days=days)).isoformat()})
+    old, new, _ = _sides(eng, "catalog.tier_margin")[-1]
+    assert (old["margin_multiplier"], new["margin_multiplier"]) == (2, 3)
+    assert datetime.fromisoformat(old["effective_from"]) == start
+    assert datetime.fromisoformat(new["effective_from"]) == start + timedelta(days=10)
+
+
+@needs_db
+def test_a_profit_goal_records_the_old_and_the_new_goal(client, eng):
+    tier = _tier(eng)
+    for floor in ("0.4", "0.45", "0.45"):
+        _post(client, "/catalog/tier-margins",
+              {"tier": tier, "margin_multiplier": "2.5", "margin_floor": floor})
+    sides = _without_dates(_sides(eng, "catalog.tier_margin"),
+                           _dates(eng, "tier_margin", "tier = :t", t=tier)[:2])
+    assert sides == [
+        ({"margin_multiplier": None, "margin_floor": None},
+         {"margin_multiplier": 2.5, "margin_floor": 0.4}, None),
+        ({"margin_floor": 0.4}, {"margin_floor": 0.45}, None),
+        NO_CHANGE,
+    ]
+
+
+def _no_credit_price(eng) -> None:
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM credit_price"))
+
+
+@needs_db
+def test_the_credit_price_records_the_old_and_the_new_price(client, eng):
+    _no_credit_price(eng)
+    for price in ("1.5", "1.75", "1.75"):
+        _post(client, "/catalog/credit-price", {"inr_per_credit": price, "usd_to_inr": "88"})
+    sides = _without_dates(_sides(eng, "catalog.credit_price"), _dates(eng, "credit_price")[:2])
+    assert sides == [
+        ({"inr_per_credit": None, "usd_to_inr": None},
+         {"inr_per_credit": 1.5, "usd_to_inr": 88}, None),
+        ({"inr_per_credit": 1.5}, {"inr_per_credit": 1.75}, None),
+        NO_CHANGE,
+    ]
+
+
+@needs_db
+def test_a_vendor_price_records_each_changed_column(client, eng):
+    body = {"model": _model(eng, verb=None), "label": "M", "vendor_input_per_1m_usd": "0.5",
+            "offpeak_start_utc": "16:30", "offpeak_end_utc": "00:30"}
+    _post(client, "/catalog/profiles", body)
+    # The column holds 4 places, so 0.50001 is the same price.
+    _post(client, "/catalog/profiles", {**body, "vendor_input_per_1m_usd": "0.50001"})
+    _post(client, "/catalog/profiles", {
+        **body, "vendor_input_per_1m_usd": "0.75", "vendor_per_image_usd": "0.0000000060",
+        "offpeak_start_utc": "17:00", "reads_images": True})
+    first, same, last = _sides(eng, "catalog.profile")
+    assert first[1] == {
+        "label": "M", "vendor_input_per_1m_usd": 0.5, "offpeak_start_utc": "16:30:00",
+        "offpeak_end_utc": "00:30:00", "description": "", "reads_images": False,
+        "thinks_first": False}
+    assert same == NO_CHANGE
+    assert last == (
+        {"vendor_input_per_1m_usd": 0.5, "vendor_per_image_usd": None,
+         "offpeak_start_utc": "16:30:00", "reads_images": False},
+        {"vendor_input_per_1m_usd": 0.75, "vendor_per_image_usd": 6e-9,
+         "offpeak_start_utc": "17:00:00", "reads_images": True}, None)
+
+
+@needs_db
+def test_the_profile_record_reads_each_column_that_a_save_writes(eng):
+    """A new column of ``model_profile`` must enter the record too."""
+    with eng.begin() as conn:
+        columns = set(conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'model_profile'")).scalars())
+        read = set(conn.execute(console._PROFILE_ROW, {"model": "none"}).keys())
+    assert read == columns - {"model", "updated_at"}
+
+
+@needs_db
+def test_a_capability_records_the_old_verb_and_the_old_stream(client, eng):
+    model = _model(eng, verb="old_verb")
+    body = {"model": model, "task": "chat", "invocation": "acompletion", "streams": True}
+    _post(client, "/catalog/capabilities", body)
+    _post(client, "/catalog/capabilities", body)
+    assert _sides(eng, "catalog.capability") == [
+        ({"invocation": "old_verb", "streams": False},
+         {"invocation": "acompletion", "streams": True}, None),
+        NO_CHANGE,
+    ]
+
+
+@needs_db
+def test_a_binding_records_the_old_chain(client, eng):
+    tier, one, two = _tier(eng), _model(eng), _model(eng)
+    for chain in ([one], [two, one], [two, one]):
+        _post(client, "/catalog/bindings", {"tier": tier, "task": "chat", "models": chain})
+    assert _sides(eng, "catalog.binding") == [
+        ({"chain": []}, {"chain": [one]}, None),
+        ({"chain": [one]}, {"chain": [two, one]}, None),
+        NO_CHANGE,
+    ]
+
+
+@needs_db
+def test_an_undo_to_no_chain_records_the_old_chain(client, eng):
+    """The tombstone of an Undo has its own ``_audit`` call."""
+    tier, one = _tier(eng), _model(eng)
+    with eng.begin() as conn:
+        at = conn.execute(text(
+            "INSERT INTO tier_binding (tier, task, model, rank) "
+            "VALUES (:t, 'chat', :m, 1) RETURNING effective_from"), {"t": tier, "m": one}
+        ).scalar_one().isoformat()
+    _seed(eng, None, "x", "staff", action="catalog.binding", target_kind="tier", target_id=tier,
+          detail={"via": "adopt", "tier": tier, "task": "chat", "effective_from": at})
+    _post(client, "/catalog/adopt/undo",
+          {"chains": [{"tier": tier, "task": "chat", "effective_from": at}]})
+    [row] = _rows(eng, "detail->>'via' = 'undo'")
+    assert (row["detail"]["old"], row["detail"]["new"]) == ({"chain": [one]}, {"chain": []})
+    assert (row["detail"]["was"], row["detail"]["chain"]) == ([one], [])
+
+
+def _feed_row(model: str, price: str | None) -> feed.FeedRow:
+    fields = dict.fromkeys(feed.FeedRow._fields) | {
+        "model": model, "provider": "v", "mode": "chat", "reads_images": False,
+        "thinks_first": False, "input_per_1m": None if price is None else Decimal(price)}
+    return feed.FeedRow(**fields)
+
+
+@needs_db
+def test_a_feed_sync_records_the_prices_that_moved_and_counts_the_rest(client, eng, monkeypatch):
+    vendor = f"v{uuid.uuid4().hex[:6]}"
+    moved, still = f"{vendor}/z-moved", f"{vendor}/z-still"
+
+    def sync(rows):
+        monkeypatch.setattr(feed, "fetch_feed", lambda: ({}, "github"))
+        monkeypatch.setattr(feed, "parse_feed", lambda _raw: rows)
+        out = _post(client, "/catalog/feed/sync")
+        assert set(out) == {"source", "models_seen", "rows_upserted"}
+        return _rows(eng, "action = 'catalog.feed_sync'")[-1]["detail"]
+
+    sync([_feed_row(moved, "1"), _feed_row(still, "2")])
+    # The column rounds the seventh place away, so `still` did not move.
+    second = sync([_feed_row(moved, "1.5"), _feed_row(still, "2.0000001")])
+    assert second["old"] == {moved: {"vendor_input_per_1m_usd": 1}}
+    assert second["new"] == {moved: {"vendor_input_per_1m_usd": 1.5}}
+    assert (second["more_changed"], second["models_seen"], second["source"]) == (0, 2, "github")
+
+    same = sync([_feed_row(moved, "1.5"), _feed_row(still, None)][:1])
+    assert (same["old"], same["new"], same["changed"], same["more_changed"]) == (*NO_CHANGE, 0)
+
+    # 60 new models sort before `z-moved`. The price that moved is still named.
+    many = sync([_feed_row(f"{vendor}/a{i:02}", "3") for i in range(60)] + [_feed_row(moved, "9")])
+    assert len(many["new"]) == len(many["old"]) == feed.RECORDED_MODELS == 50
+    assert many["more_changed"] == 11
+    assert many["old"][moved] == {"vendor_input_per_1m_usd": 1.5}
+
+
+@needs_db
+def test_a_grant_records_both_balances_and_the_reference(client, eng):
+    slug, _ = _org(eng)
+    for credits, ref in (("100.50", " NEFT-1 "), ("-0.00005", None), ("0", None)):
+        _post(client, "/credits/grant",
+              {"org_slug": slug, "credits": credits, "reason": "adjustment", "ref": ref})
+    # The ledger column holds 4 places, so the second row takes 0.0001.
+    assert _sides(eng, "credits.grant") == [
+        ({"balance": 0}, {"balance": 100.5}, None),
+        ({"balance": 100.5}, {"balance": 100.4999}, None),
+        NO_CHANGE,
+    ]
+    details = [r["detail"] for r in _rows(eng, "action = 'credits.grant'")]
+    assert [d["reference"] for d in details] == ["NEFT-1", None, None]
+    assert {d["reason"] for d in details} == {"adjustment"}
+    assert details[0]["delta"] == "100.50"
+
+
+@needs_db
+def test_an_activation_records_the_old_term_and_the_old_seats(client, eng):
+    slug, org_id = _org(eng)
+    with eng.begin() as conn:
+        plan = conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active ORDER BY slug LIMIT 1")).scalar_one()
+        conn.execute(text("INSERT INTO org_subscription (organization_id, status) "
+                          "VALUES (:o, 'trial')"), {"o": org_id})
+        conn.execute(text("INSERT INTO seat_grant (organization_id, plan_slug, "
+                          "quantity_purchased) VALUES (:o, :p, 2)"), {"o": org_id, "p": plan})
+    out = _post(client, "/billing/subscriptions/activate", {
+        "org_slug": slug, "plan_slug": plan, "seats": 5, "reference": "NEFT-2",
+        "note": " Paid by priya@example.com "})
+    [row] = _rows(eng, "action = 'subscription.activate_manual'")
+    detail = row["detail"]
+    assert detail["old"] == {"status": "trial", "provider": None, "current_period_start": None,
+                             "current_period_end": None, "quantity_purchased": 2,
+                             "seats_by_plan": {plan: 2}}
+    term = out["subscription"]
+    assert detail["new"] == {
+        "status": "active", "provider": "manual", "quantity_purchased": 7,
+        "seats_by_plan": {plan: 7},
+        "current_period_start": term["current_period_start"],
+        "current_period_end": term["current_period_end"]}
+    assert (detail["reason"], detail["note"], detail["reference"], detail["seats"]) == (
+        "manual", "Paid by priya@example.com", "NEFT-2", 5)
+
+
+@needs_db
+def test_an_activation_of_another_plan_names_the_old_plan(client, eng):
+    slug, org_id = _org(eng)
+    with eng.begin() as conn:
+        old, new = (conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active = :a ORDER BY slug LIMIT 1"),
+            {"a": active}).scalar_one() for active in (False, True))
+        for seats in (6, -1):  # a reduction is a negative grant
+            conn.execute(text("INSERT INTO seat_grant (organization_id, plan_slug, "
+                              "quantity_purchased) VALUES (:o, :p, :q)"),
+                         {"o": org_id, "p": old, "q": seats})
+    _post(client, "/billing/subscriptions/activate",
+          {"org_slug": slug, "plan_slug": new, "seats": 3, "reference": "NEFT-4"})
+    [(was, now, _)] = _sides(eng, "subscription.activate_manual")
+    assert (was["seats_by_plan"], now["seats_by_plan"]) == ({old: 5}, {old: 5, new: 3})
+    assert (was["quantity_purchased"], now["quantity_purchased"]) == (0, 3)
+
+
+@needs_db
+def test_a_purge_cleans_the_reference_and_the_note(client, eng):
+    slug, org_id = _org(eng, status="deleted")
+    _seed(eng, org_id, "breakglass", "breakglass", target_kind="org", target_id=org_id,
+          detail={"reference": "NEFT-3 priya@example.com", "note": "for priya@example.com",
+                  "old": {"balance": 1.5}, "new": {"balance": 2}})
+    _purge(client, KEY, slug)
+    [row] = _rows(eng, "action = 'seed'")
+    assert row["detail"] == {"reference": "NEFT-3 [address]", "note": "for [address]",
+                             "old": {"balance": 1.5}, "new": {"balance": 2}}
+
+
+@needs_db
+def test_a_token_in_an_api_base_never_enters_a_record(client, eng, monkeypatch):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_ENCRYPTION_KEY", "example-" * 5)
+    monkeypatch.setattr(key_check, "check",
+                        lambda *_a: key_check.KeyResult(ok=True, status=200, said="", live=None))
+    planted = "abc123" * 6
+    url = f"https://api.example.com/v1?token={planted}"
+    for base in (url, None):
+        _post(client, "/providers/credentials",
+              {"provider": "sarvam.ai", "secret": "s" * 24, "label": "L", "api_base": base})
+        if base:
+            _post(client, "/catalog/health/fix-key", {"provider": "sarvam.ai"})
+    rows = _rows(eng, "action LIKE 'provider.credential.%'")
+    assert [(r["action"].rsplit(".", 1)[1], r["detail"]["api_base"]) for r in rows] == [
+        ("install", "https://api.example.com/v1?token=***"),
+        ("move", "https://api.example.com/v1?token=***"),
+        ("install", None),
+    ]
+    assert planted not in json.dumps([r["detail"] for r in rows])
+    with eng.begin() as conn:  # the call still goes to the real address
+        assert url in conn.execute(text("SELECT api_base FROM provider_credential")).scalars().all()
+
+
+# ── Two writers on one target: no record holds a wrong old value ───────────
+
+
+def _race_tier_rate(tier: str, value: int):
+    return console.set_tier_rate, console.TierRateRequest(
+        tier=tier, task="chat", unit="tokens", pricing_mode="priced", input_per_1m=value)
+
+
+def _race_margin(tier: str, value: int):
+    return console.set_tier_margin, console.TierMarginRequest(tier=tier, margin_multiplier=value)
+
+
+def _race_credit_price(_tier: str, value: int):
+    return console.set_credit_price, console.CreditPriceRequest(
+        inr_per_credit=value, usd_to_inr=80)
+
+
+def _race_profile(tier: str, value: int):
+    return console.set_model_profile, console.ProfileRequest(
+        model=f"openai/{tier}", vendor_input_per_1m_usd=value)
+
+
+#: A hang guard, no budget: it fails a race that would never end.
+HANG_S = 30
+
+
+def _race(eng, monkeypatch, first_act: Callable[[], object], late_act: Callable[[], object],
+          *, hold: tuple[object, str] = (console, "_audit")) -> None:
+    """Run two writers on one target. The order is by events, on no clock.
+
+    ``late`` opens its transaction first, so its ``now()`` is the older one.
+    Then ``first`` writes, and after the call *hold* it keeps its transaction
+    open until ``late`` waits on the lock. With no lock, ``late`` reads the old
+    value too early, and its record is wrong.
+    """
+    late_began, first_wrote = threading.Event(), threading.Event()
+    me = threading.local()
+    held = getattr(*hold)
+
+    def in_order(lock):
+        def take(conn, *args, **kwargs):
+            if me.name == "late" and not late_began.is_set():
+                # The wait on the lock itself has a deadline too.
+                conn.execute(text(f"SET LOCAL lock_timeout = '{HANG_S}s'"))
+                conn.execute(text("SELECT now()"))
+                late_began.set()
+                assert first_wrote.wait(HANG_S), "the first writer never wrote"
+            return lock(conn, *args, **kwargs)
+        return take
+
+    def write_and_hold(*args, **kwargs):
+        out = held(*args, **kwargs)
+        if me.name == "first":
+            first_wrote.set()
+            deadline = clock.monotonic() + HANG_S
+            while not late.done() and not _a_writer_waits(eng):
+                if clock.monotonic() > deadline:
+                    pytest.fail("the late writer neither ended nor waited on a lock")
+        return out
+
+    def run_late():
+        me.name = "late"
+        try:
+            late_act()
+        finally:  # a failure must not leave the other writer in a wait
+            late_began.set()
+
+    def run_first():
+        me.name = "first"
+        try:
+            assert late_began.wait(HANG_S), "the late writer never reached its lock"
+            first_act()
+        finally:
+            first_wrote.set()
+
+    monkeypatch.setattr(console, "_lock_target", in_order(console._lock_target))
+    monkeypatch.setattr(store, "lock_org_activation", in_order(store.lock_org_activation))
+    monkeypatch.setattr(*hold, write_and_hold)
+    with ThreadPoolExecutor(2) as pool:
+        late = pool.submit(run_late)
+        first = pool.submit(run_first)
+        _, hung = wait([late, first], timeout=3 * HANG_S)
+        assert not hung, "a writer of the race never ended"
+        first.result()
+        late.result()
+
+
+STAFF = StaffIdentity("breakglass")
+
+
+@needs_db
+@pytest.mark.parametrize(("act", "action", "field"), [
+    (_race_tier_rate, "catalog.tier_rate", "input_credits_per_1m"),
+    (_race_margin, "catalog.tier_margin", "margin_multiplier"),
+    (_race_credit_price, "catalog.credit_price", "inr_per_credit"),
+    (_race_profile, "catalog.profile", "vendor_input_per_1m_usd"),
+])
+def test_two_writers_on_one_target_each_record_the_true_old_value(
+    eng, monkeypatch, act, action, field
+):
+    _no_credit_price(eng)
+    tier = _tier(eng)
+
+    def write(value: int) -> None:
+        route, req = act(tier, value)
+        route(req, STAFF)
+
+    write(1)
+    _race(eng, monkeypatch, lambda: write(2), lambda: write(3))
+    pairs = {(old[field], new[field]) for old, new, _ in _sides(eng, action)}
+    assert pairs == {(None, 1), (1, 2), (2, 3)}
+    if act is not _race_profile:
+        at = {new[field]: datetime.fromisoformat(new["effective_from"])
+              for _, new, _ in _sides(eng, action)}
+        assert at[1] < at[2] < at[3], "the later write must be the price in force"
+
+
+@needs_db
+def test_two_grants_at_once_each_record_the_true_balances(eng, monkeypatch):
+    slug, _ = _org(eng)
+
+    def grant(credits: int) -> None:
+        console.grant_credits(console.CreditGrantRequest(
+            org_slug=slug, credits=credits, reason="manual"), STAFF)
+
+    _race(eng, monkeypatch, lambda: grant(10), lambda: grant(20))
+    assert sorted(_sides(eng, "credits.grant"), key=str) == [
+        ({"balance": 0}, {"balance": 10}, None), ({"balance": 10}, {"balance": 30}, None)]
+
+
+@needs_db
+def test_a_grant_beside_an_activation_records_the_true_balance(eng, monkeypatch):
+    slug, _ = _org(eng)
+    with eng.begin() as conn:
+        plan = conn.execute(text(
+            "SELECT slug FROM plan_catalog WHERE active ORDER BY slug LIMIT 1")).scalar_one()
+    _race(
+        eng, monkeypatch,
+        lambda: console.activate_subscription_manual(console.ManualActivationRequest(
+            org_slug=slug, plan_slug=plan, seats=1, credits=10, reference="NEFT-5"), STAFF),
+        lambda: console.grant_credits(console.CreditGrantRequest(
+            org_slug=slug, credits=20, reason="manual"), STAFF),
+    )
+    assert _sides(eng, "credits.grant") == [({"balance": 10}, {"balance": 30}, None)]
+
+
+@needs_db
+def test_two_first_declares_at_once_record_one_first(eng, monkeypatch):
+    """No row exists, so ``FOR UPDATE`` alone locks nothing."""
+    model = _model(eng, verb=None)
+
+    def declare(streams: bool) -> None:
+        console.declare_capability(console.CapabilityRequest(
+            model=model, task="chat", invocation="acompletion", streams=streams), STAFF)
+
+    _race(eng, monkeypatch, lambda: declare(False), lambda: declare(True))
+    assert {(old.get("invocation"), old["streams"], new["streams"])
+            for old, new, _ in _sides(eng, "catalog.capability")} == {
+        (None, None, False), (None, False, True)}
+
+
+@needs_db
+@pytest.mark.parametrize("first_is_scheduled", [False, True])
+def test_a_feed_sync_beside_another_records_only_its_own_change(
+    eng, monkeypatch, first_is_scheduled
+):
+    model = f"v{uuid.uuid4().hex[:6]}/m"
+    price = threading.local()
+    monkeypatch.setattr(feed, "fetch_feed", lambda: ({}, "github"))
+    monkeypatch.setattr(feed, "parse_feed", lambda _raw: [_feed_row(model, price.now)])
+
+    def sync(value: str, scheduled: bool = False) -> None:
+        price.now = value
+        console._feed_sync_once() if scheduled else console.sync_vendor_feed(STAFF)
+
+    sync("1")
+    _race(eng, monkeypatch, lambda: sync("2", first_is_scheduled), lambda: sync("2"),
+          hold=(feed, "sync") if first_is_scheduled else (console, "_audit"))
+    sides = _sides(eng, "catalog.feed_sync")
+    # The late sync wrote the price that was there, so it changed nothing.
+    assert sides.count(NO_CHANGE) == 1
+    assert len(sides) == (2 if first_is_scheduled else 3)
+
+
+@needs_db
+def test_the_scheduled_feed_sync_takes_the_lock_of_the_button(eng, monkeypatch):
+    """``late`` is the scheduled one here. With no lock it ends first, and the
+    button then finds no change to record."""
+    model = f"v{uuid.uuid4().hex[:6]}/m"
+    monkeypatch.setattr(feed, "fetch_feed", lambda: ({}, "github"))
+    monkeypatch.setattr(feed, "parse_feed", lambda _raw: [_feed_row(model, "2")])
+    _race(eng, monkeypatch, lambda: console.sync_vendor_feed(STAFF), console._feed_sync_once)
+    [(old, new, _)] = _sides(eng, "catalog.feed_sync")
+    field = "vendor_input_per_1m_usd"
+    assert (old, new) == ({model: {field: None}}, {model: {field: 2}})
+
+
+def _a_writer_waits(eng) -> bool:
+    with eng.begin() as conn:
+        return conn.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+            "WHERE datname = current_database() AND wait_event_type = 'Lock')")).scalar_one()
 
 
 def test_this_suite_is_on_the_must_run_list():
