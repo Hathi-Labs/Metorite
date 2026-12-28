@@ -443,7 +443,7 @@ class TestTheLifecycle:
     def _move(self, client, org, *targets):
         for target in targets:
             r = client.post("/orgs/lifecycle", headers=OP, json={
-                "org_slug": org["slug"], "target": target,
+                "org_slug": org["slug"], "target": target, "reason": "test",
             })
             assert r.status_code == 200, r.text
 
@@ -602,7 +602,7 @@ class TestTheRunSpendDoor:
     def test_an_org_that_may_not_use_ai_is_403(self, client, billing_key):
         org = _new_org(client)
         r = client.post("/orgs/lifecycle", headers=OP,
-                        json={"org_slug": org["slug"], "target": "suspended"})
+                        json={"org_slug": org["slug"], "target": "suspended", "reason": "test"})
         assert r.status_code == 200, r.text
         r = _post(client, billing_key, RUN_DOOR, actor_email=org["owner"],
                   run_id=str(uuid.uuid4()))

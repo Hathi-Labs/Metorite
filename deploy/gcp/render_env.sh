@@ -390,6 +390,9 @@ fi
 # so alone it changes no sign-in. The gateway is its one reader.
 seat_waiting="$(md_key instance/attributes/aroh-seat-waiting)" || exit 1
 case "${seat_waiting:-off}" in on) seat_waiting_orgs="*" ;; off) seat_waiting_orgs="" ;; *) fail "aroh-seat-waiting must be on or off" ;; esac
+# The Usage pages of the operator console (USG-1, task 7034). A missing key is off.
+operator_usage="$(md_key instance/attributes/aroh-operator-usage)" || exit 1
+case "${operator_usage:-off}" in on) operator_usage=1 ;; off) operator_usage="" ;; *) fail "aroh-operator-usage must be on or off" ;; esac
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
 # metadata keys, always written by infra.sh, feed the env of the Customer
 # Console and of the console app. No key, `off` or `none` renders a blank, and
@@ -431,6 +434,18 @@ if [ "$operator_identity" = 1 ]; then
       note "!! the named sign-in is on, but $prefix-operator-google-id or $prefix-operator-google-secret is not readable. The Google button is gone until a render reads both."
     fi
   fi
+fi
+# The role super_admin (OPC-ID-9a, task 7017). A missing key is off. A key that
+# a person wrote by hand stays off without the named sign-in, and beside the
+# staff secret: off is the safe side, because an admin then administers the staff.
+operator_super_admin="$(operator_setting aroh-operator-super-admin '^(on|off)$')" || exit 1
+if [ "$operator_super_admin" != on ]; then
+  operator_super_admin=""
+elif [ "$operator_identity" = 1 ] && [ "$operator_fallback" != 1 ]; then
+  operator_super_admin=1
+else
+  operator_super_admin=""
+  note "!! aroh-operator-super-admin is on, but it needs the named sign-in on and the passphrase fallback off. It stays off."
 fi
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
@@ -647,6 +662,7 @@ declare -A var=(
   [TEAM_CHATS_OFF_ORGS]="$team_chats_off_orgs"
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
   [SEAT_WAITING_ORGS]="${seat_waiting_orgs:-}"
+  [OPERATOR_USAGE]="${operator_usage:-}"
   [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
   [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
   [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"
@@ -655,6 +671,7 @@ declare -A var=(
   [OPERATOR_GOOGLE_HD]="${operator_hd:-}"
   [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
   [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
+  [OPERATOR_SUPER_ADMIN]="${operator_super_admin:-}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"

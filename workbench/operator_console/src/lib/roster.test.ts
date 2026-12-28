@@ -49,9 +49,9 @@ const ORG = (over: Partial<OrgRow> = {}): OrgRow => ({
   name: "Acme Ltd",
   status: "active",
   subscription_status: "active",
-  provider: null,
+  provider: "manual",
   trial_ends_at: null,
-  current_period_end: null,
+  current_period_end: "2030-01-15",
   export_until: null,
   credit_balance: "0",
   mrr_paise: 100_000,
@@ -60,6 +60,14 @@ const ORG = (over: Partial<OrgRow> = {}): OrgRow => ({
 });
 
 describe("what wants a human today", () => {
+  it("🔴 flags credits below zero, and the Alerts filter counts it", () => {
+    const owing = ORG({ slug: "owing", credit_balance: "-0.5" });
+    expect(attentionFlags(owing, NOW)).toEqual([{ kind: "owing", label: "Credits below zero", tone: "danger" }]);
+    const rows = [ORG({ slug: "zero", credit_balance: "0" }), owing, ORG({ slug: "ok", credit_balance: "12" })];
+    expect(filterRoster(rows, "", "attention", NOW).map((o) => o.slug)).toEqual(["owing"]);
+    expect(attentionFlags(ORG({ status: "deleted", credit_balance: "-5" }), NOW)).toEqual([]);
+  });
+
   it("says nothing about a healthy paying customer", () => {
     expect(attentionFlags(ORG(), NOW)).toEqual([]);
   });
@@ -250,6 +258,9 @@ describe("ordering", () => {
   });
 
   it("does not mutate the array it was given", () => {
+    // A big plan that nobody paid for does not lead a small one that pays.
+    const plans = [ORG({ slug: "free", mrr_paise: 900_000, provider: null, current_period_end: null }), ORG({ slug: "pays", mrr_paise: 1 })];
+    expect(sortRoster(plans, NOW).map((o) => o.slug)).toEqual(["pays", "free"]);
     const rows = [ORG({ slug: "a", mrr_paise: 1 }), ORG({ slug: "b", mrr_paise: 2 })];
     sortRoster(rows, NOW);
     expect(rows.map((o) => o.slug)).toEqual(["a", "b"]);

@@ -19,6 +19,7 @@ and it names nobody. So the console makes each use loud.
 |---|---|
 | Google sign-in fails for all people | §3 |
 | The last admin left the company | §4 |
+| Each super admin left, or lost the account | §4a |
 | A wrong setting refuses each person | §5 |
 | Google is down, and you must suspend a customer or revoke a key | §6 |
 
@@ -94,6 +95,9 @@ Nobody signs in until Google is back.
 
 ## 4. The last admin left the company
 
+⚠️ If `OPERATOR_SUPER_ADMIN` is on, the script and the staff secret both get 403
+for a staff change. Do §4a first.
+
 1. Do §2.
 2. Add the new admin.
 
@@ -122,6 +126,54 @@ Nobody signs in until Google is back.
 
 On the Aroh production box, sign in with the staff secret as in §3. Then add
 the admin in **Team**, **Staff**.
+
+## 4a. Each super admin left, or lost the account
+
+This case can start only when `OPERATOR_SUPER_ADMIN` is on. An admin can sign
+in, and each change in **Team**, **Staff** answers "only a super admin changes
+the staff list". The shared key changes no staff row at all while the flag is
+on, also when the list holds no super admin.
+
+🔴 **The owner of that product decides this. An agent never does it.**
+
+1. Do §2, step 1.
+2. Turn the flag off.
+
+   | Brand | How |
+   |---|---|
+   | Metorite | Remove the value of `OPERATOR_SUPER_ADMIN` in `apps/services/customer_console/.env`. Then restart `acb-customer-console` |
+   | Aroh | Set `AROH_OPERATOR_SUPER_ADMIN` to `off` in the deploy config. Merge it, and release |
+
+3. An admin can add and change staff again in **Team**, **Staff**. With no admin,
+   do §4.
+4. Take the lost row down. An admin cannot do it, and gets 403. Sign in with the
+   staff secret as in §3, and deactivate that person in **Team**, **Staff**.
+   ⚠️ OPC-ID-8 removes the staff secret, and no command of the script does this
+   step. So OPC-ID-8 must add that command.
+5. Turn the flag on again only with a new decision of the owner. The first super
+   admin must be an active person who signed in before.
+
+**Before the flag goes on**, on each box, do these steps in this order. Spec
+§11.3 holds the reasons.
+
+1. Make sure that the passkey sign-in is live, and that two admins have passkeys.
+   Make sure that OPC-ID-9c is live too. Before it, no screen offers the role
+   `super_admin`, so nobody can do step 5 there.
+2. Get the yes to remove the passphrase. Ishaan gives it for Aroh, and the owner
+   gives it for Metorite.
+3. Turn the passphrase fallback off.
+4. Read the list of the admins in **Team**, **Staff**. Compare it with the people
+   that you know. Stop if you do not know a name.
+5. Turn the flag on. An admin gives the first `super_admin` at once.
+
+🔴 Never turn the fallback off only to get this flag. On `aroh-prod-1` the
+passphrase is the only rescue today.
+
+The script of §4 never gives the role `super_admin`. It also cannot reactivate a
+deactivated super admin. Add another person as an admin.
+
+The log line `operator.first_super_admin` and the record of the same name show
+who gave the role the first time. If you did not expect that line, do this case.
 
 ## 5. A wrong setting refuses each person
 
@@ -187,7 +239,8 @@ the date and the task here. Until then, done-when 13 of the spec is open.
 ## 8. After each use
 
 1. Write on the task who used the key, when, and why. The script prints a line
-   that you can copy. The staff list keeps no reason, so this line is the only one.
+   that you can copy. The record of an `add` holds no reason, so there this line
+   is the only one.
 2. Open **Team**, **Activity**. Read each row of the shared key, and find each one
    that you did not make.
 3. Change the shared key. This is gate G7.

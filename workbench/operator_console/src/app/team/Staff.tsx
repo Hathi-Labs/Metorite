@@ -6,13 +6,14 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send, type Sent } from "@/lib/send";
 import {
-  ROLES,
   ROLE_SAYS,
   addBlocked,
   capital,
   filterStaff,
+  roleChoices,
   staffRefusal,
   staffState,
   type StaffRow,
@@ -34,10 +35,10 @@ const COLS = [
 
 type Open = { act: "add" } | { act: "role" | "deactivate"; row: StaffRow };
 
-function RoleField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function RoleField({ value, held = value, onChange }: { value: string; held?: string; onChange: (v: string) => void }) {
   return (
     <SelectField label="Role" value={value} hint={ROLE_SAYS[value]} onChange={(e) => onChange(e.target.value)}>
-      {ROLES.map((r) => (
+      {roleChoices(held).map((r) => (
         <option key={r} value={r}>
           {capital(r)}
         </option>
@@ -102,20 +103,7 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
       </Table>
       {open?.act === "add" && <Add rows={rows} done={done} onClose={close} />}
       {open?.act === "role" && <ChangeRole row={open.row} done={done} onClose={close} />}
-      {open?.act === "deactivate" && (
-        <Dialog
-          title="Deactivate?"
-          target={open.row.email}
-          line="Signs them out now. This page cannot undo it."
-          act={{
-            label: "Deactivate",
-            icon: "cancel",
-            danger: true,
-            run: async () => done(await send(`/api/operator/operators/${open.row.id}`, "DELETE")),
-          }}
-          onClose={close}
-        />
-      )}
+      {open?.act === "deactivate" && <Deactivate row={open.row} done={done} onClose={close} />}
     </>
   );
 }
@@ -150,8 +138,38 @@ function Add({ rows, done, onClose }: Form & { rows: StaffRow[] }) {
   );
 }
 
+function ReasonField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={value} onChange={(e) => onChange(e.target.value)} />
+  );
+}
+
+/** ⚠️ A PATCH, and not the DELETE of the Console: a DELETE has no body to hold
+ *  the reason, and a reason in the address would land in each access log. */
+function Deactivate({ row, done, onClose }: Form & { row: StaffRow }) {
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog
+      title="Deactivate?"
+      target={row.email}
+      line="Signs them out now. This page cannot undo it."
+      act={{
+        label: "Deactivate",
+        icon: "cancel",
+        danger: true,
+        run: async () =>
+          done(await send(`/api/operator/operators/${row.id}`, "PATCH", { status: "deactivated", ...typedReason(reason) })),
+      }}
+      onClose={onClose}
+    >
+      <ReasonField value={reason} onChange={setReason} />
+    </Dialog>
+  );
+}
+
 function ChangeRole({ row, done, onClose }: Form & { row: StaffRow }) {
   const [role, setRole] = useState(row.role);
+  const [reason, setReason] = useState("");
   return (
     <Dialog
       title="Change role"
@@ -159,11 +177,12 @@ function ChangeRole({ row, done, onClose }: Form & { row: StaffRow }) {
       act={{
         label: "Save",
         blocked: role === row.role ? "No change" : null,
-        run: async () => done(await send(`/api/operator/operators/${row.id}`, "PATCH", { role })),
+        run: async () => done(await send(`/api/operator/operators/${row.id}`, "PATCH", { role, ...typedReason(reason) })),
       }}
       onClose={onClose}
     >
-      <RoleField value={role} onChange={setRole} />
+      <RoleField value={role} held={row.role} onChange={setRole} />
+      <ReasonField value={reason} onChange={setReason} />
     </Dialog>
   );
 }
