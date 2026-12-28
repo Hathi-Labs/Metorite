@@ -54,8 +54,8 @@ export type Asked =
   | { ok: false; status: number; error: string };
 
 const MODES = ["off", "report", "require"];
-//: The act waits behind the close, so a slow Console must not hold the answer.
-const CLOSE_DEADLINE_MS = 5_000;
+//: The act waits behind the ask and the close, so a slow Console must not hold it.
+const DEADLINE_MS = 5_000;
 const NOTHING = "Nothing was changed.";
 const NO_TICKET: Ticket = { close: async () => true };
 
@@ -71,9 +71,9 @@ export async function askTicket(ask: TicketAsk, d: Deps): Promise<Asked> {
 
   let status: number | null = null;
   try {
-    const answer = await askOperatorTicket(ask, d);
-    status = answer.status;
-    const ticket = status === 200 ? read(answer) : null;
+    const answer = await inTime(askOperatorTicket(ask, d));
+    status = answer?.status ?? null;
+    const ticket = answer?.status === 200 ? read(answer) : null;
     if (ticket !== null) {
       return { ok: true, ticket: { token: ticket.token, close: closer(ticket.record, d) } };
     }
@@ -87,6 +87,9 @@ export async function askTicket(ask: TicketAsk, d: Deps): Promise<Asked> {
   }
   if (status === 401) return refused(401, `Your sign-in is over. Sign in again. ${NOTHING}`);
   if (status === 404) return refused(404, `The Console does not know this customer. ${NOTHING}`);
+  if (status === 422) {
+    return refused(422, `The Console did not accept the name, the reason or the person. ${NOTHING}`);
+  }
   return refused(502, `The Console did not record who asks for this act. ${NOTHING}`);
 }
 
@@ -131,18 +134,24 @@ function read(answer: ConsoleResult): { record: string; token: string } | null {
   }
 }
 
+/** The answer, or null when it does not come in time. */
+async function inTime<T>(call: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((done) => {
+    timer = setTimeout(() => done(null), DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([call, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function closer(record: string, d: Deps): Ticket["close"] {
   return async (result) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<false>((done) => {
-      timer = setTimeout(() => done(false), CLOSE_DEADLINE_MS);
-    });
-    const sent = closeOperatorTicket({ record, result }, d)
-      .then((r) => r.status === 200)
-      .catch(() => false);
-    const taken = await Promise.race([sent, late]);
-    clearTimeout(timer);
-    if (!taken) console.warn(`operator_ticket.not_closed record=${record} result=${result}`);
-    return taken;
+    const answer = await inTime(closeOperatorTicket({ record, result }, d)).catch(() => null);
+    if (answer?.status === 200) return true;
+    console.warn(`operator_ticket.not_closed record=${record} result=${result}`);
+    return false;
   };
 }

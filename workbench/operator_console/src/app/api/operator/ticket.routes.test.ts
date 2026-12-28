@@ -281,6 +281,23 @@ describe("a lost answer of the gateway", () => {
     expect(keys()).not.toContain("POST /billing/seats/release");
   });
 
+  it("a seat goes back when the gateway refused each ticket before the act", async () => {
+    const no = { status: 503, body: { detail: { reason: "ticket_no_capability", message: "No." } } };
+    says[ACTS.member_add.door] = [no, no];
+    const res = await run("member_add");
+    expect(res.status).toBe(502);
+    expect(await res.text()).toContain("The seat was given back");
+  });
+
+  it("a seat stays when the second try is lost after a refused ticket", async () => {
+    says[ACTS.member_add.door] = [
+      { status: 503, body: { detail: { reason: "ticket_no_answer" } } },
+      "lost",
+    ];
+    expect(await (await run("member_add")).text()).toContain("The seat stays");
+    expect(keys()).not.toContain("POST /billing/seats/release");
+  });
+
   it("a real refusal at the second try still gives the seat back", async () => {
     says[ACTS.member_add.door] = ["lost", { status: 409, body: { detail: { reason: "member_removed" } } }];
     expect((await run("member_add")).status).toBe(409);
@@ -322,6 +339,37 @@ it("a takedown writes its rows by the ticket, and in report with no ticket by th
   sent = [];
   await run("form_close");
   expect(of("POST /orgs/forms/takedown").map((s) => s.body?.step)).toEqual(["asked", "closed"]);
+});
+
+it("a form that another operator closed a moment ago still ends the ticket", async () => {
+  flag("require");
+  says[ACTS.form_close.door] = ok({ already_closed: true });
+  expect(await (await run("form_close")).json()).toMatchObject({ already_closed: true });
+  expect(closes()).toEqual([{ record: "rec-1", result: "done" }]);
+});
+
+it("a name that the Console does not accept gets words that fit", async () => {
+  flag("require");
+  says[ASK] = { status: 422, body: { detail: "this act needs a value" } };
+  const res = await run("rename");
+  expect(res.status).toBe(422);
+  expect(await res.text()).toContain("did not accept the name");
+});
+
+it.each(Object.keys(ACTS))("%s: a Console that never answers the ask stops nothing in report", async (act) => {
+  flag("report");
+  vi.useFakeTimers();
+  try {
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+      url.endsWith("/orgs/tickets") ? new Promise(() => {}) : real(url, init));
+    const done = run(act);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await done).status).toBe(200);
+    expect(doors(act)).toEqual([undefined]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("a Console that never answers the close does not hold the act", async () => {

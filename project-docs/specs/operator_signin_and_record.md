@@ -467,6 +467,9 @@ change no decision.
 | The words of a form | A takedown keeps its own 4 actions, so it never writes two `asked` rows |
 | A lost answer | The result `unconfirmed` stays a third result beside `done` and `failed` |
 | A close before the redeem | A closed ticket opens nothing (`ticket_closed`). So a slow box cannot do an act that the record calls failed |
+| A slow Console | The console app waits 5 seconds for an ask and for a close. A late ask counts as a failed one |
+| A lost ask in `report` | A takedown can then have two `asked` rows, one from the ticket and one from the old route. `require` has no such case |
+| Before `require` | The box key must be proven. The log must show `operator_ticket_used` for a real act in `report`, and no `ticket_no_capability` |
 | A purge and an ask at the same time | The purge locks the row of the customer, and the ask holds it. So no ticket stays behind |
 | The purge of a customer | It deletes the tickets, because a target can be the address of a member. The console app closes the ticket of a purge before the registry purge |
 | The capability | `door_redeem`. No live key holds it. Do not add it to `cc_key.sh` with no condition: a release would then mint a wider key |

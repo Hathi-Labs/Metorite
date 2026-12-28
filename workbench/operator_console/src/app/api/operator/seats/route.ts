@@ -157,17 +157,22 @@ export async function POST(request: Request): Promise<Response> {
       }
     };
     let tenant = await callDoor(asked.ticket);
+    // Did each try end at the ticket? Then nothing happened in the app.
+    let notDone = refusedTicket(readBody(tenant.body));
     if (tenant.status >= 500) {
       // 🔴 The first try can have made the member. So a retry whose TICKET is
       // refused says nothing about the member, and the seat stays.
       const again = await askTicket(ask, d);
       if (again.ok) {
         const second = await callDoor(again.ticket);
-        if (!refusedTicket(readBody(second.body))) tenant = second;
+        if (!refusedTicket(readBody(second.body))) {
+          tenant = second;
+          notDone = false;
+        }
       }
     }
     const member = readBody(tenant.body);
-    if (tenant.status >= 500) {
+    if (tenant.status >= 500 && !notDone) {
       return json(502, {
         error:
           `the app did not confirm that ${email} is a member: ${tenantReason(member)}. ` +

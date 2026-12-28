@@ -129,6 +129,8 @@ export async function POST(request: Request): Promise<Response> {
     }
     // Another operator closed it a moment ago, so this act changed nothing.
     if ((said as { already_closed?: unknown } | null)?.already_closed === true) {
+      // The old rows get no second end. A ticket must have an end.
+      if (ticket.token !== undefined) await record("closed");
       return json(200, { form: before.form, already_closed: true, recorded: true });
     }
     // 5 — the form is down. A lost row here costs no name: `asked` has it.
