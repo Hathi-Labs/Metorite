@@ -864,21 +864,34 @@ describe("7. the two ink rules of §3.2", () => {
     expect(block(OC.layer, OC_LOOK.dark)["--on-accent"]).toBe(AROH_LOOK.dark.background);
   });
 
-  it("rule 1 in the console: every rule that draws text on the accent reads --on-accent", () => {
-    const rest = bare(OC.rest);
-    // Outside the layer the token has a white fallback, so Metorite draws white, as before.
-    expect(rest.match(/color: var\(--on-accent, #fff\);/g)?.length).toBe(4);
-    for (const { head, body } of leafRules(rest)) {
-      if (!/background:\s*var\(--(accent|brand-grad)\)/.test(body)) continue;
-      expect(body, head).not.toMatch(/(^|[\s;])color:\s*(#fff(fff)?|white)\b/);
+  it("rule 1 in the console: every rule that draws text on the accent reads the ink of the brand", () => {
+    // `--on` is that ink. It takes `--on-accent` of the layer, and each theme of
+    // Metorite has its own fallback. The parts and the pages have their own
+    // stylesheets, so read them all.
+    const inks = bare(OC.rest).match(/--on:\s*[^;]+;/g) ?? [];
+    expect(inks.length).toBeGreaterThan(0);
+    for (const ink of inks) expect(ink).toMatch(/^--on:\s*var\(--on-accent,/);
+    const sheets = sourceFiles(OC_SRC).filter((f) => f.endsWith(".css"));
+    expect(sheets.length).toBeGreaterThan(3);
+    let drawn = 0;
+    for (const f of sheets) {
+      const css = bare(f === OC_CSS ? OC.rest : read(f));
+      expect(css, f).not.toMatch(/--on-accent\s*:/);
+      for (const { head, body } of leafRules(css)) {
+        if (!/background:\s*var\(--accent\)/.test(body)) continue;
+        const ink = /(?:^|[\s;])color:\s*([^;}]+)/.exec(body);
+        if (!ink) continue;
+        drawn += 1;
+        expect(ink[1].trim(), `${f} ${head}`).toBe("var(--on)");
+      }
     }
-    expect(rest).not.toMatch(/--on-accent\s*:/);
+    expect(drawn).toBeGreaterThanOrEqual(2);
   });
 
   it("rule 2: the fresh accent of light mode fails as text, and nothing uses it as a text colour", () => {
     expect(ratio(AROH_LOOK.light.fresh, AROH_LOOK.light.surface)).toBeLessThan(3);
     // In the stylesheets: no colour property reads the token.
-    for (const css of [read(CP_CSS), read(OC_CSS)]) {
+    for (const css of [CP_CSS, ...sourceFiles(OC_SRC).filter((f) => f.endsWith(".css"))].map(read)) {
       for (const m of bare(css).matchAll(/(?<![\w-])(color|caret-color|-webkit-text-fill-color|text-decoration-color)\s*:\s*([^;}]+)/g)) {
         expect(m[2], m[0]).not.toContain("--aroh-fresh");
       }
