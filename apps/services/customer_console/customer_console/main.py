@@ -95,7 +95,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 from starlette.types import Message, Scope
 
@@ -152,6 +151,7 @@ from customer_console.auth import (
     SignedWebhook,
     StaffIdentity,
 )
+from customer_console.body_limit import BodyLimit, read_at_most
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
     CREDIT_QUANTUM,
@@ -418,6 +418,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=_lifespan,
 )
+
+# The limit on each request body. It acts before a route reads or checks a call.
+app.add_middleware(BodyLimit)
 
 
 # ── The organization-slug vocabulary ────────────────────────────────────────
@@ -2181,7 +2184,7 @@ class _PasskeySigninRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
-            body = await _small_body(request)
+            body = await read_at_most(request, SIGNIN_BODY_BYTES)
             if body is None:
                 # The server then stops reading the rest of it.
                 refusal.headers["Connection"] = "close"
@@ -2214,23 +2217,6 @@ class _PasskeySigninRoute(APIRoute):
 #: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
 #: code are far under it, also when JSON escapes each character.
 SIGNIN_BODY_BYTES = 4096
-
-
-async def _small_body(request: Request) -> bytes | None:
-    """The body, or ``None`` when it is too long or the caller went away. It stops
-    at the limit, so a long body never fills the memory."""
-    said = request.headers.get("content-length", "")
-    if said.isdecimal() and (len(said) > 9 or int(said) > SIGNIN_BODY_BYTES):
-        return None
-    body = bytearray()
-    try:
-        async for part in request.stream():
-            body += part
-            if len(body) > SIGNIN_BODY_BYTES:
-                return None
-    except ClientDisconnect:
-        return None
-    return bytes(body)
 
 
 def _signin_config() -> operator_passkey_config.SigninConfig:
