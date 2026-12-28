@@ -303,6 +303,19 @@ def test_routes_3_and_4_read_the_person_again(client, eng, mail, change, why) ->
     assert _passkeys(eng) == [] and _sessions(eng) == 0 and _whys(eng) == [why, why]
 
 
+def test_a_live_ticket_adds_nothing_to_a_live_passkey(client, eng, mail) -> None:
+    """The ticket itself is still good, and the window is open."""
+    person = _add(eng)
+    header = _ticket(client, mail, person)
+    options = _new_options(client, header)
+    _give_passkey(eng, person)
+    said = client.post(NEW, headers=header, json={"credential": SoftKey().create(options)})
+    assert _said(said) == NOT_ACCEPTED
+    assert _said(client.post(NEW_OPTIONS, headers=header)) == NOT_ACCEPTED
+    assert _tickets(eng)[0]["consumed_at"] is None
+    assert len(_passkeys(eng)) == 1 and _sessions(eng) == 0 and _whys(eng) == ["state"] * 2
+
+
 def test_a_ticket_that_waits_for_a_deactivation_sees_it(client, eng, mail) -> None:
     """Two connections. The deactivation has the staff row, and route 4 waits."""
     person = _add(eng)
