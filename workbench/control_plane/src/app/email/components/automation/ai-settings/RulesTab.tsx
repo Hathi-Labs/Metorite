@@ -1064,7 +1064,7 @@ function RuleEditor({
         </span>
         <div className="space-y-2.5">
           {draft.actions.map((a, i) => (
-            <div key={i} className="flex items-start gap-2">
+            <div key={i} className="flex flex-col sm:flex-row sm:items-start gap-2">
               <select
                 value={a.type}
                 onChange={(e) => {
@@ -1076,7 +1076,7 @@ function RuleEditor({
                   else setAction(i, { type });
                 }}
                 title={ACTION_META[a.type].description}
-                className={`${INPUT_BASE} w-40 flex-shrink-0`}
+                className={`${INPUT_BASE} w-full sm:w-40 flex-shrink-0`}
               >
                 {actionOptions(ACTION_TYPES, reach, a.type).map((o) => (
                   <option key={o.type} value={o.type} disabled={o.disabled}>
@@ -1086,7 +1086,7 @@ function RuleEditor({
                   </option>
                 ))}
               </select>
-              <div className="flex-1 min-w-0">
+              <div className="w-full sm:flex-1 min-w-0">
                 <ActionConfig
                   action={a}
                   idx={i}
