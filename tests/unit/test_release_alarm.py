@@ -196,7 +196,7 @@ def test_a_lost_slot_writes_its_line(tmp_path: Path, monkeypatch, green: str) ->
     alarm, output = tmp_path / "alarm.tsv", tmp_path / "output"
     monkeypatch.setenv("ALARM_FILE", str(alarm))
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    rc, out, _ = daily._run_delivery_check(tmp_path, green=green, now="2026-12-22 18:54",
+    rc, out, _ = daily._run_delivery_check(tmp_path, green=green, now="2026-12-22 20:54",
                                            merged="2026-12-22 05:42")
     assert rc == 1, out
     key, text = alarm.read_text(encoding="utf-8").rstrip("\n").split("\t")
