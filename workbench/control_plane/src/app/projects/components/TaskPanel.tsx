@@ -161,6 +161,8 @@ interface Props {
    * here. The Projects page passes none.
    */
   actions?: ReactNode;
+  /** Task 7022: the way back after a jump from inside the panel. */
+  back?: { label: string; onBack: () => void };
 }
 
 /** The viewer's own overlay on this task, or null when they hold none. */
@@ -188,6 +190,7 @@ export function TaskPanel({
   waitRequest,
   onWaitTaken,
   actions,
+  back,
 }: Props) {
   // A copied link names this organization, so it opens in the right account.
   const orgId = useAccess().access.organization?.id ?? null;
@@ -370,6 +373,7 @@ export function TaskPanel({
             2026-09-23), hidden where the page passed no `onMode` (the phone,
             where the panel is always the whole screen). */}
         <TaskHeaderRow
+          back={back}
           where={where}
           taskRef={taskRef(task) ?? "Task"}
           linkFor={() => taskDeepLink(task, window.location.origin, orgId)}
