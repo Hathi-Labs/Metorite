@@ -113,6 +113,13 @@ _MAY_HAVE_RUN = (
     "         AND q.dedupe_key = 'email:' || r.account_id || ':' || r.used_message_id "
     "             || ':' || r.id))")
 
+#: As :data:`_FREE_SQL`, for a run that stops in the middle: an act of this run,
+#: or of an earlier run of the mail, may have run. The claim then stays.
+_GIVE_BACK_SQL = text(
+    "UPDATE email_rules r SET used_message_id = NULL, used_at = NULL, claimed_by = NULL "
+    "WHERE r.id = CAST(:rid AS uuid) AND r.one_time AND r.enabled AND r.claimed_by = :by "
+    "AND NOT " + _MAY_HAVE_RUN)
+
 _STALE_SQL = text(
     "WITH stale AS (SELECT r.id, " + _MAY_HAVE_RUN + " AS ran FROM email_rules r "
     "WHERE r.account_id = CAST(:aid AS uuid) AND r.one_time AND r.enabled "
@@ -185,7 +192,7 @@ async def claim(rule: dict[str, Any], message_id: str, *, job: bool) -> str | No
 
 #: The words of an error after which the server may have done the act.
 _UNSURE = re.compile(
-    r"time[d -]*out|redirect|disconnect|reset|closed|incomplete|protocol|read ?error", re.I)
+    r"\b50[024]\b|time[d -]*out|redirect|disconnect|reset|closed|incomplete|protocol|read ?error", re.I)
 
 
 def _surely_not(error: dict[str, Any]) -> bool:
@@ -219,10 +226,15 @@ async def done_by_stopped(db: Any, rule_id: str, message_id: str) -> None:
 
 
 async def give_back(rule_id: str, held: str) -> None:
-    """:func:`free` in a block of its own, for a run that waits. With no
-    connection the claim ends by its age."""
+    """Free the claim of a run that waits, in a block of its own, and only when
+    no act may have run. Else the next cycle takes the claim over for the SAME
+    mail, or it ends by its age. With no connection it ends by its age too."""
+    async def step(db: Any) -> None:
+        await db.execute(_GIVE_BACK_SQL, {
+            "rid": rule_id, "by": held, "marker": _MARKER})
+
     try:
-        await own_block(partial(free, rule_id=rule_id, held=held))
+        await own_block(step)
     except Exception as exc:
         _log.warning("email.once_claim_kept", rule_id=rule_id,
                      error_type=type(exc).__name__)

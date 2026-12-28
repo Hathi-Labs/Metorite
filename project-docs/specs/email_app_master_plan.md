@@ -28182,8 +28182,8 @@ One expand-only migration, with the next free number at build time. An old row r
 1. **The states.** Free: `used_message_id` is null. Claimed: it is set and the rule is on. Done: it is set and the rule is off.
 2. **The claim.** `_apply_and_log_match` claims right before the acts. The claim is one conditional UPDATE in a block of its own, so it commits before the act. It needs a rule that is on, one-time, free and not expired. Two runs can hold the same mail, so a claim names its run. While another run may still act on that mail, the job leaves the mail for a later cycle. After 10 minutes the job takes over a claim of the job. With no database connection, the job also leaves the mail.
 3. **No claim.** No act runs. History gets a SKIPPED row: "Another email used this one-time rule." The manual run of one mail answers `applied: false`.
-4. **Done.** The rule turns off with the audit row when an act ran, or when an act may have run. A webhook that timed out or answered with a redirect may have run. So may a draft that timed out. A label or a move is safe to repeat, so its error never ends the rule. The code never reads the status APPLIED for this. When another run holds the act (`left_out`), the code changes nothing.
-5. **The give-back.** In each other case the same block clears the claim, so the rule waits for the next mail. The end names the mail, and the give-back names the run. So no run frees the claim of another run, and a rule that was armed again meanwhile does not change.
+4. **Done.** The rule turns off with the audit row when an act ran, or when an act may have run. A webhook that timed out or answered with a redirect may have run. So may a reply that got a 500, 502 or 504. So may a draft that timed out. A label or a move is safe to repeat, so its error never ends the rule. The code never reads the status APPLIED for this. When another run holds the act (`left_out`), the code changes nothing.
+5. **The give-back.** In each other case the same block clears the claim, so the rule waits for the next mail. The end names the mail, and the give-back names the run. So no run frees the claim of another run, and a rule that was armed again meanwhile does not change. A run that waits in the middle gives the claim back only when no act may have run, by the test of a stale claim (point 6). Else the next cycle takes the same mail.
 6. **A stale claim** is older than one hour. The rule becomes done with an audit row that holds `RUN_NOT_ENDED`, or with a push row for that rule and mail. It also becomes done after a run by hand, because that run writes no mark. A deleted mail makes the rule done too. Else it becomes free.
 7. **An old mail never uses the rule.** A run that acts gives a one-time rule only mail that arrived at `armed_at` or later.
 8. **The end date.** `engine.read_rule_match` leaves out an expired rule before the match. The automatic run turns expired rules off, and it settles stale claims.
@@ -28217,7 +28217,7 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 
 1. Two mails and two workers give one act.
 2. An act that failed leaves a rule that can act once. A run that stopped after a draft, a webhook or a push gives no second act.
-3. An expired rule never acts, and the automatic run turns it off.
+3. The automatic run never acts for an expired rule, and it turns the rule off. A member can still approve or repair one mail of an always-on rule by hand, as for a rule that is off.
 4. A rule with no new field runs as before, in the one-rule and the multi-rule mode.
 5. A push planned in quiet hours goes once after they end, and it delays no other push.
 6. Turning the rule on again gives one more act.
@@ -28225,7 +28225,7 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 8. Repair, "Process past emails" and a mail older than `armed_at` never use the rule. A standing rule still files that mail.
 9. No door writes a pattern for a one-time rule.
 10. A PATCH without the fields changes neither. A save from an open editor turns no finished rule on.
-11. A copy is armed and keeps its end date (`tests/unit/test_email_rule_copy.py`).
+11. A copy is armed and keeps its end date.
 12. The generator and the chat save both fields (`tests/unit/test_email_rule_generate.py`, `tests/unit/test_email_rule_confirm.py`).
 13. The list shows "Once", "Done" and "Ended" (a vitest beside `src/app/email/lib/ruleOnce.ts`).
 

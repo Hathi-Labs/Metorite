@@ -316,11 +316,11 @@ class TestTheBatchRouteOnARealDatabase:
         real = _rules._insert_rule
         calls: list[str] = []
 
-        async def second_fails(db, model):
+        async def second_fails(db, model, member):
             calls.append(model.name)
             if len(calls) == 2:
                 raise RuntimeError("insert failed")
-            return await real(db, model)
+            return await real(db, model, member)
 
         monkeypatch.setattr(_rules, "_insert_rule", second_fails)
         with pytest.raises(RuntimeError):

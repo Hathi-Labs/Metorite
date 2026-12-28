@@ -1567,8 +1567,7 @@ async def _apply_and_log_match(
                 rule_id=str(rule.get("id") or ""), mail=mail,
             )
         except RunWaits:
-            # No act that must not repeat began, so the next cycle claims again.
-            if held and run is not None and str(rule["id"]) not in run.marks:
+            if held:
                 await rule_once.give_back(str(rule["id"]), held)
             raise
         if run is not None and run.left_out and not (actions_taken or action_errors):

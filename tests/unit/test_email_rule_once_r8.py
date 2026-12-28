@@ -22,6 +22,7 @@ from acb_common.db import tenant_session
 from fastapi import HTTPException
 from gateway.reach import mail_push, outbox
 from gateway.routes.email.automation import (
+    actions,
     cleanup,
     engine,
     learning,
@@ -177,6 +178,8 @@ def test_r8_two_runs_of_one_mail_never_share_a_claim(box, first) -> None:
     ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test unresolvable"}, False),
     ({"type": "DRAFT_EMAIL", "error": "The read operation timed out"}, True),
     ({"type": "DRAFT_EMAIL", "error": RUN_NOT_ENDED}, True),
+    ({"type": "REPLY", "error": "Server error '502 Bad Gateway' for url"}, True),
+    ({"type": "REPLY", "error": "Client error '403 Forbidden' for url"}, False),
     ({"type": "DRAFT_EMAIL", "error": "the model gave no draft"}, False),
     ({"type": "LABEL", "error": NO_DATABASE}, False),
     # A label or a move is safe to repeat, so a timeout keeps the rule.
@@ -198,6 +201,41 @@ def test_r8_a_run_that_waits_gives_its_claim_back(box, monkeypatch) -> None:
     _message(box)
     _job(box)
     assert _state(box, rid).used is None and _state(box, rid).enabled
+
+
+@pytest.mark.parametrize("first", ["CALL_WEBHOOK", "NOTIFY_ME"])
+def test_r8_a_wait_after_an_act_never_gives_the_rule_a_second_mail(
+        box, monkeypatch, first) -> None:
+    """The first act runs, then the run waits at the draft, twice. The rule stays
+    with its mail, because a second mail would send the act again."""
+    sent: list[str] = []
+
+    async def call(*a: Any, **kw: Any) -> None:
+        sent.append("call")
+    monkeypatch.setattr(actions.outbound_guard, "request", call)
+    rid = _rule(box, action=first, label="push" if first == "NOTIFY_ME" else None)
+    _sql(box, "UPDATE email_actions SET url = 'https://x.test/a' "
+              "WHERE rule_id = CAST(:r AS uuid)", r=rid)
+    _sql(box, "INSERT INTO email_actions (rule_id, type, content, organization_id, created_at) "
+              "VALUES (CAST(:r AS uuid), 'DRAFT_EMAIL', 'Hi', CAST(:o AS uuid), "
+              "now() + interval '1 second')", r=rid, o=box.p.org_b)
+    real = runner.RuleRun.start
+
+    async def start(self: Any, action: Any) -> bool:
+        if action["type"] == "DRAFT_EMAIL":
+            raise RunWaits("no connection")
+        return await real(self, action)
+    monkeypatch.setattr(runner.RuleRun, "start", start)
+    mid = _message(box)
+    for _ in range(2):
+        _job(box)
+        assert _state(box, rid).used == mid
+        _sql(box, "UPDATE email_rules SET used_at = now() - interval '11 minutes' "
+                  "WHERE id = CAST(:r AS uuid)", r=rid)
+    _message(box, at=_utc(10, 9, 40))
+    _job(box)
+    assert _state(box, rid).used == mid
+    assert len(sent) + len(_rows(box)) == 1
 
 
 def test_r8_the_mark_of_a_live_run_does_not_end_the_rule(box) -> None:
