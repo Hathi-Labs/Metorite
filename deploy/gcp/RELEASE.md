@@ -341,12 +341,16 @@ knows only the first one, release this file's commit first, with both off.
 ⚠️ Write `AROH_CONF=gcp.prod.conf` in each command. Without it, the command
 acts on the test VM. Use a checkout of the newest main: `configure` writes the
 whole conf file and `startup.sh`, not one key.
+When the flip ships from a release branch, use the checkout of that branch until
+its conf pull request is on main. A `configure` from main writes both keys `off`
+until then.
 
 **Before `on`, each of these must hold:**
 
 1. The report ends with `CLEAN`, and its `BOX` line shows the right number of
    aliases: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh report signin_landing`.
-2. The Entra app sends `xms_edov`. One real token shows it. The report cannot
+2. The Entra app sends `xms_edov`. One real token shows it as the JSON value
+   `true`, with no quotes. The landing refuses `"1"`, `"true"` and `1`. The report cannot
    check this claim. Without it, the landing refuses each Microsoft sign-in.
 3. The last release printed `AROH-CC-KEY ... state=armed`.
 
