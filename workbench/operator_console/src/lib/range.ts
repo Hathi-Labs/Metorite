@@ -56,6 +56,11 @@ export function todayIst(now: Date): string {
 
 const toUtcDate = (iso: string): Date => new Date(`${iso}T00:00:00Z`);
 const isoOf = (d: Date): string => d.toISOString().slice(0, 10);
+/** A real calendar day. "2026-12-00" and "2026-02-30" have the shape of one. */
+const isDay = (iso: string): boolean => {
+  const d = toUtcDate(iso);
+  return ISO.test(iso) && !Number.isNaN(d.getTime()) && isoOf(d) === iso;
+};
 const spanDays = (from: string, to: string): number =>
   Math.round((toUtcDate(to).getTime() - toUtcDate(from).getTime()) / 86_400_000) + 1;
 
@@ -108,7 +113,7 @@ function periodFrom(params: RangeParams, now: Date): UsageRange {
   if (key === "custom") {
     const from = one(params.from);
     const to = one(params.to) || today;
-    if (!ISO.test(from) || !ISO.test(to)) {
+    if (!isDay(from) || !isDay(to)) {
       return rolling("30d", "Choose both dates to see a custom range.");
     }
     if (to < from) return rolling("30d", "The end date is before the start date.");
@@ -133,6 +138,13 @@ export function rangeKeep(r: UsageRange): Record<string, string> {
     ...(r.key === "custom" ? { from: r.from ?? "", to: r.to ?? "" } : {}),
     ...(r.older ? { older: "1" } : {}),
   };
+}
+
+/** The window of the same length that ends the day before this one starts. */
+export function rangeBefore(r: UsageRange, now: Date): { from: string; to: string; days: number } {
+  const start = toUtcDate(r.from ?? todayIst(now)).getTime() - (r.from ? 0 : (r.days - 1) * 86_400_000);
+  const day = (n: number) => isoOf(new Date(start - n * 86_400_000));
+  return { from: day(r.days), to: day(1), days: r.days };
 }
 
 /** A page link for a preset, keeping any other parameters (such as a tab). */

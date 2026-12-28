@@ -7,6 +7,8 @@ import {
   removeCopy,
   rowsFor,
   splitRoster,
+  DANGER_LINES,
+  suspendCopy,
 } from "./rosterView";
 import type { Member } from "@/app/settings/members/types";
 
@@ -130,5 +132,30 @@ describe("removeCopy", () => {
     expect(c.confirm).toBe("Remove");
     expect(c.showSeal).toBe(true);
     expect(plainText(c.after)).toContain("use Suspend instead");
+  });
+});
+
+describe("the Danger zone copy (task 7049)", () => {
+  it("each act says if it can be undone", () => {
+    expect(DANGER_LINES.suspend).toContain("You can undo this");
+    expect(DANGER_LINES.remove).toContain("To bring them back");
+    expect(DANGER_LINES.revoke).toContain("invite them again");
+    expect(DANGER_LINES.purge).toContain("You cannot undo this");
+  });
+
+  it("a suspended person is told of no Suspend act, because there is none", () => {
+    expect(plainText(removeCopy(member("sam@acme.test", "suspended")).after)).not.toContain("Suspend");
+  });
+
+  it("a suspend says what Activate does not give back (D271)", () => {
+    expect(DANGER_LINES.suspend).toContain("team chats");
+    expect(suspendCopy(member("ana@acme.test", "active")).body).toContain("team chat");
+  });
+
+  it("the Suspend question names the person and the way back", () => {
+    const c = suspendCopy({ ...member("ana@acme.test", "active"), display_name: "Ana" });
+    expect(c.title).toBe("Suspend Ana?");
+    expect(c.body).toContain("ana@acme.test");
+    expect(c.body).toContain("Activate");
   });
 });

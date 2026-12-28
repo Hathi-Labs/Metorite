@@ -4,16 +4,18 @@
 // words are "used AI" and never "active": other use is not in these numbers.
 
 import { BarChart } from "../../ui/BarChart";
-import { Bar, Card, Figures, Notice, Stack } from "../../ui/Layout";
 import { CountsFrom } from "../../ui/CountsFrom";
+import { Icon } from "../../ui/Icon";
+import { Card, Notice, Stack } from "../../ui/Layout";
 import { Period } from "../../ui/Period";
 import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 import { formatDay } from "@/lib/format";
 import { formatPct } from "@/lib/money";
-import { knownSince, moduleWords, peopleFigures, peopleWords, type PeopleUse } from "@/lib/peopleUse";
+import { figures, knownSince, moduleIcon, moduleWords, peopleWords, type PeopleUse } from "@/lib/peopleUse";
 import { todayIst, type UsageRange } from "@/lib/range";
 import type { Got } from "./load";
+import u from "./usage.module.css";
 
 const count = (n: number): string => n.toLocaleString("en-IN");
 
@@ -35,10 +37,13 @@ export default function Usage({
   const keep = { tab: "usage" };
   return (
     <>
-      <Bar>
+      <div className={u.bar}>
         <Period path={path} range={range} keep={keep} />
         <CountsFrom orgs={[{ counts_from: countsFrom }]} path={path} range={range} now={now} keep={keep} />
-      </Bar>
+        <span className={u.mark} data-tip="Some automatic work and some AI buttons can count wrongly">
+          Estimate
+        </span>
+      </div>
       {use.value === null ? (
         <Notice tone="warn">The use did not load. {use.error}</Notice>
       ) : (
@@ -50,67 +55,82 @@ export default function Usage({
 
 function Counts({ use, range, now }: { use: PeopleUse; range: UsageRange; now: Date }) {
   const today = todayIst(now);
-  const from = (words: string, day: string | null) => (day ? `${words}, since ${formatDay(day, now)}` : words);
   const since = knownSince(use, range, today);
+  const from = (words: string) => (since ? `${words}, since ${formatDay(since, now)}` : words);
   const total = use.people;
   return (
     <Stack>
-      <Card
-        title="People who used AI"
-        end={
-          <span data-tip="Some automatic work and some AI buttons can count wrongly">
-            <Toned tone="muted">Estimate</Toned>
-          </span>
-        }
-      >
-        <Figures
-          items={peopleFigures(use, range, today).map((f) => ({
-            label: from(f.label, f.since),
-            value: f.people === null ? "Not known" : count(f.people),
-            tip: "Different people who started AI",
-          }))}
-        />
-      </Card>
-      <Card title={from("Used AI per day", since)}>
-        {total === null ? (
-          <Toned tone="muted">Not known</Toned>
-        ) : (
-          <BarChart
-            name="People who used AI per day"
-            bars={use.days.map((d) => {
-              const label = formatDay(d.day, now);
-              return { key: d.day, label, value: d.people, tip: `${label}: ${peopleWords(d.people)}` };
-            })}
-            // Half a person is no mark of an axis.
-            format={(n) => (Number.isInteger(n) ? count(n) : "")}
-          />
-        )}
-      </Card>
-      <Card title={from("AI use by module", since)} flush>
+      <div className={u.top}>
+        <dl className={u.figures}>
+          {figures(use, range, today).map((f) => (
+            <div key={f.key}>
+              <dt data-tip={f.tip}>{from(f.label)}</dt>
+              <dd className={f.value === "Not known" ? u.unknown : undefined}>{f.value}</dd>
+              {f.change && (
+                <dd className={u.change} data-way={f.change.way} data-tip={f.change.tip}>
+                  {f.change.way !== "same" && <Icon name={f.change.way} size={14} />}
+                  {f.change.words}
+                </dd>
+              )}
+            </div>
+          ))}
+        </dl>
+        <Card title={from("Used AI per day")}>
+          {total === null ? (
+            <Toned tone="muted">Not known</Toned>
+          ) : (
+            <BarChart
+              name="People who used AI per day"
+              bars={use.days.map((d) => {
+                const label = formatDay(d.day, now);
+                return { key: d.day, label, value: d.people, tip: `${label}: ${peopleWords(d.people)}` };
+              })}
+              // Half a person is no mark of an axis.
+              format={(n) => (Number.isInteger(n) ? count(n) : "")}
+            />
+          )}
+        </Card>
+      </div>
+      <Card title={from("AI use by module")} flush>
+        <div className={u.modules}>
         <Table
           flush
           label="AI use by module"
           cols={[
             { label: "Module" },
             { label: "Used AI", num: true, tip: "People who started AI" },
-            {
-              label: "Share",
-              num: true,
-              tip: total === null ? "Not known" : `Of ${peopleWords(total)}. One person can use many modules`,
-            },
+            { label: "Share", tip: total === null ? "Not known" : `Of ${peopleWords(total)}. One person can use many modules` },
             { label: "AI calls", num: true, tip: "By people and automatic" },
           ]}
           empty={total === null ? "Not known" : use.modules.length === 0 ? "None" : null}
         >
-          {use.modules.map((m) => (
-            <Row key={m.module ?? "unknown"}>
-              <Cell>{m.module === null ? <Toned tone="muted">{moduleWords(null)}</Toned> : <Name>{moduleWords(m.module)}</Name>}</Cell>
-              <Cell num>{count(m.people)}</Cell>
-              <Cell num>{formatPct(total ? m.people / total : 0)}</Cell>
-              <Cell num>{count(m.calls)}</Cell>
-            </Row>
-          ))}
+          {use.modules.map((m) => {
+            const share = total ? m.people / total : 0;
+            return (
+              <Row key={m.module ?? "unknown"}>
+                <Cell>
+                  <span className={u.module}>
+                    <i>
+                      <Icon name={moduleIcon(m.module)} />
+                    </i>
+                    {m.module === null ? <Toned tone="muted">{moduleWords(null)}</Toned> : <Name>{moduleWords(m.module)}</Name>}
+                  </span>
+                </Cell>
+                <Cell num>{count(m.people)}</Cell>
+                <Cell>
+                  <span className={u.share}>
+                    <span className={u.track} aria-hidden="true">
+                      <i style={{ width: `${Math.min(100, share * 100)}%` }} />
+                    </span>
+                    <span>{formatPct(share)}</span>
+                  </span>
+                </Cell>
+                <Cell num>{count(m.calls)}</Cell>
+              </Row>
+            );
+          })}
         </Table>
+        </div>
       </Card>
     </Stack>
   );

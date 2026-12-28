@@ -61,6 +61,10 @@ Five rules change what arrives:
    IMAP provider has no folder create, no move and no label write, so the
    rule could never do what it says there.
 
+7. A rule with a "Notify me" push is left out whole when the target is a shared
+   mailbox, as ``notify_not_own_mailbox`` (task 6997). It could never ring there
+   (``mail_push.own_mailbox``).
+
 The answer names each folder or label that Metorite has no record of in the
 target, in ``will_create`` (EM-S10, D-EM-60). The copy still copies the rule.
 When the mailbox does not have the name, the provider makes it on first use.
@@ -144,6 +148,7 @@ LEFT_OUT_REPLY_EXISTS = "reply_rule_exists"
 LEFT_OUT_FOLDER_NOT_IN_TARGET = "folder_not_in_target"
 LEFT_OUT_NOT_SUPPORTED_BY_TARGET = "not_supported_by_target"
 LEFT_OUT_ALREADY_IN_TARGET = "already_in_target"
+LEFT_OUT_NOTIFY_NOT_OWN = "notify_not_own_mailbox"
 
 #: The most names, and the longest name, that a request may send in
 #: ``skip_names``. A rule name is at most 200 characters.
@@ -380,6 +385,7 @@ def _left_out_reason(
     refuses: Callable[[str], bool] = lambda _name: False,
     *, target_has_folders: bool = True,
     skip: frozenset[str] = frozenset(),
+    target_is_own: bool = True,
 ) -> str | None:
     """Why the copy leaves out this source rule, or ``None`` to copy it."""
     if not rule["enabled"]:
@@ -390,6 +396,11 @@ def _left_out_reason(
         return LEFT_OUT_NOT_SUPPORTED_BY_TARGET
     if refuses_a_move(rule, refuses):
         return LEFT_OUT_FOLDER_NOT_IN_TARGET
+    if not target_is_own and any(
+            a.get("type") == "NOTIFY_ME"
+            and str(a.get("label") or "").strip().lower() == "push"
+            for a in rule.get("actions") or []):
+        return LEFT_OUT_NOTIFY_NOT_OWN
     if reply_held and _is_reply_rule(rule):
         return LEFT_OUT_REPLY_EXISTS
     if (rule["name"] or "").strip().lower() in skip:
@@ -453,6 +464,10 @@ async def copy_rules(
     renamed: list[RuleCopyRename] = []
     left_out: list[RuleCopyLeftOut] = []
     to_create: list[RuleCopyWillCreate] = []
+    from gateway.reach import mail_push
+
+    is_own = await mail_push.own_mailbox(
+        str(getattr(user, "organization_id", None) or ""), owner, dst)
     async with _tenant_session() as db:
         await _assert_account_owner(db, src, owner)
         await _assert_account_owner(db, dst, owner)
@@ -470,7 +485,8 @@ async def copy_rules(
         skip = frozenset(n.strip().lower() for n in req.skip_names)
         for rule in source_rules:
             reason = _left_out_reason(rule, own, reply_held, refuses,
-                                      target_has_folders=has_folders, skip=skip)
+                                      target_has_folders=has_folders, skip=skip,
+                                      target_is_own=is_own)
             if reason is not None:
                 left_out.append(RuleCopyLeftOut(name=rule["name"], reason=reason))
                 continue
