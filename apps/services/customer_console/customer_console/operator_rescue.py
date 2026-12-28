@@ -217,7 +217,7 @@ def main(
     args = _parser().parse_args(argv)
 
     def for_the_task(what: str) -> None:
-        # The staff routes keep no reason, so the task must hold it.
+        # Only `suspend` sends its reason to a record, so the task must hold it.
         print("Now write on the task: who ran this, when, and why:", file=out)
         print(f"  {args.command}: {what}. Reason: {args.reason.strip()}", file=out)
         print("Then change the shared key (docs/operator_break_glass.md).", file=out)

@@ -553,10 +553,28 @@ class ProvisionRequest(BaseModel):
         return slug
 
 
+#: The words of a person on why, for the record. Optional in the MODEL. A route
+#: that needs them answers 400 itself, through :func:`_typed_reason`.
+Reason = Annotated[str | None, Field(max_length=500)]
+
+
+def _typed_reason(raw: str | None, *, purge_reaches_it: bool = True) -> str | None:
+    """The reason as a record keeps it, or None for a blank one.
+
+    ``/orgs/purge`` takes each address out of a reason, but only on the rows of
+    that organization, and only on the rows that are there. A row with no
+    organization, and the row of the purge itself, lose the address here.
+    """
+    words = (raw or "").strip()
+    return (words if purge_reaches_it else without_addresses(words)) or None
+
+
 class LifecycleRequest(BaseModel):
     org_slug: str
     target: str
-    reason: str | None = None
+    #: Each move needs one. The door answers 400 to a blank one, after the
+    #: transition check, so a caller of the old shape reads why (not a 422).
+    reason: Reason = None
     #: Days of export window when moving to `cancelled`. Named here so the
     #: window is an explicit act rather than an implicit default nobody chose.
     #: le: ten years. Uncapped, a huge value passed pydantic and 500ed
@@ -575,6 +593,7 @@ class OrgPurgeRequest(BaseModel):
 
     org_slug: str
     confirm: str
+    reason: Reason = None
 
 
 class ResolveRequest(BaseModel):
@@ -750,6 +769,10 @@ class MemberRemoveRequest(AdminSchemeRequest):
     #: inherits by default. Required for that case on the operator arm.
     #: Ignored when the target is not the last active owner.
     new_owner_email: str | None = None
+    #: For the record only: this door does the same for both. ``purge`` means
+    #: that the caller also deleted the data of the person in the tenant plane.
+    #: It is the word of the gateway door. The box sends none for either act.
+    mode: Literal["remove", "purge"] | None = None
 
 
 class MakeOwnerRequest(BaseModel):
@@ -908,6 +931,7 @@ class IssueKeyRequest(BaseModel):
 class RevokeKeyRequest(BaseModel):
     org_slug: str
     prefix: str
+    reason: Reason = None
 
 
 class OrderLineRequest(BaseModel):
@@ -2269,6 +2293,7 @@ class OperatorAddRequest(BaseModel):
 class OperatorPatchRequest(BaseModel):
     role: str | None = None
     status: str | None = None
+    reason: Reason = None
 
 
 def _admin_refusal(exc: Exception) -> HTTPException:
@@ -2366,7 +2391,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         raise HTTPException(status_code=400, detail="nothing to change")
 
     with get_engine().begin() as conn:
-        target = store.operator_by_id(conn, operator_id)
+        target = store.operator_by_id(conn, operator_id, for_update=True)
         if target is None:
             raise HTTPException(status_code=404, detail="no such operator")
 
@@ -2396,17 +2421,24 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
                 # The same transaction. This is the fix for spec §2's F5.
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
 
+        now = store.operator_by_id(conn, operator_id)
+        assert now is not None  # the lock above holds the row
         _audit(
             conn,
             None,
             "operator.update",
-            {
+            actor=staff.audit_actor,
+            detail={
                 "email": target["email"],
                 "role": req.role,
                 "status": req.status,
                 "sessions_revoked": revoked,
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
+                **changes(
+                    {f: target[f] for f in ("role", "status")},
+                    {f: now[f] for f in ("role", "status")},
+                ),
             },
-            actor=staff.audit_actor,
             target_kind="operator",
             target_id=str(target["email"]),
         )
@@ -2545,6 +2577,7 @@ class ProviderCredentialRequest(BaseModel):
 class ProviderCredentialRevokeRequest(BaseModel):
     provider: str = Field(min_length=1)
     org_slug: str | None = None
+    reason: Reason = None
 
 
 def _credential_refusal(exc: Exception) -> HTTPException:
@@ -5930,7 +5963,8 @@ def _store_credential(
     The H6 fix does not call it, because the fix must never revoke a fresh
     key under the canonical id.
     """
-    rotated = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+    replaced = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+    rotated = len(replaced)
     credential_id = store.provider_credential_insert(
         conn,
         provider=provider,
@@ -5942,9 +5976,17 @@ def _store_credential(
     # ⚠️ The audit row records the PROVIDER and the LABEL, never the key
     # and never a fragment of it. `key.issue` set that precedent and
     # `test_operator_activity.py` fences the trail as a whole.
+    #
+    # The id of the row is on both sides, because a new key under the same label
+    # is a change. Without it, that record would say that nothing changed.
     detail: dict[str, Any] = {
         "provider": provider, "label": label, "rotated": rotated,
         "api_base": _recorded_base(api_base),
+        **changes(
+            {"credential_id": replaced[0]["id"], "label": replaced[0]["label"]}
+            if replaced else None,
+            {"credential_id": credential_id, "label": label},
+        ),
     }
     if via is not None:
         detail["via"] = via
@@ -6029,13 +6071,19 @@ def revoke_provider_credential(
 
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug) if req.org_slug else None
-        revoked = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+        gone = store.provider_credential_revoke(conn, provider=provider, organization_id=org_id)
+        revoked = len(gone)
         _audit(
             conn,
             org_id,
             "provider.credential.revoke",
-            {"provider": provider, "revoked": revoked},
             actor=staff.audit_actor,
+            detail={
+                "provider": provider,
+                "revoked": revoked,
+                "label": gone[0]["label"] if gone else None,
+                "reason": _typed_reason(req.reason, purge_reaches_it=org_id is not None),
+            },
             target_kind="provider_key",
             target_id=provider,
         )
@@ -6261,18 +6309,80 @@ def _mint_missing_key(conn, *, org_id: str, actor: Actor) -> MintedKey | None:
         prefix=minted.prefix,
         key_hash=minted.key_hash,
         label="provisioned",
-        created_by="operator",
+        created_by=actor.name,
     )
     _audit(
         conn,
         org_id,
         "key.issue",
-        {"prefix": minted.prefix, "label": "provisioned", "source": "provision"},
         actor=actor,
+        detail={
+            "prefix": minted.prefix,
+            "label": "provisioned",
+            "source": "provision",
+            "created_by": actor.name,
+        },
         target_kind="org_key",
         target_id=minted.prefix,
     )
     return minted
+
+
+def _audit_provision(
+    conn, req: ProvisionRequest, caller: DeploymentCaller | None, *,
+    org_id: str, deployment_id: str, actor: Actor, changed: bool,
+) -> None:
+    """The ``org.provision`` record. ``changed`` is false for a repeat.
+
+    ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
+    `_audit`'s own contract is that a trail calling every act "operator"
+    *"would misattribute the one class of write we most need to tell
+    apart later"*. A box provisioning a self-serve customer is exactly
+    that class — the one provisioning act with no human in it — and
+    recording it as staff would make the self-serve flow indistinguishable
+    from an operator's console session forever after.
+
+    The deployment is recorded by ID in both arms — the operator's label
+    is a name for it, and a name can be re-pointed at a different row —
+    with the operator's own word kept beside it, and the key's PREFIX
+    (never its secret) so the trail names WHICH credential acted.
+    `owner_email` is recorded so the trail names WHO was made owner: a
+    deployment-key create and a hijack attempt are the same act shape
+    (`org.provision` under `actor="deployment"`), and only the owner
+    written tells a real self-serve create from an attempt to co-own a
+    stranger's org (the ownership guard above refuses the latter before it
+    can be audited, but the field is what makes the legitimate writes
+    legible — who owns what, by which credential).
+
+    The name and the seats are the ones that the DATABASE holds. A repeat can
+    send another name and another count, and it changes neither.
+    """
+    seats = {plan: int(n) for plan, n in conn.execute(_GRANTED_SEATS, {"i": org_id})}
+    detail: dict[str, Any] = {
+        "slug": req.slug,
+        "name": conn.execute(
+            text("SELECT name FROM organization WHERE id = :i"), {"i": org_id}
+        ).scalar_one(),
+        "seats": seats.get(CORE_PLAN_SLUG, 0),
+        "owner_email": req.owner_email,
+        "deployment": req.deployment_label,
+        "deployment_id": deployment_id,
+        "changed": changed,
+    }
+    if caller is not None:
+        detail["key_prefix"] = caller.key_prefix
+    _audit(
+        conn,
+        org_id,
+        "org.provision",
+        detail,
+        # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
+        # door, so `caller is None` means the operator arm ran —
+        # and `auth._stash` put that arm's identity on the request.
+        actor=actor,
+        target_kind="org",
+        target_id=org_id,
+    )
 
 
 def _provision_answer(
@@ -6433,13 +6543,20 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 conn, org_id=existing[0], slug=req.slug, deployment_id=deployment_id,
                 owner_email=req.owner_email, plan_slug=CORE_PLAN_SLUG,
             ):
-                # A repeat writes nothing: no audit row, no `updated_at`. The
-                # one thing it may still owe is a live key (operator arm).
-                return _provision_answer(
-                    existing[0], req.slug, created=False,
-                    minted=None if caller is not None
-                    else _mint_missing_key(conn, org_id=existing[0], actor=actor),
-                )
+                # A repeat changes nothing, not even `updated_at`. The one thing
+                # it may still owe is a live key (operator arm), and that writes
+                # its own record. With no key owed, the act of a staff person
+                # leaves a record with `changed: false` (task 7024). The box
+                # leaves none: anybody can send its signup form again and again.
+                minted = None
+                if caller is None:
+                    minted = _mint_missing_key(conn, org_id=existing[0], actor=actor)
+                    if minted is None:
+                        _audit_provision(
+                            conn, req, caller, org_id=existing[0],
+                            deployment_id=deployment_id, actor=actor, changed=False,
+                        )
+                return _provision_answer(existing[0], req.slug, created=False, minted=minted)
 
         org_id = store.ensure_organization(
             conn,
@@ -6544,44 +6661,9 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
             ),
             {"key": f"provision:{req.slug}", "org": org_id},
         )
-        # ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
-        # `_audit`'s own contract is that a trail calling every act "operator"
-        # *"would misattribute the one class of write we most need to tell
-        # apart later"*. A box provisioning a self-serve customer is exactly
-        # that class — the one provisioning act with no human in it — and
-        # recording it as staff would make the self-serve flow indistinguishable
-        # from an operator's console session forever after.
-        #
-        # The deployment is recorded by ID in both arms — the operator's label
-        # is a name for it, and a name can be re-pointed at a different row —
-        # with the operator's own word kept beside it, and the key's PREFIX
-        # (never its secret) so the trail names WHICH credential acted.
-        # `owner_email` is recorded so the trail names WHO was made owner: a
-        # deployment-key create and a hijack attempt are the same act shape
-        # (`org.provision` under `actor="deployment"`), and only the owner
-        # written tells a real self-serve create from an attempt to co-own a
-        # stranger's org (the ownership guard above refuses the latter before it
-        # can be audited, but the field is what makes the legitimate writes
-        # legible — who owns what, by which credential).
-        detail: dict[str, Any] = {
-            "slug": req.slug,
-            "owner_email": req.owner_email,
-            "deployment": req.deployment_label,
-            "deployment_id": deployment_id,
-        }
-        if caller is not None:
-            detail["key_prefix"] = caller.key_prefix
-        _audit(
-            conn,
-            org_id,
-            "org.provision",
-            detail,
-            # CP-12c CLOSES CP-12b's known gap. This is a DUAL-ARM
-            # door, so `caller is None` means the operator arm ran —
-            # and `auth._stash` put that arm's identity on the request.
-            actor=actor,
-            target_kind="org",
-            target_id=org_id,
+        _audit_provision(
+            conn, req, caller, org_id=org_id, deployment_id=deployment_id,
+            actor=actor, changed=True,
         )
 
         # ── The organization key, minted HERE so nobody has to remember to ──
@@ -6679,14 +6761,26 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
     """
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
-        current = conn.execute(
-            text("SELECT status FROM organization WHERE id = :i"), {"i": org_id}
-        ).scalar_one()
+        # Held until the commit, so two moves at once each record the true state
+        # that they left. NO KEY, because a write that names this org by a
+        # foreign key must not wait on it.
+        old = conn.execute(
+            text(
+                "SELECT status, export_until FROM organization WHERE id = :i FOR NO KEY UPDATE"
+            ),
+            {"i": org_id},
+        ).mappings().one()
+        current = old["status"]
 
         try:
             assert_transition(current, req.target)
         except TransitionRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        reason = _typed_reason(req.reason)
+        if reason is None:
+            raise HTTPException(
+                status_code=400, detail="give a reason, for the record. Nothing was changed"
+            )
 
         # Entering `cancelled` opens the export window. Recorded as a date on
         # the row, so "how long do they have" is answerable by anyone rather
@@ -6696,14 +6790,14 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             if req.target == "cancelled"
             else "NULL"
         )
-        conn.execute(
+        new = conn.execute(
             text(
                 f"UPDATE organization SET status = :s, updated_at = now(), "
                 f"       export_until = {export_until} "
-                f"WHERE id = :i"
+                f"WHERE id = :i RETURNING status, export_until"
             ),
             {"s": req.target, "i": org_id},
-        )
+        ).mappings().one()
         conn.execute(
             text(
                 "UPDATE org_subscription SET status = :s, updated_at = now() "
@@ -6715,7 +6809,7 @@ def set_lifecycle(req: LifecycleRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "org.lifecycle",
-            {"from": current, "to": req.target, "reason": req.reason},
+            {"from": current, "to": req.target, "reason": reason, **changes(old, new)},
             actor=staff.audit_actor,
             target_kind="org",
             target_id=org_id,
@@ -6826,6 +6920,9 @@ _AUDIT_EMAIL_KEYS: tuple[str, ...] = (
     "actor_email",
     "user_email",
     "owner_transferred_to",
+    # Task 7024. Who asked for a tier change, and who made a key.
+    "asked_by",
+    "created_by",
 )
 
 #: The detail-strip expression, built ONCE from the module constant above —
@@ -7005,6 +7102,8 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
                 "tombstone": tombstone,
                 "deleted": deleted,
                 "scrubbed": scrubbed,
+                # This row lands after the scrub, and nobody purges twice.
+                "reason": _typed_reason(req.reason, purge_reaches_it=False),
             },
             actor=staff.audit_actor,
             target_kind="org",
@@ -8156,7 +8255,12 @@ def release_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
             conn,
             org_id,
             "seat.release",
-            {"email": req.email, "plan": req.plan_slug, "released": released},
+            {
+                "email": req.email,
+                "plan": req.plan_slug,
+                "released": released,
+                "changed": released,
+            },
             actor=staff.audit_actor,
             target_kind="member",
             target_id=req.email,
@@ -9150,11 +9254,19 @@ def _cancel_waiting_change(
 ) -> bool:
     dropped = store.cancel_tier_change(conn, org_id=org_id, identity_id=identity_id)
     if dropped is not None:
+        # Read AFTER the delete. A release takes the waiting row before the seat
+        # row, so none can end the present seat between here and the commit.
+        present = store.live_seat_tier(conn, org_id=org_id, identity_id=identity_id)
         _audit(
             conn,
             org_id,
             "seat.tier_cancel",
-            {"email": email, "to": dropped},
+            {
+                "email": email,
+                "to": dropped,
+                "present": present,
+                **changes({"waiting_tier": dropped}, {"waiting_tier": None}),
+            },
             actor=actor,
             target_kind="member",
             target_id=email,
@@ -9277,11 +9389,16 @@ def _apply_due_tier_change(conn, *, org_id: str, identity_id: str, email: str) -
         present=present,
         to_tier=change["to_tier"],
     )
+    # The sweep is the actor, and a person asked for it. Null when no record
+    # names one.
+    asked_by = store.tier_change_asker(
+        conn, org_id=org_id, email=email, from_tier=present, to_tier=change["to_tier"]
+    )
     _audit(
         conn,
         org_id,
         "seat.tier_change",
-        detail,
+        {**detail, "asked_by": asked_by},
         actor=Actor("system", "system"),
         target_kind="member",
         target_id=email,
@@ -9362,7 +9479,12 @@ def release_seat_admin(
             conn,
             org_id,
             "seat.release",
-            {"email": req.member_email, "plan": req.plan_slug, "released": released},
+            {
+                "email": req.member_email,
+                "plan": req.plan_slug,
+                "released": released,
+                "changed": released,
+            },
             actor=actor,
             target_kind="member",
             target_id=req.member_email,
@@ -9549,7 +9671,12 @@ def _release_app_seat(
         conn,
         org_id,
         "seat.release",
-        {"email": req.member_email, "plan": app, "released": released},
+        {
+            "email": req.member_email,
+            "plan": app,
+            "released": released,
+            "changed": released,
+        },
         actor=Actor(actor, "member"),
         target_kind="member",
         target_id=req.member_email,
@@ -9851,6 +9978,10 @@ def remove_member_admin(
             "member.remove",
             {
                 "email": req.member_email,
+                # The Operator Console names `purge` only, so none means
+                # `remove` there. The box sends none for BOTH acts, so there
+                # none stays "not stated": a guess could name the wrong act.
+                "mode": req.mode or ("remove" if caller is None else None),
                 "previous_status": previous_status,
                 "released": released,
                 "owner_transferred_to": transferred_to,
@@ -9936,13 +10067,18 @@ def make_owner_operator(
                 ),
             )
 
-        changed = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        old_role = store.make_owner(conn, org_id=org_id, identity_id=identity_id)
+        changed = old_role is not None
         if changed:
             _audit(
                 conn,
                 org_id,
                 "member.make_owner",
-                {"email": req.member_email, "status": status},
+                {
+                    "email": req.member_email,
+                    "status": status,
+                    **changes({"role": old_role}, {"role": "owner"}),
+                },
                 actor=staff.audit_actor,
                 target_kind="member",
                 target_id=req.member_email,
@@ -10469,15 +10605,19 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
             prefix=minted.prefix,
             key_hash=minted.key_hash,
             label=req.label,
-            created_by="operator",
+            created_by=staff.audit_actor.name,
         )
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,
             org_id,
             "key.issue",
-            {"prefix": minted.prefix, "label": req.label},
             actor=staff.audit_actor,
+            detail={
+                "prefix": minted.prefix,
+                "label": req.label,
+                "created_by": staff.audit_actor.name,
+            },
             target_kind="org_key",
             target_id=minted.prefix,
         )
@@ -10487,15 +10627,26 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
 
 @app.post("/keys/revoke")
 def revoke_key(req: RevokeKeyRequest, staff: Operator) -> dict[str, Any]:
+    # A whole key would go into the record as its target.
+    if split_key(req.prefix) is not None:
+        raise HTTPException(
+            status_code=400, detail="that is a whole key. Give its prefix only"
+        )
     with get_engine().begin() as conn:
         org_id = _org_id(conn, req.org_slug)
-        revoked = store.revoke_key(conn, org_id=org_id, prefix=req.prefix)
+        gone = store.revoke_key(conn, org_id=org_id, prefix=req.prefix)
+        revoked = gone is not None
         _audit(
             conn,
             org_id,
             "key.revoke",
-            {"prefix": req.prefix, "revoked": revoked},
             actor=staff.audit_actor,
+            detail={
+                "prefix": req.prefix,
+                "revoked": revoked,
+                "label": gone["label"] if gone else None,
+                "reason": _typed_reason(req.reason),
+            },
             target_kind="org_key",
             target_id=req.prefix,
         )

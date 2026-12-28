@@ -269,7 +269,7 @@ async def test_one_create_writes_the_console_org_and_the_company(world) -> None:
 
 
 @r8
-async def test_a_second_create_writes_nothing_on_either_plane(world) -> None:
+async def test_a_second_create_changes_nothing_on_either_plane(world) -> None:
     slug, owner = _slug(), _owner()
     first = world.create_on_console(slug, owner)
     await world.door(slug)
@@ -287,7 +287,12 @@ async def test_a_second_create_writes_nothing_on_either_plane(world) -> None:
         "organization_id": first.json()["organization_id"], "slug": slug, "created": False}
     assert door.status_code == 200, door.text
     assert door.json()["created"] is False
-    assert world.snapshot() == before
+    # The Console keeps one record of the act, and that record says "no change".
+    after = world.snapshot()
+    new = set(after.pop("console.control_audit")) - set(before.pop("console.control_audit"))
+    assert after == before
+    [record] = new
+    assert "org.provision" in record and '""changed"": false' in record
     assert world.audit == []
 
 
@@ -722,7 +727,8 @@ async def test_the_tokens_come_before_everything(world, monkeypatch) -> None:
 @r8
 async def test_two_creates_at_once_make_one_customer(world) -> None:
     """Both forms are pressed in the same moment, on the Console and then in
-    the app. One org, one owner, one grant, one key, one audit row."""
+    the app. One org, one owner, one grant, one key. One audit row says that it
+    changed something, and the late press says that it did not."""
     for _ in range(4):
         slug, owner = _slug(), _owner()
         gate = Barrier(2)
@@ -751,8 +757,10 @@ async def test_two_creates_at_once_make_one_customer(world) -> None:
             f" (SELECT count(*) FROM llm_api_key WHERE organization_id = {org}),"
             f" (SELECT count(*) FROM org_subscription WHERE organization_id = {org}),"
             f" (SELECT count(*) FROM control_audit WHERE organization_id = {org}"
+            "   AND action = 'org.provision' AND detail->>'changed' = 'true'),"
+            f" (SELECT count(*) FROM control_audit WHERE organization_id = {org}"
             "   AND action = 'org.provision')", s=slug)
-        assert counts == [(1, 1, 1, 1, 1, 1)]
+        assert counts == [(1, 1, 1, 1, 1, 1, 2)]
         assert world.owners(slug) == [(owner, "active")]
 
 

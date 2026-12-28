@@ -1,7 +1,8 @@
 """One shape for each record: the kind of the actor and the target (OPC-ID-3,
-task 6971), and the old and the new value of each money act (OPC-ID-4, task 6972).
+task 6971), and the old and the new value of each act (OPC-ID-4a, task 6972, for
+money, and OPC-ID-4b, task 7024, for people, keys and customers).
 
-Spec: ``operator_signin_and_record.md`` §4.1, §4.2 and §7.1 done-whens 15 to 24.
+Spec: ``operator_signin_and_record.md`` §4.1, §4.2 and §7.1 done-whens 15 to 26.
 
 ⚠️ **R8.** The purge rule turns on how SQL compares a NULL, and the record of a
 refusal turns on a transaction that rolls back. A fake agrees with the broken
@@ -1187,6 +1188,459 @@ def _a_writer_waits(eng) -> bool:
         return conn.execute(text(
             "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
             "WHERE datname = current_database() AND wait_event_type = 'Lock')")).scalar_one()
+
+
+# ── OPC-ID-4b (task 7024): people, keys and customers ──────────────────────
+
+BOX = "record-suite-box"
+
+
+def _customer(client, eng, **body) -> tuple[str, str, str]:
+    """An organization that the create door made: its slug, its id, its owner."""
+    slug = f"cust-{uuid.uuid4().hex[:8]}"
+    owner = f"owner@{slug}.example"
+    with eng.begin() as conn:
+        ensure_deployment(conn, label=BOX)
+    out = _post(client, "/orgs/provision", {
+        "slug": slug, "name": "Kite", "owner_email": owner, "deployment_label": BOX, **body})
+    return slug, out["organization_id"], owner
+
+
+def _box_key(eng, *capabilities: str) -> dict[str, str]:
+    with eng.begin() as conn:
+        token = mint_deployment_key(conn, deployment_id=ensure_deployment(conn, label=BOX),
+                                    capabilities=list(capabilities))
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _member(eng, org_id: str, *, role: str = "member", status: str = "active",
+            tier: str | None = None) -> str:
+    email = f"m-{uuid.uuid4().hex[:8]}@example.com"
+    with eng.begin() as conn:
+        who = store.ensure_identity(conn, email=email)
+        conn.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+            "VALUES (:o, :i, :r, :s)"), {"o": org_id, "i": who, "r": role, "s": status})
+        if tier:
+            store.grant_seats(conn, org_id=org_id, plan_slug=tier, quantity=2, reason="test")
+            assert store.try_assign_seat(
+                conn, org_id=org_id, plan_slug=tier, identity_id=who, source="core")
+    return email
+
+
+def _details(eng, action: str) -> list[dict]:
+    return [r["detail"] for r in _rows(eng, "action = :a", a=action)]
+
+
+@needs_db
+def test_a_create_records_the_name_and_the_seats_and_a_repeat_says_no_change(client, eng):
+    slug, org_id, owner = _customer(client, eng, core_seats=7)
+    again = _post(client, "/orgs/provision", {
+        "slug": slug, "name": "Another", "owner_email": owner, "core_seats": 99,
+        "deployment_label": BOX})
+    assert again["created"] is False
+    first, second = _details(eng, "org.provision")
+    assert (first["slug"], first["owner_email"]) == (slug, owner)
+    assert (first["name"], first["seats"], first["changed"]) == ("Kite", 7, True)
+    # The repeat sent another name and another count. It changed neither.
+    assert second == {**first, "changed": False}
+    assert {r["target_id"] for r in _rows(eng, "action = 'org.provision'")} == {org_id}
+
+
+@needs_db
+def test_a_repeat_by_a_box_writes_no_record(client, eng):
+    """Anybody can send the signup form of a box again and again."""
+    from customer_console.auth import PROVISION_CAPABILITY
+
+    box = _box_key(eng, PROVISION_CAPABILITY)
+    slug = f"self-{uuid.uuid4().hex[:8]}"
+    body = {"slug": slug, "name": "Kite", "owner_email": f"o@{slug}.example"}
+    for created in (True, False):
+        r = client.post("/orgs/provision", headers=box, json=body)
+        assert (r.status_code, r.json()["created"]) == (200, created), r.text
+    [only] = _details(eng, "org.provision")
+    assert (only["name"], only["seats"], only["changed"]) == ("Kite", 5, True)
+
+
+@needs_db
+def test_a_seat_release_that_frees_nothing_says_no_change(client, eng):
+    """The three doors that free a seat."""
+    from customer_console.auth import SEAT_ADMIN_CAPABILITY
+
+    slug, org_id, owner = _customer(client, eng)
+    email = _member(eng, org_id, tier="pro")
+    for _ in range(2):
+        _post(client, "/billing/seats/release",
+              {"org_slug": slug, "email": email, "plan_slug": "pro"})
+    r = client.post("/registry/seats/release", headers=_box_key(eng, SEAT_ADMIN_CAPABILITY),
+                    json={"actor_email": owner, "member_email": email, "plan_slug": "pro"})
+    assert r.status_code == 200, r.text
+    assert [(d["released"], d["changed"]) for d in _details(eng, "seat.release")] == [
+        (True, True), (False, False), (False, False)]
+
+
+@needs_db
+def test_an_app_seat_release_that_frees_nothing_says_no_change(client, eng):
+    from customer_console.auth import SEAT_ADMIN_CAPABILITY
+
+    slug, org_id, owner = _customer(client, eng)
+    with eng.begin() as conn:
+        box = ensure_deployment(conn, label="record-suite-aroh")
+        store.set_deployment_app(conn, deployment_id=box, app="aroh")
+        token = mint_deployment_key(conn, deployment_id=box,
+                                    capabilities=[SEAT_ADMIN_CAPABILITY])
+    _post(client, "/orgs/apps",
+          {"org_slug": slug, "app": "aroh", "enabled": True, "seats": 1, "reason": "test"})
+    with eng.begin() as conn:
+        who = store.ensure_identity(conn, email=owner)
+        assert store.try_assign_seat(
+            conn, org_id=org_id, plan_slug="aroh", identity_id=who, source="app")
+    for _ in range(2):
+        r = client.post("/registry/seats/release", headers={"Authorization": f"Bearer {token}"},
+                        json={"actor_email": owner, "member_email": owner, "plan_slug": "aroh"})
+        assert r.status_code == 200, r.text
+    assert [(d["released"], d["changed"]) for d in _details(eng, "seat.release")] == [
+        (True, True), (False, False)]
+
+
+TIER = "/registry/seats/tier"
+
+
+def _paid_until_later(eng, org_id: str) -> None:
+    with eng.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO org_subscription (organization_id, current_period_end) "
+            "VALUES (:o, (now() AT TIME ZONE 'UTC')::date + 20) "
+            "ON CONFLICT (organization_id) DO UPDATE "
+            "SET current_period_end = EXCLUDED.current_period_end"), {"o": org_id})
+
+
+def _sweep(eng, org_id: str) -> list[str]:
+    with eng.begin() as conn:
+        conn.execute(text("UPDATE seat_tier_change SET effective_at = now() - interval '1 minute' "
+                          "WHERE organization_id = :o"), {"o": org_id})
+    return [what for org, what in console._sweep_tier_changes_once() if org == org_id]
+
+
+@needs_db
+def test_the_apply_of_a_tier_change_names_who_asked(client, eng):
+    """Done-when 26. The newest ask counts, whatever the case of the address."""
+    slug, org_id, _ = _customer(client, eng)
+    email = _member(eng, org_id, tier="pro")
+    _paid_until_later(eng, org_id)
+    first, one = _person(eng, "admin")
+    second, two = _person(eng, "admin")
+    body = {"org_slug": slug, "member_email": email, "seat_tier": "core"}
+    assert client.post(TIER, headers=one, json=body).status_code == 200
+    r = client.post(f"{TIER}/cancel", headers=one, json={"org_slug": slug, "member_email": email})
+    assert r.json() == {"cancelled": True}
+    r = client.post(TIER, headers=two, json={**body, "member_email": email.upper()})
+    assert r.status_code == 200, r.text
+    assert [r["actor"] for r in _rows(eng, "action = 'seat.tier_schedule'")] == [first, second]
+
+    assert _sweep(eng, org_id) == ["applied"]
+    [row] = _rows(eng, "action = 'seat.tier_change'")
+    assert (row["actor"], row["actor_kind"]) == ("system", "system")
+    assert row["detail"] == {"email": email, "from": "pro", "to": "core", "asked_by": second}
+
+
+@needs_db
+def test_the_asker_is_never_the_one_of_another_organization(eng):
+    _, mine = _org(eng)
+    _, other = _org(eng)
+    move = {"email": "a@example.com", "from": "pro", "to": "core"}
+    _seed(eng, other, "wrong@example.com", "member", action="seat.tier_schedule", detail=move)
+    _seed(eng, mine, "up@example.com", "member", action="seat.tier_schedule",
+          detail={**move, "to": "max"})
+    with eng.begin() as conn:
+        assert store.tier_change_asker(
+            conn, org_id=mine, email="a@example.com", from_tier="pro", to_tier="core") is None
+
+
+@needs_db
+def test_a_cancelled_tier_change_records_the_present_tier(client, eng):
+    slug, org_id, _ = _customer(client, eng)
+    email = _member(eng, org_id, tier="pro")
+    _paid_until_later(eng, org_id)
+    _post(client, TIER, {"org_slug": slug, "member_email": email, "seat_tier": "core"})
+    _post(client, f"{TIER}/cancel", {"org_slug": slug, "member_email": email})
+    assert _details(eng, "seat.tier_cancel") == [{
+        "email": email, "to": "core", "present": "pro",
+        "old": {"waiting_tier": "core"}, "new": {"waiting_tier": None}}]
+
+
+@needs_db
+def test_make_owner_records_the_old_role(client, eng):
+    slug, org_id, _ = _customer(client, eng)
+    email = _member(eng, org_id, role="admin")
+    for _ in range(2):
+        _post(client, "/registry/members/make-owner", {"org_slug": slug, "member_email": email})
+    # The second call changed nothing, and that door writes no row for it.
+    assert _sides(eng, "member.make_owner") == [({"role": "admin"}, {"role": "owner"}, None)]
+
+
+@needs_db
+@pytest.mark.parametrize(("sent", "kept"), [
+    ({}, "remove"), ({"mode": "remove"}, "remove"), ({"mode": "purge"}, "purge")])
+def test_a_member_remove_and_a_member_delete_look_different(client, eng, sent, kept):
+    slug, org_id, _ = _customer(client, eng)
+    email = _member(eng, org_id)
+    _post(client, "/registry/members/remove", {"org_slug": slug, "member_email": email, **sent})
+    [detail] = _details(eng, "member.remove")
+    assert (detail["mode"], detail["previous_status"]) == (kept, "active")
+
+
+@needs_db
+def test_a_box_that_names_no_mode_records_none(client, eng):
+    """The gateway sends the same body for a remove and for a delete."""
+    from customer_console.auth import MEMBER_ADMIN_CAPABILITY
+
+    _, org_id, owner = _customer(client, eng)
+    r = client.post("/registry/members/remove", headers=_box_key(eng, MEMBER_ADMIN_CAPABILITY),
+                    json={"actor_email": owner, "member_email": _member(eng, org_id)})
+    assert r.status_code == 200, r.text
+    assert [d["mode"] for d in _details(eng, "member.remove")] == [None]
+
+
+MOVES = [("active", "suspended"), ("suspended", "active"), ("active", "cancelled"),
+         ("cancelled", "deleted")]
+
+
+@needs_db
+@pytest.mark.parametrize(("status", "target"), MOVES)
+def test_a_lifecycle_move_needs_a_reason_and_records_both_states(client, eng, status, target):
+    """Done-when 25."""
+    slug, _ = _org(eng, status=status)
+    move = {"org_slug": slug, "target": target}
+    for blank in ({}, {"reason": None}, {"reason": ""}, {"reason": " \n "}):
+        r = client.post("/orgs/lifecycle", headers=KEY, json={**move, **blank})
+        assert r.status_code == 400 and "reason" in r.json()["detail"], r.text
+    # A move that the state forbids answers first, so the 409 stays as it was.
+    r = client.post("/orgs/lifecycle", headers=KEY, json={"org_slug": slug, "target": status})
+    assert r.status_code == 409, r.text
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT status FROM organization WHERE slug = :s"),
+                            {"s": slug}).scalar_one() == status
+    assert _details(eng, "org.lifecycle") == []
+
+    _post(client, "/orgs/lifecycle", {**move, "reason": "  They asked.  "})
+    [detail] = _details(eng, "org.lifecycle")
+    assert (detail["from"], detail["to"], detail["reason"]) == (status, target, "They asked.")
+    assert (detail["old"]["status"], detail["new"]["status"]) == (status, target)
+
+
+@needs_db
+def test_two_lifecycle_moves_at_once_each_record_the_true_old_state(eng):
+    """The late move waits on the row, so it reads the state that the first left."""
+    slug, _ = _org(eng)
+
+    def move(target: str) -> None:
+        console.set_lifecycle(
+            console.LifecycleRequest(org_slug=slug, target=target, reason="x"), STAFF)
+
+    with ThreadPoolExecutor(1) as pool:
+        with eng.begin() as conn:  # the first writer, at the end of its transaction
+            conn.execute(text("UPDATE organization SET status = 'suspended' WHERE slug = :s"),
+                         {"s": slug})
+            late = pool.submit(move, "cancelled")
+            deadline = clock.monotonic() + HANG_S
+            while not late.done() and not _a_writer_waits(eng):
+                assert clock.monotonic() < deadline, "the late move never waited on the row"
+        late.result(timeout=HANG_S)
+    [(old, new, _)] = _sides(eng, "org.lifecycle")
+    assert (old["status"], new["status"]) == ("suspended", "cancelled")
+
+
+@needs_db
+@pytest.mark.parametrize(("sent", "kept"), [
+    ({}, None), ({"reason": "  "}, None),
+    ({"reason": " Asked by priya@example.com, in May. "}, "Asked by [address], in May.")])
+def test_a_purge_records_the_reason_with_no_address(client, eng, sent, kept):
+    """The row lands after the scrub, and nobody purges the same org twice."""
+    slug, _ = _org(eng, status="deleted")
+    _post(client, "/orgs/purge", {"org_slug": slug, "confirm": slug, **sent})
+    assert [d["reason"] for d in _details(eng, "org.purge")] == [kept]
+
+
+@needs_db
+def test_a_purge_takes_the_asker_and_the_maker(client, eng):
+    slug, org_id = _org(eng, status="deleted")
+    kept = _seed(eng, org_id, "system", "system", action="seat.tier_change", detail={
+        "from": "pro", "to": "core", "asked_by": "priya@example.com"})
+    made = _seed(eng, org_id, "breakglass", "breakglass", action="key.issue", detail={
+        "prefix": "p", "created_by": "priya@corp"})
+    _purge(client, KEY, slug)
+    detail = {str(r["id"]): r["detail"] for r in _rows(eng)}
+    assert detail[kept] == {"from": "pro", "to": "core"}
+    assert detail[made] == {"prefix": "p"}
+
+
+def _no_part_of(token: str, eng) -> None:
+    """No record holds the key, its secret half or the hash of it."""
+    from customer_console.keys import hash_secret, split_key
+
+    _, secret = split_key(token)
+    said = json.dumps([[r["target_id"], r["detail"]] for r in _rows(eng)])
+    for part in (token, secret, hash_secret(secret)):
+        assert part not in said
+
+
+@needs_db
+def test_a_key_names_its_maker(client, eng):
+    slug, org_id = _org(eng)
+    email, session = _person(eng, "admin")
+    r = client.post("/keys", headers=session, json={"org_slug": slug, "label": "Laptop"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert _details(eng, "key.issue") == [
+        {"prefix": out["prefix"], "label": "Laptop", "created_by": email}]
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT created_by FROM llm_api_key WHERE organization_id = :o"),
+                            {"o": org_id}).scalar_one() == email
+    _no_part_of(out["token"], eng)
+
+
+@needs_db
+def test_the_key_of_a_new_customer_names_its_maker(client, eng):
+    email, session = _person(eng, "admin")
+    slug = f"cust-{uuid.uuid4().hex[:8]}"
+    with eng.begin() as conn:
+        ensure_deployment(conn, label=BOX)
+    r = client.post("/orgs/provision", headers=session, json={
+        "slug": slug, "name": "Kite", "owner_email": f"o@{slug}.example",
+        "deployment_label": BOX})
+    assert r.status_code == 200, r.text
+    key = r.json()["key"]
+    assert _details(eng, "key.issue") == [{
+        "prefix": key["prefix"], "label": "provisioned", "source": "provision",
+        "created_by": email}]
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT created_by FROM llm_api_key WHERE prefix = :p"),
+                            {"p": key["prefix"]}).scalar_one() == email
+    _no_part_of(key["token"], eng)
+
+
+@needs_db
+def test_a_key_revoke_records_the_label_and_the_reason(client, eng):
+    slug, _ = _org(eng)
+    key = _post(client, "/keys", {"org_slug": slug, "label": "Laptop"})
+    body = {"org_slug": slug, "prefix": key["prefix"]}
+    _post(client, "/keys/revoke", {**body, "reason": " Lost laptop "})
+    _post(client, "/keys/revoke", body)
+    assert _details(eng, "key.revoke") == [
+        {"prefix": key["prefix"], "revoked": True, "label": "Laptop", "reason": "Lost laptop"},
+        {"prefix": key["prefix"], "revoked": False, "label": None, "reason": None}]
+    # A person who pastes the whole key gets a refusal, and the key gets no record.
+    whole = client.post("/keys/revoke", headers=KEY, json={**body, "prefix": key["token"]})
+    assert whole.status_code == 400 and key["token"] not in whole.text
+    _no_part_of(key["token"], eng)
+
+
+@needs_db
+def test_a_vendor_key_records_the_old_label_and_never_the_key(client, eng, monkeypatch):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_ENCRYPTION_KEY", "example-" * 5)
+    monkeypatch.setattr(key_check, "check",
+                        lambda *_a: key_check.KeyResult(ok=True, status=200, said="", live=None))
+    slug, _ = _org(eng)
+    planted = ["one-" * 6, "two-" * 6, "six-" * 6]
+    for secret, label in zip(planted, ("May", "June", "June"), strict=True):
+        _post(client, "/providers/credentials",
+              {"provider": "groq", "secret": secret, "label": label, "org_slug": slug})
+    first, second, third = _sides(eng, "provider.credential.install")
+    assert (first[0]["label"], first[1]["label"]) == (None, "May")
+    assert (second[0]["label"], second[1]["label"]) == ("May", "June")
+    # A new key under the same label is a change, and only the row tells it.
+    assert third[0].keys() == third[1].keys() == {"credential_id"} and third[2] is None
+
+    body = {"provider": "groq", "org_slug": slug}
+    _post(client, "/providers/credentials/revoke", {**body, "reason": " Leaked "})
+    _post(client, "/providers/credentials/revoke", body)
+    assert _details(eng, "provider.credential.revoke") == [
+        {"provider": "groq", "revoked": 1, "label": "June", "reason": "Leaked"},
+        {"provider": "groq", "revoked": 0, "label": None, "reason": None}]
+    said = json.dumps([r["detail"] for r in _rows(eng)])
+    with eng.begin() as conn:
+        sealed = conn.execute(text("SELECT secret_enc::text FROM provider_credential")).scalars()
+        assert not [s for s in [*planted, *sealed] if s in said]
+
+
+@needs_db
+def test_the_reason_for_a_shared_vendor_key_holds_no_address(client, eng):
+    """That row names no organization, so no purge ever reads it."""
+    _post(client, "/providers/credentials/revoke",
+          {"provider": "groq", "reason": "priya@example.com left"})
+    assert [d["reason"] for d in _details(eng, "provider.credential.revoke")] == ["[address] left"]
+
+
+@needs_db
+def test_an_operator_change_records_the_old_role_and_the_old_state(client, eng):
+    email, _ = _person(eng, "viewer")
+    with eng.begin() as conn:
+        op = conn.execute(text("SELECT id FROM operator WHERE email = :e"),
+                          {"e": email}).scalar_one()
+    for body in ({"role": "editor", "reason": " For priya@example.com "}, {"role": "editor"},
+                 {"status": "deactivated"}):
+        r = client.patch(f"/operators/{op}", headers=KEY, json=body)
+        assert r.status_code == 200, r.text
+    assert _sides(eng, "operator.update") == [
+        ({"role": "viewer"}, {"role": "editor"}, None), NO_CHANGE,
+        ({"status": "active"}, {"status": "deactivated"}, None)]
+    assert [d["reason"] for d in _details(eng, "operator.update")] == [
+        "For [address]", None, None]
+
+
+@needs_db
+@pytest.mark.parametrize(("path", "body"), [
+    ("/orgs/lifecycle", {"target": "suspended"}), ("/orgs/purge", {"confirm": "x"}),
+    ("/keys/revoke", {"prefix": "p"}), ("/providers/credentials/revoke", {"provider": "groq"})])
+def test_a_reason_has_a_limit(client, eng, path, body):
+    slug, _ = _org(eng)
+    r = client.post(path, headers=KEY, json={"org_slug": slug, **body, "reason": "x" * 501})
+    assert r.status_code == 422, r.text
+
+
+@needs_db
+def test_the_deployment_key_tool_records_each_write_and_no_token(eng):
+    from io import StringIO
+
+    from customer_console import deployment_keys
+
+    def run(*argv: str) -> str:
+        out = StringIO()
+        assert deployment_keys.main(list(argv), out=out, err=StringIO(), engine=eng) == 0
+        return out.getvalue().strip()
+
+    one, two = (f"box-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    planted = "abc123" * 6
+    register = ("register", "--deployment-label", one,
+                "--base-url", f"https://box.example/?token={planted}")
+    assert (run(*register), run(*register)) == ("created", "present")
+    token = run("mint", "--deployment-label", two, "--base-url", "https://two.example",
+                "--capabilities", "resolve", "--label", "Two", "--created-by", "Asha")
+    prefix = "_".join(token.split("_")[:3])  # the secret can hold an underscore too
+    run("grant", "--prefix", prefix, "--capabilities", "serve,resolve")
+
+    rows = _rows(eng)
+    assert {(r["actor"], r["actor_kind"], r["organization_id"]) for r in rows} == {
+        ("system:deployment-keys", "system", None)}
+    # The second `register` found the box, so it wrote nothing.
+    assert [(r["action"], r["target_kind"]) for r in rows if r["detail"].get("label") == one] == [
+        ("deployment.register", "deployment")]
+    by_action = {r["action"]: r for r in rows if r["detail"].get("label") != one}
+    assert len(rows) == 4 and by_action.keys() == {
+        "deployment.register", "deployment_key.mint", "deployment_key.grant"}
+    mint = by_action["deployment_key.mint"]
+    assert (mint["target_kind"], mint["target_id"]) == ("deployment_key", prefix)
+    assert mint["detail"] == {
+        "prefix": prefix, "label": "Two", "deployment": two, "app": None,
+        "deployment_id": by_action["deployment.register"]["target_id"],
+        "capabilities": ["resolve"], "created_by": "Asha"}
+    grant = by_action["deployment_key.grant"]
+    assert (grant["target_kind"], grant["target_id"]) == ("deployment_key", prefix)
+    assert (grant["detail"]["old"], grant["detail"]["new"]) == (
+        {"capabilities": ["resolve"]}, {"capabilities": ["resolve", "serve"]})
+    _no_part_of(token, eng)
+    assert planted not in json.dumps([r["detail"] for r in rows])
 
 
 def test_this_suite_is_on_the_must_run_list():

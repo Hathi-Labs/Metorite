@@ -600,7 +600,8 @@ def test_the_script_suspends_a_customer(rescue, eng):
     code, _, err = rescue("suspend", "--org", slug, typed=slug)
     assert code == 0, err
     assert _act(eng, "org.lifecycle") == {
-        "from": "active", "to": "suspended", "reason": "Google is down"}
+        "from": "active", "to": "suspended", "reason": "Google is down",
+        "old": {"status": "active"}, "new": {"status": "suspended"}}
 
 
 def test_the_script_revokes_a_key(rescue, client, eng):
@@ -609,7 +610,9 @@ def test_the_script_revokes_a_key(rescue, client, eng):
     prefix = made["prefix"]
     code, _, err = rescue("revoke-key", "--org", slug, "--prefix", prefix, typed=prefix)
     assert code == 0, err
-    assert _act(eng, "key.revoke") == {"prefix": prefix, "revoked": True}
+    # The script does not send its reason. The task holds it.
+    assert _act(eng, "key.revoke") == {
+        "prefix": prefix, "revoked": True, "label": "t", "reason": None}
 
 
 def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):

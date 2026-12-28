@@ -315,7 +315,7 @@ def _headers(token: str) -> dict[str, str]:
 
 def _lifecycle(client, slug: str, target: str) -> None:
     r = client.post("/orgs/lifecycle", headers=OP,
-                    json={"org_slug": slug, "target": target})
+                    json={"org_slug": slug, "target": target, "reason": "test"})
     assert r.status_code == 200, r.text
 
 
