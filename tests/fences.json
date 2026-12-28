@@ -176,6 +176,7 @@
       "tests/unit/test_org_group_reads_name_the_org.py",
       "tests/unit/test_organization_domain_route.py",
       "tests/unit/test_organization_domain_source.py",
+      "tests/unit/test_otp_rules_seam.py",
       "tests/unit/test_own_tool_scope_parity.py",
       "tests/unit/test_pack_choose_server_words.py",
       "tests/unit/test_people_key_shape.py",
