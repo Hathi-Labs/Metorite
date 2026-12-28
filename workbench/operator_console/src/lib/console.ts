@@ -310,6 +310,14 @@ export const renameRegistryOrg = (body: unknown, d?: Deps) =>
 export const recordFormTakedown = (body: unknown, d?: Deps) =>
   callConsole("/orgs/forms/takedown", { method: "POST", body }, d ?? {});
 
+// The ticket of ONE act at the gateway door (OPC-ID-6). The Console checks the
+// role and writes `asked`. The answer holds the only copy of the ticket. The
+// close says what came of the act. Only `lib/operatorTicket.ts` calls these.
+export const askOperatorTicket = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/tickets", { method: "POST", body }, d ?? {});
+export const closeOperatorTicket = (body: unknown, d?: Deps) =>
+  callConsole("/orgs/tickets/close", { method: "POST", body }, d ?? {});
+
 // Provision a new organization (create-only): the Console POST /orgs/provision
 // under the `Operator` scheme creates the org + its owner + Core seats, PLACES
 // it on the named deployment and starts a trial subscription in one idempotent

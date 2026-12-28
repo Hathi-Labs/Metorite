@@ -40,6 +40,12 @@ import {
   TenantDoorUnconfigured,
 } from "@/lib/tenantDoor";
 import { brand } from "@/lib/brand";
+import {
+  askTicket,
+  refusedTicket,
+  withTicket,
+  type Ticket,
+} from "@/lib/operatorTicket";
 import { seatAddsMember } from "@/lib/seatAssign";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 
@@ -114,9 +120,24 @@ export async function POST(request: Request): Promise<Response> {
   if (!tenantDoorConfigured()) return json(503, { error: DOOR_UNCONFIGURED });
 
   try {
+    // The ticket of the tenant act, when the flag is on. It comes before the
+    // seat, so a refusal writes nothing.
+    const ask = { org_slug: slug, act: "member_add", target: email } as const;
+    const asked = await askTicket(ask, d);
+    if (!asked.ok) return json(asked.status, { error: asked.error });
+
     // 1 — the cap and the seat.
-    const seated = await assignSeat({ org_slug: slug, plan_slug: plan, email }, d);
-    if (seated.status !== 200) return relay(seated);
+    let seated;
+    try {
+      seated = await assignSeat({ org_slug: slug, plan_slug: plan, email }, d);
+    } catch (e) {
+      await asked.ticket.close("failed");
+      throw e;
+    }
+    if (seated.status !== 200) {
+      await asked.ticket.close("failed");
+      return relay(seated);
+    }
     const seat = readBody(seated.body) as { seat?: unknown } | null;
     // Fail closed: only an explicit "allocated" says this call took the seat.
     // A missing field (an older Console) keeps the seat on a refusal.
@@ -127,16 +148,24 @@ export async function POST(request: Request): Promise<Response> {
     // UNKNOWN: the gateway may have made the member, or a second press may
     // rely on this seat. So the seat stays, and only a clear 4xx refusal
     // gives it back.
-    const callDoor = async (): Promise<{ status: number; body: string }> => {
+    const callDoor = async (ticket: Ticket): Promise<{ status: number; body: string }> => {
       try {
-        return await addTenantMember(slug, email);
+        return await withTicket(ticket, (...door) => addTenantMember(slug, email, ...door));
       } catch (e) {
         if (e instanceof TenantDoorUnconfigured) throw e;
         return { status: 502, body: JSON.stringify({ detail: "the gateway did not answer" }) };
       }
     };
-    let tenant = await callDoor();
-    if (tenant.status >= 500) tenant = await callDoor();
+    let tenant = await callDoor(asked.ticket);
+    if (tenant.status >= 500) {
+      // 🔴 The first try can have made the member. So a retry whose TICKET is
+      // refused says nothing about the member, and the seat stays.
+      const again = await askTicket(ask, d);
+      if (again.ok) {
+        const second = await callDoor(again.ticket);
+        if (!refusedTicket(readBody(second.body))) tenant = second;
+      }
+    }
     const member = readBody(tenant.body);
     if (tenant.status >= 500) {
       return json(502, {
