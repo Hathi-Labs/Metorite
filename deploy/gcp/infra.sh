@@ -112,6 +112,9 @@ AROH_SIGNIN_LANDING="${AROH_SIGNIN_LANDING:-}"
 # The waiting card for a member with no free seat (task 6956): `on` renders
 # SEAT_WAITING_ORGS=*, for every org, because the landing covers the whole box.
 AROH_SEAT_WAITING="${AROH_SEAT_WAITING:-}"
+# The Usage pages of the operator console (USG-1, task 7034): on or off. `on`
+# renders OPERATOR_USAGE=1 for the Customer Console. Ishaan approves each flip.
+AROH_OPERATOR_USAGE="${AROH_OPERATOR_USAGE:-}"
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
 # renders into the env of the Customer Console, of the console app, or of both,
 # so a release keeps it. Unset is the behaviour of today: the staff secret.
@@ -181,6 +184,7 @@ case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must
 case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
+case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
 case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
 # Never the landing alone (signin_and_joining.md §4.8). A member with no free
 # seat would read "Ask your admin for an invite", which is the wrong cause.
@@ -400,6 +404,7 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
   # The waiting card (task 6956). Always written: `off` clears an old `on`.
   m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
+  m="$m,aroh-operator-usage=${AROH_OPERATOR_USAGE:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"

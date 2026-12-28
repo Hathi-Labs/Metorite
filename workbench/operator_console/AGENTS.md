@@ -157,6 +157,9 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   text tier and the Read images tier. They send a multipart body through
   `callConsoleForm`, and they never call the customer door. `src/lib/voiceTry.ts`
   holds the limits, and `voiceTry.test.ts` reads `main.py` to fence them.
+  `GET /admin/usage/people` joined them on 2026-12-28 (USG-1). It gives the
+  Usage tab of a customer, in counts only. `src/lib/peopleUse.ts` holds the rules.
+  `GET /admin/usage/status` says if the tab is there. Each other tab reads only that.
   ⛔ `GET`/`POST /orgs/apps` and `/apps/connection*` (CP-APP, task 1105) left
   this app on 2026-12-28 (OPC-1). The "Aroh" tab and the "Connect Aroh" page
   are gone. The Console keeps the routes and the tables.
