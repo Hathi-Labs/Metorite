@@ -18,7 +18,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from gateway.reach import interrupt_push, mail_push, outbox
-from gateway.routes.email.automation import mark_done, runner
+from gateway.routes.email.automation import learning, mark_done, runner
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -182,6 +182,32 @@ def test_r8_a_shared_mailbox_never_rings_its_connector(mail, monkeypatch) -> Non
     _force(mail, mail.p.org_b, ALICE, mid)
     _send(mail, mail.p.org_b, _utc(10, 10, 1))
     assert [(r.state, r.reason) for r in _rows(mail)] == [("skipped", "gone")]
+
+
+def test_r8_a_rule_that_tells_does_not_stop_the_learning(mail) -> None:
+    _rule_row(mail, "Newsletter", "LABEL", "News")
+    _rule_row(mail, "Tell me", "NOTIFY_ME", "push")
+    with mail.p.admin_engine.begin() as c:
+        ids = {r.name: str(r.id) for r in c.execute(text(
+            "SELECT id, name FROM email_rules WHERE account_id = CAST(:a AS uuid)"),
+            {"a": mail.account})}
+    for _ in range(learning._AUTO_LEARN_MIN_CONSISTENT):
+        mid = _message(mail)
+        with mail.p.admin_engine.begin() as c:
+            for name, rid in ids.items():
+                c.execute(text(
+                    "INSERT INTO email_executed_rules (account_id, rule_id, rule_name, message_id, "
+                    "from_address, status, organization_id) VALUES (CAST(:a AS uuid), "
+                    "CAST(:r AS uuid), :n, CAST(:m AS uuid), 'bank@x.test', 'APPLIED', "
+                    "CAST(:o AS uuid))"),
+                    {"a": mail.account, "r": rid, "n": name, "m": mid, "o": mail.p.org_b})
+
+    async def ask(name: str) -> bool:
+        async with tenant_session(mail.p.org_b) as db:
+            return await learning._sender_consistent_for_rule(
+                db, mail.account, "bank@x.test", ids[name])
+    assert _in_org(mail, mail.p.org_b, lambda: ask("Newsletter"))
+    assert not _in_org(mail, mail.p.org_b, lambda: ask("Tell me"))
 
 
 def test_r8_only_the_members_own_mailbox_offers_the_push(mail) -> None:

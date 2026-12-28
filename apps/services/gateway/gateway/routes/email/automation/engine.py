@@ -1606,10 +1606,29 @@ async def read_tells(db: Any, read: MatchRead) -> MatchRead | None:
         message_id=read.message_id, bound_blank=read.bound_blank, tells=True)
 
 
-async def ask_tells(read: MatchRead | None) -> list[dict[str, Any]]:
+#: The ``suppressed`` value of a rule that only tells, when the AI gave no
+#: answer about it and another rule already files the mail.
+UNANSWERED = "unanswered"
+
+
+async def ask_tells(read: MatchRead | None, *, filed: bool = False) -> list[dict[str, Any]]:
     """The ASK step of the :func:`tells_only` rules. It takes NO ``db``. With
-    only a literal condition, or with no such rule, it asks no model."""
-    return await ask_rule_match(read) if read is not None else []
+    only a literal condition, or with no such rule, it asks no model.
+
+    *filed* says that the mail has its place already. With no answer from the
+    model, a notification must not hold that work back. Then each asked rule
+    comes back suppressed, so History says why it did not ring. When nothing
+    files the mail, the outage passes up and a later run asks again."""
+    if read is None:
+        return []
+    try:
+        return await ask_rule_match(read)
+    except LLMUnavailable:
+        if not filed:
+            raise
+        return [*read.decided, *(
+            {"rule": rule, "reason": "", "suppressed": UNANSWERED}
+            for rule in read.ask_rules)]
 
 
 async def _match_email_to_rule(
@@ -1712,7 +1731,8 @@ async def classify_matches(
         return matches
     # ``has_tells`` True: this path did not keep the read of the match, so ask.
     tells = await ask_tells(await read_tells(db, MatchRead(
-        account_id=account_id, email=email, message_id=message_id, has_tells=True)))
+        account_id=account_id, email=email, message_id=message_id, has_tells=True)),
+        filed=bool(matches))
     resolved = await resolve_conversation_status_matches(
         db, account_id, message_row, matches, provider=provider, first=first)
     return [*(resolved or []), *tells]

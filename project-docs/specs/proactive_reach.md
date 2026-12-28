@@ -748,6 +748,8 @@ of org A is invisible in org B (R8). The same key records one request.
 - **A rule that only tells never competes.** A mailbox starts in the one-rule mode, where one rule wins each mail. A rule whose only action is `NOTIFY_ME` has its own match. So it rings beside the rule that files the mail, beside a learned sender and beside the status of a conversation. It teaches no sender, and the cold-email check still runs.
 - **A rule that tells and also files does compete.** The member who wants both adds two rules. A conversation that the member marked done stays silent.
 - **A run over past mail never asks these rules.**
+- **The AI never holds the filing back.** When the AI gives no answer about a "Notify me" rule, the other rule still files the mail. History then says that no notification went.
+- **Auto-run.** The chat saves no "Notify me" rule while the rules of the mailbox do not run on new mail.
 - **One push for each rule and mail.** The key is `mail:<message id>:<rule id>`.
 - **Its own count.** A member gets 30 mail pushes a day at most. They never use the budget of the agent questions, and the agent questions never use theirs.
 - **Quiet hours hold.** A mail that arrives in quiet hours sends nothing, and History says so.

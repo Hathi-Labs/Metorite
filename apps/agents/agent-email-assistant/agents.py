@@ -6251,6 +6251,9 @@ async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> st
     if "push" in wanted and got.get("own_mailbox") is False:
         return (f"{unchanged} This is a shared mailbox. A notification works only in a "
                 "mailbox of the user's own.")
+    if got.get("auto_run") is False:
+        return (f"{unchanged} The rules of this mailbox do not run on new mail yet. Tell the "
+                "user to turn on \"Run rules automatically on new mail\" first.")
     if "push" in wanted and got.get("push_device") is False:
         if got.get("push_available") is False:
             return f"{unchanged} Notifications are not on for this organization yet."

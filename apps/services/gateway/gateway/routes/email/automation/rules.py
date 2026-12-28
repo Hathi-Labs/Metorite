@@ -1177,7 +1177,8 @@ async def notify_channels(
     ``push_available`` and ``push_device`` are the web push. The Rules UI
     reads it to offer the action. It takes the member from the session only.
     With *account_id*, push is off for a mailbox that is not the member's own,
-    and ``own_mailbox`` says so."""
+    and ``own_mailbox`` says so. ``auto_run`` is False when the rules of the
+    member's own mailbox do not run on new mail, so no rule can ring."""
     from gateway.reach import mail_push
     from gateway.reach import requests as reach_requests
 
@@ -1185,7 +1186,12 @@ async def notify_channels(
     available, linked = await reach_requests.reach_status(org, user.email)
     push_available, push_device = await mail_push.status(org, user.email)
     own = account_id is None or await mail_push.own_mailbox(org, user.email, account_id)
+    auto_run = True
+    if account_id is not None and own:
+        async with _tenant_session() as db:
+            auto_run = await auto_run_on(db, account_id)
     return {"available": available, "linked": linked, "own_mailbox": own,
+            "auto_run": auto_run,
             "push_available": push_available and own, "push_device": push_device and own}
 
 
