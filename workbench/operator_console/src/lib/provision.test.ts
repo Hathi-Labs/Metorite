@@ -282,3 +282,19 @@ describe("the two surfaces stay behind the flag", () => {
     );
   });
 });
+
+describe("the seat field of the New customer form (SGN-6)", () => {
+  it("starts at 5, and the create sends that number", () => {
+    // `signin_and_joining.md` §3.4. The form SENDS the field, so the Console
+    // default never applies to it. The number of the Console is read from its
+    // source, so an operator and a founder start with the same count.
+    const main = readFileSync(
+      join(SRC, "..", "..", "..", "apps", "services", "customer_console", "customer_console", "main.py"),
+      "utf8",
+    );
+    const door = main.match(/^    core_seats: int = Field\(default=(\d+), ge=1\)/m)?.[1];
+    expect(door).toBe("5");
+    expect(COMPONENT).toContain(`const [coreSeats, setCoreSeats] = useState("${door}");`);
+    expect(COMPONENT).toContain("core_seats: Number(coreSeats),");
+  });
+});
