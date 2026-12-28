@@ -1,0 +1,923 @@
+"""Which staff person sees which customer — OPC-ID-9b, task 7018.
+
+Spec: ``project-docs/specs/operator_signin_and_record.md`` §11.4. Decision D277.
+
+R8: each rule runs on a real Postgres, in a database that this module makes and
+drops. Each ``customer`` row of ``operator_roles.MATRIX`` has a probe here, with
+a VALID body, so that a 400 or a 422 does not hide the 404.
+
+⚠️ Do not read the source here. ``test_operator_scope_matrix.py`` does that, and
+it runs with no database.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import time
+import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+pytest.importorskip("fastapi")
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._customer_console_ladder import apply_ladder, ladder
+
+_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
+
+pytestmark = pytest.mark.skipif(
+    not _URL,
+    reason=(
+        "CUSTOMER_CONSOLE_DATABASE_URL unset — R8 requires a REAL Postgres. "
+        "A skip here is not a pass; CI must set it."
+    ),
+)
+
+FLAG = "OPERATOR_CUSTOMER_SCOPE"
+SUPER = "OPERATOR_SUPER_ADMIN"
+SHARED = "test-operator-token"
+KEY = {"Authorization": f"Bearer {SHARED}"}
+HANG_S = 20.0
+
+
+@pytest.fixture(scope="module")
+def _scratch_db():
+    from customer_console.db import get_engine
+
+    name = f"cc_scope_{uuid.uuid4().hex[:12]}"
+    server = create_engine(_URL, future=True, isolation_level="AUTOCOMMIT")
+    with server.connect() as c:
+        c.execute(text(f'CREATE DATABASE "{name}"'))
+    scratch = _URL.rsplit("/", 1)[0] + "/" + name
+    eng = create_engine(scratch, future=True)
+    with eng.begin() as conn:
+        apply_ladder(conn)
+    eng.dispose()
+
+    os.environ["CUSTOMER_CONSOLE_DATABASE_URL"] = scratch
+    get_engine.cache_clear()
+    try:
+        yield scratch
+    finally:
+        get_engine().dispose()
+        os.environ["CUSTOMER_CONSOLE_DATABASE_URL"] = _URL
+        get_engine.cache_clear()
+        with server.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        server.dispose()
+
+
+@pytest.fixture
+def eng(_scratch_db):
+    e = create_engine(_scratch_db, future=True)
+    with e.begin() as conn:
+        for table in ("control_audit", "operator_customer", "operator_session", "operator_elevation"):
+            conn.execute(text(f"DELETE FROM {table}"))
+        conn.execute(text("UPDATE operator SET added_by = NULL"))
+        conn.execute(text("DELETE FROM operator"))
+    yield e
+    e.dispose()
+
+
+@pytest.fixture
+def client(monkeypatch, eng):
+    from customer_console import key_check
+
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", SHARED)
+    monkeypatch.setenv("CUSTOMER_CONSOLE_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("OPERATOR_USAGE", "1")
+    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.delenv(SUPER, raising=False)
+    monkeypatch.delenv("OPERATOR_ELEVATION_REQUIRED", raising=False)
+    # No probe reaches a vendor.
+    monkeypatch.setattr(key_check, "check", lambda *_a, **_k: key_check.KeyResult(
+        ok=False, status=401, said="no", live=None))
+    from customer_console.main import app
+
+    return TestClient(app)
+
+
+@pytest.fixture
+def enforce(monkeypatch, client):
+    monkeypatch.setenv(FLAG, "enforce")
+
+
+class Person:
+    def __init__(self, op_id: str, email: str, token: str) -> None:
+        self.id, self.email = op_id, email
+        self.auth = {"Authorization": f"Bearer {token}"}
+
+
+class Org:
+    def __init__(self, org_id: str, slug: str) -> None:
+        self.id, self.slug = org_id, slug
+
+
+@pytest.fixture
+def org(eng) -> Callable[..., Org]:
+    def make(status: str = "active") -> Org:
+        slug = f"co-{uuid.uuid4().hex[:10]}"
+        with eng.begin() as conn:
+            org_id = conn.execute(
+                text("INSERT INTO organization (slug, name, status) VALUES (:s, :n, :t) RETURNING id"),
+                {"s": slug, "n": f"Name {slug}", "t": status}).scalar_one()
+        return Org(str(org_id), slug)
+    return make
+
+
+@pytest.fixture
+def person(eng) -> Callable[..., Person]:
+    from customer_console import operator_sessions, store
+
+    def make(role: str = "admin", *customers: Org, assigned: bool | None = None,
+             status: str = "active", named: bool = False) -> Person:
+        """With a customer, or with ``assigned``, the scope is ``assigned``."""
+        email = f"p{uuid.uuid4().hex[:10]}@staff.example"
+        now = datetime.now(UTC)
+        issued = operator_sessions.issue(now=now)
+        limited = bool(customers) if assigned is None else assigned
+        with eng.begin() as conn:
+            op_id = str(conn.execute(
+                text("INSERT INTO operator (email, role, status, directory_subject, customer_scope, "
+                     "named_usage) VALUES (:e, :r, :s, 'sub', :c, :n) RETURNING id"),
+                {"e": email, "r": role, "s": status, "n": named,
+                 "c": "assigned" if limited else "all"}).scalar_one())
+            for one in customers:
+                conn.execute(text("INSERT INTO operator_customer (operator_id, organization_id) "
+                                  "VALUES (:o, :c)"), {"o": op_id, "c": one.id})
+            store.operator_session_insert(
+                conn, operator_id=op_id, prefix=issued.prefix, key_hash=issued.key_hash,
+                expires_at=now + timedelta(hours=1))
+        return Person(op_id, email, issued.token)
+
+    return make
+
+
+def _auth(who) -> dict[str, str]:
+    return who.auth if isinstance(who, Person) else who
+
+
+def _rows(eng, action: str) -> list[dict]:
+    with eng.begin() as conn:
+        return [dict(r._mapping) for r in conn.execute(
+            text("SELECT actor, detail, target_id FROM control_audit WHERE action = :a "
+                 "ORDER BY created_at, id"), {"a": action})]
+
+
+def _holds(eng, who: Person) -> tuple[str, set[str]]:
+    with eng.begin() as conn:
+        scope = conn.execute(text("SELECT customer_scope FROM operator WHERE id = CAST(:i AS UUID)"),
+                             {"i": who.id}).scalar_one()
+        links = conn.execute(text("SELECT organization_id FROM operator_customer "
+                                  "WHERE operator_id = CAST(:i AS UUID)"), {"i": who.id}).scalars()
+        return scope, {str(x) for x in links}
+
+
+# ── Migration 049 ──────────────────────────────────────────────────────────
+
+
+def test_the_migration_replays_and_the_old_code_runs_on_it(eng, person, org):
+    a = org()
+    limited = person("viewer", a, named=True)
+    [path] = [p for p in ladder() if "_operator_customer_scope" in p]
+    sql = pathlib.Path(path).read_text(encoding="utf-8")
+    with eng.begin() as conn:
+        for _ in range(2):
+            conn.exec_driver_sql(sql)
+        # The INSERT of the release before this one names no new column.
+        row = conn.execute(text("INSERT INTO operator (email, role, added_by) VALUES "
+                                "('old@staff.example', 'viewer', NULL) "
+                                "RETURNING customer_scope, named_usage")).one()
+    assert tuple(row) == ("all", False)
+    assert _holds(eng, limited) == ("assigned", {a.id})
+    with pytest.raises(IntegrityError), eng.begin() as conn:
+        conn.execute(text("UPDATE operator SET customer_scope = 'some'"))
+
+
+# ── Each route that names a customer ───────────────────────────────────────
+
+_WHO = "person@customer.example"
+
+
+def _q(**more):
+    return lambda s: {"params": {"org_slug": s, **more}}
+
+
+def _b(**body):
+    return lambda s: {"json": {"org_slug": s, **body}}
+
+
+#: ⚠️ One probe for each row of the class ``customer``. A row with no probe fails
+#: ``test_each_customer_row_has_a_probe``. Each body is valid for a real customer.
+PROBES: dict[tuple[str, str], Callable[[str], dict]] = {
+    ("GET", "/billing/summary"): _q(),
+    ("GET", "/credits/balance"): _q(),
+    ("GET", "/credits/ledger"): _q(),
+    ("GET", "/keys"): _q(),
+    ("GET", "/activity"): _q(),
+    ("GET", "/admin/usage/daily"): _q(),
+    ("GET", "/admin/usage/breakdown"): _q(),
+    ("GET", "/admin/usage/people"): _q(),
+    ("GET", "/orgs/apps"): _q(),
+    ("GET", "/orgs/scope"): _q(),
+    ("POST", "/registry/seats/overview"): _b(),
+    ("POST", "/registry/resolve"): _b(email=_WHO),
+    ("POST", "/registry/seats"): _b(member_email=_WHO, plan_slug="projects"),
+    ("POST", "/registry/seats/release"): _b(member_email=_WHO, plan_slug="projects"),
+    ("POST", "/registry/seats/tier"): _b(member_email=_WHO, seat_tier="pro"),
+    ("POST", "/registry/seats/tier/cancel"): _b(member_email=_WHO),
+    ("POST", "/registry/members"): _b(email=_WHO, member_email=_WHO),
+    ("POST", "/registry/members/remove"): _b(member_email=_WHO),
+    ("POST", "/registry/members/make-owner"): _b(member_email=_WHO),
+    ("POST", "/registry/orgs/rename"): _b(name="A new name"),
+    ("POST", "/billing/subscriptions/activate"): _b(plan_slug="core", seats=1),
+    ("POST", "/billing/seats"): _b(email=_WHO, plan_slug="core"),
+    ("POST", "/billing/seats/release"): _b(email=_WHO, plan_slug="core"),
+    ("POST", "/billing/seats/count"): _b(seats=5, reason="a probe of the scope"),
+    ("POST", "/orgs/apps"): _b(app="aroh", enabled=False, seats=0, reason="a probe of the scope"),
+    ("POST", "/orgs/forms/takedown"): _b(form_id="f1", reason="a probe", step="asked"),
+    ("POST", "/orgs/lifecycle"): _b(target="suspended", reason="a probe"),
+    ("POST", "/orgs/purge"): lambda s: {"json": {"org_slug": s, "confirm": s}},
+    ("POST", "/credits/grant"): _b(credits="5", reason="manual", ref="probe"),
+    ("POST", "/keys"): _b(label="probe"),
+    ("POST", "/keys/revoke"): _b(prefix="cc_live_" + "0" * 12),
+    ("POST", "/discounts"): _b(label="probe", kind="percent", percent_bp=100),
+    ("POST", "/providers/credentials"): _b(provider="openai", secret="made-up-" + "x" * 24),
+    ("POST", "/providers/credentials/revoke"): _b(provider="openai"),
+    ("POST", "/catalog/providers/{provider_id}/connect"): _b(secret="made-up-" + "x" * 24),
+}
+_IDS = [f"{m} {p}" for m, p in PROBES]
+
+
+def _probe(client, who, key: tuple[str, str], slug: str | None):
+    kwargs = PROBES[key](slug or "")
+    if slug is None:
+        for part in kwargs.values():
+            part.pop("org_slug")
+    return client.request(key[0], key[1].replace("{provider_id}", "openai"), headers=_auth(who), **kwargs)
+
+
+def _said(response, slug: str) -> tuple[int, str]:
+    return response.status_code, response.text.replace(slug, "<slug>")
+
+
+def _tables(eng) -> dict[str, int]:
+    """The size of each table that a probe can write, but not the refusal record."""
+    with eng.begin() as conn:
+        names = conn.execute(text(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' "
+            "AND table_type = 'BASE TABLE' AND table_name <> 'operator_session'")).scalars().all()
+        out = {n: conn.execute(text(f'SELECT count(*) FROM "{n}"')).scalar_one() for n in names}
+        out["control_audit"] = conn.execute(text(
+            "SELECT count(*) FROM control_audit WHERE action <> 'refused'")).scalar_one()
+        return out
+
+
+def test_each_customer_row_has_a_probe():
+    from customer_console.operator_roles import MATRIX
+
+    assert set(PROBES) == {k for k, r in MATRIX.items() if r.scope == "customer"}
+
+
+@pytest.mark.parametrize("key", PROBES, ids=_IDS)
+def test_a_customer_outside_answers_as_an_unknown_one(client, eng, person, org, enforce, key):
+    mine, other, nobody = org(), org(), f"co-{uuid.uuid4().hex[:10]}"
+    who = person("admin", mine)
+    before = _tables(eng)
+    outside, unknown = _probe(client, who, key, other.slug), _probe(client, who, key, nobody)
+    assert _said(outside, other.slug) == _said(unknown, nobody)
+    assert outside.status_code == (200 if key == ("GET", "/activity") else 404), outside.text
+    assert _tables(eng) == before, "a refused act wrote a row"
+    # The own customer is found, so the 404 above is the scope and not a bad probe.
+    # A 404 for a member who is not there is an answer of that customer.
+    inside, wide = _probe(client, who, key, mine.slug), _probe(client, person("admin"), key, org().slug)
+    assert inside.status_code == wide.status_code not in {403, 422, 500}, inside.text
+    assert "no organization" not in inside.text + wide.text
+
+
+@pytest.mark.parametrize("mode", ["", "off", "report"])
+def test_with_no_enforce_no_answer_changes(client, person, org, monkeypatch, mode):
+    monkeypatch.setenv(FLAG, mode)
+    who, wide = person("admin", org()), person("admin")
+    for key in PROBES:
+        limited, free = _probe(client, who, key, org().slug), _probe(client, wide, key, org().slug)
+        assert limited.status_code == free.status_code not in {403, 422, 500}, (key, limited.text)
+        assert "no organization" not in limited.text, key
+
+
+@pytest.mark.parametrize("key", PROBES, ids=_IDS)
+def test_a_missing_customer_is_no_act_for_all_customers(client, eng, person, org, enforce, key):
+    who = person("admin", org())
+    before = _tables(eng)
+    r = _probe(client, who, key, None)
+    if key == ("GET", "/orgs/scope"):  # the own scope, and no word of another customer
+        assert r.status_code == 200
+        return
+    assert r.status_code in {400, 403, 422}, r.text
+    assert _tables(eng) == before
+
+
+OPTIONAL = [("GET", "/admin/usage/daily"), ("GET", "/activity"), ("POST", "/discounts"),
+            ("POST", "/providers/credentials"), ("POST", "/providers/credentials/revoke"),
+            ("POST", "/catalog/providers/{provider_id}/connect")]
+
+
+@pytest.mark.parametrize("key", OPTIONAL, ids=[f"{m} {p}" for m, p in OPTIONAL])
+def test_an_optional_customer_that_is_missing_or_blank_is_403(client, person, org, enforce, key):
+    who = person("admin", org())
+    blank = {"", None} if key[1] != "/catalog/providers/{provider_id}/connect" else {None}
+    for slug in blank:
+        assert _probe(client, who, key, slug).status_code == 403
+    assert _probe(client, person("admin"), key, None).status_code not in {403, 404}
+
+
+def test_activity_of_a_customer_outside_shows_no_row(client, eng, person, org, enforce):
+    mine, other = org(), org()
+    wide, who = person("admin"), person("viewer", mine)
+    for one in (mine, other):
+        assert client.post("/registry/orgs/rename", headers=wide.auth,
+                           json={"org_slug": one.slug, "name": "X"}).status_code == 200
+    read = lambda p, s: client.get("/activity", headers=p.auth, params={"org_slug": s}).json()  # noqa: E731
+    assert len(read(wide, other.slug)["activity"]) == 1
+    assert len(read(who, mine.slug)["activity"]) == 1
+    assert read(who, other.slug) == {"activity": [], "next_cursor": None, "breakglass_uses_7d": None}
+
+
+def test_a_scope_change_is_live_at_once(client, eng, person, org, enforce):
+    a = org()
+    who = person("viewer", a)
+    go = lambda: client.get("/keys", headers=who.auth, params={"org_slug": a.slug}).status_code  # noqa: E731
+    assert go() == 200
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM operator_customer"))
+    assert go() == 404
+
+
+def test_the_shared_key_and_a_person_with_all_meet_no_scope(client, person, org, enforce):
+    a = org()
+    for who in (KEY, person("viewer")):
+        assert client.get("/keys", headers=_auth(who), params={"org_slug": a.slug}).status_code == 200
+        assert client.get("/orgs", headers=_auth(who)).status_code == 200
+
+
+def test_no_staff_identity_is_a_fault_and_never_an_answer(eng, org):
+    from customer_console import main
+
+    a = org()
+    with eng.begin() as conn:
+        for call in (main._org_id, main._find_org):
+            with pytest.raises(RuntimeError):
+                call(conn, a.slug, None)
+        for slug in (a.slug, None):
+            with pytest.raises(RuntimeError):
+                main._optional_org_id(conn, slug, None, "x")
+        with pytest.raises(RuntimeError):
+            main._require_all_customers(conn, None, "x")
+
+
+# ── The other classes ──────────────────────────────────────────────────────
+
+
+def _limited_rows() -> list[tuple[str, str]]:
+    from customer_console.operator_roles import MATRIX
+
+    return [k for k, r in MATRIX.items() if r.scope in {"list", "total", "global"}]
+
+
+def _bare(client, who, key):
+    path = key[1].replace("{provider_id}", "openai").replace("{operator_id}", str(uuid.uuid4()))
+    return client.request(key[0], path, headers=_auth(who), **({} if key[0] == "GET" else {"json": {}}))
+
+
+def test_each_list_total_and_global_row_is_403_for_an_assigned_person(client, eng, person, org, enforce):
+    """No body, so a route that read its body first would say 422."""
+    who = person("admin", org())
+    before = _tables(eng)
+    box = {("POST", "/registry/orgs"), ("POST", "/registry/providers/health")}
+    provision = ("POST", "/orgs/provision")
+    for key in _limited_rows():
+        if key == provision:
+            continue
+        r = _bare(client, who, key)
+        assert r.status_code == (400 if key in box else 403), (key, r.text)
+    assert _tables(eng) == before
+
+
+def test_an_assigned_person_makes_no_customer(client, eng, person, org, enforce):
+    who, theirs = person("editor", org()), org()
+    before = _tables(eng)
+    body = {"name": "New", "owner_email": _WHO, "deployment_label": "no-such-box"}
+    said = [client.post("/orgs/provision", headers=who.auth, json={**body, "slug": s})
+            for s in (theirs.slug, f"co-{uuid.uuid4().hex[:8]}")]
+    # The same answer for a taken slug, a free slug and an unknown box.
+    assert {(r.status_code, r.text) for r in said} == {(403, '{"detail":"Forbidden"}')}
+    assert _tables(eng) == before
+    wide = client.post("/orgs/provision", headers=person("editor").auth, json={**body, "slug": "co-x"})
+    assert wide.status_code == 404
+
+
+def test_the_open_rows_answer_an_assigned_person(client, person, org, enforce):
+    who = person("admin", org())
+    for path in ("/operators/session", "/operators/elevate", "/admin/usage/status", "/catalog/providers"):
+        assert client.get(path, headers=who.auth).status_code == 200, path
+    # ⚠️ `/billing/catalog` answers 401 to EACH staff session, with no scope too:
+    # `auth.customer_or_operator` reads a session token as the key of a customer.
+    said = [client.get("/billing/catalog", headers=p.auth).status_code for p in (who, person("admin"))]
+    assert said[0] == said[1] != 403
+
+
+def test_the_rank_still_comes_first(client, person, org, enforce):
+    who, theirs = person("viewer", org()), org()
+    assert _probe(client, who, ("POST", "/credits/grant"), theirs.slug).status_code == 403
+
+
+@pytest.mark.parametrize(("mode", "status"), [
+    ("", 200), ("off", 200), ("0", 200), ("report", 200), (" Report ", 200),
+    # A word that nobody knows keeps the customers closed.
+    ("enforce", 403), (" ENFORCE ", 403), ("on", 403), ("enforced", 403)])
+def test_the_modes(client, person, org, monkeypatch, mode, status):
+    monkeypatch.setenv(FLAG, mode)
+    assert client.get("/orgs", headers=person("viewer", org()).auth).status_code == status
+    assert client.get("/orgs", headers=person("viewer").auth).status_code == 200
+
+
+def test_report_logs_ids_only(client, person, org, monkeypatch, caplog):
+    mine, other = org(), org()
+    who = person("admin", mine)
+    monkeypatch.setenv(FLAG, "report")
+    with caplog.at_level(logging.WARNING, logger="platform.operators"):
+        _probe(client, who, ("GET", "/keys"), mine.slug)
+        client.get("/keys", headers=person("viewer").auth, params={"org_slug": other.slug})
+        assert [m for m in caplog.messages if "operator.scope" in m] == []
+        _probe(client, who, ("GET", "/keys"), other.slug)
+        _probe(client, who, ("POST", "/discounts"), None)
+        client.get("/orgs", headers=who.auth)
+    said = [m for m in caplog.messages if "operator.scope" in m]
+    assert len(said) == 3 and all(who.id in m and "would_refuse" in m for m in said)
+    assert other.id in said[0] and "GET /orgs" in said[2]
+    assert not [m for m in said if other.slug in m or who.email in m]
+
+
+# ── GET /orgs/scope ────────────────────────────────────────────────────────
+
+
+def test_the_scope_read_gives_the_own_scope_and_the_own_customers(client, person, org, enforce):
+    a, b, other = org(), org(), org()
+    who, second = person("viewer", a, b), person("viewer", other)
+    body = client.get("/orgs/scope", headers=who.auth).json()
+    assert body["scope"] == "assigned" and body["enforced"] is True
+    assert sorted(c["slug"] for c in body["customers"]) == sorted([a.slug, b.slug])
+    assert set(body["customers"][0]) == {"slug", "name"}
+    assert other.slug not in json.dumps(body) and second.email not in json.dumps(body)
+    assert client.get("/orgs/scope", headers=person("viewer", assigned=True).auth).json()["customers"] == []
+    for wide in (KEY, person("viewer")):
+        said = client.get("/orgs/scope", headers=_auth(wide)).json()
+        assert said == {"scope": "all", "customers": None, "enforced": True}
+
+
+def test_the_scope_read_answers_for_one_customer(client, person, org, enforce, monkeypatch):
+    a, other = org(), org()
+    who = person("viewer", a)
+    ask = lambda s: client.get("/orgs/scope", headers=who.auth, params={"org_slug": s}).status_code  # noqa: E731
+    assert (ask(a.slug), ask(other.slug), ask("nobody")) == (200, 404, 404)
+    monkeypatch.setenv(FLAG, "report")
+    assert (ask(other.slug), ask("nobody")) == (200, 404)
+
+
+# ── Who gives customers ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def give(client):
+    def go(who, target, scope: str, *orgs: Org | str, **more):
+        return client.patch(
+            f"/operators/{target.id}/scope", headers=_auth(who),
+            json={"customer_scope": scope, "org_slugs": [getattr(o, "slug", o) for o in orgs], **more})
+    return go
+
+
+@pytest.fixture
+def named(client):
+    return lambda who, target, allowed, **more: client.patch(
+        f"/operators/{target.id}/named-usage", headers=_auth(who), json={"named_usage": allowed, **more})
+
+
+@pytest.fixture
+def on(monkeypatch, client):
+    monkeypatch.setenv(SUPER, "1")
+
+
+def test_a_super_admin_gives_and_takes_customers_with_a_record(client, eng, person, org, give, on):
+    top, who, a, b = person("super_admin"), person("viewer"), org(), org()
+    r = give(top, who, "assigned", b, a, a, reason="Handles both")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"id": who.id, "customer_scope": "assigned", "customers": sorted([a.slug, b.slug])}
+    assert _holds(eng, who) == ("assigned", {a.id, b.id})
+    assert give(top, who, "assigned", a).status_code == 200
+    assert _holds(eng, who) == ("assigned", {a.id})
+    assert give(top, who, "all").status_code == 200
+    assert _holds(eng, who) == ("all", set())
+    said = [r["detail"] for r in _rows(eng, "operator.scope")]
+    assert said[0]["old"] == {"customer_scope": "all", "customers": []}
+    assert said[0]["new"] == {"customer_scope": "assigned", "customers": sorted([a.id, b.id])}
+    assert (said[0]["reason"], said[0]["email"]) == ("Handles both", who.email)
+    assert said[1]["old"] == {"customers": sorted([a.id, b.id])} and said[1]["new"] == {"customers": [a.id]}
+    assert said[2]["old"] == {"customer_scope": "assigned", "customers": [a.id]}
+    # The record outlives a purge, so it never holds the name of a customer.
+    assert a.slug not in json.dumps(said) and b.slug not in json.dumps(said)
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM operator WHERE id = CAST(:i AS UUID)"
+                                 " AND updated_at > created_at"), {"i": who.id}).scalar_one() == 1
+
+
+def test_only_an_active_super_admin_with_the_flag_on_writes_a_scope(
+        client, eng, person, org, give, monkeypatch):
+    a, who = org(), person("viewer")
+    top, admin = person("super_admin"), person("admin")
+    for value, writers in (("", (top, admin, KEY)), ("1", (admin, KEY))):
+        monkeypatch.setenv(SUPER, value)
+        for writer in writers:
+            assert give(writer, who, "assigned", a).status_code == 403
+            # The refusal tells nothing about the person or the customer.
+            assert give(writer, Person(str(uuid.uuid4()), "", ""), "assigned", "nobody").status_code == 403
+    assert _holds(eng, who) == ("all", set()) and _rows(eng, "operator.scope") == []
+
+
+def test_with_no_super_admin_yet_an_admin_writes_no_scope(client, eng, person, org, give, on):
+    who = person("viewer")
+    assert give(person("admin"), who, "assigned", org()).status_code == 403
+    assert _holds(eng, who) == ("all", set())
+
+
+def test_the_refusals_of_a_scope_write(client, eng, person, org, give, on):
+    top, second, who, a = person("super_admin"), person("super_admin"), person("viewer", org()), org()
+    held = _holds(eng, who)
+    assert give(top, top, "all").status_code == 409
+    assert give(top, second, "assigned", a).status_code == 409
+    assert give(top, second, "all").status_code == 200
+    assert give(top, who, "some").status_code == 422
+    assert give(top, who, "all", a).status_code == 400
+    assert give(top, Person(str(uuid.uuid4()), "", ""), "all").status_code == 404
+    # One unknown customer in the list stops the whole write.
+    r = give(top, who, "assigned", a, "nobody")
+    assert r.status_code == 404 and "nobody" in r.json()["detail"]
+    assert _holds(eng, who) == held
+    assert len(_rows(eng, "operator.scope")) == 1
+
+
+def test_an_assigned_person_never_becomes_a_super_admin(client, eng, person, org, give, on):
+    top, who = person("super_admin"), person("admin", org())
+    go = lambda p, by: client.patch(f"/operators/{p.id}", headers=by.auth, json={"role": "super_admin"})  # noqa: E731
+    r = go(who, top)
+    assert r.status_code == 409 and "customers" in r.json()["detail"]
+    assert client.patch(f"/operators/{who.id}", headers=top.auth, json={"role": "editor"}).status_code == 200
+    assert give(top, who, "all").status_code == 200
+    assert go(who, top).status_code == 200
+
+
+def test_the_first_super_admin_is_no_assigned_person(client, eng, person, org, on):
+    giver, who = person("admin"), person("admin", org())
+    r = client.patch(f"/operators/{who.id}", headers=giver.auth, json={"role": "super_admin"})
+    assert r.status_code == 409
+    assert _rows(eng, "operator.first_super_admin") == []
+
+
+# ── Named use ──────────────────────────────────────────────────────────────
+
+
+def test_the_named_use_right_and_its_record(client, eng, person, named, on):
+    top, who = person("super_admin"), person("viewer")
+    assert named(top, who, True, reason="Support lead").json() == {"id": who.id, "named_usage": True}
+    assert named(top, who, True).status_code == 200
+    assert named(top, who, False).status_code == 200
+    said = [r["detail"] for r in _rows(eng, "operator.named_usage")]
+    assert (said[0]["old"], said[0]["new"], said[0]["reason"]) == (
+        {"named_usage": False}, {"named_usage": True}, "Support lead")
+    assert said[1]["changed"] is False
+    assert (said[2]["old"], said[2]["new"]) == ({"named_usage": True}, {"named_usage": False})
+
+
+def test_who_gives_the_named_use_right(client, eng, person, named, monkeypatch):
+    admin, who = person("admin"), person("viewer")
+    assert named(admin, who, True).status_code == 200  # an admin administers the staff
+    assert named(admin, admin, True).status_code == 409
+    assert named(person("editor"), who, True).status_code == 403
+    assert named(KEY, who, False).status_code == 403  # never the shared key, with the flag off too
+    assert named(admin, Person(str(uuid.uuid4()), "", ""), True).status_code == 404
+    top = person("super_admin")
+    assert named(admin, top, True).status_code == 403
+    monkeypatch.setenv(SUPER, "1")
+    for writer in (admin, KEY):
+        assert named(writer, who, False).status_code == 403
+    assert len(_rows(eng, "operator.named_usage")) == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "enforce"])
+def test_who_may_read_named_use(client, eng, person, org, monkeypatch, mode):
+    from customer_console import main
+    from customer_console.auth import SHARED_TOKEN_ACTOR, StaffIdentity
+    from fastapi import HTTPException
+
+    monkeypatch.setenv(FLAG, mode)
+    a, other = org(), org()
+
+    def may(who, one: Org) -> bool:
+        staff = (StaffIdentity(actor=SHARED_TOKEN_ACTOR) if who is KEY else
+                 StaffIdentity(actor=who.email, operator_id=who.id, role="admin", session_id="s"))
+        with eng.begin() as conn:
+            try:
+                main._require_named_usage(conn, staff, one.id)
+            except HTTPException as exc:
+                assert exc.status_code == 403
+                return False
+        return True
+
+    assert may(person("admin"), a) and may(person("super_admin"), a)
+    assert may(person("viewer", named=True), a) and not may(person("viewer"), a)
+    # The role comes from the row and not from the identity, which says admin here.
+    assert not may(person("editor"), a)
+    assert may(person("admin", a), a) and not may(person("admin", a), other)
+    assert may(person("viewer", a, named=True), a) and not may(person("viewer", a, named=True), other)
+    assert not may(person("admin", status="suspended"), a)
+    assert not may(KEY, a)
+
+
+# ── Two writes at the same time ────────────────────────────────────────────
+
+
+def _waits(eng, done: Callable[[], bool], what: str, kind: str = "%") -> None:
+    """Return when one backend of this database waits for a lock of another."""
+    deadline = time.monotonic() + HANG_S
+    while True:
+        with eng.connect() as conn:
+            if conn.execute(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock' AND query ILIKE :k"), {"k": kind}).scalar_one():
+                return
+        assert time.monotonic() < deadline and not done(), what
+        time.sleep(0.05)
+
+
+def test_a_promotion_and_an_assignment_at_once_never_both_pass(client, eng, person, org, give, on):
+    from customer_console import store
+
+    a, b, who, one = person("super_admin"), person("super_admin"), person("admin"), org()
+    with ThreadPoolExecutor(2) as pool:
+        with eng.begin() as conn:
+            store.lock_staff_list(conn)
+            runs = [pool.submit(give, a, who, "assigned", one),
+                    pool.submit(client.patch, f"/operators/{who.id}", headers=b.auth,
+                                json={"role": "super_admin"})]
+            _waits(eng, lambda: False, "no write waited for the lock of the staff list")
+        answers = [r.result(timeout=HANG_S).status_code for r in runs]
+    assert sorted(answers) == [200, 409]
+
+
+@pytest.fixture
+def purge(client, person):
+    wide = person("admin")
+    return lambda one: client.post("/orgs/purge", headers=wide.auth,
+                                   json={"org_slug": one.slug, "confirm": one.slug, "reason": "a test"})
+
+
+def test_a_purge_that_comes_first_makes_the_assignment_wait_and_then_404(
+        client, eng, person, org, give, purge, on):
+    """Without the lock of the purge this is a deadlock. The purge deletes the link
+    first, the write holds the customer and waits for that link, and the purge then
+    waits for the customer to change its slug."""
+    top, gone, other = person("super_admin"), org("deleted"), org()
+    who = person("viewer", gone)
+    with eng.begin() as conn:
+        conn.execute(text("INSERT INTO control_audit (organization_id, actor, action, detail) "
+                          "VALUES (:o, 'm@customer.example', 'member.add', '{}')"), {"o": gone.id})
+    with ThreadPoolExecutor(2) as pool:
+        with eng.begin() as hold:
+            # The purge deletes the links, and then it waits here.
+            hold.execute(text("SELECT id FROM control_audit WHERE organization_id = :o FOR UPDATE"),
+                         {"o": gone.id})
+            first = pool.submit(purge, gone)
+            _waits(eng, first.done, "the purge never reached the record", "%control_audit%")
+            second = pool.submit(give, top, who, "assigned", gone, other)
+            deadline = time.monotonic() + HANG_S
+            while True:
+                with eng.connect() as conn:
+                    if conn.execute(text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                            "AND wait_event_type = 'Lock'")).scalar_one() >= 2:
+                        break
+                assert time.monotonic() < deadline and not second.done(), "the assignment never waited"
+                time.sleep(0.05)
+        purged, given = first.result(timeout=HANG_S), second.result(timeout=HANG_S)
+    assert (purged.status_code, given.status_code) == (200, 404), (purged.text, given.text)
+    assert purged.json()["deleted"]["operator_customer"] == 1
+    assert _holds(eng, who) == ("assigned", set())
+
+
+@pytest.fixture
+def filled(eng, org) -> Callable[..., Org]:
+    """A customer that has one row in each table whose rows a door locks."""
+    def make(status: str = "deleted") -> Org:
+        one = org(status)
+        with eng.begin() as conn:
+            conn.execute(text("INSERT INTO llm_api_key (organization_id, prefix, key_hash) "
+                              "VALUES (:o, :p, 'x')"), {"o": one.id, "p": f"cc_live_{one.id[-12:]}"})
+            conn.execute(text("INSERT INTO provider_credential (organization_id, provider, secret_enc) "
+                              "VALUES (:o, 'openai', 'x')"), {"o": one.id})
+            who = conn.execute(text("INSERT INTO user_identity (email) VALUES (:e) "
+                                    "ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id"),
+                               {"e": _WHO}).scalar_one()
+            conn.execute(text("INSERT INTO org_membership (organization_id, user_identity_id, role, status) "
+                              "VALUES (:o, :w, 'member', 'active')"), {"o": one.id, "w": who})
+            conn.execute(text("INSERT INTO seat_grant (organization_id, plan_slug, quantity_purchased, reason) "
+                              "VALUES (:o, 'max', 5, 'test'), (:o, 'core', 5, 'test')"), {"o": one.id})
+            conn.execute(text("INSERT INTO seat_assignment (organization_id, user_identity_id, plan_slug) "
+                              "VALUES (:o, :w, 'max')"), {"o": one.id, "w": who})
+            conn.execute(text("INSERT INTO seat_tier_change (organization_id, user_identity_id, from_tier, "
+                              "to_tier, effective_at) VALUES (:o, :w, 'max', 'core', now() + interval '9 days')"),
+                         {"o": one.id, "w": who})
+        return one
+    return make
+
+
+WRITES = [k for k in PROBES if k[0] == "POST" and k != ("POST", "/orgs/purge")]
+
+
+def _filled_probe(client, who, key, one: Org):
+    """The probe, aimed at the rows of ``filled``. So the door locks one of them."""
+    kwargs = PROBES[key](one.slug)
+    aim = {("POST", "/keys/revoke"): {"prefix": f"cc_live_{one.id[-12:]}"},
+           ("POST", "/billing/seats/release"): {"plan_slug": "max"},
+           ("POST", "/registry/seats/release"): {"plan_slug": "max"}}
+    kwargs["json"].update(aim.get(key, {}))
+    return client.request(key[0], key[1].replace("{provider_id}", "openai"), headers=_auth(who), **kwargs)
+
+
+@pytest.fixture
+def good_key(monkeypatch):
+    from customer_console import key_check
+
+    ok = key_check.KeyResult(ok=True, status=200, said="", live=frozenset())
+    monkeypatch.setattr(key_check, "check", lambda *_a, **_k: ok)
+
+
+@pytest.mark.parametrize("status", ["deleted", "active"])
+@pytest.mark.parametrize("key", WRITES, ids=[f"{m} {p}" for m, p in WRITES])
+def test_a_purge_and_each_write_of_a_customer_never_lock_each_other(
+        client, eng, person, filled, purge, good_key, key, status):
+    """With the flag OFF. The door holds its row and waits at its record, and then
+    the purge starts. The record needs the customer (a foreign key), so a purge that
+    holds the customer FOR UPDATE and waits for that row is a deadlock.
+
+    ``active``: the customer becomes deleted after the door read its state, so also
+    a door that refuses a deleted customer holds its rows here.
+    """
+    one, wide = filled(status), person("admin")
+    with ThreadPoolExecutor(2) as pool:
+        with eng.connect() as hold, hold.begin():
+            hold.execute(text("LOCK TABLE control_audit IN SHARE MODE"))
+            door = pool.submit(_filled_probe, client, wide, key, one)
+            _count_waits(eng, 1, door.done)
+            if status == "active" and key not in {("POST", "/orgs/lifecycle"), ("POST", "/registry/orgs/rename")}:
+                # These two hold the row of the customer itself.
+                with eng.begin() as conn:
+                    conn.execute(text("UPDATE organization SET status = 'deleted' WHERE id = :o"), {"o": one.id})
+            late = pool.submit(purge, one)
+            _count_waits(eng, 1 if door.done() else 2, late.done)
+        done, purged = door.result(timeout=HANG_S), late.result(timeout=HANG_S)
+    assert done.status_code != 500 and purged.status_code in {200, 409}, (done.text, purged.text)
+
+
+def _count_waits(eng, n: int, done: Callable[[], bool]) -> None:
+    """Wait until *n* backends wait for a lock, or until *done*."""
+    deadline = time.monotonic() + HANG_S
+    while not done():
+        with eng.connect() as conn:
+            if conn.execute(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                 "AND wait_event_type = 'Lock'")).scalar_one() >= n:
+                return
+        assert time.monotonic() < deadline, "nothing waited, and nothing ended"
+        time.sleep(0.02)
+
+
+def test_the_two_revokes_do_lock_a_row_and_then_wait(client, eng, person, filled):
+    """The test above proves nothing for a door that locks no row of the purge."""
+    wide = person("admin")
+    for key in (("POST", "/keys/revoke"), ("POST", "/providers/credentials/revoke")):
+        r = _filled_probe(client, wide, key, filled())
+        assert r.status_code == 200 and r.json().get("revoked"), r.text
+
+
+@pytest.mark.parametrize("key", [("POST", "/keys/revoke"), ("POST", "/providers/credentials/revoke")],
+                         ids=["keys", "credentials"])
+def test_a_natural_race_of_a_purge_and_a_revoke_makes_no_500(client, eng, person, filled, purge, key):
+    import random
+
+    wide, seen = person("admin"), set()
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(60):
+            one = filled()
+            first = pool.submit(purge, one)
+            time.sleep(random.random() * 0.012)
+            seen |= {first.result, pool.submit(_filled_probe, client, wide, key, one).result}
+        codes = {f(timeout=HANG_S).status_code for f in seen}
+    assert codes <= {200, 404}
+
+
+# ── The live key check, which runs between two transactions ────────────────
+
+
+@pytest.mark.parametrize("change", ["purged", "taken"])
+def test_a_connect_whose_customer_goes_away_during_the_key_check_stores_nothing(
+        client, eng, person, org, purge, enforce, monkeypatch, change):
+    from customer_console import key_check
+
+    one = org("deleted" if change == "purged" else "active")
+    who = person("admin", one)
+
+    def slow(*_a, **_k):
+        if change == "purged":
+            assert purge(one).status_code == 200
+        else:
+            with eng.begin() as conn:
+                conn.execute(text("DELETE FROM operator_customer"))
+        return key_check.KeyResult(ok=True, status=200, said="", live=frozenset())
+
+    monkeypatch.setattr(key_check, "check", slow)
+    r = _probe(client, who, ("POST", "/catalog/providers/{provider_id}/connect"), one.slug)
+    assert r.status_code == 404, r.text
+    with eng.begin() as conn:
+        assert conn.execute(text("SELECT count(*) FROM provider_credential WHERE organization_id = :o"),
+                            {"o": one.id}).scalar_one() == 0
+
+
+def test_a_connect_for_the_platform_reads_the_scope_again(client, eng, person, enforce, monkeypatch):
+    """No customer named. The person gets the scope ``assigned`` during the check."""
+    from customer_console import key_check
+
+    who = person("admin")
+
+    def slow(*_a, **_k):
+        with eng.begin() as conn:
+            conn.execute(text("UPDATE operator SET customer_scope = 'assigned' WHERE id = CAST(:i AS UUID)"),
+                         {"i": who.id})
+        return key_check.KeyResult(ok=True, status=200, said="", live=frozenset())
+
+    monkeypatch.setattr(key_check, "check", slow)
+    count = lambda: _tables(eng)["provider_credential"]  # noqa: E731
+    before = count()
+    assert _probe(client, who, ("POST", "/catalog/providers/{provider_id}/connect"), None).status_code == 403
+    assert count() == before
+
+
+def test_a_connect_for_only_spaces_never_reaches_the_platform(client, eng, person, good_key):
+    before = _tables(eng)["provider_credential"]
+    r = _probe(client, person("admin"), ("POST", "/catalog/providers/{provider_id}/connect"), "   ")
+    assert r.status_code == 404 and _tables(eng)["provider_credential"] == before
+
+
+def test_a_staff_id_that_is_no_uuid_is_422(client, person, on):
+    top = person("super_admin")
+    bad = Person("not-a-uuid", "", "")
+    for path, body in (("scope", {"customer_scope": "all"}), ("named-usage", {"named_usage": True})):
+        assert client.patch(f"/operators/{bad.id}/{path}", headers=top.auth, json=body).status_code == 422
+
+
+def test_an_assignment_that_comes_first_makes_the_purge_wait(eng, person, org, purge):
+    from customer_console import store
+
+    gone, who = org("deleted"), person("viewer")
+    with ThreadPoolExecutor(1) as pool:
+        with eng.begin() as conn:
+            store.lock_staff_list(conn)
+            store.operator_by_id(conn, who.id, for_update=True)
+            [held] = store.lock_customers(conn, [gone.slug])
+            late = pool.submit(purge, gone)
+            _waits(eng, late.done, "the purge did not wait for the assignment")
+            store.operator_set_scope(conn, operator_id=who.id, scope="assigned",
+                                     organization_ids=[str(held["id"])], added_by=None)
+        r = late.result(timeout=HANG_S)
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted"]["operator_customer"] == 1
+    assert _holds(eng, who) == ("assigned", set())
+
+
+def test_the_customers_are_locked_in_the_order_of_the_id(eng, org):
+    from customer_console import store
+
+    made = [org() for _ in range(6)]
+    with eng.begin() as conn:
+        rows = store.lock_customers(conn, [o.slug for o in reversed(made)])
+    assert [str(r["id"]) for r in rows] == sorted(o.id for o in made)
+
+
+def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
+    assert "tests/unit/test_operator_scope_r8.py" in r8_lists.must_run()
