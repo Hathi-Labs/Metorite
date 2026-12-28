@@ -591,18 +591,15 @@ async def _post_provision(
     ``billing_state`` thread straight to the Console org row; the Console side
     already accepts both (``main.py:169-170``), so no Console change is needed.
 
-    ⚠️ **``core_seats`` is sent now, and omitting it was a LIVE DEFECT.** The
-    Console defaults ``ProvisionRequest.core_seats`` to **1** and this client
-    never sent the field, so every self-serve organization was born with exactly
-    one Core seat. The founder takes that seat at their own first resolve. The
-    WelcomeDialog then tells them to invite their team, the colleague's first
-    sign-in hits ``_allocate_member_seat``'s cap 409, and ``resolve_for_signin``
-    renders it as *"ask your admin for an invite"* — to the admin who just
-    invited them. The signup form now asks how many people will use Metorite and
-    that count arrives here.
+    ⚠️ **``core_seats`` is sent, and omitting it was a LIVE DEFECT.** The
+    Console default was **1** then, so the founder took the only seat, and the
+    first colleague they invited was refused at the cap. The signup route sends
+    the number the founder gave, or ``signup_default_core_seats``.
 
-    ``None`` omits the field, so the Console default applies and every caller
-    that does not pass it stays byte-identical.
+    ``None`` omits the field, so the Console default applies. That default is
+    **5** since SGN-6 (``signin_and_joining.md`` §4.5). It is the number of a
+    NEW company, so a caller that acts for a company that exists must send its
+    own count. :func:`reconcile` does.
     """
     settings = get_settings()
     base = settings.customer_console_url.strip().rstrip("/")
@@ -617,7 +614,7 @@ async def _post_provision(
         payload["gstin"] = gstin
     if billing_state:
         payload["billing_state"] = billing_state
-    # Omitted when None, so the Console's own default (1) still applies to any
+    # Omitted when None, so the Console's own default (5) applies to any
     # caller that has nothing to say about team size. `ge=1` is the Console's
     # fence; the gateway route bounds the upper end before it reaches here.
     if core_seats is not None:
@@ -688,8 +685,9 @@ async def provision_org_on_console(
     Args:
         core_seats: how many Core seats to grant on FIRST provision — the team
             size the founder gave at signup. ``None`` omits the field and the
-            Console grants its default of 1. The Console grants seats only when
-            the org has none yet, so a retry never buys a second batch.
+            Console grants its default of 5 (SGN-6). The Console grants seats
+            only when the org has no Core grant yet, so a retry never buys a
+            second batch.
 
     Raises:
         ConsoleProvisionUnavailable: TRANSIENT — the box is not wired, or the
@@ -1568,10 +1566,9 @@ async def redeem_code_on_console(
 #: and its absence was a real defect rather than a missing nicety. This sweep is
 #: the ONLY repair for a signup whose step 2 failed — step 0a's
 #: ``AlreadyMember`` blocks every resubmit once step 1 has committed — so a
-#: column it does not read is a value the customer loses permanently. Re-driving
-#: without the count let the Console apply its default of ONE, and
-#: ``grant_seats`` runs once only, so the founder's organization was stuck at a
-#: single seat for ever.
+#: column it does not read is a value the customer loses permanently:
+#: ``grant_seats`` runs once only, so the founder's organization keeps the wrong
+#: count for ever.
 _SELECT_UNMIRRORED_ORGS_SQL = """
     SELECT slug              AS slug,
            display_name      AS display_name,
@@ -1664,9 +1661,15 @@ async def reconcile() -> ReconcileSummary:
                 gstin=row["gstin"],
                 billing_state=row["billing_state"],
                 # The team size the founder gave at signup (migration 198).
-                # NULL for a row predating the column, and the client omits the
-                # field then — so an old org keeps today's behaviour exactly.
-                core_seats=row["signup_core_seats"],
+                # ⚠️ NULL means that the row is older than the column, so it is
+                # a company that EXISTS. It got the Console default of 1, and
+                # SGN-6 keeps that number for it: a company that exists keeps
+                # its count, and 5 is for a new company only
+                # (`signin_and_joining.md` §4.5). So this sends the 1 by name.
+                # With the field omitted, the Console would grant 5. A new row
+                # whose best-effort profile write failed also reads NULL. The
+                # two look the same here, so it gets the 1 too.
+                core_seats=row["signup_core_seats"] or 1,
             )
         except ConsoleProvisionRefused as exc:
             # PERMANENT — the Console refused the body's shape (today: a slug

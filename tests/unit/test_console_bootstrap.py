@@ -599,6 +599,19 @@ def _console_seat_quantity(console_db, slug: str):
         ).scalar()
 
 
+def _console_grant_rows(console_db, slug: str) -> list[str]:
+    """Each seat grant of this org, the whole row as text."""
+    with console_db.connect() as c:
+        return list(c.execute(
+            text(
+                "SELECT g::text FROM seat_grant g "
+                "  JOIN organization o ON o.id = g.organization_id "
+                " WHERE o.slug = :s ORDER BY 1"
+            ),
+            {"s": slug},
+        ).scalars())
+
+
 # ══ 5 · the review findings, each with the failure it closes ═════════════════
 
 @_R8
@@ -748,9 +761,10 @@ class TestTheTeamSizeSurvivesTheRECOVERYPath:
     async def test_an_org_predating_the_column_still_reconciles(
         self, tenant_db, console_db, wired
     ):
-        """NULL means 'pre-dates the question'. The client omits the field, the
-        Console applies its own default, and nothing raises — R6's whole point,
-        since old rows meet new code here."""
+        """NULL means 'pre-dates the question', so the row is a company that
+        exists. It keeps the 1 it always got, and never the 5 of a new company
+        (SGN-6). Nothing raises — R6's whole point, since old rows meet new
+        code here."""
         slug, owner = _new_org()
         async with tenant_engine_scope(_TENANT_URL):
             await provision_local_organization(slug, "Acme Inc", owner)
@@ -762,6 +776,29 @@ class TestTheTeamSizeSurvivesTheRECOVERYPath:
 
         assert summary.mirrored >= 1
         assert _console_seat_quantity(console_db, slug) == 1
+
+    @pytest.mark.parametrize("stored", [None, 12])
+    @pytest.mark.parametrize("granted", [1, 5, 25])
+    async def test_an_org_that_the_console_knows_keeps_its_grants(
+        self, tenant_db, console_db, wired, stored, granted
+    ):
+        """SGN-6: the tenant row has no mirror marker, and the Console already
+        holds the org. The pass stamps the marker, and it writes no grant."""
+        slug, owner = _new_org()
+        await _console_only_customer(wired, slug, owner, core_seats=granted)
+        before = _console_grant_rows(console_db, slug)
+        assert len(before) == 1
+        async with tenant_engine_scope(_TENANT_URL):
+            await provision_local_organization(slug, "Acme Inc", owner)
+            await persist_org_billing_profile(
+                slug, gstin=None, billing_state=STATE, core_seats=stored
+            )
+
+            await reconcile()
+
+        assert _tenant_profile(tenant_db, slug)["console_mirrored_at"] is not None
+        assert _console_grant_rows(console_db, slug) == before
+        assert _console_seat_quantity(console_db, slug) == granted
 
 
 class TestTheTeamSizeGateRefusesWhatIntRefuses:
@@ -793,7 +830,7 @@ class TestTheTeamSizeGateRefusesWhatIntRefuses:
         from gateway.routes import signup as route
 
         # Task 6341: the default is the gateway setting
-        # `signup_default_core_seats`, 1 on Metorite (D123.3) and 25 on Aroh.
+        # `signup_default_core_seats`, 5 on both products (SGN-6).
         default = get_settings().signup_default_core_seats
         assert route._team_size("") == default
         assert route._team_size("   ") == default
