@@ -1,4 +1,4 @@
--- 868_email_rule_once.sql
+-- 869_email_rule_once.sql
 --
 -- WS-EM ONCE-1, task 7002 (`email_app_master_plan.md` section 27).
 --
