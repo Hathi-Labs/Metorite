@@ -5,7 +5,8 @@ Spec: ``operator_signin_and_record.md`` §4.1 and §7.1 done-whens 15 to 21.
 
 ⚠️ **R8.** The purge rule turns on how SQL compares a NULL, and the record of a
 refusal turns on a transaction that rolls back. A fake agrees with the broken
-version of both.
+version of both. The fences that read the source are in
+``test_operator_record_source.py``, so this file is no scanner (CIV-3d).
 
 Run::
 
@@ -14,18 +15,16 @@ Run::
 """
 from __future__ import annotations
 
-import ast
 import json
 import os
 import pathlib
-import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 pytest.importorskip("fastapi")
-from customer_console.audit import TARGET_KINDS, Actor, write_audit
+from customer_console.audit import Actor, write_audit
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -47,8 +46,6 @@ needs_db = pytest.mark.skipif(
     ),
 )
 
-_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_CC = _ROOT / "apps" / "services" / "customer_console" / "customer_console"
 _MIGRATION = "control_audit_target.sql"
 SHARED = "test-operator-token"
 KEY = {"Authorization": f"Bearer {SHARED}"}
@@ -248,41 +245,6 @@ def test_a_very_long_target_still_writes(eng):
     assert row["target_id"] == long[:512]
 
 
-def _calls() -> list[tuple[str, ast.Call]]:
-    """Each call that leads to a record, in each module of the service."""
-    names = {"_audit", "_audit_try", "_record", "write_audit"}
-    return [
-        (f"{path.name}:{node.lineno}", node)
-        for path in sorted(_CC.glob("**/*.py"))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id in names
-    ]
-
-
-def test_each_call_names_a_target():
-    """``_audit_refusals``, ``_audit_try`` and ``_record`` swallow each error, so
-    a missing target there would lose the record with no sign of it."""
-    calls = _calls()
-    assert len(calls) >= 70, "the fence reads too few calls: did a writer change its name?"
-    bad = []
-    for where, call in calls:
-        # `app_releases._audit` takes no target: it computes one for its callers,
-        # and its own call of `write_audit` is in this list.
-        if where.startswith("app_releases.py") and call.func.id == "_audit":
-            continue
-        given = {k.arg: k.value for k in call.keywords}
-        kind = given.get("target_kind")
-        if kind is None or "target_id" not in given:
-            bad.append(f"{where} names no target")
-        elif isinstance(kind, ast.Constant):
-            if kind.value not in TARGET_KINDS:
-                bad.append(f"{where} says {kind.value!r}, which TARGET_KINDS does not hold")
-        elif not (isinstance(kind, ast.Name) and kind.id == "target_kind"):
-            bad.append(f"{where} computes the kind, so nobody can check it")
-    assert not bad, "\n".join(bad)
-
-
 # ── Done-when 17: only the credential makes the kind ───────────────────────
 
 
@@ -331,27 +293,6 @@ def test_a_member_with_the_address_of_a_staff_person_stays_a_member(client, eng)
     assert r.status_code == 200, r.text
     [row] = _rows(eng, "action = 'org.rename'")
     assert (row["actor"], row["actor_kind"]) == (staff_email, "member")
-
-
-def test_the_word_staff_has_three_homes():
-    """The session property, and the two rows of the sign-in that MAKES the
-    session. A fourth home is a place that could forge a staff record."""
-    homes = []
-    for path in sorted(_CC.glob("**/*.py")):
-        for fn in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for node in ast.walk(fn):
-                made = (
-                    isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "Actor"
-                    and any(isinstance(a, ast.Constant) and a.value == "staff"
-                            for a in [*node.args, *(k.value for k in node.keywords)])
-                )
-                if made or (fn.name == "actor_kind" and isinstance(node, ast.Constant)
-                            and node.value == "staff"):
-                    homes.append(f"{path.name}:{fn.name}")
-    assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in"]
 
 
 # ── Done-whens 18 and 19: what a purge keeps, and what it takes ────────────
@@ -472,16 +413,6 @@ def test_a_refused_read_and_a_stranger_leave_no_record(client, eng):
 
 
 # ── Done-when 21: one writer ───────────────────────────────────────────────
-
-
-def test_one_insert_of_control_audit_in_the_service():
-    homes = [
-        path.name
-        for path in sorted(_CC.glob("**/*.py"))
-        for _ in re.finditer(r"INSERT\s+INTO\s+control_audit\b",
-                             path.read_text(encoding="utf-8"), re.IGNORECASE)
-    ]
-    assert homes == ["audit.py"]
 
 
 @needs_db

@@ -34,7 +34,6 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -43,6 +42,7 @@ pytest.importorskip("fastapi")
 
 from customer_console import catalog_health as health
 from customer_console import router as router_mod
+from customer_console.auth import StaffIdentity
 from sqlalchemy import create_engine, text
 
 from tests.unit import _r8_lists as r8_lists
@@ -946,7 +946,7 @@ class TestTheUnbindRace:
         from customer_console import main
 
         tier, _, second = ghost
-        staff = SimpleNamespace(actor="ms1-race-fence")
+        staff = StaffIdentity(actor="ms1-race-fence")
         results: dict[str, object] = {}
         errors: list[BaseException] = []
 
@@ -1007,7 +1007,7 @@ class TestTheUnbindRace:
                 "INSERT INTO tier_binding (tier, task, model, rank, effective_from) "
                 "VALUES (:t, 'chat', NULL, 1, now() - interval '2 seconds')"), {"t": tier})
         assert _chain(db, tier, "chat") == []
-        staff = SimpleNamespace(actor="ms1-race-fence")
+        staff = StaffIdentity(actor="ms1-race-fence")
         results: dict[str, object] = {}
         errors: list[BaseException] = []
 
