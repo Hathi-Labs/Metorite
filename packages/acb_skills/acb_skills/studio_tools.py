@@ -5573,6 +5573,12 @@ def _opened(sync: Any) -> dict[str, Any]:
         found = rows(name, 2)
         said += [f"Other apps can {does} {', '.join(k for t, k in found if t == obj)} in {obj}{how}"
                  for obj in dict.fromkeys(t for t, _ in found)]
+    # BRAIN-9e and task 6942. Why a copy mark gives no copy, in the words of the publish box.
+    found = sync.get("copy_blocked") if isinstance(sync, dict) else None
+    blocked = [r for r in (found if isinstance(found, list) else []) if isinstance(r, list) and len(r) == 4
+               and all(isinstance(x, str) for x in r) and r[2] in ("level", "older")]
+    said += [_bkp_blocked(_title_name(obj), [r[1:] for r in blocked if r[0] == obj])
+             for obj in dict.fromkeys(r[0] for r in blocked)]
     return {"opened": said} if said else {}
 
 
