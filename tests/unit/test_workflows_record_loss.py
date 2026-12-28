@@ -39,7 +39,7 @@ def test_the_key_names_the_record_and_the_change() -> None:
 
 def test_each_reason_has_one_line_for_the_owner() -> None:
     codes = {*triggers._LOSS_OF.values(), record_loss.START, record_loss.CARD, record_loss.CUT,
-             record_loss.OLD}
+             record_loss.OLD, record_loss.NEW_STEPS}
     assert codes == set(record_loss.SAID) and len(set(record_loss.SAID.values())) == len(codes)
     assert record_loss.at_gate(record_write.CAP_REASON) == "full"
     assert record_loss.at_gate(record_write.words(record_write.WORKFLOW_PAUSED)) == "paused"

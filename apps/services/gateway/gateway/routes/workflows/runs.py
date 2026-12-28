@@ -204,6 +204,7 @@ _RUN_COLUMNS = ("id, version, trigger_kind, run_mode, status, error, started_by,
 #: BRAIN-5f-3b: the record changes that wait for a free place come after the runs, and the next
 #: one to start is the first of them. So they hide no card and no failure. A derived table,
 #: because PostgreSQL sorts a union by its columns only.
+#: The limit holds for each of the two parts.
 _RUNS_SQL = (
     f"SELECT * FROM ((SELECT {_RUN_COLUMNS}, 0 AS part FROM workflow_runs "
     "WHERE workflow_id = :wid AND status <> 'queued' ORDER BY started_at DESC LIMIT :limit) "

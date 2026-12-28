@@ -453,7 +453,7 @@ uv run mypy apps/services/gateway/gateway/routes/workflows/record_loss.py
 
 Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.py` holds it. It changes rows 1, 2 and 4 of the table of 5f-3a for a workflow that may wait.
 
-**What a person gets.** Eight claims become approved in one minute. The owner gets 5 cards. The other 3 claims wait. When the owner answers a card, the oldest claim that waits gets its card in about 30 seconds.
+**What a person gets.** Eight claims become approved in one minute. The owner gets 5 cards. The other 3 claims wait. When the owner answers a card, the oldest claim that waits gets its card in about one minute.
 
 **The owner decided (task 6848, 2026-12-27).** A match of a paused workflow waits too, and its card comes after the repair. At most 100 changes of one workflow wait, for at most 30 days. At most 5 cards are open. The platform asks each record again before its card. Nothing is written without a yes.
 
@@ -466,10 +466,10 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 | The workflow is paused, or its connections could not be checked | It waits |
 | 5 places are taken, or another change waits already | It waits |
 | `start_run` refuses, because two runs are live | It waits |
-| A place is free, and the workflow is at the limit of 5a | It is lost, and the owner is told |
+| A place is free, no other change waits, and the workflow is at the limit of 5a | It is lost, and the owner is told |
 | 100 changes wait already, or the row could not be written | It is lost, and the owner is told |
 
-4. **A taken place** is an open write card, or a live run of a record change with no card yet. Such a run holds its place for at most 1 hour.
+4. **A taken place** is an open write card, or a run of a record change that can still make a card. Such a run is live, also after a yes, or its card is not written yet. It holds its place for at most 1 hour after its start or its last answer.
 5. **The sweep** is `record_queue.scan`, in the org loop of `scan_due_waits`, after the answered cards. An organization off the flag has no statement, and its rows stay. The oldest change starts first. Each start counts for the limit of 5a.
 6. **The question comes again**, with the code of the door, for the present owner:
 
@@ -478,17 +478,19 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 | The owner may read the app, and the value is still there | The run starts with the live version |
 | The value or the record is gone, or a later change touched the field | The row ends as `cancelled`. No task |
 | The trigger or the workflow was deleted | The row ends as `cancelled`. No task |
+| A trigger with no condition hears the change now | The run starts, as at the door. No condition is asked |
+| The live version may not wait (point 2), for example because it got a step that sends mail | The change does not start. It is a lost match, and the owner is told |
 | A fault, or an app or a field that is closed to the owner | The row stays. The sweep asks again after 10 minutes, and the other rows go on |
 | The workflow is paused, or it or its trigger is switched off | The row stays |
 
 7. **One start.** `start_run` takes the waiting row with one UPDATE and writes no second row. Two sweeps at one time start it once. A refused start leaves the row in the line.
 8. **The age.** After 30 days, the row is a lost match, and the owner is told.
 9. **The history.** The waiting changes come after the runs, and the next one to start is the first. So they hide no card and no failure. The gallery does not take a waiting row as the last run.
-10. **The time.** One pass takes at most 20 seconds for one organization and about 5 seconds for one workflow. The workflow that had its turn the longest ago comes first.
+10. **The time.** One pass takes at most 20 seconds for one organization and about 5 seconds for one workflow. The workflow that had its turn the longest ago comes first. Each question has a deadline of 3 seconds. The start has none, because a stop after its commit would leave a run with no task.
 
 **The limits that stay.**
 
-- Two events at the same instant can both find the last place. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
+- Two events at the same instant can both find the last place. So can an event between a yes and the next pass, for a workflow with two approvals. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
 - `start_run` allows two live runs of a workflow. So 5 free places can take three passes.
 - A row whose app is closed to the owner for 30 days becomes a loss. 5f-3a asks for the app again before it tells anybody.
 - The time of the next question is in the memory of one process. A second process can ask sooner.

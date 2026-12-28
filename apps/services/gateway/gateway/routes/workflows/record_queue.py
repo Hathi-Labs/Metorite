@@ -13,7 +13,8 @@ version. ``service.start_run`` takes the row with one UPDATE, so two sweeps star
 started run counts for the stop limit of 5a, and ``record_write.hold`` counts the cards again.
 
 **No loop can live here.** Only a workflow whose steps are data steps and approved writes may wait
-(:func:`can_wait`). So each turn needs a yes of the owner.
+(:func:`can_wait`). The door asks it, and the sweep asks it again for the live version. So each
+turn needs a yes of the owner.
 
 ``core.studio_write_on`` is the one reader of the flag. With an org off the flag, no statement
 goes out, and the rows stay.
@@ -47,6 +48,11 @@ LINE_REASON = (
     f"Skipped: {WAITING_MAX} record changes of this workflow already waited for a free place."
 )
 OLD_REASON = f"Skipped: this record change waited {WAITING_DAYS} days for a free place."
+#: The live version may not wait, so it may not start from the line either. The owner is told.
+STEPS_REASON = (
+    "Skipped: the workflow got a new version while this record change waited. A version may start "
+    "later only when it has data steps and writes with their own approval, and no other step."
+)
 #: The plain ends. The owner gets no task for them.
 NOT_NOW = "Not started: the record does not have the value of the trigger any more, or it is gone."
 NO_TRIGGER = "Not started: the workflow does not listen for this change any more."
@@ -64,17 +70,20 @@ _later: dict[str, float] = {}
 _served: dict[str, float] = {}
 
 _WAITING = f"r.status = 'queued' AND r.started_by = '{STARTED_BY}'"
-#: A started run of a record change that has no card yet. A process that stopped leaves such a
-#: row until the next start of the gateway, so it holds a place for one hour only.
+#: A run of a record change that can still make a card: it is ``running``, also after a yes, or
+#: it is ``paused`` and its card is not written yet. A process that stopped leaves such a row
+#: until the next start of the gateway. So it holds a place for one hour after its start or its
+#: last answer.
 _LIVE = (
-    "r.status = 'running' AND r.started_by = 'event:studio' "
-    "AND r.started_at > now() - interval '1 hour'"
+    "r.started_by = 'event:studio' AND (r.status = 'running' OR (r.status = 'paused' "
+    "AND NOT EXISTS (SELECT 1 FROM workflow_run_pauses p "
+    "WHERE p.run_id = r.id AND p.status = 'pending'))) "
+    "AND GREATEST(r.started_at, (SELECT max(p.resolved_at) FROM workflow_run_pauses p "
+    "WHERE p.run_id = r.id)) > now() - interval '1 hour'"
 )
 _COUNT = "(SELECT count(*) FROM workflow_runs r WHERE r.workflow_id = CAST(:wid AS uuid) AND {})"
-_PLACES_SQL = (
-    f"SELECT ({record_write._OPEN_CARDS_SQL}) + {_COUNT.format(_LIVE)} AS taken, "
-    f"{_COUNT.format(_WAITING)} AS waiting"
-)
+_TAKEN = f"(({record_write._OPEN_CARDS_SQL}) + {_COUNT.format(_LIVE)})"
+_PLACES_SQL = f"SELECT {_TAKEN} AS taken, {_COUNT.format(_WAITING)} AS waiting"
 _KEEP_SQL = (
     "INSERT INTO workflow_runs (workflow_id, workflow_name, version, trigger_kind, "
     "trigger_payload, status, error, started_by, delivery_key, package_id, record_id, change_id) "
@@ -97,7 +106,8 @@ _OLD_SQL = (
     f"AND r.started_at < now() - interval '{WAITING_DAYS} days'"
 )
 _END_SQL = (
-    "UPDATE workflow_runs r SET status = 'cancelled', error = :err, finished_at = now() "
+    "UPDATE workflow_runs r SET status = 'cancelled', error = :err, finished_at = now(), "
+    "trigger_payload = r.trigger_payload || CAST(:more AS jsonb) "
     f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_WAITING} "
     "AND (CAST(:id AS uuid) IS NULL OR r.id = CAST(:id AS uuid))"
 )
@@ -107,8 +117,10 @@ _FLOW_SQL = (
     "FROM workflows w LEFT JOIN workflow_triggers t ON t.workflow_id = w.id AND t.kind = 'event' "
     "WHERE w.id = CAST(:wid AS uuid)"
 )
+#: One statement gives the places and the line. With two, another sweep could take a row in
+#: between, and its place would count as free.
 _LINE_SQL = (
-    "SELECT r.id::text AS id, r.trigger_payload AS payload, r.package_id::text AS package_id, "
+    f"SELECT {_TAKEN} AS taken, r.id::text AS id, r.trigger_payload AS payload, r.package_id::text AS package_id, "
     "r.record_id::text AS record_id, r.change_id FROM workflow_runs r "
     f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_WAITING} ORDER BY r.change_id, r.id"
 )
@@ -171,10 +183,15 @@ async def keep(
 # ── The sweep ───────────────────────────────────────────────────────────────
 
 
-async def _end(org: str, workflow_id: str, words: str, row_id: str | None = None) -> None:
-    """End one waiting row, or each one of the workflow, with plain *words* and no task."""
-    async with _tenant_session(org) as db:
-        await db.execute(text(_END_SQL), {"wid": workflow_id, "id": row_id, "err": words})
+async def _end(
+    org: str, workflow_id: str, words: str, row_id: str | None = None, *, lost: str = "",
+) -> None:
+    """End one waiting row, or each one of the workflow, with plain *words*. Only a row with
+    the code *lost* is a lost match, and the owner gets the task of ``record_loss`` for it."""
+    more = json.dumps({record_loss.WHY: lost} if lost else {})
+    async with asyncio.timeout(ASK_MAX_S), _tenant_session(org) as db:
+        await db.execute(text(_END_SQL), {
+            "wid": workflow_id, "id": row_id, "err": words, "more": more})
 
 
 async def _start(org: str, flow: Any, one: Any, serialized: dict[str, Any],
@@ -189,26 +206,34 @@ async def _start(org: str, flow: Any, one: Any, serialized: dict[str, Any],
         started_by="event:studio", organization_id=org, waiting_id=one.id)
 
 
-async def _ask(org: str, one: Any, asked: dict[str, Any]) -> tuple[Any, dict[str, Any]] | str:
+async def _ask(org: str, wid: str, one: Any, flows: list[Any]) -> tuple[Any, dict[str, Any]] | str:
     """The match of the door and its payload when the change still starts the workflow. Else
-    ``record_condition.NO`` for a plain end, or ``UNREAD`` for a later question."""
+    the words of a plain end, or ``""`` for a later question. As at the door, a trigger with no
+    condition that hears the change now starts the run, and no condition is asked."""
     from gateway.routes.workflows import record_condition, triggers
 
     payload = parse_jsonb(one.payload, {})
     source, event_type = str(payload.get("source")), str(payload.get("event_type"))
     link = (one.package_id, one.record_id, int(one.change_id))
+
+    def heard_by(rows: list[Any]) -> tuple[list[Any], dict[str, Any]]:
+        plain = triggers._candidates(rows, source, event_type, payload)
+        return plain, record_condition.asked(org, rows, plain, source, event_type, payload)
+
+    plain, asked = heard_by([f for f in flows if f.enabled])
+    if not plain and not asked:
+        return "" if any(heard_by(flows)) else NO_TRIGGER
     owners: set[str] = set()
-    [(row, configs)] = asked.values()
-    heard = await triggers._heard(
-        org, link, source, event_type, payload, [row], asked, owners)
+    row = plain[0] if plain else asked[wid][0]
+    heard = await triggers._heard(org, link, source, event_type, payload, [row], asked, owners)
     if not heard:
-        return record_condition.UNREAD
-    wid = str(row.workflow_id)
-    answer = (await record_condition.starts(
-        org, link, str(payload.get("object") or ""),
-        [(wid, triggers._author(row), configs)]))[wid]
-    if answer != record_condition.YES:
-        return record_condition.NO if answer == record_condition.NO else record_condition.UNREAD
+        return ""
+    if asked:
+        answer = (await record_condition.starts(
+            org, link, str(payload.get("object") or ""),
+            [(wid, triggers._author(row), asked[wid][1])]))[wid]
+        if answer != record_condition.YES:
+            return NOT_NOW if answer == record_condition.NO else ""
     event = {k: v for k, v in payload.items() if k not in ("source", "event_type")}
     return heard[0], {"source": source, "event_type": event_type,
                       **triggers._payload_for(row, source, event, owners)}
@@ -216,16 +241,16 @@ async def _ask(org: str, one: Any, asked: dict[str, Any]) -> tuple[Any, dict[str
 
 async def _advance(org: str, wid: str, end: float) -> int:
     """Start the oldest waiting changes of one workflow in its free places."""
-    from gateway.routes.workflows import record_condition, triggers
+    from gateway.routes.workflows import triggers
     from gateway.routes.workflows.service import ChannelPostRefused, DuplicateDelivery, RunRejected
 
     async with asyncio.timeout(ASK_MAX_S), _tenant_session(org) as db:
         flows = (await db.execute(text(_FLOW_SQL), {"wid": wid})).fetchall()
-        taken = (await db.execute(text(_PLACES_SQL), {"wid": wid})).one().taken
         line = (await db.execute(text(_LINE_SQL), {"wid": wid})).fetchall()
-    free, started = record_write.OPEN_CARDS_MAX - int(taken), 0
-    if not flows or flows[0].status != "published" or flows[0].latest_version is None:
+    if (not line or not flows or flows[0].status != "published"
+            or flows[0].latest_version is None):
         return 0  # off: the changes wait
+    free, started = record_write.OPEN_CARDS_MAX - int(line[0].taken), 0
     for one in line:
         if free <= 0 or _clock() >= end:
             break
@@ -234,25 +259,25 @@ async def _advance(org: str, wid: str, end: float) -> int:
         # A fault, a closed app and a start that breaks: this row comes again later.
         _later[one.id] = _clock() + RETRY_S
         try:
-            payload = parse_jsonb(one.payload, {})
-            event = (str(payload.get("source")), str(payload.get("event_type")), payload)
-            asked = record_condition.asked(org, [f for f in flows if f.enabled], [], *event)
-            if not asked:
-                if not record_condition.asked(org, flows, [], *event):
-                    await _end(org, wid, NO_TRIGGER, one.id)
-                continue
             async with asyncio.timeout(ASK_MAX_S):
-                found = await _ask(org, one, asked)
-            if found == record_condition.NO:
-                await _end(org, wid, NOT_NOW, one.id)
+                found = await _ask(org, wid, one, flows)
             if isinstance(found, str):
+                if found:
+                    await _end(org, wid, found, one.id)
                 continue
             (flow, serialized, facts), stored = found
-            if (await triggers._event_paused(org, wid, facts)
-                    or await triggers._crm_event_storm(org, wid, *event[:2])):
+            if not can_wait(org, serialized, (one.package_id, one.record_id, one.change_id)):
+                await _end(org, wid, STEPS_REASON, one.id, lost=record_loss.NEW_STEPS)
+                continue
+            async with asyncio.timeout(ASK_MAX_S):
+                held = (await triggers._event_paused(org, wid, facts)
+                        or await triggers._crm_event_storm(
+                            org, wid, stored["source"], stored["event_type"]))
+            if held:
                 _later.pop(one.id, None)
                 break
             free -= 1
+            # No deadline here: a stop after the commit would leave a run with no task.
             await _start(org, flow, one, serialized, stored)
             started += 1
         except DuplicateDelivery:
@@ -298,7 +323,7 @@ async def scan(org: str) -> int:
                 await _end(org, flow.wid, NO_WORKFLOW)
                 continue
             if flow.old:
-                async with _tenant_session(org) as db:
+                async with asyncio.timeout(ASK_MAX_S), _tenant_session(org) as db:
                     await db.execute(text(_OLD_SQL), {"wid": flow.wid, "err": OLD_REASON})
             started += await _advance(org, flow.wid, min(end, _clock() + FLOW_MAX_S))
         except Exception as exc:  # one workflow must not hide the others

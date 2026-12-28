@@ -77,6 +77,8 @@ def test_the_two_maps_of_the_process_stay_small(monkeypatch) -> None:
 
 
 def test_the_words_name_the_real_numbers() -> None:
+    """The owner decided the two numbers (task 6848)."""
+    assert (record_queue.WAITING_MAX, record_queue.WAITING_DAYS) == (100, 30)
     assert str(record_queue.WAITING_MAX) in record_queue.LINE_REASON
     assert str(record_queue.WAITING_DAYS) in record_queue.OLD_REASON
     assert f"{record_queue.WAITING_DAYS} days" in record_loss.SAID[record_loss.OLD]

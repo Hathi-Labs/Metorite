@@ -7,13 +7,14 @@ part is in ``test_workflows_record_queue.py``.
 
 ``bash scripts/dev_db.sh``, then ``eval "$(bash scripts/dev_db.sh --export)"``, then
 ``uv run pytest tests/unit/test_workflows_record_queue_r8.py -v -rs``. A skip is no pass. The
-databases are ``TENANT_SCRATCH_DSN`` and its app role.
+database comes from ``TENANT_LADDER_DATABASE_URL``.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,6 +30,7 @@ from gateway.routes.workflows import (
     service,
     triggers,
 )
+from sqlalchemy import text
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit import test_studio_workflow_write_r8 as base
@@ -222,6 +224,22 @@ class TestTheLineOfRecordChangesOnARealDatabase:
         assert loss._told(v) == 1
         assert f"- {record_loss.SAID['line']}: 1" in loss._tasks(v)[0].description
 
+    def test_two_doors_wait_for_each_other_so_the_bound_is_exact(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        (rec, change), row = self._wait_one(v, monkeypatch)[0], SimpleNamespace(
+            workflow_id=wid, name="x", latest_version=1)
+
+        async def body() -> bool:
+            link = (v.intake[v.org_a][0], rec, change + 1000)
+            with v.admin_engine.connect() as conn:  # another door holds the row
+                conn.execute(text(record_write._LOCK_CARD), {"wid": wid})
+                kept = asyncio.create_task(record_queue.keep(v.org_a, row, {}, link, "no"))
+                done, _ = await asyncio.wait({kept}, timeout=1.0)
+                conn.rollback()
+            return not done and await kept == ""
+
+        assert _on_app_role(v, body) and _states(v, wid) == {"queued": 2}
+
     def test_a_line_that_cannot_be_written_is_a_lost_match(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
         with monkeypatch.context() as m:
@@ -322,6 +340,34 @@ class TestTheLineOfRecordChangesOnARealDatabase:
                 "WHERE status = 'running'")
         assert _sweep(v) == 1
 
+    @pytest.mark.parametrize("status", ["running", "paused"])
+    def test_a_run_that_can_still_make_a_card_holds_a_place(self, v, monkeypatch, status):  # noqa: F811
+        """A run that started two hours ago got its yes now and goes on to its second approval
+        (``running``), or its card is not written yet (``paused`` with no pending pause)."""
+        wid = self._wf(v)
+        loss._match(v)
+        self._wait_one(v, monkeypatch)
+        monkeypatch.setattr(record_write, "OPEN_CARDS_MAX", 1)
+        answered = ("UPDATE workflow_run_pauses SET status = 'resolved', "
+                    "resolved_at = now() - make_interval(mins => :m)")
+        _sql(v, answered, m=1)
+        _sql(v, "UPDATE workflow_runs SET status = :s, started_at = now() - interval '2 hours' "
+                "WHERE status = 'paused'", s=status)
+        assert _on_app_role(v, lambda: record_queue.no_place(v.org_a, wid))
+        assert _sweep(v) == 0 and _states(v, wid) == {status: 1, "queued": 1}
+        _sql(v, answered, m=61)
+        assert _sweep(v) == 1
+
+    def test_a_row_that_another_sweep_took_keeps_its_place(self, v, monkeypatch):  # noqa: F811
+        """The places and the line come from one statement."""
+        wid = self._wf(v)
+        self._wait_one(v, monkeypatch)
+        with cond._statements() as seen:
+            assert _sweep(v) == 1
+        assert _states(v, wid) == {"paused": 1}
+        [line] = [s for s in seen if "ORDER BY r.change_id" in s]
+        assert "AS taken" in line and "d.answered_at IS NULL" in line
+
     def test_a_started_change_counts_for_the_stop_limit(self, v, monkeypatch):  # noqa: F811
         wid = self._wf(v)
         self._wait_one(v, monkeypatch, 3)
@@ -345,6 +391,42 @@ class TestTheLineOfRecordChangesOnARealDatabase:
         assert [(r.status, r.version) for r in loss._rows(v, wid)] == [("paused", 2)]
 
     # ── The question comes again ────────────────────────────────────────
+
+    @pytest.mark.parametrize("step", ["http", "output"])
+    def test_a_new_version_without_a_yes_never_runs_from_the_line(self, v, monkeypatch, step):  # noqa: F811
+        """The live version is another one now: a step that acts, or no write at all."""
+        wid = self._wf(v)
+        self._wait_one(v, monkeypatch, 2)
+        more = "" if step == "output" else "serialized -> 'blocks' || "
+        _sql(v, "UPDATE workflow_versions SET serialized = jsonb_set(serialized, '{blocks}', "
+                f"{more}CAST(:b AS jsonb)) WHERE workflow_id = CAST(:wid AS uuid)",
+             wid=wid, b=json.dumps([{"id": "web", "type": step}]))
+        assert _sweep(v) == 0 and _states(v, wid) == {"cancelled": 2}
+        assert {r.error for r in loss._rows(v, wid)} == {record_queue.STEPS_REASON}
+        assert loss._told(v) == 2
+        assert f"- {record_loss.SAID['new_steps']}: 2" in loss._tasks(v)[0].description
+
+    def test_a_trigger_that_lost_its_condition_starts_the_change(self, v, monkeypatch):  # noqa: F811
+        """The workflow hears each update now. The change still counts, as at the door."""
+        app, wid = v.intake[v.org_a], self._wf(v)
+        [(rec, _)] = self._wait_one(v, monkeypatch)
+        cond._write(v, app, "request", {"state": "Open"}, rec)
+        _sql(v, "UPDATE workflow_triggers SET config = CAST(:c AS jsonb) "
+                "WHERE workflow_id = CAST(:wid AS uuid)",
+             c=json.dumps(cond._plain(cond._config(app))), wid=wid)
+        assert _sweep(v) == 1 and _states(v, wid) == {"paused": 1}
+
+    def test_a_question_that_hangs_ends(self, v, monkeypatch):  # noqa: F811
+        wid = self._wf(v)
+        self._wait_one(v, monkeypatch)
+
+        async def hang(*_a: Any) -> bool:
+            await asyncio.sleep(60)
+            return False
+
+        monkeypatch.setattr(record_queue, "ASK_MAX_S", 2.0)
+        monkeypatch.setattr(triggers, "_event_paused", hang)
+        assert _sweep(v) == 0 and _states(v, wid) == {"queued": 1}
 
     @pytest.mark.parametrize("how", ["changed", "again", "gone"])
     def test_a_value_that_is_gone_ends_the_wait_with_no_task(self, v, monkeypatch, how):  # noqa: F811
