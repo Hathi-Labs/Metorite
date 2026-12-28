@@ -109,11 +109,15 @@ OVER_BUDGET: dict[str, str] = {
     "tests/unit/test_affected_tests_real_tree.py": "task 4495, new in the refresh of 2026-12-24, 104 s",
     "tests/unit/test_email_insights_store.py": "task 4495, new in the refresh of 2026-12-24, 57 s",
     # Over the budget in the refresh of 2026-12-25 (CIV-4e-1).
-    "tests/unit/test_email_html_hot_only.py": "task 4495, new in the refresh of 2026-12-25, 54 s",
     "tests/unit/test_heavy_sh.py": "task 4495, new in the refresh of 2026-12-25, 54 s",
     "tests/unit/test_studio_workflow_write_r8.py": "task 4495, new in the refresh of 2026-12-25, 58 s",
     # Over the budget in the refresh of 2026-12-26 (CIV-4e-1).
     "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-26, 51 s",
+    # Over the budget in the refresh of 2026-12-28 (CIV-4e-1).
+    "tests/unit/test_aroh_github_app.py": "task 4495, new in the refresh of 2026-12-28, 89 s",
+    "tests/unit/test_assistant_profile_private.py": "task 4495, new in the refresh of 2026-12-28, 54 s",
+    "tests/unit/test_child_env_seam.py": "task 4495, new in the refresh of 2026-12-28, 71 s",
+    "tests/unit/test_email_signature_resolver.py": "task 4495, new in the refresh of 2026-12-28, 68 s",
 }
 
 
