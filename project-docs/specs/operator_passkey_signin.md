@@ -244,7 +244,7 @@ The person types no address. So this step shows nobody who is staff.
 An admin cannot reset the own row. The Console answers 409.
 
 **The reset is one transaction, on a locked row.** It takes `SELECT ... FOR
-UPDATE` on the `operator` row first. Then it removes each passkey and ends
+NO KEY UPDATE` on the `operator` row. Then it removes each passkey and ends
 each session. It also consumes each open code, each ticket and each challenge
 of that person.
 
@@ -257,14 +257,30 @@ it. A stranger has no row, and the same statement locks nothing.
 only the locks that it needs, and always in this order:
 
 1. The advisory lock on the address. Only routes 1 and 2 take it.
-2. The `operator` row.
-3. The sessions of the person.
-4. The passkeys.
-5. The codes.
-6. The tickets.
-7. The challenges.
+2. The advisory lock on the staff list.
+3. The `operator` row.
+4. The sessions of the person.
+5. The passkeys.
+6. The codes.
+7. The tickets.
+8. The challenges.
 
-A reset does not take the address lock: it starts at the `operator` row. The
+**The staff-list lock comes from task 7017.** The lock is `store.lock_staff_list(conn)`. It is one advisory lock on the
+staff list, and it lasts for the transaction.
+Each staff write calls it first, through `main._staff_writer(conn, staff)`.
+Pull request 5307 holds it, and it merges before OPC-PK-1b.
+
+- A staff write never takes an address lock. The staff writes are POST, PATCH, the rescue `add` and the reset.
+- A sign-in route never takes the staff-list lock. One exception: the bootstrap that makes the first row on an empty list.
+- That bootstrap takes the address lock first. Its code rows have a NULL person id then.
+- OPC-PK-1b marks the 4 call places with a `STAFF-LIST LOCK` comment. It calls the function at its rebase on task 7017.
+
+**The lock of the `operator` row is `FOR NO KEY UPDATE`.** The sign-in and
+the PATCH use that form. No statement of this feature changes `id` or
+`email`, so the weaker lock is enough. A row that points to the person does
+not wait.
+
+A reset does not take the address lock: it starts at the staff-list lock. The
 DELETE of old rows uses `FOR UPDATE SKIP LOCKED`, so it waits for no route.
 The test is PK `test_each_route_takes_its_locks_in_one_order`. It reads the
 statements of each route with the recorder of §10.
@@ -289,6 +305,10 @@ an empty list. Question P-9 asks Ishaan about a named exception.
 **The guesses on the bootstrap address have a total limit** (§8.3). After 20
 wrong tries in 72 hours, the Console refuses each try for that address.
 
+**A code of before the present window does not count.** The Console refuses
+a code whose send is older than `setup_opened_at` of the row. So a code
+that a person got before a reset, or before a second bootstrap, opens nothing.
+
 **A stranger can use that limit against the first admin.** The stranger
 asks for codes for the bootstrap address, and sends 20 wrong tries in each 72
 hours. Then the first admin never starts. §13.3 has the 2 ways out, in the
@@ -304,6 +324,10 @@ One transaction does 4 things for that person:
 4. It consumes each open code, each ticket and each challenge.
 
 It takes the lock on the staff row first, as the reset does.
+
+**A deactivation ends the codes of the canonical address.** It consumes each
+code row with the hash of that address, also a row with no person id. So a
+code of the bootstrap, or of the time before the row, does not stay live.
 
 ### 3.7 The emergency way in
 
@@ -345,7 +369,10 @@ or incomplete setting, each one answers 503 (§5).
 |---|---|---|
 | 1 | 202 | Each address with a correct form, staff or not |
 | 1 | 429 | The fourth send for one address in one hour, staff or not. Also the limit of the client address, and the box limit (§8.3) |
-| 1, 2 | 422 | The body has no address, or the address has no `@` sign |
+| 1, 2 | 422 | The body has no address, or the address has no `@` sign. One fixed body, which repeats no field |
+| 1, 2 | 422 | The body is not JSON. This answer comes before the settings and the limits. It counts in no limit and reads no row |
+| 2 | 401 `not accepted` | A `flow` or a `code` of the correct type and a wrong form. It is a refused try |
+| 1, 2 | 503 | A fault of the database. One fixed body. The log holds the class name of the error only |
 | 2 | 401 `not accepted` | A wrong code, an old code, a used code, an address that is not staff, a person with a passkey, a closed window |
 | 2 | 401 `not accepted` | Another flow id than that of the send, or no flow id. This try counts in no limit of the address |
 | 2 | 401 `not accepted` | Each try after the total limit of §8.3, for each address. The total limit never answers 429 |
@@ -435,6 +462,13 @@ them in another lane. The slice that merges second takes the other's rule.
 Route 9 gets a row in `MATRIX` of `CC/operator_roles.py`, because the door refuses
 a route with no row. Routes 7 and 8 take each role, because they touch only
 the person's own passkeys. They get rows in `MATRIX` too.
+
+**Each row of `MATRIX` gets a scope class (task 7018, another lane).** That
+lane gives each row a scope class, with no default.
+
+- Each passkey row and each session row of OPC-PK-2a-i and OPC-PK-2a-ii takes the class `self`.
+- Route 9 resets the passkeys of another person. It takes the class that task 7018 gives to a staff write.
+- Routes 1 and 2 are open sign-in routes. They have no row, so they have no class.
 
 **Routes 1, 2, 5 and 6 take no session.** They are doors, as `POST
 /operators/session` is today, so `MATRIX` has no row for them. Routes 3 and 4
@@ -549,9 +583,16 @@ Each migration is in the Console ladder, `infra/customer_console/`. The
 highest file on `main` is 047 on 2026-12-28. Each slice takes the next free
 number at build time (R1). Each change only adds (R6).
 
-**Another lane booked the numbers 048 and 049.** It holds them for tasks 7017
-and 7018. So migrations A and B take 050 or later. Check the ladder again at
-build time and at merge.
+**The numbers, on 2026-12-29.** Check each one again at merge.
+
+| Number | Who holds it |
+|---|---|
+| 048 | Task 7017, another lane |
+| 049 | Task 7018, another lane |
+| 050 | Migration A. OPC-PK-1b built it |
+| 051 | USG-3, another lane |
+| 052 | Task 7048, another lane |
+| 053 | Migration B, in OPC-PK-2a-i |
 
 **The ladder runs each file again at each deploy.** So each statement uses
 `IF NOT EXISTS`, and a guarded block adds each `CHECK` (`apps/AGENTS.md`).
@@ -582,6 +623,8 @@ scheduler. So the background task of route 1 deletes the old rows of
 minutes. OPC-PK-1b builds it. The background task of route 5 does the same
 for `operator_webauthn_challenge`, and OPC-PK-2a-i builds it. Each DELETE
 uses `FOR UPDATE SKIP LOCKED` on its rows (§3.4).
+
+One pass deletes at most 10,000 rows of each table.
 
 | Table | A row leaves after |
 |---|---|
@@ -742,6 +785,12 @@ only. The alert of DEF-7 stays a log line (§17).
 becomes a number there. So `MailConfig` gets typed values, and it converts
 nothing.
 
+**The sends run in a pool of 4 threads (built in OPC-PK-1b).** The Console
+drops a mail that waits over 5 seconds for a thread. It then writes
+`operator.code_send_failed` with the reason `busy`. So 40 slow mails cannot
+stop the other routes. The reason `timeout` means "perhaps sent": the
+server did not answer in time, and the mail can still arrive.
+
 **Two notes for OPC-PK-1b.**
 
 1. The first test send must prove that Resend accepts a quoted display name in `from`.
@@ -784,6 +833,24 @@ audit).** The `header_up` line of OPC-PK-2d replaces the value of the client.
 On a box with no such line, a client sends each value that it wants. The
 limit of the client address is then no control, and only the box limit
 holds. So a flip needs OPC-PK-2d live on that box (§13.2, step 6).
+
+**The gap, from the merge of OPC-PK-2b until OPC-PK-2d is live on a box.**
+Each call reaches the Console from loopback, so the Console reads the
+header. A stranger who sends any `X-Real-IP` can then do 3 things:
+
+1. Go round the limit of the client address.
+2. Fill the box limit.
+3. Use the 10 calls of the client address of a known person.
+
+The limits of one mail address still hold, because they are rows: 3 sends, 5
+tries and 20 in total. So "merged" is not enough for a flip. OPC-PK-2d must
+be live on that box.
+
+**An accepted risk: IPv6.** One client is one /64. A person with one /48
+has 65,536 of them, and 30 of them fill the box limit of the code step.
+Passkeys and the passphrase still work then. The way out is a block of that
+/48 at the firewall or at Caddy, which is an owner act on the box. The task
+of the flip names this risk.
 
 **A Cloudflare proxy changes the address.** With a proxied DNS record,
 `{remote_host}` is an address of Cloudflare, and not of the person. Then
@@ -946,6 +1013,9 @@ person with a passkey is not touched.
 - **What stays.** A stranger who sends first owns the live code, and has its flow id. So the stranger can still make the person's code useless, and can use the 3 sends.
 - **The way out.** An admin resets the person, and both do the set-up in one sitting. Activity shows the cause: `operator.code_limited`.
 - **The wait (S8 of the second audit).** A reset does not clear the 3 sends of the hour. So after a flood of sends, the person can wait up to one hour for a new code.
+- **Measured by the verifier of OPC-PK-1b.** One stranger with one own send and 20 tries closes the window of a known person in about 30 minutes.
+- **The old flow id of the stranger stays valid for 72 hours.** So the stranger needs no new send for more tries.
+- **This is an accepted risk.** The way out is the reset by an admin.
 - **If the flood does not stop,** the admin tells Ishaan.
 
 **A passkey is bound to the origin by the browser.** So a false page cannot
@@ -1096,6 +1166,7 @@ old code runs on the new tables.
 
 ### 13.2 The order of a flip, on one box
 
+0. **The first stop.** Read the live commit of the box. If OPC-PK-2a-i and OPC-PK-2a-ii are not live there, do not flip.
 1. Read the staff list of the box: the active admins, and the rows with no window.
 2. Read `OPERATOR_PASSPHRASE_FALLBACK` on the box. If it is not `1`, stop. On Hostinger no script checks it, so a person reads the file and posts the line on the task.
 3. Set each value of §5 in the deploy config. Keep `OPERATOR_PASSPHRASE_FALLBACK` on.
@@ -1106,8 +1177,25 @@ old code runs on the new tables.
 8. Two admins set up passkeys, and each one signs in with the passkey.
 9. Post the evidence on the task: the deployed SHA, the setting, the line of step 6, and both `operator.signin` records.
 
-Do the walk of §15.1 on the Aroh test stack before step 1 on production.
+Do the walk of §15.1 on the Aroh test stack before step 0 on production.
 Each session of before the flip ends at step 4, so tell the staff first.
+
+**Why step 0 is a stop.** With the setting on and no passkey routes, nobody
+gets a new session. An open session lives for at most 12 hours, and the
+passphrase works. The code holds a do-not-flip line at the setting, and
+`apps/AGENTS.md` holds the same line.
+
+**The super admin flag of task 7017 comes after this flip.** That flag
+needs the passphrase fallback off. Rule R-7 keeps the passphrase until 2
+admins of the box have passkeys. So the order on a box is:
+
+1. The passkey flip.
+2. Two admins with passkeys.
+3. The passphrase goes (OPC-ID-8, Ishaan's yes).
+4. The super admin flag.
+
+`deploy/gcp/infra.sh` asks today for the fallback on, together with the
+named sign-in. OPC-ID-8 owns the change of that rule.
 
 **If step 6 fails, set the flag to `off` and release.** The cause is one of
 2 things. OPC-PK-2d is not live on the box, or a proxy stands before Caddy
@@ -1227,7 +1315,7 @@ parts. So the plan has 10 slices.
 | **OPC-PK-1b** | 7028 | The setting, the code store, routes 1 and 2, the flow id, the set-up ticket, the window, the limits, the bootstrap for this mode, the 409 on an empty list, the 403 of the old route, the records, the removal of old rows. The PATCH rules for what exists in this slice: the row lock, the closed window, the used codes and tickets, the window of a reactivation | `CC/operator_code.py` (new), `CC/operator_passkey_config.py` (new), `CC/operators.py`, `CC/main.py`, `CC/store.py`, `CC/keys.py`, `CC/audit.py`, `CC/operator_rescue.py` | A (§6.1) | `OPERATOR_PASSKEY_SIGNIN`, off | CODE, SET, PATHS, and the Console half of SEAM | HIGH (identity, a migration) | OPC-PK-1a |
 | **OPC-PK-2a-i** | 7029 | The passkey: routes 3 to 6, the session columns, the refusal of a session of before the flip, the fresh session rule of routes 3 and 4, the limit of 5 passkeys | `CC/operator_passkey.py` (new), `CC/main.py`, `CC/store.py`, `CC/auth.py`, `CC/audit.py`, `apps/services/customer_console/pyproject.toml`, `uv.lock` | B (§6.2) | The same | PK, for routes 3 to 6 | HIGH (identity, a migration, a new package) | OPC-PK-1b |
 | **OPC-PK-2a-ii** | 7029 | Routes 7 to 9, the rescue act, and the passkeys and challenges in the PATCH statements that OPC-PK-1b built for a deactivation and a reactivation, "signed in" on the Staff list. **It merges before any flip** | `CC/operator_passkey.py`, `CC/main.py`, `CC/store.py`, `CC/operator_roles.py`, `CC/operator_rescue.py` | None | The same | PK, for routes 7 to 9, and `tests/unit/test_operator_matrix_coverage.py` | HIGH (identity, a staff write) | OPC-PK-2a-i |
-| **OPC-PK-2b** | 7029 | The pages of §12, the routes of §4.4, the cookies, the client address header, the Activity words, the values of §5 and a mail sink for the local stack | `OC/app/login/`, `OC/app/api/operator/signin/` (new), `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/lib/passkeySignin.ts` (new), `OC/lib/route.ts`, `OC/lib/activityWords.ts`, `OC/lib/staffList.ts`, `OC/lib/parity.test.ts`, `workbench/operator_console/package.json`, `workbench/operator_console/package-lock.json`, `scripts/dev_up.sh`, `scripts/dev_mail_sink.py` (new), `tests/unit/test_dev_up.py` | None | The same | APP, E2E, the parity test, `npm run typecheck` | HIGH (identity, a new screen) | OPC-PK-2a-ii |
+| **OPC-PK-2b** | 7029 | The pages of §12, the routes of §4.4, the cookies, the client address header, the Activity words, the values of §5 and a mail sink for the local stack. The app never sends `X-Forwarded-For` to the Console: uvicorn trusts loopback, and would replace the peer with that value | `OC/app/login/`, `OC/app/api/operator/signin/` (new), `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/lib/passkeySignin.ts` (new), `OC/lib/route.ts`, `OC/lib/activityWords.ts`, `OC/lib/staffList.ts`, `OC/lib/parity.test.ts`, `workbench/operator_console/package.json`, `workbench/operator_console/package-lock.json`, `scripts/dev_up.sh`, `scripts/dev_mail_sink.py` (new), `tests/unit/test_dev_up.py` | None | The same | APP, E2E, the parity test, `npm run typecheck` | HIGH (identity, a new screen) | OPC-PK-2a-ii |
 | **OPC-PK-2c** | 7029 | The names of §5 in the deploy config of both boxes, the 3 lock-out checks, the secret list | `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example` | None | The same. No config sets a value | `tests/unit/test_aroh_operator_signin_settings.py`, with new cases | HIGH (the deploy path) | OPC-PK-2a-ii |
 | **OPC-PK-2d** | Not made | `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_caddy_auth_gate.py`, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Vijay's `CADDY-AUTH-APPROVED` line. The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
 | **OPC-PK-3a** | 7030 | Remove the direct Google token source of AROH-5: its button, the 2 routes, the module, the settings. The Supabase path stays | `OC/app/api/operator/google/`, `OC/lib/googleSignin.ts`, `OC/app/login/page.tsx`, `CC/operator_google.py`, `CC/operator_signin.py`, the 4 deploy files, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh` | None | None | PATHS, `tests/unit/test_operator_signin.py` | HIGH (identity, the deploy path) | The check of §13.4: Vijay confirms that the live token source of the Metorite console is not `google`. The flip on Aroh production, and Ishaan's yes |
@@ -1327,7 +1415,7 @@ More, from the second audit:
 85. The unit file and the release script start the Console with `--host 127.0.0.1`.
 86. A `try` row does not count as a send.
 105. The config builder converts each env value. The port is a number before `MailConfig` gets it.
-106. The first test send proves that Resend accepts a quoted display name in `from`.
+106. The first test send proves that Resend accepts a quoted display name in `from`. It stays open until the first real send: line 111 of OPC-PK-4.
 107. The file of OPC-PK-1b is in the permitted importers of `operator_mail`, and the fence passes.
 108. SEAM has the 2 cases of T25, and both pass: `test_both_planes_read_one_set_of_numbers` and `test_the_console_defines_no_number_of_its_own`.
 
@@ -1383,6 +1471,7 @@ More, from the second audit:
 91. `scripts/dev_up.sh` sets each value of §5 for `localhost`, and starts the mail sink. `tests/unit/test_dev_up.py` passes.
 92. The walk reads the code from the mail sink, and from no log line.
 93. The app removes an `X-Operator-Client-IP` that a request brings.
+110. The app sends no `X-Forwarded-For` to the Console: APP `test_the_app_sends_no_x_forwarded_for_to_the_console`.
 
 **OPC-PK-2c**
 
@@ -1419,6 +1508,7 @@ More, from the second audit:
 67. The test stack has a fixed host and a certificate that the browser trusts.
 68. The walk of §15.1 passes on the Aroh test stack, and the task holds the captures.
 69. The status header of this file and of `operator_identity_and_access.md` say what is built.
+111. The first real send of the walk proves line 106: Resend accepts a quoted display name in `from`.
 
 ---
 
@@ -1528,9 +1618,9 @@ task. `work_plan.md` §6, entry "WS-31 / CP-12", holds the same list.
 | 6972 | OPC-ID-4a, the money rows | Unchanged, and on `main` |
 | 6975 | OPC-ID-6, the door ticket | Unchanged. A ticket binds a `cc_sess_` session, and the session is the same |
 | 6977 | OPC-ID-7 | **Changed.** The subject check and the reset of the Google link are dead (done-whens 43 to 45). The record of a refused sign-in moves to this plan (§7). "Reactivate" and the person's IP stay (done-whens 46 and 47) |
-| 6978 | OPC-ID-8, the staff secret goes | **Changed.** Point 1 of its gate reads "2 admins signed in with a passkey in the last 7 days". Its way back has no Google. It needs Ishaan's yes (R-7). Its gate gets one more point: a person ran the rescue script on `aroh-prod-1` one time |
-| 7017 | OPC-ID-9a, `super_admin` | **Changed, small.** Route 9 is a staff write, so only `super_admin` calls it with that flag on. It needs the passkey flip, and not OPC-ID-1 |
-| 7018 | OPC-ID-9b, the scope | Unchanged. Route 9 gets the scope class `global` in the matrix test |
+| 6978 | OPC-ID-8, the staff secret goes | **Changed.** It comes after the passkey flip and before the super admin flag of task 7017 (§13.2). It owns the change of the fallback rule of `deploy/gcp/infra.sh`. Point 1 of its gate reads "2 admins signed in with a passkey in the last 7 days". Its way back has no Google. It needs Ishaan's yes (R-7). Its gate gets one more point: a person ran the rescue script on `aroh-prod-1` one time |
+| 7017 | OPC-ID-9a, `super_admin` | **Changed, small.** Route 9 is a staff write, so only `super_admin` calls it with that flag on. It needs the passkey flip, and not OPC-ID-1. Its flag needs the fallback off, so it comes after OPC-ID-8 (§13.2). Its staff-list lock is lock 2 of §3.4 |
+| 7018 | OPC-ID-9b, the scope | **Changed, small.** Each passkey and session row takes the class `self`. Route 9 takes the class of a staff write (§4.3) |
 | 7019 | OPC-ID-9c, the screens | **Changed, small.** Team, Staff also shows the passkey state and Reset. Build it after OPC-PK-2b, in the same files |
 | 7020 | Demo D | **Changed, small.** The staff of the walk sign in with a passkey |
 
