@@ -30,6 +30,7 @@ might come back and one who tells people not to buy from you.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     "STATES",
@@ -37,6 +38,7 @@ __all__ = [
     "TransitionRefused",
     "can_transition",
     "capabilities_of",
+    "drop_unaccepted",
 ]
 
 
@@ -194,3 +196,34 @@ def assert_transition(current: str, target: str) -> None:
             + ("; deletion is reachable only from 'cancelled', after the export "
                "window" if target == "deleted" else "")
         )
+
+
+def drop_unaccepted(orgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*orgs* without each invitation that the person never accepted (task 7052).
+
+    Any customer can add any address. Before this rule, that act gave the
+    person a second organization on the box, and each door that needs exactly
+    one answered 409. So one customer could stop the admin writes, the AI calls
+    and the sign-in of a member of another customer.
+
+    A row is unaccepted when its status is ``invited``. It is also unaccepted
+    when it is ``removed`` or ``suspended`` and has no ``joined_at``: the
+    invitation ended before the first sign-in, which is the act that stamps it.
+
+    🔴 **It drops a row only beside an ``active`` membership in an organization
+    that can sign in.** It never picks between two organizations that the
+    person joined, so those still reach the 409. With no active membership,
+    nothing changes: an invitee still resolves the organization that invited
+    them, and two invitations alone still refuse.
+    """
+    if not any(
+        o["membership_status"] == "active" and capabilities_of(str(o["status"])).can_sign_in
+        for o in orgs
+    ):
+        return orgs
+    return [
+        o
+        for o in orgs
+        if o["membership_status"] == "active"
+        or (o["membership_status"] != "invited" and o["joined_at"] is not None)
+    ]

@@ -3352,6 +3352,23 @@ clause 5 enumerates three invisible cases, none of which is "membership was
 removed", so a `removed` member still resolves; and `deployment.status`
 (`active|draining|retired`) does not affect its keys.
 
+**Dated 2026-12-29 (task 7052).** The first finding is decided for ONE case. An
+invitation that the person never accepted is hidden beside an active membership
+of that person. `lifecycle.drop_unaccepted` holds the rule, and
+`store.deployment_visible_orgs` and `store.app_visible_orgs` both apply it.
+
+- A row is unaccepted when it is `invited`. It is also unaccepted when it is
+  `removed` or `suspended` and has no `joined_at`.
+- Two organizations that the person joined still answer 409. The Console never
+  picks one.
+- With no active membership, nothing changes.
+- An active membership in a `deleted` organization hides nothing.
+- Until the person leaves the first organization, the invitation stays pending.
+
+Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
+(`test_customer_console_member_write.py`) and
+`TestAnUnacceptedInvitationOnBothBoxes` (`test_customer_console_aroh_app.py`).
+
 📌 **Named follow-up, opened 2026-08-18 by the P1-2 repair — record a refusal
 where the FACT lives.** `{"sign_in": false}` is a statement about a **person**,
 and today it is written onto `organization.registry_capabilities`, because the
@@ -8135,6 +8152,8 @@ slice's honesty:
   entire seat surface** — a switch org A neither owns nor can see, with no UI
   anywhere explaining why. No data crosses; the damage is availability, and the
   actor is outside the affected tenant.
+  **Closed 2026-12-29 (task 7052):** an unaccepted invitation no longer counts
+  beside an active membership. The dated note in CP-2b holds the rule.
 - **The tenant/registry org mismatch is the same root.** The org this read and
   these writes resolve is the REGISTRY's (placement ∩ membership), never the
   tenant org the caller is signed into. Where those differ, an actor reads and
