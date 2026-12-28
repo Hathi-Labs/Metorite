@@ -21,7 +21,8 @@ meaning takes no place. The hits of all apps are in the order of the distance.
 **Time.** *budget_s* is the time until the caller cancels this search, and it holds the wait for
 the embed too. Each of the two reads takes at most ``search.BUDGET_S`` of it. The nearest read of
 one object takes at most half of the time left for all, and the read of the values has its own
-:data:`READ_S`. So a late or failed statement removes the hits of its object only.
+:data:`READ_S`. So one late or failed object removes its own hits only. Several late ones can leave
+no time for the next.
 
 Fences: ``tests/unit/test_studio_search_meaning.py`` and ``test_studio_search_meaning_r8.py`` (R8).
 """

@@ -60,9 +60,13 @@ TEXTS = {"title": "The pump leaks", "body": "Close the valve first"}
 OPT_IN = {"fields": ["title", "body"], "semantic": True}
 
 
-def _vec(near: float) -> list[float]:
-    """A vector with the cosine similarity *near* to the vector of :data:`WORDS`."""
-    return [near, math.sqrt(1 - near * near), *([0.0] * (objects_store.VECTOR_DIMS - 2))]
+def _vec(near: float, spread: int = 0) -> list[float]:
+    """A vector with the cosine similarity *near* to the vector of :data:`WORDS`. *spread* bits differ
+    from the bits of those words. With no *spread*, a farther vector differs in more bits."""
+    if near == 1.0:
+        return [1.0, *([0.0] * (objects_store.VECTOR_DIMS - 1))]
+    n = spread or 1 + round((1 - near) * 1000)
+    return [near, *([math.sqrt((1 - near * near) / n)] * n), *([0.0] * (objects_store.VECTOR_DIMS - 1 - n))]
 
 
 @pytest.fixture
@@ -75,8 +79,9 @@ def m(world, monkeypatch):  # noqa: F811
 
 
 def _doc(mid: str, *, search_of: Any = OPT_IN, memo: bool = False, hide: bool = False,
-         long: bool = False) -> dict[str, Any]:
+         long: bool = False, two: bool = False) -> dict[str, Any]:
     """One object ``note``. With *memo*, a third text. With *long*, ``body`` is a long text.
+    With *two*, a second object ``log`` has the same fields.
     With *hide*, the role ``clerk`` does not read ``body``, and the role ``mate`` reads its own records only."""
     note: dict[str, Any] = {
         "name": "note", "label": "Note",
@@ -87,6 +92,10 @@ def _doc(mid: str, *, search_of: Any = OPT_IN, memo: bool = False, hide: bool = 
         "studio": 1, "id": mid, "name": "Field notes", "purpose": "Keep notes.",
         "objects": [note], "shell": {"search": ["note"]},
         "actions": [{"id": "find", "uses": "object:note.list"}]}
+    if two:
+        doc["objects"].append({**note, "name": "log", "label": "Log"})
+        doc["shell"]["search"].append("log")
+        doc["actions"].append({"id": "logs", "uses": "object:log.list"})
     if hide:
         doc["roles"] = ["clerk", "mate"]
         note["access"] = [{"role": "clerk", "read": "all", "hide": ["body"]},
@@ -105,24 +114,38 @@ async def _live(org: str, owner: str, **kw: Any) -> str:
     return pid
 
 
-async def _embed(org: str, pid: str, rid: str, **near: float) -> None:
-    """A vector for each field of *near*, by the one writer of the sweep."""
+async def _embed(org: str, pid: str, rid: str, name: str = "note", **near: Any) -> None:
+    """A vector for each field of *near*, by the one writer of the sweep. A value is the similarity, or
+    the two numbers of :func:`_vec`."""
     async with tenant_session(org) as db:
-        obj = await objects_store.get_object_by_name(db, "note", package_id=pid)
+        obj = await objects_store.get_object_by_name(db, name, package_id=pid)
         rec = await objects_store.get_record(db, obj.id, rid, package_id=pid, viewer=Viewer(
             OWEN, surface="app"))
     assert rec is not None
     for key, value in near.items():
         async with tenant_session(org) as db:
             assert await objects_store.write_record_vector(
-                db, object_id=obj.id, record_id=rid, key=key, embedding=_vec(value),
+                db, object_id=obj.id, record_id=rid, key=key,
+                embedding=_vec(*value) if isinstance(value, tuple) else _vec(value),
                 content_md5=hashlib.md5(str(rec.data[key]).encode()).hexdigest())
 
 
-async def _note(m: Any, pid: str, data: Any = None, *, org: str = "", **near: float) -> str:
-    rid = await _write(org or m.a, OWEN, pid, "note", {**TEXTS, **(data or {})})
-    await _embed(org or m.a, pid, rid, **near)
+async def _note(m: Any, pid: str, data: Any = None, *, org: str = "", name: str = "note",
+                **near: Any) -> str:
+    rid = await _write(org or m.a, OWEN, pid, name, {**TEXTS, **(data or {})})
+    await _embed(org or m.a, pid, rid, name, **near)
     return rid
+
+
+def _copies(m: Any, rid: str, n: int) -> None:
+    """*n* more records like *rid*, each with its vectors."""
+    _set(m, "WITH r AS (INSERT INTO studio_records (organization_id, object_id, data, created_by, "
+            "updated_by) SELECT organization_id, object_id, data, created_by, updated_by "
+            "FROM studio_records, generate_series(1, :n) WHERE id = CAST(:r AS uuid) "
+            "RETURNING organization_id, object_id, id) INSERT INTO studio_record_vectors "
+            "(organization_id, object_id, record_id, field_key, content_md5, embedding, embedded_at) "
+            "SELECT r.organization_id, r.object_id, r.id, v.field_key, v.content_md5, v.embedding, "
+            "now() FROM r, studio_record_vectors v WHERE v.record_id = CAST(:r AS uuid)", r=rid, n=n)
 
 
 class Asked:
@@ -199,19 +222,14 @@ async def _shared(m: Any, monkeypatch: Any, role: str) -> str:
 
 
 def test_r8_a_row_rule_gives_the_own_records_also_behind_200_nearer_ones(m, monkeypatch) -> None:
-    """Mutation: the plain statement for a row-bound scope -> 5 records of Ben."""
+    """Mutations: the plain statement for a row-bound scope -> 5 records of Ben. The row rule after the
+    LIMIT of ``near`` -> no record of Ana."""
     async def go() -> Any:
         pid = await _shared(m, monkeypatch, "mate")
         mine = await _note(m, pid, {"who": ANA}, title=0.4)
         first = await _note(m, pid, {"who": BEN}, title=0.99)
         # 200 more records of Ben, each nearer than the one of Ana.
-        _set(m, "WITH r AS (INSERT INTO studio_records (organization_id, object_id, data, created_by, "
-                "updated_by) SELECT organization_id, object_id, data, created_by, updated_by "
-                "FROM studio_records, generate_series(1, 200) WHERE id = CAST(:r AS uuid) "
-                "RETURNING organization_id, object_id, id) INSERT INTO studio_record_vectors "
-                "(organization_id, object_id, record_id, field_key, content_md5, embedding, embedded_at) "
-                "SELECT r.organization_id, r.object_id, r.id, v.field_key, v.content_md5, v.embedding, "
-                "now() FROM r, studio_record_vectors v WHERE v.record_id = CAST(:r AS uuid)", r=first)
+        _copies(m, first, 200)
         return mine, await _mean(m.a, ANA), await _mean(m.a, OWEN), await _mean(m.a, BEN)
 
     mine, ana, owen, ben = _run(m, go)
@@ -385,13 +403,13 @@ def test_r8_an_object_with_no_opt_in_is_not_read(m) -> None:
 
 
 def test_r8_the_bits_come_from_the_vector_and_the_exact_distance_decides(m) -> None:
-    """The bits rank, and the distance of the whole vector gives the order. These vectors have the same
-    bits. The writer names no ``bits``. Mutation: no last ORDER BY in ``_NEAREST_SQL`` -> red."""
+    """The bits rank, and the distance of the whole vector gives the order. Here a nearer vector differs
+    in more bits. The writer names no ``bits``. Mutation: no last ORDER BY in ``_NEAREST_SQL`` -> red."""
     nears = (0.5, 0.9, 0.7, 0.4, 0.8, 0.6)
 
     async def go() -> Any:
         pid = await _live(m.a, OWEN)
-        ids = [await _note(m, pid, title=near) for near in nears]
+        ids = [await _note(m, pid, title=(near, round(near * 1000))) for near in nears]
         async with tenant_session(m.a) as db:
             same = (await db.execute(text(
                 "SELECT count(*) FROM studio_record_vectors WHERE record_id = ANY(CAST(:r AS uuid[])) "
@@ -406,6 +424,84 @@ def test_r8_the_bits_come_from_the_vector_and_the_exact_distance_decides(m) -> N
     assert same == len(nears)
     assert [n.record_id for n in found] == [ids[nears.index(x)] for x in (0.9, 0.8, 0.7, 0.6)]
     assert [round(n.distance, 3) for n in found] == [0.1, 0.2, 0.3, 0.4]
+
+
+def test_r8_the_nearest_records_are_found_among_1000_others(m) -> None:
+    """``near`` takes 100 rows. Mutations: rank the bits in the other direction, or not at all -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        _copies(m, await _note(m, pid, title=0.4), 1000)
+        ids = [await _note(m, pid, title=near) for near in (0.95, 0.9, 0.85, 0.8, 0.75)]
+        return ids, await _mean(m.a, OWEN)
+
+    ids, hits = _run(m, go)
+    assert [h.id.rsplit("/", 1)[1] for h in hits] == ids
+
+
+def test_r8_the_nearest_field_of_a_record_decides_its_place(m) -> None:
+    """Mutation: keep the last row of a record in ``nearest_records`` -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        ids = [await _note(m, pid, title=0.5, body=0.9), await _note(m, pid, title=0.7)]
+        return ids, await _mean(m.a, OWEN)
+
+    ids, hits = _run(m, go)
+    assert [h.id.rsplit("/", 1)[1] for h in hits] == ids
+
+
+def test_r8_two_objects_of_one_app_share_its_places(m) -> None:
+    """Mutation: no count for each app in ``_near`` -> 7 hits."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN, two=True)
+        notes = [await _note(m, pid, title=near) for near in (0.9, 0.7, 0.5)]
+        logs = [await _note(m, pid, name="log", title=near) for near in (0.95, 0.8, 0.6, 0.4)]
+        return [logs[0], notes[0], logs[1], notes[1], logs[2]], await _mean(m.a, OWEN)
+
+    ids, hits = _run(m, go)
+    assert search.PER_PACKAGE == 5 and [h.id.rsplit("/", 1)[1] for h in hits] == ids
+
+
+def test_r8_a_field_with_no_opt_in_is_not_asked(m) -> None:
+    """A vector can live for one tick after the field leaves the search. Mutation: ask each field of
+    the object -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN, search_of={"fields": ["title"], "semantic": True})
+        await _note(m, pid, body=0.95)
+        seen = await _note(m, pid, title=0.5)
+        return seen, await _mean(m.a, OWEN)
+
+    seen, hits = _run(m, go)
+    assert _ids(hits) == {seen}
+
+
+def test_r8_an_app_with_no_opt_in_takes_no_place(m, monkeypatch) -> None:
+    """The app with the opt-in stands between two others. Mutation: ``_names`` in place of
+    ``_objects`` for the places -> red."""
+    monkeypatch.setattr(search, "MAX_PACKAGES", 1)
+
+    async def go() -> Any:
+        pids = [await _live(m.a, OWEN, search_of=how) for how in (None, OPT_IN, None)]
+        return await _note(m, pids[1], title=0.9), await _mean(m.a, OWEN)
+
+    seen, hits = _run(m, go)
+    assert _ids(hits) == {seen}
+
+
+def test_r8_a_match_that_the_member_cannot_read_gives_no_hit(m, monkeypatch) -> None:
+    """The second lock: the ranking names a field that the role hides, as after a change between the
+    two reads. Mutation: no test of the matched text in ``_read`` -> red."""
+    async def go() -> Any:
+        pid = await _shared(m, monkeypatch, "clerk")
+        rid = await _note(m, pid, title=0.9)
+
+        async def near(*a: Any, **kw: Any) -> Any:
+            return [objects_store.NearRecord(rid, "body", 0.1)]
+
+        monkeypatch.setattr(objects_store, "nearest_records", near)
+        return await _mean(m.a, ANA), await _mean(m.a, OWEN)
+
+    ana, owen = _run(m, go)
+    assert ana == [] and len(owen) == 1
 
 
 # ── 13 and 14. The time ─────────────────────────────────────────────────────
