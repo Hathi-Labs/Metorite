@@ -922,6 +922,8 @@ def guard_super_admin_gift(
     A super admin makes another one freely. The shared key never makes one. An
     admin makes only the first one: a person who is active, who signed in
     before, and who stays active. So the list never waits for a wrong address.
+    ``has_signed_in`` is the word of ``store``: a sign-in of the directory, or a
+    live passkey.
     """
     old_role = str(target["role"]) if target else None
     old_status = str(target["status"]) if target else None
@@ -934,7 +936,7 @@ def guard_super_admin_gift(
         return False
     if writer.shared_key or not writer.super_admin_on:
         raise StaffWriteForbidden("only a person who signed in by name gives the role super admin")
-    if target is None or old_status != "active" or status != "active" or not target["directory_subject"]:
+    if target is None or old_status != "active" or status != "active" or not target["has_signed_in"]:
         raise AdminRefused(
             "the first super admin must be an active person who signed in before "
             "— change the role of that person"

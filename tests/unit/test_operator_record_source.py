@@ -41,13 +41,15 @@ ACTOR_IN_TUPLE = {"_admin_scheme_context": 1, "_tier_door_target": 1}
 KIND_HELPERS = frozenset({"self.actor_kind", "request.state.staff.actor_kind"})
 
 #: Where a staff or a shared-key actor gets its NAME, as (function, expression).
-#: A sign-in proved the first two and `_first_admin`. The others come from `StaffIdentity`.
+#: A sign-in proved the first two, `_first_admin` and `_staff_record`. The others come from `StaffIdentity`.
 PROVED_NAMES = frozenset({
     ("main.py:operator_sign_in", "identity.email"),
     ("main.py:operator_sign_in", "operator.email"),
     ("main.py:_admin_scheme_context", "name"),
     # OPC-PK-1b: the address of the bootstrap setting, after a correct code.
     ("operator_code.py:_first_admin", "address"),
+    # OPC-PK-2a-i: the locked staff row, after a correct answer of an authenticator.
+    ("operator_passkey.py:_staff_record", "email"),
     ("operator_breakglass.py:announce_use", "actor"),
     ("auth.py:audit_actor", "self.actor"),
 })
@@ -372,10 +374,11 @@ def test_the_fence_refuses(judge, source):
     assert len(judge([_Module("main.py", source)])) == 1
 
 
-def test_the_word_staff_has_four_homes():
+def test_the_word_staff_has_five_homes():
     """The session property, the two rows of the sign-in that MAKES the session,
-    and the first admin, whom a correct code proved (OPC-PK-1b). One more home
-    is a place that could forge a staff record."""
+    the first admin, whom a correct code proved (OPC-PK-1b), and the person whom
+    an authenticator proved (OPC-PK-2a-i). One more home is a place that could
+    forge a staff record."""
     homes = []
     for m in _modules():
         made = {
@@ -390,7 +393,7 @@ def test_the_word_staff_has_four_homes():
                                 and node.value == "staff"):
                 homes.append(f"{m.name}:{name}")
     assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in",
-                     "operator_code.py:_first_admin"]
+                     "operator_code.py:_first_admin", "operator_passkey.py:_staff_record"]
 
 
 def test_one_insert_of_control_audit_in_the_service():

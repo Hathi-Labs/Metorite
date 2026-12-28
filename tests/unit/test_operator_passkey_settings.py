@@ -27,6 +27,8 @@ from fastapi.testclient import TestClient
 _ROOT = Path(__file__).resolve().parents[2]
 CODE = "/operators/signin/code"
 VERIFY = "/operators/signin/code/verify"
+PASSKEY = [f"/operators/signin/passkey/{name}" for name in (
+    "register/options", "register/verify", "options", "verify")]  # OPC-PK-2a-i
 OLD = "/operators/session"
 
 #: No key here is real, and no case sends a mail.
@@ -65,11 +67,13 @@ def _set(monkeypatch, env: dict[str, str]) -> None:
 
 
 def _calls(client) -> list:
-    """The two routes and the old one, each with a body that is correct."""
+    """The six routes and the old one, each with a body that is correct. Two of
+    them need a ticket too, and the settings come first."""
     who = {"email": "a@example.test", "flow": "f"}
     return [
         client.post(CODE, json=who),
         client.post(VERIFY, json={**who, "code": "123456"}),
+        *(client.post(path, json={"flow": "f", "credential": {}}) for path in PASSKEY),
         client.post(OLD, json={"access_token": "a-token"}),
     ]
 
@@ -149,7 +153,7 @@ WRONG = [
 
 @pytest.mark.parametrize(("name", "value"), WRONG)
 def test_each_missing_part_answers_503_and_names_it(client, monkeypatch, name, value) -> None:
-    """On the two routes AND on the old one. No body holds a value."""
+    """On the six routes AND on the old one. No body holds a value."""
     env = SMTP if "SMTP" in name else RESEND
     _set(monkeypatch, {**env, name: value})
     for r in _calls(client):
@@ -208,7 +212,7 @@ def test_with_the_setting_off_the_new_routes_do_not_exist(client, monkeypatch, w
         monkeypatch.setenv("OPERATOR_PASSKEY_SIGNIN", word)
     assert signin_word() == "off"
     for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
-        for path in (CODE, VERIFY):
+        for path in (CODE, VERIFY, *PASSKEY):
             for body in ({"json": {"email": "a@b.example", "flow": "f"}}, {"content": b"not json"}):
                 here = client.request(method, path, **body)
                 nowhere = client.request(method, path.replace("signin", "nothing"), **body)
@@ -226,11 +230,12 @@ _OPERATOR_ROUTES = [
 ]
 
 
-def test_the_slice_adds_two_routes_and_takes_none(client) -> None:
+def test_the_two_slices_add_six_routes_and_take_none(client) -> None:
     from customer_console.main import _PasskeySigninRoute
 
     ours = [r for r in client.app.routes if isinstance(r, _PasskeySigninRoute)]
-    assert [(sorted(r.methods), r.path) for r in ours] == [(["POST"], CODE), (["POST"], VERIFY)]
+    assert [(sorted(r.methods), r.path) for r in ours] == [
+        (["POST"], path) for path in (CODE, VERIFY, *PASSKEY)]
     left = [(method, r.path) for r in client.app.routes if r not in ours
             for method in sorted(getattr(r, "methods", None) or ())
             if getattr(r, "path", "").startswith("/operators")]

@@ -47,7 +47,7 @@ __all__ = [
 ]
 
 #: ⚠️ Do not turn it on before OPC-PK-2a-i, 2a-ii, 2b, 2c and 2d are live on the
-#: box. Until then nobody gets a new session.
+#: box. The flip ends each session of today, and until 2b no page makes a new one.
 SETTING = "OPERATOR_PASSKEY_SIGNIN"
 ORIGIN_ENV = "OPERATOR_CONSOLE_ORIGIN"
 BRAND_NAME_ENV = "OPERATOR_SIGNIN_BRAND_NAME"

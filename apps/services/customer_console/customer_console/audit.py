@@ -75,7 +75,7 @@ TARGET_KINDS: frozenset[str] = frozenset({
 #: The field names that no record may hold, at any depth (done-when 24).
 #: ``key_prefix`` and ``token_changed`` are other names, and they stay legal.
 SECRET_FIELDS: frozenset[str] = frozenset({
-    "code", "key", "key_hash", "secret", "secret_enc", "ticket", "token",
+    "challenge", "code", "key", "key_hash", "secret", "secret_enc", "ticket", "token",
 })
 
 #: A btree refuses an entry over about 2,700 bytes, and the INSERT would fail.

@@ -7,7 +7,8 @@ in :mod:`customer_console.store`, and the settings are in
 
 * :func:`ask` is route 1. It stores a code, and :func:`after_ask` mails it.
 * :func:`check` is route 2. A correct code gives a SET-UP TICKET, never a
-  session. Slice OPC-PK-2a-i turns a ticket into a passkey and a session.
+  session. :mod:`customer_console.operator_passkey` turns a ticket into a passkey
+  and a session.
 
 🔴 **The answer shows nobody who is staff.** Each address gets one status, one
 body and the same SQL statements. What exists for staff only comes AFTER the
@@ -41,6 +42,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -82,11 +84,14 @@ __all__ = [
     "after_check",
     "ask",
     "call_allowed",
+    "caller_hash",
     "check",
     "client_group",
+    "flow_hash",
     "log_fault",
     "reset",
     "run_after_ask",
+    "sweep_challenges",
 ]
 
 _log = logging.getLogger("platform.operator_signin")
@@ -107,18 +112,22 @@ _WINDOW_S = SETUP_WINDOW_HOURS * 3600
 #: An old row leaves after this. The total limit reads 72 hours back.
 _CODE_ROW_DAYS = 7
 _TICKET_ROW_HOURS = 24
+_CHALLENGE_ROW_HOURS = 24
+#: At most one removal in this time. The box limit lets 9,000 calls of routes 1
+#: and 2 make a row in 10 minutes, and 6,000 calls of route 5 in 5 minutes.
 _SWEEP_EVERY_S = 600.0
-#: The most rows of one table that one removal deletes. The box limit lets 9,000
-#: calls make a row in 10 minutes. So one removal can take more than came since
-#: the one before. After a time with no call of route 1, it takes some removals.
+_CHALLENGE_SWEEP_EVERY_S = 300.0
+#: The most rows of one table that one removal deletes. It is more than came since
+#: the one before. After a time with no call, it takes some removals.
 _SWEEP_ROWS = 10_000
 
-Step = Literal["code", "verify"]
+#: Routes 1, 2, 5 and 6, in this order.
+Step = Literal["code", "verify", "options", "passkey"]
 
 #: The calls that ONE client address gets in one minute, for each step.
-CLIENT_CALLS: dict[Step, int] = {"code": 10, "verify": 20}
+CLIENT_CALLS: dict[Step, int] = {"code": 10, "verify": 20, "options": 20, "passkey": 20}
 #: The calls of the whole box in one minute. A backstop only.
-BOX_CALLS: dict[Step, int] = {"code": 300, "verify": 600}
+BOX_CALLS: dict[Step, int] = {"code": 300, "verify": 600, "options": 1200, "passkey": 1200}
 _CALL_WINDOW_S = 60.0
 
 #: The console app sends the address of the browser in this header.
@@ -134,8 +143,9 @@ MAIL_WAIT_S = 5.0
 _mail_threads = ThreadPoolExecutor(MAIL_SENDS, thread_name_prefix="operator-mail")
 
 _lock = threading.Lock()
-_calls: dict[Step, deque[tuple[float, str]]] = {"code": deque(), "verify": deque()}
-_last_sweep: list[float] = []
+_calls: dict[Step, deque[tuple[float, str]]] = {step: deque() for step in CLIENT_CALLS}
+#: When the last removal of each kind of row ran.
+_last_sweep: dict[str, float] = {}
 
 
 def _now() -> float:
@@ -231,8 +241,14 @@ def address_hash(email: str) -> str | None:
     return _hmac(secret, b"operator-address", _bytes(canonical_identifier(email)))
 
 
-def _flow_hash(config: SigninConfig, flow: str) -> str:
+def flow_hash(config: SigninConfig, flow: str) -> str:
+    """The key of a browser: the flow id that the app keeps in a cookie."""
     return _hmac(config.code_secret, b"operator-flow", _bytes(flow))
+
+
+def caller_hash(config: SigninConfig, token: str) -> str:
+    """The key of a set-up ticket or of a session, for the challenge it asked for."""
+    return _hmac(config.code_secret, b"operator-caller", _bytes(token))
 
 
 def _code_hash(config: SigninConfig, salt: str, address: str, code: str) -> str:
@@ -252,25 +268,27 @@ class _Person:
     operator_id: str | None = None
     #: The bootstrap address, on an EMPTY staff list.
     first_admin: bool = False
-    #: Why no code admits this address: ``inactive`` or ``window``. ``None``
-    #: when a code does. A stranger has ``unknown``, and no record holds it.
+    #: Why no code admits this address: ``inactive``, ``state`` (the person has a
+    #: passkey) or ``window``. ``None`` when a code does. A stranger has
+    #: ``unknown``, and no record holds it.
     refusal: str | None = None
     opened_at: datetime | None = None
 
 
 def _person(conn: Connection, config: SigninConfig, address: str) -> _Person:
-    """Read the address. It runs the SAME two statements for each address."""
+    """Read the address. It runs the SAME three statements for each address."""
     from customer_console import store
 
     row = store.operator_lock_by_email(conn, address)
+    passkeys = store.operator_passkeys_live(conn, str(row["id"]) if row else None)
     staff = store.operator_count(conn)
     if row is None:
         if staff == 0 and config.bootstrap_email and address == config.bootstrap_email:
             return _Person(known=config.bootstrap_email, first_admin=True)
         return _Person(known=None, refusal="unknown")
-    # Slice OPC-PK-2a-i adds `state` here: a person with a live passkey gets no
-    # mail, and no code admits that person.
     refusal = None if row["window_open"] else "window"
+    if passkeys:  # R-4: that person signs in with the passkey, and gets no mail
+        refusal = "state"
     if row["status"] != "active":
         refusal = "inactive"
     return _Person(
@@ -320,7 +338,7 @@ def ask(config: SigninConfig, *, email: str, flow: str) -> Asked:
             operator_id=person.operator_id,
             salt=salt,
             code_hash=real if mails else dead,
-            flow_hash=_flow_hash(config, flow),
+            flow_hash=flow_hash(config, flow),
             life_s=_CODE_LIFE_MINUTES * 60,
         )
     return Asked(allowed=True, known=person.known, code=code if mails else None)
@@ -415,7 +433,7 @@ def check(config: SigninConfig, *, email: str, code: str, flow: str) -> Checked:
 
     address = canonical_identifier(email)
     key = _address_hash(config, address)
-    flow_key = _flow_hash(config, flow) if flow else ""  # no row holds an empty one
+    flow_key = flow_hash(config, flow) if flow else ""  # no row holds an empty one
     with get_engine().begin() as conn:
         store.operator_signin_lock(conn, key)
         person = _person(conn, config, address)
@@ -563,24 +581,34 @@ def log_fault(exc: BaseException) -> None:
 
 
 def _sweep() -> None:
-    """Delete the old rows, at most one time in 10 minutes. The Console has no
-    scheduler, so a request does it."""
+    """Delete the old codes and tickets."""
     from customer_console import store
 
+    _remove_old("codes", _SWEEP_EVERY_S, lambda conn: store.operator_signin_sweep(
+        conn, code_days=_CODE_ROW_DAYS, ticket_hours=_TICKET_ROW_HOURS, rows=_SWEEP_ROWS))
+
+
+def sweep_challenges() -> None:
+    """Delete the old challenges of WebAuthn, after the answer of route 5."""
+    from customer_console import store
+
+    _remove_old("challenges", _CHALLENGE_SWEEP_EVERY_S, lambda conn: (
+        store.operator_challenge_sweep(conn, hours=_CHALLENGE_ROW_HOURS, rows=_SWEEP_ROWS)))
+
+
+def _remove_old(kind: str, every_s: float, delete: Callable[[Connection], None]) -> None:
+    """Run *delete*, at most one time in *every_s*. The Console has no scheduler,
+    so a request does it."""
     now = _now()
     with _lock:
-        if _last_sweep and now - _last_sweep[0] < _SWEEP_EVERY_S:
+        last = _last_sweep.get(kind)
+        if last is not None and now - last < every_s:
             return
-        _last_sweep[:] = [now]
+        _last_sweep[kind] = now
     try:
         with get_engine().begin() as conn:
-            store.operator_signin_sweep(
-                conn,
-                code_days=_CODE_ROW_DAYS,
-                ticket_hours=_TICKET_ROW_HOURS,
-                rows=_SWEEP_ROWS,
-            )
+            delete(conn)
     except Exception as exc:  # the answer is out, and the next request tries again
         with _lock:
-            _last_sweep.clear()
+            _last_sweep.pop(kind, None)
         _log.warning("operator.signin_sweep_failed %s", operator_breakglass.fault_words(exc))
