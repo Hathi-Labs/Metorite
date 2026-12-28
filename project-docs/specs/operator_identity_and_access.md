@@ -14,7 +14,7 @@ the target.
 A person signs in with a code by mail one time, and then with a passkey. The
 console offers no Google sign-in, and it reads no staff domain. §3a holds the
 amendment, and `operator_passkey_signin.md` owns the build. Ishaan decided it
-for the Aroh console. For the Metorite console, the amendment waits for Vijay.
+for the Aroh console. Vijay decided it for the Metorite console on 2026-12-29.
 The staff list, the roles, the sessions and the record do not change.
 
 ⛔ **AROH-5 added a SECOND token source on 2026-11-28 (task 4242).** Aroh has
@@ -391,9 +391,9 @@ D70 moves the provider to Google Workspace and the claim to `hd`.
 
 <!-- ste-tier: strict -->
 
-**Who decided.** Ishaan decided D278 for the Aroh console on 2026-12-28. The
-amendment of D70 and D71 for the Metorite console waits for Vijay's word on
-task 7027. Until then, the Metorite console keeps the rules of the table above.
+**Who decided.** Ishaan decided D278 for the Aroh console on 2026-12-28. Vijay
+decided it for the Metorite console on 2026-12-29 (answer a2d462ac, task
+7027). Each console keeps the rules of the table above until its own flip.
 
 **The cause.** The mail of `dewin.in` is on Microsoft 365. A Google account
 on a `dewin.in` address is not a Workspace account. Its ID token has
@@ -1329,7 +1329,8 @@ Any one of these, and the recommendation above is no longer enough:
 
 **DEF-7 after D278 (2026-12-28).** OPC-PK-1a of `operator_passkey_signin.md` adds
 the mail seam of the Console plane, `operator_mail.py`. It sends the sign-in
-code only. The alert of DEF-7 still stays in the log.
+code only. The alert of DEF-7 still stays in the log. Both owners decided
+D278: Ishaan for Aroh, and Vijay for Metorite on 2026-12-29.
 
 ---
 

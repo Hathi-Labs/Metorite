@@ -28,7 +28,7 @@ each console, is withdrawn for Aroh: an admin adds any address. The record
 
 **The slices that change:** OPC-ID-1 (the flip), OPC-ID-7 and OPC-ID-8. §17
 of `operator_passkey_signin.md` has one line for each open task. Ishaan
-decided D278 for Aroh. For the Metorite console, it waits for Vijay.
+decided D278 for Aroh. Vijay decided it for the Metorite console on 2026-12-29.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
 text. §8.3 lists the repair of each one.
@@ -1174,7 +1174,7 @@ brands. No part takes a colour outside the tokens.
 | D64.3: "Three roles", and "`admin` is the only role that administers operators" (`OIA:361`) | **Amended by D277, 2026-12-28.** The conflict was a fourth role, and `super_admin` as the administrator of operators |
 | D71.6: the security boundary is who may write a staff row, and the spec keeps that write for `admin` (`OIA:358`) | **Amended by D277, 2026-12-28.** The conflict was one word: the writer is now `super_admin`, which is narrower |
 | D71.5: the bootstrap is one-time (`OIA:357`) | It stands. The bootstrap changes only the role that it gives |
-| D70: Google sign-in and the staff domain | **Amended by D278, 2026-12-28, for Aroh.** A code by mail and a passkey replace Google, and no staff domain is read. For Metorite it waits for Vijay |
+| D70: Google sign-in and the staff domain | **Amended by D278, for both consoles.** A code by mail and a passkey replace Google, and no staff domain is read. Ishaan decided it for Aroh on 2026-12-28, and Vijay for Metorite on 2026-12-29 |
 | D72: the role alone decides, and elevation is off. "Revisit at the first operator who is not an owner" | It stands. Its trigger fires when the first employee gets a row. The owner of D72 decides if elevation goes on again (question 4) |
 | D70.2: "This console reaches EVERY customer organization" (`OIA:351`) | **Amended by D277, 2026-12-28.** The conflict was the scope, which narrows it for a person with `assigned` |
 | DEF-1: approval by a second admin | Not in this plan. Its default approver, "any other admin", needs a second look after this |

@@ -340,8 +340,8 @@ by D15/D16) — read their banners before citing either.
      "fix" this to multi-directory. Only the mechanism moves, and D64.1's
      provider name moves with it.
      ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** There, a
-     code by mail and then a passkey prove the person. For the Metorite
-     console, the amendment waits for Vijay (task 7027). Read D278 first.
+     code by mail and then a passkey prove the person. Vijay decided the
+     same for the Metorite console on 2026-12-29. Read D278 first.
   2. ⚠️ **Email OTP is refused for this console**, although the tenant app
      offers it. The tenant app carries a Resend 6-digit OTP, and its blast
      radius is one organization. The Operator Console reaches EVERY customer
@@ -360,7 +360,7 @@ by D15/D16) — read their banners before citing either.
      ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** The mail
      of `dewin.in` is on Microsoft 365, so no Aroh staff token has an `hd`.
      With passkey sign-in on, the Console reads no Google token. The reason
-     of this clause stands. For the Metorite console, it waits for Vijay.
+     of this clause stands. Vijay decided the same for the Metorite console.
   4. **Checks 2 and 3 of D64.2 do not move.** The email domain stays in
      `OPERATOR_STAFF_DOMAINS`. The `operator` registry row stays the answer to
      *may you*. D64.3 to D64.6 are untouched.
@@ -401,7 +401,7 @@ by D15/D16) — read their banners before citing either.
      sign-in.
      ⛔ **D278 (2026-12-28) amends this clause for the Aroh console.** With
      passkey sign-in on, the staff row is the gate, and no directory or mail
-     domain is read. For the Metorite console, it waits for Vijay (task 7027).
+     domain is read. Vijay decided the same for the Metorite console (task 7027).
   3. **Three roles: `viewer`, `editor`, `admin`**, bound in a matrix to the
      Console routes that exist today (spec §5). `admin` is the only role that
      adds, re-roles or deactivates another operator.
@@ -7512,13 +7512,15 @@ D277 (2026-12-28, owner, on the task board, task 7016, answer `0f1ddde0`). Ownin
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D277 entries exist. Spec §11.7 names the fences of the slices, and this rule is advisory until they build. **Re-check this number at merge.** Pull request 5272 held D276 on 2026-12-28.
 
-### D278 — Staff sign in to the operator console with a code by mail and then a passkey, with no Google sign-in and no staff domain. It amends D64.2, D70.1, D70.3, D71.3 and D71.4 (DECIDED for Aroh, Ishaan, 2026-12-28. OPEN for Metorite: it waits for Vijay)
+### D278 — Staff sign in to the operator console with a code by mail and then a passkey, with no Google sign-in and no staff domain. It amends D64.2, D70.1, D70.3, D71.3 and D71.4 (DECIDED for Aroh, Ishaan, 2026-12-28. DECIDED for Metorite, Vijay, 2026-12-29)
 
 D278 (2026-12-28, Ishaan, in chat, recorded on task 7027). Owning spec: **`specs/operator_passkey_signin.md`**. The amended clauses live in **`specs/operator_identity_and_access.md`** §3a. Board: **WS-31**, epic 2253, tasks 7027 to 7031.
 
-**Who decided, and for what.** Ishaan decided it for the Aroh console on 2026-12-28. The amendment of D70 and D71 for the Metorite console waits for Vijay's word on task 7027. Until Vijay answers, no slice changes how a person signs in to the Metorite console.
+**Who decided, and for what.** Ishaan decided it for the Aroh console on 2026-12-28. Vijay decided it for the Metorite console on 2026-12-29. So both owners decided D278.
 
-**The state of the question on 2026-12-28, 23:05 IST.** Ishaan answered the first copy of the question: "Yes: D278 amends D70 and D71 for both consoles" (answer 5c963222). That decides it for the Aroh console. The question is open again for Vijay, for the Metorite console (question a8ec8c06). Vijay did not answer yet.
+**The state of the question on 2026-12-28, 23:05 IST.** Ishaan answered the first copy of the question: "Yes: D278 amends D70 and D71 for both consoles" (answer 5c963222). That decides it for the Aroh console. The question went to Vijay again, for the Metorite console (question a8ec8c06).
+
+**Vijay's answer.** Vijay answered on task 7027 on 2026-12-29, 01:07 IST: "Yes: D278 amends D70 and D71 for the Metorite console too" (answer a2d462ac). The owner gates do not change: each flip, and the slices OPC-PK-2d, OPC-PK-3a and OPC-PK-3b. To turn it on at the Metorite console is Vijay's own act, and at Aroh it is Ishaan's.
 
 **The mail key.** Ishaan said on task 7031 that no new mail key is made (answer 3453b81c). The Console sends through the Resend account that the box uses already. `specs/operator_passkey_signin.md` §18.4 holds his words, and what they do not give.
 

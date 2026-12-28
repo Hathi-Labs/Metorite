@@ -33,9 +33,9 @@ He also said: no Google sign-in on the operator console, and no rule that
 limits the staff to Dewin. A person that an admin puts in Staff can sign in,
 with any mail domain.
 
-**Who decided what.** Ishaan decided this for the Aroh console (D278). For the
-Metorite console, the change of D70 and D71 waits for Vijay's word on task
-7027.
+**Who decided what.** Ishaan decided this for the Aroh console (D278). Vijay
+decided the change of D70 and D71 for the Metorite console on 2026-12-29, on
+task 7027.
 
 ## Why
 
