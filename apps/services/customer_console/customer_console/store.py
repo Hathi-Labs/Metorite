@@ -6190,8 +6190,16 @@ def operator_ticket_for_close(
     """The ticket that THIS operator asked for, locked, or ``None``.
 
     ``None`` for *operator_id* is the shared key, and it closes only a ticket
-    of the shared key.
+    of the shared key. The customer comes first: the purge locks the customer
+    and then deletes the tickets, so the other order would deadlock.
     """
+    conn.execute(
+        text(
+            "SELECT 1 FROM organization WHERE id = (SELECT organization_id "
+            "FROM operator_ticket WHERE id = CAST(:i AS UUID)) FOR KEY SHARE"
+        ),
+        {"i": ticket_id},
+    )
     row = conn.execute(
         text(
             "SELECT * FROM operator_ticket WHERE id = CAST(:i AS UUID) "
