@@ -7,9 +7,11 @@ and nothing else. The box talks to it through the real client of
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date, timedelta
 from typing import Any, Literal
 from uuid import UUID
@@ -66,6 +68,10 @@ class FakeConsole:
         self.fault: Callable[[str], int | None] = lambda _path: None
         #: Runs after the rows of a push arrive and before the answer.
         self.during: Callable[[], Awaitable[None]] | None = None
+        #: True for a push that the door answers with 422.
+        self.refuse: Callable[[dict[str, Any]], bool] = lambda _body: False
+        #: Not None: a push arrives and hangs, and :meth:`finish` commits it late.
+        self.hung: list[httpx.Request] | None = None
 
     def paths(self) -> list[str]:
         return [path for path, _body in self.calls]
@@ -81,6 +87,8 @@ class FakeConsole:
         path, raw = request.url.path, json.loads(request.content)
         self.calls.append((path, raw))
         status = self.fault(path)
+        if status is None and path == DAYS and self.refuse(raw):
+            status = 422
         if status is not None:
             return httpx.Response(status, json={"detail": f"refused {raw}"})
         try:
@@ -92,7 +100,7 @@ class FakeConsole:
         if isinstance(body, ForgetBody):
             for key in [k for k in self.held if k[0] == body.org_slug and k[1] in body.emails]:
                 del self.held[key]
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json={"forgotten": True})
         if not self.today - timedelta(days=35) <= body.day <= self.today:
             return httpx.Response(422, json={"detail": "refused"})
         dropped = []
@@ -108,10 +116,23 @@ class FakeConsole:
         return httpx.Response(200, json={"dropped": dropped})
 
     async def answer(self, request: httpx.Request) -> httpx.Response:
-        out = self.handle(request)
-        if self.during is not None and request.url.path == DAYS:
+        push = request.url.path == DAYS
+        hangs = push and self.hung is not None
+        if hangs:
+            self.hung.append(request)
+        else:
+            out = self.handle(request)
+        if self.during is not None and push:
             await self.during()
+        if hangs:
+            await asyncio.Event().wait()
         return out
+
+    def finish(self) -> None:
+        """The Console commits each push that hung, after the box gave up."""
+        requests, self.hung = self.hung or [], None
+        for request in requests:
+            assert self.handle(request).status_code == 200
 
     def wire(self, monkeypatch: Any) -> FakeConsole:
         monkeypatch.setenv("CUSTOMER_CONSOLE_URL", "http://console.invalid")
@@ -122,3 +143,27 @@ class FakeConsole:
             "acb_auth.console_resolve._new_http_client",
             lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(self.answer)))
         return self
+
+
+@contextlib.asynccontextmanager
+async def drip(monkeypatch: Any) -> AsyncIterator[None]:
+    """A real TCP server that sends one byte of its answer each 0.05 s. The box
+    calls it with the real HTTP client."""
+    async def serve(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(ConnectionError):
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            while not writer.is_closing():
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setenv("CUSTOMER_CONSOLE_URL", f"http://127.0.0.1:{port}")
+    get_settings.cache_clear()
+    monkeypatch.setattr("acb_auth.console_resolve._new_http_client",
+                        lambda timeout=10.0: httpx.AsyncClient(timeout=timeout, trust_env=False))
+    try:
+        yield
+    finally:
+        server.close()

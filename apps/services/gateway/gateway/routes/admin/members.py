@@ -1574,6 +1574,9 @@ async def purge_member_rows(
     # member too, when the box ever sent a row. It reads the evidence, so it
     # comes before the deletes. It comes after the plans, because more than the
     # cap of mailboxes refuses the purge before any write.
+    # The lock order for the usage rows: the lock of the totals job, then
+    # `app_user` (FOR UPDATE), then the deletes of the usage rows below. The
+    # push job also takes `app_user` before the usage rows.
     from gateway import usage_push
     await usage_push.record_forget(db, uid, addr)
 

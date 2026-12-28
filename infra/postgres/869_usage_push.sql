@@ -13,12 +13,15 @@
 --     that the Console accepted. A day with an equal digest is not sent again.
 --   `usage_push_member` holds each person of whom the box ever sent a row. The
 --     job commits the row before the first send. It is the evidence of a forget.
+--     `dropped_on` is the India day on which the Console last said that it holds
+--     no membership of the person. The job does not send the person again that day.
 --   `usage_forget` holds the address of a purged person who was sent, until the
 --     Console says that it deleted the named rows.
 --
 -- 🔴 `usage_forget` is the ONE table of these three that holds an address. It
 --   holds one only for a person who was sent. A person who was never sent
---   leaves no row. The row goes after a 200, or after 13 months at the latest.
+--   leaves no row. The row goes after a 200 to a send at least 1 hour after
+--   `created_at`, or after 13 months at the latest.
 --
 -- Who writes them: `gateway/usage_push.py` only. The job writes the marks and
 --   the members for an org in USAGE_PUSH_ORGS. The default is empty. The purge
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS usage_push_member (
                      REFERENCES organization (id) ON DELETE CASCADE,
     user_id          UUID NOT NULL
                      REFERENCES app_user (id) ON DELETE CASCADE,
+    dropped_on       DATE,
     PRIMARY KEY (user_id, organization_id)
 );
 CREATE INDEX IF NOT EXISTS usage_push_member_org
@@ -133,6 +137,6 @@ COMMENT ON TABLE usage_push_member IS
     'forget. Only gateway/usage_push.py writes it. operator_usage_analytics.md §5.3.';
 COMMENT ON TABLE usage_forget IS
     'USG-3: a purged person whom the Console must still forget. It holds the '
-    'address until a 200, for 13 months at most. operator_usage_analytics.md §5.3.';
+    'address until the second 200, for 13 months at most. operator_usage_analytics.md §5.3.';
 
 COMMIT;

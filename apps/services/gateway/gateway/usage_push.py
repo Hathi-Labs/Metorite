@@ -15,11 +15,23 @@ so the next hour goes on from there.
 stops the pushes of the org. If not, a later forget would delete the new rows of
 a person who was invited again.
 
+**The two forgets.** A push that ended with no answer here can still commit in the
+Console, after the forget. So each run sends each forget that waits, and the row
+goes only after a 200 to a send at least :data:`FORGET_AGAIN` after the purge. A
+row that waits stops each push of that address, and of no other address.
+
+**The pause.** A call with no answer stops the calls of each org for
+:data:`PAUSE_S`, so a dead Console does not hold the worker for each org in turn.
+A job in the pause makes one new job for the end of the pause. The pause is in
+the memory of the process, so a restart ends it.
+
 **What changed.** The database makes the SHA-256 of the sorted rows of each
 person and India day, for the last :data:`DAYS` days. A digest that differs from
 the mark is sent. A mark with no rows now is sent with ``rows: []``, and that
 clears the day in the Console. A mark is written only after a 200, and never for
-a person that the Console dropped.
+a person that the Console dropped. That person is tried again on the next India
+day (``usage_push_member.dropped_on``). A batch that the Console refuses (422)
+gets no mark, the other batches go on, and the run fails at its end.
 
 **The lock.** One advisory lock for each org keeps two runs apart. The run holds
 it in a transaction of its own through the calls, because the pooler allows no
@@ -28,6 +40,7 @@ its own short session, and no such session is open during a call.
 
 **The queue of other kinds.** The worker runs one job at a time. So each call has
 the short timeout of the client, and no new call starts after :data:`BUDGET_S`.
+So the calls of one job end within 40 s, the forgets included.
 
 **A purge at the same time.** The job locks the ``app_user`` rows ``FOR KEY
 SHARE`` before it writes the member rows and the marks. :func:`record_forget`
@@ -74,6 +87,12 @@ PEOPLE = 500
 FORGETS = 100
 #: No new call starts this many seconds after the first one.
 BUDGET_S = 30.0
+#: The seconds with no call of any org, after a call with no answer.
+PAUSE_S = 600.0
+#: The dedupe key of the job at the end of the pause. One for each org is live.
+PAUSED_KEY = f"{KIND}:paused"
+#: The row of a forget goes only after a send that is this much later.
+FORGET_AGAIN = "1 hour"
 #: The job waits this long after the seed, so the totals of the hour go first.
 AFTER_TOTALS = timedelta(minutes=2)
 #: The Console holds no named row of an older day, so a forget has no use then.
@@ -120,8 +139,8 @@ _OLD_MARKS_SQL = (
 )
 
 #: The people of a batch who still exist, and the evidence that they were sent.
-#: ``FOR KEY SHARE`` waits for a purge, and then the purged row is not here. A
-#: person whom the Console must still forget waits for the next run.
+#: ``FOR KEY SHARE`` waits for a purge, and then the purged row is not here. An
+#: address with a forget row waits, and so does a person who was dropped today.
 _SENT_SQL = f"""
 WITH live AS (
     SELECT u.id FROM app_user u
@@ -130,6 +149,10 @@ WITH live AS (
        AND NOT EXISTS (SELECT 1 FROM usage_forget f
                         WHERE f.organization_id = {_BOUND_ORG}
                           AND f.email = lower(btrim(u.email)))
+       AND NOT EXISTS (SELECT 1 FROM usage_push_member m
+                        WHERE m.organization_id = {_BOUND_ORG}
+                          AND m.user_id = u.id
+                          AND m.dropped_on = CAST(:today AS date))
      ORDER BY u.id
        FOR KEY SHARE OF u
 ), put AS (
@@ -181,10 +204,17 @@ _UNMARK_SQL = (
     "AND day = CAST(:day AS date) AND user_id = ANY(CAST(:ids AS uuid[]))"
 )
 
+_DROPPED_SQL = (
+    f"UPDATE usage_push_member SET dropped_on = CAST(:today AS date) "
+    f"WHERE organization_id = {_BOUND_ORG} AND user_id = ANY(CAST(:ids AS uuid[]))"
+)
+
 _WAITS_SQL = f"SELECT EXISTS (SELECT 1 FROM usage_forget WHERE organization_id = {_BOUND_ORG})"
+#: Each row that waits, and if a 200 to a send from now on may delete it. The
+#: database clock is on both sides, so the clock of the box has no part in it.
 _FORGETS_SQL = (
-    f"SELECT email FROM usage_forget WHERE organization_id = {_BOUND_ORG} "
-    "ORDER BY created_at, email LIMIT CAST(:n AS integer)"
+    f"SELECT email, created_at <= clock_timestamp() - interval '{FORGET_AGAIN}' AS late "
+    f"FROM usage_forget WHERE organization_id = {_BOUND_ORG} ORDER BY created_at, email"
 )
 _FORGOTTEN_SQL = (
     f"DELETE FROM usage_forget WHERE organization_id = {_BOUND_ORG} "
@@ -196,11 +226,11 @@ _LOCK_PERSON_SQL = (
     "AND id = CAST(:uid AS uuid) FOR UPDATE"
 )
 _RECORD_FORGET_SQL = f"""
-INSERT INTO usage_forget (organization_id, email)
-SELECT {_BOUND_ORG}, CAST(:email AS text)
+INSERT INTO usage_forget (organization_id, email, created_at)
+SELECT {_BOUND_ORG}, CAST(:email AS text), clock_timestamp()
  WHERE EXISTS (SELECT 1 FROM usage_push_member
                 WHERE organization_id = {_BOUND_ORG} AND user_id = CAST(:uid AS uuid))
-ON CONFLICT DO NOTHING
+ON CONFLICT (organization_id, email) DO UPDATE SET created_at = excluded.created_at
 """
 
 _PRUNE_FORGETS_SQL = (
@@ -211,6 +241,14 @@ _LATE_SQL = (
     f"SELECT count(*) AS n, min(created_at) AS oldest FROM usage_forget "
     f"WHERE organization_id = {_BOUND_ORG} AND created_at < CAST(:before AS timestamptz)"
 )
+
+
+#: The end of the pause, on the monotonic clock of the process.
+_paused_until = 0.0
+
+
+def _pause_left() -> float:
+    return max(0.0, _paused_until - _clock.monotonic())
 
 
 class UsagePushFailed(Exception):
@@ -252,7 +290,8 @@ def window(now: datetime) -> tuple[date, date]:
 async def record_forget(db: Any, uid: str, email: str) -> None:
     """The half of the purge of a member, in the transaction of the purge and
     before its deletes. It writes one ``usage_forget`` row when the box ever sent
-    a row of the person. It reads no flag.
+    a row of the person. It reads no flag. The time of the row is after the person
+    lock, so no send of the person starts after it.
 
     The lock of the totals comes first. Without it, the totals job could hold
     the ``usage_day`` rows of the person and wait for the person row, while the
@@ -264,32 +303,34 @@ async def record_forget(db: Any, uid: str, email: str) -> None:
 
 
 async def _send_forgets(org: str, slug: str, until: float) -> bool:
-    """Send each forget that waits. True when none is left."""
+    """Send each forget that waits, once. False when the time is over."""
     from acb_auth.console_resolve import forget_usage_on_console
 
-    while True:
-        async with tenant_session(org) as db:
-            emails = [str(e) for e in (await db.execute(
-                text(_FORGETS_SQL), {"n": FORGETS})).scalars()]
-        if not emails:
-            return True
+    async with tenant_session(org) as db:
+        rows = [(str(r.email), bool(r.late)) for r in await db.execute(text(_FORGETS_SQL))]
+    for at in range(0, len(rows), FORGETS):
         if _clock.monotonic() > until:
             return False
-        await forget_usage_on_console(org_slug=slug, emails=emails)
-        async with tenant_session(org) as db:
-            await db.execute(text(_FORGOTTEN_SQL), {"emails": emails})
+        part = rows[at:at + FORGETS]
+        await forget_usage_on_console(org_slug=slug, emails=[email for email, _ in part])
+        late = [email for email, is_late in part if is_late]
+        if late:
+            async with tenant_session(org) as db:
+                await db.execute(text(_FORGOTTEN_SQL), {"emails": late})
+    return True
 
 
 # ── The push ────────────────────────────────────────────────────────────────
 
 
-async def _send_batch(org: str, slug: str, day: date, ids: list[str]) -> None:
+async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> None:
     """Send one day of at most :data:`PEOPLE` people, and mark what was taken."""
     from acb_auth.console_resolve import push_usage_days_on_console
 
     async with tenant_session(org) as db:
         # The evidence commits before the call.
-        live = [str(i) for i in (await db.execute(text(_SENT_SQL), {"ids": ids})).scalars()]
+        live = [str(i) for i in (await db.execute(
+            text(_SENT_SQL), {"ids": ids, "today": today})).scalars()]
         rows = (await db.execute(text(_ROWS_SQL), {"day": day, "ids": live})).mappings().all()
     people = [dict(r) for r in rows]
     if not people:
@@ -301,6 +342,7 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str]) -> None:
     taken = [p for at, p in enumerate(people) if at not in dropped]
     marks = [p for p in taken if p["digest"]]
     clear = [p["user_id"] for p in taken if not p["digest"]]
+    out = [p["user_id"] for at, p in enumerate(people) if at in dropped]
     async with tenant_session(org) as db:
         if marks:
             await db.execute(text(_MARK_SQL), {
@@ -308,10 +350,17 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str]) -> None:
                 "digests": [p["digest"] for p in marks]})
         if clear:
             await db.execute(text(_UNMARK_SQL), {"day": day, "ids": clear})
+        if out:
+            await db.execute(text(_DROPPED_SQL), {"today": today, "ids": out})
 
 
 async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
-    """Send each person and day that changed. True when none is left."""
+    """Send each person and day that changed. False when the time is over.
+
+    A batch that the Console refuses stops no other batch. The run raises at the
+    end, with the count only."""
+    from acb_auth.console_resolve import ConsoleUsageRefused
+
     first, last = window(now)
     async with tenant_session(org) as db:
         await db.execute(text(_OLD_MARKS_SQL), {"first": first})
@@ -319,12 +368,20 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     days: dict[date, list[str]] = {}
     for day, user_id in changed:
         days.setdefault(day, []).append(user_id)
-    for day, ids in days.items():
-        for at in range(0, len(ids), PEOPLE):
-            if _clock.monotonic() > until:
-                return False
-            await _send_batch(org, slug, day, ids[at:at + PEOPLE])
-    return True
+    batches = [(day, ids[at:at + PEOPLE])
+               for day, ids in days.items() for at in range(0, len(ids), PEOPLE)]
+    refused, in_time = 0, True
+    for day, ids in batches:
+        if _clock.monotonic() > until:
+            in_time = False
+            break
+        try:
+            await _send_batch(org, slug, day, ids, last)
+        except ConsoleUsageRefused:
+            refused += 1
+    if refused:
+        raise UsagePushFailed(f"the Console refused {refused} of {len(batches)} batches")
+    return in_time
 
 
 # ── The job ─────────────────────────────────────────────────────────────────
@@ -342,11 +399,11 @@ async def _console_slug(org: str) -> str:
 
 
 async def push_org(org: str, now: datetime) -> bool:
-    """The forgets and then the pushes of one org. True when nothing is left.
-
-    False when another run holds the org, or when the time is over. Raises
-    :class:`UsagePushFailed` when the Console did not take a call."""
-    from acb_auth.console_resolve import ConsoleUsageUnavailable
+    """The forgets and then the pushes of one org. False when another run holds
+    the org, or when the time is over. Raises :class:`UsagePushFailed` when the
+    Console did not take a call. No answer starts the pause."""
+    global _paused_until
+    from acb_auth.console_resolve import ConsoleUsageNoAnswer, ConsoleUsageUnavailable
 
     until = _clock.monotonic() + BUDGET_S
     try:
@@ -360,6 +417,8 @@ async def push_org(org: str, now: datetime) -> bool:
     except UsagePushFailed:
         raise
     except ConsoleUsageUnavailable as exc:
+        if isinstance(exc, ConsoleUsageNoAnswer):
+            _paused_until = _clock.monotonic() + PAUSE_S
         raise UsagePushFailed(f"the Console did not take it: {exc}") from None
     except Exception as exc:  # the class only: a DB message can echo an address
         raise UsagePushFailed(type(exc).__name__) from None
@@ -367,7 +426,19 @@ async def push_org(org: str, now: datetime) -> bool:
 
 async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
     """The ``detached`` handler of :data:`KIND`. The org is the one that the
-    worker binds, never a value of the payload."""
+    worker binds, never a value of the payload. In the pause it calls nothing, and
+    it queues the one job for the end of the pause."""
+    left = _pause_left()
+    if left > 0:
+        now = _now()
+        async with tenant_session(org) as db:
+            if await queue.hold(db, claim):
+                # It ends first, because its own key can be the live one.
+                await queue.complete(db, claim, now=now)
+                await queue.enqueue(db, KIND, {}, dedupe_key=PAUSED_KEY, max_attempts=1,
+                                    run_at=now + timedelta(seconds=left), now=now)
+        _log.info("usage_push.paused", org=org)
+        return
     if not await push_org(org, _now()):
         _log.info("usage_push.more_to_send", org=org)
     async with tenant_session(org) as db:

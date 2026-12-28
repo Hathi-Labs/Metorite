@@ -311,9 +311,22 @@ advisory lock for each org, so the two never run at the same time. The lock is i
 a transaction that does nothing else, because the pooler allows no session lock.
 
 **The job.** The seed hook makes one job for each org and hour, 2 minutes after
-the totals. The job has one try, so a Console that is down costs one call. A call
-has 10 s, and no new call starts after 30 s. The marks hold what is left, and the
-next hour goes on.
+the totals. The job has one try, so a Console that is down costs one call. The
+marks hold what is left, and the next hour goes on.
+
+**The time.** A whole call has 10 s, also when the Console drips bytes. No new
+call starts 30 s after the start of the run. So the calls of one job end within
+40 s, the forgets included. Our own database statements add to this, and the
+worker cancels a job at 240 s.
+
+**The pause.** After a call with no answer, the box makes no usage call for any
+org for 10 minutes. No answer is a network error or the end of the 10 s. Without
+the pause, a dead Console holds the worker for each org in turn.
+
+- A job in the pause calls nothing. It queues one job for the end of the pause,
+  and only one such job for each org is live. A forget obeys the same pause.
+- The pause is in the memory of the process, so a restart ends it.
+- An HTTP status is an answer, and it starts no pause.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
@@ -323,11 +336,16 @@ the Console accepted.
 - It sends a person and day when the digest differs. A person with a mark and no
   rows now is sent with `rows: []`, and that clears the day in the Console.
 - It writes a mark only after a 200, and never for a person that the Console
-  dropped. So a person whose membership comes later is sent again.
+  dropped. The column `usage_push_member.dropped_on` holds the India day of the
+  drop, and no address. The job tries that person again on the next India day.
+- A batch that gets 422 does not stop the other batches and days. It gets no
+  mark. The run fails at the end, with the count of the refused batches.
+- Each other failure stops the run, because the next call would get it too.
 
 **Who was ever sent.** The table `usage_push_member` holds `organization_id` and
-`user_id`. The job writes and commits the row before the first send of that
-person. The row stays until the person goes. It is the evidence for a forget.
+`user_id`, and `dropped_on` from above. The job writes and commits the row before
+the first send of that person. The row stays until the person goes. It is the
+evidence for a forget.
 
 **The door:** `POST /registry/usage/days`, on the deployment key, capability
 `serve`. The operator arm is refused.
@@ -355,17 +373,24 @@ rolls back leaves no forget. The purge first locks the `app_user` row with `FOR
 UPDATE`, and then it reads `usage_push_member`. So the job cannot add the person
 between the read and the delete. A person who was never sent
 gets no row, so no address stays for nothing. The purge takes the lock of the
-totals job before the person row. If not, the two could wait for each other.
+totals job before the person row. If not, the two could wait for each other. So
+the order is the totals lock, then `app_user`, then the usage rows.
 
 - The job sends it to `POST /registry/usage/forget`, also when the push flag is
   off. The seed hook makes the job when a row waits.
 - The body is `{org_slug, emails}`, 100 at most, with `extra: forbid`. The rule
   of placement is the rule of the push.
-- The Console deletes each `usage_person_day` row of that person in that org,
-  and answers 200 also when there is none. Company totals stay.
-- The job deletes the row only after a 200. **A forget that fails stops the
-  pushes of that org.** If not, a later forget would delete new rows of a person
-  who was invited again.
+- The Console deletes each `usage_person_day` row of that person in that org.
+  It answers 200 with `{"forgotten": true}`, also when there is none. Company
+  totals stay. Each other body with a 200 is a failure.
+- **The job sends each forget two times or more.** A push that ended with no
+  answer on the box can still commit in the Console, after the first forget. So
+  each run sends each row that waits. The job deletes the row only after a 200 to
+  a send at least 1 hour after `created_at`, on the database clock.
+- A row that waits stops each push of that ADDRESS. So a person who is invited
+  again waits for the second forget. The other people of the org go on.
+- **A forget that fails stops the pushes of that org.** If not, a later forget
+  would delete new rows of a person who was invited again.
 - A row that waits more than 1 day gives an error log line each day, with the
   org and the age, and no address. The row goes after 13 months at the latest,
   because the Console holds no named row by then.
@@ -565,9 +590,15 @@ Each rule is advisory until its slice builds the test.
 | A box cannot write an org that is not placed on it | the same file | USG-3 |
 | An act from before the membership does not count | `tests/unit/test_usage_totals_r8.py` | USG-2 |
 | A person whose rows fall to none is cleared | `tests/unit/test_usage_push_r8.py` | USG-3 |
-| A dropped person has no mark, and is sent again | the same file | USG-3 |
+| A dropped person has no mark, and is sent again once a day | the same file | USG-3 |
+| A refused batch does not stop the other batches and days | the same file | USG-3 |
 | A forget that fails stops the pushes of the org | the same file | USG-3 |
-| A person who was never sent leaves no address | the same file | USG-3 |
+| A forget that waits stops the pushes of its address only | the same file | USG-3 |
+| A push that the Console ends late does not outlive the forget | the same file | USG-3 |
+| No answer stops the calls of each org for 10 minutes, and nothing is lost | the same file | USG-3 |
+| A Console that drips bytes holds one call for 10 s at most | `tests/unit/test_usage_push.py` | USG-3 |
+| Only `{"forgotten": true}` says that a person is forgotten | the same file | USG-3 |
+| A person who was never sent leaves no address | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A purged person has no named row in the Console, also after a push in flight | the same file | USG-3 |
 | A purge and a first send at the same time leave a forget row | the same file | USG-3 |
 | A purge that rolls back leaves no forget row | the same file | USG-3 |

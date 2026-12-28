@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import time
 import uuid
 from datetime import date, timedelta
 from pathlib import Path
@@ -29,7 +30,7 @@ from sqlalchemy.exc import DBAPIError
 
 from tests.unit import _r8_lists as r8_lists
 from tests.unit._tenant_ladder import tenant_engine_scope
-from tests.unit._usage_console import DAYS, FORGET, FakeConsole
+from tests.unit._usage_console import DAYS, FORGET, FakeConsole, drip
 from tests.unit._usage_r8 import NOW, TODAY, World, clean
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -76,7 +77,13 @@ class Box(World):
             "SELECT 1 AS x FROM usage_push_member WHERE user_id = CAST(:u AS uuid)"), u=who["id"]))
 
     def forgets(self, org: str | None = None) -> list[str]:
-        return [r["email"] for r in self.run(org or self.a, "SELECT email FROM usage_forget ORDER BY 1")]
+        return [r["email"] for r in self.run(org or self.a, (
+            "SELECT email FROM usage_forget WHERE organization_id = CAST(:org AS uuid) ORDER BY 1"))]
+
+    def later(self, minutes: int = 60) -> None:
+        """Each forget row waits *minutes* longer. Its age is on the database clock."""
+        self.run(self.a, "UPDATE usage_forget SET created_at = created_at "
+                         "- make_interval(mins => CAST(:m AS integer))", m=minutes)
 
     def held(self, who: dict) -> list[date]:
         return sorted(k[2] for k in self.console.held if k[1] == who["email"].lower())
@@ -114,6 +121,7 @@ def w(promoted, monkeypatch):  # noqa: F811 — a fixture
     monkeypatch.setenv("JOB_QUEUE", "1")
     for module in (usage_push, usage_totals):
         monkeypatch.setattr(module, "_now", lambda: NOW)
+    monkeypatch.setattr(usage_push, "_paused_until", 0.0, raising=False)
     world = Box(promoted)
     world.console = FakeConsole(TODAY).wire(monkeypatch)
     for org in (world.a, world.b):
@@ -190,9 +198,59 @@ async def test_a_dropped_person_has_no_mark_and_goes_again(w) -> None:
     assert w.was_sent(new), "the address went out, so a purge must forget it"
     w.console.members[w.slug(w.a)].add(new["email"].lower())
     w.console.calls.clear()
-    await w.push()
+    w.console.today += timedelta(days=1)
+    await w.push(now=NOW + timedelta(days=1))
     assert w.console.sent() == [(new["email"].lower(), TODAY, 1)]
     assert w.marks(new) == [TODAY]
+
+
+@_DB_GATE
+async def test_a_dropped_person_is_tried_once_a_day(w) -> None:
+    ana, gone = w.member(), w.person()
+    for who in (ana, gone):
+        w.used(who)
+        w.used(who, YESTERDAY)
+    await w.push()
+    tries = [d for e, d, _n in w.console.sent() if e == gone["email"].lower()]
+    assert tries == [TODAY], "the other days of the run do not carry the address again"
+    assert w.marks(ana) == [YESTERDAY, TODAY]
+    w.console.calls.clear()
+    await w.push(now=NOW + timedelta(hours=9))  # 23:00 of the same India day.
+    assert w.console.calls == []
+    w.console.today += timedelta(days=1)
+    await w.push(now=NOW + timedelta(hours=11))
+    assert [e for e, _d, _n in w.console.sent()] == [gone["email"].lower()]
+    assert w.marks(gone) == []
+
+
+@_DB_GATE
+async def test_a_refused_day_does_not_stop_the_older_days(w) -> None:
+    ana = w.member()
+    for back in range(3):
+        w.used(ana, TODAY - timedelta(days=back))
+    w.console.refuse = lambda body: body["day"] == TODAY.isoformat()
+    with pytest.raises(usage_push.UsagePushFailed, match=r"^the Console refused 1 of 3 batches$"):
+        await w.push()
+    assert w.marks(ana) == [TODAY - timedelta(days=2), YESTERDAY]
+    w.console.refuse = lambda _body: False
+    w.console.calls.clear()
+    assert await w.push() is True
+    assert w.console.sent() == [(ana["email"].lower(), TODAY, 1)]
+
+
+@_DB_GATE
+async def test_a_refused_batch_does_not_stop_the_other_batches(w, monkeypatch) -> None:
+    monkeypatch.setattr(usage_push, "PEOPLE", 1)
+    people = [w.member() for _ in range(4)]
+    for who in people:
+        w.used(who)
+    bad = {people[0]["email"].lower(), people[2]["email"].lower()}
+    w.console.refuse = lambda body: body["people"][0]["email"] in bad
+    with pytest.raises(usage_push.UsagePushFailed) as caught:
+        await w.push()
+    assert str(caught.value) == "the Console refused 2 of 4 batches"
+    assert len(w.console.calls) == 4
+    assert [w.marks(who) for who in people] == [[], [TODAY], [], [TODAY]]
 
 
 @_DB_GATE
@@ -266,10 +324,12 @@ async def test_an_alias_gives_the_slug_of_the_console(w, monkeypatch) -> None:
 async def test_an_org_that_is_not_placed_on_the_box_gets_no_mark(w) -> None:
     ana = w.member()
     w.used(ana)
+    w.used(ana, YESTERDAY)
     del w.console.members[w.slug(w.a)]
     with pytest.raises(usage_push.UsagePushFailed, match="HTTP 404"):
         await w.push()
     assert w.marks(ana) == [] and w.console.held == {}
+    assert len(w.console.calls) == 1, "each other call would get the same answer"
 
 
 @_DB_GATE
@@ -304,7 +364,16 @@ async def test_a_purged_person_is_forgotten_also_with_the_flag_off(w, monkeypatc
     w.console.calls.clear()
     assert await w.push() is True
     assert w.console.paths() == [FORGET]
-    assert (w.held(ana), w.held(bo), w.forgets()) == ([], [YESTERDAY, TODAY], [])
+    assert (w.held(ana), w.held(bo)) == ([], [YESTERDAY, TODAY])
+    assert w.forgets() == [ana["email"].lower()], "a second forget must go, an hour later"
+    w.later(59)
+    await w.push()
+    assert w.forgets() == [ana["email"].lower()]
+    w.later(1)
+    await w.push()
+    assert w.console.paths() == [FORGET] * 3 and w.forgets() == []
+    assert await w.push() is True
+    assert w.console.paths() == [FORGET] * 3
 
 
 @_DB_GATE
@@ -343,10 +412,16 @@ async def test_a_forget_that_fails_stops_the_pushes_of_the_org(w) -> None:
         await w.push()
     assert w.console.paths() == [FORGET]
     assert w.forgets() == [ana["email"].lower()] and not w.was_sent(again)
+    # A young forget that got its 200 stops the pushes of that address only.
     w.console.fault = lambda _path: None
     await w.push()
     assert w.console.paths() == [FORGET, FORGET, DAYS]
+    assert w.held(bo) == [TODAY]
+    assert w.held(again) == [] and not w.was_sent(again)
+    w.later()
+    await w.push()
     assert w.held(again) == [TODAY] and w.forgets() == []
+    assert w.console.paths()[3:] == [FORGET, DAYS]
 
 
 @_DB_GATE
@@ -356,8 +431,26 @@ async def test_many_forgets_go_in_parts(w, monkeypatch) -> None:
         w.run(w.a, "INSERT INTO usage_forget (organization_id, email) "
                    "VALUES (CAST(:org AS uuid), :e)", e=f"gone{n}@usg.test")
     assert await w.push() is True
-    assert [len(b["emails"]) for _p, b in w.console.calls] == [2, 2, 1]
+    assert [len(b["emails"]) for _p, b in w.console.calls] == [2, 2, 1], "each row once"
+    assert len(w.forgets()) == 5
+    w.later()
+    assert await w.push() is True
+    assert [len(b["emails"]) for _p, b in w.console.calls] == [2, 2, 1] * 2
     assert w.forgets() == []
+
+
+@_DB_GATE
+async def test_a_second_purge_of_the_address_starts_the_hour_again(w) -> None:
+    ana = w.member()
+    w.used(ana)
+    w.run(w.a, "INSERT INTO usage_push_member (organization_id, user_id) "
+               "VALUES (CAST(:org AS uuid), CAST(:u AS uuid))", u=ana["id"])
+    w.run(w.a, "INSERT INTO usage_forget (organization_id, email) "
+               "VALUES (CAST(:org AS uuid), :e)", e=ana["email"].lower())
+    w.later()
+    await w.purge(ana)
+    await w.push()
+    assert w.forgets() == [ana["email"].lower()]
 
 
 # ── A purge at the same time ────────────────────────────────────────────────
@@ -380,7 +473,53 @@ async def test_a_purge_during_a_push_in_flight_is_forgotten_by_the_next_run(w) -
     assert w.marks(bo) == [TODAY]
     assert w.forgets() == [ana["email"].lower()]
     await w.push()
-    assert (w.held(ana), w.held(bo), w.forgets()) == ([], [TODAY], [])
+    assert (w.held(ana), w.held(bo)) == ([], [TODAY])
+    w.later()
+    await w.push()
+    assert w.forgets() == []
+
+
+@_DB_GATE
+@pytest.mark.parametrize("restart", [False, True])
+async def test_a_push_that_the_console_ends_late_does_not_outlive_the_forget(
+    w, only_push, monkeypatch, restart,
+) -> None:
+    """The jobs of two hours are due in one pass. The push of the first one hangs,
+    the purge commits, and the call ends at its limit. With no pause the second
+    job sends the first forget at once. With a pause the job waits, and a restart
+    ends the pause. Then the Console commits the push."""
+    monkeypatch.setattr("acb_auth.console_resolve._USAGE_TIMEOUT_SECONDS", 3.0)
+    monkeypatch.setattr(worker, "HANDLER_TIMEOUT", 10.0)
+    if not restart:
+        monkeypatch.setattr(usage_push, "PAUSE_S", 0.0, raising=False)
+    ana = w.member()
+    w.used(ana)
+
+    async def purge() -> None:
+        w.console.during = None
+        async with tenant_session(w.a) as db:
+            await w.purge_in(db, ana)
+
+    w.console.during, w.console.hung = purge, []
+    async with tenant_engine_scope(w.dsn), tenant_session(w.a) as db:
+        for hour in (7, 8):
+            await queue.enqueue(db, usage_push.KIND, {}, now=NOW, max_attempts=1,
+                                dedupe_key=f"usage_push:2026-12-28T0{hour}")
+    await _ticks(w, 0)
+    assert len(w.console.hung) == 1, "the push hung"
+    assert w.console.paths() == ([] if restart else [FORGET])
+    assert w.forgets() == [ana["email"].lower()]
+    if restart:
+        monkeypatch.setattr(usage_push, "_paused_until", 0.0)
+        await _ticks(w, 11)
+        assert w.console.paths() == [FORGET]
+    w.console.finish()
+    assert w.held(ana) == [TODAY], "the late push is there again"
+    assert w.forgets() == [ana["email"].lower()]
+    w.later()
+    await _ticks(w, 61, 64)
+    assert (w.held(ana), w.forgets()) == ([], [])
+    assert w.console.paths() == [FORGET, DAYS, FORGET]
 
 
 async def _waits(task: asyncio.Task) -> None:
@@ -396,7 +535,7 @@ async def test_a_first_send_waits_for_a_purge_and_then_sends_nothing(w) -> None:
         async with tenant_session(w.a) as db:
             await usage_push.record_forget(db, ana["id"], ana["email"].lower())
             send = asyncio.create_task(
-                usage_push._send_batch(w.a, w.slug(w.a), TODAY, [ana["id"]]))
+                usage_push._send_batch(w.a, w.slug(w.a), TODAY, [ana["id"]], TODAY))
             await _waits(send)
             await db.execute(text("DELETE FROM app_user WHERE id = CAST(:u AS uuid)"),
                              {"u": ana["id"]})
@@ -415,7 +554,8 @@ async def test_a_purge_waits_for_a_first_send_and_then_reads_the_evidence(w) -> 
 
     async with tenant_engine_scope(w.dsn):
         async with tenant_session(w.a) as db:
-            assert (await db.execute(text(usage_push._SENT_SQL), {"ids": [ana["id"]]})).all()
+            assert (await db.execute(text(usage_push._SENT_SQL), {
+                "ids": [ana["id"]], "today": TODAY})).all()
             task = asyncio.create_task(purge())
             await _waits(task)
         await asyncio.wait_for(task, 20)
@@ -450,7 +590,7 @@ async def test_a_person_with_a_forget_that_waits_is_not_sent(w) -> None:
     w.run(w.a, "INSERT INTO usage_forget (organization_id, email) VALUES "
                "(CAST(:org AS uuid), :e)", e=ana["email"].lower())
     async with tenant_engine_scope(w.dsn):
-        await usage_push._send_batch(w.a, w.slug(w.a), TODAY, [ana["id"]])
+        await usage_push._send_batch(w.a, w.slug(w.a), TODAY, [ana["id"]], TODAY)
     assert w.console.calls == [] and not w.was_sent(ana)
 
 
@@ -473,16 +613,17 @@ def only_push(monkeypatch):
     return ran
 
 
-def _jobs(w: World) -> list[tuple]:
-    return [(r["dedupe_key"], r["state"], r["attempts"], r["last_error"]) for r in w.run(w.a, (
+def _jobs(w: World, org: str | None = None) -> list[tuple]:
+    return [(r["dedupe_key"], r["state"], r["attempts"], r["last_error"]) for r in w.run(org or w.a, (
         "SELECT dedupe_key, state, attempts, last_error FROM jobs WHERE kind = 'usage_push' "
+        "AND organization_id = CAST(:org AS uuid) "
         "ORDER BY dedupe_key"))]
 
 
-async def _ticks(w: World, *minutes: float) -> None:
+async def _ticks(w: World, *minutes: float, org: str | None = None) -> None:
     async with tenant_engine_scope(w.dsn):
         for m in minutes:
-            await worker.run_org(w.a, NOW + timedelta(minutes=m))
+            await worker.run_org(org or w.a, NOW + timedelta(minutes=m))
 
 
 @_DB_GATE
@@ -498,7 +639,7 @@ async def test_the_worker_pushes_once_an_hour_after_the_totals(w, only_push) -> 
 
 @_DB_GATE
 async def test_a_console_that_is_down_costs_one_try_an_hour_and_blocks_no_other_kind(
-    w, only_push,
+    w, only_push, monkeypatch,
 ) -> None:
     ana = w.member()
     w.used(ana)
@@ -516,9 +657,71 @@ async def test_a_console_that_is_down_costs_one_try_an_hour_and_blocks_no_other_
     assert _jobs(w) == [("usage_push:2026-12-28T08", "failed", 1,
                          "UsagePushFailed: the Console did not take it: ConnectError")]
     w.console.fault = lambda _path: None
+    monkeypatch.setattr(usage_push, "_paused_until", 0.0)  # The hour went by.
     await _ticks(w, 31, 34)
     assert _jobs(w)[1][:2] == ("usage_push:2026-12-28T09", "done")
     assert w.held(ana) == [TODAY]
+
+
+@_DB_GATE
+async def test_no_answer_stops_the_calls_of_each_org_for_ten_minutes(
+    w, only_push, monkeypatch,
+) -> None:
+    ana, bo, eve = w.member(), w.member(w.b), w.member(w.b)
+    for who in (ana, bo, eve):
+        w.used(who)
+    w.run(w.b, "INSERT INTO usage_push_member (organization_id, user_id) "
+               "VALUES (CAST(:org AS uuid), CAST(:u AS uuid))", u=eve["id"])
+
+    def down(_path: str) -> None:
+        raise httpx.ConnectError("refused")
+
+    w.console.fault = down
+    await _ticks(w, 0, 3)
+    assert len(w.console.calls) == 1
+    w.console.fault = lambda _path: None
+    await w.purge(eve)  # A purge in the pause.
+    await _ticks(w, 0, 3, 5, org=w.b)
+    assert len(w.console.calls) == 1, "no call of another org in the pause"
+    assert w.forgets(w.b) == [eve["email"].lower()]
+    assert _jobs(w, w.b) == [("usage_push:2026-12-28T08", "done", 1, None),
+                             ("usage_push:paused", "queued", 0, None)]
+    left = w.run(w.b, "SELECT run_at FROM jobs WHERE dedupe_key = 'usage_push:paused'")[0]["run_at"]
+    assert timedelta(minutes=9) < left - NOW <= timedelta(minutes=10)
+    monkeypatch.setattr(usage_push, "_paused_until", 0.0)
+    await _ticks(w, 11, org=w.b)
+    assert w.console.paths()[1:] == [FORGET, DAYS], "nothing is lost"
+    assert w.held(bo) == [TODAY] and _jobs(w, w.b)[1][1] == "done"
+
+
+@_DB_GATE
+async def test_an_answer_of_the_console_makes_no_pause(w, only_push) -> None:
+    ana, bo = w.member(), w.member(w.b)
+    w.used(ana)
+    w.used(bo)
+    for status in (503, 422, 404):
+        w.console.fault = lambda _path, s=status: s
+        with pytest.raises(usage_push.UsagePushFailed):
+            await w.push()
+    w.console.fault = lambda _path: None
+    await _ticks(w, 0, 3, org=w.b)
+    assert w.held(bo) == [TODAY]
+
+
+@_DB_GATE
+async def test_a_console_that_drips_holds_the_worker_for_one_call(w, only_push, monkeypatch) -> None:
+    ana = w.member()
+    w.used(ana)
+    w.used(ana, YESTERDAY)
+    monkeypatch.setattr("acb_auth.console_resolve._USAGE_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(worker, "HANDLER_TIMEOUT", 8.0)
+    async with drip(monkeypatch):
+        await _ticks(w, 0)
+        start = time.monotonic()
+        await _ticks(w, 3)
+        assert time.monotonic() - start < 5
+    assert _jobs(w) == [("usage_push:2026-12-28T08", "failed", 1,
+                         "UsagePushFailed: the Console did not take it: TimeoutError")]
 
 
 @_DB_GATE
@@ -543,7 +746,11 @@ async def test_off_makes_no_job_and_a_forget_that_waits_makes_one(w, only_push, 
                "(CAST(:org AS uuid), 'gone@usg.test')")
     await _ticks(w, 16, 19)
     assert [j[1] for j in _jobs(w)] == ["done"]
-    assert w.console.paths() == [FORGET] and w.forgets() == []
+    assert w.console.paths() == [FORGET] and w.forgets() == ["gone@usg.test"]
+    # The row waits still, so the next hour has a job too.
+    w.later()
+    await _ticks(w, 31, 34)
+    assert w.console.paths() == [FORGET, FORGET] and w.forgets() == []
 
 
 # ── The retention ───────────────────────────────────────────────────────────
@@ -768,6 +975,9 @@ async def test_the_real_console_and_the_box_agree(w, monkeypatch) -> None:
         await w.push(now=now)
         assert held() == both[:1]
         await w.purge(ana)
+        await w.push(now=now)
+        assert held() == [] and w.forgets() == [ana["email"].lower()]
+        w.later()  # The door takes the same forget again.
         await w.push(now=now)
         assert held() == [] and w.forgets() == []
     finally:

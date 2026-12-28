@@ -144,6 +144,7 @@ reading it as one is what F5 was. Fence:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -193,6 +194,8 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "ConsoleUsageNoAnswer",
+    "ConsoleUsageRefused",
     "ConsoleUsageUnavailable",
     "ReconcileSummary",
     "ResolveDecision",
@@ -1297,6 +1300,8 @@ USAGE_DAYS_DOOR = "/registry/usage/days"
 USAGE_FORGET_DOOR = "/registry/usage/forget"
 
 #: One day of 500 people is one write. The job worker waits on it, so it is short.
+#: It limits the WHOLE call. httpx limits each phase only, so a Console that drips
+#: bytes would hold the call for longer.
 _USAGE_TIMEOUT_SECONDS = 10.0
 
 
@@ -1306,19 +1311,33 @@ class ConsoleUsageUnavailable(Exception):
     or the class of an error. It holds no address and no text of the answer."""
 
 
+class ConsoleUsageRefused(ConsoleUsageUnavailable):
+    """HTTP 422: the Console refused this body. Another body can still pass."""
+
+
+class ConsoleUsageNoAnswer(ConsoleUsageUnavailable):
+    """The network failed, or the limit of the call passed. The Console can still
+    commit the call after this."""
+
+
 async def _post_usage(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not is_wired():
         raise ConsoleUsageUnavailable("unwired")
     try:
-        status, body = await _post_deployment_door(
-            endpoint, payload, unavailable=ConsoleUsageUnavailable,
-            timeout=_USAGE_TIMEOUT_SECONDS)
+        async with asyncio.timeout(_USAGE_TIMEOUT_SECONDS):
+            status, body = await _post_deployment_door(
+                endpoint, payload, unavailable=ConsoleUsageUnavailable,
+                timeout=_USAGE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        raise ConsoleUsageNoAnswer("TimeoutError") from None
     except ConsoleUsageUnavailable as exc:
         cause = exc.__cause__
         if cause is None:
             raise  # Ours: an HTTP status.
         # The text of a transport error can echo a request. Keep the class.
-        raise ConsoleUsageUnavailable(type(cause).__name__) from None
+        raise ConsoleUsageNoAnswer(type(cause).__name__) from None
+    if status == 422:
+        raise ConsoleUsageRefused("HTTP 422")
     if status != 200:
         raise ConsoleUsageUnavailable(f"HTTP {status}")
     return body
@@ -1346,8 +1365,12 @@ async def push_usage_days_on_console(
 
 async def forget_usage_on_console(*, org_slug: str, emails: list[str]) -> None:
     """Delete each named usage row of *emails* in the org, 100 at most. It
-    returns only after a 200. Raises :class:`ConsoleUsageUnavailable`."""
-    await _post_usage(USAGE_FORGET_DOOR, {"org_slug": org_slug, "emails": emails})
+    returns only after a 200 with exactly ``{"forgotten": true}``. A proxy can
+    answer 200 with a page of its own, and that proves nothing. Raises
+    :class:`ConsoleUsageUnavailable`."""
+    body = await _post_usage(USAGE_FORGET_DOOR, {"org_slug": org_slug, "emails": emails})
+    if list(body) != ["forgotten"] or body["forgotten"] is not True:
+        raise ConsoleUsageUnavailable("a 200 that does not say forgotten")
 
 
 # ── The sandbox meter doors (SBX-7b, agent_sandbox.md §12.9) ────────────────

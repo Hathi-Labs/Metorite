@@ -195,9 +195,12 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - Fences: `tests/unit/test_usage_presence.py`, `test_usage_closed_keys.py`, `test_usage_rls_r8.py` (R8) and `test_usage_totals_r8.py` (R8).
 0y. usage_push.py -- **The push of the daily totals to the Customer Console, and the forget** (USG-3, task 7036, dark behind `USAGE_PUSH_ORGS`). One detached job `usage_push` for each org and hour, with one try.
    - The forgets go first. A forget that fails stops the pushes of the org. The forget reads no flag.
+   - Each run sends each forget that waits. The row goes only after a 200 to a send at least 1 hour after the purge, because a push with no answer can still commit late. A row that waits stops the pushes of its address only.
+   - A call with no answer stops the calls of each org for 10 minutes. The job then queues one job for the end of the pause.
+   - A 422 stops no other batch, and the run fails at its end. A person that the Console dropped is tried again on the next India day.
    - The org slug comes from the tenant row and `acb_auth.org_aliases.console_slug_of`, never from a request. `console_resolve` is the one Console client.
    - A mark is written only after a 200, and never for a person that the Console dropped. The member row commits before the first send.
-   - One advisory lock for each org holds through the calls, in a transaction that does nothing else. No new call starts after 30 s, because the worker runs one job at a time.
+   - One advisory lock for each org holds through the calls, in a transaction that does nothing else. The client limits a whole call to 10 s, and no new call starts after 30 s, because the worker runs one job at a time.
    - `record_forget` is the half of the purge. It locks the totals, then the person row, and then it reads the evidence. Keep that order.
    - 🔴 No address in a log line or an error. Each fault becomes `UsagePushFailed` with our own word.
    - Fences: `tests/unit/test_usage_push.py` and `test_usage_push_r8.py` (R8).

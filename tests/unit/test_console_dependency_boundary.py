@@ -601,7 +601,8 @@ _ALLOWED_CALLERS = (
 #: The ONLY names ``usage_push.py`` may read from ``console_resolve``: its two
 #: doors and their outage type (USG-3).
 _USAGE_PUSH_ALLOWED_NAMES = frozenset({
-    "push_usage_days_on_console", "forget_usage_on_console", "ConsoleUsageUnavailable",
+    "push_usage_days_on_console", "forget_usage_on_console", "ConsoleUsageNoAnswer",
+    "ConsoleUsageRefused", "ConsoleUsageUnavailable",
 })
 
 #: The ONLY names ``jobs/headless_turn.py`` may read from ``console_resolve``:
@@ -852,7 +853,7 @@ def test_the_vendor_alert_touches_only_its_read() -> None:
 
 def test_the_usage_push_touches_only_its_doors() -> None:
     """The list admits the FILE. This admits only the two doors of USG-3 and their
-    outage type, so a later edit cannot reach a seat write or the resolve."""
+    three outage types, so a later edit cannot reach a seat write or the resolve."""
     used, imported = _console_resolve_names(_tree(_REPO / _THE_USAGE_PUSH_CALLER))
     assert (used | imported) == _USAGE_PUSH_ALLOWED_NAMES
 

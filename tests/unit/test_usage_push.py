@@ -5,6 +5,8 @@ Spec: ``project-docs/specs/operator_usage_analytics.md`` §5.3. The box logic is
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -15,7 +17,7 @@ from acb_common.settings import get_settings
 from gateway import usage_push
 from gateway.jobs import worker
 
-from tests.unit._usage_console import FakeConsole
+from tests.unit._usage_console import FORGET, FakeConsole, drip
 
 TODAY = date(2026, 12, 28)
 ORG = "3f0c1a52-7f1e-4a53-9b1e-5d2c6a7b8c90"
@@ -100,6 +102,55 @@ async def test_a_200_with_no_legal_positions_is_a_failure(monkeypatch, console, 
     console.wire(monkeypatch)
     with pytest.raises(console_resolve.ConsoleUsageUnavailable, match="no legal positions"):
         await _push(ANA)
+
+
+@pytest.mark.parametrize("answer", [
+    {"json": {}}, {"html": "<html>ok</html>"}, {"json": []}, {"json": {"forgotten": False}},
+    {"json": {"forgotten": 1}}, {"json": {"forgotten": "true"}},
+    {"json": {"forgotten": True, "left": 2}},
+])
+async def test_only_the_exact_answer_says_that_a_person_is_forgotten(
+    monkeypatch, console, answer,
+) -> None:
+    monkeypatch.setattr(console, "handle", lambda _r: httpx.Response(200, **answer))
+    console.wire(monkeypatch)
+    with pytest.raises(console_resolve.ConsoleUsageUnavailable, match="does not say forgotten"):
+        await console_resolve.forget_usage_on_console(org_slug="acme", emails=[ANA])
+
+
+async def test_the_exact_answer_of_the_forget_is_taken(console) -> None:
+    await console_resolve.forget_usage_on_console(org_slug="acme", emails=[ANA])
+    assert console.paths() == [FORGET]
+
+
+async def test_the_client_tells_a_refusal_and_no_answer_apart(console) -> None:
+    async def kind_of(fault) -> type:
+        console.fault = fault
+        with pytest.raises(console_resolve.ConsoleUsageUnavailable) as caught:
+            await _push(ANA)
+        return caught.type
+
+    def broken(_path: str) -> None:
+        raise httpx.ReadError("gone")
+
+    assert await kind_of(lambda _p: 422) is console_resolve.ConsoleUsageRefused
+    assert await kind_of(broken) is console_resolve.ConsoleUsageNoAnswer
+    for status in (404, 503):
+        assert await kind_of(
+            lambda _p, s=status: s) is console_resolve.ConsoleUsageUnavailable
+
+
+async def test_a_console_that_drips_bytes_ends_at_the_limit(monkeypatch, console) -> None:
+    """httpx limits each read, and a byte arrives before each limit. So only a
+    limit on the whole call ends it. The server is a real one."""
+    async with drip(monkeypatch):
+        monkeypatch.setattr(console_resolve, "_USAGE_TIMEOUT_SECONDS", 0.5)
+        for call in (_push(ANA), console_resolve.forget_usage_on_console(
+                org_slug="acme", emails=[ANA])):
+            start = time.monotonic()
+            with pytest.raises(console_resolve.ConsoleUsageNoAnswer, match=r"^TimeoutError$"):
+                await asyncio.wait_for(call, 5)
+            assert 0.4 < time.monotonic() - start < 2
 
 
 async def test_a_box_with_no_console_makes_no_call(monkeypatch, console) -> None:
