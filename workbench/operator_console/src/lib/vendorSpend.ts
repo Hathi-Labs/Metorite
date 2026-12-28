@@ -58,8 +58,9 @@ export function vendorTotal(rows: VendorRow[]): VendorTotal | null {
   return { cost, stated, ours: Math.max(0, round(cost - stated)), unknown: rows.filter((r) => r.cost === null).length };
 }
 
-/** ⚠️ Up to four places. A month of cheap calls is real money at the fourth,
- *  and two places would show a busy vendor as free. */
+/** Cents, so a column lines up. ⚠️ Under one dollar it shows four places: two
+ *  places would show a vendor of many cheap calls as free. */
 export function formatUsd(n: number): string {
-  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+  const places = n > 0 && n < 1 ? 4 : 2;
+  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: places })}`;
 }

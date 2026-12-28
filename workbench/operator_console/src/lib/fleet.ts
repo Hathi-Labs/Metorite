@@ -17,11 +17,13 @@
 
 import { seatsOnOnePlan, type OrgRow } from "./format";
 import {
+  aiMarginOf,
   BURN_WINDOW_DAYS,
   customerMoney,
   formatCr,
   formatInr,
   formatPct,
+  formatUsdPlain,
   priceFrom,
   type CustomerMoney,
   type Price,
@@ -292,6 +294,23 @@ export function rowMarks(row: OrgUsageRow | undefined, silent: boolean): Fact[] 
     out.push({ key: "silent", text: "Silent", tip: "Holds credits. No AI call in two weeks", tone: "warn" });
   }
   return out;
+}
+
+/** How each figure of a row was reached, in a few words with its own numbers. */
+export function rowTips(m: CustomerMoney, price: Price | null): Record<"charged" | "aiCost" | "profit" | "margin" | "credits", string> {
+  const ai = aiMarginOf(m);
+  const given = m.givenAway.value ?? 0;
+  return {
+    charged: m.charged.value === null ? "" : `Seats ${formatInr(m.seats.value)}, credits ${formatInr(m.paidCredits.value)}`,
+    aiCost:
+      m.aiCost.value === null || !price
+        ? ""
+        : `Vendor bill ${formatUsdPlain(m.aiCost.value / price.inrPerUsd)}` +
+          (given > 0 ? `. ${formatInr(given)} given away` : ""),
+    profit: estimateWhy(m) ?? "",
+    margin: ai === null ? "" : `AI alone: ${formatPct(ai)}`,
+    credits: (m.owed.value ?? 0) > 0 ? `Owes ${formatInr(m.owed.value)}. AI still runs` : "",
+  };
 }
 
 /** The days-left cell. Below zero is not "no days": we still serve them. */

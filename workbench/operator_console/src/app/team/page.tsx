@@ -1,46 +1,57 @@
 import { redirect } from "next/navigation";
-import { ConsoleUnconfigured, activityActions } from "@/lib/console";
+
+import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations } from "@/lib/console";
+import { partitionRoster } from "@/lib/format";
 import { staffSession } from "@/lib/session";
-import { Legacy } from "../ui/Legacy";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
-import ActivityFeed from "../activity/ActivityFeed";
+import Activity from "./Activity";
 
 export const dynamic = "force-dynamic";
 
-// The audit trail — WS-31 CP-12f, D64.5.
+// The audit trail: each act of this company on a customer, newest first. Every
+// role reads it, because a record of who did what must need no privilege.
 //
-// Every act this company took against a customer, newest first, across every
-// customer. Readable by every role: a record of who did what is worth nothing
-// if seeing it needs a privilege.
-//
-// ⚠️ **The commercial record only.** `control_audit` holds OUR acts against a
-// tenant. It is not a window into the tenant's own data, and this page must
-// not become one (D64.5, NG-1).
+// ⚠️ **The commercial record only.** It holds OUR acts on a customer. It is not
+// a window into the customer's own data, and it must not become one.
+
+/** The choices of one filter. A failed read leaves the filter short, and the
+ *  log below still loads and says its own errors. */
+async function choices<T>(read: Promise<{ status: number; body: string }>, pick: (body: never) => T[]): Promise<T[]> {
+  try {
+    const res = await read;
+    return res.status === 200 ? pick(JSON.parse(res.body) as never) : [];
+  } catch (e) {
+    if (!(e instanceof ConsoleUnconfigured)) throw e;
+    return [];
+  }
+}
 
 export default async function ActivityPage() {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
   if (!session.ok) redirect("/login");
 
-  // The filter dropdown offers only actions that actually occurred, read from
-  // the data rather than from a constant list that would drift.
-  let actions: string[] = [];
-  try {
-    const result = await activityActions({ authToken: session.authToken });
-    if (result.status === 200) {
-      actions = (JSON.parse(result.body) as { actions: string[] }).actions;
-    }
-  } catch (e) {
-    if (!(e instanceof ConsoleUnconfigured)) throw e;
-  }
+  const deps = { authToken: session.authToken };
+  const [actions, staff, orgs] = await Promise.all([
+    choices(activityActions(deps), (b: { actions: string[] }) => b.actions),
+    choices(listOperators(deps), (b: { operators: { email: string }[] }) => b.operators.map((o) => o.email)),
+    choices(listOrganizations(deps), (b: { organizations: { slug: string; name: string }[] }) => b.organizations),
+  ]);
+
+  // A purged customer keeps its acts, so it stays in the filter, at the end.
+  const { roster, purged } = partitionRoster(orgs);
+  const named = (list: typeof orgs, mark = "") =>
+    list.map((o) => ({ slug: o.slug, name: `${o.name}${mark}` })).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team" />
-      <Legacy>
-        <ActivityFeed actions={actions} />
-      </Legacy>
+      <Activity
+        actions={actions}
+        staff={staff}
+        orgs={[...named(roster), ...named(purged, ", deleted")]}
+      />
     </Page>
   );
 }

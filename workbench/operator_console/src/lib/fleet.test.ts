@@ -1,10 +1,28 @@
 // WS-50 slice 4 — money across every customer (D94). The fence for `lib/fleet.ts`.
 
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { fleetMoney, sortFleet, totalsHow } from "./fleet";
+import {
+  creditsOf,
+  dayBars,
+  daysCell,
+  estimateLine,
+  fleetFacts,
+  fleetMoney,
+  marginCell,
+  moneyHref,
+  nextSort,
+  rowMarks,
+  rowTips,
+  sortFleet,
+  spikeWords,
+} from "./fleet";
 import type { OrgRow } from "./format";
+import { rangeFrom } from "./range";
 import type { OrgUsageRow, OrgUsageView } from "./usage";
+import { SRC, code } from "./walk.testkit";
 
 const NOW = new Date("2026-10-09T00:00:00Z");
 
@@ -60,6 +78,8 @@ function view(rows: OrgUsageRow[], over: Partial<OrgUsageView> = {}): Partial<Or
     ...over,
   };
 }
+
+const CLEAN = { orgs: 0, calls: 0, tokens: 0 };
 
 describe("the price of a seat", () => {
   const how = (o: OrgRow) => fleetMoney([o], view([usage("a")]), NOW).rows[0].money!.seats.how;
@@ -119,8 +139,12 @@ describe("fleetMoney", () => {
   });
 
   it("sorts biggest first, or least profit first", () => {
-    expect(sortFleet(fleet.rows, "charged").map((r) => r.org.slug)).toEqual(["a", "b"]);
-    expect(sortFleet(fleet.rows, "profit").map((r) => r.org.slug)).toEqual(["b", "a"]);
+    const slugs = (by: "charged" | "profit", dir: "asc" | "desc") => sortFleet(fleet.rows, { by, dir }).map((r) => r.org.slug);
+    expect(slugs("charged", "desc")).toEqual(["a", "b"]);
+    expect(slugs("profit", "asc")).toEqual(["b", "a"]);
+    // The first click on Profit leads with the loss, and the second turns it.
+    expect(nextSort({ by: "charged", dir: "desc" }, "profit")).toEqual({ by: "profit", dir: "asc" });
+    expect(nextSort({ by: "profit", dir: "asc" }, "profit")).toEqual({ by: "profit", dir: "desc" });
   });
 });
 
@@ -134,11 +158,20 @@ describe("a customer missing from the usage read", () => {
   it("is left out of the totals, and the totals say so", () => {
     expect(fleet.totals.missing).toBe(1);
     expect(fleet.totals.estimated).toBe(true);
-    expect(totalsHow(fleet.totals, 2)).toContain("1 customer is missing from the usage read");
+    expect(fleetFacts(fleet, CLEAN)).toContainEqual(expect.objectContaining({ key: "missing", text: "1 customer left out" }));
   });
 
-  it("sorts last", () => {
-    expect(sortFleet(fleet.rows, "profit").at(-1)?.org.slug).toBe("gone");
+  it("sorts last in both directions", () => {
+    for (const dir of ["asc", "desc"] as const) {
+      expect(sortFleet(fleet.rows, { by: "profit", dir }).at(-1)?.org.slug).toBe("gone");
+    }
+  });
+
+  it("still knows its credits, from the customer list", () => {
+    const gone = fleet.rows.find((r) => r.org.slug === "gone")!;
+    expect(creditsOf(gone)).toBe(100);
+    expect(creditsOf({ ...gone, org: { ...gone.org, credit_balance: null as never } })).toBeNull();
+    expect(marginCell(gone)).toBe("—");
   });
 });
 
@@ -170,5 +203,120 @@ describe("no credit price", () => {
     delete old.inrPerCredit;
     delete old.usdToInr;
     expect(fleetMoney([org("a", 0)], old, NOW).priceReported).toBe(false);
+  });
+});
+
+// ── The honesty facts: each one is a word, a tone or a tip, and none is lost ──
+
+describe("the facts under the four figures", () => {
+  const facts = (rows: OrgUsageRow[], unbilled = CLEAN) =>
+    fleetFacts(fleetMoney(rows.map((r) => org(r.slug, 100_000)), view(rows), NOW), unbilled);
+  const keys = (rows: OrgUsageRow[], unbilled = CLEAN) => facts(rows, unbilled).map((f) => f.key);
+
+  it("says nothing when every figure is exact", () => expect(keys([usage("a")])).toEqual([]));
+
+  it("🔴 a call that was served and not billed leads, in danger", () => {
+    const [first] = facts([usage("a")], { orgs: 2, calls: 12, tokens: 1840 });
+    expect(first).toMatchObject({ key: "unbilled", text: "12 calls not billed", tone: "danger" });
+    expect(first.tip).toContain("2 customers");
+    expect(first.tip).toContain("1,840 tokens");
+  });
+
+  it("money owed is stated apart from We charged", () => {
+    expect(facts([usage("a", { balance: "-120" })])).toContainEqual(
+      expect.objectContaining({ key: "owed", text: "₹120 owed", tone: "danger" }),
+    );
+  });
+
+  it("an estimate is said, and a free credit is given away", () => {
+    expect(keys([usage("a", { costedShare: "0.6" })])).toContain("estimate");
+    expect(keys([usage("a", { credits: "200", freeCredits: "100" })])).toContain("given");
+  });
+});
+
+describe("the estimates of the table are one line", () => {
+  const rows = (est: string[], all: string[]) =>
+    fleetMoney(all.map((s) => org(s, 0)), view(all.map((s) => usage(s, est.includes(s) ? { costedShare: "0.5" } : {}))), NOW).rows;
+
+  it("names them, or says each one, or says nothing", () => {
+    expect(estimateLine(rows([], ["a", "b"]))).toBeNull();
+    expect(estimateLine(rows(["a"], ["a", "b"]))).toBe("Estimated profit: A");
+    expect(estimateLine(rows(["a", "b"], ["a", "b"]))).toBe("Each profit is an estimate");
+    expect(estimateLine(rows(["a", "b", "c", "d"], ["a", "b", "c", "d", "e"]))).toBe("Estimated profit: A, B, C, and 1 more");
+  });
+
+  it("the row says why, on the profit", () => {
+    const f = fleetMoney([org("a", 0)], view([usage("a", { costedShare: "0.5" })]), NOW);
+    expect(rowTips(f.rows[0].money!, f.price).profit).toBe("Estimate: some calls have no recorded cost");
+    expect(rowTips(f.rows[0].money!, f.price).aiCost).toBe("Vendor bill $1.00");
+  });
+});
+
+describe("what a person must know about a customer", () => {
+  const keys = (over: Partial<OrgUsageRow>, silent = false) => rowMarks(usage("a", over), silent).map((f) => f.key);
+
+  it("blocked, not billed and silent are three facts", () => {
+    expect(keys({})).toEqual([]);
+    expect(keys({ calls: 0, refusals: 4 })).toEqual(["blocked"]);
+    expect(keys({ calls: 9, refusals: 4 })).toEqual([]);
+    expect(keys({ unbilledCalls: 3 })).toEqual(["unbilled"]);
+    expect(keys({ silent: true })).toEqual(["silent"]);
+  });
+
+  it("the Console can call a customer silent that has no usage row", () => {
+    expect(rowMarks(undefined, true).map((f) => f.key)).toEqual(["silent"]);
+  });
+
+  it("below zero reads 0 days and says that we still serve them", () => {
+    const cell = (over: Partial<OrgUsageRow>) => daysCell(fleetMoney([org("a", 0)], view([usage("a", over)]), NOW).rows[0].money!);
+    expect(cell({ balance: "-1" })).toMatchObject({ text: "0", tone: "danger", tip: "Below zero, and still served" });
+    // No use is not zero days, and it is not "for ever".
+    expect(cell({ runwayDays: null })).toMatchObject({ text: "No use", tone: null, muted: true });
+    expect(cell({ runwayDays: 3 })).toMatchObject({ text: "3", tone: "danger" });
+    expect(cell({ runwayDays: 90 })).toMatchObject({ text: "90", tone: null });
+  });
+
+  it("a trial that paid nothing has no margin, and the cell says Trial", () => {
+    const o = { ...org("a", 0), status: "trial" } as OrgRow;
+    const none = usage("a", { paidCredits: "0", paidValueInr: "0", freeCredits: "100" });
+    expect(marginCell(fleetMoney([o], view([none]), NOW).rows[0])).toBe("Trial");
+    expect(marginCell(fleetMoney([org("a", 0)], view([none]), NOW).rows[0])).toBe("—");
+  });
+});
+
+describe("the daily chart", () => {
+  it("marks a spike day, and says it in words for a phone", () => {
+    const bars = dayBars([{ day: "2026-10-03", calls: 1, credits: "9000" }, { day: "2026-10-04", calls: 0, credits: "x" }], ["2026-10-03"]);
+    expect(bars[0]).toMatchObject({ label: "3 Oct", value: 9000, odd: true, tip: "3 Oct: 9,000 credits. Over 5 times normal" });
+    expect(bars[1]).toMatchObject({ value: 0, odd: false });
+    expect(spikeWords(["2026-10-03"])).toBe("Unusual: 3 Oct");
+    expect(spikeWords(["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"])).toBe("Unusual: 1 Oct, 2 Oct, 3 Oct, and 1 more");
+    expect(spikeWords([])).toBeNull();
+  });
+});
+
+describe("the two tabs", () => {
+  it("keep the period, a custom one too", () => {
+    const at = (p: Record<string, string>) => rangeFrom(p, NOW);
+    expect(moneyHref(at({}), "customer")).toBe("/money");
+    expect(moneyHref(at({}), "vendor")).toBe("/money?by=vendor");
+    expect(moneyHref(at({ range: "7d" }), "customer")).toBe("/money?range=7d");
+    const custom = moneyHref(at({ range: "custom", from: "2026-09-01", to: "2026-09-09" }), "vendor");
+    expect(Object.fromEntries(new URL(custom, "http://x").searchParams)).toEqual({
+      range: "custom", from: "2026-09-01", to: "2026-09-09", by: "vendor",
+    });
+  });
+});
+
+describe("the Money page keeps its rules", () => {
+  const page = code(join(SRC, "app/money/page.tsx"));
+  it("🔴 the totals come from the customers that are not deleted", () => {
+    expect(page).toContain("partitionRoster(orgs)");
+    expect(page).toContain("fleetMoney(roster, usage, now)");
+    expect(page).toContain("deleted={fleetMoney(purged, usage, now).rows}");
+  });
+  it("🔴 a Console that ignored the period is said", () => {
+    expect(page).toContain('range.from !== null && usage !== null && !("rangeFrom" in usage)');
+    expect(page).toMatch(/\{rangeIgnored && <Notice>/);
   });
 });

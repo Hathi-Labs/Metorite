@@ -20,8 +20,8 @@ export const ROLES = ["viewer", "editor", "admin"] as const;
 /** What a role may do, in one short line. */
 export const ROLE_SAYS: Record<string, string> = {
   viewer: "Reads everything. Changes nothing.",
-  editor: "Runs customers: seats, plans and normal credits.",
-  admin: "Also staff, prices, keys and deletes.",
+  editor: "Runs customers: seats, plans and credits.",
+  admin: "Also staff, prices, keys, suspend and delete.",
 };
 
 export const capital = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
