@@ -289,10 +289,10 @@ money rule.
 
 | Slice | What it does | Files it owns | Tier |
 |---|---|---|---|
-| **OPC-1, base** (task 6962) | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
+| **OPC-1, base** (task 6962). Built and verified 2026-12-28 on `opc/redesign`, not on `main` | The shell, the 4 entries, the redirects, ⌘K, "How it fits". The shared parts: icon, icon button, table, tabs, dialog, drawer, status, chart. The two fences. It removes the CP-APP screens (task 2611) | `app/ui/`, `Header`, `globals.css`, the layout, the menu | HIGH |
 | **OPC-2, customers** (task 6963) | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
 | **OPC-3, AI** (task 6964) | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
-| **OPC-4, money and team** (task 6965) | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
+| **OPC-4, money and team** (task 6965). Built 2026-12-28 on `opc/redesign`, not on `main` | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
 | **OPC-5, join** (task 6966) | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
 
 **Order.** OPC-1 is first and alone. OPC-2, OPC-3 and OPC-4 then run at the same
