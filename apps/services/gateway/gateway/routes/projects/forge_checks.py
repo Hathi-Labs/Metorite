@@ -43,6 +43,11 @@ from gateway.routes.projects.core import assert_task_project_open, load_visible_
 #: because ``agent_run_starts`` imports ``agent_runs`` (FORGE-3b).
 CLI_KEY_PATTERN = r"^[a-z0-9][a-z0-9:_.-]{0,63}$"
 
+#: CLI-4a (``metorite_forge.md`` §20.8). The version that a coding CLI needs
+#: after it refused to start: ``N.N.N``, or ``unknown`` when it named none. At
+#: most 20 characters. In Python, use ``fullmatch``: ``$`` lets one newline by.
+CLI_NEEDS_UPDATE_PATTERN = r"^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$"
+
 #: The code of the 403 of the person check (§5, the table of codes).
 NOT_YOUR_MACHINE = "not_your_machine"
 NOT_YOUR_MACHINE_TEXT = "You have no login on this machine."

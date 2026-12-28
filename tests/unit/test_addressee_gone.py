@@ -57,6 +57,8 @@ EXECUTORS: dict[tuple[str, str], str] = {
     ("claim_gate.py", "_own_open_run"): "_open_run_args(",
     ("agent_run_starts.py", "start_answer_run"): "_bound_needs_agent_binds(",
     ("agent_run_starts.py", "_answer_after_end"): "_bound_needs_agent_binds(",
+    # FORGE-4c-1 (task 6139): the rule of a silent job reads each run.
+    ("agent_run_starts.py", "_silent_jobs"): "_bound_needs_agent_binds(",
 }
 
 
