@@ -39,6 +39,13 @@ Rung: 1 of the group. It ends in the demo of the group.
 10. **A fault** of the read gives no block, and one log line with the class of the error only.
 11. **The writes of `studio-more`.** A record can hold text that another person wrote. So with the flag on, three writes always show their card. They are a skill save, a skill pause, and a keep or restore of an app. The chat is not marked, so its memory and its delegated runs do not change. Task 4399 holds the full mark, which also covers `STUDIO_APP_SKILLS_ORGS`.
 
+12. **The rules of an app (task 6645).** The index loads no skill, so a rule of the app did not reach the chat. The Hiring app says: never tell an interview score, an offer amount or a rejection reason. Three parts repair it, for an app that is installed already too:
+    - The index and the package list name only the objects that the skill of the app uses (`studio_manifest.skill_objects`). A skill that names no object narrows nothing.
+    - With the flag on, each read of `studio_record_list` gives the rules of the app as `app_rules`, in a frame. Our note lets Mira use them only for what stays out of the chat.
+    - A read of an object outside the skill gives the rules first and no record. Mira sends `asked` when the member asked for these records. This binds each read mode.
+
+    ⚠️ The model says `asked`, so this is no access rule. The member can open each of these records. A value that must reach no model takes a `sensitivity` (SHARE-2).
+
 ## Not in scope
 
 The search of records (BRAIN-6), a new tool, a new pack, and a change of the F10b name match.
@@ -51,13 +58,14 @@ The search of records (BRAIN-6), a new tool, a new pack, and a change of the F10
 4. A purpose that holds an order, a marker or a hidden character stays data or is left out.
 5. With the flag off, no new statement runs, and the context keeps its bytes.
 6. The caps hold for 60 apps, and 25 owned apps leave room for the installs.
+7. The index does not name `candidate_note` of the Hiring app. A read of it gives the rules and no record, until `asked`.
 
 ## Verify with
 
 ```text
 export METORITE_SCRATCH_SLOT=<slot>
 eval "$(bash scripts/dev_db.sh --export)"
-timeout 900 uv run pytest -q tests/unit/test_studio_app_index.py tests/unit/test_studio_app_index_r8.py tests/unit/test_skill_packs.py tests/unit/test_package_skill_packs_r8.py tests/unit/test_flag_reload.py
+timeout 900 uv run pytest -q tests/unit/test_studio_app_rules.py tests/unit/test_studio_app_index.py tests/unit/test_studio_app_index_r8.py tests/unit/test_skill_packs.py tests/unit/test_package_skill_packs_r8.py tests/unit/test_flag_reload.py
 ```
 
-Fences (R7): `tests/unit/test_studio_app_index.py` and `tests/unit/test_studio_app_index_r8.py` (R8, two orgs).
+Fences (R7): `tests/unit/test_studio_app_rules.py`, `tests/unit/test_studio_app_index.py` and `tests/unit/test_studio_app_index_r8.py` (R8, two orgs).

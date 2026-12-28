@@ -57,7 +57,8 @@ _RULE = (
     "the id, and object is one of the objects. A row with no objects: read the app with "
     "studio_package_get first. If you do not hold these tools, call load_skill_tools "
     "with the pack studio-more. Name the app that gave the answer. For a customer or a "
-    "task of a record, read the CRM or the Projects tools too.")
+    "task of a record, read the CRM or the Projects tools too. An answer can hold app_rules: "
+    "never tell a value that they keep out of the chat.")
 _SOURCE = "Members wrote the names and the purposes."
 
 _HOLDER: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(

@@ -350,6 +350,22 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
+def skill_objects(manifest: object) -> frozenset[str] | None:
+    """The objects that the actions of the skill of *manifest* use, or None when the skill
+    names no object. None says nothing, so a caller then narrows nothing (BRAIN-1, task 6645).
+
+    An item is the id of a declared action, or an ``object:<name>.<verb>`` text. It reads a
+    stored manifest and never raises."""
+    skill = manifest.get("skill") if isinstance(manifest, Mapping) else None
+    listed = skill.get("actions") if isinstance(skill, Mapping) else None
+    declared = manifest.get("actions") if isinstance(manifest, Mapping) else None
+    uses = {a["id"]: a.get("uses") for a in (declared if isinstance(declared, list) else [])
+            if isinstance(a, Mapping) and isinstance(a.get("id"), str)}
+    refs = [parse_uses(uses.get(item, item)) for item in (listed if isinstance(listed, list) else [])
+            if isinstance(item, str)]
+    return frozenset(str(r.object) for r in refs if r is not None and r.source == "object") or None
+
+
 @dataclass(frozen=True)
 class OutsideReads:
     """What the actions of a manifest read outside their own app (BRAIN-8a, BRAIN-9a).
