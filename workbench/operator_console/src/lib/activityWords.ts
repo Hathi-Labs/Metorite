@@ -10,7 +10,7 @@
 export const ACTION_WORDS: Record<string, string> = {
   refused: "Refused",
   "org.provision": "Created a customer",
-  "org.lifecycle": "Changed account access",
+  "org.lifecycle": "Suspended, cancelled, or another state",
   "org.rename": "Renamed a customer",
   "org.purge": "Purged a customer's data",
   "org.form_close_asked": "Asked to close a public web form",

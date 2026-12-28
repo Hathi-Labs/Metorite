@@ -175,6 +175,7 @@ function ById({
   const [verb, setVerb] = useState<Verb>(() => usualVerb(first, `${vendor}/`));
   const [streams, setStreams] = useState(STREAMS.includes(first));
   const [refused, setRefused] = useState<string | null>(null);
+  const [landed, setLanded] = useState<string | null>(null);
 
   // 🔴 The verb follows the job AND the vendor in the id, so one vendor's key
   // never goes to the host of another (CP-13h).
@@ -185,6 +186,7 @@ function ById({
     setVerb(usualVerb(nextTask, nextId));
     setStreams(STREAMS.includes(nextTask));
     setRefused(null);
+    setLanded(null);
   }
 
   async function add() {
@@ -197,6 +199,7 @@ function ById({
     router.refresh();
     // With models still ticked above, the panel stays, and this box is empty.
     change(`${vendor}/`, task);
+    setLanded(`${id.trim()} added.`);
     onDone();
   }
 
@@ -230,6 +233,7 @@ function ById({
           Streams
         </label>
       )}
+      {landed && <span role="status"><Toned tone="ok">{landed}</Toned></span>}
       {refused && (
         <p className={s.error} role="alert">
           {refused}

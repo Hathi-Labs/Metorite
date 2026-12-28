@@ -12,9 +12,9 @@ import { EMPTY_CATALOG } from "./contract";
 describe("actionWords", () => {
   it("says what happened", () => {
     expect(actionWords("credits.grant")).toBe("Added credits");
-    expect(actionWords("org.lifecycle")).toBe("Changed account access");
+    expect(actionWords("org.lifecycle")).toBe("Suspended, cancelled, or another state");
     expect(actionWords("org.lifecycle", { to: "suspended" })).toBe("Suspended");
-    expect(actionWords("org.lifecycle", { to: "constructor" })).toBe("Changed account access");
+    expect(actionWords("org.lifecycle", { to: "constructor" })).toBe("Suspended, cancelled, or another state");
     expect(actionWords("credits.grant", { to: "suspended" })).toBe("Added credits");
   });
 
