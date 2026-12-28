@@ -19,7 +19,6 @@ import json
 import os
 import pathlib
 import re
-import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
@@ -38,6 +37,7 @@ from tests.unit._customer_console_ladder import (
     ladder,
     mint_deployment_key,
 )
+from tests.unit._linear_time import assert_linear
 
 _URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
 
@@ -478,14 +478,15 @@ def test_each_odd_shape_goes_and_the_sentence_stays(who):
 
 @pytest.mark.parametrize("unit", ["a@", "a@a@a@", "a", " ", '"', '"a', '" "@', "a/", "a/a@1.", "\uFF20"])
 def test_a_long_text_takes_linear_time(unit):
-    """A refusal can quote a very long input, inside a request."""
-    text_ = (unit * 100_000)[:100_000]
-    best = 9.0
-    for _ in range(3):  # the best of three, so a busy machine does not count
-        start = time.perf_counter()
-        without_addresses(text_)
-        best = min(best, time.perf_counter() - start)
-    assert best < 0.1, f"{best:.3f} s"
+    """A refusal can quote a very long input, inside a request.
+
+    The fence compares equal amounts of work and reads no wall-clock budget:
+    ``tests/unit/_linear_time.py`` says why."""
+    def setup(size: int):
+        text_ = (unit * size)[:size]
+        return lambda: without_addresses(text_)
+
+    assert_linear(setup, 800_000)
 
 
 # ── Done-when 20: a refused role check has a name ──────────────────────────
