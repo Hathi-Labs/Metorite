@@ -984,6 +984,10 @@ def test_the_record_of_a_refused_staff_write_holds_the_role_and_no_address(clien
     assert said[3]["role"] == "super_admin"
     kept = json.dumps(said)
     assert "@" not in kept and "boss" not in kept
+    # A body that nobody can read hides no try.
+    deep = client.patch(f"/operators/{who.id}", content="[" * 200_000,
+                        headers={**who.auth, "content-type": "text/plain"})
+    assert deep.status_code == 403 and len(_rows(eng, "refused")) == 5
     # No other route has a word of its body in the record.
     assert client.post("/keys", headers=who.auth, json={"org_slug": "x", "role": "admin"}).status_code == 403
     assert "role" not in _rows(eng, "refused")[-1]["detail"]
@@ -1005,6 +1009,7 @@ def test_a_save_from_an_old_list_changes_nothing(client, eng, person, org, give,
     # The scope counts too, and not only the list.
     assert give(two, who, "all").status_code == 200
     assert give(one, who, "assigned", a, was_scope="assigned", was_slugs=[]).status_code == 409
+    assert give(one, who, "assigned", a, was_slugs=[a.slug]).status_code == 400
     assert give(one, who, "assigned", b, was_scope="all").status_code == 200
     assert _holds(eng, who) == ("assigned", {b.id})
 

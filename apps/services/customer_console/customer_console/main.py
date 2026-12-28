@@ -1639,7 +1639,8 @@ async def _tried_role(request: Request) -> dict[str, str]:
         return {}
     try:
         body = json.loads(await request.body())
-    except ValueError:
+    except (ValueError, RecursionError):
+        # ⚠️ The row never depends on the body. A deep one would hide the try.
         return {}
     role = body.get("role") if isinstance(body, dict) else None
     return {"role": role} if isinstance(role, str) and role in operators.ROLES else {}
@@ -2761,6 +2762,8 @@ def patch_operator_scope(
     by id, the links, the record. ``purge_org_registry`` takes the customer first.
     """
     _check_scope_list(req)
+    if req.was_slugs and req.was_scope is None:
+        raise HTTPException(status_code=400, detail="was_slugs needs was_scope")
     with get_engine().begin() as conn:
         writer = _staff_writer(conn, staff)
         try:

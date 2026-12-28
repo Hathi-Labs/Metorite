@@ -245,7 +245,8 @@ function Edit({
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
-  /** No clear answer came. What is on screen can be old, so no Save. */
+  /** No clear answer came, or another person changed the row. What is on screen
+   *  is old, so no Save. */
   const [lost, setLost] = useState(false);
   const steps = staffSteps(row.id, d, was, list.may_scope === true, reason);
   const dirty = steps.length > 0 && !lost;
@@ -260,7 +261,7 @@ function Edit({
     if (out.saved.length > 0) setWas(staffLanded(was, d, out.saved));
     // After a refusal too: another person can have changed the row.
     router.refresh();
-    setLost(out.unsure);
+    setLost(out.stale);
     if (out.error === null) onClose();
     else setRefused(out.error);
   }

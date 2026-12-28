@@ -86,21 +86,21 @@ describe("a Save that stops half way", () => {
 
   it("🔴 says which part is saved, and the next Save sends the rest only", async () => {
     const out = await runStaff(steps, send("/1"));
-    expect(out).toEqual({ saved: ["customers"], error: "Customers saved. Role not saved: Refused.", unsure: false });
+    expect(out).toEqual({ saved: ["customers"], error: "Customers saved. Role not saved: Refused.", stale: false });
     expect(staffSteps("1", d, staffLanded(was, d, out.saved), true, "").map((s) => s.part)).toEqual(["role"]);
   });
-  it("the first refusal stops the second write, and shows alone", async () => {
-    expect(await runStaff(steps, send("/scope"))).toEqual({ saved: [], error: "Refused.", unsure: false });
+  it("a list that another person changed stops the second write, and the drawer is old", async () => {
+    expect(await runStaff(steps, send("/scope"))).toEqual({ saved: [], error: "Refused.", stale: true });
   });
   it.each([0, 502])("🔴 no clear answer (%s) is never \"not saved\"", async (status) => {
     const out = await runStaff(steps, async (path) =>
       path.endsWith("/scope") ? { ok: true, status: 200, body: {}, raw: "" } : { ok: false, status, error: "x", raw: "" });
-    expect(out.unsure).toBe(true);
+    expect(out.stale).toBe(true);
     expect(out.error).toBe("Customers saved. Role not confirmed. Close this and open it again.");
   });
   it("all saved", async () => {
     const out = await runStaff(steps, send("/none"));
-    expect(out).toEqual({ saved: ["customers", "role"], error: null, unsure: false });
+    expect(out).toEqual({ saved: ["customers", "role"], error: null, stale: false });
     expect(staffSteps("1", d, staffLanded(was, d, out.saved), true, "")).toEqual([]);
   });
 });

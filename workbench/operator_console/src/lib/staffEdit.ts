@@ -105,24 +105,24 @@ export const staffLanded = (was: StaffDraft, d: StaffDraft, saved: StaffStep["pa
 /** Run the writes, and stop at the first refusal. A person must read which part
  *  is saved, because the first one can cut the access of a colleague.
  *
- * 🔴 `unsure`: no clear answer came, so the write can be saved. The drawer then
- * no longer knows the server, and it must not offer a Save. */
+ * 🔴 `stale`: no clear answer came, or another person changed the customers. The
+ * drawer then no longer knows the server, and it must not offer a Save. */
 export async function runStaff(
   steps: StaffStep[],
   send: (path: string, method: "PATCH", body: unknown) => Promise<Sent<unknown>>,
-): Promise<{ saved: StaffStep["part"][]; error: string | null; unsure: boolean }> {
+): Promise<{ saved: StaffStep["part"][]; error: string | null; stale: boolean }> {
   const saved: StaffStep["part"][] = [];
   for (const step of steps) {
     const got = await send(step.path, "PATCH", step.body);
     if (!got.ok) {
       const before = saved.length ? `${capital(saved[0])} saved. ` : "";
       if (got.status === 0 || got.status >= 500) {
-        return { saved, unsure: true, error: `${before}${capital(step.part)} not confirmed. Close this and open it again.` };
+        return { saved, stale: true, error: `${before}${capital(step.part)} not confirmed. Close this and open it again.` };
       }
       const said = staffRefusal(got.status, got.error);
-      return { saved, unsure: false, error: before ? `${before}${capital(step.part)} not saved: ${said}` : said };
+      return { saved, stale: got.status === 409 && step.part === "customers", error: before ? `${before}${capital(step.part)} not saved: ${said}` : said };
     }
     saved.push(step.part);
   }
-  return { saved, error: null, unsure: false };
+  return { saved, error: null, stale: false };
 }
