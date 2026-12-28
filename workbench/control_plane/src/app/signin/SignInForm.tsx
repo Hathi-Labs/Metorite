@@ -9,7 +9,9 @@ import { Input } from "@/components/ui/Input";
 import SignOutNotice from "@/components/SignOutNotice";
 import { OTP_EMAIL_STORAGE_KEY, canonicalOtpIdentifier } from "@/lib/emailOtp";
 
-import { signInErrorMessage } from "./errorCopy";
+import { SEAT_WAITING_CODE, signInErrorMessage } from "./errorCopy";
+import { SeatWaitingCard, useLastSignIn } from "./SeatWaitingCard";
+import { pressProvider } from "./seatWaiting";
 import { arohLook, productName } from "@/lib/brand";
 import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
@@ -19,7 +21,10 @@ import { onboardingFrameOn } from "@/lib/designRefresh";
 function Form({ providers }: { providers: ConfiguredProvider[] }) {
   const searchParams = useSearchParams();
   const callbackUrl = searchParams.get("callbackUrl") ?? "/";
-  const errorMessage = signInErrorMessage(searchParams.get("error"));
+  // SGN-7: this one code draws a card in place of the red line.
+  const waiting = searchParams.get("error") === SEAT_WAITING_CODE;
+  const last = useLastSignIn(waiting, providers);
+  const errorMessage = waiting ? null : signInErrorMessage(searchParams.get("error"));
   // MT-1k A2: "Add another account" from the account switcher. The account
   // that was active waits in a slot, so this page offers a way back to it.
   const adding = searchParams.get("add") === "1";
@@ -88,6 +93,7 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
                     // Private mode / a strict storage policy. The code page
                     // shows the field instead.
                   }
+                  pressProvider(p.id);
                   signIn(p.id, { email: canonical, callbackUrl });
                 }}
               >
@@ -123,7 +129,8 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
                   // ⚠️ Adding: ask the provider for its account picker.
                   // Google and Microsoft otherwise sign the browser's
                   // current account straight back in, and nothing is added.
-                  signIn(p.id, { callbackUrl }, adding ? { prompt: "select_account" } : undefined);
+                  // So does the waiting card with no memory of the last account.
+                  signIn(p.id, { callbackUrl }, pressProvider(p.id, adding || waiting));
                 }}
               >
                 {p.label}
@@ -135,6 +142,8 @@ function Form({ providers }: { providers: ConfiguredProvider[] }) {
 
     </>
   );
+  if (waiting) return <SeatWaitingCard last={last} callbackUrl={callbackUrl} signInForm={body} />;
+
   const cancel = (
     <>
       {adding && (
@@ -232,7 +241,10 @@ const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function ArohForm({ providers }: { providers: ConfiguredProvider[] }) {
   const searchParams = useSearchParams();
   const callbackUrl = searchParams.get("callbackUrl") ?? "/";
-  const errorMessage = signInErrorMessage(searchParams.get("error"));
+  // SGN-7: this one code draws a card in place of the red line.
+  const waiting = searchParams.get("error") === SEAT_WAITING_CODE;
+  const last = useLastSignIn(waiting, providers);
+  const errorMessage = waiting ? null : signInErrorMessage(searchParams.get("error"));
   // MT-1k A2: "Add another account" from the account switcher. The account
   // that was active waits in a slot, so this page offers a way back to it.
   const adding = searchParams.get("add") === "1";
@@ -280,7 +292,8 @@ function ArohForm({ providers }: { providers: ConfiguredProvider[] }) {
           // ⚠️ Adding: ask the provider for its account picker.
           // Google and Microsoft otherwise sign the browser's
           // current account straight back in, and nothing is added.
-          signIn(id, { callbackUrl }, adding ? { prompt: "select_account" } : undefined);
+          // So does the waiting card with no memory of the last account.
+          signIn(id, { callbackUrl }, pressProvider(id, adding || waiting));
         }}
       />
 
@@ -326,6 +339,7 @@ function ArohForm({ providers }: { providers: ConfiguredProvider[] }) {
               // Private mode / a strict storage policy. The code page
               // shows the field instead.
             }
+            pressProvider(emailProvider.id);
             signIn(emailProvider.id, { email: canonical, callbackUrl });
           }}
         >
@@ -372,12 +386,12 @@ function ArohForm({ providers }: { providers: ConfiguredProvider[] }) {
       {/* D51 / WS-35: signing in is the SAME act for a member and a founder.
           An invited member lands in their company. Anyone else lands on the
           chooser (AccessGate's org-less arm), and starts a company there. */}
-      {!adding && providers.length > 0 && (
+      {!adding && !waiting && providers.length > 0 && (
         <p data-new-here="" className="text-pretty text-xs leading-relaxed text-muted-foreground">
           {NEW_HERE_LINE}
         </p>
       )}
-      {adding && (
+      {adding && !waiting && (
         // A full load, not a client route: the session cookie never changed,
         // and the shell should start clean in the account it returns to.
         <a href="/" className="self-start text-sm font-medium text-primary hover:underline">
@@ -386,6 +400,8 @@ function ArohForm({ providers }: { providers: ConfiguredProvider[] }) {
       )}
     </div>
   );
+
+  if (waiting) return <SeatWaitingCard last={last} callbackUrl={callbackUrl} signInForm={body} />;
 
   if (onboardingFrameOn()) {
     return (

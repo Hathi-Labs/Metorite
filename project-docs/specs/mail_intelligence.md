@@ -634,7 +634,7 @@ A fault of our database counts no try of a file. A run that met a fault says so 
 
 **The Stop of the mail history.** The pass asks before each fetch if the history of the mailbox is cut (`import_window.history_cut_sql`). A cut ends the pass for that mailbox, and at most the file in flight lands. The stored rows stay.
 
-- A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too.
+- A cut is a mailbox with history, in the phase `done`, whose `import_since` is not before its `import_reached_at`. The storage limit writes the same columns as a Stop, so it counts as a cut too. Both write one equal value to the two columns (`import_window.cut_start_sql`).
 - A removal of older mail after a Stop moves `import_since` up, and the mailbox stays cut. ⚠️ A history that ended at its date, with a removal past `import_reached_at` after it, has the same columns. The pass then leaves the mailbox out, and the operator passes `--after-stop` after a check with the member.
 - A history that ended at its date is not a cut, and the pass reads it.
 - An extend can end above its date when `EMAIL_SYNC_WINDOW_CHOICE` goes off during the run (EM-T6g, D-EM-83 in `email_app_master_plan.md`). When it read nothing after that, its `import_since` is its `import_reached_at`, so it counts as a cut too.
@@ -1248,6 +1248,7 @@ A period that ends before the day gets "after this whole period" beside the day.
 - A mailbox whose first mail ever came after the start of the import gets the line for a period before that start.
 - Process past emails can bring mail from before the start. The line then still comes.
 - The day covers the old end of the mail only. ⚠️ A gap at the new end gives no line. Examples are a mailbox with a lost sign-in, and a catch-up that the sync loop gave up.
+- ⚠️ **A pause of more than 180 days (task 6937).** Before EM-T6i, the first months of such a pause never came in, and no line said so. Since EM-T6i the sweep goes back to the last good sync, 730 days at most, and Insights reads that mail. A gap from before EM-T6i stays, and no column proves it. The same is true for the mail of a pause before the 730 days, and for an Outlook folder with more than 20,000 mails of the pause (`email_app_master_plan.md` §10.4.7).
 - ⚠️ An import that ended before EM-T6g (2026-12-27) after a long pause keeps its wrong start, and no line comes. A later import reads down to the chosen start, whatever time it stood still (`email_app_master_plan.md` §10.4.7).
 - ⚠️ A Resync that deletes the mail first (task 6919). It writes no progress, so the columns still say `done` while it reads. It can also fail, stop at the storage limit, or end by a restart. The mailbox can then hold much less mail, also inside its window, and no line comes. A Resync that ends well reads back 180 days at most, or the chosen window, and `import_since` does not move.
 - A provider that stopped at its page cap gives no line.

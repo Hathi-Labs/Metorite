@@ -55,6 +55,7 @@ from acb_skills import skill_families as sf
 from acb_skills import tool_packs as tp
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from orchestrator import _tool_injection as ti
+from orchestrator import consult
 from orchestrator import executor as ex
 
 from tests.unit import test_load_skill_tools as LS
@@ -530,11 +531,12 @@ def test_flag_on_no_stream_request_names_a_retired_owner(store, monkeypatch) -> 
 async def test_none_exit_keeps_the_specialist(store, monkeypatch, exit_: str) -> None:
     """B9. An exit of ``_apply_tool_packs`` with None builds no record, so the
     specialist stays with its persona line, its registry entry and its
-    hand-off, also with the flag on. A turn in which an admin turned off every
+    tool, also with the flag on. A turn in which an admin turned off every
     family takes such an exit (``nothing_to_offer``). ``built_nothing`` is the
     exit of a choice whose packs build no tool, with no loader offered.
-    ``no_tenant`` is the exit of a run with no bound tenant. Mutation: change
-    the agent before the last exit with None -> red."""
+    ``no_tenant`` is the exit of a run with no bound tenant. RSA-3 row C: the
+    hand-off itself starts no specialist. Mutation: change the agent before the
+    last exit with None, or drop ``consult.retired_handoff`` -> red."""
     from orchestrator.agents import PACK_DELEGATION_BULLETS
 
     _flag(monkeypatch, ORG)
@@ -567,8 +569,8 @@ async def test_none_exit_keeps_the_specialist(store, monkeypatch, exit_: str) ->
     assert not hasattr(agents[0], ti.PACK_REFUSED_ATTR)
     assert f"'{EA}'" in _registry(agents[0]) and f"'{PA}'" in _registry(agents[0])
     with _tenant(), _bound(**_run_ctx()):
-        assert "ran" in await agent_tools.call_agent(EA, "x")
-    assert ran == [EA]
+        assert await agent_tools.call_agent(EA, "x") == consult.HANDOFF_OWN_CHAT
+    assert ran == []
 
 
 async def _exit_apply(agents: list[Any], monkeypatch: Any, exit_: str) -> Any:
@@ -771,18 +773,18 @@ async def test_a_covered_org_and_the_flag_off_keep_the_whatsapp_turn(
 
 
 async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
-    """B2c. With the flag on, a frame with no record of the packs refuses
-    nothing, a read-only record refuses nothing, and a pack-turn record
+    """B2c. With the flag on, a frame with no record of the packs goes to
+    ``consult.retired_handoff`` (RSA-3 row C), and a pack-turn record
     refuses each of the four hand-off tools with the plain sentence, for both
     owners and both spellings. No sub-run starts. Mutation: read the flag in
-    a hand-off tool, with no record -> red."""
+    ``tool_packs.retired_refusal``, with no record -> red."""
     from orchestrator import agents as orch_agents
 
     _flag(monkeypatch, ORG)
     ran = _fake_run_agent(monkeypatch)
     with _tenant(), _bound(**_run_ctx()):
         assert tp.retired_refusal(EA) is None and tp.delegation_refusal(EA) is None
-        assert "ran" in await agent_tools.call_agent(PA, "x")
+        assert await agent_tools.call_agent(PA, "x") == consult.HANDOFF_OWN_CHAT
     agents = _agents()
     applied = await _apply(agents)
     assert applied is not None and applied.record.retired == GONE
@@ -799,7 +801,7 @@ async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
             seam = await ex._run_sub_agent_streaming(owner, "x", "r-sub", asyncio.Queue())
             assert seam == tp.LOAD_RETIRED_PLAIN
         assert "ran" in await agent_tools.call_agent("org-admin-x", "x"), "not a retired owner"
-    assert ran == [PA, "org-admin-x"], ran
+    assert ran == ["org-admin-x"], ran
     # RSA-3 row E: a WhatsApp record keeps email, and refuses each other owner.
     read_only = tp.PackRun.of(_turn(), tp.Choice((), {}, {}), [], read_only=True, retired=WA_GONE)
     assert tp.retired_refusal(EA, {tp.PACKS_KEY: read_only}) is None
@@ -807,14 +809,15 @@ async def test_refusal_needs_a_pack_record(store, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("run", ["shared_room", "delegated", "no_card", "batch"])
-async def test_shared_room_delegated_no_card_and_batch_keep_the_hand_off(
+async def test_shared_room_delegated_no_card_and_batch_start_no_specialist(
     store, monkeypatch, run: str,
 ) -> None:
     """B2c. A shared room, a delegated run, a run with no card and a batch run
-    start no pack turn, so they hold no record and keep the hand-off, with the
-    flag on, until RSA-3 moves them. A delegated run drops the record of its
-    parent (``executor._without_pack_keys``). Mutation: start a pack turn for
-    such a run, or keep the record in a child context -> red."""
+    start no pack turn, so they hold no record. RSA-3 rows C and D: with the flag
+    on, no hand-off of such a run starts a specialist, and with it off each one
+    does. A delegated run drops the record of its parent
+    (``executor._without_pack_keys``). Mutation: start a pack turn for such a
+    run, or drop ``consult.retired_handoff`` -> red."""
     _flag(monkeypatch, ORG)
     monkeypatch.setattr(get_settings(), "tool_packs", "*", raising=False)
     monkeypatch.setattr(get_settings(), "tool_packs_orgs", "*", raising=False)
@@ -830,6 +833,11 @@ async def test_shared_room_delegated_no_card_and_batch_keep_the_hand_off(
         assert applied.record.retired == GONE, "non-vacuity: the parent retires"
         values = {**values, **applied.context(), **ex._without_pack_keys()}
     with _tenant(), _bound(**values):
+        assert await agent_tools.call_agent(EA, "x") == consult.HANDOFF_OWN_CHAT
+        assert "Not run" in await agent_tools.call_agent_background(PA, "x")
+        await asyncio.sleep(0.05)
+        assert ran == [], ran
+        _flag(monkeypatch, "")
         assert "ran" in await agent_tools.call_agent(EA, "x")
         assert "Not run" not in await agent_tools.call_agent_background(PA, "x")
         await asyncio.sleep(0.05)
