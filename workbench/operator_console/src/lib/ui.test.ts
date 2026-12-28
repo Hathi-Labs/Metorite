@@ -32,7 +32,7 @@ describe("the styles", () => {
   it("🔴 the glass is on the chrome only, and never on a card with content", () => {
     const glass = MODULES.flatMap((f) =>
       [...code(f).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-        .filter((m) => /(^|\s)backdrop-filter: blur\(var/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
+        .filter((m) => /(^|\s)backdrop-filter:(?!\s*none)/.test(m[2]) && !/^\s*(from|to)\s*$/.test(m[1]))
         .map((m) => m[1].trim()),
     );
     expect(glass.sort()).toEqual([".dialog", ".drawer", ".menu", ".palette", ".side", ".top"]);
@@ -40,6 +40,7 @@ describe("the styles", () => {
 
   it("🔴 a person who asks for no transparency gets a solid ground in each theme", () => {
     const css = code(files("app", /globals\.css$/)[0]);
+    expect(css).toContain("(prefers-reduced-transparency: reduce), (forced-colors: active)");
     const reduce = css.slice(css.indexOf("prefers-reduced-transparency"));
     for (const token of ["--glass:", "--glass-thick:", "--glass-bar:", "--glass-blur: 0px", "--wash: transparent"]) {
       expect(reduce.slice(0, reduce.indexOf("@supports"))).toContain(token);

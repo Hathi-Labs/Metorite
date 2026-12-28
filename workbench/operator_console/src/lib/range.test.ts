@@ -46,6 +46,14 @@ describe("rangeFrom", () => {
     expect(rangeFrom({ range: "custom", from: "nope" }, NOON).error).toContain("both dates");
     expect(rangeFrom({ range: "custom", from: "2024-01-01", to: "2026-08-01" }, NOON).key).toBe("30d");
   });
+
+  it("🔴 refuses a day that no calendar has, and never throws on it", () => {
+    for (const p of [{ from: "2026-08-00" }, { from: "2026-08-32", to: "2026-09-01" }, { from: "2026-08-01", to: "2026-08-32" }, { from: "2026-02-30", to: "2026-03-05" }]) {
+      const r = rangeFrom({ range: "custom", ...p }, NOON);
+      expect(r.error, JSON.stringify(p)).toContain("both dates");
+      expect(() => rangeBefore(r, NOON)).not.toThrow();
+    }
+  });
 });
 
 describe("rangeBefore", () => {

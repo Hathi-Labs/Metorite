@@ -47,14 +47,15 @@ export default function Usage({
 }
 
 function Counts({ use, range, now }: { use: PeopleUse; range: UsageRange; now: Date }) {
-  const since = knownSince(use, range, todayIst(now));
+  const today = todayIst(now);
+  const since = knownSince(use, range, today);
   const from = (words: string) => (since ? `${words}, since ${formatDay(since, now)}` : words);
   const total = use.people;
   return (
     <Stack>
       <div className={u.top}>
         <dl className={u.figures}>
-          {figures(use, range.days).map((f) => (
+          {figures(use, range, today).map((f) => (
             <div key={f.key}>
               <dt data-tip={f.tip}>{from(f.label)}</dt>
               <dd className={f.value === "Not known" ? u.unknown : undefined}>{f.value}</dd>

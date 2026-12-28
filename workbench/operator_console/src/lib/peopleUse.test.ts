@@ -47,34 +47,48 @@ describe("the answer", () => {
 
 describe("the figures", () => {
   const NOW = new Date("2026-12-28T06:00:00Z");
+  const TODAY = "2026-12-28";
   const range = (key: string, more = {}) => rangeFrom({ range: key, ...more }, NOW);
   const DAYS = [{ day: "2026-12-26", people: 1 }, { day: "2026-12-27", people: 4 }, { day: "2026-12-28", people: 2 }];
   const FULL: PeopleUse = { ...USE, people: 14, days: DAYS, modules: [{ module: "crm", people: 3, calls: 5000 }, { module: null, people: 0, calls: 160 }] };
 
   it("gives the people, the average day and the calls of the period", () => {
-    expect(figures(FULL, 30).map((f) => [f.label, f.value])).toEqual([
+    expect(figures(FULL, range("30d"), TODAY).map((f) => [f.label, f.value])).toEqual([
       ["People who used AI", "14"], ["People per day", "2.3"], ["AI calls", "5,160"],
     ]);
   });
   it("🔴 a change holds the count of before, and today is not over", () => {
-    const got = figures({ ...FULL, before: { people: 11, perDay: 2.31, calls: 6000 } }, 30).map((f) => f.change);
+    const got = figures({ ...FULL, before: { people: 11, perDay: 2.31, calls: 6000 } }, range("30d"), TODAY).map((f) => f.change);
     expect(got.map((c) => [c!.way, c!.words])).toEqual([["up", "was 11"], ["same", "Same as before"], ["down", "was 6,000"]]);
     expect(got[0]!.tip).toBe("The 30 days before: 11. Today is not over");
   });
+  it("🔴 a period that is over does not say that today is not over", () => {
+    const before = { people: 11, perDay: 2, calls: 6000 };
+    const tip = (r: ReturnType<typeof range>) => figures({ ...FULL, before }, r, TODAY)[0].change!.tip;
+    expect(tip(range("last-month"))).toBe("The 30 days before: 11");
+    expect(tip(range("custom", { from: "2026-12-01", to: "2026-12-27" }))).toBe("The 27 days before: 11");
+    expect(tip(range("month"))).toContain("Today is not over");
+  });
+  it("🔴 a day that has not come yet does not lower the average", () => {
+    const days = [...DAYS, { day: "2026-12-29", people: 0 }, { day: "2026-12-30", people: 0 }];
+    expect(figures({ ...FULL, days }, range("custom", { from: "2026-12-26", to: "2026-12-30" }), TODAY)[1].value).toBe("2.3");
+  });
   it("🔴 shows no change when a day of the window before is not known", () => {
-    expect(figures(FULL, 30).every((f) => f.change === null)).toBe(true);
-    expect(totalsBefore(null, "2026-10-30")).toBeNull();
-    expect(totalsBefore({ ...FULL, knownFrom: "2026-10-31" }, "2026-10-30")).toBeNull();
-    expect(totalsBefore({ ...FULL, people: null }, "2026-10-30")).toBeNull();
-    expect(totalsBefore({ ...FULL, knownFrom: "2026-10-30" }, "2026-10-30")).toEqual({ people: 14, perDay: 7 / 3, calls: 5160 });
+    expect(figures(FULL, range("30d"), TODAY).every((f) => f.change === null)).toBe(true);
+    expect(totalsBefore(null, "2026-10-30", TODAY)).toBeNull();
+    expect(totalsBefore({ ...FULL, knownFrom: "2026-10-31" }, "2026-10-30", TODAY)).toBeNull();
+    expect(totalsBefore({ ...FULL, people: null }, "2026-10-30", TODAY)).toBeNull();
+    expect(totalsBefore({ ...FULL, knownFrom: "2026-10-30" }, "2026-10-30", TODAY)).toEqual({ people: 14, perDay: 7 / 3, calls: 5160 });
   });
   it("🔴 a period with no known day says Not known, and never 0", () => {
     const none = { ...USE, people: null, days: [], modules: [], before: { people: 1, perDay: 1, calls: 1 } };
-    for (const f of figures(none, 30)) expect(f).toMatchObject({ value: "Not known", change: null });
+    for (const f of figures(none, range("30d"), TODAY)) expect(f).toMatchObject({ value: "Not known", change: null });
     expect(knownSince({ ...none, knownFrom: "2026-12-29" }, range("90d"), "2026-12-28")).toBeNull();
+    // Last month ends before the first known day.
+    expect(knownSince({ ...none, knownFrom: "2026-12-27" }, range("last-month"), "2026-12-28")).toBeNull();
   });
   it("an empty period is 0, and it can fall from a count", () => {
-    const f = figures({ ...USE, people: 0, days: [], modules: [], before: { people: 3, perDay: 1, calls: 9 } }, 7);
+    const f = figures({ ...USE, people: 0, days: [], modules: [], before: { people: 3, perDay: 1, calls: 9 } }, range("7d"), TODAY);
     expect(f.map((x) => [x.value, x.change!.way])).toEqual([["0", "down"], ["0", "down"], ["0", "down"]]);
   });
   it("gives the figures, the table and the chart the same day", () => {

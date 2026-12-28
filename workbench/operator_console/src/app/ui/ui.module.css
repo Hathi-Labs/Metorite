@@ -237,10 +237,11 @@
 .chip[data-on] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text); }
 .chip i { font-style: normal; color: var(--muted); }
 
-.range { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.range { min-width: 0; max-width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 /* The segmented control: one track, and one raised part for the choice. */
 .seg {
   display: inline-flex;
+  max-width: 100%;
   padding: 4px;
   border: 1px solid transparent;
   border-radius: var(--r);
@@ -266,8 +267,12 @@
 .seg summary:hover { color: var(--text); }
 .seg a[aria-current],
 .seg summary[data-on] { background: var(--thumb); box-shadow: var(--thumb-depth); color: var(--text); }
-.seg nav { display: inline-flex; }
-.seg details { position: relative; }
+.seg nav { display: inline-flex; flex: none; }
+.seg details { position: relative; min-width: 0; }
+/* A long custom period shortens on a phone. */
+.seg summary { max-width: 100%; }
+.seg summary span { overflow: hidden; text-overflow: ellipsis; }
+.seg summary svg { flex: none; }
 .seg summary { list-style: none; }
 .seg summary::-webkit-details-marker { display: none; }
 .menu {
@@ -756,7 +761,7 @@
   .slot i { forced-color-adjust: none; background: CanvasText; }
   .slot:hover i,
   .slot:last-child i { background: Highlight; }
-  .seg > a[aria-current],
+  .seg a[aria-current],
   .seg summary[data-on],
   .tabs nav a[aria-current],
   .side nav a[aria-current] { forced-color-adjust: none; background: Highlight; color: HighlightText; }

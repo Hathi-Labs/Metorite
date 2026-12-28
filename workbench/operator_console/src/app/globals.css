@@ -77,7 +77,8 @@
      and in light it has a soft shadow. */
   --depth: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.3);
   /* The colour behind the glass. Glass over a plain ground shows nothing. It
-     sits at the edge with the menu, so no text of a page is on it. */
+     sits at the edge with the menu, and the titles and
+     tabs at the left draw on its soft end. Text there keeps 4.5 : 1. */
   --wash: color-mix(in srgb, var(--accent) 16%, transparent);
   /* Glass is for the chrome only: the menu, the top bar, a dialog, a drawer.
      The values are those of the app (`glass_look.md` §4), written again. */
@@ -344,7 +345,7 @@ a {
 }
 
 /* No glass for a person who asks for none, or in a browser that has no blur. */
-@media (prefers-reduced-transparency: reduce) {
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   :root:root:root {
     --glass: var(--glass-solid);
     --glass-thick: var(--glass-solid);
@@ -358,12 +359,6 @@ a {
     --glass: var(--glass-solid);
     --glass-thick: var(--glass-solid);
     --glass-bar: var(--bg);
-    --wash: transparent;
-  }
-}
-
-@media (forced-colors: active) {
-  :root {
     --wash: transparent;
   }
 }
