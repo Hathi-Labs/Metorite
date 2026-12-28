@@ -26,7 +26,7 @@ import s from "./money.module.css";
 
 const HEADS: { by: FleetKey; label: string; tip?: string }[] = [
   { by: "name", label: "Customer" },
-  { by: "charged", label: "We charged", tip: "Seats and bought credits used" },
+  { by: "charged", label: "We charged", tip: "Seats with a payment on record, and bought credits used" },
   { by: "aiCost", label: "AI cost", tip: "What the AI vendors billed us" },
   { by: "profit", label: "Profit", tip: "We charged minus AI cost" },
   { by: "margin", label: "Margin", tip: "Profit as a share of We charged" },

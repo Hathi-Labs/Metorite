@@ -213,6 +213,21 @@ describe("daysUntil / trialHint", () => {
     expect(daysUntil("not-a-date", now)).toBeNull();
   });
 
+  it("🔴 counts India days, so the words agree with the date beside them", () => {
+    // 19:03 IST on 28 Dec: the live screen said "in 2 days" beside "29 Dec".
+    const evening = new Date("2026-12-28T13:33:00Z");
+    for (const [end, words, day] of [
+      ["2026-12-28T18:29:00Z", "ends today", "28 Dec"],
+      ["2026-12-28T18:30:00Z", "ends tomorrow", "29 Dec"],
+      ["2026-12-29T18:29:00Z", "ends tomorrow", "29 Dec"],
+      ["2026-12-29T18:30:00Z", "ends in 2 days", "30 Dec"],
+      ["2026-12-27T18:29:00Z", "ended yesterday", "27 Dec"],
+    ]) {
+      expect(trialHint(end, evening)).toBe(words);
+      expect(formatDay(end, evening)).toBe(day);
+    }
+  });
+
   it("renders the human hint for future, today and past", () => {
     expect(trialHint("2026-09-04T12:00:00Z", now)).toBe("ends in 12 days");
     expect(trialHint("2026-08-24T12:00:00Z", now)).toBe("ends tomorrow");

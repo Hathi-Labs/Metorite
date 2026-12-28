@@ -17,7 +17,7 @@
 // expressed in JSX is untested by construction.
 
 import { daysUntil, formatDay, seatsTotals, TOMBSTONE_RE, trialHint, type OrgRow } from "./format";
-import type { CustomerMoney } from "./money";
+import { seatMoneyInr, type CustomerMoney } from "./money";
 import type { Tone } from "./tone";
 
 /** How soon a trial counts as "about to convert or lapse". Seven days is one
@@ -26,7 +26,7 @@ import type { Tone } from "./tone";
 export const TRIAL_SOON_DAYS = 7;
 
 export type Attention = {
-  kind: "trial-ending" | "trial-expired" | "oversubscribed" | "past-due" | "full" | "subscription";
+  kind: "trial-ending" | "trial-expired" | "oversubscribed" | "past-due" | "owing" | "full" | "subscription";
   label: string;
   tone: Tone;
 };
@@ -53,6 +53,12 @@ export function attentionFlags(org: OrgRow, now: Date): Attention[] {
   } else if (org.status !== "cancelled" && org.status !== "deleted") {
     const label = SUBSCRIPTION[(org.subscription_status ?? "").trim().toLowerCase()];
     if (label) out.push({ kind: "subscription", label, tone: "warn" });
+  }
+
+  // 🔴 We pay the vendor for each call of a customer below zero. The balance is
+  // on the roster row, so this holds for a customer outside the usage read too.
+  if (Number(org.credit_balance) < 0 && !isDeleted(org)) {
+    out.push({ kind: "owing", label: "Credits below zero", tone: "danger" });
   }
 
   if (org.status === "trial") {
@@ -147,7 +153,8 @@ export function sortRoster(rows: OrgRow[], now: Date): OrgRow[] {
     const aFlags = urgency(a, now);
     const bFlags = urgency(b, now);
     if (aFlags !== bFlags) return bFlags - aFlags;
-    if (a.mrr_paise !== b.mrr_paise) return b.mrr_paise - a.mrr_paise;
+    const paid = (seatMoneyInr(b) ?? 0) - (seatMoneyInr(a) ?? 0);
+    if (paid !== 0) return paid;
     return a.name.localeCompare(b.name);
   });
 }
