@@ -12,6 +12,7 @@ import { useState } from "react";
 import { post, succeeded, type Answer } from "@/lib/answer";
 import { brand, signInPlace } from "@/lib/brand";
 import {
+  alreadyThere,
   madeTitle,
   mintedKeyFrom,
   refusalWordsOf,
@@ -118,7 +119,8 @@ function NewCustomerDialog({
         // A new dialog: it starts on its panel, so an Enter does nothing.
         key="made"
         title={madeTitle(done.text)}
-        target={name.trim()}
+        // The name of a repeat was typed here, and nothing saved it.
+        target={alreadyThere(done.text) ? slug.trim() : name.trim()}
         dirty={minted !== null}
         closeLabel={minted ? "I saved it" : "Done"}
         onClose={() => onClose(true)}

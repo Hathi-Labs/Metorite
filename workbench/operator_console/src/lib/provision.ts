@@ -157,13 +157,18 @@ export function tenantOutcomeFrom(text: string): TenantOutcome | null {
 }
 
 /** Did the Console find the customer already there? Then the panel must not
- *  say "created", and the seats of the form were not used. */
+ *  say "created", and the seats of the form were not used.
+ *
+ *  A Console from before SGN-8 sends no `created`. It mints a key for each
+ *  organization with no live key, so a readable answer with no key is a repeat. */
 export function alreadyThere(text: string): boolean {
-  return (parse(text) as { created?: unknown } | null)?.created === false;
+  const body = parse(text) as { created?: unknown; slug?: unknown } | null;
+  if (typeof body?.created === "boolean") return !body.created;
+  return typeof body?.slug === "string" && mintedKeyFrom(text) === null;
 }
 
-/** The title of the panel after a create. A Console from before SGN-8 does not
- *  say if the customer was there already, so "created" can be false there. */
+/** The title of the panel after a create. An older Console can mint a key for
+ *  a customer that was there, so there a key does not prove "created". */
 export function madeTitle(text: string): string {
   if (alreadyThere(text)) return "Already a customer";
   const created = (parse(text) as { created?: unknown } | null)?.created;
