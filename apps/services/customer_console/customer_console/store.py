@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from customer_console import usage_keys
+from customer_console import lifecycle, usage_keys
 from customer_console.credits import (
     LEDGER_REASON_ADJUSTMENT,
     LEDGER_REASON_DISCOUNT_REDEMPTION,
@@ -37,7 +37,6 @@ from customer_console.credits import (
     LEDGER_REASON_USAGE,
     quantize_credits,
 )
-from customer_console.lifecycle import drop_unaccepted
 from customer_console.operator_activity import BREAKGLASS_USE
 
 __all__ = [
@@ -3184,7 +3183,7 @@ def deployment_visible_orgs(
     ``ORDER BY o.slug`` so the answer is stable: a caller comparing two
     responses, and a fence asserting a list, must not depend on the planner.
     """
-    return drop_unaccepted([
+    return lifecycle.drop_unaccepted([
         {
             "organization_id": str(r[0]),
             "slug": r[1],
@@ -3658,7 +3657,7 @@ def app_visible_orgs(
     An unaccepted invitation beside an active membership is invisible too, by
     the rule of both reads (task 7052, :func:`lifecycle.drop_unaccepted`).
     """
-    return drop_unaccepted([
+    return lifecycle.drop_unaccepted([
         {
             "organization_id": str(r[0]),
             "slug": r[1],
