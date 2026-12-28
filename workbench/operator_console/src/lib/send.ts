@@ -3,7 +3,9 @@
 // Client-safe: it holds no credential, and it calls this app only. It never
 // throws. A dropped request is an answer too, so a button always comes back.
 
-export type Sent<T> = { ok: true; body: T } | { ok: false; status: number; error: string };
+/** `raw` is the whole answer, for a rule that reads more than the sentence.
+ *  `status` 0 means that no answer came. */
+export type Sent<T> = ({ ok: true; body: T } | { ok: false; error: string }) & { status: number; raw: string };
 
 /** The sentence of a refusal, word for word. The Console says `detail` and the
  *  BFF gate says `error`. FastAPI sends a list for a body that it cannot read. */
@@ -42,15 +44,15 @@ export async function send<T = unknown>(
           : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     });
     const raw = await res.text();
-    if (!res.ok) return { ok: false, status: res.status, error: refusalText(res.status, raw) };
+    if (!res.ok) return { ok: false, status: res.status, error: refusalText(res.status, raw), raw };
     let parsed: unknown = null;
     try {
       parsed = raw ? JSON.parse(raw) : null;
     } catch {
       parsed = raw;
     }
-    return { ok: true, body: parsed as T };
+    return { ok: true, status: res.status, body: parsed as T, raw };
   } catch {
-    return { ok: false, status: 0, error: "No answer. Reload to see if it was saved." };
+    return { ok: false, status: 0, error: "No answer. Reload to see if it was saved.", raw: "" };
   }
 }

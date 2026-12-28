@@ -48,7 +48,7 @@ export function Dialog({
   act?: DialogAct;
   /** The worst acts: the person types this name first. */
   typed?: string;
-  /** Escape must ask first, such as while a new key shows once. A form with
+  /** Escape and the X must ask first, such as while a new key shows once. A form with
    *  typed text asks by itself. */
   dirty?: boolean;
   onClose: () => void;
@@ -62,6 +62,8 @@ export function Dialog({
   const shut = () => {
     if (!busy) onClose();
   };
+  // A thing that shows once is gone for good, so the X asks too.
+  const close = () => (dirty && !busy ? setAsking(true) : shut());
   // The Close button is a choice. Escape can be a slip, so it asks before it
   // drops text that a person typed.
   const ref = useModal(() => {
@@ -132,7 +134,7 @@ export function Dialog({
             <h2>{title}</h2>
             {target && <span className={s["text-muted"]}>{target}</span>}
           </div>
-          <IconButton icon="close" label="Close" onClick={shut} />
+          <IconButton icon="close" label="Close" onClick={close} />
         </header>
         {line && <p>{line}</p>}
         {children}
