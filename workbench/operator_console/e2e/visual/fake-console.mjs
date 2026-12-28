@@ -25,7 +25,8 @@ const USAGE_OFF = [404, { detail: "usage_off" }];
 const USAGE_ORGS = [
   ["kite-works", "Kite Works"],
   ["lark-empty", "Lark Foods"],
-  ["wren-unknown", "Wren Studio"],
+  ["wren-since", "Wren Studio"],
+  ["robin-unknown", "Robin Press"],
   ["finch-failed", "Finch Motors"],
 ].map(([slug, name]) => ({
   slug, name, status: "active", subscription_status: "active", provider: "manual",
@@ -45,22 +46,24 @@ function usageOf(query) {
   const last = query.get("to") ? Date.parse(query.get("to")) : Date.now();
   const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
   const empty = slug === "lark-empty";
-  // The proof is recorded for the last 3 days only, as after migration 045.
-  const knownFrom = slug === "wren-unknown" ? iso(Date.now() - 2 * 86_400_000) : null;
+  // The proof is on record for the last 3 days only, or not on record yet.
+  const back = { "wren-since": 2, "robin-unknown": -1 }[slug];
+  const knownFrom = back === undefined ? null : iso(Date.now() - back * 86_400_000);
   const days = Array.from({ length: span }, (_, i) => {
     const at = last - (span - 1 - i) * 86_400_000;
     const weekend = [0, 6].includes(new Date(at).getUTCDay());
-    const day = iso(at);
-    return { day, people: knownFrom && day < knownFrom ? null : empty ? 0 : weekend ? 1 : 5 + ((i * 7) % 6) };
-  });
-  const counts = empty ? [0, 0, 0] : knownFrom ? [11, 11, 11] : [span > 30 ? 16 : 14, 11, 14];
+    return { day: iso(at), people: empty ? 0 : weekend ? 1 : 5 + ((i * 7) % 6) };
+  }).filter((d) => !knownFrom || d.day >= knownFrom);
+  const today = back === undefined || back >= 0;
+  const counts = !today ? [null, null, null] : empty ? [0, 0, 0] : knownFrom ? [11, 11, 11] : [span > 30 ? 16 : 14, 11, 14];
+  if (days.length === 0) counts[0] = null;
   return [200, {
     windowDays: span, people: counts[0], people7: counts[1], people30: counts[2], knownFrom, days,
-    modules: empty ? [] : [
+    modules: empty || days.length === 0 ? [] : [
       { module: "chat", people: 8, calls: 1840 }, { module: "projects", people: 6, calls: 611 },
       { module: "custom-app", people: 4, calls: 204 }, { module: "crm", people: 1, calls: 96 },
       { module: "email", people: 0, calls: 2310 },
-      { module: "workflows", people: knownFrom ? null : 0, calls: 58 },
+      { module: "workflows", people: 0, calls: 58 },
       { module: null, people: 2, calls: 41 },
     ],
   }];

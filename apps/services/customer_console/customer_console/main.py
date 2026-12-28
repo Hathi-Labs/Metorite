@@ -15829,13 +15829,13 @@ def _usage_served() -> None:
 
 class AiPeopleDay(BaseModel):
     day: str
-    people: int | None
+    people: int
 
 
 class AiPeopleModule(BaseModel):
     #: A key of ``usage_keys.MODULE_KEYS``. None is Unknown.
     module: str | None
-    people: int | None
+    people: int
     #: Each served call of the module, by a person or automatic.
     calls: int
 
@@ -15843,14 +15843,16 @@ class AiPeopleModule(BaseModel):
 class AiPeopleView(BaseModel):
     """⚠️ Counts only. Never add an address, a name or an id to this answer.
 
-    ⚠️ ``people`` is None when nobody recorded it, and never 0.
+    ⚠️ A count is None when its window has no known day, and never 0. Each count
+    and each list starts at ``knownFrom``, when that day is inside the window.
     """
 
     windowDays: int
     people: int | None
     people7: int | None
     people30: int | None
-    #: The first India day after the last unknown day of the last 30 days.
+    #: The first full India day after the last day with no recorded proof. Tomorrow,
+    #: when a call of today has none. None when each day is known.
     knownFrom: str | None
     days: list[AiPeopleDay]
     modules: list[AiPeopleModule]

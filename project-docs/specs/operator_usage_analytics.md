@@ -75,20 +75,32 @@ for a proved member: `job_member_scope` binds the owner of a mailbox or a workfl
 as proved. So a page from AI rows says "Used AI", never "Active".
 
 **A person used AI only when the person started it.** The Console reads that from
-the name in `usage_event.agent`. Our automatic work has a name of one closed
-shape, such as `email.automation`. `cc/usage_keys.py` holds that shape, and it is
-the one place. Each other agent name is a chat that a person started. A call of a
-custom app also counts as started by the person. Automatic work counts in the
+the name in `usage_event.agent`. `cc/usage_keys.py` is the one place of the rule.
+A proved member counts as a person in these cases:
+
+1. The call is of a custom app (`app:<slug>`).
+2. The name is in `PERSON_FEATURES`. Only a signed-in person can cause these
+   names: `chat.direct`, `chat.voice`, `crm.value_groups` and
+   `projects.rules_propose`. A test reads the code of each one.
+3. The name is set, it is not blank, and it is not the name of automatic work.
+
+The name of automatic work is `<word>.<word>`, such as `email.automation`, or
+`<module>.automation` for a real module, such as `team-chats.automation`. So a
+member's agent `sales-team.automation` is a person. Automatic work counts in the
 calls, and never as a person.
 
-**The number is an estimate until USG-3.** Some buttons, such as an AI draft in
-Email, carry the name of automatic work, so those people do not count. An agent
-step of a workflow, and a task that a person gives to an agent, count the owner
-as a person.
+**The number is an estimate until USG-3, and the page says so.** Some buttons
+share a name with an agent tool or a job, so those people do not count. An example
+is an AI draft in Email. An agent step of a workflow, and a task that a person
+gives to an agent, count the owner as a person.
 
-**A day with no proof is not known.** `member_proven` is NULL before migration
-045. The page says "Not known" for such a day, and never 0. The answer gives
-`knownFrom`, the first day after the last unknown one.
+**A day with no proof is not known.** Rows from before migration 045 have no
+`member_proven`. `knownFrom` is the first full day in India after the last such
+day, so the day of the release is not known. Each figure, the chart and the table
+of the modules start at `knownFrom`, when it is inside the period. The titles then
+say "since" and the day. A period with no known day says "Not known", and never 0.
+`POST /usage/record` still writes no proof. So a row with no proof from after the
+day of the first row with one does not move `knownFrom`.
 
 **Each percentage has its count beside it.**
 
@@ -440,9 +452,9 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 
 **Done when.**
 
-1. The read answers, for each day, the distinct proved members who started a
-   served AI call. Automatic work adds to the calls only. A day with no proof on
-   any row is `null`, and never 0.
+1. The read answers, for each day, the distinct people who started a served AI
+   call (§2). Automatic work adds to the calls only. Each count, and the calls,
+   start at `knownFrom`. A period with no known day answers `null`, and never 0.
 2. It answers no address and no name. A test reads the whole answer.
 3. Staff addresses are out of the counts.
 4. A row of `app:acme-payroll` shows as `custom-app`, and an unknown word shows

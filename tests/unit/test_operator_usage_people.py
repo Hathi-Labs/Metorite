@@ -10,7 +10,8 @@ The failure modes:
      member of a mail rule and of a brief too, so the proof is not enough.
   3. **Our own staff count as use of the customer.**
   4. **One person counts twice**, by two spellings or in two of their own apps.
-  5. **A day from before migration 045 reads as 0.** Nobody recorded the proof.
+  5. **A day from before migration 045 reads as 0**, or half a day reads as a
+     full one. Nobody recorded the proof there.
   6. **Off and "no such customer" look alike**, so the page guesses.
 """
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import uuid
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -68,30 +70,85 @@ AGENTS = [
     ("sales-bot.v2", "crm", 1),
     # A person in an app that a customer made, with the backstop name.
     ("app:acme-payroll.automation", "app:acme-payroll", 1),
+    # Only a real module makes the backstop name, so this is a member's agent.
+    ("sales-team.automation", "crm", 1),
+    # The buttons that only a signed-in person can press.
+    ("chat.direct", "chat", 1),
+    ("chat.voice", "chat", 1),
+    ("crm.value_groups", "crm", 1),
+    ("projects.rules_propose", "projects", 1),
+    # A background path can cause each of these.
+    ("team_chats.voice", "team-chats", 0),
+    ("email.compose_assist", "email", 0),
+    ("integrations.discover", "integrations", 0),
+    ("chat.analyze_image", "chat", 0),
+    ("chat.compact", "chat", 0),
     ("email.automation", "email", 0),
     ("email.rule_match", "email", 0),
     ("auto.headless", "auto", 0),
     ("workflows.automation", "workflows", 0),
     ("brief.automation", "brief", 0),
     ("team-chats.automation", "team-chats", 0),
+    ("company-map.automation", "company-map", 0),
     (None, "chat", 0),
+    ("", "chat", 0),
+    ("  ", "chat", 0),
 ]
 
 
-@pytest.mark.parametrize(("agent", "module", "counts"), AGENTS)
-def test_the_agent_table_holds_names_that_the_gateway_reports(agent, module, counts):
+def test_the_shape_of_our_names_is_the_shape_of_acb_common():
     """The pattern is a copy of the rule of ``acb_common``. Hold the two together."""
-    import re
-
     from acb_common._log import AUTOMATION_AGENT_RE, attributed_agent, chat_agent_label
-    from customer_console.usage_keys import AUTOMATIC_AGENT
+    from customer_console.usage_keys import AUTOMATIC_AGENT, CUSTOM_APP, MODULE_KEYS
 
-    if agent is None:
-        return
-    ours = bool(AUTOMATION_AGENT_RE.fullmatch(agent)) or agent == attributed_agent({}, module)
-    if not ours:
-        assert chat_agent_label(agent) == agent
-    assert bool(re.search(AUTOMATIC_AGENT, agent)) == ours
+    for module in MODULE_KEYS - {CUSTOM_APP}:
+        assert re.search(AUTOMATIC_AGENT, attributed_agent({}, module)), module
+    for agent, _module, _counts in AGENTS:
+        if not (agent or "").strip() or agent.endswith(".automation"):
+            continue
+        ours = bool(AUTOMATION_AGENT_RE.fullmatch(agent))
+        assert bool(re.search(AUTOMATIC_AGENT, agent)) == ours, agent
+        if ours:
+            assert not re.search(AUTOMATIC_AGENT, chat_agent_label(agent)), agent
+
+
+#: Where the code writes each name, and the words that prove a signed-in person.
+_GW = "apps/services/gateway/gateway/"
+PERSON_PROOF = {
+    "chat.direct": ({_GW + "routes/chat_helper.py"},
+                    r"feature=STREAM_FEATURE", r'"/helper-stream"\)\n.*?get_current_user'),
+    "chat.voice": ({_GW + "routes/chat_transcribe.py"},
+                   r'agent="chat\.voice"', r'post\("/transcribe".*?get_current_user'),
+    "crm.value_groups": ({_GW + "routes/crm/value_groups.py", _GW + "decide_features.py"},
+                         r"payer\(FEATURE", r'"/value-groups/suggest".*?get_current_user'),
+    "projects.rules_propose": ({_GW + "routes/project_rules_propose.py"},
+                               r"feature=FEATURE", r'/propose"\)\n.*?get_current_user.*?_refuse_agent'),
+}
+
+
+def test_a_person_feature_is_still_the_act_of_a_signed_in_person():
+    """A name that is gone, that a second file writes, or that an agent tool or
+    a job can reach, must leave ``PERSON_FEATURES``."""
+    from customer_console.usage_keys import AUTOMATIC_AGENT, PERSON_FEATURES
+
+    assert set(PERSON_PROOF) == PERSON_FEATURES
+    code = {
+        str(f.relative_to(_ROOT)): f.read_text(encoding="utf-8")
+        for top in ("apps", "packages") for f in (_ROOT / top).rglob("*.py")
+        if not {"tests", "node_modules", ".venv", "customer_console"} & set(f.parts)
+    }
+    for name, (files, call, door) in PERSON_PROOF.items():
+        assert re.search(AUTOMATIC_AGENT, name), f"{name} needs no entry"
+        assert {f for f, src in code.items() if f'"{name}"' in src} == files, name
+        src = code[min(files, key=lambda f: "decide_features" in f)]
+        assert len(re.findall(call, src)) == 1, f"{name} has another caller"
+        assert re.search(door, src, re.S), f"{name} lost its signed-in door"
+    # No agent tool and no job of ours calls the four doors.
+    doors = ("/chat/helper-stream", "/chat/transcribe", "/value-groups/suggest", "/project-rules/projects")
+    allowed = ("chat_parity.py", "app_manifests", "/routes/")
+    for f, src in code.items():
+        if not any(a in f for a in allowed):
+            assert not [d for d in doors if f'"{d}' in src], f
 
 
 @pytest.fixture(scope="module")
@@ -232,24 +289,62 @@ class TestTheDays:
         # The week and the month end today, whatever period the page shows.
         assert (body["people"], body["people7"]) == (2, 0)
 
-    def test_a_day_with_no_recorded_proof_is_not_known(self, client, db, org):
+    def test_each_count_starts_at_the_first_full_known_day(self, client, db, org):
+        asha, ben, cy = (f"{n}@{org}.example" for n in ("asha", "ben", "cy"))
+        _call(db, org, asha, proven=None, at=_ago(5), module="crm")
+        _call(db, org, asha, proven=None, at=_ago(3, 1))  # the day of the release,
+        _call(db, org, ben, at=_ago(3), module="email")   # and its known half
+        _call(db, org, cy, at=_ago(1))
+        body = _read(client, org, days=7)
+        assert body["knownFrom"] == _ago(2).date().isoformat()
+        assert [(d["day"], d["people"]) for d in body["days"]] == [
+            (_ago(2).date().isoformat(), 0), (_ago(1).date().isoformat(), 1),
+            (_ago(0).date().isoformat(), 0)]
+        assert (body["people"], body["people7"], body["people30"]) == (1, 1, 1)
+        # The calls start on that day too. So `crm` and `email` are not here.
+        assert _modules(body) == {"chat": (1, 1)}
+
+    def test_a_late_row_with_no_proof_moves_no_day(self, client, db, org):
+        # `POST /usage/record` still writes NULL.
         asha = f"asha@{org}.example"
         _call(db, org, asha, proven=None, at=_ago(5))
-        _call(db, org, asha, proven=None, at=_ago(3), module="crm")
-        _call(db, org, asha, proven=None, at=_ago(2, 1))  # the day of the release
-        _call(db, org, asha, at=_ago(2))
+        _call(db, org, asha, at=_ago(4))
+        _call(db, org, asha, proven=None, at=_ago(1))
         body = _read(client, org, days=7)
-        # A day with no row at all is a true 0.
-        assert [d["people"] for d in body["days"]] == [0, None, 0, None, 1, 0, 0]
-        assert body["knownFrom"] == _ago(2).date().isoformat()
-        assert (body["people"], body["people7"], body["people30"]) == (1, 1, 1)
-        assert _modules(body) == {"chat": (1, 3), "crm": (None, 1)}
+        assert body["knownFrom"] == _ago(4).date().isoformat()
+        assert (body["people"], _modules(body)) == (1, {"chat": (1, 2)})
 
-    def test_a_period_with_no_recorded_proof_has_no_count(self, client, db, org):
-        _call(db, org, f"asha@{org}.example", proven=None, at=_ago(20))
-        body = _read(client, org)
-        assert (body["people"], body["people7"], body["people30"]) == (None, 0, None)
-        assert body["knownFrom"] == _ago(19).date().isoformat()
+    def test_the_edge_is_the_midnight_of_India(self, client, db, org):
+        day = datetime.combine(_ago(3).date(), time(0), tzinfo=IST)
+        _call(db, org, f"old@{org}.example", proven=None, at=day - timedelta(minutes=1))
+        _call(db, org, f"last@{org}.example", at=day - timedelta(seconds=30))
+        _call(db, org, f"first@{org}.example", at=day)
+        body = _read(client, org, days=7)
+        assert body["knownFrom"] == day.date().isoformat()
+        assert (body["people"], _modules(body)) == (1, {"chat": (1, 1)})
+
+    @pytest.mark.parametrize("days", [7, 30, 90])
+    def test_today_with_no_proof_is_not_known_at_all(self, client, db, org, days):
+        now = datetime.now(IST)
+        _call(db, org, f"asha@{org}.example", proven=None, at=_ago(3))
+        _call(db, org, f"asha@{org}.example", proven=None, at=now)
+        _call(db, org, f"asha@{org}.example", at=now)
+        body = _read(client, org, days=days)
+        assert body["knownFrom"] == (now.date() + timedelta(days=1)).isoformat()
+        assert (body["people"], body["people7"], body["people30"]) == (None, None, None)
+        assert (body["days"], body["modules"]) == ([], [])
+
+    def test_a_period_before_the_first_known_day_is_not_known(self, client, db, org):
+        _call(db, org, f"asha@{org}.example", proven=None, at=_ago(40))
+        _call(db, org, f"asha@{org}.example", proven=None, at=_ago(10))
+        _call(db, org, f"asha@{org}.example", at=_ago(2))
+        old = {"from": _ago(45).date().isoformat(), "to": _ago(10).date().isoformat()}
+        body = _read(client, org, **old)
+        assert (body["people"], body["people7"], body["people30"]) == (None, 1, 1)
+        assert (body["days"], body["modules"]) == ([], [])
+        # One day more, and the period holds one known day.
+        body = _read(client, org, **{**old, "to": _ago(9).date().isoformat()})
+        assert (body["people"], len(body["days"])) == (0, 1)
 
     def test_all_known_has_no_known_from(self, client, db, org):
         assert _read(client, org)["knownFrom"] is None

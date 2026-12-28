@@ -16,7 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
@@ -2180,14 +2180,15 @@ def usage_cost_by(
 
 #: The served AI rows of one customer, with no address of our own staff.
 #: ``person`` is set only when that person started the AI. The rule is at
-#: ``usage_keys.AUTOMATIC_AGENT``. ``module`` is a key of ``usage_keys``, so the
+#: ``usage_keys.PERSON_FEATURES``. ``module`` is a key of ``usage_keys``, so the
 #: free text of ``module_slug`` ends here.
 _AI_ROWS = """
-    SELECT u.created_at, u.member_proven,
+    SELECT u.created_at,
            (u.created_at AT TIME ZONE :tz)::date AS day,
            CASE WHEN u.member_proven
                  AND (starts_with(u.module_slug, CAST(:app_prefix AS text))
-                      OR u.agent !~ CAST(:automatic AS text))
+                      OR u.agent = ANY(CAST(:person_features AS text[]))
+                      OR (btrim(u.agent) <> '' AND u.agent !~ CAST(:automatic AS text)))
                 THEN u.user_email
            END AS person,
            CASE WHEN starts_with(u.module_slug, CAST(:app_prefix AS text))
@@ -2204,11 +2205,37 @@ _AI_ROWS = """
                       WHERE CAST(o.email AS citext) = u.user_email)
 """
 
-#: NULL, never 0, when there are calls and not one says if its member was
-#: proved. Each row from before migration 045 is such a row.
-_PEOPLE = (
-    "CASE WHEN COUNT(*) = 0 OR COUNT(member_proven) > 0 THEN COUNT(DISTINCT person) END"
-)
+
+def ai_known_from(conn: Connection, *, org_id: str) -> date | None:
+    """The first full India day after the last day with no recorded proof.
+
+    None when each call says if its member was proved. Migration 045 added that
+    word, so the day of its release holds both kinds and is not known.
+
+    ⚠️ **NULL alone does not mark an old row.** ``POST /usage/record`` takes no
+    proof and still writes NULL. So only a NULL up to the day of the first row
+    that says it counts here, and a later one moves nothing.
+    """
+    last = conn.execute(
+        text(
+            """
+            SELECT (u.created_at AT TIME ZONE :tz)::date
+            FROM usage_event u
+            WHERE u.organization_id = :org
+              AND u.member_proven IS NULL
+              AND u.created_at < COALESCE((
+                    SELECT (((f.created_at AT TIME ZONE :tz)::date + 1)::timestamp
+                            AT TIME ZONE :tz)
+                    FROM usage_event f
+                    WHERE f.organization_id = :org AND f.member_proven IS NOT NULL
+                    ORDER BY f.created_at LIMIT 1
+                  ), 'infinity')
+            ORDER BY u.created_at DESC LIMIT 1
+            """
+        ),
+        {"org": org_id, "tz": RANGE_TZ},
+    ).scalar()
+    return None if last is None else last + timedelta(days=1)
 
 
 def ai_people(
@@ -2227,77 +2254,82 @@ def ai_people(
     ⚠️ **Automatic work is not a person.** It counts in ``calls`` only, so a
     module can have calls and 0 people.
 
-    ⚠️ **None is "not known", and it is never 0.** ``known_from`` is the India day
-    after the last such day of the last 30, or None when each day is known.
+    ⚠️ **Each count starts at ``known_from``**, the calls too, when that day is
+    inside its window. A window with no known day has None and no rows, never 0.
 
     With no ``start``, the window is the last ``days`` days in India, today
     included. ``people7`` and ``people30`` always end today.
     """
     tz = ZoneInfo(RANGE_TZ)
-    tomorrow = datetime.combine(
-        datetime.now(tz).date() + timedelta(days=1), datetime.min.time(), tzinfo=tz
-    )
-    lo = start or tomorrow - timedelta(days=days)
+    today = datetime.now(tz).date()
+    midnight = lambda d: datetime.combine(d, datetime.min.time(), tzinfo=tz)  # noqa: E731
+    tomorrow = midnight(today + timedelta(days=1))
+    known = ai_known_from(conn, org_id=org_id)
+    # With a call of today that has no proof, no window has a known day.
+    known_today = known is None or known <= today
+
+    def since(at: datetime) -> datetime:
+        return at if known is None else max(at, midnight(known))
+
+    lo = since(start or tomorrow - timedelta(days=days))
     hi = end or tomorrow
     fixed = {
         "org": org_id, "tz": RANGE_TZ, "app_prefix": usage_keys.APP_SLUG_PREFIX,
         "automatic": usage_keys.AUTOMATIC_AGENT,
+        "person_features": sorted(usage_keys.PERSON_FEATURES),
         "custom_app": usage_keys.CUSTOM_APP, "modules": sorted(usage_keys.MODULE_KEYS),
     }
-    total: int | None = 0
-    by_day: dict[Any, int | None] = {}
-    modules: list[dict[str, Any]] = []
+    out: dict[str, Any] = {
+        "people": None, "people7": None, "people30": None,
+        "known_from": None if known is None else known.isoformat(),
+        "days": [], "modules": [],
+    }
+    if not known_today:
+        return out
+    recent = conn.execute(
+        text(
+            f"""
+            SELECT COUNT(DISTINCT person) AS people30,
+                   COUNT(DISTINCT person) FILTER (WHERE created_at >= :week) AS people7
+            FROM ({_AI_ROWS}) ai
+            """  # the fragment is a literal, and each value is a parameter
+        ),
+        {**fixed, "start": since(tomorrow - timedelta(days=30)), "end": tomorrow,
+         "week": tomorrow - timedelta(days=7)},
+    ).one()
+    out.update(people7=int(recent.people7), people30=int(recent.people30))
+    if lo >= hi:
+        return out
+    by_day: dict[Any, int] = {}
     for r in conn.execute(
         text(
             f"""
             SELECT GROUPING(day) AS no_day, GROUPING(module) AS no_module, day, module,
-                   {_PEOPLE} AS people, COUNT(*) AS calls
+                   COUNT(DISTINCT person) AS people, COUNT(*) AS calls
             FROM ({_AI_ROWS}) ai
             GROUP BY GROUPING SETS ((), (day), (module))
-            """  # the fragments are literals, and each value is a parameter
+            """  # the fragment is a literal, and each value is a parameter
         ),
         {**fixed, "start": lo, "end": hi},
     ):
         if not r.no_day:
-            by_day[r.day] = r.people
+            by_day[r.day] = int(r.people)
         elif r.no_module:
-            total = r.people
+            out["people"] = int(r.people)
         else:
-            modules.append({"module": r.module, "people": r.people, "calls": int(r.calls)})
+            out["modules"].append(
+                {"module": r.module, "people": int(r.people), "calls": int(r.calls)})
     # The largest first, and Unknown last, because it is a gap and not a module.
-    modules.sort(key=lambda m: (
-        m["module"] is None, -(m["people"] or 0), -m["calls"], m["module"]))
-    recent = conn.execute(
-        text(
-            f"""
-            WITH ai AS MATERIALIZED ({_AI_ROWS})
-            SELECT (SELECT {_PEOPLE} FROM ai) AS people30,
-                   (SELECT {_PEOPLE} FROM ai WHERE created_at >= :week) AS people7,
-                   (SELECT MAX(day) FROM (
-                        SELECT day FROM ai GROUP BY day HAVING COUNT(member_proven) = 0
-                    ) silent) AS last_silent
-            """
-        ),
-        {**fixed, "start": tomorrow - timedelta(days=30), "end": tomorrow,
-         "week": tomorrow - timedelta(days=7)},
-    ).one()
+    out["modules"].sort(key=lambda m: (
+        m["module"] is None, -m["people"], -m["calls"], m["module"]))
     first = lo.astimezone(tz).date()
-    span = (hi.astimezone(tz).date() - first).days
-    return {
-        "people": total,
-        "people7": recent.people7,
-        "people30": recent.people30,
-        "known_from": (
-            None if recent.last_silent is None
-            else (recent.last_silent + timedelta(days=1)).isoformat()
-        ),
-        # Each day has a row, so a chart never draws a line over a gap.
-        "days": [
-            {"day": d.isoformat(), "people": by_day.get(d, 0)}
-            for d in (first + timedelta(days=i) for i in range(span))
-        ],
-        "modules": modules,
-    }
+    # Each day has a row, so a chart never draws a line over a gap.
+    out["days"] = [
+        {"day": d.isoformat(), "people": by_day.get(d, 0)}
+        for d in (first + timedelta(days=i)
+                  for i in range((hi.astimezone(tz).date() - first).days))
+    ]
+    return out
 
 
 # ── The tier words a customer may see (WS-31 slice 3) ───────────────────────

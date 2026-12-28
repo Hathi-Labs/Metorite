@@ -39,7 +39,7 @@ node e2e/visual/capture-open.mjs ./shots
 On a shared box, `PORT` moves the fake Console, and `BASE` names the app for
 `capture.mjs`. `CHROMIUM` names an installed browser. `ROUTES` is a list of
 paths. The Usage tab has one made-up customer for each state: `kite-works`,
-`lark-empty`, `wren-unknown` and `finch-failed`. Start the fake Console with
+`lark-empty`, `wren-since`, `robin-unknown` and `finch-failed`. Start the fake Console with
 `USAGE=off` for the page with no Usage tab.
 
 Then **open the PNGs and look at them**. That is the point.

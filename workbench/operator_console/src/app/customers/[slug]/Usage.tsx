@@ -10,7 +10,7 @@ import { Toned } from "../../ui/Status";
 import { Cell, Name, Row, Table } from "../../ui/Table";
 import { formatDay } from "@/lib/format";
 import { formatPct } from "@/lib/money";
-import { moduleWords, peopleFigures, peopleWords, type PeopleUse } from "@/lib/peopleUse";
+import { knownSince, moduleWords, peopleFigures, peopleWords, type PeopleUse } from "@/lib/peopleUse";
 import { todayIst, type UsageRange } from "@/lib/range";
 import type { Got } from "./load";
 
@@ -42,55 +42,64 @@ export default function Usage({
 }
 
 function Counts({ use, range, now }: { use: PeopleUse; range: UsageRange; now: Date }) {
-  // 🔴 An empty chart says "None", and that is false when a day is not known.
-  const noBar = use.days.every((d) => !d.people) && use.days.some((d) => d.people === null);
+  const today = todayIst(now);
+  const from = (words: string, day: string | null) => (day ? `${words}, since ${formatDay(day, now)}` : words);
+  const since = knownSince(use, range, today);
+  const total = use.people;
   return (
     <Stack>
-      <Card title="People who used AI" end={<Toned tone="muted">AI is only a part of the use</Toned>}>
+      <Card
+        title="People who used AI"
+        end={
+          <span data-tip="Some automatic work and some AI buttons can count wrongly">
+            <Toned tone="muted">Estimate</Toned>
+          </span>
+        }
+      >
         <Figures
-          items={peopleFigures(use, range, todayIst(now)).map((f) => ({
-            label: f.people !== null && f.since ? `${f.label}, since ${formatDay(f.since, now)}` : f.label,
+          items={peopleFigures(use, range, today).map((f) => ({
+            label: from(f.label, f.since),
             value: f.people === null ? "Not known" : count(f.people),
             tip: "Different people who started AI",
           }))}
         />
       </Card>
-      <Card title="Used AI per day">
-        {noBar ? (
+      <Card title={from("Used AI per day", since)}>
+        {total === null ? (
           <Toned tone="muted">Not known</Toned>
         ) : (
           <BarChart
             name="People who used AI per day"
             bars={use.days.map((d) => {
               const label = formatDay(d.day, now);
-              return { key: d.day, label, value: d.people ?? 0, tip: `${label}: ${peopleWords(d.people)}` };
+              return { key: d.day, label, value: d.people, tip: `${label}: ${peopleWords(d.people)}` };
             })}
             // Half a person is no mark of an axis.
             format={(n) => (Number.isInteger(n) ? count(n) : "")}
           />
         )}
       </Card>
-      <Card title="AI use by module" flush>
+      <Card title={from("AI use by module", since)} flush>
         <Table
           flush
           label="AI use by module"
           cols={[
             { label: "Module" },
-            { label: "Used AI", num: true, tip: "People who started AI. Automatic work counts in calls only" },
+            { label: "Used AI", num: true, tip: "People who started AI" },
             {
               label: "Share",
               num: true,
-              tip: use.people === null ? "Not known" : `Of ${peopleWords(use.people)}. One person can use many modules`,
+              tip: total === null ? "Not known" : `Of ${peopleWords(total)}. One person can use many modules`,
             },
-            { label: "AI calls", num: true },
+            { label: "AI calls", num: true, tip: "By people and automatic" },
           ]}
-          empty={use.modules.length === 0 ? "None" : null}
+          empty={total === null ? "Not known" : use.modules.length === 0 ? "None" : null}
         >
           {use.modules.map((m) => (
             <Row key={m.module ?? "unknown"}>
               <Cell>{m.module === null ? <Toned tone="muted">{moduleWords(null)}</Toned> : <Name>{moduleWords(m.module)}</Name>}</Cell>
-              <Cell num muted={m.people === null}>{m.people === null ? "Not known" : count(m.people)}</Cell>
-              <Cell num>{formatPct(m.people === null || use.people === null ? null : use.people > 0 ? m.people / use.people : 0)}</Cell>
+              <Cell num>{count(m.people)}</Cell>
+              <Cell num>{formatPct(total ? m.people / total : 0)}</Cell>
               <Cell num>{count(m.calls)}</Cell>
             </Row>
           ))}

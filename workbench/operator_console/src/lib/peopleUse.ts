@@ -7,7 +7,8 @@
 import type { UsageRange } from "./range";
 import { appWords } from "./usage";
 
-/** 🔴 Null is "not known", and never 0: nobody recorded who started the AI. */
+/** 🔴 Null is "not known", and never 0: the window has no day with a record of
+ *  who started the AI. */
 export type People = number | null;
 
 export type PeopleUse = {
@@ -16,12 +17,13 @@ export type PeopleUse = {
   /** The last 7 and 30 days in India, today included, for each period. */
   people7: People;
   people30: People;
-  /** The day after the last unknown day of the last 30, or null. */
+  /** Each count and list starts here, when it is inside the window. It is the
+   *  first full known day, or tomorrow, or null when each day is known. */
   knownFrom: string | null;
-  days: { day: string; people: People }[];
+  days: { day: string; people: number }[];
   /** `module` is a key of the Console's closed list. Null is Unknown. The calls
    *  hold automatic work too, so a module can have calls and 0 people. */
-  modules: { module: string | null; people: People; calls: number }[];
+  modules: { module: string | null; people: number; calls: number }[];
 };
 
 /** The Console does not serve the read: its switch is off, or it is older than
@@ -47,8 +49,8 @@ export function readPeopleUse(body: unknown): PeopleUse | null {
   if (!b || ![b.people, b.people7, b.people30].every(isPeople)) return null;
   if (b.knownFrom !== null && typeof b.knownFrom !== "string") return null;
   if (!Array.isArray(b.days) || !Array.isArray(b.modules)) return null;
-  if (!b.days.every((d) => typeof d?.day === "string" && isPeople(d.people))) return null;
-  if (!b.modules.every((m) => m && isPeople(m.people) && isCount(m.calls))) return null;
+  if (!b.days.every((d) => typeof d?.day === "string" && isCount(d.people))) return null;
+  if (!b.modules.every((m) => m && isCount(m.people) && isCount(m.calls))) return null;
   return b as PeopleUse;
 }
 
@@ -56,23 +58,28 @@ export function readPeopleUse(body: unknown): PeopleUse | null {
 const daysBefore = (today: string, n: number): string =>
   new Date(Date.parse(today) - n * 86_400_000).toISOString().slice(0, 10);
 
-export type Figure = { label: string; people: People; /** The first day that it knows, when it misses some. */ since: string | null };
+/** The day a count starts at, or null when it holds its whole window or none. */
+function sinceOf(use: PeopleUse, people: People, first: string): string | null {
+  return people !== null && use.knownFrom !== null && use.knownFrom > first ? use.knownFrom : null;
+}
+
+/** The first day of the chart and the table, when it is not that of the period. */
+export const knownSince = (use: PeopleUse, range: UsageRange, today: string): string | null =>
+  sinceOf(use, use.people, range.from ?? daysBefore(today, range.days - 1));
+
+export type Figure = { label: string; people: People; since: string | null };
 
 /** The figures of the tab: 7 days, 30 days, and the period when it is another. */
 export function peopleFigures(use: PeopleUse, range: UsageRange, today: string): Figure[] {
-  // The Console names `knownFrom` for the last 30 days only. The days of the
-  // answer hold the same fact for each longer or older period.
-  const lost = use.days.findLastIndex((d) => d.people === null);
-  const inWindow = (first: string) => (use.knownFrom !== null && use.knownFrom > first ? use.knownFrom : null);
   const out: Figure[] = [
-    { label: "Last 7 days", people: use.people7, since: inWindow(daysBefore(today, 6)) },
-    { label: "Last 30 days", people: use.people30, since: inWindow(daysBefore(today, 29)) },
+    { label: "Last 7 days", people: use.people7, since: sinceOf(use, use.people7, daysBefore(today, 6)) },
+    { label: "Last 30 days", people: use.people30, since: sinceOf(use, use.people30, daysBefore(today, 29)) },
   ];
   if (range.key !== "7d" && range.key !== "30d") {
     out.push({
       label: range.label.charAt(0).toUpperCase() + range.label.slice(1),
       people: use.people,
-      since: lost < 0 ? null : (use.days[lost + 1]?.day ?? null),
+      since: knownSince(use, range, today),
     });
   }
   return out;
@@ -92,5 +99,5 @@ export function moduleWords(key: string | null): string {
   return key === null ? "Unknown" : (NAMES[key] ?? appWords(key));
 }
 
-/** "1 person", "4 people", "Not known". */
-export const peopleWords = (n: People): string => n === null ? "Not known" : `${n.toLocaleString("en-IN")} ${n === 1 ? "person" : "people"}`;
+/** "1 person", "4 people". */
+export const peopleWords = (n: number): string => `${n.toLocaleString("en-IN")} ${n === 1 ? "person" : "people"}`;

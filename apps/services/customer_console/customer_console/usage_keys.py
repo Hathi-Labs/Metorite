@@ -10,7 +10,10 @@ This is a COPY. The Console does not import tenant code, so it cannot read
 
 from __future__ import annotations
 
-__all__ = ["ACT_KEYS", "APP_SLUG_PREFIX", "AUTOMATIC_AGENT", "CUSTOM_APP", "MODULE_KEYS"]
+__all__ = [
+    "ACT_KEYS", "APP_SLUG_PREFIX", "AUTOMATIC_AGENT", "CUSTOM_APP", "MODULE_KEYS",
+    "PERSON_FEATURES",
+]
 
 #: The key of every app that a customer made. The name of the app never shows.
 CUSTOM_APP = "custom-app"
@@ -19,28 +22,6 @@ CUSTOM_APP = "custom-app"
 #: slug is the customer's own text.
 APP_SLUG_PREFIX = "app:"
 
-#: The agent names of our own automatic work, as a Postgres and Python regex.
-#: Two shapes, from ``acb_common._log``: ``AUTOMATION_AGENT_RE`` (one dot, two
-#: lower-case words, such as ``email.rule_match``), and the backstop
-#: ``<module>.automation`` of ``attributed_agent``. A member's agent of such a
-#: name reports ``agent:<name>``, so it is not here.
-#:
-#: 🔴 **A person started the AI** when the module is ``app:<slug>``, or when the
-#: agent is set and does not match. ``member_proven`` alone does not say it:
-#: ``job_member_scope`` proves the owner of a mail rule and of a brief too.
-#:
-#: ⚠️ **Known limits, from the code on 2026-12-28.** Automatic work that reports a
-#: chat name counts its owner as a person, and no column tells it apart: the agent
-#: node of a workflow (``workflows/service.py``, ``_agent_runner``), and a
-#: specialist that a mail draft or the meeting copilot asks (``drafting.py``
-#: ``_run_consult``, ``copilot_context.py``). A person who uses an AI button, the
-#: direct chat mode or the voice button reports an automatic name, so that act
-#: does not count.
-AUTOMATIC_AGENT = (
-    r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$"
-    r"|^(?!agent:).*\.automation$"
-)
-
 #: The ids of the shell manifests, and ``CUSTOM_APP``.
 MODULE_KEYS = frozenset({
     "agents", "appearance", "approvals", "artifacts", "calendar", "chat",
@@ -48,6 +29,36 @@ MODULE_KEYS = frozenset({
     "knowledge", "memory", "notes", "observability", "organization", "people",
     "projects", "studio", "tasks", "team-chats", "waiting", "whatsapp",
     "workflows", CUSTOM_APP,
+})
+
+#: The agent names of our own automatic work, as a Postgres and Python regex.
+#: Two shapes, from ``acb_common._log``: ``AUTOMATION_AGENT_RE`` (one dot, two
+#: lower-case words, such as ``email.rule_match``), and the backstop
+#: ``<module>.automation`` of a module with a hyphen in its id. A member's agent
+#: of the first shape reports ``agent:<name>``, so it is not here.
+AUTOMATIC_AGENT = (
+    r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$"
+    r"|^(?:" + "|".join(sorted(k for k in MODULE_KEYS - {CUSTOM_APP} if "-" in k))
+    + r")\.automation$"
+)
+
+#: The names of that shape that only a signed-in person can cause. Each has one
+#: caller, behind the session of the member, and no agent tool or job reaches it.
+#: ``test_a_person_feature_is_still_the_act_of_a_signed_in_person`` is the fence.
+#:
+#: 🔴 **A person started the AI** when the module is ``app:<slug>``, or when the
+#: agent is one of these, or when it is set and is no ``AUTOMATIC_AGENT``.
+#: ``member_proven`` alone does not say it: ``job_member_scope`` proves the owner
+#: of a mail rule and of a brief too.
+#:
+#: ⚠️ **The count is an estimate**, from the code on 2026-12-28. These count the
+#: owner as a person: the agent node of a workflow (``workflows/service.py``), a
+#: task that a member gives to an agent (``projects/agent_dispatch.py``), and a
+#: specialist that a mail draft or the meeting copilot asks. These buttons do not
+#: count, because an agent or a job can cause the same name:
+#: ``email.compose_assist``, ``email.draft``, ``integrations.discover`` and more.
+PERSON_FEATURES = frozenset({
+    "chat.direct", "chat.voice", "crm.value_groups", "projects.rules_propose",
 })
 
 #: The acts of a person that a table already records.

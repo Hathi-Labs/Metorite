@@ -22,35 +22,40 @@ const ok = (over: Partial<PeopleUse> = {}, range = {}) => draw({ value: { ...USE
 const rows = (html: string) => html.match(/<tr[\s\S]*?<\/tr>/g)!.slice(1).map((r) => words(r).trim());
 
 describe("the Usage tab", () => {
-  it("🔴 says used AI and never active, and says that AI is a part only", () => {
-    expect(words(ok())).toContain("AI is only a part of the use");
+  it("🔴 says used AI and never active, and says that the number is an estimate", () => {
+    expect(words(ok())).toContain("People who used AI Estimate");
+    expect(ok()).toContain('data-tip="Some automatic work and some AI buttons can count wrongly"');
     expect(ok()).not.toMatch(/\bactive\b/i);
   });
   it("🔴 puts the count beside each percentage, and keeps a module with automatic work only", () => {
     expect(rows(ok())).toEqual(["CRM 3 75% 40", "Email 0 0% 900", "Unknown 1 25% 2"]);
     expect(rows(ok({ people: 0, modules: [USE.modules[1]] }))).toEqual(["Email 0 0% 900"]);
-    expect(ok()).toContain("People who started AI. Automatic work counts in calls only");
+    expect(ok()).toContain('data-tip="People who started AI"');
+    expect(ok()).toContain('data-tip="By people and automatic"');
     expect(ok()).toContain("Of 4 people.");
   });
   it("shows the figure of a period that is not 7 or 30 days", () => {
     expect(words(ok())).not.toContain("Last 90 days");
     expect(words(ok({}, { range: "90d" }))).toContain("Last 90 days 4");
   });
-  it("🔴 an unknown day draws no bar and says Not known, and the figure says since when", () => {
-    const html = ok({ knownFrom: "2026-12-28", days: [{ day: "2026-12-27", people: null }, USE.days[1]] });
-    expect(html).toContain('data-tip="27 Dec: Not known"');
-    expect(html).toContain("height:0%");
-    expect(words(html)).toContain("Last 7 days, since 28 Dec 3 Last 30 days, since 28 Dec 5");
+  it("🔴 each figure and each title says since when, and no bar is from before", () => {
+    const html = ok({ knownFrom: "2026-12-27" }, { range: "90d" });
+    const text = words(html);
+    expect(text).toContain("Last 7 days, since 27 Dec 3 Last 30 days, since 27 Dec 5 Last 90 days, since 27 Dec 4");
+    expect(text).toContain("Used AI per day, since 27 Dec");
+    expect(text).toContain("AI use by module, since 27 Dec");
+    expect(html.match(/data-tip="\d+ Dec: /g)).toHaveLength(2);
+    // Each day of the last 7 is known, so these titles say no date.
+    expect(words(ok({ knownFrom: "2026-12-10" }, { range: "7d" }))).toContain("Used AI per day 5");
   });
-  it("🔴 a period that nobody recorded says Not known, and never None or 0", () => {
+  it.each(["7d", "30d", "90d", "last-month"])("🔴 a period (%s) with no known day says Not known, and no date", (key) => {
     const text = words(ok({
-      people: null, people7: null, people30: null, knownFrom: "2026-12-29",
-      days: [{ day: "2026-12-27", people: 0 }, { day: "2026-12-28", people: null }],
-      modules: [{ module: "crm", people: null, calls: 7 }],
-    }));
-    expect(text).toContain("Last 7 days Not known Last 30 days Not known Used AI per day Not known");
-    expect(text).toContain("CRM Not known — 7");
-    expect(text).not.toMatch(/None|since| 0 |%/);
+      people: null, people7: null, people30: null, knownFrom: "2026-12-29", days: [], modules: [],
+    }, { range: key }));
+    expect(text).toContain("Last 7 days Not known Last 30 days Not known");
+    expect(text).toContain("Used AI per day Not known AI use by module");
+    expect(text.trim()).toMatch(/AI calls Not known$/);
+    expect(text).not.toMatch(/None|since|%|29 Dec/);
   });
   it("🔴 an empty answer says None, and a failed read says so", () => {
     const empty = words(ok({ people: 0, people7: 0, people30: 0, days: [], modules: [] }));
