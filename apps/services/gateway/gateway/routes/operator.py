@@ -345,6 +345,13 @@ async def plan_org_teardown(db: Any, org_id: str) -> list[TeardownPlan]:
 TicketHeader = Annotated[str | None, Header(alias="X-Operator-Ticket")]
 
 
+#: The words of a refusal. The console app shows them to the operator.
+_TICKET_REFUSED = {
+    403: "The app did not accept the permission of this act. Nothing was changed.",
+    503: "The app could not check the permission of this act. Nothing was changed.",
+}
+
+
 @dataclass(frozen=True)
 class _Ticket:
     """What the Console said about a ticket that it accepted."""
@@ -412,7 +419,8 @@ async def _take_ticket(
         return ticket
     _log.warning("operator_ticket_refused", act=act, slug=slug, reason=reason, mode=mode)
     if mode == "require":
-        raise HTTPException(status_code=status, detail={"reason": reason})
+        raise HTTPException(status_code=status, detail={
+            "reason": reason, "message": _TICKET_REFUSED[status]})
     return None
 
 

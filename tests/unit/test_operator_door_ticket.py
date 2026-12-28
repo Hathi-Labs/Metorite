@@ -160,7 +160,9 @@ class TestEachWrite:
         """Done-when 41b."""
         asked.answer = answer
         monkeypatch.setenv(FLAG, "require")
-        assert _reason(_do(client, act, ticket="t")) == (status, reason)
+        r = _do(client, act, ticket="t")
+        assert _reason(r) == (status, reason)
+        assert r.json()["detail"]["message"].endswith("Nothing was changed.")
         monkeypatch.setenv(FLAG, "report")
         said = []
         monkeypatch.setattr(op, "_log", _Log(said))
