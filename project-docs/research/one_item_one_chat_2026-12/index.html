@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One item, one chat: from company model to nudge (design proposal, 2026-12-28)</title>
+<style>
+:root{--ink:#0b1220;--mut:#5d6b80;--line:#dfe5ec;--bg:#f5f7fa;--card:#fff;--pri:#0a78a8;--pris:#e4f3fa;--ok:#147a3d;--oks:#e4f5ea;--warn:#8f5506;--warns:#fcf1df;--bad:#c02020;--bads:#fbe9e9}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 "Segoe UI",system-ui,Roboto,Arial,sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+h1{font-size:28px;line-height:1.2;margin:0 0 6px;text-wrap:balance}h2{font-size:21px;margin:48px 0 8px}h3{font-size:16px;margin:22px 0 6px}
+p{max-width:78ch;margin:0 0 10px}.meta,.cap{color:var(--mut);font-size:13px}
+.lead{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 22px;margin-top:16px}
+.lead li{margin-bottom:5px;max-width:85ch}.lead ol{margin:6px 0 0;padding-left:20px}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--card);margin:12px 0}
+table{width:100%;border-collapse:collapse;font-size:14px;min-width:680px}th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{background:#eef2f6;font-size:13px}tr:last-child td{border-bottom:0}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:9px;padding:1px 8px;white-space:nowrap}.g{background:var(--oks);color:var(--ok)}.w{background:var(--warns);color:var(--warn)}.n{background:var(--pris);color:var(--pri)}.x{background:#eaeef3;color:#47546a}
+.row{display:flex;flex-wrap:wrap;gap:24px;margin-top:14px;align-items:flex-start}
+.shot{width:280px}.shot h4{margin:0 0 2px;font-size:14px}.shot .cap{min-height:62px;margin-bottom:8px;line-height:1.45}
+.ph{width:280px;height:560px;border:8px solid #1a2130;border-radius:30px;background:#fff;overflow:hidden;display:flex;flex-direction:column;font-size:13px;line-height:1.42}
+.ph.lock{background:linear-gradient(165deg,#24405a,#16222f);color:#fff}
+.bar{padding:10px 12px;border-bottom:1px solid var(--line);font-weight:600;display:flex;justify-content:space-between;gap:8px;align-items:center}.bar small{font-weight:400;color:var(--mut)}
+.bod{flex:1;padding:12px;display:flex;flex-direction:column;gap:9px;overflow:hidden}
+.comp{margin:10px;border:1px solid var(--line);border-radius:18px;padding:8px 13px;color:var(--mut)}
+.b{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-size:12px;background:#fff;color:var(--ink);white-space:nowrap}.b.p{background:var(--pri);border-color:var(--pri);color:#fff}
+.bs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.c{border:1px solid var(--line);border-radius:11px;padding:10px 11px;background:#fff}.c b{display:block}.s{color:var(--mut);font-size:12px}
+.me{align-self:flex-end;background:var(--pris);border-radius:12px;padding:7px 11px;max-width:85%}
+.note{background:rgba(255,255,255,.93);color:var(--ink);border-radius:15px;padding:11px 13px}
+.li{display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--line)}.li:first-of-type{border-top:0}
+.desk{border:1px solid #b9c3d0;border-radius:12px;overflow:hidden;background:#fff;display:grid;grid-template-columns:150px 1fr 350px;min-height:420px;font-size:13px;line-height:1.45;min-width:900px}
+.side{background:#f0f3f7;padding:14px 10px;border-right:1px solid var(--line)}.side div{padding:6px 9px;border-radius:7px;display:flex;justify-content:space-between}.side .on{background:#fff;font-weight:600}
+.cnt{background:var(--pri);color:#fff;border-radius:9px;font-size:11px;padding:0 6px;font-weight:600}
+.mid{padding:16px 18px;display:flex;flex-direction:column;gap:9px}.dock{border-left:1px solid var(--line);display:flex;flex-direction:column}
+.sel{outline:2px solid var(--pri)}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin-top:12px}.flow>div{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:13px 14px;font-size:14px}.flow b{display:block;margin-bottom:3px}
+code{font:12.5px Consolas,monospace;background:#eaeef3;border-radius:4px;padding:1px 4px}
+</style></head><body><main>
+<h1>One item, one chat: from company model to nudge</h1>
+<div class="meta">Design of 2026-12-28, accepted by the owner on the same day (D276). Metorite task 7001. The spec wins where they differ: <code>proactive_reach.md</code> §19. The company, the people and the figures in the mockups are invented.</div>
+
+<div class="lead"><p><b>The proposal.</b> A nudge is an <b>item</b>, not a chat message. My Day is its home. The notification and the chat are two doors to it.</p>
+<ol><li><b>Each item has one chat.</b> The first tap makes the chat. Each later tap opens the same chat again.</li>
+<li><b>An item does not end when a chat ends.</b> It stays open until a person acts, dismisses it, or the source closes it.</li>
+<li><b>A new chat starts clean, with one short list:</b> "2 things need you". The list comes from My Day. It is never copied into the chat.</li>
+<li><b>Two tracks run side by side.</b> The nudge path works with the nudges that are live today. The company model then adds better nudges to the same path.</li></ol></div>
+
+<h2>What happens today</h2>
+<p>Source: the code on <code>origin/main</code>, and the production switches, both read on 2026-12-28. I did not reproduce these cases in a running app.</p>
+<div class="tw"><table><tr><th>Case</th><th>Today</th><th>Problem</th></tr>
+<tr><td>A member comes back to the assistant after 2 hours</td><td>The next words start a new chat (<code>STALE_CHAT_MS</code>)</td><td>This rule is good for clean answers. It hides open work, because the open work lives inside the old chat.</td></tr>
+<tr><td>Mira asked a question in an old chat</td><td>The question parks. My Day shows it under "AI waiting on you", and that row opens the old chat. A late answer works for 7 days.</td><td>A new chat does not mention it. After 7 days, nobody can answer it.</td></tr>
+<tr><td>A deal is quiet, or a customer waits for a reply</td><td>A card in My Day</td><td>The card has no way into the chat. No web push goes for these kinds.</td></tr>
+<tr><td>An agent asks on a task</td><td>A push opens the task. The switch is on for HathiLabs only.</td><td>Other companies get no push for it.</td></tr>
+<tr><td>A member never opens a card</td><td>The card climbs in My Day. Only 3 named members can get a Reach message after that.</td><td>For all other members, a missed card stays silent.</td></tr>
+<tr><td>A reminder is due</td><td>A push opens a new chat with the facts and the buttons ready</td><td>This is the right pattern. Each tap makes another chat.</td></tr>
+<tr><td>Reach posts nudges in a "Needs you" chat (D177)</td><td>Not built. The board audit moved its tasks to a "Later" note.</td><td>One chat that mixes many subjects gives Mira mixed context.</td></tr></table></div>
+
+<h2>One item on each surface</h2>
+<div class="row">
+<div class="shot"><h4>1. The notification</h4><div class="cap">It says what happened and what is ready. It holds no approve button, because a lock screen is no place to approve a mail.</div>
+<div class="ph lock"><div style="text-align:center;padding:62px 0 34px"><div style="font-size:48px;line-height:1">9:42</div><div style="opacity:.8">Monday 28 December</div></div><div style="padding:0 11px"><div class="note"><b>Kaveri Pumps may be at risk</b><div>An invoice is 41 days late, and the deal is quiet. A reply is ready to check.</div><div class="s" style="margin-top:4px">Aroh · now</div></div></div></div></div>
+<div class="shot"><h4>2. The chat of this item</h4><div class="cap">Code writes the first message, so it is instant and costs nothing. Every fact opens its source.</div>
+<div class="ph"><div class="bar"><span>Kaveri Pumps at risk</span><small>Open</small></div><div class="bod"><div class="c"><b>Three signs in 12 days</b><div class="li"><span>Invoice 1182 is 41 days late</span><span class="s">Books</span></div><div class="li"><span>2 support tickets are open</span><span class="s">Support</span></div><div class="li"><span>No reply on the ₹8.4 lakh quote</span><span class="s">CRM</span></div></div><div class="c"><span class="s">Draft to Anita, Kaveri Pumps</span><div>Hi Anita, both pump tickets have an engineer today. Can we speak on Tuesday about the quote and the open invoice?</div><div class="bs"><span class="b p">Check and send</span><span class="b">Edit</span></div></div><div class="bs"><span class="b">Later</span><span class="b">Give to Ravi</span><span class="b">Not useful</span></div></div><div class="comp">Ask about this</div></div></div>
+<div class="shot"><h4>3. A new chat, next day</h4><div class="cap">The member did not act. The empty state shows the open items. A row opens the chat of that item.</div>
+<div class="ph"><div class="bar"><span>New chat</span></div><div class="bod" style="justify-content:center"><div style="font-size:19px;font-weight:600">Good morning, Meera</div><div class="s" style="font-size:13px">2 things need you</div><div class="c" style="padding:3px 11px"><div class="li"><span>Kaveri Pumps at risk<br><span class="s">Reply ready since yesterday</span></span><span class="s">›</span></div><div class="li"><span>Which price list for the Nila quote?<br><span class="s">Mira asked on Saturday</span></span><span class="s">›</span></div></div><div class="s">All items are in My Day</div></div><div class="comp">Ask Aroh anything</div></div></div>
+<div class="shot"><h4>4. My Day</h4><div class="cap">The same item, with the same state. An act here also closes the item in the chat.</div>
+<div class="ph"><div class="bar"><span>My Day</span><small>2 need you</small></div><div class="bod"><div class="s">Needs you</div><div class="c"><b>Kaveri Pumps at risk</b><span class="s">Still open. Late invoice, 2 tickets, quiet deal.</span><div class="bs"><span class="b p">Check reply</span><span class="b">Open chat</span><span class="b">Later</span></div></div><div class="c"><b>Which price list for the Nila quote?</b><span class="s">Mira cannot finish the quote until you answer.</span><div class="bs"><span class="b p">2026 list</span><span class="b">Old list</span><span class="b">Open chat</span></div></div><div class="s">Done today</div><div class="c"><b>Orbit renewal</b><span class="s">You sent the mail at 9:10.</span></div></div></div></div>
+</div>
+
+<h3>On a computer</h3>
+<p>The chat opens beside My Day, so the member keeps their place. The number on My Day counts open items. It does not count unread messages.</p>
+<div style="overflow-x:auto"><div class="desk"><div class="side"><div class="on"><span>My Day</span><span class="cnt">2</span></div><div>Chat</div><div>Waiting</div><div>Email</div><div>Projects</div><div>CRM</div></div>
+<div class="mid"><div style="font-size:18px;font-weight:600">Needs you</div><div class="c sel"><b>Kaveri Pumps at risk</b><span class="s">Late invoice, 2 tickets, quiet deal. ₹8.4 lakh is open.</span><div class="bs"><span class="b p">Check reply</span><span class="b">Open chat</span><span class="b">Later</span><span class="b">Not useful</span></div></div><div class="c"><b>Which price list for the Nila quote?</b><span class="s">Mira asked on Saturday. The quote waits for your answer.</span><div class="bs"><span class="b p">2026 list</span><span class="b">Old list</span><span class="b">Open chat</span></div></div></div>
+<div class="dock"><div class="bar"><span>Kaveri Pumps at risk</span><small>Open since yesterday</small></div><div class="bod"><div class="c"><b>Three signs in 12 days</b><span class="s">Invoice 1182 · 2 tickets · quote of 4 December</span></div><div class="me">Did they pay late before?</div><div>Yes. Two of the last six invoices were late, by 9 and 12 days. This one is the longest. <span class="s">Source: Books</span></div><div class="c"><span class="s">Draft to Anita</span><div class="bs" style="margin-top:4px"><span class="b p">Check and send</span><span class="b">Edit</span></div></div></div><div class="comp">Ask about this</div></div></div></div>
+
+<h2>The rules for each case</h2>
+<div class="tw"><table><tr><th style="width:34%">When</th><th>Then</th></tr>
+<tr><td>The nudge comes from work in an old chat</td><td>The tap opens <b>that old chat</b>, at the question. It never makes a second chat.</td></tr>
+<tr><td>The nudge has no chat yet</td><td>The first tap makes one, with the facts and the ready act. The item keeps the link to it.</td></tr>
+<tr><td>The chat is archived or almost full</td><td>A new chat opens with a short summary of the old one, and the item links to the new chat.</td></tr>
+<tr><td>Several items come in one notification</td><td>The tap opens My Day, not a chat.</td></tr>
+<tr><td>The member starts a new chat with open items</td><td>The empty state lists at most 3. The list goes away at the first message. Nothing appears near the text box during a chat.</td></tr>
+<tr><td>The member asks about a customer that has an open item</td><td>Mira answers first. Then one line says that the item is still open, with a link. She says it once in a chat.</td></tr>
+<tr><td>The member does nothing</td><td>The card climbs in My Day, as today. After step 2 below, one message also goes out, inside the limit of 3 a day. That message needs the Reach switch for more than the 3 members of today.</td></tr>
+<tr><td>A question in a chat passes 7 days</td><td>The item shows "Ask again" for 7 more days. The tap opens the same chat, and Mira asks with fresh facts. Then My Day counts it as closed with no answer.</td></tr>
+<tr><td>The customer pays, or a colleague acts</td><td>The item closes on every surface. The chat gets one line that says why.</td></tr>
+<tr><td>The member taps "Not useful"</td><td>The item closes, and that kind of nudge comes less often for this member.</td></tr></table></div>
+
+<h2>How Metorite learns how a company works</h2>
+<p>The spec <code>company_model.md</code> is sound, and I would keep it. The member must see value before they teach anything, so each step below gives something back.</p>
+<div class="flow">
+<div><b>1. Connect</b>Books, CRM, mail and support connect. Nudges from one source start at once: a late invoice, a quiet deal.</div>
+<div><b>2. Match</b>Metorite finds that "Kaveri Pumps" is the same customer in each source. Now it can join signs: "account at risk".</div>
+<div><b>3. Draft</b>Metorite drafts the model from the sources and an industry pack: suppliers, parts, orders, and how they link.</div>
+<div><b>4. Ask</b>Each area has a holder. Mira asks that person at most 8 short questions, and says what each answer changes.</div>
+<div><b>5. Certify</b>A person approves the model. Mira never treats her own guess as a company fact.</div>
+<div><b>6. Watch</b>Patterns run over the model. One late supplier gives one item to each owner of an affected order.</div></div>
+<div class="row"><div class="c" style="width:360px"><span class="s">A question from Mira to the purchase holder</span><b style="margin-top:4px">Is "Vendor" in Books the same as "Supplier" in your purchase sheet?</b><div class="s" style="margin-top:4px">My guess is yes: 38 of 41 names match. With your answer, I can warn you when a late supplier holds a customer order.</div><div class="bs"><span class="b p">Yes, the same</span><span class="b">No</span><span class="b">Ask someone else</span></div></div>
+<p style="flex:1;min-width:280px">A question about the model is an item too. It uses the same card, the same chat and the same limit. So the company model needs no second inbox.</p></div>
+
+<h3>What makes a nudge worth sending</h3>
+<p>Each nudge must hold four parts: <b>what happened</b>, <b>the records that prove it</b>, <b>why it matters now</b>, and <b>an act that is ready</b>. If a part is missing, the item stays in My Day and sends no notification. Two signs that move together read "may be", never "because".</p>
+
+<h2>The state of the backlog</h2>
+<div class="tw"><table><tr><th>Part</th><th>State</th><th>What it means</th></tr>
+<tr><td>Company model, epic 5304</td><td><span class="tag w">Not started</span></td><td>Only the spec is done (task 5311). The plan holds 47 open tasks. None is ready, and none has an owner or an estimate.</td></tr>
+<tr><td>Its base: source models and matching</td><td><span class="tag g">Mostly done</span></td><td>Many blockers closed since the spec was written.</td></tr>
+<tr><td>First slice, ONT-1a (5312)</td><td><span class="tag w">Held</span></td><td>Only epic 4165 blocks it (the order in D257). That epic waits on KG-23b (4342), KG-22b (5365) and KG-22c (5366). ONT-1a is type rules in code, and I found no part that needs them.</td></tr>
+<tr><td>First insight across departments</td><td><span class="tag w">Rung 4 of 6</span></td><td>Too late. "Account at risk" (LOOP-29, 4197) can come first. It needs KG-29 (4213) and KG-30 (4214), not the company model.</td></tr>
+<tr><td>My Day, Reach, the Waiting list</td><td><span class="tag g">On in production</span></td><td>The Waiting screen is still hidden from the menu (2001). Reach is limited to 3 named members.</td></tr>
+<tr><td>Mira can list what waits</td><td><span class="tag w">Not built</span></td><td>Task 2227. Without it, Mira cannot answer "what is waiting on me?".</td></tr></table></div>
+
+<h2>The build order</h2>
+<div class="tw"><table><tr><th>Step</th><th>What the owner sees on production</th><th>Work</th></tr>
+<tr><td><b>1. No item gets lost</b></td><td>You leave a question from Mira without an answer. The next day, a new chat shows it, and one tap opens the old chat at the question.</td><td>Mira's list tool (2227), questions from chats in My Day (1550), the short list in a new chat <span class="tag n">new</span>, "Ask again" after 7 days <span class="tag n">new</span></td></tr>
+<tr><td><b>2. One item, one chat</b></td><td>You tap a quiet deal, and its chat opens with the facts and a draft. You tap it again the next day, and the same chat opens.</td><td>The link from item to chat <span class="tag n">new</span>, "Open chat" on each card <span class="tag n">new</span>, a push for these kinds <span class="tag n">new</span>, prepared drafts (demo 5788)</td></tr>
+<tr><td><b>3. The first joined insight</b></td><td>"Account at risk" arrives with three records and a ready reply.</td><td>KG-29 (4213), then KG-30 (4214), then LOOP-29 (4197). The spec also puts KC-9 (385) before KG-30. None of the four has started.</td></tr>
+<tr><td><b>4. Your company model</b></td><td>You open "How your company works", correct the draft and certify it.</td><td>ONT rung 1 (demo 5305). It can start beside step 1, from ONT-1a (5312).</td></tr>
+<tr><td><b>5. Teach and watch</b></td><td>The purchase holder answers 8 questions. Later, one late supplier warns each owner of an affected order.</td><td>ONT rungs 2 to 4 (demos 5306 to 5308)</td></tr></table></div>
+<h3>What stays of the buddy plan (D177)</h3>
+<div class="tw"><table><tr><th>Part</th><th>Proposal</th></tr>
+<tr><td>One "Needs you" chat</td><td><span class="tag n">Changed</span> One chat for each item. Several items open My Day.</td></tr>
+<tr><td>The mark on the Chat row</td><td><span class="tag n">Changed</span> The count of open items on My Day does this job. Two marks for one item would confuse.</td></tr>
+<tr><td>The pause (30 minutes to tomorrow)</td><td><span class="tag g">Kept</span> It ships in step 2, together with the push for more kinds.</td></tr>
+<tr><td>The chat that opens by itself</td><td><span class="tag x">Later</span> Only if step 2 shows that people miss the notification.</td></tr></table></div>
+
+<h2>The three decisions, accepted on 2026-12-28</h2>
+<div class="tw"><table><tr><th>Decision</th><th>Recommendation</th><th>What it changes</th></tr>
+<tr><td>One chat for each item, or one "Needs you" chat for all?</td><td><b>One chat for each item.</b> Mira gets clean context, and each subject stays easy to find. The cost is more chats in the list, so an item chat that you never wrote in stays out of the list.</td><td>D177, <code>proactive_reach.md</code> §19</td></tr>
+<tr><td>What comes first?</td><td><b>The nudge path (steps 1 and 2), then "account at risk".</b> Good insight has no value if people miss it.</td><td>The board order</td></tr>
+<tr><td>Can ONT-1a start before epic 4165 ends?</td><td><b>Yes, dark.</b> Rung 1 then runs beside the nudge path. You already released it from epic 4167 on 6 December for the same reason: it is pure code. The risk is some rework if the matching work changes a type.</td><td>The order in D257</td></tr></table></div>
+<p class="cap">The design adds one stored link, from an item to its chat. It adds no second inbox, no second limit and no new spec. After the answers, the changes go into the specs that own these parts, and each new slice gets a task.</p>
+</main></body></html>
