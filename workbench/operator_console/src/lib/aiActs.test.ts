@@ -411,10 +411,11 @@ describe("the models", () => {
     expect(sent).toEqual([]);
     await s.press("Remove");
     await s.press("Remove key acme");
+    await s.type("Reason", " leaked ");
     await s.press("Remove");
     expect(sent).toEqual([
       { path: "providers/revoke", method: "POST", body: { provider: "deepseek", org_slug: null } },
-      { path: "providers/revoke", method: "POST", body: { provider: "groq", org_slug: "acme" } },
+      { path: "providers/revoke", method: "POST", body: { provider: "groq", org_slug: "acme", reason: "leaked" } },
     ]);
   });
 });

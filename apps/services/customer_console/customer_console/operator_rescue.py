@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from customer_console.keys import split_key
+from customer_console.keys import is_org_key_prefix
 from customer_console.operator_roles import rank
 from customer_console.operators import ROLES, normalise_email
 
@@ -142,7 +142,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
         row = _pick(_staff(client), email)
         if args.command == "reactivate":
             _confirm(ask, f"Reactivate {email}, with the role {row['role']}.", email)
-            _call(client, "PATCH", f"/operators/{row['id']}", status="active")
+            _call(client, "PATCH", f"/operators/{row['id']}", status="active", reason=reason)
             return _prove(client, email)
 
         if row["status"] != "active":
@@ -150,7 +150,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
         if rank(args.role) <= rank(row["role"]):
             raise RescueRefused(f"{email} is {row['role']} already. This is not a promotion")
         _confirm(ask, f"Change {email} from {row['role']} to {args.role}.", email)
-        _call(client, "PATCH", f"/operators/{row['id']}", role=args.role)
+        _call(client, "PATCH", f"/operators/{row['id']}", role=args.role, reason=reason)
         return _prove(client, email, role=args.role)
 
     if args.command == "suspend":
@@ -163,11 +163,17 @@ def _run(args: argparse.Namespace, client: httpx.Client, ask: Callable[[str], st
             raise RescueRefused(f"the Console answered {got.get('to')!r}, not suspended")
         return f"{args.org} went from {got.get('from')} to suspended"
 
-    # A full key here would go into the shell history and into the log.
-    if split_key(args.prefix) is not None:
-        raise RescueRefused("that is a whole key. Give the prefix only, and treat the key as leaked")
+    # A full key here is in the shell history already. Never repeat it.
+    if not is_org_key_prefix(args.prefix):
+        raise RescueRefused(
+            "that is not a key prefix. Give `cc_live_` and its 12 characters, and no more. "
+            "If you typed a whole key, treat it as leaked"
+        )
     _confirm(ask, f"Revoke the key {args.prefix} of {args.org}. It stops at once.", args.prefix)
-    got = _call(client, "POST", "/keys/revoke", org_slug=args.org, prefix=args.prefix)
+    got = _call(
+        client, "POST", "/keys/revoke",
+        org_slug=args.org, prefix=args.prefix, reason=reason,
+    )
     if got.get("revoked") is not True:
         raise RescueRefused(f"{args.org} has no live key {args.prefix}. Nothing changed")
     return f"the key {args.prefix} of {args.org} is revoked"
@@ -217,7 +223,7 @@ def main(
     args = _parser().parse_args(argv)
 
     def for_the_task(what: str) -> None:
-        # The staff routes keep no reason, so the task must hold it.
+        # The record of an `add` holds no reason, so the task must hold it.
         print("Now write on the task: who ran this, when, and why:", file=out)
         print(f"  {args.command}: {what}. Reason: {args.reason.strip()}", file=out)
         print("Then change the shared key (docs/operator_break_glass.md).", file=out)

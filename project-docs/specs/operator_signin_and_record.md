@@ -10,7 +10,8 @@ the 2 admins of the Aroh console. He approved the build on the same day.
 **The build, 2026-12-28.** OPC-ID-1 (task 6968) merged, with code and config
 only. No setting has a value yet, and no flag moved. OPC-ID-2 (task 6969),
 OPC-ID-3 (task 6971) and OPC-ID-4a (task 6972) had open pull requests on that
-day. The board holds the state of each slice, so read the task and not this line.
+day. OPC-ID-4b (task 7024) is built on its branch.
+The board holds the state of each slice, so read the task and not this line.
 
 ⛔ **Do not build the Google flip. D278, 2026-12-28 (task 7027).** The mail of
 `dewin.in` is on Microsoft 365, so a Google token of the Aroh staff has no
@@ -390,7 +391,19 @@ field that its gap names, and not `old` and `new`:
 
 **Acts that the redesign does not list.** Vendor set-up (connect, adopt, undo,
 fix) writes through the same writers. A discount code writes `discount.issue`.
-The deployment-key tool writes nothing (M13).
+The deployment-key tool wrote nothing (M13). OPC-ID-4b adds the record.
+
+**What OPC-ID-4b settled at build:**
+
+- **Create a customer.** Only a repeat by an operator writes `changed: false`. A
+  repeat by a box writes no row, because anybody can send its signup form.
+- **Delete a person.** The word is `purge`, as in the door of the gateway. The
+  gateway sends one body for both acts, so its record holds an empty `mode`.
+- **The deployment-key tool.** The kind is `system` and the actor is
+  `system:deployment-keys`. A `register` of a box that is there writes no row.
+- **A reason** has 500 characters at most. A row that no purge reads loses each
+  address in its reason.
+- **A purge** also drops `asked_by` and `created_by`.
 
 **A value that is a secret never enters a record.** A key record holds the
 prefix and the label. The fence of OPC-ID-4a fails on a record that holds a

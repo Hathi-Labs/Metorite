@@ -584,7 +584,8 @@ def test_the_script_promotes_an_operator(rescue, eng):
     code, _, err = rescue("promote", "--email", email, "--role", "admin", typed=email)
     assert code == 0, err
     assert _state(eng, email) == ("admin", "active")
-    assert _act(eng, "operator.update")["role"] == "admin"
+    detail = _act(eng, "operator.update")
+    assert (detail["role"], detail["reason"]) == ("admin", "Google is down")
 
 
 def test_the_script_reactivates_an_operator(rescue, eng):
@@ -592,7 +593,8 @@ def test_the_script_reactivates_an_operator(rescue, eng):
     code, _, err = rescue("reactivate", "--email", email, typed=email)
     assert code == 0, err
     assert _state(eng, email) == ("admin", "active")
-    assert _act(eng, "operator.update")["status"] == "active"
+    detail = _act(eng, "operator.update")
+    assert (detail["status"], detail["reason"]) == ("active", "Google is down")
 
 
 def test_the_script_suspends_a_customer(rescue, eng):
@@ -600,7 +602,8 @@ def test_the_script_suspends_a_customer(rescue, eng):
     code, _, err = rescue("suspend", "--org", slug, typed=slug)
     assert code == 0, err
     assert _act(eng, "org.lifecycle") == {
-        "from": "active", "to": "suspended", "reason": "Google is down"}
+        "from": "active", "to": "suspended", "reason": "Google is down",
+        "old": {"status": "active"}, "new": {"status": "suspended"}}
 
 
 def test_the_script_revokes_a_key(rescue, client, eng):
@@ -609,7 +612,8 @@ def test_the_script_revokes_a_key(rescue, client, eng):
     prefix = made["prefix"]
     code, _, err = rescue("revoke-key", "--org", slug, "--prefix", prefix, typed=prefix)
     assert code == 0, err
-    assert _act(eng, "key.revoke") == {"prefix": prefix, "revoked": True}
+    assert _act(eng, "key.revoke") == {
+        "prefix": prefix, "revoked": True, "label": "t", "reason": "Google is down"}
 
 
 def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
@@ -675,6 +679,20 @@ def test_the_script_refuses_before_any_write(rescue, eng):
         assert "s" * 20 not in err
     for action in ("operator.add", "operator.update", "org.lifecycle", "key.revoke"):
         assert _rows(eng, action) == []
+
+
+@pytest.mark.parametrize("shape", [
+    "{key}", " {key}", "{key} ", "'{key}'", "Bearer {key}", "{secret}", "{upper}", "{no_cc}",
+    " {prefix}", "{prefix}\n"])
+def test_the_script_takes_an_exact_prefix_and_repeats_nothing_else(rescue, eng, shape):
+    slug = _org(eng)
+    prefix, secret = "_".join(["cc", "live", "0a" * 6]), "Ab-_" * 10 + "Cd9"
+    key = f"{prefix}_{secret}"
+    typed = shape.format(key=key, secret=secret, prefix=prefix, upper=key.upper(), no_cc=key[3:])
+    code, out, err = rescue("revoke-key", "--org", slug, "--prefix", typed, typed=typed.strip())
+    assert code == 2 and "not a key prefix" in err
+    assert secret.lower() not in (out + err).lower() and prefix not in out + err
+    assert _rows(eng, "key.revoke") == []
 
 
 def test_the_script_needs_the_key_from_the_environment(monkeypatch, capsys):

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from dataclasses import dataclass
 
@@ -28,15 +29,18 @@ __all__ = [
     "ENV_DEPLOYMENT",
     "ENV_DISCOUNT",
     "ENV_SESSION",
+    "KEY_REMOVED",
     "MintedKey",
     "hash_secret",
     "is_deployment_key",
     "is_discount_code",
     "is_operator_session",
+    "is_org_key_prefix",
     "mint_key",
     "names_another_scheme",
     "split_key",
     "verify_secret",
+    "without_keys",
 ]
 
 _ENV_LIVE = "live"
@@ -112,6 +116,47 @@ def _names_env(stored_prefix: str, env: str) -> bool:
     sends the reader to the wrong half of the system.
     """
     return stored_prefix.startswith(_canonical_prefix(env, ""))
+
+
+#: The exact shape of the stored prefix of an organization key.
+_ORG_KEY_PREFIX = re.compile(
+    re.escape(_canonical_prefix(_ENV_LIVE, "")) + rf"[0-9a-f]{{{2 * _PREFIX_BYTES}}}"
+)
+#: How long :func:`mint_key` makes a secret half: base64url with no padding.
+_SECRET_CHARS = -(-_SECRET_BYTES * 8 // 6)
+#: The word that stands where a key stood.
+KEY_REMOVED = "[key]"
+#: One of our keys in a text, in any case: each scheme, and each length of the
+#: secret. A prefix with nothing after it stays, because it is no secret.
+_KEY_IN_TEXT = re.compile(
+    rf"cc_[a-z]{{1,12}}_[0-9a-f]{{{2 * _PREFIX_BYTES}}}_[A-Za-z0-9_-]++", re.IGNORECASE
+)
+#: The secret half alone, or a key with a part of its start cut off. A minted
+#: secret holds both cases, in practice always. A hash, a UUID and a long name
+#: with hyphens hold one case only, so they stay.
+_SECRET_IN_TEXT = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[A-Z0-9_-]*[a-z])(?=[a-z0-9_-]*[A-Z])"
+    rf"[A-Za-z0-9_-]{{{_SECRET_CHARS},}}+"
+)
+
+
+def is_org_key_prefix(value: str) -> bool:
+    """True when *value* is the stored prefix of an organization key, exactly.
+
+    ⚠️ It strips nothing and it parses nothing. A door that records what a
+    person typed asks this first, because a person can paste the whole key, with
+    a space or a quote on it, or the secret half alone.
+    """
+    return _ORG_KEY_PREFIX.fullmatch(value) is not None
+
+
+def without_keys(value: str) -> str:
+    """*value* with :data:`KEY_REMOVED` in place of each key of ours.
+
+    It does not know the key of a vendor, a part of a secret, or a key that a
+    space or a line break cuts in two.
+    """
+    return _SECRET_IN_TEXT.sub(KEY_REMOVED, _KEY_IN_TEXT.sub(KEY_REMOVED, value))
 
 
 def is_deployment_key(stored_prefix: str) -> bool:
