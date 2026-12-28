@@ -143,7 +143,7 @@ export default async function MoneyPage({
                 tone: (totals.profit ?? 0) < 0 ? "danger" : null,
                 tip: "We charged minus AI cost",
               },
-              { label: "We charged", value: formatInr(totals.charged), tip: "Seats and bought credits used" },
+              { label: "We charged", value: formatInr(totals.charged), tip: "Seats with a payment on record, and bought credits used" },
               {
                 label: "AI cost",
                 value: formatInr(totals.aiCost),

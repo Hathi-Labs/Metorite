@@ -91,6 +91,7 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 | `Status`, `Toned`, `Notice` | A state in one or two words, a coloured figure, a message |
 | `Button`, `IconButton`, `Acts` | An act. An icon alone needs a `label` |
 | `Dialog` | A form, or the confirm step of a hard act |
+| `Danger` | The acts that take something away: closed, last, one line each |
 | `Drawer` | One row, read or edited, while the list stays in place |
 | `Field`, `SelectField`, `TextField` | One labelled control |
 | `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
@@ -137,7 +138,10 @@ copies.
    suite. Logic inside JSX has no test.
 6. **The acts of a row are QUIET and equal.** They are icon buttons of one size
    in `Acts`. A destructive one is red on hover, never a filled red block. The
-   confirm dialog holds the filled red button.
+   confirm dialog holds the filled red button. The acts that end the access of a
+   customer, or of its people, are not in a row at all. They are in `Danger`, at
+   the bottom of what a person opened (task 7049). The staff list keeps its
+   Deactivate icon.
 7. **One filled button per page.** A filled `button` is the page-level act.
    The Models page once drew eight of them. Every card offered a filled
    accent slab beside a 28px quiet one. Measured 2026-09-21. *Advisory

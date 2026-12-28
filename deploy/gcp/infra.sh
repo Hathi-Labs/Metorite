@@ -112,6 +112,9 @@ AROH_SIGNIN_LANDING="${AROH_SIGNIN_LANDING:-}"
 # The waiting card for a member with no free seat (task 6956): `on` renders
 # SEAT_WAITING_ORGS=*, for every org, because the landing covers the whole box.
 AROH_SEAT_WAITING="${AROH_SEAT_WAITING:-}"
+# The Usage pages of the operator console (USG-1, task 7034): on or off. `on`
+# renders OPERATOR_USAGE=1 for the Customer Console. Ishaan approves each flip.
+AROH_OPERATOR_USAGE="${AROH_OPERATOR_USAGE:-}"
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
 # renders into the env of the Customer Console, of the console app, or of both,
 # so a release keeps it. Unset is the behaviour of today: the staff secret.
@@ -131,6 +134,10 @@ AROH_OPERATOR_ADMISSION_MODE="${AROH_OPERATOR_ADMISSION_MODE:-}"
 AROH_OPERATOR_GOOGLE_HD="${AROH_OPERATOR_GOOGLE_HD:-}"
 AROH_OPERATOR_STAFF_DOMAINS="${AROH_OPERATOR_STAFF_DOMAINS:-}"
 AROH_OPERATOR_BOOTSTRAP_EMAIL="${AROH_OPERATOR_BOOTSTRAP_EMAIL:-}"
+# The role super_admin of the operator console (OPC-ID-9a, task 7017): on or
+# off. `on` renders OPERATOR_SUPER_ADMIN=1 for the Customer Console. Then only a
+# super admin changes the staff list. Ishaan approves each flip.
+AROH_OPERATOR_SUPER_ADMIN="${AROH_OPERATOR_SUPER_ADMIN:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -181,6 +188,7 @@ case "$AROH_OUTLOOK_CONNECT" in ""|on|off) ;; *) fail "AROH_OUTLOOK_CONNECT must
 case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or off" ;; esac
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
+case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
 case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
 # Never the landing alone (signin_and_joining.md §4.8). A member with no free
 # seat would read "Ask your admin for an invite", which is the wrong cause.
@@ -276,6 +284,15 @@ if [ "$AROH_OPERATOR_IDENTITY" = on ]; then
   fi
   [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ] \
     || fail "AROH_OPERATOR_IDENTITY=on needs AROH_OPERATOR_PASSPHRASE_FALLBACK=on: with no way back, one wrong value locks out every operator"
+fi
+# The role super_admin needs people with names, and no shared door beside them
+# (operator_signin_and_record.md §11.3). ⚠️ The check above refuses the fallback
+# off, so no Aroh box can turn this on before OPC-ID-8 (task 6978).
+case "$AROH_OPERATOR_SUPER_ADMIN" in ""|on|off) ;; *) fail "AROH_OPERATOR_SUPER_ADMIN must be on or off" ;; esac
+if [ "$AROH_OPERATOR_SUPER_ADMIN" = on ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_SUPER_ADMIN=on needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
 fi
 
 cmd="${1:-plan}"
@@ -400,6 +417,7 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
   # The waiting card (task 6956). Always written: `off` clears an old `on`.
   m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
+  m="$m,aroh-operator-usage=${AROH_OPERATOR_USAGE:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -420,6 +438,8 @@ vm_metadata() {  # SQL_IP [REF]
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
+  # The role super_admin (task 7017). Always written: `off` clears an old `on`.
+  m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
   # The named sign-in of the operator console (task 6968). Always written:
   # `off` and `none` clear an old value, and the render then writes a blank.
   m="$m,aroh-operator-identity=${AROH_OPERATOR_IDENTITY:-off}"

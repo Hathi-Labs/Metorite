@@ -2284,7 +2284,8 @@ def close_elevation(staff: Operator) -> dict[str, Any]:
 # ── Operator administration (CP-12d) ────────────────────────────────────────
 #
 # Spec: operator_identity_and_access.md §6.1 · D64.3. The role matrix (§5)
-# gates these at the door: reading is `viewer`, writing is `admin`.
+# gates these at the door: reading is `viewer`, writing is `admin`. With
+# `OPERATOR_SUPER_ADMIN` on, `_staff_writer` narrows the writing (D277).
 #
 # ⚠️ These routes administer PLATFORM STAFF, not a customer's members. The
 # customer's own member admin is `POST /registry/members` and they are not the
@@ -2303,8 +2304,32 @@ class OperatorPatchRequest(BaseModel):
 
 
 def _admin_refusal(exc: Exception) -> HTTPException:
-    """`AdminRefused` is a 409, never a 403 — see its docstring."""
-    return HTTPException(status_code=409, detail=str(exc))
+    """`AdminRefused` is a 409, never a 403 — see its docstring. The one 403 of a
+    staff write is `StaffWriteForbidden`: this person may not do it at all."""
+    status = 403 if isinstance(exc, operators.StaffWriteForbidden) else 409
+    return HTTPException(status_code=status, detail=str(exc))
+
+
+def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
+    """Take the lock of the staff list, and say who writes. **403** when not allowed.
+
+    ⚠️ Call it FIRST in the transaction of each staff write. It reads the writer
+    again, because the door read the role before the lock. The scope of a person
+    (OPC-ID-9b) is a staff write too.
+    """
+    store.lock_staff_list(conn)
+    me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
+    writer = operators.StaffWriter(
+        role=str(me["role"]) if me and me["status"] == "active" else None,
+        shared_key=not staff.is_session,
+        active_super_admins=store.operator_active_super_admin_count(conn),
+        super_admin_on=operators.super_admin_enabled(),
+    )
+    try:
+        operators.guard_staff_writer(writer)
+    except operators.StaffWriteForbidden as exc:
+        raise _admin_refusal(exc) from None
+    return writer
 
 
 @app.get("/operators")
@@ -2347,6 +2372,16 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
+        try:
+            # Again, because the flag can go off while this call waits.
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        try:
+            operators.guard_super_admin_gift(writer, target=None, new_role=req.role)
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
+            raise _admin_refusal(exc) from None
         operator_id = store.operator_insert(
             conn,
             email=email,
@@ -2395,8 +2430,15 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
     """
     if req.role is None and req.status is None:
         raise HTTPException(status_code=400, detail="nothing to change")
+    if req.role == operators.SUPER_ADMIN:
+        # With the flag off, nobody writes this value (D277).
+        try:
+            operators.guard_known_role(req.role)
+        except operators.AdminRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     with get_engine().begin() as conn:
+        writer = _staff_writer(conn, staff)
         target = store.operator_by_id(conn, operator_id, for_update=True)
         if target is None:
             raise HTTPException(status_code=404, detail="no such operator")
@@ -2404,18 +2446,24 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         try:
             if staff.operator_id is not None:
                 operators.guard_not_self(staff.operator_id, str(target["id"]))
+            operators.guard_super_admin_row(writer, str(target["role"]))
             if req.role is not None:
                 operators.guard_known_role(req.role)
             if req.status is not None:
                 operators.guard_known_status(req.status)
+            first_super_admin = operators.guard_super_admin_gift(
+                writer, target=target, new_role=req.role, new_status=req.status
+            )
             operators.guard_last_admin(
                 active_admins=store.operator_active_admin_count(conn),
+                active_super_admins=writer.active_super_admins,
+                super_admin_on=writer.super_admin_on,
                 target_role=str(target["role"]),
                 target_status=str(target["status"]),
                 new_role=req.role,
                 new_status=req.status,
             )
-        except operators.AdminRefused as exc:
+        except (operators.AdminRefused, operators.StaffWriteForbidden) as exc:
             raise _admin_refusal(exc) from None
 
         if req.role is not None:
@@ -2432,7 +2480,7 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         _audit(
             conn,
             None,
-            "operator.update",
+            "operator.first_super_admin" if first_super_admin else "operator.update",
             actor=staff.audit_actor,
             detail={
                 "email": target["email"],
@@ -2449,6 +2497,9 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
             target_id=str(target["email"]),
         )
 
+    if first_super_admin:
+        # After the commit, so the alarm never names a gift that rolled back.
+        _log.warning("operator.first_super_admin by=%s to=%s", staff.operator_id, operator_id)
     return {"id": operator_id, "sessions_revoked": revoked}
 
 
@@ -15971,6 +16022,88 @@ def admin_usage_breakdown(
         # totals, and no extra query is needed to learn them.
         appsTotal=len(cost_app),
         membersTotal=len(cost_member),
+    )
+
+
+# ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
+
+#: Opens the Usage reads. Default OFF.
+_OPERATOR_USAGE_ENV = "OPERATOR_USAGE"
+
+
+def _usage_served() -> None:
+    """404 with the closed word ``usage_off``, unless the switch is on.
+
+    The page tells that word apart from a customer that is not there, and from
+    a Console with no such route. Read on each call.
+    """
+    if os.environ.get(_OPERATOR_USAGE_ENV, "").strip().lower() not in _TRUTHY:
+        raise HTTPException(status_code=404, detail="usage_off")
+
+
+class AiPeopleDay(BaseModel):
+    day: str
+    people: int
+
+
+class AiPeopleModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``. None is Unknown.
+    module: str | None
+    people: int
+    #: Each served call of the module, by a person or automatic.
+    calls: int
+
+
+class AiPeopleView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer.
+
+    ⚠️ A count is None when its window has no known day, and never 0. Each count
+    and each list starts at ``knownFrom``, when that day is inside the window.
+    """
+
+    windowDays: int
+    people: int | None
+    people7: int | None
+    people30: int | None
+    #: The first full India day after the last day with no recorded proof. Tomorrow,
+    #: when a call of today has none. None when each day is known.
+    knownFrom: str | None
+    days: list[AiPeopleDay]
+    modules: list[AiPeopleModule]
+
+
+class UsageStatusView(BaseModel):
+    on: bool
+
+
+@app.get("/admin/usage/status")
+def admin_usage_status(_: Operator) -> UsageStatusView:
+    """Is the Usage tab served? No SQL, because each tab of a customer asks."""
+    _usage_served()
+    return UsageStatusView(on=True)
+
+
+@app.get("/admin/usage/people")
+def admin_usage_people(
+    _: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+) -> AiPeopleView:
+    """How many people of one customer started AI, for each day and module."""
+    _usage_served()
+    days, lo, hi = _usage_window(days, start, end)
+    with get_engine().begin() as conn:
+        use = store.ai_people(conn, org_id=_org_id(conn, org_slug), days=days, start=lo, end=hi)
+    return AiPeopleView(
+        windowDays=days,
+        people=use["people"],
+        people7=use["people7"],
+        people30=use["people30"],
+        knownFrom=use["known_from"],
+        days=[AiPeopleDay(**d) for d in use["days"]],
+        modules=[AiPeopleModule(**m) for m in use["modules"]],
     )
 
 

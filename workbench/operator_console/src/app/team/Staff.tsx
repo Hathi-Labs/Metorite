@@ -9,11 +9,11 @@ import { useState } from "react";
 import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send, type Sent } from "@/lib/send";
 import {
-  ROLES,
   ROLE_SAYS,
   addBlocked,
   capital,
   filterStaff,
+  roleChoices,
   staffRefusal,
   staffState,
   type StaffRow,
@@ -35,10 +35,10 @@ const COLS = [
 
 type Open = { act: "add" } | { act: "role" | "deactivate"; row: StaffRow };
 
-function RoleField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function RoleField({ value, held = value, onChange }: { value: string; held?: string; onChange: (v: string) => void }) {
   return (
     <SelectField label="Role" value={value} hint={ROLE_SAYS[value]} onChange={(e) => onChange(e.target.value)}>
-      {ROLES.map((r) => (
+      {roleChoices(held).map((r) => (
         <option key={r} value={r}>
           {capital(r)}
         </option>
@@ -181,7 +181,7 @@ function ChangeRole({ row, done, onClose }: Form & { row: StaffRow }) {
       }}
       onClose={onClose}
     >
-      <RoleField value={role} onChange={setRole} />
+      <RoleField value={role} held={row.role} onChange={setRole} />
       <ReasonField value={reason} onChange={setReason} />
     </Dialog>
   );
