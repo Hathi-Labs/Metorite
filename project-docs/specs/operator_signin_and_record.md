@@ -3,8 +3,9 @@
 <!-- ste-tier: strict -->
 
 **Status: PLAN, 2026-12-28. Verified against code on 2026-12-28, at `main`
-`dd6258663f`.** Task **6967** (OPC-ID-0), epic 2253. No slice is built. A
-builder may take a slice only after Ishaan answers §9.
+`dd6258663f`.** Task **6967** (OPC-ID-0), epic 2253. No slice is built.
+Ishaan said yes to the 5 recommendations of §9 on 2026-12-28. One name is
+open: the second admin of the Aroh console.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
 text. §8.3 lists the repair of each one.
@@ -682,6 +683,15 @@ Google sign-in. §5.4 says which, before and after OPC-ID-8.
 | 3 | How long does the staff secret stay as the way back, and who gets the alarm? | 30 days after the flip, then OPC-ID-8 removes it. The alarm goes to Ishaan's address and to the red line in Activity |
 | 4 | Which name does a customer see in its own log for an act of our staff? | The product support team and a ticket id. Not the name of the employee |
 | 5 | Do we ask Vijay to turn names on for the Metorite console with these steps? | Yes, after Demo A. Tasks 708, 712 and 709 are his |
+
+**Decided, 2026-12-28.** Ishaan said yes to each of the 5 recommendations. The
+record is answer `79d72818` on task 6967. Each recommendation is now the
+decision.
+
+**Open: the second admin.** The answer holds no name for the second admin of
+the Aroh console. Ishaan is the first admin. No agent selects the second
+person. Ishaan gives the name before the role write of §3.3 step 4. No build
+slice needs the name.
 
 ### 9.1 The owner-gated steps, and who does each
 
