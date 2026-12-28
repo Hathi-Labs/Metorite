@@ -4238,9 +4238,10 @@ html[data-refresh] {
 }
 /* A control that is ON holds `text-muted-foreground` AND its active tone, such
    as the open view tab or a done tick. The tone wins there, as it does with
-   the refresh off (task 7015). `:where` adds no specificity. */
-div[data-design-refresh]:not(.rf-frame) .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning)),
-aside[data-design-refresh] .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning)) {
+   the refresh off (task 7015). A `glass:text-*` colour and the ink of a
+   pointer over a control win too. `:where` adds no specificity. */
+div[data-design-refresh]:not(.rf-frame) .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning, [class*="glass:text-"], [class*="hover:text-"]:hover)),
+aside[data-design-refresh] .text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning, [class*="glass:text-"], [class*="hover:text-"]:hover)) {
   color: var(--rf-ink-3);
 }
 

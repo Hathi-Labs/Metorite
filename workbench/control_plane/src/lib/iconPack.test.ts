@@ -22,7 +22,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileArtifact } from "./compileArtifact";
-import { buildFrameBundle, buildScreenRuntime, mainKitEntry } from "./studio/frameBuild";
+import { buildFrameBundle, buildScreenCompileWorker, buildScreenRuntime, buildScreenVendors, mainKitEntry } from "./studio/frameBuild";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
@@ -101,7 +101,7 @@ describe("an icon takes the colour that Metorite gives it", () => {
     const muted = rules.filter((r) => /\[data-design-refresh\](:not\(\.rf-frame\))? \.text-muted-foreground\b(?!\\)/.test(r.head));
     expect(muted).toHaveLength(1);
     for (const sel of muted[0].head.split(/,\s*(?=(?:div|aside)\[)/)) {
-      expect(sel).toContain(".text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning))");
+      expect(sel).toContain(".text-muted-foreground:where(:not(.text-primary, .text-success, .text-warning, [class*=\"glass:text-\"], [class*=\"hover:text-\"]:hover))");
     }
   });
 
@@ -122,10 +122,16 @@ describe("an icon takes the colour that Metorite gives it", () => {
 
 // Each case starts a real esbuild build (see `compileArtifact.test.ts`).
 describe("a frame bundle holds no read of the brand", { timeout: 60_000 }, () => {
-  it("the whole kit, the screen runtime and an artifact", async () => {
+  it("the whole kit, the runtime, the compile worker, the map part and an artifact", async () => {
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
-    const [kit, runtime] = await Promise.all([buildFrameBundle(mainKitEntry(ROOT), ROOT, ROOT), buildScreenRuntime(ROOT)]);
-    expect(runtime.js).not.toContain("NEXT_PUBLIC_BRAND");
+    const [kit, runtime, worker, maps] = await Promise.all([
+      buildFrameBundle(mainKitEntry(ROOT), ROOT, ROOT),
+      buildScreenRuntime(ROOT),
+      buildScreenCompileWorker(ROOT),
+      buildScreenVendors(ROOT, ["@cc/ui/maps"]),
+    ]);
+    expect(maps).toHaveLength(1);
+    for (const js of [runtime.js, worker, maps[0].js]) expect(js).not.toContain("NEXT_PUBLIC_BRAND");
     expect(kit.inputs).toContain("src/lib/icons.tsx");
     expect(kit.js).not.toContain("NEXT_PUBLIC_BRAND");
     const res = await compileArtifact(
