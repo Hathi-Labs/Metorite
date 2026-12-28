@@ -58,9 +58,13 @@ export function bannerFor(
   status: string | null | undefined,
   trialEndsAt: string | null | undefined,
   now: Date,
+  trialNoticeHidden = false,
 ): BannerContent | null {
   switch (status) {
     case "trial": {
+      // Task 6959: this product is free now, so a trial deadline is not true.
+      // Only this state goes quiet. The states below always speak.
+      if (trialNoticeHidden) return null;
       const days = daysUntil(trialEndsAt, now);
       if (days === null) {
         // On trial, but the deadline never reached us. Say the state without
@@ -129,6 +133,7 @@ export default function AccountStateBanner() {
     access.organization?.registry_status,
     access.organization?.trial_ends_at,
     new Date(),
+    access.trial_notice_hidden === true,
   );
   if (!content) return null;
 
