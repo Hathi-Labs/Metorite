@@ -391,6 +391,59 @@ def test_route_1_needs_a_flow_id(client, eng, mail) -> None:
     assert mail == [] and _codes(eng) == []
 
 
+@pytest.mark.parametrize("raw", [
+    b"[" * 4000, b"5" * 4000 + b"0" * 2000, b'{"email": ' + b"5" * 6000 + b"}",
+    b'{"email": "\xff@b.example"}', b"\xff\xfe",
+], ids=["deep", "a long number", "a long number in a field", "not utf-8", "a byte order mark"])
+def test_a_body_that_no_parser_takes_answers_the_same_422(client, eng, raw) -> None:
+    """FastAPI answers 400 for these, with a text of its own."""
+    for path in (CODE, VERIFY):
+        assert _said(_raw(client, path, raw)) == NOT_VALID, path
+
+
+@pytest.mark.parametrize("path", [CODE, VERIFY])
+def test_a_body_has_a_small_limit(client, eng, path) -> None:
+    """A stranger sends it, so the Console reads at most 4 KiB of it. The length
+    that the caller says, and the bytes that come, both count."""
+    from customer_console.main import SIGNIN_BODY_BYTES
+
+    assert SIGNIN_BODY_BYTES == 4096
+    status = 202 if path == CODE else 401
+    good = json.dumps({"email": _stranger(), "flow": FLOW, "code": "1"})
+    fits = good + " " * (SIGNIN_BODY_BYTES - len(good))
+    assert _raw(client, path, fits).status_code == status
+    assert _said(_raw(client, path, fits + " ")) == NOT_VALID
+    head = {"Content-Type": "application/json"}
+    lies = client.post(path, content=good, headers={**head, "Content-Length": "4097"})
+    assert _said(lies) == NOT_VALID
+
+    taken = 0
+
+    def flood():
+        nonlocal taken
+        for _ in range(20_000):
+            taken += 1024
+            yield b" " * 1024
+
+    with _server() as http:  # a true socket, because `TestClient` joins the parts
+        try:
+            answer = http.post(path, content=flood(), headers=head)  # no Content-Length
+        except httpx.TransportError:
+            pass  # the server closed the connection on the flood
+        else:
+            assert _said(answer) == NOT_VALID
+        assert taken < 10_000_000
+        parts = http.post(path, content=iter([good[:9].encode(), good[9:].encode()]), headers=head)
+        assert parts.status_code == status
+
+
+def test_the_largest_correct_body_fits_the_limit() -> None:
+    from customer_console.main import SIGNIN_BODY_BYTES
+
+    body = {"email": "\u0905" * 314 + "@b.com", "flow": "f" * 200, "code": "123456"}
+    assert len(json.dumps(body)) <= SIGNIN_BODY_BYTES
+
+
 # ── T1, T2 and T3: nobody learns who is staff ───────────────────────────────
 
 
@@ -655,7 +708,7 @@ def test_the_answer_of_route_2_comes_before_its_record(
     assert made == ([] if correct else [("operator.signin_refused", {"why": "code"})])
 
 
-def test_slow_mails_do_not_stop_another_route(client, eng, monkeypatch) -> None:
+def test_slow_mails_do_not_stop_another_route(client, eng, monkeypatch, caplog) -> None:
     """More slow mails than the Console has threads. Each ask still answers, and
     so does each other route. A mail that waits too long is dropped, and a
     record says it."""
@@ -696,6 +749,9 @@ def test_slow_mails_do_not_stop_another_route(client, eng, monkeypatch) -> None:
     assert {json.dumps(r["detail"], sort_keys=True) for r in dropped} == {
         '{"transport": "smtp", "why": "busy"}'}
     assert sorted([*sent, *(r["target_id"] for r in dropped)]) == sorted(staff)
+    lines = [r.getMessage() for r in caplog.records if "send_failed" in r.getMessage()]
+    assert lines == ["operator_mail.send_failed transport=smtp reason=busy"] * 41
+    assert not [e for e in staff if e in caplog.text]
 
 
 # ── The limits of one address: T3, T4, T5, T7 ───────────────────────────────
@@ -939,7 +995,7 @@ def test_a_database_fault_logs_no_address(client, eng, caplog, table) -> None:
             for call in (_ask(http, email), _try(http, email, "no-code"))]
     assert answers == [BROKEN] * 10
     ours = [r.getMessage() for r in caplog.records if r.name == "platform.operator_signin"]
-    assert ours == ["operator.signin_fault UndefinedTable"] * 10
+    assert ours == [f"operator.signin_fault UndefinedTable sqlstate=42P01 table={table}"] * 10
     assert not [e for e in kinds.values() if e in caplog.text]
     assert "parameters" not in caplog.text and "SELECT" not in caplog.text
 
@@ -952,9 +1008,10 @@ def test_a_database_fault_after_the_answer_logs_no_address(client, eng, mail, ca
         assert _try(client, person.email, "no-code").status_code == 401
     assert len(mail) == 1
     lines = [r.getMessage() for r in caplog.records if r.name.startswith("platform.")]
-    assert lines == ["operator.record_failed operator.code_sent UndefinedTable",
-                     "operator.signin_sweep_failed UndefinedTable",
-                     "operator.record_failed operator.signin_refused UndefinedTable"]
+    gone = "UndefinedTable sqlstate=42P01 table="
+    assert lines == [f"operator.record_failed operator.code_sent {gone}control_audit",
+                     f"operator.signin_sweep_failed {gone}operator_setup_ticket",
+                     f"operator.record_failed operator.signin_refused {gone}control_audit"]
     assert person.email not in caplog.text and "parameters" not in caplog.text
 
 
@@ -1097,7 +1154,7 @@ def test_a_reactivation_opens_the_window(client, eng, mail) -> None:
     assert _try(client, person.email, mail.code(person.email)).status_code == 200
 
 
-@pytest.mark.parametrize("secret", ["there", "gone"])
+@pytest.mark.parametrize("secret", ["there", "gone", "back"])
 def test_a_code_from_before_the_row_does_not_come_back(
     client, eng, mail, monkeypatch, secret,
 ) -> None:
@@ -1113,11 +1170,15 @@ def test_a_code_from_before_the_row_does_not_come_back(
     assert client.post("/operators", headers=admin.header,
                        json={"email": f" {FIRST.upper()} "}).status_code == 200
     url = f"/operators/{_row(eng, FIRST)['id']}"
-    if secret == "gone":
+    if secret != "there":
         monkeypatch.delenv("OPERATOR_CODE_SECRET")
     assert client.patch(url, headers=admin.header, json={"status": "suspended"}).status_code == 200
-    assert (_codes(eng)[0]["consumed_at"] is None) == (secret == "gone")
+    assert (_codes(eng)[0]["consumed_at"] is None) == (secret != "there")
+    if secret == "back":
+        monkeypatch.setenv("OPERATOR_CODE_SECRET", ON["OPERATOR_CODE_SECRET"])
     assert client.patch(url, headers=admin.header, json={"status": "active"}).status_code == 200
+    # The reactivation ends the codes of the address too, when it can.
+    assert (_codes(eng)[0]["consumed_at"] is None) == (secret == "gone")
     monkeypatch.setenv("OPERATOR_CODE_SECRET", ON["OPERATOR_CODE_SECRET"])
     _turn(monkeypatch, "on")
     assert _row(eng, FIRST)["length"] == timedelta(hours=72)
@@ -1161,6 +1222,66 @@ def test_a_try_that_races_a_deactivation_sees_it(client, eng, mail) -> None:
         act.commit()
         assert _said(racing.result(30)) == NOT_ACCEPTED
     assert _tickets(eng) == []
+
+
+@pytest.mark.parametrize("opens", ["while it waits", "after it"])
+def test_a_try_in_flight_gives_nothing_after_a_reactivation(client, eng, mail, opens) -> None:
+    """The correct code comes while a deactivation holds the staff row, so route 2
+    commits AFTER it. A reactivation then opens no old code and no ticket."""
+    person = _add(eng)
+    _ask(client, person.email)
+    code = mail.code(person.email)
+
+    def changes(conn, status: str) -> None:  # the calls of `patch_operator`, in its order
+        address = operator_code.address_hash(person.email)
+        store.operator_by_id(conn, person.id, for_update=True)
+        store.operator_set_status(conn, operator_id=person.id, status=status)
+        if status == "active":
+            store.operator_window_open(conn, person.id)
+        else:
+            store.operator_window_close(conn, person.id)
+        store.operator_signin_stop(conn, person.id, address_hash=address)
+
+    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+        act = conn.begin()
+        changes(conn, "deactivated")
+        racing = pool.submit(_try, client, person.email, code)
+        time.sleep(0.5)
+        assert not racing.done(), "the try did not wait for the staff row"
+        if opens == "while it waits":
+            changes(conn, "active")
+        act.commit()
+        assert _said(racing.result(30)) == NOT_ACCEPTED
+        if opens == "after it":
+            with conn.begin():
+                changes(conn, "active")
+    assert _row(eng, person.email)["length"] == timedelta(hours=72)
+    assert _said(_try(client, person.email, code)) == NOT_ACCEPTED
+    assert _tickets(eng) == []
+
+
+def test_a_ticket_of_a_try_that_commits_first_ends_too(client, eng) -> None:
+    """The other order. Route 2 has the staff row, and the PATCH waits for it. The
+    ticket is new to the PATCH, and a reactivation does not bring it back."""
+    admin, person = _admin(eng), _add(eng)
+    url = f"/operators/{person.id}"
+
+    def patch(status: str) -> int:
+        return client.patch(url, headers=admin.header, json={"status": status}).status_code
+
+    with eng.connect() as conn, ThreadPoolExecutor(1) as pool:
+        act = conn.begin()
+        store.operator_lock_by_email(conn, person.email)
+        waiting = pool.submit(patch, "suspended")
+        time.sleep(0.5)
+        assert not waiting.done(), "the PATCH did not wait for the staff row"
+        store.operator_ticket_insert(
+            conn, operator_id=person.id, prefix="cc_setup_x", key_hash="h", life_s=600)
+        act.commit()
+        assert waiting.result(30) == 200
+    assert patch("active") == 200
+    [ticket] = _tickets(eng)
+    assert ticket["consumed_at"] is not None
 
 
 def test_a_send_that_races_a_deactivation_leaves_no_live_code(client, eng, mail) -> None:
@@ -1330,6 +1451,126 @@ def test_two_bootstraps_at_the_same_time_make_one_row(client, eng, mail) -> None
         assert sorted(r.result(30).status_code for r in racing) == [200, 401]
     assert _one(eng, "SELECT count(*) FROM operator") == 1
     assert len(_records(eng, "operator.bootstrap")) == 1 and len(_tickets(eng)) == 1
+
+
+def _waits_for_a_lock(eng, count: int = 1) -> None:
+    """Until *count* calls wait for an advisory lock of this database."""
+    until = time.monotonic() + 20
+    while True:
+        with eng.connect() as seen:
+            waits = seen.execute(text(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND "
+                "database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            )).scalar_one()
+        if waits >= count:
+            return
+        assert time.monotonic() < until, "no call waited for the lock"
+        time.sleep(0.02)
+
+
+def test_a_bootstrap_and_a_staff_write_do_not_both_make_the_first_row(client, eng, mail) -> None:
+    """The staff write has the lock of the list, and it adds a person. The
+    bootstrap read an empty list before, and it counts again after its wait.
+
+    The write goes through the store: with the setting on, the route answers 409.
+    It stands for a write of a process whose setting is still off."""
+    _ask(client, FIRST)
+    code = mail.code(FIRST)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        racing = pool.submit(_try, client, FIRST, code)
+        _waits_for_a_lock(eng)
+        store.operator_insert(conn, email="other@staff.example", role="admin")
+        act.commit()
+        assert _said(racing.result(30)) == NOT_ACCEPTED
+    assert _one(eng, "SELECT string_agg(email, ',') FROM operator") == "other@staff.example"
+    assert _records(eng, "operator.bootstrap") == [] and _tickets(eng) == []
+
+
+@pytest.mark.parametrize("by", ["route", "rescue"])
+def test_a_bootstrap_and_an_add_at_the_same_time(client, eng, mail, by) -> None:
+    """Through both doors. In each order the bootstrap address has the first row:
+    an add that comes first gets 409, and one that comes later adds a second."""
+    from customer_console import operator_rescue
+
+    _ask(client, FIRST)
+    code = mail.code(FIRST)
+    keyed = TestClient(client.app, headers=KEY)
+
+    def add() -> int:
+        if by == "route":
+            return keyed.post("/operators", json={"email": "b@staff.example"}).status_code
+        done = operator_rescue.main(
+            ["add", "--email", "b@staff.example", "--role", "viewer", "--reason", "race"],
+            client=keyed, ask=lambda _q: "b@staff.example", out=io.StringIO(), err=io.StringIO())
+        return {0: 200, 2: 409}[done]
+
+    with ThreadPoolExecutor(2) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        racing = pool.submit(_try, client, FIRST, code), pool.submit(add)
+        _waits_for_a_lock(eng, 2)
+        act.commit()
+        signed, added = racing[0].result(30).status_code, racing[1].result(30)
+    assert signed == 200 and added in (200, 409)
+    first = _one(eng, "SELECT email FROM operator ORDER BY created_at LIMIT 1")
+    assert first == FIRST and len(_records(eng, "operator.bootstrap")) == 1
+    assert _one(eng, "SELECT count(*) FROM operator") == (2 if added == 200 else 1)
+
+
+def test_a_sign_in_takes_no_staff_lock_on_a_list_with_a_row(client, eng, mail) -> None:
+    """A staff write that hangs does not stop a sign-in."""
+    person = _add(eng)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        for email in (person.email, FIRST, _stranger()):
+            assert pool.submit(_ask, client, email).result(10).status_code == 202
+        code = mail.code(person.email)
+        assert pool.submit(_try, client, person.email, code).result(10).status_code == 200
+        act.rollback()
+
+
+def test_sign_ins_and_staff_writes_make_no_deadlock(client, eng, mail) -> None:
+    """Four sign-ins and two staff writers on the same two people, for 4 seconds.
+    Postgres ends a deadlock after 1 second, and the call then answers 503 or
+    raises. So each answer here is one that a correct run can give."""
+    admin, people = _admin(eng), [_add(eng) for _ in range(2)]
+    until = time.monotonic() + 4
+    seen: set[tuple[str, int]] = set()
+
+    def signs(n: int) -> int:
+        turns = 0
+        while time.monotonic() < until:
+            person = people[(n + turns) % 2]
+            operator_code.reset()
+            seen.add(("ask", _ask(client, person.email).status_code))
+            code = next((mail.code(m.to) for m in reversed(mail) if m.to == person.email), "none")
+            seen.add(("try", _try(client, person.email, code).status_code))
+            turns += 1
+        return turns
+
+    def writes(n: int) -> int:
+        turns = 0
+        while time.monotonic() < until:
+            status = ("suspended", "active")[turns % 2]
+            url = f"/operators/{people[n].id}"
+            answer = client.patch(url, headers=admin.header, json={"status": status})
+            seen.add(("patch", answer.status_code))
+            with eng.begin() as conn:  # so that the limits do not end the race
+                conn.execute(text("UPDATE operator_signin_code SET created_at = created_at - "
+                                  "INTERVAL '2 hours', last_try_at = NULL WHERE consumed_at "
+                                  "IS NOT NULL"))
+            turns += 1
+        return turns
+
+    with ThreadPoolExecutor(6) as pool:
+        runs = [pool.submit(signs, n) for n in range(4)] + [pool.submit(writes, n) for n in range(2)]
+        assert min(r.result(60) for r in runs) >= 3
+    assert {("ask", 202), ("try", 401), ("patch", 200)} <= seen
+    assert seen <= {("ask", 202), ("ask", 429), ("try", 200), ("try", 401), ("try", 429),
+                    ("patch", 200)}
 
 
 @pytest.mark.parametrize("word", ["on", "ON", "maybe"])
@@ -1623,6 +1864,29 @@ def test_one_removal_has_a_bound(client, eng, clock, monkeypatch) -> None:
     assert _tickets(eng) == []
     monkeypatch.undo()
     assert sum(operator_code.BOX_CALLS.values()) * 10 <= operator_code._SWEEP_ROWS
+
+
+def test_the_bound_holds_in_a_plan_that_repeats_a_subquery(eng) -> None:
+    """``id IN (SELECT ... LIMIT n FOR UPDATE SKIP LOCKED)`` can run one time for
+    each outer row. The second run skips the rows that went, so more than *n* rows
+    go. Here the planner has no other join left, and the oldest row comes first."""
+    person = _add(eng)
+    with eng.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO operator_signin_code (kind, address_hash, salt, code_hash, flow_hash, "
+            "expires_at, created_at) SELECT 'send', 'a', 's', n::text, 'f', now(), "
+            "now() - make_interval(days => 20 - n) FROM generate_series(1, 5) n"))
+        conn.execute(text(
+            "INSERT INTO operator_setup_ticket (operator_id, prefix, key_hash, expires_at, "
+            "created_at) SELECT CAST(:o AS UUID), n::text, 'h', now(), "
+            "now() - make_interval(days => 20 - n) FROM generate_series(1, 5) n"),
+            {"o": person.id})
+    with eng.begin() as conn:
+        for way in ("hashjoin", "mergejoin", "material", "hashagg", "sort"):
+            conn.execute(text(f"SET LOCAL enable_{way} = off"))
+        store.operator_signin_sweep(conn, code_days=7, ticket_hours=24, rows=3)
+    assert sorted(r["code_hash"] for r in _codes(eng)) == ["4", "5"]
+    assert sorted(r["prefix"] for r in _tickets(eng)) == ["4", "5"]
 
 
 def test_the_migration_runs_two_times_and_the_old_statements_still_work(_scratch_db, eng) -> None:

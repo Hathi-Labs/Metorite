@@ -108,8 +108,9 @@ _WINDOW_S = SETUP_WINDOW_HOURS * 3600
 _CODE_ROW_DAYS = 7
 _TICKET_ROW_HOURS = 24
 _SWEEP_EVERY_S = 600.0
-#: The most rows of one table that one removal deletes. It is more than the box
-#: limit can make between two removals, so the table does not grow.
+#: The most rows of one table that one removal deletes. The box limit lets 9,000
+#: calls make a row in 10 minutes. So one removal can take more than came since
+#: the one before. After a time with no call of route 1, it takes some removals.
 _SWEEP_ROWS = 10_000
 
 Step = Literal["code", "verify"]
@@ -352,11 +353,18 @@ def after_ask(config: SigninConfig, asked: Asked, client: str) -> None:
     elif not asked.allowed:
         _limited(asked.known, "send")
     elif asked.code is not None:
-        failure = "busy" if asked.late else config.send_mail(
-            to=asked.known,
-            subject=f"{config.brand_name}: your sign-in code",
-            text=_mail_text(config.brand_name, asked.code),
-        )
+        if asked.late:
+            failure: str | None = "busy"
+            # The sender writes the line of each other failure, and it did not run.
+            _log.warning(
+                "operator_mail.send_failed transport=%s reason=busy", config.mail.transport
+            )
+        else:
+            failure = config.send_mail(
+                to=asked.known,
+                subject=f"{config.brand_name}: your sign-in code",
+                text=_mail_text(config.brand_name, asked.code),
+            )
         if failure is None:
             _note("operator.code_sent", {}, asked.known)
         else:
@@ -550,8 +558,8 @@ def _limited(address: str, which: str) -> None:
 
 
 def log_fault(exc: BaseException) -> None:
-    """One line for a database fault in a route: the class, and no value."""
-    _log.error("operator.signin_fault %s", operator_breakglass.fault_name(exc))
+    """One line for a database fault in a route. It holds names, and no value."""
+    _log.error("operator.signin_fault %s", operator_breakglass.fault_words(exc))
 
 
 def _sweep() -> None:
@@ -575,4 +583,4 @@ def _sweep() -> None:
     except Exception as exc:  # the answer is out, and the next request tries again
         with _lock:
             _last_sweep.clear()
-        _log.warning("operator.signin_sweep_failed %s", operator_breakglass.fault_name(exc))
+        _log.warning("operator.signin_sweep_failed %s", operator_breakglass.fault_words(exc))

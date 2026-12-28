@@ -28,6 +28,7 @@ and it waits at most half a second for a lock.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -102,10 +103,42 @@ def _claim(mark: str) -> float | None:
     return now
 
 
-def fault_name(exc: BaseException) -> str:
-    """The class of a fault, for a log line. Its text holds each parameter of the
-    statement, and that can be the address of a person."""
-    return type(getattr(exc, "orig", None) or exc).__name__
+#: The two texts of Postgres that name a table and hold no value. The driver
+#: gives no ``table_name`` for these two faults. An address fits no name here.
+_NAMED_TABLE = re.compile(
+    r'(?:relation "(\w+(?:\.\w+)?)" does not exist|permission denied for table (\w+))', re.ASCII
+)
+_CONNECTION_KINDS = (
+    ("connection refused", "refused"),
+    ("authentication failed", "auth"),
+    ("timeout", "timeout"),
+    ("timed out", "timeout"),
+)
+
+
+def fault_words(exc: BaseException) -> str:
+    """What a log line may say about a fault of the database.
+
+    The class, the SQLSTATE, and the names of the table and of the constraint.
+    ⚠️ Never the text of the error, the statement or a parameter, because each
+    one can hold the address of a person.
+    """
+    orig = getattr(exc, "orig", None) or exc
+    words = [type(orig).__name__]
+    state = getattr(orig, "sqlstate", None)
+    if state:
+        diag = getattr(orig, "diag", None)
+        table = getattr(diag, "table_name", None)
+        if not table and state in ("42P01", "42501"):
+            named = _NAMED_TABLE.fullmatch(getattr(diag, "message_primary", None) or "")
+            table = named and (named[1] or named[2])
+        said = (("sqlstate", state), ("table", table),
+                ("constraint", getattr(diag, "constraint_name", None)))
+        words += [f"{name}={value}" for name, value in said if value]
+    elif orig is not exc:  # an error of the driver with no SQLSTATE: the connection
+        text_ = str(orig).lower()
+        words += [f"connection={kind}" for sign, kind in _CONNECTION_KINDS if sign in text_][:1]
+    return " ".join(words)
 
 
 def _record(
@@ -144,7 +177,7 @@ def _record(
         with _lock:
             if mark is not None and _marks.get(mark) == claimed:
                 del _marks[mark]
-        _log.warning("operator.record_failed %s %s", action, fault_name(exc))
+        _log.warning("operator.record_failed %s %s", action, fault_words(exc))
 
 
 def announce_use(request: Request, *, actor: str, alert_to: str) -> None:

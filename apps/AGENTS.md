@@ -52,7 +52,7 @@ under `project-docs/specs/`.
     - `customer_console/operator_passkey_config.py` is the one reader of the settings. A wrong word or a missing part answers 503 with the NAME of the setting, and never its value.
     - `customer_console/operator_code.py` holds the two steps. A correct code gives a set-up ticket `cc_setup_…`, which opens no route.
     - ⚠️ Up to the answer, each address runs the same statements. Put each step that differs in `after_ask` or `after_check`, which run after the answer. Hold no connection while the mail goes.
-    - The two routes answer a 422 and a database fault with one fixed body, and the log holds the class of the fault only. A mail runs on one of 4 threads of its own (`MAIL_SENDS`), never on a thread of the routes.
+    - The two routes answer a 422 and a database fault with one fixed body, and they read at most 4 KiB of a body. A log line of a fault holds what `operator_breakglass.fault_words` gives: names, and never a value. A mail runs on one of 4 threads of its own (`MAIL_SENDS`), never on a thread of the routes.
     - The numbers of the limits come from `acb_common.otp_rules`. The client address counts only from `X-Operator-Client-IP` of a loopback peer, so the Console binds 127.0.0.1.
     - The lock order is: the address lock, `store.lock_staff_list`, the `operator` row, sessions, passkeys, codes, tickets, challenges. A staff write takes no address lock. Of the sign-in, only the bootstrap takes the staff-list lock, inside `operators.bootstrap`.
     - Fences: `test_operator_code_signin_r8.py` (R8), `test_operator_passkey_settings.py`, `test_operator_signin_paths.py`, `test_otp_rules_seam.py`.

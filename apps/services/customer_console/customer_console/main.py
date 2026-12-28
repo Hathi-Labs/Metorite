@@ -94,8 +94,10 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_val
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
 from starlette.routing import Match
-from starlette.types import Scope
+from starlette.types import Message, Scope
 
 from customer_console import (
     analytics,
@@ -2164,6 +2166,9 @@ class _PasskeySigninRoute(APIRoute):
     It also answers two errors itself, with one fixed body for each. The 422 of
     FastAPI repeats the input, and the error line of SQLAlchemy holds each
     parameter. Here that is an address, a code or a flow id.
+
+    A stranger can call it, so it reads at most :data:`SIGNIN_BODY_BYTES`. A
+    longer body, and a body that no parser takes, get the same 422.
     """
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
@@ -2175,15 +2180,57 @@ class _PasskeySigninRoute(APIRoute):
         inner = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
+            refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
+            body = await _small_body(request)
+            if body is None:
+                # The server then stops reading the rest of it.
+                refusal.headers["Connection"] = "close"
+                return refusal
+            unread = [body]
+
+            async def receive() -> Message:
+                if unread:
+                    return {"type": "http.request", "body": unread.pop(), "more_body": False}
+                return await request.receive()
+
             try:
-                return await inner(request)
+                return await inner(Request(request.scope, receive))
             except RequestValidationError:
-                return JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
+                return refusal
+            except StarletteHTTPException as exc:
+                # Deep JSON, a very long number and a byte that is not UTF-8.
+                # FastAPI raises the class of Starlette for them. No step of these
+                # routes raises a 400 of its own.
+                if exc.status_code == 400:
+                    return refusal
+                raise
             except SQLAlchemyError as exc:
                 operator_code.log_fault(exc)
                 return JSONResponse({"detail": _SIGNIN_BROKEN}, status_code=503)
 
         return handler
+
+
+#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
+#: code are far under it, also when JSON escapes each character.
+SIGNIN_BODY_BYTES = 4096
+
+
+async def _small_body(request: Request) -> bytes | None:
+    """The body, or ``None`` when it is too long or the caller went away. It stops
+    at the limit, so a long body never fills the memory."""
+    said = request.headers.get("content-length", "")
+    if said.isdecimal() and (len(said) > 9 or int(said) > SIGNIN_BODY_BYTES):
+        return None
+    body = bytearray()
+    try:
+        async for part in request.stream():
+            body += part
+            if len(body) > SIGNIN_BODY_BYTES:
+                return None
+    except ClientDisconnect:
+        return None
+    return bytes(body)
 
 
 def _signin_config() -> operator_passkey_config.SigninConfig:
@@ -2206,8 +2253,8 @@ def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
     """The first two checks of a sign-in route.
 
     FastAPI runs them before it checks the FIELDS of the body, so a call with a
-    wrong field counts too. A body that is not JSON answers 422 before them. It
-    counts in no limit, and it reads no row.
+    wrong field counts too. A body that is too long, or that is not JSON, answers
+    422 before them. It counts in no limit, and it reads no row.
     """
 
     def door(request: Request) -> _SigninCall:

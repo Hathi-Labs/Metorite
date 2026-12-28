@@ -5623,7 +5623,12 @@ def operator_signin_sweep(
     conn: Connection, *, code_days: int, ticket_hours: int, rows: int
 ) -> None:
     """Delete the oldest old rows, at most *rows* of each table. ``SKIP LOCKED``,
-    so it waits for no route."""
+    so it waits for no route.
+
+    ⚠️ Keep the ``MATERIALIZED`` list. As ``id IN (SELECT ...)`` the planner can
+    run the subquery again for each row, and each run skips the locked rows and
+    finds *rows* more.
+    """
     for table, age in (
         ("operator_signin_code", {"days": code_days, "hours": 0}),
         ("operator_setup_ticket", {"days": 0, "hours": ticket_hours}),
@@ -5631,13 +5636,14 @@ def operator_signin_sweep(
         conn.execute(
             text(
                 f"""
-                DELETE FROM {table} WHERE id IN (
+                WITH old AS MATERIALIZED (
                     SELECT id FROM {table}
                      WHERE created_at < clock_timestamp()
                                         - make_interval(days => :days, hours => :hours)
                      ORDER BY created_at
                      LIMIT :rows
                        FOR UPDATE SKIP LOCKED)
+                DELETE FROM {table} AS t USING old WHERE t.id = old.id
                 """
             ),
             {**age, "rows": rows},
