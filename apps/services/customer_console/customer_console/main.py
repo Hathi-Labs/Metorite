@@ -134,6 +134,7 @@ from customer_console.auth import (
     ServingCaller,
     SignedWebhook,
     StaffIdentity,
+    check_session_org,
 )
 from customer_console.credits import (
     BUILD_CAP_EXCEEDED,
@@ -8980,6 +8981,10 @@ def _admin_scheme_for_deployment(
             status_code=403,
             detail="the acting member is not an active admin of this organization",
         )
+    # Last, so a person with no right here learns nothing from it (task 7058).
+    check_session_org(
+        org, caller.session_org, key_prefix=caller.key_prefix, door="member"
+    )
     return org_id, req.actor_email
 
 

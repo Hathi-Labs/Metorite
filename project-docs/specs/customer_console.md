@@ -3371,12 +3371,38 @@ rule, and `store.deployment_visible_orgs` and `store.app_visible_orgs` apply it.
 - 🔴 A stale `active` row. When the removal in A does not reach the Console, a
   person who now works in B acts for A and bills A. Before this rule, the row of
   B gave a 409 there. The landing refuses a new sign-in in that state, and an open
-  session has no check. The repair is slice 2 of the seat surface: carry the
-  organization of the session to the Console, and validate it.
+  session has no check. The next note is the repair, and it ships dark.
 
 Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
 (`test_customer_console_member_write.py`) and
 `TestAnUnacceptedInvitationOnBothBoxes` (`test_customer_console_aroh_app.py`).
+
+**Dated 2026-12-29 (task 7058). The box says where the person works, and the
+Console compares.**
+
+- The gateway reads the one `active` organization of the person from its own
+  identity tables (`access.active_org_of`). It sends the Console slug in
+  `X-CC-Session-Org`. It never reads this from the request (R11).
+- Each Router call, member door, billing door and sandbox admit sends it. A box
+  with an organization key does not, because that key fixes the organization.
+- `auth.check_session_org` compares it with the answer of the Console. **The
+  header never selects an organization.** It can only stop a call.
+- `CUSTOMER_CONSOLE_SESSION_ORG_REFUSES` is off by default. Then the Console only
+  logs `deployment_key.session_org_mismatch`, with our organization id and no
+  person. With it on, the call answers 409.
+- A box with no answer sends no header, and the Console decides alone. So an old
+  box, an app box and a directory that is down keep their behaviour.
+
+**What the refusal does not repair.** The person stays blocked until an operator
+corrects the stale row. The sandbox record door has no check, because the admit
+fixed the organization already.
+
+**Before the flip:** read the log line for a week on the box. Each line is a stale
+row, or a slug that differs between the two planes and needs an alias.
+
+Fences: `test_customer_console_session_org.py` (R8),
+`test_console_session_org_header.py` and `TestActiveOrgOfUnderForceRls`
+(`test_signup_membership_under_rls.py`, R8).
 
 📌 **Named follow-up, opened 2026-08-18 by the P1-2 repair — record a refusal
 where the FACT lives.** `{"sign_in": false}` is a statement about a **person**,

@@ -1,0 +1,228 @@
+"""Task 7058: a stale membership on the Console bills the old customer.
+
+Spec: ``project-docs/specs/customer_console.md`` CP-2b, the notes of 2026-12-29.
+
+Customer A removes a person. The removal does not reach the Console, because
+that mirror is best effort. The Console still reads ``active`` in A. The person
+works in B now, and each AI call and admin write of theirs lands in A.
+
+R8: the case is a join over four tables, so it runs on a real Postgres.
+
+Run::
+
+    export CUSTOMER_CONSOLE_DATABASE_URL=postgresql+psycopg://cc:cc@127.0.0.1:5442/cc_platform
+    uv run pytest tests/unit/test_customer_console_session_org.py
+"""
+from __future__ import annotations
+
+import os
+import uuid
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from customer_console import auth
+from customer_console.auth import SESSION_ORG_FLAG, session_org_refuses
+from customer_console.main import app
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+
+from tests.unit import _r8_lists as r8_lists
+from tests.unit._customer_console_ladder import (
+    apply_ladder,
+    ensure_deployment,
+    mint_deployment_key,
+)
+
+_URL = os.environ.get("CUSTOMER_CONSOLE_DATABASE_URL", "").strip()
+needs_db = pytest.mark.skipif(
+    not _URL, reason="CUSTOMER_CONSOLE_DATABASE_URL unset. R8 requires a REAL Postgres.")
+
+OP = {"Authorization": "Bearer test-operator-token"}
+BOX = "session-org-suite-box"
+STEP = {"request_id": "r-1", "kind": "code", "budget_s": 5}
+
+
+@pytest.fixture(scope="module")
+def db():
+    eng = create_engine(_URL, future=True)
+    with eng.begin() as conn:
+        apply_ladder(conn)
+        ensure_deployment(conn, label=BOX)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def client(monkeypatch, db):
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN", "test-operator-token")
+    monkeypatch.setenv("CUSTOMER_CONSOLE_INTERNAL_TOKEN", "test-internal-token")
+    monkeypatch.delenv(SESSION_ORG_FLAG, raising=False)
+    with db.begin() as conn:
+        ensure_deployment(conn, label=BOX)
+    return TestClient(app)
+
+
+@pytest.fixture
+def key(db):
+    with db.begin() as conn:
+        box = conn.execute(text("SELECT id FROM deployment WHERE label = :l"),
+                           {"l": BOX}).scalar_one()
+        return mint_deployment_key(
+            conn, deployment_id=str(box),
+            capabilities=["serve", "member_admin", "sandbox_meter"])
+
+
+def _org(client) -> dict:
+    slug = f"so-{uuid.uuid4().hex[:8]}"
+    owner = f"owner@{slug}.example"
+    r = client.post("/orgs/provision", headers=OP, json={
+        "slug": slug, "name": "N", "owner_email": owner, "core_seats": 3,
+        "deployment_label": BOX})
+    assert r.status_code == 200, r.text
+    return {"slug": slug, "owner": owner, "id": r.json()["organization_id"]}
+
+
+@pytest.fixture
+def stale(client, key):
+    """``(a, b, person)``: *person* is active in A here, and works in B.
+
+    B invited them through the real door. A removed them on its own box, and no
+    word of that came to the Console.
+    """
+    a, b = _org(client), _org(client)
+    person = a["owner"]
+    r = client.post("/registry/members", headers={"Authorization": f"Bearer {key}"},
+                    json={"member_email": person, "actor_email": b["owner"]})
+    assert r.status_code == 200, r.text
+    return a, b, person
+
+
+def _ai(key, member, session_org=None):
+    return auth.organization_from_key_or_deployment(
+        request=None,  # type: ignore[arg-type]
+        authorization=f"Bearer {key}", x_cc_member=member,
+        x_cc_member_proven="1", x_cc_session_org=session_org)
+
+
+def _add(client, key, actor, session_org=None):
+    headers = {"Authorization": f"Bearer {key}"}
+    if session_org is not None:
+        headers["X-CC-Session-Org"] = session_org
+    who = f"new-{uuid.uuid4().hex[:6]}@x.example"
+    return who, client.post("/registry/members", headers=headers,
+                            json={"member_email": who, "actor_email": actor})
+
+
+def _is_in(db, org, email) -> bool:
+    with db.begin() as conn:
+        return conn.execute(text(
+            "SELECT 1 FROM org_membership m JOIN user_identity u ON u.id = m.user_identity_id "
+            "WHERE m.organization_id = CAST(:o AS UUID) AND u.email = :e"),
+            {"o": org["id"], "e": email}).first() is not None
+
+
+def _lines(caplog) -> list:
+    return [r for r in caplog.records
+            if r.getMessage() == "deployment_key.session_org_mismatch"]
+
+
+@needs_db
+class TestTheStaleRow:
+    def test_with_no_word_of_the_box_the_old_customer_pays(self, client, key, stale):
+        """The defect. An old box sends no header, so nothing can see it."""
+        a, _, person = stale
+        assert _ai(key, person).organization_id == a["id"]
+
+    def test_an_ai_call_is_refused_when_the_flag_is_on(
+        self, client, key, stale, monkeypatch
+    ):
+        a, b, person = stale
+        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
+        with pytest.raises(HTTPException) as refusal:
+            _ai(key, person, b["slug"])
+        assert refusal.value.status_code == 409
+        # The refusal names neither customer.
+        for org in (a, b):
+            assert org["slug"] not in refusal.value.detail and org["id"] not in refusal.value.detail
+
+    def test_an_admin_write_does_not_land_in_the_old_customer(
+        self, client, db, key, stale, monkeypatch
+    ):
+        a, b, person = stale
+        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
+        who, r = _add(client, key, person, b["slug"])
+        assert r.status_code == 409, r.text
+        assert not _is_in(db, a, who) and not _is_in(db, b, who)
+
+    def test_a_sandbox_step_is_refused_too(self, client, key, stale, monkeypatch):
+        _, b, person = stale
+        monkeypatch.setenv(SESSION_ORG_FLAG, "1")
+        r = client.post("/sandbox/steps/admit", json=STEP, headers={
+            "Authorization": f"Bearer {key}", "X-CC-Member": person,
+            "X-CC-Member-Proven": "1", "X-CC-Session-Org": b["slug"]})
+        assert r.status_code == 409, r.text
+
+    def test_with_the_flag_off_it_only_logs(self, client, db, key, stale, caplog):
+        a, b, person = stale
+        with caplog.at_level("WARNING"):
+            assert _ai(key, person, b["slug"]).organization_id == a["id"]
+            who, r = _add(client, key, person, b["slug"])
+        assert r.status_code == 200 and _is_in(db, a, who)
+        lines = _lines(caplog)
+        assert [x.door for x in lines] == ["ai", "member"]
+        for x in lines:
+            assert x.organization_id == a["id"] and x.refused is False
+            # No person, and no text of the header.
+            assert person not in repr(vars(x)) and b["slug"] not in repr(vars(x))
+
+
+@needs_db
+class TestTheHeaderNeverSelects:
+    """R11. It can stop a call, and it can choose nothing."""
+
+    @pytest.mark.parametrize("flag", ["", "1"])
+    def test_the_same_organization_passes(self, client, key, monkeypatch, caplog, flag):
+        monkeypatch.setenv(SESSION_ORG_FLAG, flag)
+        a = _org(client)
+        for said in (None, "", "  ", a["slug"], f" {a['slug'].upper()} "):
+            assert _ai(key, a["owner"], said).organization_id == a["id"]
+        assert not _lines(caplog)
+
+    @pytest.mark.parametrize("flag", ["", "1"])
+    def test_it_does_not_choose_between_two_organizations(
+        self, client, db, key, stale, monkeypatch, flag
+    ):
+        a, b, person = stale
+        monkeypatch.setenv(SESSION_ORG_FLAG, flag)
+        with db.begin() as conn:
+            conn.execute(text(
+                "UPDATE org_membership m SET status = 'active', joined_at = now() "
+                "FROM user_identity u WHERE u.id = m.user_identity_id "
+                "AND u.email = :e AND m.organization_id = CAST(:o AS UUID)"),
+                {"e": person, "o": b["id"]})
+        for said in (a["slug"], b["slug"]):
+            with pytest.raises(HTTPException) as refusal:
+                _ai(key, person, said)
+            assert "more than one" in refusal.value.detail
+
+    @pytest.mark.parametrize("flag", ["", "1"])
+    def test_a_stranger_gets_the_same_403_with_it(self, client, key, monkeypatch, flag):
+        monkeypatch.setenv(SESSION_ORG_FLAG, flag)
+        b = _org(client)
+        with pytest.raises(HTTPException) as refusal:
+            _ai(key, f"ghost-{uuid.uuid4().hex}@x.example", b["slug"])
+        assert refusal.value.status_code == 403
+        assert refusal.value.detail == "no organization for this member"
+
+
+def test_the_flag_is_off_by_default():
+    assert not session_org_refuses({})
+    assert not session_org_refuses({SESSION_ORG_FLAG: "0"})
+    assert session_org_refuses({SESSION_ORG_FLAG: "1"})
+
+
+def test_the_database_suite_is_in_the_must_run_list():
+    assert "tests/unit/test_customer_console_session_org.py" in r8_lists.must_run()
