@@ -751,8 +751,9 @@ function MemberRow({
 
       {/* `flex-wrap` on the group and `whitespace-nowrap` on each control: at
           390px the group wraps as a whole, and no label breaks inside its
-          own button (round 3). */}
-      <div className="flex flex-wrap items-center gap-2">
+          own button (round 3). On a phone the group has its own line, or a
+          row with one button squeezes the name under its role (task 7049). */}
+      <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
         <Link
           href={`/settings/members/${encodeURIComponent(member.email)}`}
           className="whitespace-nowrap rounded-lg border border-border px-2.5 py-1.5 text-[11px] text-muted-foreground tech-transition hover:border-primary/30 hover:text-foreground glass:rounded-full glass:px-3"
