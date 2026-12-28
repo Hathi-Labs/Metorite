@@ -1,8 +1,8 @@
 """Notes: a closed organization does not spend on speech-to-text (task 6836).
 
-Spec: ``project-docs/specs/customer_console.md`` §6A.10d, slice 2a. A recording
-and the browser captions call the vendor directly, so the Console never refused
-them. This module asks ``acb_stt.stt_access()`` first, and it holds the words.
+Spec: ``project-docs/specs/customer_console.md`` §6A.10d, slices 2a and 3. A
+recording and the live captions call the vendor directly, so the Console never
+refused them. This module asks ``acb_stt.stt_access()`` first, and it holds the words.
 
 * Off, the default, it asks nothing and refuses nothing (``STT_LIFECYCLE_ORGS``).
 * A recording needs a clear yes. Its file stays, so the member can retry.
@@ -11,6 +11,9 @@ them. This module asks ``acb_stt.stt_access()`` first, and it holds the words.
 
 ⚠️ The member scope goes around the question only. Around the whole job, it would
 change who pays for the notes and the speaker names.
+
+* The meeting bot has no member. The owner of the meeting is the payer, and a
+  meeting with no owner asks nothing.
 
 Fences: ``tests/unit/test_notes_stt_gate_r8.py`` and
 ``tests/unit/test_stt_lifecycle_gate.py``.
@@ -107,3 +110,14 @@ async def refuse_closed_captions(org: str | None, member: str | None) -> None:
     The session bound *member* to *org*, so no second membership read runs."""
     if lifecycle_gate_on(org) and member and await _ask(member) is SttAccess.CLOSED:
         raise HTTPException(status_code=403, detail=WORDS_NO_CAPTIONS)
+
+
+async def closed_for_the_bot(org: str, owner: str | None) -> bool:
+    """True only when the Console says that the org of a bot meeting is closed.
+
+    The worker has no member, so the caller reads *owner* from the meeting. Call it
+    with no open database session. An owner who left the org asks nothing. The worker
+    asks each 30 seconds, so the next question is the retry."""
+    payer = str(owner or "").strip()
+    return (lifecycle_gate_on(org) and await _is_here(org, payer)
+            and await _ask(payer) is SttAccess.CLOSED)

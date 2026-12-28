@@ -273,6 +273,9 @@ _MEETING_ORG_SQL = (
     "SELECT organization_id FROM public.notes_meeting_org(CAST(:m AS uuid))"
 )
 
+#: Who pays for the captions of a bot meeting (task 6836). The bot has no member.
+_MEETING_OWNER_SQL = "SELECT owner_email FROM meeting WHERE id = CAST(:m AS uuid)"
+
 #: The D-1 answer of task 4126: an id that does not resolve streams.
 _UNKNOWN = (True, "unknown")
 
@@ -365,10 +368,20 @@ async def read_live_wanted(
     the D-1 answer ``(True, "unknown")``, never a 500. The worker then keeps
     streaming, because losing captions is worse than one meeting's spend.
 
+    A closed organization gets ``false`` (task 6836), dark behind
+    ``STT_LIFECYCLE_ORGS``. The question runs after the session closes, and only
+    when the setting wants captions. ``bot_live_token`` does not ask: the worker
+    asks here first, and a failed question still streams (§6A.10d).
+
     **Not member-owner-scoped** (N1, 2026-08-04). The caller is a machine
     with ``MEETING_BOT_TOKEN`` and no member identity. An owner predicate
     would need an owner it does not have."""
     from gateway.routes.notes.live_transcript import _check_bot_auth
+    from gateway.routes.notes.stt_gate import (
+        WORDS_NO_CAPTIONS,
+        closed_for_the_bot,
+        lifecycle_gate_on,
+    )
 
     _check_bot_auth(authorization)
     mid = _canonical_meeting_id(meeting_id)
@@ -377,8 +390,14 @@ async def read_live_wanted(
         try:
             org = await _meeting_org(mid)
             if org is not None:
+                owner = None
                 async with _tenant_session(org) as db:
                     wanted, reason = await live_wanted(mid, db)
+                    if wanted and lifecycle_gate_on(org):
+                        owner = (await db.execute(
+                            text(_MEETING_OWNER_SQL), {"m": mid})).scalar()
+                if owner and await closed_for_the_bot(org, owner):
+                    wanted, reason = False, WORDS_NO_CAPTIONS
         except Exception as exc:
             _log.warning("notes.live_wanted_resolve_failed", error=str(exc)[:200])
             wanted, reason = _UNKNOWN

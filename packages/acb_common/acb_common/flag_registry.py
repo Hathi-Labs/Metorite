@@ -3361,7 +3361,8 @@ class FlagRegistry(BaseSettings):
     # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
     # Console before they spend on speech-to-text. `*` lists every org. Empty,
     # the default, asks nothing. On, a recording needs a clear yes, and the
-    # browser captions stop only on a clear "closed". Reader:
+    # live captions of the browser and of the meeting bot stop only on a clear
+    # "closed". Reader:
     # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
