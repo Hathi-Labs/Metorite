@@ -110,15 +110,25 @@ from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
-from acb_common.otp_rules import SEND_MAX_PER_WINDOW as SEND_MAX_PER_WINDOW
 from acb_common.otp_rules import (
-    SEND_WINDOW_S,
-    VERIFY_WINDOW_S,
-    canonical_identifier,
+    SEND_MAX_PER_WINDOW as SEND_MAX_PER_WINDOW,
+)
+from acb_common.otp_rules import (
+    SEND_WINDOW_S as SEND_WINDOW_S,
+)
+from acb_common.otp_rules import (
+    VERIFY_MAX_ATTEMPTS as VERIFY_MAX_ATTEMPTS,
+)
+from acb_common.otp_rules import (
+    VERIFY_WINDOW_S as VERIFY_WINDOW_S,
+)
+from acb_common.otp_rules import (
+    canonical_identifier as canonical_identifier,
+)
+from acb_common.otp_rules import (
     send_allowed,
     try_allowed,
 )
-from acb_common.otp_rules import VERIFY_MAX_ATTEMPTS as VERIFY_MAX_ATTEMPTS
 
 _log = get_logger("acb_auth.email_otp")
 
@@ -126,7 +136,8 @@ _log = get_logger("acb_auth.email_otp")
 #
 # They live in ``acb_common.otp_rules``, the one set that this plane and the
 # Customer Console share. This module defines none of them. It re-exports the
-# names, because the route, the tests and the docs read them here. Fence:
+# names, because the route, the tests and the docs read them here. The form
+# ``X as X`` is the re-export that ruff and mypy accept. Fence:
 # ``tests/unit/test_otp_rules_seam.py``.
 
 

@@ -66,6 +66,19 @@ def test_the_customer_code_defines_no_rule_of_its_own() -> None:
     assert imported == set(_NUMBERS) | _FUNCTIONS
 
 
+def test_each_moved_name_has_an_explicit_re_export() -> None:
+    """``X as X`` is the form that mypy accepts as a re-export.
+
+    The gateway route and 3 test files read these names from ``email_otp``.
+    """
+    exported = {
+        alias.name for node in ast.walk(_tree(_EMAIL_OTP))
+        if isinstance(node, ast.ImportFrom) and node.module == "acb_common.otp_rules"
+        for alias in node.names if alias.asname == alias.name
+    }
+    assert exported == {*_NUMBERS, "canonical_identifier"}
+
+
 def test_the_customer_code_compares_through_the_seam() -> None:
     """The three limits are ``used >= 3``, ``spent >= 5`` and ``charged >= 5``.
 
