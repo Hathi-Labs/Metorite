@@ -123,7 +123,8 @@ _ENDINGS = {
 }
 #: A real file ending. ``Offer 2.10`` and ``v1.2 final`` have none.
 _ENDING = re.compile(r"\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,8}\Z", re.IGNORECASE)
-_NAME_BREAKERS = frozenset("`«»‹›")
+#: The backtick, and the double and single guillemets.
+_NAME_BREAKERS = frozenset("`\u00ab\u00bb\u2039\u203a")
 
 
 def disk_name(name: object, mime: str, kind: str) -> str:

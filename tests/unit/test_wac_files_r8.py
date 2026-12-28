@@ -394,6 +394,7 @@ async def test_5_a_retry_that_finds_the_path_fetches_nothing(fb) -> None:
     # The stored turn has the note by now, and the caption is still alone.
     assert calls == ["What is this?", "What is this?"]
     assert fb.model.message.count("Read them with read_attachment.") == 1
+    assert _turn(fb)[0].count("Read them with read_attachment.") == 1, "a second note"
     assert fb.meta.sent == [_ANSWER]
 
 

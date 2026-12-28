@@ -3602,7 +3602,7 @@ Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then lo
 | Shared function | `ws.store_chat_upload`. It takes the workspace, the thread, the org, the owner, the name and the bytes. It knows no route, and it raises `UploadRefused` and no HTTP error. `_refuse_unless_room` stays in the route, and `_check` replaces it for the bot |
 | Same file twice | The bot reuses a file with the same bytes, as `chat_inputs._publish` does. The route keeps its rule |
 | Note for the model | It comes from `media.path`, for this turn and for the history, matched by `turn_id(wamid)`. An open tab writes the content of the turn back, so the stored note can go |
-| Note for the page | A new helper in `chat.py`, `append_member_note`, updates the member's row and never inserts one. The shape is that of `paste_frame._upload_note`, from one public builder |
+| Note for the page | A new helper in `chat.py`, `append_member_note`, updates the member's row and never inserts one. The text comes from `paste_frame.upload_note`, the one public builder |
 | Chat deleted or shared | Read both again after the fetch. After the store, if the chat is gone, call `purge_thread_files`, end the row and send nothing |
 | Order in `_answer` | Stored reply, shared check, settle, CRM ask, fetch, note. Then the plain line or the model. With the flag off by then, send the line of §5.4 |
 | A pending act | A media turn voids it. `acts.settle` gets an empty text and a keyword for "not typed", so a caption can never confirm or cancel |
@@ -3615,11 +3615,11 @@ Under `*` in `WHATSAPP_ASSISTANT_ORGS`, no sweep visits the org. A crash then lo
 | Fetch | `resolve_media`, then `fetch_media_url`. One limit of 90 s covers the wait, both calls, the store and the second try. `org_media.hash_matches` checks the hash. With no hash at all, the bytes count as good |
 | Tries | Two in one run, then the line and the end state `failed`. The write of the path sets `updated_at`, so the stale time starts again |
 | Plain line | It goes through `_write_reply` and `_deliver` with `VIEW_MARK`. The same line in 60 s is not sent again to a phone when the message has no caption, and its row ends `replied` with `media_quiet`. A caption is a question, so its message always gets its line |
-| Privacy of `media` | The media id and the hash go when the path is written or the row ends. The delete of a chat sets `media` to NULL first. `minimise.sql` does it too |
+| Privacy of `media` | The media id and the hash go when the path is written or the row ends. The delete of a chat sets `media` to NULL first. The purge of a member and `minimise.sql` do it too |
 | Mark | The bot marks the chat before the store, so a failed mark leaves no file. A later try marks it again |
 | Logs | The shared function logs the folder and the size, and no path. A failed write of a file under `inputs/` logs the folder and the class of the error, in `blob_store` and in the registry too |
 
-**Files:** `ws`, `chat.py`, `bot_run`, `inbound`, `flags`, `acts`, `files`, `whatsapp_ui.py`, `paste_frame.py`, `_tool_injection.py`, `blob_store.py`, `artifacts.py`, `flag_registry.py`, `env_guard.py`, `docs/flag_reload.md`, `work_plan.md` §6 D4, `minimise.sql`, one migration, `gateway/AGENTS.md`, and §7, §9 and §17.2 of this spec.
+**Files:** `ws`, `chat.py`, `bot_run`, `inbound`, `flags`, `acts`, `files`, `whatsapp_ui.py`, `paste_frame.py`, `_tool_injection.py`, `blob_store.py`, `artifacts.py`, `admin/members.py`, `flag_registry.py`, `env_guard.py`, `docs/flag_reload.md`, `work_plan.md` §6 D4, `minimise.sql`, one migration, `gateway/AGENTS.md`, and §7, §9 and §17.2 of this spec.
 
 **Verify with:**
 
