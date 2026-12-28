@@ -1,55 +1,46 @@
 import { redirect } from "next/navigation";
+
 import { ConsoleUnconfigured, listOperators } from "@/lib/console";
+import { refusalText } from "@/lib/send";
 import { staffSession } from "@/lib/session";
-import { Legacy } from "../../ui/Legacy";
+import { staffRefusal, type StaffRow } from "@/lib/staffList";
+import { Notice } from "../../ui/Layout";
 import Page, { Unconfigured } from "../../ui/Page";
 import { SectionTabs } from "../../ui/Tabs";
-import OperatorAdmin, { type OperatorRow } from "../../operators/OperatorAdmin";
+import Staff from "../Staff";
 
 export const dynamic = "force-dynamic";
 
-// The operator registry — WS-31 CP-12g. Spec §6.1, D64.3.
-//
-// ⚠️ **Readable by every role.** Who holds power over our customers is the
-// thing the team should be able to see without asking. Only the WRITES are
-// admin, and the Console decides that, not this page.
+// Our staff. ⚠️ **Every role reads it.** The team must see who holds power over
+// our customers without asking. Only the WRITES are for an admin, and the
+// Console decides that, not this page.
 
-export default async function OperatorsPage() {
+export default async function StaffPage() {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
   if (!session.ok) redirect("/login");
 
-  let rows: OperatorRow[] = [];
+  let rows: StaffRow[] = [];
   let error: string | null = null;
   try {
-    // The caller's own token, so even this READ is attributed to them.
+    // The caller's own token, so even this READ names them.
     const result = await listOperators({ authToken: session.authToken });
     if (result.status === 200) {
-      rows = (JSON.parse(result.body) as { operators: OperatorRow[] })
-        .operators;
+      rows = (JSON.parse(result.body) as { operators: StaffRow[] }).operators;
     } else {
-      // ⚠️ Surfaced, never swallowed. A 500 here is most likely migration 009
-      // not applied on the box (H-64), and an empty table would hide that.
-      error = `The Console answered ${result.status}. ${result.body}`;
+      // ⚠️ Never swallow it. An empty table would hide a Console whose staff
+      // table was never made.
+      error = staffRefusal(result.status, refusalText(result.status, result.body));
     }
   } catch (e) {
-    if (e instanceof ConsoleUnconfigured) {
-      error = "The Customer Console is not configured on this deployment.";
-    } else {
-      throw e;
-    }
+    if (!(e instanceof ConsoleUnconfigured)) throw e;
+    error = "The Customer Console is not configured on this deployment.";
   }
 
   return (
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team/staff" />
-      <Legacy>
-        {error ? (
-          <div className="banner">{error}</div>
-        ) : (
-          <OperatorAdmin rows={rows} />
-        )}
-      </Legacy>
+      {error ? <Notice tone="danger">{error}</Notice> : <Staff rows={rows} />}
     </Page>
   );
 }

@@ -1,0 +1,87 @@
+import { join } from "node:path";
+
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
+
+import Activity from "@/app/team/Activity";
+
+import { SHARED_TOKEN, actIcon, activityQuery, actorChoices, actorWords, detailWords, istTime } from "./activity";
+import { ACTION_WORDS } from "./activityWords";
+import { ICONS } from "./icons";
+import { SRC, code } from "./walk.testkit";
+
+const NOW = new Date("2026-12-28T06:00:00Z");
+
+describe("the time of an act", () => {
+  it("is in India", () => {
+    expect(istTime("2026-12-27T08:30:00Z", NOW)).toBe("27 Dec, 14:00");
+    // 20:00 UTC is the next day in India, and midnight is 00 and not 24.
+    expect(istTime("2026-12-27T18:30:00Z", NOW)).toBe("28 Dec, 00:00");
+  });
+  it("says the year when it is another year", () => {
+    expect(istTime("2025-09-01T08:30:00+00:00", NOW)).toBe("1 Sep 2025, 14:00");
+  });
+  it("shows what it cannot read, and never a guess", () => {
+    expect(istTime("soon", NOW)).toBe("soon");
+    expect(istTime(null, NOW)).toBe("—");
+  });
+});
+
+describe("the icon of an act", () => {
+  it("each known act has one", () => {
+    for (const a of [...Object.keys(ACTION_WORDS), "brand.new_thing", "constructor"]) expect(ICONS, a).toHaveProperty(actIcon(a, {}));
+  });
+  it("a change of the account shows what the account became", () => {
+    expect(actIcon("org.lifecycle", { to: "suspended" })).toBe("suspend");
+    expect(actIcon("org.lifecycle", { to: "active" })).toBe("resume");
+    expect(actIcon("org.lifecycle", null)).toBe("edit");
+  });
+});
+
+describe("the detail of an act", () => {
+  it("holds its times in IST too", () => {
+    expect(detailWords("operator.elevate", { reason: "fix", expires_at: "2026-12-27T08:30:00.5+00:00" }, NOW)).toBe(
+      "reason: fix · expires at: 27 Dec, 14:00",
+    );
+  });
+  it("leaves another value as it is", () => {
+    expect(detailWords("credits.grant", { ref: "2026-12-27", delta: "500" }, NOW)).toBe("reference: 2026-12-27 · credits: 500");
+    expect(detailWords("x", null, NOW)).toBe("");
+  });
+});
+
+describe("the filters", () => {
+  it("offer our staff, the names in the log, and the shared token", () => {
+    expect(actorChoices(["b@x"], [{ actor: "a@y" }, { actor: "b@x" }, { actor: SHARED_TOKEN }], "")).toEqual(["a@y", "b@x", SHARED_TOKEN]);
+    // The chosen name stays a choice when its rows are gone.
+    expect(actorChoices([], [], "c@z")).toContain("c@z");
+    expect(actorWords(SHARED_TOKEN)).toBe("Shared token");
+  });
+  it("send only what is set, under the names that the route lets through", () => {
+    expect(activityQuery({ actor: "", action: "", org: "" }, null)).toBe("/api/operator/activity");
+    const q = new URL(activityQuery({ actor: "a+b@x", action: "key.issue", org: "acme" }, "c1"), "http://x").searchParams;
+    expect(Object.fromEntries(q)).toEqual({ actor: "a+b@x", action: "key.issue", org_slug: "acme", cursor: "c1" });
+  });
+  it("say which list did not load, and nothing when all did", () => {
+    const draw = (missing: string[]) =>
+      renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing })).replace(/<!-- -->/g, "");
+    expect(draw(["staff", "customers"])).toContain("Filters not loaded: staff, customers");
+    expect(draw([])).not.toContain("not loaded");
+    const page = code(join(SRC, "app/team/page.tsx"));
+    expect(page).toContain('staff === null && "staff"');
+    expect(page).toContain('orgs === null && "customers"');
+    expect(page).toContain("pick(JSON.parse(res.body) as never) : null");
+  });
+  it("a read that failed never says No acts", () => {
+    expect(code(join(SRC, "app/team/Activity.tsx"))).toContain(
+      'empty={rows?.length ? null : error ? "Not loaded" : rows === null ? "Loading" : "No acts"}',
+    );
+  });
+  it("🔴 the cursor is never kept: a short miss would become a permanent one", () => {
+    const src = code(join(SRC, "app/team/Activity.tsx"));
+    expect(src).not.toMatch(/localStorage|sessionStorage|history\.|useSearchParams|useRouter|document\.cookie/);
+  });
+});

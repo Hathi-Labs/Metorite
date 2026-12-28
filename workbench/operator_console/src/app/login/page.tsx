@@ -7,9 +7,13 @@ import {
 } from "@/lib/identity";
 import { directorySigninEnabled, emailCodeConfig } from "@/lib/otp";
 import { START_PATH, googleConfig, tokenSource } from "@/lib/googleSignin";
+import { signInPlace } from "@/lib/brand";
+import { Button } from "../ui/Button";
+import { Notice } from "../ui/Layout";
 import EmailCodeForm from "./EmailCodeForm";
 import InterimForm from "./InterimForm";
-import { productName, signInPlace } from "@/lib/brand";
+import SignIn from "./SignIn";
+import s from "./login.module.css";
 
 export const dynamic = "force-dynamic";
 
@@ -52,7 +56,12 @@ export default async function LoginPage({
   const params = await searchParams;
 
   if (!usesSessions()) {
-    return <InterimForm />;
+    return (
+      <SignIn>
+        <InterimForm main />
+        <p className={s.note}>Staff only. Customers use {signInPlace()}.</p>
+      </SignIn>
+    );
   }
 
   // `OPERATOR_CONSOLE_ORIGIN` rather than a guess from headers: a forwarded
@@ -101,106 +110,71 @@ export default async function LoginPage({
   const stranded = (!href && !emailCode) || Boolean(params.error);
 
   return (
-    <main className="login-center legacy">
-      <div className="panel login-card">
-        <h1 style={{ marginBottom: 4 }}>
-          {productName()} <span className="muted">Operator Console</span>
-        </h1>
-        <p className="muted">
-          Customer management for platform staff. Not for customers — they sign
-          in at {signInPlace()}.
+    <SignIn>
+      {params.error && <Notice tone="danger">{params.error}</Notice>}
+
+      {href && (
+        <Button kind="main" href={href}>
+          Sign in with {label}
+        </Button>
+      )}
+
+      {/* ⚠️ **The code form sits BESIDE the directory button, never instead of
+          it** (D71.4). The directory is the strong door, and the code is for a
+          person with no account there. A page with only the code would quietly
+          move every operator onto the weaker method. */}
+      {emailCode && (
+        <>
+          {href && <div className={s["or-rule"]}>or</div>}
+          <EmailCodeForm url={emailCode.url} anonKey={emailCode.anonKey} callback={emailCode.callback} main={!href} />
+        </>
+      )}
+
+      {/* Fails closed and names the missing values, because the person who
+          reads this is the one who can set them. */}
+      {!href && !emailCode && (
+        <Notice>
+          Sign-in is not configured on this deployment.{" "}
+          {source === "google" ? (
+            <>
+              Set <code>OPERATOR_GOOGLE_CLIENT_ID</code>, <code>OPERATOR_GOOGLE_CLIENT_SECRET</code> and{" "}
+              <code>OPERATOR_CONSOLE_ORIGIN</code>. Then allow the callback URL in the OAuth client.
+            </>
+          ) : (
+            <>
+              Set <code>OPERATOR_SUPABASE_URL</code> and <code>OPERATOR_CONSOLE_ORIGIN</code>. Then allow the callback
+              URL in Supabase.
+            </>
+          )}
+        </Notice>
+      )}
+
+      {/* ⛔ The BACK DOOR, and it is a real form. With the fallback on, `POST
+          /api/operator/session` accepts a `secret` again, so the form works. It
+          is the same component that the interim path uses. */}
+      {fallback && (
+        <>
+          <div className={s["or-rule"]}>or</div>
+          <InterimForm main={!href && !emailCode} />
+          <p className={s.note}>
+            This passphrase is a BACKUP. It admits everybody and names nobody. Turn{" "}
+            <code>OPERATOR_PASSPHRASE_FALLBACK</code> off when email sign-in works.
+          </p>
+        </>
+      )}
+
+      {/* The way back, for a person who has no door.
+          ⚠️ **This is TEXT, and never a second door.** `usesSessions()` picks
+          ONE path, and the gate refuses the passphrase while the flag is on (§8
+          done-when 29). A passphrase box here would answer 400 on submit. */}
+      {stranded && !fallback && (
+        <p className={s.note}>
+          Cannot get in? Unset <code>{IDENTITY_FLAG}</code> and restart the console. The staff passphrase then works.
         </p>
+      )}
 
-        {params.error && <div className="result err">{params.error}</div>}
-
-        {href && (
-          <a className="primary-cta" href={href}>
-            Sign in with {label}
-          </a>
-        )}
-
-        {/* ⚠️ **The code form sits BESIDE the directory button, never instead
-            of it** (D71.4). The directory is the strong door, and the code is
-            the fallback for a person who holds no account there. A page that
-            offered only the code would quietly move every operator onto the
-            weaker method, including the admin who adds operators. */}
-        {emailCode && (
-          <>
-            {href && <div className="or-rule">or</div>}
-            <EmailCodeForm
-              url={emailCode.url}
-              anonKey={emailCode.anonKey}
-              callback={emailCode.callback}
-            />
-          </>
-        )}
-
-        {!href && !emailCode && (
-          <div className="banner">
-            {/* Fails closed and says which value is missing, because the
-                person reading this is the one who can set it. */}
-            {source === "google" ? (
-              <>
-                Sign-in is not configured on this deployment. Set{" "}
-                <code>OPERATOR_GOOGLE_CLIENT_ID</code>,{" "}
-                <code>OPERATOR_GOOGLE_CLIENT_SECRET</code> and{" "}
-                <code>OPERATOR_CONSOLE_ORIGIN</code> server-side, and add the
-                callback URL to the OAuth client&apos;s redirect list.
-              </>
-            ) : (
-              <>
-                Sign-in is not configured on this deployment. Set{" "}
-                <code>OPERATOR_SUPABASE_URL</code> and{" "}
-                <code>OPERATOR_CONSOLE_ORIGIN</code> server-side, and add the
-                callback URL to the Supabase redirect allowlist.
-              </>
-            )}
-          </div>
-        )}
-
-        {/* The way back, printed on the page instead of left in a runbook.
-
-            ⚠️ **This is TEXT, and it is deliberately NOT a second door.**
-            `usesSessions()` picks ONE path, and the gate refuses the
-            passphrase while the flag is on (§8 done-when 29). A console that
-            accepted both at once would have two live doors while only one was
-            being reasoned about. So this names the one env line that RETURNS
-            the console to the interim path, and renders no form — a
-            passphrase box here would 400 on submit.
-
-            It shows in the two states that strand a reader: sign-in not
-            configured, and a refused sign-in. */}
-        {/* ⛔ The BACK DOOR, and it renders a real form rather than a note.
-            Everywhere else in this file a passphrase box would 400 on submit,
-            which is why CP-12g printed text instead. With the fallback on,
-            `POST /api/operator/session` accepts a `secret` again, so the form
-            works — and it is the same component the interim path uses. */}
-        {fallback && (
-          <>
-            <div className="or-rule">or</div>
-            <InterimForm />
-            <div className="field-hint">
-              The shared staff passphrase is a BACKUP. One secret admits
-              everybody and names nobody in the audit log. Turn
-              <code> OPERATOR_PASSPHRASE_FALLBACK</code> off once email sign-in
-              is proven.
-            </div>
-          </>
-        )}
-
-        {stranded && !fallback && (
-          <div className="field-hint">
-            Cannot get in? Unset <code>{IDENTITY_FLAG}</code> server-side and
-            restart the console. The staff passphrase works again after that
-            restart.
-          </div>
-        )}
-
-        <div className="field-hint">
-          You also need a row in the operator registry. Being in the directory
-          is not enough, on purpose — ask an admin to add you.
-        </div>
-      </div>
-    </main>
+      {/* An account in the directory is not enough, on purpose. */}
+      <p className={s.note}>Staff only. An admin adds you. Customers use {signInPlace()}.</p>
+    </SignIn>
   );
 }
