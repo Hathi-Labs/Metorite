@@ -619,7 +619,8 @@ newer subcommand asks first if the tree knows it.
 clock (CIV-13). `publish-release` now needs the job green, so `once` has
 `continue-on-error` and a limit of 5 minutes.
 
-**What does not change.** The hours of the windows. `publish-release` and
+**What does not change.** The hours of the windows, in this slice. The owner's
+answer moved each close 2 hours later on the same day (§CIV-21). `publish-release` and
 `deploy` still wait for a runner each, after the clock.
 
 **Fence:** `tests/unit/test_release_gate.py`. It computes the waits from the
@@ -1518,8 +1519,9 @@ supersedes D145 point 5 and the time in D178 point 1.
 - `deploy.yml` has three crons: `30 5 * * *`, `30 13 * * *` and
   `30 21 * * *`.
 - The step `clock` of `release-gate` opens a window for each slot. Each
-  window opens 30 min before its slot: 21:00 to 02:00, 05:00 to 10:00 and
-  13:00 to 18:00 UTC. The windows do not overlap. A late nightly run waits
+  window opens 30 min before its slot: 21:00 to 04:00, 05:00 to 12:00 and
+  13:00 to 20:00 UTC. Each window closed 2 hours sooner until 2026-12-27
+  (D194 point 2, task 6915). The windows do not overlap. A late nightly run waits
   for the next slot. A person's rerun is not held.
 - A slot ships once. The step `once` looks back to the open time of the
   window of the current slot. That is the latest of 05:00, 13:00 and 21:00
@@ -2186,8 +2188,8 @@ The fences are `tests/unit/test_batch_verdict.py`,
   stretch. The new key `batch_main.no_verdict` counts the runs with no verdict.
   A red run with no suite verdict stays in `no_verdict`, because the metrics
   measure the test batches.
-- **The hourly health check.** It looks at the last slot that started 5 hours
-  ago or more. Until task 6921 it was 2.5 hours, and a slot can still ship then. It fails when a commit that was 6 hours old at that slot still
+- **The hourly health check.** It looks at the last slot that started 7 hours
+  ago or more. It was 5 hours until the windows grew by 2 hours (task 6915). The cost: when the next slot ships before the check runs again, the lost slot sends no message. It fails when a commit that was 6 hours old at that slot still
   waits for a release (CIV-21b, task 2219). When `green/main` equals `release`,
   the slots ran. The check then says "main has been red since <sha>. green/main
   holds the release." Otherwise it names the slot that did not ship the commit.
