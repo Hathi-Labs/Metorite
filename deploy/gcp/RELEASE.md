@@ -329,7 +329,8 @@ changes nothing on the box until the next boot, which renders again.
 
 `AROH_SEAT_WAITING` goes with it (task 6956). It renders `SEAT_WAITING_ORGS`, so
 a member with no free seat sees the waiting card. `infra.sh` refuses the landing
-without it. The flip release must hold SGN-7 and its migration 866.
+without it. The flip release must hold SGN-7, its
+migration 866 and both settings in its `render_env.sh` (tasks 6733 and 6956).
 
 ⚠️ The live release BEFORE the flip must know both settings, or neither. Check
 `deploy/gcp/render_env.sh` at the live sha for `aroh-signin-landing` and
@@ -356,7 +357,7 @@ whole conf file and `startup.sh`, not one key.
    `test_infra_always_writes_the_key_and_no_box_has_it_on_yet`.
 2. Write the metadata: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
 3. Release a NEW commit at once, with no restart of the VM before it. If the
-   release is refused, do step 3 of "Off". A release of the live sha stops with
+   release is refused, do steps 3 and 4 of "Off" with the sha that serves. A release of the live sha stops with
    `state=unchanged` before the render, so it does not change the flag. Keep
    the sha of its `AROH-SWITCH from=` line: that folder has the flag off.
 4. Check that this release printed `AROH-CC-KEY ... state=armed`. If not, the
