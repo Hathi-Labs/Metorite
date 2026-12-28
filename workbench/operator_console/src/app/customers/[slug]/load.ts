@@ -127,9 +127,10 @@ export async function loadCustomer(
   const plans = sold.value ?? [];
   const members = got(summary, (b) => {
     // A Console from before the roster answers 200 with no `members`. That is
-    // not "this customer has nobody".
+    // not "this customer has nobody", and an empty list is.
+    const raw = listOf<unknown>((b as { members?: unknown } | null)?.members);
     const rows = readMembers(b);
-    return rows.length > 0 ? rows : null;
+    return raw && (raw.length === 0 || rows.length > 0) ? rows : null;
   });
   const staff = got(staffRes, staffEmails);
   const usage = got(usageRes, (b) => {

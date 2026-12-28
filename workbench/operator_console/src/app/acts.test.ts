@@ -10,9 +10,19 @@ import { createElement as h, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react", async (real) => ({ ...(await real<object>()), ...(await import("@/lib/draw.testkit")).hooks }));
-vi.mock("./ui/modal", () => ({ useModal: (f: () => void) => ((modal.escape = f), { current: null }) }));
+vi.mock("./ui/modal", async () => {
+  const { hooks } = await import("@/lib/draw.testkit");
+  return {
+    useModal: (f: () => void) => {
+      modal.escape = f;
+      // The number stays while the same dialog stays on screen.
+      modal.shown = hooks.useState(() => ++modal.opened)[0] as number;
+      return { current: null };
+    },
+  };
+});
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
-const modal = vi.hoisted(() => ({ escape: () => {} }));
+const modal = vi.hoisted(() => ({ escape: () => {}, opened: 0, shown: 0 }));
 const router = vi.hoisted(() => ({ refresh: vi.fn(), push: vi.fn() }));
 
 import { flat, mount, nameOf, words, type Drawn } from "@/lib/draw.testkit";
@@ -338,8 +348,13 @@ describe("the purge", () => {
   });
   it("🔴 the receipt shows, and neither the X nor Escape drops it", async () => {
     says(PATH, [200, { rows: 12 }]);
+    const before = modal.opened;
     const p = await purge();
     expect(p.text()).toContain('"rows": 12');
+    // 🔴 A dialog of its own. In the old one the focus is on the button, and
+    // the next Enter closed the receipt.
+    expect(modal.shown).toBe(modal.opened);
+    expect(modal.opened).toBe(before + 2);
     await p.press("Close");
     expect(p.text()).toContain("Discard?");
     await p.press("Keep");
@@ -371,8 +386,10 @@ describe("a new key", () => {
   };
   it.each([["of a customer", mint], ["of a new customer", create]] as const)(
     "🔴 %s shows once, and neither the X nor Escape drops it", async (_, make) => {
+      const before = modal.opened;
       const p = await make();
       expect(p.text()).toContain(KEY.token);
+      expect(modal.shown).toBe(before + 2);
       await p.press("Close");
       expect(p.text()).toContain("Discard?");
       await p.press("Keep");

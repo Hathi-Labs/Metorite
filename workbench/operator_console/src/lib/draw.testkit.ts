@@ -10,7 +10,7 @@
 // It is no browser: focus, layout, the key order and the form rules of the
 // browser are not here. `submit` runs the `onSubmit` of a form.
 
-import type { ReactElement, ReactNode } from "react";
+import { Fragment, type ReactElement, type ReactNode } from "react";
 
 type Props = Record<string, unknown>;
 export type Drawn = { type: string; props: Props; kids: (Drawn | string)[] };
@@ -56,10 +56,15 @@ function walk(node: ReactNode, at: string): (Drawn | string)[] {
   if (Array.isArray(node)) return node.flatMap((k, i) => walk(k, `${at}/${(k as ReactElement | null)?.key ?? i}`));
   const el = node as ReactElement<{ children?: ReactNode }>;
   if (typeof el.type === "function") {
-    place = `${at}/${el.type.name}`;
+    place = `${at}/${el.key ?? ""}:${el.type.name}`;
     n = 0;
     const here = place;
-    return walk((el.type as (p: unknown) => ReactNode)(el.props), here);
+    // React sees no difference between one element and a bare fragment whose
+    // first child it is. So a component can keep its state across the two.
+    let out = (el.type as (p: unknown) => ReactNode)(el.props);
+    const bare = out as ReactElement<{ children?: ReactNode }> | null;
+    if (bare && typeof bare === "object" && bare.type === Fragment && bare.key === null) out = bare.props.children;
+    return walk(Array.isArray(out) ? out : [out], here);
   }
   const kids = walk(el.props.children, `${at}/${String(el.type)}`);
   return typeof el.type === "string" ? [{ type: el.type, props: el.props as Props, kids }] : kids;

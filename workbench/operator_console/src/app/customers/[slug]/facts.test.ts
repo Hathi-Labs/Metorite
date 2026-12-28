@@ -153,6 +153,14 @@ describe("the facts", () => {
     expect(mail.kids.map((k) => (typeof k === "string" ? k : `<${k.type}>`)).join("")).toBe("ana<wbr>.rao@<wbr>kite<wbr>.example");
     expect(flat([mail]).filter((d) => d.type === "wbr")).toHaveLength(3);
   });
+  it("🔴 an empty roster is an answer, so our acts show. A missing one is not", async () => {
+    answers["/billing/summary"] = { seats: ORG.seats, members: [] };
+    expect(card(await part(Overview), "Activity")).not.toContain("Not known");
+    for (const members of [undefined, [{ email: 7 }]]) {
+      answers["/billing/summary"] = { seats: ORG.seats, members };
+      expect(card(await part(Overview), "Activity")).toContain("Not known");
+    }
+  });
   it("🔴 paid seats with an empty roster have no person", async () => {
     answers["/billing/summary"] = { seats: ORG.seats, members: [] };
     expect((await part(People, "people")).text()).toContain("2 seats have no person");
