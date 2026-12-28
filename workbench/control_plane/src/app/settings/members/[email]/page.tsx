@@ -57,7 +57,8 @@ export default function MemberAccessPage() {
   /** What a permanent delete removed and kept. The person has no page after it. */
   const [deleted, setDeleted] = useState("");
 
-  const load = useCallback(async () => {
+  /** `keepEdits`: the access choices that nobody saved stay on the screen. */
+  const load = useCallback(async (keepEdits = false) => {
     try {
       // Fetch first: no synchronous setState inside the mount effect.
       const [a, r] = await Promise.all([
@@ -73,12 +74,14 @@ export default function MemberAccessPage() {
       }
       const payload: MemberAccess = await a.json();
       setData(payload);
-      setOverrides(
-        Object.fromEntries(payload.overrides.map((o) => [o.permission, o.effect]))
-      );
-      setReasons(
-        Object.fromEntries(payload.overrides.map((o) => [o.permission, o.reason]))
-      );
+      if (!keepEdits) {
+        setOverrides(
+          Object.fromEntries(payload.overrides.map((o) => [o.permission, o.effect]))
+        );
+        setReasons(
+          Object.fromEntries(payload.overrides.map((o) => [o.permission, o.reason]))
+        );
+      }
       if (r.ok) setRoles(await r.json());
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load access.");
@@ -419,7 +422,8 @@ export default function MemberAccessPage() {
             setError(message);
           }}
           onChanged={async () => {
-            await load();
+            // A suspend, or a refusal, must not drop choices that wait for Save.
+            await load(dirty);
             await refreshMyAccess();
           }}
           onDeleted={setDeleted}

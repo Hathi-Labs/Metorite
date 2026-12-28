@@ -264,6 +264,8 @@ export default function MemberDangerZone({
         open={asking === "suspend"}
         {...suspendCopy(member)}
         icon="UserMinus"
+        // Enter twice on the act must not suspend.
+        defaultFocus="cancel"
         onCancel={close}
         onConfirm={() => {
           close();
