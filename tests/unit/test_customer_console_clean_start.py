@@ -126,7 +126,10 @@ def make(db):
             c.execute(text("DELETE FROM organization WHERE id = CAST(:o AS uuid)"), {"o": org})
 
 
-def use(db, org, credits: str, *, ago: timedelta = timedelta(0), cost: str = "0.5") -> str:
+def use(
+    db, org, credits: str, *, ago: timedelta = timedelta(0), cost: str = "0.5",
+    who: str = "a@example.test",
+) -> str:
     """One served AI call, and its charge, ``ago`` in the past."""
     from customer_console import store
     from sqlalchemy import text
@@ -135,7 +138,7 @@ def use(db, org, credits: str, *, ago: timedelta = timedelta(0), cost: str = "0.
     with db.begin() as c:
         store.record_usage(
             c, org_id=org["id"], request_id=ref, billed_credits=D(credits),
-            user_email="a@example.test", agent="chat", module_slug="chat",
+            user_email=who, agent="chat", module_slug="chat",
             provider_cost_usd=D(cost), member_proven=True,
         )
         for table, key in (("usage_event", "request_id"), ("credit_ledger", "ref")):
@@ -262,6 +265,39 @@ class TestTheAct:
         assert (r["free_credits"], r["paid_credits"], r["unpriced_paid_credits"]) == (40, 0, 0)
         agree(books(db, org))
         assert books(db, org)["balance"] == D(4960)
+
+    def test_the_money_row_is_an_adjustment_and_never_a_payment(self, db, client, make):
+        from sqlalchemy import text
+
+        org = make("active", provider="manual", period=True)
+        with db.begin() as c:
+            c.execute(
+                text(
+                    "UPDATE org_subscription SET provider_subscription_id = 'sub_1' "
+                    "WHERE organization_id = CAST(:o AS uuid)"
+                ),
+                {"o": org["id"]},
+            )
+        run(client, org)
+        with db.begin() as c:
+            row = c.execute(
+                text(
+                    "SELECT g.reason, g.delta, l.source, l.price_paid_inr FROM credit_ledger g "
+                    "JOIN credit_lot l ON l.id = g.lot_id "
+                    "WHERE g.organization_id = CAST(:o AS uuid)"
+                ),
+                {"o": org["id"]},
+            ).one()
+            sub = c.execute(
+                text(
+                    "SELECT provider, provider_customer_id, provider_subscription_id, "
+                    "current_period_start, current_period_end FROM org_subscription "
+                    "WHERE organization_id = CAST(:o AS uuid)"
+                ),
+                {"o": org["id"]},
+            ).one()
+        assert tuple(row) == ("adjustment", D(5000), "grant", None)
+        assert tuple(sub) == (None,) * 5
 
     def test_an_open_hold_does_not_grow_the_balance(self, db, client, make):
         from customer_console import store
@@ -502,6 +538,18 @@ class TestTheRun:
         assert (r.status_code, r.json()["detail"]) == (404, "clean_start_off")
         assert org_row(client, org)["status"] == "active"
 
+    def test_the_list_tells_the_page_that_the_act_is_served(self, client, monkeypatch):
+        """The page opens by this field alone. It once stayed false for ever."""
+        assert client.get("/orgs", headers=AUTH).json()["clean_start"] is True
+        monkeypatch.delenv("OPERATOR_CLEAN_START")
+        assert client.get("/orgs", headers=AUTH).json()["clean_start"] is False
+
+    def test_only_an_elevated_admin_may_send_it(self):
+        from customer_console.operator_roles import ADMIN, MATRIX
+
+        rule = MATRIX[("POST", "/orgs/clean-start")]
+        assert (rule.min_role, rule.elevated) == (ADMIN, True)
+
     def test_the_lifecycle_door_still_refuses_active_to_trial(self, client, make):
         org = make("active")
         r = client.post(
@@ -544,7 +592,7 @@ class TestTheStartDate:
         org = make("active", lots=[("manual", "900")])
         use(db, org, "100", ago=timedelta(days=4), cost="2")
         run(client, org)
-        use(db, org, "7", cost="1")
+        use(db, org, "7", cost="1", who="b@example.test")
         return org
 
     def test_the_fleet_read(self, client, started):
@@ -557,8 +605,49 @@ class TestTheStartDate:
         assert (D(new["costUsd"]), D(old["costUsd"])) == (1, 3)
         assert (D(new["unpricedPaidCredits"]), D(old["unpricedPaidCredits"])) == (0, 100)
         assert D(new["freeCredits"]) == 7
-        # The burn drives an alert, so it reads everything.
+        # The burn and "last seen" drive alerts, so they read everything.
         assert D(new["creditsLast7Days"]) == D(old["creditsLast7Days"]) == 107
+
+    def test_a_customer_that_used_ai_this_week_is_not_silent_after_the_act(
+        self, db, client, make
+    ):
+        org = make("active", lots=[("grant", "900")])
+        use(db, org, "100", ago=timedelta(days=2))
+
+        def row(q=""):
+            r = client.get(f"/admin/usage/orgs?days=30{q}", headers=AUTH).json()["rows"]
+            return next(x for x in r if x["slug"] == org["slug"])
+
+        was = row()
+        run(client, org)
+        now = row()
+        assert was["lastSeen"] and now["lastSeen"] == was["lastSeen"]
+        assert (was["silent"], now["silent"]) == (False, False)
+        assert (now["calls"], D(now["credits"]), D(now["costUsd"])) == (0, 0, 0)
+
+    def test_the_unbilled_total_counts_from_the_start(self, db, client, make):
+        from customer_console import store
+        from sqlalchemy import text
+
+        org = make("active", lots=[("grant", "900")])
+        ref = use(db, org, "0", ago=timedelta(days=2))
+        with db.begin() as c:
+            c.execute(
+                text(
+                    "UPDATE usage_event SET metering_fault = 'usage_unreadable' "
+                    "WHERE request_id = :r"
+                ),
+                {"r": ref},
+            )
+        total = lambda older: self._unbilled(db, store, older)  # noqa: E731
+        was = total(False)
+        run(client, org)
+        assert (total(False), total(True)) == (was - 1, was)
+
+    @staticmethod
+    def _unbilled(db, store, older):
+        with db.begin() as c:
+            return store.unbilled_fleet_total(c, days=30, older=older)["calls"]
 
     def test_the_daily_and_the_breakdown_reads(self, client, started):
         def daily(q=""):
@@ -589,6 +678,9 @@ class TestTheStartDate:
 
         new, old = people(), people("&older=true")
         assert new["countsFrom"] == today().isoformat() and old["countsFrom"] is None
+        # One person before the start, and another one after it.
+        assert (new["people7"], new["people30"]) == (1, 1)
+        assert (old["people7"], old["people30"]) == (2, 2)
         # A day before the start is absent, and never 0.
         assert [d["day"] for d in new["days"]] == [today().isoformat()]
         assert len(old["days"]) == 30

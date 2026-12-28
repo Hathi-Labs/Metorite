@@ -8008,7 +8008,7 @@ def list_organizations(_: Operator) -> OrgListView:
             )
         )
 
-    return OrgListView(organizations=organizations)
+    return OrgListView(organizations=organizations, clean_start=_clean_start_on())
 
 
 _TERM_ROW = text(

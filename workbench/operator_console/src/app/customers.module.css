@@ -73,9 +73,9 @@
 .result { margin: 16px 0; }
 
 /* Clean start (OPC-8). */
-.start { margin-left: auto; color: var(--muted); }
+.adds { display: inline-flex; align-items: center; gap: 16px; margin-left: auto; }
+.start { color: var(--muted); }
 .start:hover { color: var(--text); }
-.start + * { margin-left: 0; }
 .startForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
 .startTicks { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px; }
 .startTicks label, .startAll { display: inline-flex; align-items: center; gap: 8px; }

@@ -64,14 +64,13 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
             drawsSince={view?.drawsSince ?? null}
             windowDays={fleet.windowDays}
             add={
-              <>
+              <span key="add" className={s.adds}>
                 {(list.body as OrgList).clean_start && <a className={s.start} href="/clean-start">Clean start</a>}
                 <NewCustomer
-                  key="add"
                   defaultDeploymentLabel={defaultDeploymentLabel()}
                   bothPlanes={provisionBothPlanes()}
                 />
-              </>
+              </span>
             }
           />
         </>

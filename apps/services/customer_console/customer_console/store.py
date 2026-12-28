@@ -2670,22 +2670,22 @@ def usage_by_org(
                    -- `MAX(u.created_at)`, which makes a customer at a wall
                    -- read as SILENT to A3.
                    COUNT(u.id) FILTER
-                       (WHERE u.refusal_reason IS NULL)  AS calls,
-                   COALESCE(SUM(u.billed_credits), 0)    AS credits,
+                       (WHERE k.kept AND u.refusal_reason IS NULL)  AS calls,
+                   COALESCE(SUM(u.billed_credits) FILTER (WHERE k.kept), 0) AS credits,
                    -- The COSTED slice: SUM skips NULL cost rows, so a ratio
                    -- of all-calls credits over some-calls cost overstates
                    -- the margin. These two keep the numerator honest.
                    COUNT(u.id) FILTER
-                       (WHERE u.provider_cost_usd IS NOT NULL)
+                       (WHERE k.kept AND u.provider_cost_usd IS NOT NULL)
                                                          AS costed_calls,
                    COALESCE(SUM(u.billed_credits) FILTER
-                       (WHERE u.provider_cost_usd IS NOT NULL), 0)
+                       (WHERE k.kept AND u.provider_cost_usd IS NOT NULL), 0)
                                                          AS costed_credits,
                    -- The same FILTER, for the same reason: a member who only
                    -- hit a wall this month made no call, and counting them
                    -- here would report activity nobody had.
                    COUNT(DISTINCT u.user_email) FILTER
-                       (WHERE u.refusal_reason IS NULL) AS members,
+                       (WHERE k.kept AND u.refusal_reason IS NULL) AS members,
                    -- 🔴 **A5's whole point, on the operator's page.** Without
                    -- this the refusal column is written and read by nobody:
                    -- a walled customer loses `silent` (their `last_seen`
@@ -2693,7 +2693,7 @@ def usage_by_org(
                    -- to find than silence did. The inverted FILTER, over the
                    -- same window, so `calls` and `refusals` are comparable.
                    COUNT(u.id) FILTER
-                       (WHERE u.refusal_reason IS NOT NULL) AS refusals,
+                       (WHERE k.kept AND u.refusal_reason IS NOT NULL) AS refusals,
                    -- 🔴 **Calls this customer RECEIVED and we did not bill**
                    -- (migrations 023 and 025). The meter failed, so we chose
                    -- to absorb the cost rather than send a number we could
@@ -2708,9 +2708,9 @@ def usage_by_org(
                    -- ⚠️ `client_left` is counted apart (migration 046). A NULL
                    -- fault gives NULL here, so a metered call is never in it.
                    COUNT(u.id) FILTER
-                       (WHERE u.metering_fault <> :client_left) AS unbilled_calls,
+                       (WHERE k.kept AND u.metering_fault <> :client_left) AS unbilled_calls,
                    COUNT(u.id) FILTER
-                       (WHERE u.metering_fault = :client_left)
+                       (WHERE k.kept AND u.metering_fault = :client_left)
                                                          AS client_left_calls,
                    -- The tokens those calls consumed, so the size of the leak
                    -- is legible rather than just its count. ⚠️ Zero on an
@@ -2719,19 +2719,23 @@ def usage_by_org(
                    -- itself the signal that the shape, not the arithmetic, is
                    -- what broke.
                    COALESCE(SUM(u.prompt_tokens + u.completion_tokens) FILTER
-                       (WHERE u.metering_fault <> :client_left), 0)
+                       (WHERE k.kept AND u.metering_fault <> :client_left), 0)
                                                          AS unbilled_tokens,
-                   COALESCE(SUM(u.provider_cost_usd), 0) AS cost_usd,
+                   COALESCE(SUM(u.provider_cost_usd) FILTER (WHERE k.kept), 0) AS cost_usd,
                    -- ⚠️ `last_seen` takes NO filter, on purpose. A refusal
                    -- MUST move it — a customer at a wall is a customer who is
                    -- trying, and hiding that makes them read as silent.
+                   -- The start date does not cut it either: a clean start made
+                   -- each customer read as silent until their next call.
                    MAX(u.created_at)                     AS last_seen
             FROM organization o
             LEFT JOIN usage_event u
                    ON u.organization_id = o.id
                   AND u.created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
               AND u.created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
-              AND {_since_start("u")}
+            -- Kept by the start date (migration 052). It is in each FILTER and not
+            -- in the join, because `last_seen` must see the older rows too.
+            CROSS JOIN LATERAL (SELECT {_since_start("u")} AS kept) k
             -- 🔴 **A WHERE on `o`, and it does NOT undo the LEFT JOIN.** The
             -- rule this file repeats is about the RIGHT-hand table: a WHERE on
             -- `u` drops the rows the join exists to keep. `o.slug` is the LEFT
