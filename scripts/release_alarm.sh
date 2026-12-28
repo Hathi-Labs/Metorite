@@ -4,7 +4,11 @@
 #   release_alarm.sh <alarm file> <clean: true|other>
 #
 # The job `delivery` of .github/workflows/vps-health.yml finds the fault and
-# writes one line for each: <key> TAB <text>. This script keeps ONE open issue
+# writes one line for each: <key> TAB <text>. A third field `past` marks a lost
+# slot of before, which a later slot can have repaired. This script sends that
+# line one time, and it reads the closed issues too, so a slot that an old issue
+# named stays silent. A `past` line that is new opens an issue, and the next
+# clean run closes it (task 6943). This script keeps ONE open issue
 # with the label `release-stuck`. A red run alone reached nobody: from
 # 2026-12-25 to 12-27 the job named each lost slot, and no person saw it.
 #
@@ -34,10 +38,35 @@ at="$(date -u '+%Y-%m-%d %H:%M') UTC"
 open="$(gh issue list --repo "$repo" --label "$label" --state open --limit 1 \
   --json number --jq '.[0].number // empty')"
 
-if [ ! -s "$file" ]; then
+# The repository is public, so only the marks of this job count.
+texts='.body, (.comments[] | select(.author.login == "github-actions") | .body)'
+
+# Drop each `past` line that an issue already told, open or closed.
+lines="$(mktemp)"
+body="$(mktemp)"
+trap 'rm -f "$lines" "$body"' EXIT
+now_faults=0
+if [ -s "$file" ]; then
+  before=""
+  if grep -q $'\tpast$' "$file"; then
+    before="$(gh issue list --repo "$repo" --label "$label" --state all --limit 20 \
+      --json body,comments --jq ".[] | ${texts}")"
+  fi
+  while IFS=$'\t' read -r key text past; do
+    [ -n "$key" ] || continue
+    if [ "$past" = "past" ]; then
+      if grep -qF -- "<!-- release-alarm: ${key} -->" <<< "$before"; then continue; fi
+    else
+      now_faults=1
+    fi
+    printf '%s\t%s\n' "$key" "$text" >> "$lines"
+  done < "$file"
+fi
+
+if [ ! -s "$lines" ]; then
   if [ "$clean" = "true" ] && [ -n "$open" ]; then
     gh issue close "$open" --repo "$repo" \
-      --comment "Production serves \`release\` again, and no release slot left an old commit behind (${at}). Closing."
+      --comment "Production serves \`release\` again, and no old commit waits for a release (${at}). Closing."
   else
     echo "No alarm. Open issue: ${open:-none}. Clean: ${clean:-not proven}."
   fi
@@ -53,18 +82,18 @@ assign() {
   fi
 }
 
-# The repository is public, so only the marks of this job count.
 told=""
 if [ -n "$open" ]; then
-  told="$(gh issue view "$open" --repo "$repo" --json body,comments \
-    --jq '.body, (.comments[] | select(.author.login == "github-actions") | .body)')"
+  told="$(gh issue view "$open" --repo "$repo" --json body,comments --jq "$texts")"
 fi
 
-body="$(mktemp)"
-trap 'rm -f "$body"' EXIT
 new=0
 {
-  echo "**A release did not reach production.** Merged work waits, and members still use the old version."
+  if [ "$now_faults" = 1 ]; then
+    echo "**A release did not reach production.** Merged work waits, and members still use the old version."
+  else
+    echo "**An earlier release slot did not ship what was ready.** The line below says when \`release\` moved next. This issue closes by itself when production is up to date."
+  fi
   echo
   while IFS=$'\t' read -r key text; do
     [ -n "$key" ] || continue
@@ -72,7 +101,7 @@ new=0
     if ! grep -qF -- "$mark" <<< "$told"; then new=1; fi
     echo "- ${text}"
     echo "$mark"
-  done < "$file"
+  done < "$lines"
   echo
   echo "**Where to look**"
   echo "- \`gh run list --workflow deploy.yml --event workflow_dispatch\` shows the run of each slot. No run at the slot means that its timer did not start it."
