@@ -156,17 +156,19 @@ export async function POST(request: Request): Promise<Response> {
     // 4 — the registry plane.
     let registry;
     try {
-      registry = await removeRegistryMember(
-        {
-          org_slug: slug,
-          member_email: email,
-          // A Console from before this field answers 422 to it. So only the
-          // delete sends it, and the Console reads none as a remove.
-          ...(mode === "purge" ? { mode } : {}),
-          ...(newOwner ? { new_owner_email: newOwner } : {}),
-        },
-        d,
-      );
+      const who = {
+        org_slug: slug,
+        member_email: email,
+        ...(newOwner ? { new_owner_email: newOwner } : {}),
+      };
+      // The Console reads no `mode` as a remove, so only the delete sends one.
+      registry = await removeRegistryMember(mode === "purge" ? { ...who, mode } : who, d);
+      // ⚠️ A Console from before `mode` refuses the body with a 422, before it
+      // reads or writes a row. The tenant half is done by now, so finish the
+      // act without the word. The record there then does not say "delete".
+      if (registry.status === 422 && mode === "purge") {
+        registry = await removeRegistryMember(who, d);
+      }
     } catch (e) {
       if (e instanceof ConsoleUnconfigured) throw e;
       const f = registryFailure(email, null, null, slug);

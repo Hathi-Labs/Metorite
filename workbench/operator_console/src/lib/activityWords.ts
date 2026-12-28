@@ -100,6 +100,10 @@ export function actionWords(code: string, detail?: unknown): string {
   // One code for four acts. A person looks for "Suspended", so say that.
   const to = code === "org.lifecycle" ? (detail as { to?: unknown } | null | undefined)?.to : null;
   if (typeof to === "string" && Object.hasOwn(LIFECYCLE_WORDS, to)) return LIFECYCLE_WORDS[to];
+  // A second create of a customer who is there. It made nobody.
+  if (code === "org.provision" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
+    return "Sent a customer's create again, and nothing changed";
+  }
   return ACTION_WORDS[code] ?? code;
 }
 
