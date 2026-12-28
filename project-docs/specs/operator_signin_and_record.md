@@ -716,7 +716,8 @@ own rows (§4.2).
 
 Part A holds 33, 36, 38, 41d and 41e, and the Console half of 32, 34, 35, 37,
 39, 41 and 41f. Its fence is `tests/unit/test_operator_ticket.py`. Part B holds
-31, 40, 41b and the gateway half of 41a. Part C holds 41c and the rest.
+31, 40, 41b and the gateway half of 41a, in
+`tests/unit/test_operator_door_ticket.py`. Part C holds 41c and the rest.
 
 **OPC-ID-7**
 

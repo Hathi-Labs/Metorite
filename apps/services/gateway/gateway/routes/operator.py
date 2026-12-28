@@ -44,6 +44,11 @@
    bootstrap sweep uses the same function. The name and the owner come from
    the Console and never from the caller. The act is OPT-IN too.
 
+**The ticket (OPC-ID-6, task 6975, dark).** The two tokens name nobody. With
+``GATEWAY_OPERATOR_TICKET`` on, each of the seven writes also needs a ticket in
+``X-Operator-Ticket``, which the Console made for one named person and one act.
+The two reads and the two checks need none.
+
 The operator console's BFF is the ONLY intended caller. It holds
 ``GATEWAY_OPERATOR_TOKEN`` server-side (the ``CUSTOMER_CONSOLE_OPERATOR_TOKEN``
 idiom applied to the gateway). For the org purge it sequences the Console's
@@ -90,6 +95,7 @@ import os
 import re
 import secrets
 import uuid
+from dataclasses import dataclass
 from functools import partial
 from typing import Annotated, Any
 
@@ -101,8 +107,10 @@ from acb_auth.access import (
 )
 from acb_auth.console_resolve import (
     ConsoleProvisionUnavailable,
+    ConsoleTicketUnavailable,
     create_placed_org,
     placed_org,
+    redeem_ticket_on_console,
 )
 from acb_auth.org_aliases import console_org_aliases
 from acb_common import get_logger
@@ -333,6 +341,86 @@ async def plan_org_teardown(db: Any, org_id: str) -> list[TeardownPlan]:
     return plans
 
 
+#: The ticket of an act (OPC-ID-6, ``operator_signin_and_record.md`` §4.3).
+TicketHeader = Annotated[str | None, Header(alias="X-Operator-Ticket")]
+
+
+@dataclass(frozen=True)
+class _Ticket:
+    """What the Console said about a ticket that it accepted."""
+
+    #: The id of the ticket at the Console. It opens nothing.
+    record: str
+    #: The person, or ``breakglass``. For our own logs. The company never reads it.
+    actor: str
+
+
+def _ticket_mode() -> str:
+    """``GATEWAY_OPERATOR_TICKET``, read for each request: off, report or require.
+
+    A word that is none of the three is a 503. It must not read as ``off``: the
+    person who set it believes that the door is closed.
+    """
+    mode = os.environ.get("GATEWAY_OPERATOR_TICKET", "").strip().lower() or "off"
+    if mode not in ("off", "report", "require"):
+        raise HTTPException(
+            status_code=503, detail="GATEWAY_OPERATOR_TICKET holds an unknown value")
+    return mode
+
+
+async def _redeem(
+    presented: str | None, act: str, slug: str, target: str, value: str
+) -> tuple[_Ticket | None, int, str]:
+    """``(ticket, status, reason)``. With no ticket, the status is the refusal of
+    ``require``: 403 for a bad ticket, and 503 when this box could not ask."""
+    if not (presented or "").strip():
+        return None, 403, "ticket_missing"
+    try:
+        status, body = await redeem_ticket_on_console(
+            ticket=str(presented).strip(), org_slug=slug.strip(), act=act,
+            target=target, value=value)
+    except ConsoleTicketUnavailable:
+        return None, 503, "ticket_no_answer"
+    if status == 200 and body.get("record") and body.get("actor"):
+        return _Ticket(str(body["record"]), str(body["actor"])), 200, ""
+    detail = body.get("detail")
+    if status == 403 and isinstance(detail, dict) and detail.get("reason"):
+        return None, 403, str(detail["reason"])
+    if status == 403:
+        # The key of this box lacks `door_redeem`. No new ticket can repair that.
+        return None, 503, "ticket_no_capability"
+    if status == 422:
+        return None, 403, "ticket_not_valid"
+    return None, 503, "ticket_no_answer"
+
+
+async def _take_ticket(
+    presented: str | None, act: str, slug: str, *, target: str = "", value: str = ""
+) -> _Ticket | None:
+    """Use the ticket of a WRITE, before the write. ``None`` means no ticket.
+
+    ``off`` asks nothing and logs nothing. ``report`` logs each act that has no
+    good ticket, with its reason, and lets it go on. ``require`` refuses it.
+    Fence: ``tests/unit/test_operator_door_ticket.py``.
+    """
+    mode = _ticket_mode()
+    if mode == "off":
+        return None
+    ticket, status, reason = await _redeem(presented, act, slug, target, value)
+    if ticket is not None:
+        _log.info("operator_ticket_used", act=act, slug=slug, record=ticket.record)
+        return ticket
+    _log.warning("operator_ticket_refused", act=act, slug=slug, reason=reason, mode=mode)
+    if mode == "require":
+        raise HTTPException(status_code=status, detail={"reason": reason})
+    return None
+
+
+def _record_of(ticket: _Ticket | None) -> dict[str, str]:
+    """The id for the audit entry of the company. It names no person of ours."""
+    return {} if ticket is None else {"operator_record": ticket.record}
+
+
 @router.delete("/organizations/{slug}")
 async def purge_organization(
     slug: str,
@@ -340,6 +428,7 @@ async def purge_organization(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Destroy every tenant-plane row the organization owns.
 
@@ -372,6 +461,7 @@ async def purge_organization(
             status_code=400,
             detail="confirm must equal the organization slug, verbatim",
         )
+    await _take_ticket(x_operator_ticket, "purge", slug)
 
     from acb_auth.offboard import purge_tenant_organization
 
@@ -418,6 +508,7 @@ async def rename_organization(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Set one organization's display name (CP-8, owner request, 2026-10-27).
 
@@ -441,6 +532,8 @@ async def rename_organization(
     """
     _require_operator_token(x_operator_token, "rename")
     name = clean_display_name(body.name)
+    # The ticket binds the name as the operator sent it, before the clean-up.
+    ticket = await _take_ticket(x_operator_ticket, "rename", slug, value=body.name)
 
     from acb_auth.offboard import organization_id_for_slug
 
@@ -458,7 +551,8 @@ async def rename_organization(
     _log.info("operator_org_renamed", slug=row["slug"], organization_id=org_id)
     # Task 2221: the door binds no tenant, so it names the org it wrote.
     record_admin_change(_OPERATOR_ACTOR, "org.renamed", f"org:{row['slug']}",
-                        organization_id=org_id, display_name=name, via="operator")
+                        organization_id=org_id, display_name=name, via="operator",
+                        **_record_of(ticket))
     return {"slug": row["slug"], "organization_id": row["id"],
             "display_name": row["display_name"]}
 
@@ -539,6 +633,7 @@ async def close_public_form(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Take ONE form off the public host for good (task 5900).
 
@@ -556,7 +651,10 @@ async def close_public_form(
     reason = forms.clean_reason(body.reason)
     if reason is None:
         raise HTTPException(status_code=422, detail="Say why, in a few words. The company reads it.")
-    staff = " ".join(body.staff.split())
+    ticket = await _take_ticket(
+        x_operator_ticket, "form_close", slug, target=str(form_id), value=body.reason)
+    # With a ticket, the name comes from the Console and never from the request.
+    staff = ticket.actor if ticket else " ".join(body.staff.split())
     org_id = await _form_org(slug)
     # The Change history reads the bound tenant, and this door binds none.
     bound = bind_tenant(org_id)
@@ -571,7 +669,8 @@ async def close_public_form(
         _log.warning("operator_form_closed", slug=slug, organization_id=org_id,
                      form_id=str(form_id), reason=reason, staff=staff)
         record_admin_change(_OPERATOR_ACTOR, "crm.form_taken_down", f"form:{form_id}",
-                            organization_id=org_id, reason=reason, staff=staff, via="operator")
+                            organization_id=org_id, reason=reason, staff=staff, via="operator",
+                            **_record_of(ticket))
     return {"slug": slug.strip(), "organization_id": org_id, **done}
 
 
@@ -627,6 +726,7 @@ async def add_organization_member(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Make one person an ACTIVE member of one organization (task 6348).
 
@@ -668,6 +768,8 @@ async def add_organization_member(
     email = (body.email or "").strip().lower()
     if "@" not in email:
         raise HTTPException(status_code=400, detail="A valid email is required.")
+    ticket = await _take_ticket(
+        x_operator_ticket, "member_add", slug, target=email, value=body.display_name)
 
     # Task 6417: a Console slug that this deployment aliases to a tenant org
     # finds that org. With no alias, the exact slug lookup, as before.
@@ -722,7 +824,8 @@ async def add_organization_member(
                  status=member["status"], created=existing is None)
     record_admin_change(_OPERATOR_ACTOR, "org.member_added", f"user:{member['email']}",
                         organization_id=org_id, roles=roles,
-                        status=member["status"], via="operator")
+                        status=member["status"], via="operator",
+                        **_record_of(ticket))
     return {"email": member["email"], "created": existing is None,
             "status": member["status"], "roles": roles}
 
@@ -736,6 +839,7 @@ async def remove_organization_member(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Remove or purge one member of one organization (owner request, 2026-10-15).
 
@@ -779,6 +883,8 @@ async def remove_organization_member(
             status_code=400,
             detail=f"mode must be one of {list(_MEMBER_MODES)}",
         )
+    ticket = await _take_ticket(
+        x_operator_ticket, "member_remove", slug, target=email, value=mode)
 
     # Whitespace-trim ONLY, never case-fold: the org purge's rule, and its
     # reason (a mixed-case slug must not read as absent). Task 6417: a Console
@@ -811,7 +917,8 @@ async def remove_organization_member(
         record_admin_change(_OPERATOR_ACTOR, "org.member_removed",
                             f"user:{member['email']}", organization_id=org_id,
                             tree="sealed",
-                            tree_projects=tree_projects, via="operator")
+                            tree_projects=tree_projects, via="operator",
+                            **_record_of(ticket))
         return {"status": "removed", "email": member["email"],
                 "tree_projects": tree_projects}
 
@@ -852,6 +959,7 @@ async def make_organization_owner(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Add the ``owner`` role to one member of one organization (task 6438).
 
@@ -893,6 +1001,9 @@ async def make_organization_owner(
     addr = (email or "").strip().lower()
     if "@" not in addr:
         raise HTTPException(status_code=400, detail="A valid email is required.")
+    # The check writes nothing, so it needs no ticket.
+    ticket = None if check else await _take_ticket(
+        x_operator_ticket, "member_make_owner", slug, target=addr)
 
     org_id = await _member_door_org_id(slug)
     if org_id is None:
@@ -937,7 +1048,8 @@ async def make_organization_owner(
                  roles=roles)
     record_admin_change(_OPERATOR_ACTOR, "org.member_made_owner",
                         f"user:{member['email']}", organization_id=org_id,
-                        roles=roles, previous_roles=before, via="operator")
+                        roles=roles, previous_roles=before, via="operator",
+                        **_record_of(ticket))
     return {"email": member["email"], "changed": True,
             "status": member["status"], "roles": roles}
 
@@ -1087,6 +1199,7 @@ async def provision_company(
     x_operator_token: Annotated[
         str | None, Header(alias="X-Operator-Token")
     ] = None,
+    x_operator_ticket: TicketHeader = None,
 ) -> dict[str, Any]:
     """Make the company of ONE Console org on this deployment (SGN-8, task 6621).
 
@@ -1139,6 +1252,8 @@ async def provision_company(
             "This short ID already points to a company in the app by an alias. "
             "Nothing was changed in the app.",
         )
+    ticket = None if check else await _take_ticket(
+        x_operator_ticket, "organization_provision", slug)
     try:
         org = await placed_org(slug)
         if body is not None:
@@ -1161,5 +1276,6 @@ async def provision_company(
     if created:
         _log.warning("operator_org_provisioned", slug=slug, organization_id=org_id)
         record_admin_change(_OPERATOR_ACTOR, "org.provisioned", f"org:{slug}",
-                            organization_id=org_id, owner=owner, via="operator")
+                            organization_id=org_id, owner=owner, via="operator",
+                            **_record_of(ticket))
     return {"slug": slug, "organization_id": org_id, "created": created}
