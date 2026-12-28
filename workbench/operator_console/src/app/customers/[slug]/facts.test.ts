@@ -101,6 +101,26 @@ describe("a read that fails", () => {
   });
 });
 
+describe("the danger zone", () => {
+  const AS = (role: string) => ({ method: "session", actor: "asha@staff.example", role });
+  it("🔴 follows the role that the Console gives, on the page and in a person", async () => {
+    for (const [role, zone] of [["viewer", false], ["admin", true]] as const) {
+      answers["/operators/session"] = AS(role);
+      expect((await part("AccountDanger")).has("Suspend"), role).toBe(zone);
+      const p = await part(People, "people");
+      await p.press("ana.rao@kite.example");
+      expect(p.has("Remove, ana.rao@kite.example"), role).toBe(zone);
+    }
+  });
+  it.each([["refused", 500], ["not readable", "<html>"], ["another shape", {}]])(
+    "🔴 a role read that is %s hides the acts and says so, and the page stands", async (_, body) => {
+      answers["/operators/session"] = body;
+      expect((await part("AccountDanger")).has("Suspend")).toBe(false);
+      expect((await part(Notice)).text()).toContain("Your role is not known.");
+      expect((await part(Overview)).text()).toContain("Money");
+    });
+});
+
 describe("the activity of our staff", () => {
   it("🔴 never holds an act of the customer's own admin", async () => {
     const text = card(await part(Overview), "Activity");
