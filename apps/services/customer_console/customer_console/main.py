@@ -16041,13 +16041,16 @@ class OpCallRow(BaseModel):
     """One call. 🔴 It holds no person and no text of the customer."""
 
     id: str
-    at: datetime
+    #: The hour of the call, and not its exact time. `usage_calls_page` says why.
+    hour: datetime
     tier: str | None
     #: The vendor model that served the call, as the tier held it at that time.
     model: str | None
     task: str | None
-    #: 1 is the first model of the tier, and 2 is its first backup. NULL: not known.
+    #: The place of the model in the tier. 1 is the first. NULL: not known.
     rank: int | None
+    #: An earlier model of the tier failed, and this one served.
+    backup: bool
     module: str | None
     credits: str
     #: NULL: no cost is on record. That is not a free call.
@@ -16080,7 +16083,7 @@ def admin_usage_calls(
     end: Annotated[date | None, Query(alias="to")] = None,
     tier: str | None = None,
     model: str | None = None,
-    cursor: str | None = None,
+    cursor: uuid.UUID | None = None,
     limit: int | None = None,
 ) -> OrgCallsView:
     """Which tier and which vendor model served each call of one customer.
@@ -16090,18 +16093,16 @@ def admin_usage_calls(
 
     ⚠️ The filters narrow the list and not the totals. The page puts the two
     side by side, and a total that follows a filter would read as the period's.
+
+    ``cursor`` is the id of the last call of the page before.
     """
     days, lo, hi = _usage_window(days, start, end)
     size = operator_activity.clamp_limit(limit)
-    try:
-        mark = operator_activity.decode_cursor(cursor)
-    except operator_activity.CursorInvalid as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     window = {"days": days, "start": lo, "end": hi}
     with get_engine().begin() as conn:
         org_id = _org_id(conn, org_slug)
         totals = {
-            by: None if mark else [
+            by: None if cursor else [
                 OpCallTotal(key=t["key"], calls=t["calls"],
                             credits=str(t["credits"]),
                             costUsd=None if t["cost"] is None else str(t["cost"]))
@@ -16112,7 +16113,7 @@ def admin_usage_calls(
         # One more than the page, to know if there is a next one.
         rows = store.usage_calls_page(
             conn, org_id=org_id, tier=tier or None, model=model or None,
-            before=None if mark is None else (mark.created_at, mark.row_id),
+            before=None if cursor is None else str(cursor),
             limit=size + 1, **window,
         )
     page = rows[:size]
@@ -16123,7 +16124,7 @@ def admin_usage_calls(
         models=totals["model"],
         calls=[
             OpCallRow(
-                id=str(r.id), at=r.created_at, tier=r.tier, model=r.model, task=r.task,
+                id=str(r.id), hour=r.hour, backup=bool(r.backup), tier=r.tier, model=r.model, task=r.task,
                 rank=r.served_rank, module=r.module, credits=str(r.billed_credits),
                 costUsd=None if r.provider_cost_usd is None else str(r.provider_cost_usd),
                 costSource=r.cost_source, byok=bool(r.byok_served),
@@ -16133,10 +16134,7 @@ def admin_usage_calls(
             )
             for r in page
         ],
-        nextCursor=(
-            operator_activity.encode_cursor(page[-1].created_at, str(page[-1].id))
-            if len(rows) > size else None
-        ),
+        nextCursor=str(page[-1].id) if len(rows) > size else None,
     )
 
 

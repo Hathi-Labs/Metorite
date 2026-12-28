@@ -11,7 +11,7 @@ import type { Got } from "./load";
 
 const NOW = new Date("2026-12-28T06:00:00Z");
 const call = (over: Partial<Call> = {}): Call => ({
-  id: "1", at: "2026-12-28T05:00:00Z", tier: "tier-fast", model: "gemini/gemini-3.5-flash", task: "chat", rank: 1,
+  id: "1", hour: "2026-12-28T04:30:00Z", tier: "tier-fast", model: "gemini/gemini-3.5-flash", task: "chat", rank: 1, backup: false,
   module: "crm", credits: "2", costUsd: "0.02", costSource: "vendor", byok: false, inputTokens: 1, outputTokens: 1,
   cachedTokens: 0, quantity: null, unit: null, ...over,
 });
@@ -19,7 +19,7 @@ const total = (key: string | null, calls: number) => ({ key, calls, credits: Str
 const SHOWN: Calls = {
   tiers: [total("tier-fast", 3), total(null, 1)],
   models: [total("gemini/gemini-3.5-flash", 2), total("vertex_ai/gemini-3.5-flash", 1), total(null, 1)],
-  calls: [call(), call({ id: "2", model: "vertex_ai/gemini-3.5-flash", rank: 2, module: null, costUsd: null })],
+  calls: [call(), call({ id: "2", model: "vertex_ai/gemini-3.5-flash", rank: 2, backup: true, module: null, costUsd: null })],
   nextCursor: null,
 };
 const NONE: CallFilter = { tier: "", model: "", cursor: "" };
@@ -28,7 +28,7 @@ const draw = (over: Partial<Calls> = {}, filter: Partial<CallFilter> = {}, got?:
     slug: "kite", got: got ?? { value: { ...SHOWN, ...over }, error: null }, range: rangeFrom({}, NOW), filter: { ...NONE, ...filter }, now: NOW,
   }));
 const words = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-const rows = (html: string) => html.match(/<tr[\s\S]*?<\/tr>/g)!.map((r) => words(r).trim()).filter((r) => !/^(Tier|Vendor model|Time) /.test(r));
+const rows = (html: string) => html.match(/<tr[\s\S]*?<\/tr>/g)!.map((r) => words(r).trim()).filter((r) => !/^(Tier|Vendor model|Hour) /.test(r));
 
 describe("the Calls tab", () => {
   it("🔴 counts each tier and each vendor model, and keeps the calls with none", () => {
@@ -39,8 +39,8 @@ describe("the Calls tab", () => {
   });
   it("🔴 each call names its tier, its model and the backup", () => {
     expect(rows(draw()).slice(5)).toEqual([
-      "28 Dec, 10:30 Fast gemini/gemini-3.5-flash CRM 2 $0.02",
-      "28 Dec, 10:30 Fast vertex_ai/gemini-3.5-flash Backup 1 Unknown 2 —",
+      "28 Dec, 10:00 2 Fast gemini/gemini-3.5-flash CRM $0.02",
+      "28 Dec, 10:00 2 Fast Backup 1 vertex_ai/gemini-3.5-flash Unknown —",
     ]);
   });
   it("a total opens its calls, and a second filter stays", () => {

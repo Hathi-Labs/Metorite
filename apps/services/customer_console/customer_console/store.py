@@ -2203,12 +2203,14 @@ def usage_cost_by(
 
 # ── The calls of one customer, by tier and by vendor model (task 156) ───────
 
-#: One served call of a customer in a window. The refusals are not calls.
+#: One served model call of a customer in a window. A refusal is no call, and a
+#: step of the code sandbox (``credits.SANDBOX_TASK``) has no model.
 _CALLS_WHERE = """
     organization_id = :org
       AND created_at >= COALESCE(CAST(:start AS timestamptz), now() - make_interval(days => :days))
       AND created_at < COALESCE(CAST(:end AS timestamptz), 'infinity'::timestamptz)
       AND refusal_reason IS NULL
+      AND task IS DISTINCT FROM 'sandbox'
 """
 
 
@@ -2258,7 +2260,7 @@ def usage_calls_page(
     end: datetime | None = None,
     tier: str | None = None,
     model: str | None = None,
-    before: tuple[datetime, str] | None = None,
+    before: str | None = None,
     limit: int = 50,
 ) -> list[Any]:
     """Single calls of one customer, the newest first. **OPERATOR ONLY** (D66).
@@ -2266,13 +2268,26 @@ def usage_calls_page(
     🔴 **It never selects the person.** An operator reads what a call cost and
     which model served it. Who made the call is not in this read. The app is a
     key of ``usage_keys``, so the name of a customer's own app does not leave.
+
+    🔴 **The time is the HOUR, in India.** In a company of one person, the exact
+    time of each call shows what that person did. So the page starts after the
+    call *before*, an id, and no exact time leaves in a cursor.
+
+    ``backup`` is true when an earlier model of the tier failed. ⚠️ A rank above
+    1 alone does not say that (H-82, ``list_tiers``): an image call skips the
+    models that read no images, and then its pair is bound to no tier.
     """
-    at, row_id = before or (None, None)
     return list(
         conn.execute(
             text(
                 f"""
-                SELECT id, created_at, tier, model, task, served_rank,
+                SELECT id, tier, model, task, served_rank,
+                       date_trunc('hour', created_at, :tz) AS hour,
+                       (served_rank > 1 AND EXISTS (
+                           SELECT 1 FROM tier_binding b
+                           WHERE b.model IS NOT NULL
+                             AND b.tier = usage_event.tier AND b.task = usage_event.task
+                       )) AS backup,
                        CASE WHEN starts_with(module_slug, CAST(:app_prefix AS text))
                                  THEN CAST(:custom_app AS text)
                             WHEN module_slug = ANY(CAST(:modules AS text[]))
@@ -2284,15 +2299,17 @@ def usage_calls_page(
                 WHERE {_CALLS_WHERE}
                   AND (CAST(:tier AS text) IS NULL OR tier = :tier)
                   AND (CAST(:model AS text) IS NULL OR model = :model)
-                  AND (CAST(:at AS timestamptz) IS NULL
-                       OR (created_at, id) < (CAST(:at AS timestamptz), CAST(:row_id AS uuid)))
+                  AND (CAST(:before AS uuid) IS NULL
+                       OR (created_at, id) < (
+                           SELECT p.created_at, p.id FROM usage_event p
+                           WHERE p.id = CAST(:before AS uuid) AND p.organization_id = :org))
                 ORDER BY created_at DESC, id DESC
                 LIMIT :limit
                 """  # the fragment is a literal of this module
             ),
             {
                 "org": org_id, "days": days, "start": start, "end": end,
-                "tier": tier, "model": model, "at": at, "row_id": row_id, "limit": limit,
+                "tier": tier, "model": model, "before": before, "limit": limit, "tz": RANGE_TZ,
                 "app_prefix": usage_keys.APP_SLUG_PREFIX, "custom_app": usage_keys.CUSTOM_APP,
                 "modules": sorted(usage_keys.MODULE_KEYS),
             },

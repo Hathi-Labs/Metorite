@@ -5,7 +5,7 @@ import { rangeFrom } from "./range";
 
 const NOW = new Date("2026-12-28T06:00:00Z");
 const CALL: Call = {
-  id: "1", at: "2026-12-28T05:00:00Z", tier: "tier-fast", model: "vertex_ai/gemini-3.5-flash", task: "chat", rank: 1,
+  id: "1", hour: "2026-12-28T04:30:00Z", tier: "tier-fast", model: "vertex_ai/gemini-3.5-flash", task: "chat", rank: 1, backup: false,
   module: "crm", credits: "2.0000", costUsd: "0.0021", costSource: "vendor", byok: false, inputTokens: 1200,
   outputTokens: 40, cachedTokens: 0, quantity: null, unit: null,
 };
@@ -16,8 +16,15 @@ describe("one call", () => {
     expect(facts()).toMatchObject({ Tier: "Fast", "Vendor model": "vertex_ai/gemini-3.5-flash", "Served by": "First model", Job: "Chat", App: "CRM" });
   });
   it("says that a backup served it", () => {
-    expect([backupWords(null), backupWords(1), backupWords(3)]).toEqual([null, null, "Backup 2"]);
-    expect(facts({ rank: 2 })["Served by"]).toBe("Backup 1");
+    expect(backupWords({ rank: 3, backup: true })).toBe("Backup 2");
+    expect(facts({ rank: 2, backup: true })["Served by"]).toBe("Backup 1");
+  });
+  it("🔴 an image call that starts at the second model is no backup", () => {
+    expect(backupWords({ rank: 2, backup: false })).toBeNull();
+    expect(facts({ rank: 2, task: "vision" })).toMatchObject({ "Served by": "Model 2 of the tier", Job: "Reads images" });
+  });
+  it("🔴 a very small cost is not a free call", () => {
+    expect(facts({ costUsd: "0.00001000" })["Our cost"]).toBe("<$0.0001");
   });
   it("🔴 a value that nobody recorded is not a zero and not a guess", () => {
     expect(facts({ tier: null, model: null, rank: null, task: null, costUsd: null })).toMatchObject({

@@ -10,16 +10,20 @@ import { formatCredits, formatUsd } from "./format";
 import { moduleWords } from "./peopleUse";
 import { consoleQuery, type UsageRange } from "./range";
 import { tierName } from "./tierTable";
+import { appWords } from "./usage";
 
 export type CallTotal = { key: string | null; calls: number; credits: string; costUsd: string | null };
 
 export type Call = {
   id: string;
-  at: string;
+  /** The hour of the call. The Console does not send the exact time. */
+  hour: string;
   tier: string | null;
   model: string | null;
   task: string | null;
   rank: number | null;
+  /** An earlier model of the tier failed. A rank above 1 alone does not say it. */
+  backup: boolean;
   module: string | null;
   credits: string;
   costUsd: string | null;
@@ -70,7 +74,7 @@ const isTotals = (v: unknown): boolean =>
 export function readCalls(body: unknown): Calls | null {
   const b = body as Partial<Calls> | null;
   if (!b || !Array.isArray(b.calls) || !isTotals(b.tiers) || !isTotals(b.models)) return null;
-  if (!b.calls.every((c) => c && typeof c.id === "string" && typeof c.at === "string")) return null;
+  if (!b.calls.every((c) => c && typeof c.id === "string" && typeof c.hour === "string")) return null;
   return b as Calls;
 }
 
@@ -79,8 +83,15 @@ export const NOT_RECORDED = "Not recorded";
 export const tierWords = (slug: string | null): string => (slug ? tierName({ slug, label: slug }) : NOT_RECORDED);
 export const modelWords = (id: string | null): string => id || NOT_RECORDED;
 
-/** "Backup 1" when the first model of the tier did not serve the call. */
-export const backupWords = (rank: number | null): string | null => (rank !== null && rank > 1 ? `Backup ${rank - 1}` : null);
+/** "Backup 1" when the first model of the tier failed, and the next one served. */
+export const backupWords = (c: Pick<Call, "rank" | "backup">): string | null =>
+  c.backup && c.rank !== null && c.rank > 1 ? `Backup ${c.rank - 1}` : null;
+
+/** Which model of the tier served: an image call can start at the second one. */
+function servedBy(c: Call): string {
+  if (c.rank === null) return NOT_RECORDED;
+  return backupWords(c) ?? (c.rank === 1 ? "First model" : `Model ${c.rank} of the tier`);
+}
 
 /** The share of all calls, such as "12%". A small share is not "0%". */
 export function shareWords(calls: number, all: number): string {
@@ -92,11 +103,11 @@ const count = (n: number): string => n.toLocaleString("en-IN");
 
 /** The words of one call, for its panel. */
 export function callFacts(c: Call): [string, string][] {
-  const job = c.task ? (KIND_LABEL[c.task as ModelKind] ?? c.task) : NOT_RECORDED;
+  const job = c.task ? (KIND_LABEL[c.task as ModelKind] ?? appWords(c.task)) : NOT_RECORDED;
   return [
     ["Tier", tierWords(c.tier)],
     ["Vendor model", modelWords(c.model)],
-    ["Served by", c.rank === null ? NOT_RECORDED : (backupWords(c.rank) ?? "First model")],
+    ["Served by", servedBy(c)],
     ["Job", job],
     ["App", moduleWords(c.module)],
     ["Credits", formatCredits(c.credits)],

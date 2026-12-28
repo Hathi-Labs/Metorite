@@ -21,29 +21,33 @@ export default function CallList({ calls, now, foot }: { calls: Call[]; now: str
         flush
         label="Each call"
         cols={[
-          { label: "Time", tip: "In India" },
-          { label: "Tier" },
-          { label: "Vendor model", tip: "The model that served the call" },
-          { label: "App" },
+          { label: "Hour", tip: "In India. Not the exact time" },
           { label: "Credits", num: true },
+          { label: "Tier and vendor model", tip: "The model that served the call" },
+          { label: "App" },
           { label: "Our cost", num: true },
         ]}
         empty={calls.length === 0 ? "None" : null}
         foot={foot}
       >
         {calls.map((c) => {
-          const backup = backupWords(c.rank);
+          const backup = backupWords(c);
           return (
             <Row key={c.id} onOpen={() => setOpen(c)}>
               <Cell>
-                <Name onClick={() => setOpen(c)}>{formatWhen(c.at, at)}</Name>
+                <Name onClick={() => setOpen(c)}>{formatWhen(c.hour, at)}</Name>
               </Cell>
-              <Cell muted={!c.tier}>{tierWords(c.tier)}</Cell>
-              <Cell muted={!c.model}>
-                {modelWords(c.model)} {backup && <Toned tone="warn">{backup}</Toned>}
+              <Cell num>{formatCredits(c.credits)}</Cell>
+              <Cell muted={!c.tier}>
+                {tierWords(c.tier)} {backup && <Toned tone="warn">{backup}</Toned>}
+                {c.tier || c.model ? (
+                  <>
+                    <br />
+                    <Toned tone="muted">{modelWords(c.model)}</Toned>
+                  </>
+                ) : null}
               </Cell>
               <Cell muted={!c.module}>{moduleWords(c.module)}</Cell>
-              <Cell num>{formatCredits(c.credits)}</Cell>
               <Cell num muted={c.costUsd === null}>
                 {formatUsd(c.costUsd)}
               </Cell>
@@ -52,7 +56,7 @@ export default function CallList({ calls, now, foot }: { calls: Call[]; now: str
         })}
       </Table>
       {open && (
-        <Drawer title="Model call" sub={formatWhen(open.at, at)} onClose={() => setOpen(null)}>
+        <Drawer title="Model call" sub={formatWhen(open.hour, at)} onClose={() => setOpen(null)}>
           <Pairs items={callFacts(open)} />
         </Drawer>
       )}

@@ -68,14 +68,14 @@ def _org(client, op) -> str:
 
 def _call(db, slug: str, *, ago: str = "1 hour", **over) -> None:
     row = {"tier": "tier-fast", "model": FLASH, "rank": 1, "module": "crm", "credits": "2",
-           "cost": "0.01", "refusal": None, "email": "dana@acme.example", **over}
+           "cost": "0.01", "refusal": None, "email": "dana@acme.example", "task": "chat", **over}
     with db.begin() as c:
         c.execute(text(
             "INSERT INTO usage_event (organization_id, request_id, created_at, tier, model, "
             "served_rank, module_slug, billed_credits, provider_cost_usd, refusal_reason, "
             "user_email, task, prompt_tokens, completion_tokens) "
             "SELECT id, :rid, now() - CAST(:ago AS interval), :tier, :model, :rank, :module, "
-            ":credits, :cost, :refusal, :email, 'chat', 100, 20 "
+            ":credits, :cost, :refusal, :email, :task, 100, 20 "
             "FROM organization WHERE slug = :slug"),
             {**row, "ago": ago, "slug": slug, "rid": uuid.uuid4().hex})
 
@@ -84,6 +84,14 @@ def _read(client, op, slug: str, **params):
     r = client.get(URL, headers=op, params={"org_slug": slug, **params})
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def _bind(db, tier: str, *chain: tuple[str, str]) -> None:
+    with db.begin() as c:
+        for rank, (task, model) in enumerate(chain, 1):
+            c.execute(text(
+                "INSERT INTO tier_binding (tier, task, rank, model) VALUES (:t, :k, :r, :m)"),
+                {"t": tier, "k": task, "r": rank, "m": model})
 
 
 def _by(totals) -> dict:
@@ -129,6 +137,60 @@ def test_no_answer_names_a_person_or_the_app_of_a_customer(client, op, db):
     r = client.get(URL, headers=op, params={"org_slug": slug})
     assert "dana" not in r.text and "salary" not in r.text and "free text" not in r.text
     assert {c["module"] for c in r.json()["calls"]} == {"custom-app", None}
+
+
+def test_the_answer_has_no_field_for_a_person_or_a_text(client, op, db):
+    """🔴 A new field here is a decision about privacy, so it must fail first."""
+    slug = _org(client, op)
+    _call(db, slug)
+    got = _read(client, op, slug)
+    assert set(got) == {"orgSlug", "windowDays", "tiers", "models", "calls", "nextCursor"}
+    assert set(got["calls"][0]) == {
+        "id", "hour", "tier", "model", "task", "rank", "backup", "module", "credits",
+        "costUsd", "costSource", "byok", "inputTokens", "outputTokens", "cachedTokens",
+        "quantity", "unit"}
+    assert set(got["tiers"][0]) == {"key", "calls", "credits", "costUsd"}
+
+
+def test_the_time_is_the_hour_in_india_and_never_exact(client, op, db):
+    slug = _org(client, op)
+    _call(db, slug)
+    _call(db, slug)
+    with db.begin() as c:
+        c.execute(text(
+            "UPDATE usage_event SET created_at = date_trunc('day', now()) - interval '29 min 7 s' "
+            "WHERE organization_id = (SELECT id FROM organization WHERE slug = :s)"), {"s": slug})
+    r = client.get(URL, headers=op, params={"org_slug": slug, "limit": 1})
+    # 23:30:53 UTC is 05:00:53 in India, so the hour there starts at 23:30 UTC.
+    assert r.json()["calls"][0]["hour"][11:19] in ("23:30:00", "05:00:00")
+    assert uuid.UUID(r.json()["nextCursor"]) and ":53" not in r.text and ":07" not in r.text
+
+
+def test_a_backup_is_a_failure_and_not_only_a_rank(client, op, db):
+    """🔴 H-82. An image call skips a model that reads no images, and nothing failed."""
+    slug, tier = _org(client, op), f"tier-t{uuid.uuid4().hex[:6]}"
+    _bind(db, tier, ("chat", FLASH), ("chat", PRO))
+    for task, rank in (("chat", 1), ("chat", 2), ("vision", 2)):
+        _call(db, slug, tier=tier, task=task, rank=rank)
+    got = {(c["task"], c["rank"]): c["backup"] for c in _read(client, op, slug)["calls"]}
+    assert got == {("chat", 1): False, ("chat", 2): True, ("vision", 2): False}
+
+
+def test_a_sandbox_step_is_no_model_call(client, op, db):
+    from customer_console.credits import SANDBOX_TASK
+
+    slug = _org(client, op)
+    _call(db, slug, tier="tier-sandbox", model=None, task=SANDBOX_TASK)
+    got = _read(client, op, slug)
+    assert (got["calls"], got["tiers"], got["models"]) == ([], [], [])
+
+
+def test_a_cursor_of_another_customer_opens_nothing(client, op, db):
+    slug, other = _org(client, op), _org(client, op)
+    _call(db, slug)
+    _call(db, other)
+    foreign = _read(client, op, other)["calls"][0]["id"]
+    assert _read(client, op, slug, cursor=foreign)["calls"] == []
 
 
 def test_the_pages_hold_each_call_once_also_with_one_time(client, op, db):
@@ -182,8 +244,12 @@ def test_the_door(client, op):
 
     slug = _org(client, op)
     operator_roles.check_route("viewer", "GET", URL)
+    # Our cost shows to the roles that see it on Money, and to no other one.
+    rules = operator_roles.MATRIX
+    assert rules[("GET", URL)] == rules[("GET", "/admin/usage/orgs")] == rules[
+        ("GET", "/admin/usage/breakdown")]
     key = client.post("/keys", headers=op, json={"org_slug": slug}).json()["token"]
     r = client.get(URL, headers={"Authorization": f"Bearer {key}"}, params={"org_slug": slug})
     assert r.status_code in (401, 403)
     assert client.get(URL, headers=op, params={"org_slug": "no-such-org"}).status_code == 404
-    assert client.get(URL, headers=op, params={"org_slug": slug, "cursor": "x"}).status_code == 400
+    assert client.get(URL, headers=op, params={"org_slug": slug, "cursor": "x"}).status_code == 422
