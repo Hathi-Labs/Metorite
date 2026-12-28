@@ -319,14 +319,24 @@ call starts 30 s after the start of the run. So the calls of one job end within
 40 s, the forgets included. Our own database statements add to this, and the
 worker cancels a job at 240 s.
 
-**The pause.** After a call with no answer, the box makes no usage call for any
-org for 10 minutes. No answer is a network error or the end of the 10 s. Without
-the pause, a dead Console holds the worker for each org in turn.
+**The turns.** No answer is a network error or the end of the 10 s. An HTTP
+status is an answer.
 
-- A job in the pause calls nothing. It queues one job for the end of the pause,
-  and only one such job for each org is live. A forget obeys the same pause.
-- The pause is in the memory of the process, so a restart ends it.
-- An HTTP status is an answer, and it starts no pause.
+- An org whose call got no answer waits alone for the next UTC hour. The other
+  orgs go on.
+- When two different orgs in a row get no answer, the box makes no usage call for
+  any org for 10 minutes. So a dead Console costs the worker about 20 s in 10
+  minutes, whatever the number of orgs.
+- For 2 minutes after the pause, the org that waited longest goes first. So no
+  org starves behind orgs that never get an answer.
+- A job that must wait calls nothing. It queues one job for that time, and only
+  one such job for each org is live. A forget waits in the same way.
+- The turns are in the memory of the process, so a restart forgets them.
+
+**The report.** A run with the flag on that had no accepted push sends one push
+for today (India) with `people: []`. It names nobody, and the box keeps no state
+of it. So the Console hears from each such org in each hour, and "no use" differs
+from "not measured". A pause, a failed forget and a flag that is off send none.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
@@ -386,7 +396,8 @@ the order is the totals lock, then `app_user`, then the usage rows.
 - **The job sends each forget two times or more.** A push that ended with no
   answer on the box can still commit in the Console, after the first forget. So
   each run sends each row that waits. The job deletes the row only after a 200 to
-  a send at least 1 hour after `created_at`, on the database clock.
+  a send at least 1 hour after `created_at`, on the database clock. The delete
+  checks the hour again, because a new purge can come during the call.
 - A row that waits stops each push of that ADDRESS. So a person who is invited
   again waits for the second forget. The other people of the org go on.
 - **A forget that fails stops the pushes of that org.** If not, a later forget
@@ -595,7 +606,10 @@ Each rule is advisory until its slice builds the test.
 | A forget that fails stops the pushes of the org | the same file | USG-3 |
 | A forget that waits stops the pushes of its address only | the same file | USG-3 |
 | A push that the Console ends late does not outlive the forget | the same file | USG-3 |
-| No answer stops the calls of each org for 10 minutes, and nothing is lost | the same file | USG-3 |
+| A job in the pause comes back at its end, and nothing is lost | the same file | USG-3 |
+| Seven dead orgs do not starve a healthy one, in any order | the same file, and `tests/unit/test_usage_push.py` | USG-3 |
+| A dead Console costs the worker at most 30 s in 10 minutes | `tests/unit/test_usage_push.py` | USG-3 |
+| A run with nothing to send reports in | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A Console that drips bytes holds one call for 10 s at most | `tests/unit/test_usage_push.py` | USG-3 |
 | Only `{"forgotten": true}` says that a person is forgotten | the same file | USG-3 |
 | A person who was never sent leaves no address | `tests/unit/test_usage_push_r8.py` | USG-3 |

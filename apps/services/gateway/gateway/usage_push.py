@@ -20,10 +20,15 @@ Console, after the forget. So each run sends each forget that waits, and the row
 goes only after a 200 to a send at least :data:`FORGET_AGAIN` after the purge. A
 row that waits stops each push of that address, and of no other address.
 
-**The pause.** A call with no answer stops the calls of each org for
-:data:`PAUSE_S`, so a dead Console does not hold the worker for each org in turn.
-A job in the pause makes one new job for the end of the pause. The pause is in
-the memory of the process, so a restart ends it.
+**The turns.** An org whose call got no answer waits for the next UTC hour. When
+two orgs in a row get no answer, the Console is dead, and each org waits for
+:data:`PAUSE`. The org that waited longest goes first after it, so no org starves
+behind dead ones. A job that must wait makes one new job for that time. See
+:class:`Turns`. It is in the memory of the process, so a restart forgets it.
+
+**The report.** A run with the flag on and no accepted push sends one push for
+today with no people. So the Console tells an org with no use from an org with
+the flag off.
 
 **What changed.** The database makes the SHA-256 of the sorted rows of each
 person and India day, for the last :data:`DAYS` days. A digest that differs from
@@ -60,6 +65,7 @@ Fences: ``tests/unit/test_usage_push.py``, ``tests/unit/test_usage_push_r8.py``
 from __future__ import annotations
 
 import time as _clock
+from collections.abc import Awaitable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -87,9 +93,13 @@ PEOPLE = 500
 FORGETS = 100
 #: No new call starts this many seconds after the first one.
 BUDGET_S = 30.0
-#: The seconds with no call of any org, after a call with no answer.
-PAUSE_S = 600.0
-#: The dedupe key of the job at the end of the pause. One for each org is live.
+#: The time with no call of any org, after two orgs in a row got no answer.
+PAUSE = timedelta(minutes=10)
+#: The time after a pause in which the org that waited longest goes first.
+IN_ORDER = timedelta(minutes=2)
+#: A job that lets another org go first comes back on the next tick.
+NEXT_TICK = timedelta(seconds=worker.TICK_SECONDS)
+#: The dedupe key of a job that waited. One for each org is live.
 PAUSED_KEY = f"{KIND}:paused"
 #: The row of a forget goes only after a send that is this much later.
 FORGET_AGAIN = "1 hour"
@@ -216,9 +226,11 @@ _FORGETS_SQL = (
     f"SELECT email, created_at <= clock_timestamp() - interval '{FORGET_AGAIN}' AS late "
     f"FROM usage_forget WHERE organization_id = {_BOUND_ORG} ORDER BY created_at, email"
 )
+#: The hour again: a new purge of the address during the call starts it again.
 _FORGOTTEN_SQL = (
     f"DELETE FROM usage_forget WHERE organization_id = {_BOUND_ORG} "
-    "AND email = ANY(CAST(:emails AS text[]))"
+    "AND email = ANY(CAST(:emails AS text[])) "
+    f"AND created_at <= clock_timestamp() - interval '{FORGET_AGAIN}'"
 )
 
 _LOCK_PERSON_SQL = (
@@ -243,12 +255,64 @@ _LATE_SQL = (
 )
 
 
-#: The end of the pause, on the monotonic clock of the process.
-_paused_until = 0.0
+class Turns:
+    """Which org may call the Console now. One for each process."""
+
+    def __init__(self) -> None:
+        self._paused_until = datetime.min.replace(tzinfo=UTC)
+        #: The UTC hour of the last call of an org, when it got no answer.
+        self._silent: dict[str, datetime] = {}
+        #: The org of the last call, when it got no answer.
+        self._last: str | None = None
+        #: When each org that waits for the pause began to wait.
+        self._waiting: dict[str, datetime] = {}
+
+    def wait_until(self, org: str, now: datetime) -> datetime | None:
+        """The time at which *org* must come back, or None when it may call now."""
+        hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        if self._silent.get(org) == hour:
+            return hour + timedelta(hours=1)
+        if now < self._paused_until:
+            self._waiting.setdefault(org, now)
+            return self._paused_until
+        if now >= self._paused_until + IN_ORDER:
+            self._waiting.clear()  # An org that did not come back holds nobody.
+        since = self._waiting.get(org, now)
+        if any(other < since for other in self._waiting.values()):
+            return now + NEXT_TICK
+        self._waiting.pop(org, None)
+        return None
+
+    def answer(self) -> None:
+        """A call got an answer, also a refusal."""
+        self._last = None
+
+    def no_answer(self, org: str, now: datetime) -> None:
+        self._silent[org] = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        if self._last in (None, org):
+            self._last = org
+            return
+        self._last = None
+        self._paused_until = now + PAUSE
 
 
-def _pause_left() -> float:
-    return max(0.0, _paused_until - _clock.monotonic())
+_turns = Turns()
+
+
+async def _call(org: str, call: Awaitable[Any]) -> Any:
+    """Await one call of the Console, and note if it got an answer."""
+    from acb_auth.console_resolve import ConsoleUsageNoAnswer, ConsoleUsageUnavailable
+
+    try:
+        out = await call
+    except ConsoleUsageNoAnswer:
+        _turns.no_answer(org, _now())
+        raise
+    except ConsoleUsageUnavailable:
+        _turns.answer()
+        raise
+    _turns.answer()
+    return out
 
 
 class UsagePushFailed(Exception):
@@ -312,7 +376,8 @@ async def _send_forgets(org: str, slug: str, until: float) -> bool:
         if _clock.monotonic() > until:
             return False
         part = rows[at:at + FORGETS]
-        await forget_usage_on_console(org_slug=slug, emails=[email for email, _ in part])
+        await _call(org, forget_usage_on_console(
+            org_slug=slug, emails=[email for email, _ in part]))
         late = [email for email, is_late in part if is_late]
         if late:
             async with tenant_session(org) as db:
@@ -323,8 +388,9 @@ async def _send_forgets(org: str, slug: str, until: float) -> bool:
 # ── The push ────────────────────────────────────────────────────────────────
 
 
-async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> None:
-    """Send one day of at most :data:`PEOPLE` people, and mark what was taken."""
+async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: date) -> bool:
+    """Send one day of at most :data:`PEOPLE` people, and mark what was taken.
+    False when each person must wait, so nothing went."""
     from acb_auth.console_resolve import push_usage_days_on_console
 
     async with tenant_session(org) as db:
@@ -334,11 +400,11 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
         rows = (await db.execute(text(_ROWS_SQL), {"day": day, "ids": live})).mappings().all()
     people = [dict(r) for r in rows]
     if not people:
-        return
-    dropped = set(await push_usage_days_on_console(
+        return False
+    dropped = set(await _call(org, push_usage_days_on_console(
         org_slug=slug, day=day,
         people=[{"email": p["email"], "department": None, "role": "unknown",
-                 "rows": p["rows"] or []} for p in people]))
+                 "rows": p["rows"] or []} for p in people])))
     taken = [p for at, p in enumerate(people) if at not in dropped]
     marks = [p for p in taken if p["digest"]]
     clear = [p["user_id"] for p in taken if not p["digest"]]
@@ -352,14 +418,16 @@ async def _send_batch(org: str, slug: str, day: date, ids: list[str], today: dat
             await db.execute(text(_UNMARK_SQL), {"day": day, "ids": clear})
         if out:
             await db.execute(text(_DROPPED_SQL), {"today": today, "ids": out})
+    return True
 
 
 async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
     """Send each person and day that changed. False when the time is over.
 
     A batch that the Console refuses stops no other batch. The run raises at the
-    end, with the count only."""
-    from acb_auth.console_resolve import ConsoleUsageRefused
+    end, with the count only. With no accepted push, the box reports in: one push
+    for today with no people. It names nobody and keeps no state."""
+    from acb_auth.console_resolve import ConsoleUsageRefused, push_usage_days_on_console
 
     first, last = window(now)
     async with tenant_session(org) as db:
@@ -370,15 +438,19 @@ async def _send_days(org: str, slug: str, now: datetime, until: float) -> bool:
         days.setdefault(day, []).append(user_id)
     batches = [(day, ids[at:at + PEOPLE])
                for day, ids in days.items() for at in range(0, len(ids), PEOPLE)]
-    refused, in_time = 0, True
+    refused, accepted, in_time = 0, False, True
     for day, ids in batches:
         if _clock.monotonic() > until:
             in_time = False
             break
         try:
-            await _send_batch(org, slug, day, ids, last)
+            accepted = await _send_batch(org, slug, day, ids, last) or accepted
         except ConsoleUsageRefused:
             refused += 1
+    if not accepted:
+        in_time = in_time and _clock.monotonic() <= until
+        if in_time:
+            await _call(org, push_usage_days_on_console(org_slug=slug, day=last, people=[]))
     if refused:
         raise UsagePushFailed(f"the Console refused {refused} of {len(batches)} batches")
     return in_time
@@ -401,9 +473,8 @@ async def _console_slug(org: str) -> str:
 async def push_org(org: str, now: datetime) -> bool:
     """The forgets and then the pushes of one org. False when another run holds
     the org, or when the time is over. Raises :class:`UsagePushFailed` when the
-    Console did not take a call. No answer starts the pause."""
-    global _paused_until
-    from acb_auth.console_resolve import ConsoleUsageNoAnswer, ConsoleUsageUnavailable
+    Console did not take a call."""
+    from acb_auth.console_resolve import ConsoleUsageUnavailable
 
     until = _clock.monotonic() + BUDGET_S
     try:
@@ -417,8 +488,6 @@ async def push_org(org: str, now: datetime) -> bool:
     except UsagePushFailed:
         raise
     except ConsoleUsageUnavailable as exc:
-        if isinstance(exc, ConsoleUsageNoAnswer):
-            _paused_until = _clock.monotonic() + PAUSE_S
         raise UsagePushFailed(f"the Console did not take it: {exc}") from None
     except Exception as exc:  # the class only: a DB message can echo an address
         raise UsagePushFailed(type(exc).__name__) from None
@@ -426,20 +495,20 @@ async def push_org(org: str, now: datetime) -> bool:
 
 async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
     """The ``detached`` handler of :data:`KIND`. The org is the one that the
-    worker binds, never a value of the payload. In the pause it calls nothing, and
-    it queues the one job for the end of the pause."""
-    left = _pause_left()
-    if left > 0:
-        now = _now()
+    worker binds, never a value of the payload. An org that must wait calls
+    nothing, and it queues the one job for that time."""
+    now = _now()
+    until = _turns.wait_until(org, now)
+    if until is not None:
         async with tenant_session(org) as db:
             if await queue.hold(db, claim):
                 # It ends first, because its own key can be the live one.
                 await queue.complete(db, claim, now=now)
                 await queue.enqueue(db, KIND, {}, dedupe_key=PAUSED_KEY, max_attempts=1,
-                                    run_at=now + timedelta(seconds=left), now=now)
-        _log.info("usage_push.paused", org=org)
+                                    run_at=until, now=now)
+        _log.info("usage_push.waits", org=org)
         return
-    if not await push_org(org, _now()):
+    if not await push_org(org, now):
         _log.info("usage_push.more_to_send", org=org)
     async with tenant_session(org) as db:
         if await queue.hold(db, claim):

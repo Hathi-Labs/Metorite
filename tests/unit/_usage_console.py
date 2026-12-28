@@ -64,6 +64,12 @@ class FakeConsole:
         #: ``(slug, email, day)`` to the rows that the Console holds.
         self.held: dict[tuple[str, str, date], list[dict[str, Any]]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        #: ``(slug, day)`` of each push with no people. It is not in ``calls``.
+        self.reports: list[tuple[str, str]] = []
+        #: The Console slugs whose calls get no answer.
+        self.dead: set[str] = set()
+        #: Runs after a forget is done and before the answer.
+        self.during_forget: Callable[[], None] = lambda: None
         #: Answers a status or raises before the door runs, by path.
         self.fault: Callable[[str], int | None] = lambda _path: None
         #: Runs after the rows of a push arrive and before the answer.
@@ -85,7 +91,12 @@ class FakeConsole:
         assert request.method == "POST"
         assert request.headers["authorization"] == f"Bearer {KEY}"
         path, raw = request.url.path, json.loads(request.content)
-        self.calls.append((path, raw))
+        if path == DAYS and not raw["people"]:
+            self.reports.append((raw["org_slug"], raw["day"]))
+        else:
+            self.calls.append((path, raw))
+        if raw["org_slug"] in self.dead:
+            raise httpx.ConnectTimeout("no answer")
         status = self.fault(path)
         if status is None and path == DAYS and self.refuse(raw):
             status = 422
@@ -100,6 +111,7 @@ class FakeConsole:
         if isinstance(body, ForgetBody):
             for key in [k for k in self.held if k[0] == body.org_slug and k[1] in body.emails]:
                 del self.held[key]
+            self.during_forget()
             return httpx.Response(200, json={"forgotten": True})
         if not self.today - timedelta(days=35) <= body.day <= self.today:
             return httpx.Response(422, json={"detail": "refused"})
@@ -116,7 +128,7 @@ class FakeConsole:
         return httpx.Response(200, json={"dropped": dropped})
 
     async def answer(self, request: httpx.Request) -> httpx.Response:
-        push = request.url.path == DAYS
+        push = request.url.path == DAYS and bool(json.loads(request.content)["people"])
         hangs = push and self.hung is not None
         if hangs:
             self.hung.append(request)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 
 import httpx
 import pytest
@@ -178,6 +179,87 @@ def test_the_flag_holds_org_ids(monkeypatch, raw, on) -> None:
 def test_the_window_is_34_india_days() -> None:
     first, last = usage_push.window(datetime(2026, 12, 27, 18, 30, tzinfo=UTC))
     assert last == TODAY and last - first == timedelta(days=33)
+
+
+# ── The turns of the orgs ───────────────────────────────────────────────────
+
+START = datetime(2026, 12, 28, 8, 2, tzinfo=UTC)
+
+
+def _worker(orgs: list[str], dead: set[str], minutes: int) -> list[tuple[float, str]]:
+    """The worker of a day in small: each org has a job each hour, a job that must
+    wait comes back once, and a call with no answer holds the worker for 10 s.
+    Answers the minute and the org of each call."""
+    turns = usage_push.Turns()
+    due = {org: [START + timedelta(hours=h) for h in range(minutes // 60 + 1)] for org in orgs}
+    back: dict[str, datetime] = {}
+    calls: list[tuple[float, str]] = []
+    now = START
+    while now < START + timedelta(minutes=minutes):
+        for org in orgs:
+            while (due[org] and due[org][0] <= now) or back.get(org, now + STEP) <= now:
+                if back.get(org, now + STEP) <= now:
+                    del back[org]
+                else:
+                    due[org].pop(0)
+                until = turns.wait_until(org, now)
+                if until is not None:
+                    assert until > now
+                    back.setdefault(org, until)
+                    continue
+                calls.append(((now - START).total_seconds() / 60, org))
+                if org in dead:
+                    now += timedelta(seconds=10)
+                    turns.no_answer(org, now)
+                else:
+                    turns.answer()
+        now += STEP
+    return calls
+
+
+STEP = timedelta(seconds=15)
+
+
+@pytest.mark.parametrize("place", range(8))
+def test_seven_dead_orgs_do_not_starve_the_healthy_one(place) -> None:
+    orgs = [f"dead{n}" for n in range(7)]
+    dead = set(orgs)
+    orgs.insert(place, "well")
+    calls = _worker(orgs, dead, 240)
+    for hour in range(4):
+        assert any(org == "well" and hour * 60 <= at <= hour * 60 + 60 for at, org in calls), hour
+
+
+@pytest.mark.parametrize("count", [1, 2, 8, 40])
+def test_a_dead_console_costs_30_seconds_of_the_worker_in_10_minutes(count) -> None:
+    orgs = [f"dead{n}" for n in range(count)]
+    calls = _worker(orgs, set(orgs), 240)
+    for at, _org in calls:
+        assert sum(at <= other < at + 10 for other, _ in calls) <= 3
+    for org in orgs:
+        mine = [at for at, other in calls if other == org]
+        assert all(b - a > 50 for a, b in pairwise(mine)), "one try an hour"
+
+
+def test_the_org_that_waited_longest_goes_first_after_a_pause() -> None:
+    """With 40 dead orgs the first ones have a new job before the last ones had a
+    turn. By the order of the list only, the healthy org would never go."""
+    orgs = [f"dead{n}" for n in range(40)] + ["well"]
+    calls = _worker(orgs, set(orgs[:40]), 360)
+    assert {org for _at, org in calls} == set(orgs)
+
+
+def test_an_answer_between_two_silent_orgs_makes_no_pause() -> None:
+    turns = usage_push.Turns()
+    turns.no_answer("a", START)
+    turns.answer()
+    turns.no_answer("b", START)
+    assert turns.wait_until("c", START) is None
+    turns.no_answer("b", START)
+    assert turns.wait_until("c", START) is None, "one org two times is not two orgs"
+    assert turns.wait_until("b", START) == START.replace(minute=0) + timedelta(hours=1)
+    turns.no_answer("a", START)
+    assert turns.wait_until("c", START) == START + timedelta(minutes=10)
 
 
 def test_the_job_and_the_hooks_are_registered() -> None:
