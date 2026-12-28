@@ -29,7 +29,10 @@ member of the row. Else nothing goes, so a subject never reaches another
 person. ``hide_push_details`` keeps the sender and the subject off the lock
 screen. The outbox holds no subject.
 
-**The gate** is the gate of an interrupt push: ``interrupt_push.push_allowed``.
+**The gate** is ``push_channel.push_on`` (``WEB_PUSH_ENABLED`` and
+``CALENDAR_REMINDERS``). ``PUSH_INTERRUPTS_ORGS`` does not count: it also opens
+the push of each agent question, assignment and mention. Here the member asks
+for the push with a rule of their own and turns it on for a device.
 
 **Tenancy (R5).** The org is the bound tenant and the member is the owner of
 the mailbox. Neither comes from request input.
@@ -111,10 +114,10 @@ async def status(org: str | None, member: str | None) -> tuple[bool, bool]:
     """``(available, device)``: push may go to *member*, and the member has a
     device that takes it. The device is read only when push is available."""
     from gateway.push import store
-    from gateway.reach import interrupt_push
+    from gateway.reach import push_channel
 
     email = str(member or "").strip().lower()
-    if not org or not email or not interrupt_push.push_allowed(org):
+    if not org or not email or not push_channel.push_on():
         return False, False
     return True, bool(await store.devices(org, email))
 
@@ -183,7 +186,7 @@ def _sender(value: Any) -> str:
 async def read_facts(db: Any, row: outbox.PushRow) -> Any:
     """The claim read of one mail push. The caller checked the TTL, the quiet
     hours and the cap. Answers ``push_channel.Facts``."""
-    from gateway.reach import interrupt_push
+    from gateway.reach import push_channel
     from gateway.reach.push_channel import Facts, reader_of
     from gateway.routes.shell.needs import _email_href
 
@@ -191,7 +194,7 @@ async def read_facts(db: Any, row: outbox.PushRow) -> Any:
     if mid is None:
         return Facts("bad_key")
     org = current_tenant()
-    if not interrupt_push.push_allowed(org):
+    if not push_channel.push_on():
         return Facts("off")
     mail = (await db.execute(text(_MAIL_SQL), {"id": mid, "m": row.member})).first()
     if mail is None:

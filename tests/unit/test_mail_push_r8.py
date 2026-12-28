@@ -46,8 +46,9 @@ RULE = "44444444-4444-4444-8444-444444444444"
 
 @pytest.fixture
 def mail(world, monkeypatch):  # noqa: F811
-    """``world`` with the interrupt flag on and one mailbox of Alice."""
-    monkeypatch.setattr(get_settings(), "push_interrupts_orgs", "*")
+    """``world`` with one mailbox of Alice. The flag of the agent questions is
+    off, because a rule of the member does not need it."""
+    monkeypatch.setattr(get_settings(), "push_interrupts_orgs", "")
     world.account = str(uuid.uuid4())
     with world.p.admin_engine.begin() as c:
         c.execute(text(

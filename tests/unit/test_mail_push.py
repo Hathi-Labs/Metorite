@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from acb_common.db import bind_tenant, release_tenant
-from gateway.reach import interrupt_push, mail_push, push_message, requests
+from gateway.reach import interrupt_push, mail_push, push_channel, push_message, requests
 from gateway.routes.email.automation import rules
 from gateway.routes.email.automation.actions import _apply_rule_actions
 
@@ -73,7 +73,7 @@ async def test_the_flag_off_reads_no_device(monkeypatch):
         raise AssertionError("a closed gate reads no device")
 
     monkeypatch.setattr(store, "devices", never)
-    monkeypatch.setattr(interrupt_push, "push_allowed", lambda org: False)
+    monkeypatch.setattr(push_channel, "push_on", lambda: False)
     assert await mail_push.status(ORG, "a@x.test") == (False, False)
 
 

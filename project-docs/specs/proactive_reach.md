@@ -756,7 +756,7 @@ of org A is invisible in org B (R8). The same key records one request.
 - **History says why** when push is off, no device takes it, the mail is old or the daily count is full.
 - **No rule that cannot ring saves in silence.** The rule generator and the chat use a channel that can deliver. When none can, nothing saves. The member then reads which step comes first.
 - **The evening close-out leaves these pushes out.** They would push the changes of the day off the list.
-- **The flag** is `PUSH_INTERRUPTS_ORGS`, the flag of the other interrupt pushes.
+- **The switches** are `WEB_PUSH_ENABLED` and `CALENDAR_REMINDERS`. `PUSH_INTERRUPTS_ORGS` does not count, because it also opens the push of each agent question and mention. The rule and the device of the member are the consent.
 
 **A one-time wish is a rule, not a workflow.** "Tell me when the bank replies" becomes a rule that turns itself off after its first match, with an end date. That is the next slice. A workflow starts only when a step reaches another app (D238.1).
 
