@@ -110,6 +110,10 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
 - `src/lib/staff.ts` — the **INTERIM** staff-secret gate
   (`OPERATOR_CONSOLE_STAFF_SECRET`), marked for replacement by staff Entra.
   Fails closed when unset.
+- `src/lib/staffLimit.ts`: the limit on wrong staff secrets, and their log lines
+  (task 7021). Compare first, and call it only for a wrong secret. A new check of
+  the staff cookie goes through `isStaffCookie`, so it leaves a line. Fence:
+  `src/app/api/operator/session/route.test.ts`.
 - `src/lib/format.ts` — pure display helpers. MRR/prices are integer PAISE and
   are only formatted, never summed (mirrors the customer client's "names no
   price, sums no basket").
