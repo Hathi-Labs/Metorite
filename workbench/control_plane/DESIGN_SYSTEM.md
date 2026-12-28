@@ -264,28 +264,13 @@ class contract, and the fallback for a name that does not exist — across some
 of all three. Only `lib/icons.tsx` may name the library, and the conformance
 test enforces that with no budget and no exceptions.
 
-**A brand can bring its own pack (AROH-10h, task 6080).** An Aroh build draws
-the Phosphor glyph of the same Lucide name (`aroh_look.md` §6, decision 17). A
-Metorite build keeps Lucide. `lib/icons.tsx` holds the table `PHOSPHOR`, and it
-is still the only file that names an icon library.
+**Each brand draws the same pack (task 7015, 2026-12-28).** Ishaan, 28 Dec 2026:
+"can we use the same icon packs Metorite uses on Aroh?" So an Aroh build draws
+the Lucide glyph, the size, the stroke and the colour rule of Metorite. An icon
+takes the accent only where Metorite uses its own accent.
 
-```tsx
-<Icon name="Home" />                        // filled in an Aroh build
-<Icon name="Star" fill={on ? "currentColor" : "none"} />  // a shape that shows on and off
-```
-
-- An Aroh build draws the **Fill** weight, on a tile and on the active row
-  too. Pass no `weight`, except on a toggle: `weight={on ? "fill" : "bold"}`.
-  A navigation icon does not show the active state, so use a bar, a tint or
-  the text weight. Advisory: no test holds this line.
-- A glyph with no body (an arrow, `X`, `Check`, a list) draws **Bold**, and so
-  does a `Circle`, `Square`, `Star` or `Flag` that is off. The set is
-  `LINE_GLYPHS` in `lib/icons.tsx`. `lib/iconPack.test.ts` samples it, so a
-  new glyph with no body needs a look.
-- When you use a new icon name, add its row to `PHOSPHOR`. Without the row,
-  `lib/iconPack.test.ts` fails and gives the name.
-- A sandboxed frame draws Lucide in each brand (`lib/iconSvg.ts`). It also
-  ignores `weight`. Fence: `lib/iconPackFrames.test.ts`.
+`<Icon>` has no `weight`. Fence: `lib/iconPack.test.ts`. It also fails on a
+second icon library in `package.json`.
 
 Need a component reference instead of an element (a `tabs={[{icon}]}` prop)?
 Use `themedIcon("Plus")` from `@/components/Icon` — memoised, so it is stable

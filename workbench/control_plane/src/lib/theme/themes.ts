@@ -276,7 +276,7 @@ const rapidtool: Theme = {
 export const THEME: Theme = rapidtool;
 
 /**
- * The Aroh look, as data (AROH-10b, task 6046): the fourteen colour roles of
+ * The Aroh look, as data (AROH-10b, task 6046): the twelve colour roles of
  * `project-docs/specs/aroh_look.md` §3.1, in each mode.
  *
  * ⚠️ A MIRROR. The source is the brand layer of `globals.css`, which is what
@@ -296,8 +296,6 @@ export const AROH_LOOK = {
     textSecondary: "#a3b3aa",
     border: "#263b30",
     controlEdge: "#647a6f",
-    tile: "#1b2a22",
-    tileInk: "#35d68a",
     activeInk: "#35d68a",
     primary: "#35d68a",
     onPrimary: "#080e0c",
@@ -312,8 +310,6 @@ export const AROH_LOOK = {
     textSecondary: "#47544d",
     border: "#c2cec5",
     controlEdge: "#7e8c83",
-    tile: "#f0f4f1",
-    tileInk: "#087a50",
     activeInk: "#065c3c",
     primary: "#087a50",
     onPrimary: "#ffffff",
