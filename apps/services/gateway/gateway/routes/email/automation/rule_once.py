@@ -1,0 +1,219 @@
+"""Automation · the one-time rule and the end date of a rule (task 7002).
+
+Spec: ``project-docs/specs/email_app_master_plan.md`` §27.
+
+A one-time rule acts on ONE mail, then turns itself off. Its states:
+
+* free: ``used_message_id`` is null.
+* claimed: it is set, and the rule is on. A mail acts now.
+* done: it is set, and the rule is off.
+
+:func:`claim` commits in a block of its own BEFORE the act. So of two workers
+with two mails, one gets the rule. :func:`settle` ends the claim in the block of
+the audit row: an act that ran turns the rule off, and else the rule is free
+again. :func:`tidy` ends the claim of a run that never came back.
+
+Each update names the claiming mail. So a rule that the member armed again
+meanwhile does not change.
+
+Fence: ``tests/unit/test_email_rule_once_r8.py``.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+
+from fastapi import HTTPException
+from gateway.reach.mail_push import KEY_PREFIX
+from gateway.routes.email.automation.rule_run import (
+    _MARKER,
+    RUN_NOT_ENDED,
+    NotOpened,
+    RunWaits,
+    no_connection,
+    own_block,
+)
+from sqlalchemy import text
+
+#: The days until a new one-time rule ends, when the member names no date.
+DEFAULT_DAYS = 30
+#: A claim is stale after this time. A run of one mail takes seconds.
+STALE_MINUTES = 60
+
+NOT_CLAIMED = ("This one-time rule did not run. Another email used it, or this "
+               "email is older than the rule.")
+NOT_FROM_A_TEST = ("A one-time rule runs only on new email. Turn the rule on, and it "
+                   "acts on the next email that matches.")
+
+_CLAIM_SQL = text(
+    "UPDATE email_rules r SET used_message_id = CAST(:mid AS uuid), used_at = now() "
+    "WHERE r.id = CAST(:rid AS uuid) AND r.one_time AND r.enabled "
+    "AND (r.expires_at IS NULL OR r.expires_at > now()) "
+    "AND (r.used_message_id IS NULL "
+    "     OR (CAST(:resume AS boolean) AND r.used_message_id = CAST(:mid AS uuid))) "
+    "AND EXISTS (SELECT 1 FROM email_messages m WHERE m.id = CAST(:mid AS uuid) "
+    "            AND m.account_id = r.account_id "
+    "            AND (r.armed_at IS NULL OR m.received_at >= r.armed_at)) "
+    "RETURNING r.id")
+
+_DONE_SQL = text(
+    "UPDATE email_rules SET enabled = false, updated_at = now() "
+    "WHERE id = CAST(:rid AS uuid) AND one_time "
+    "AND used_message_id = CAST(:mid AS uuid)")
+
+_FREE_SQL = text(
+    "UPDATE email_rules SET used_message_id = NULL, used_at = NULL "
+    "WHERE id = CAST(:rid AS uuid) AND one_time AND enabled "
+    "AND used_message_id = CAST(:mid AS uuid)")
+
+_END_SQL = text(
+    "UPDATE email_rules SET enabled = false, updated_at = now() "
+    "WHERE account_id = CAST(:aid AS uuid) AND enabled AND expires_at <= now()")
+
+#: True when the act of a stale claim may have run: a mark that an act began, a
+#: push of this rule and mail, or a WhatsApp request of the two.
+_MAY_HAVE_RUN = (
+    "(EXISTS (SELECT 1 FROM email_executed_rules x WHERE x.rule_id = r.id "
+    "         AND x.message_id = r.used_message_id "
+    "         AND x.action_errors @> CAST(:marker AS jsonb)) "
+    " OR EXISTS (SELECT 1 FROM reach_outbox o WHERE o.organization_id = r.organization_id "
+    f"         AND o.dedupe_key = '{KEY_PREFIX}' || r.used_message_id || ':' || r.id) "
+    " OR EXISTS (SELECT 1 FROM reach_requests q WHERE q.organization_id = r.organization_id "
+    "         AND q.dedupe_key = 'email:' || r.account_id || ':' || r.used_message_id "
+    "             || ':' || r.id))")
+
+_STALE_SQL = text(
+    "WITH stale AS (SELECT r.id, " + _MAY_HAVE_RUN + " AS ran FROM email_rules r "
+    "WHERE r.account_id = CAST(:aid AS uuid) AND r.one_time AND r.enabled "
+    "AND r.used_message_id IS NOT NULL "
+    "AND r.used_at < now() - make_interval(mins => :mins) FOR UPDATE OF r) "
+    "UPDATE email_rules e SET enabled = NOT s.ran, updated_at = now(), "
+    "used_message_id = CASE WHEN s.ran THEN e.used_message_id END, "
+    "used_at = CASE WHEN s.ran THEN e.used_at END "
+    "FROM stale s WHERE e.id = s.id")
+
+
+def is_once(rule: dict[str, Any]) -> bool:
+    return rule.get("one_time") is True
+
+
+def _at(value: Any) -> datetime | None:
+    if isinstance(value, str) and value:
+        value = datetime.fromisoformat(value)
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def has_ended(rule: dict[str, Any], now: datetime | None = None) -> bool:
+    """True when the end date of *rule* has passed."""
+    end = _at(rule.get("expires_at"))
+    return end is not None and end <= (now or datetime.now(UTC))
+
+
+async def floor_of(db: Any, message_id: str | None) -> datetime | None:
+    """When the mail arrived. A live match of a one-time rule needs it."""
+    if message_id is None:
+        return None
+    return _at((await db.execute(text(
+        "SELECT received_at FROM email_messages WHERE id = CAST(:mid AS uuid)"
+    ), {"mid": message_id})).scalar())
+
+
+def takes(rule: dict[str, Any], received: datetime | None) -> bool:
+    """True when a live run may give the one-time *rule* a mail of *received*."""
+    armed = _at(rule.get("armed_at"))
+    return armed is None or (received is not None and received >= armed)
+
+
+async def claim(rule: dict[str, Any], message_id: str, *, resume: bool) -> bool:
+    """Claim the one-time *rule* for the mail. False when it is not free.
+
+    *resume* is the rules job: a run that starts the same mail again keeps its
+    claim. With no connection it raises ``RunWaits``, because nothing ran."""
+    async def step(db: Any) -> bool:
+        return (await db.execute(_CLAIM_SQL, {
+            "rid": str(rule["id"]), "mid": message_id, "resume": resume,
+        })).first() is not None
+
+    try:
+        return await own_block(step)
+    except Exception as exc:
+        if resume and (isinstance(exc, NotOpened) or no_connection(exc)):
+            raise RunWaits(str(exc)) from exc
+        raise
+
+
+def may_have_run(taken: list[str], errors: list[dict[str, Any]]) -> bool:
+    """True when an act ran, or when nobody knows. The status APPLIED does not
+    say it: a run with no act and no error reads APPLIED too."""
+    return bool(taken) or any(e.get("error") == RUN_NOT_ENDED for e in errors)
+
+
+async def settle(db: Any, rule_id: str, message_id: str, *, ran: bool) -> None:
+    """End the claim of the mail: the rule is done, or free again."""
+    await db.execute(_DONE_SQL if ran else _FREE_SQL,
+                     {"rid": rule_id, "mid": message_id})
+
+
+async def tidy(db: Any, account_id: str) -> None:
+    """Turn the ended rules of a mailbox off, and settle its stale claims."""
+    await db.execute(_END_SQL, {"aid": account_id})
+    await db.execute(_STALE_SQL, {
+        "aid": account_id, "mins": STALE_MINUTES, "marker": _MARKER})
+
+
+# ── The save ────────────────────────────────────────────────────────────────
+
+
+def end_of(day: date, tz: Any, now: datetime | None = None) -> datetime:
+    """The end of *day* in the zone of the member. 422 for a day that passed."""
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz)
+    if end <= (now or datetime.now(UTC)):
+        raise HTTPException(status_code=422, detail="Choose an end date that is not in the past.")
+    return end
+
+
+def default_end(now: datetime | None = None) -> datetime:
+    return (now or datetime.now(UTC)) + timedelta(days=DEFAULT_DAYS)
+
+
+def refuse(rule: dict[str, Any]) -> None:
+    """422 when *rule* cannot be one-time, or cannot have an end date."""
+    from gateway.routes.email.automation.engine import _is_conversation_status_rule
+
+    once, ends = is_once(rule), rule.get("expires_at") is not None
+    if not (once or ends):
+        return
+    if (rule.get("system_type") or "").strip() or _is_conversation_status_rule(rule):
+        raise HTTPException(status_code=422, detail=(
+            "A built-in rule cannot run once or have an end date. Make a rule of your own."))
+    if once and rule.get("automated") is False:
+        raise HTTPException(status_code=422, detail=(
+            "A rule that asks you first cannot run once. Let it run on its own, or "
+            "turn off \"Run once\"."))
+
+
+def after_patch(cur: dict[str, Any], *, enabled: bool, enabled_was: bool | None,
+                one_time: bool | None, ends: datetime | None, ends_sent: bool,
+                now: datetime | None = None) -> dict[str, Any]:
+    """The state columns of a rule after a save.
+
+    *cur* is the stored rule. *one_time* is None when the client did not send
+    it, and *ends_sent* says that it sent the end date. *enabled_was* is the
+    switch that the editor opened with. An editor that was open while the rule
+    ended must not turn it on again."""
+    at = now or datetime.now(UTC)
+    if enabled and enabled_was is True and not cur["enabled"]:
+        enabled = False
+    turned_on = enabled and not cur["enabled"]
+    once = is_once(cur) if one_time is None else one_time
+    end = ends if ends_sent else _at(cur.get("expires_at"))
+    if once and not is_once(cur) and not ends_sent and end is None:
+        end = default_end(at)
+    if turned_on and end is not None and end <= at:
+        end = default_end(at) if once else None
+    armed = once and (turned_on or not is_once(cur))
+    return {"enabled": enabled, "one_time": once, "expires_at": end, "armed": armed,
+            "clear": armed or not once}
