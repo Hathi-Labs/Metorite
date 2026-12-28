@@ -26,8 +26,8 @@ describe("each role says what it may do", () => {
   });
 });
 
-// OPC-ID-9a (D277). The Console holds the role before the picker offers it.
-describe("the role super_admin, before the picker has it", () => {
+// OPC-ID-9a (D277). `staffEdit.test.ts` holds the choices for when it is on.
+describe("the role super_admin, while its flag is off", () => {
   it("is no choice for a new person, or for a person with another role", () => {
     expect(ROLES).toEqual(["viewer", "editor", "admin"]);
     for (const held of ROLES) expect(roleChoices(held)).toEqual([...ROLES]);
@@ -55,12 +55,12 @@ describe("a refusal", () => {
 });
 
 describe("add staff", () => {
-  // The Console ignores a second add and answers 200. A deactivated person
-  // would then look added, and could still not sign in.
+  // The Console answers 409 for a person who is not active (task 6977). The form
+  // says it before the call.
   it("stops an address that is on the list already", () => {
     const rows = [row(), row({ id: "2", email: "old@example.com", status: "deactivated" })];
     expect(addBlocked(rows, " ASHA@example.com ")).toBe("Already on the list");
-    expect(addBlocked(rows, "old@example.com")).toBe("Already here, deactivated");
+    expect(addBlocked(rows, "old@example.com")).toBe("Already here, deactivated. Use Reactivate");
     expect(addBlocked(rows, "new@example.com")).toBeNull();
     expect(addBlocked(rows, "")).toBeNull();
   });
@@ -75,10 +75,10 @@ describe("the staff page", () => {
     expect(filterStaff(rows, " ")).toHaveLength(2);
   });
   it("🔴 each write sits in a dialog that names the person", () => {
-    // The three writes are the `run` of a Dialog, and two of them have a target.
-    expect(src.match(/run: async \(\) =>\s*done\(await send\(/g)).toHaveLength(3);
-    expect(src.match(/\bsend\(/g)).toHaveLength(3);
-    expect(src.match(/target=\{row\.email\}/g)).toHaveLength(2);
+    // The four writes are the `run` of a Dialog, and three of them have a target.
+    expect(src.match(/run: async \(\) =>\s*done\(await send\(/g)).toHaveLength(4);
+    expect(src.match(/\bsend\(/g)).toHaveLength(4);
+    expect(src.match(/target=\{row\.email\}/g)).toHaveLength(3);
   });
   it("names no directory: we hold none", () => {
     expect(src).not.toMatch(/microsoft|entra|directory/i);

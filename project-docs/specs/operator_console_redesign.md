@@ -193,16 +193,23 @@ From the `unslop` skill (Damir Sokolovsky, CC BY 4.0):
 
 **Rules:**
 
-1. One neutral ground, one accent. The accent marks the main button, the
+1. One neutral ground with one soft wash of the accent, and one accent. The accent marks the main button, the
    selected item and the chart. A tone colour shows only a real state.
-2. Four type sizes (13, 14, 16, 20, and 24 for a money figure). Weights 400,
-   500 and 600. No label in capital letters.
-3. Each space is a multiple of 4 px. A table row is 44 px. Numbers align right.
+2. The type sizes are 13, 14, 16, 20 and 24. The page title uses 24. A money
+   figure uses 32, and a figure of the Usage tab uses 40. The weights are 400,
+   500, 600 and 700. No label in capital letters.
+3. Each space is a multiple of 4 px. A table row is 48 px. Numbers align right.
 4. A state is a shape and a word: a circle, a diamond or a square. No pills.
 5. **Few words.** A screen holds no text that explains the page. A label has at
    most three words. A dialog has one line of at most ten words. A page title
    shows once.
-6. No gradient, no glow and no shadow on a card. Motion only on a drawer.
+6. **Depth, not lines** (29 Dec 2026, task 7053. Decided by night-orch for Ishaan, review by Ishaan pending).
+   A card is opaque, and a soft shadow lifts it. A line separates two rows only.
+   Glass is for the menu, the top bar, a dialog, a drawer, the palette and an
+   open menu. One wash of the accent sits at the left edge, behind the glass
+   menu. It is the only gradient. Reduced transparency and forced colours turn
+   the glass and the wash off. This replaces "no gradient, no glow and no shadow
+   on a card". Fences: `theme.test.ts` and `ui.test.ts`.
 7. **An act on a thing is an icon.** It sits beside the thing. The main button
    of a page is a plus and one noun. Each icon has a tooltip and an accessible
    name. A hard act turns red on hover, and its dialog names the target.
@@ -213,7 +220,7 @@ From the `unslop` skill (Damir Sokolovsky, CC BY 4.0):
 | Edit, rename, change | Pencil | Give a seat | Person with a tick |
 | Add, create | Plus | Release a seat | Person with a minus |
 | Suspend | Pause | Remove a person | Person with a cross |
-| Resume | Play | Delete, remove a key or model | Bin |
+| Resume, reactivate | Play | Delete, remove a key or model | Bin |
 | Cancel, revoke, deactivate | Circle with a bar | Replace a key | Key |
 | Refresh | Round arrow | Make owner | Shield |
 | Start paid plan | Card | Sign out | Door with an arrow |
@@ -226,7 +233,8 @@ No page, part or style file exists for one brand only.
 
 **A brand changes tokens only.** Aroh keeps the colours of `aroh_look.md` §3,
 between the `BRAND-LAYER` markers. When that file and `unslop` differ,
-`aroh_look.md` wins. Metorite keeps its blue and graphite, without the glow.
+`aroh_look.md` wins. Metorite keeps its blue and graphite.
+Both brands draw the wash of §4.4 rule 6, each from its own accent.
 
 Both skins use Geist, which the app already ships. The console
 imports nothing from `control_plane` (D35.4).
@@ -280,6 +288,7 @@ one shared dialog. "Typed" means that the person types the name.
 | Check the vendor balance | editor | AI, Models, refresh | None |
 | Add an operator, change a role | admin | Team, Staff | Form |
 | Deactivate an operator | admin | Team, Staff | Dialog (none today) |
+| Reactivate an operator | admin | Team, Staff | Dialog (task 6977) |
 | Find and take down a form | admin | Customers, Public forms | As today |
 | Open or close an elevation window | admin | Account menu, when the Console requires it | As today |
 | Sign out | any | Account menu | None |
@@ -371,7 +380,7 @@ uses the recommendation of each row. He can change one until the merge.
 |---|---|---|
 | Q1 | The 4 entries and 3 customer tabs of §4 | Yes |
 | Q2 | Join Tiers and Pricing. Pricing became its own page on purpose | Join. One tier is one row, and a missing price shows beside the model |
-| Q3 | Task 6129 wants the onboarding gradient and pill buttons on the Aroh console, and a Metorite console that does not change | This plan replaces 6129. Both consoles change, and both are flat |
+| Q3 | Task 6129 wants the onboarding gradient and pill buttons on the Aroh console, and a Metorite console that does not change | This plan replaces 6129. Both consoles change. Both were flat until task 7053 gave both the glass look (§4.4 rule 6) |
 | Q4 | The first theme of each console | No change: Aroh light, Metorite dark |
 | Q5 | The merge to `main` | It waits for Ishaan's yes on the captures |
 

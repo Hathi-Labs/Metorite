@@ -21,6 +21,7 @@ import {
   tenantDoorConfigured,
   TenantDoorUnconfigured,
 } from "@/lib/tenantDoor";
+import { scopeRefusal } from "@/lib/scopeGate";
 import { readWhoami } from "@/lib/whoami";
 
 export const dynamic = "force-dynamic";
@@ -94,6 +95,11 @@ export async function POST(request: Request): Promise<Response> {
     }
     const refusal = mayProvision(who);
     if (refusal !== null) return own(403, refusal);
+
+    // A person with assigned customers makes none, and the check below would
+    // tell them if a customer or an owner exists.
+    const outside = await scopeRefusal(null, d);
+    if (outside !== null) return outside;
 
     const check = await answer(() => checkTenantProvision(form.slug, form));
     if (!said(check, (b) => b.eligible === true)) {

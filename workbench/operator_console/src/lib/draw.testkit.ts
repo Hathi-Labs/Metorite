@@ -47,6 +47,8 @@ export const hooks = {
   useMemo: (make: () => unknown) => make(),
   useCallback: (f: unknown) => f,
   useId: () => `id-${place}#${n++}`,
+  // No provider here: a screen with no page around it gets the first value.
+  useContext: (c: unknown) => (c as { _currentValue: unknown })._currentValue,
   useTransition: () => [false, (f: () => void) => f()],
 };
 
@@ -114,7 +116,10 @@ export function mount(make: () => ReactNode) {
   const field = (label: string | RegExp) => {
     const all = flat(show());
     const l = all.find((d) => d.type === "label" && (typeof label === "string" ? words(d.kids) === label : label.test(words(d.kids))));
-    const f = l && all.find((d) => d.props.id === l.props.htmlFor);
+    const hit = (v: unknown) => typeof v === "string" && (typeof label === "string" ? v === label : label.test(v));
+    const f = l
+      ? all.find((d) => d.props.id === l.props.htmlFor)
+      : all.find((d) => d.type === "input" && hit(d.props["aria-label"]));
     if (!f) throw new Error(`No field ${label}`);
     return f;
   };

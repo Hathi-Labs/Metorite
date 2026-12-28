@@ -58,25 +58,79 @@ function usageOf(query) {
   const today = back === undefined || back >= 0;
   const counts = !today ? [null, null, null] : empty ? [0, 0, 0] : knownFrom ? [11, 11, 11] : [span > 30 ? 16 : 14, 11, 14];
   if (days.length === 0) counts[0] = null;
+  // The window before this one: a little less, so the tab draws its change.
+  const past = iso(last) < iso(Date.now());
+  if (past && counts[0]) counts[0] -= 3;
+  if (past) for (const d of days) d.people = Math.max(0, d.people - 1);
+  const calls = (n) => (past ? Math.round(n * 0.86) : n);
   return [200, {
     windowDays: span, people: counts[0], people7: counts[1], people30: counts[2], knownFrom, days,
     modules: empty || days.length === 0 ? [] : [
-      { module: "chat", people: 8, calls: 1840 }, { module: "projects", people: 6, calls: 611 },
-      { module: "custom-app", people: 4, calls: 204 }, { module: "crm", people: 1, calls: 96 },
-      { module: "email", people: 0, calls: 2310 },
-      { module: "workflows", people: 0, calls: 58 },
-      { module: null, people: 2, calls: 41 },
+      { module: "chat", people: 8, calls: calls(1840) }, { module: "projects", people: 6, calls: calls(611) },
+      { module: "custom-app", people: 4, calls: calls(204) }, { module: "crm", people: 1, calls: calls(96) },
+      { module: "email", people: 0, calls: calls(2310) },
+      { module: "workflows", people: 0, calls: calls(58) },
+      { module: null, people: 2, calls: calls(41) },
     ],
   }];
 }
 
+// The made-up people, price list and credits of a customer, so the People and
+// Billing tabs draw rows.
+const ROSTER = [
+  ["asha.rao", "owner", "active"], ["ben.cole", "admin", "active"], ["dev.nair", "member", "active"],
+  ["mira.shah", "member", "active"], ["tom.reed", "member", "invited"],
+].map(([who, role, status], i) => ({
+  email: `${who}@kite.example`, role, status, seats: i < 4 ? [{ plan_slug: "core", name: "Core" }] : [],
+}));
+const LEDGER = { entries: [
+  { delta: "4000", reason: "grant", ref: "demo-1", created_at: "2026-12-15T06:00:00Z" },
+  { delta: "-182.5", reason: "usage", ref: null, created_at: "2026-12-14T06:00:00Z" },
+] };
+
+// STAFF_ROLES=1: the staff list with the role super admin on (OPC-ID-9c).
+const person = (id, name, role, more = {}) => ({
+  id, email: `${name}@example.com`, role, status: "active", has_signed_in: true, live_sessions: 1,
+  customer_scope: "all", customers: [], named_usage: false, ...more,
+});
+const some = (...slugs) => ({ customer_scope: "assigned", customers: slugs.map((slug) => ({ slug, name: slug[0].toUpperCase() + slug.slice(1) })) });
+const STAFF_ROLES = {
+  me: "1", super_admin: true, may_write: true, may_scope: true, scope_enforced: process.env.STAFF_ROLES === "enforce",
+  operators: [
+    person("1", "asha", "super_admin"),
+    person("2", "dev", "viewer", some("kite", "acme", "nimbus")),
+    person("3", "mira", "admin"),
+    person("4", "ravi", "editor", { ...some("kite"), has_signed_in: false }),
+    person("5", "old", "editor", { status: "deactivated" }),
+  ],
+};
+
+const LAST = ["asha", "dev", "mira", "ravi"].map((name, i) => ({
+  target_kind: "operator", target_id: `${name}@example.com`, action: "operator.update", detail: {},
+  actor: "asha@example.com", actor_kind: "operator", created_at: new Date(Date.now() - (i + 1) * 26 * 3_600_000).toISOString(),
+}));
+
 const byPath = new Map([
+  ["/billing/catalog", { plans: [{ slug: "core", name: "Core", kind: "seat", price_paise: 50000, sort_order: 1 }] }],
+  ["/credits/ledger", LEDGER],
+  ["/keys", { keys: [{ prefix: "demo_1", label: "Demo", created_at: "2026-12-01T06:00:00Z", revoked: false }] }],
+  ["/billing/summary", {
+    members: ROSTER,
+    credit_lots: [{ id: 1, source: "grant", credits: "4000", credits_used: "182.5", remaining: "3817.5", price_paid_inr: null, expires_at: null }],
+  }],
   ["/catalog/models", FIX["catalog/models"]],
   ["/providers/credentials", FIX["providers/credentials?include_revoked=true"]],
   ["/orgs", { ...FIX["orgs"], organizations: [...USAGE_ORGS, ...FIX["orgs"].organizations] }],
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
+  ["/activity/last", { last: LAST }],
   ["/activity", { activity: [], next_cursor: null }],
-  ["/operators", { operators: [] }],
+  // Made-up staff: one of each state that the list shows.
+  ["/operators", process.env.STAFF_ROLES ? STAFF_ROLES : { operators: [
+    { id: "1", email: "asha@example.com", role: "admin", status: "active", has_signed_in: true, live_sessions: 1 },
+    { id: "2", email: "dev@example.com", role: "viewer", status: "active", has_signed_in: false, live_sessions: 0 },
+    { id: "3", email: "old@example.com", role: "editor", status: "deactivated", has_signed_in: true, live_sessions: 0 },
+  ] }],
+  ["/operators/session", { method: "session", actor: "demo.staff@example.com", role: "admin" }],
   ["/operators/elevate", { elevated: false, can_elevate: false, required: false }],
   ["/providers/spend", { rows: [] }],
   // Provider balance & health (2026-09-28). Shaped on the production outage:

@@ -1,0 +1,63 @@
+/* One choice of a few, and some of many. Each colour is a token. */
+.choice { min-width: 0; margin: 0; padding: 0; border: 0; }
+.choice legend { padding: 0 0 8px; font-weight: 600; }
+.choice > div { overflow: hidden; border-radius: var(--r); background: var(--fill); }
+.choice label { display: flex; align-items: flex-start; gap: 12px; padding: 12px; cursor: pointer; }
+.choice label + label { border-top: 1px solid var(--line); }
+.choice label:hover { background: var(--fill-2); }
+.choice label:has(input:checked) { background: var(--accent-soft); }
+.choice label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.choice input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.choice svg { margin-top: 2px; color: var(--muted); }
+.choice label > span { display: grid; min-width: 0; }
+.choice b { font-weight: 600; }
+.choice small { color: var(--muted); font-size: 13px; line-height: 20px; }
+.choice:disabled label { cursor: default; opacity: 0.6; }
+.choice:disabled label:hover { background: none; }
+
+.picker { position: relative; display: grid; gap: 8px; }
+/* Only for a screen reader. */
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.search { position: relative; }
+.search svg { position: absolute; left: 12px; top: 10px; color: var(--muted); }
+.search input {
+  width: 100%;
+  height: 36px;
+  padding: 0 8px 0 36px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-sm);
+  background: var(--panel);
+}
+.hits,
+.chips { margin: 0; padding: 0; list-style: none; }
+.hits { overflow: hidden; border-radius: var(--r); background: var(--fill); }
+.hits li + li { border-top: 1px solid var(--line); }
+.hits button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.hits button:hover { background: var(--fill-2); }
+.hits button span { min-width: 0; overflow-wrap: anywhere; }
+.hits small { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 13px; }
+.none { padding: 8px 12px; color: var(--muted); font-size: 13px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips li { display: flex; align-items: center; max-width: 100%; padding-left: 12px; border-radius: var(--r-sm); background: var(--fill); }
+.chips span { min-width: 0; overflow-wrap: anywhere; }
+.chips button { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.chips button:hover { color: var(--text); }
+
+@media (max-width: 900px) {
+  /* A finger needs 44 px. */
+  .search input { height: 44px; font-size: 16px; }
+  .search svg { top: 14px; }
+  .hits button { min-height: 44px; }
+  .chips button { width: 44px; height: 44px; }
+}

@@ -57,7 +57,10 @@ __all__ = [
     "ADMISSION_MODES",
     "ADMISSION_MODE_ENV",
     "ALLOWED_PROVIDERS",
+    "ALL_CUSTOMERS",
+    "ASSIGNED_CUSTOMERS",
     "AZURE_PROVIDER",
+    "CUSTOMER_SCOPE_FLAG",
     "DEFAULT_ADMISSION_MODE",
     "DEFAULT_PROVIDER",
     "DIRECTORY_CLAIM",
@@ -87,15 +90,20 @@ __all__ = [
     "bootstrap_allowed",
     "bootstrap_email",
     "bootstrap_role",
+    "customer_scope_mode",
     "directory_matches",
     "email_otp_allowed",
     "guard_known_role",
     "guard_known_status",
     "guard_last_admin",
+    "guard_named_usage_writer",
     "guard_not_self",
+    "guard_scope_of_super_admin",
+    "guard_scope_writer",
     "guard_staff_writer",
     "guard_super_admin_gift",
     "guard_super_admin_row",
+    "named_usage_allowed",
     "normalise_email",
     "row_methods",
     "signin_provider",
@@ -812,13 +820,14 @@ def guard_known_role(role: str) -> None:
     routes that write a role answer 400 for it.
     """
     if role not in ROLES or (role == SUPER_ADMIN and not super_admin_enabled()):
-        raise AdminRefused(f"unknown role: {role!r}")
+        # ⚠️ Never the text of the caller: the record of the refusal keeps this.
+        raise AdminRefused("unknown role")
 
 
 def guard_known_status(status: str) -> None:
     """The same, for status."""
     if status not in STATUSES:
-        raise AdminRefused(f"unknown status: {status!r}")
+        raise AdminRefused("unknown status")
 
 
 # ── The super admin (OPC-ID-9a, D277) ───────────────────────────────────────
@@ -931,3 +940,73 @@ def guard_super_admin_gift(
             "— change the role of that person"
         )
     return True
+
+
+# ── The customers of a person (OPC-ID-9b, D277) ─────────────────────────────
+#
+# Spec: ``operator_signin_and_record.md`` §11.4. The role answers "which acts".
+# The scope answers "which customers". ``main._find_org`` and
+# ``main._require_all_customers`` read it from the row on each request.
+#
+# Fences: ``tests/unit/test_operator_scope_r8.py`` (R8) and
+# ``tests/unit/test_operator_scope_matrix.py``.
+
+ALL_CUSTOMERS = "all"
+ASSIGNED_CUSTOMERS = "assigned"
+
+#: ``off`` (the default), ``report`` or ``enforce``. Read on each request.
+CUSTOMER_SCOPE_FLAG = "OPERATOR_CUSTOMER_SCOPE"
+
+SCOPE_OFF = "off"
+SCOPE_REPORT = "report"
+SCOPE_ENFORCE = "enforce"
+
+_FALSY: frozenset[str] = frozenset({"", "0", "false", "no", SCOPE_OFF})
+
+
+def customer_scope_mode(env: dict[str, str] | None = None) -> str:
+    """What the scope does now. ``report`` changes no answer, and it logs ids.
+
+    ⚠️ A word that nobody knows is ``enforce``, and not ``off``. It binds only a
+    person who holds ``assigned``. So a typo closes a customer and opens none.
+    """
+    source = os.environ if env is None else env
+    value = (source.get(CUSTOMER_SCOPE_FLAG) or "").strip().lower()
+    if value in _FALSY:
+        return SCOPE_OFF
+    return SCOPE_REPORT if value == SCOPE_REPORT else SCOPE_ENFORCE
+
+
+def guard_scope_writer(writer: StaffWriter) -> None:
+    """Only an active super admin gives customers, and only while the flag of that
+    role is on. An admin may not, also when no super admin exists yet."""
+    if not (writer.super_admin_on and writer.is_super_admin):
+        raise StaffWriteForbidden("only a super admin gives customers to a person")
+
+
+def guard_scope_of_super_admin(role: str, scope: str) -> None:
+    """A super admin holds all customers. Both writers ask this, after the lock:
+    the one that gives the role, and the one that gives the customers."""
+    if role == SUPER_ADMIN and scope != ALL_CUSTOMERS:
+        raise AdminRefused(
+            "a super admin holds all customers — give the person all customers first"
+        )
+
+
+def guard_named_usage_writer(writer: StaffWriter) -> None:
+    """The shared key names nobody, so it never opens the names of people."""
+    if writer.shared_key:
+        raise StaffWriteForbidden("only a person who signed in by name gives this right")
+
+
+def named_usage_allowed(row: Mapping[str, Any] | None) -> bool:
+    """May this person read the NAMED use of one customer? Nobody by default.
+
+    *row* is ``store.operator_named_usage`` for the person and the customer, or
+    ``None`` for the shared key. The person has the role of an admin or the right
+    on the row, AND holds the customer. ⚠️ The scope binds here with the flag off
+    too, because this read has no older answer to keep.
+    """
+    if row is None or row["status"] != "active" or not row["in_scope"]:
+        return False
+    return row["role"] in ADMIN_ROLES or bool(row["named_usage"])

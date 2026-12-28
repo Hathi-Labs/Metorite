@@ -138,6 +138,11 @@ AROH_OPERATOR_BOOTSTRAP_EMAIL="${AROH_OPERATOR_BOOTSTRAP_EMAIL:-}"
 # off. `on` renders OPERATOR_SUPER_ADMIN=1 for the Customer Console. Then only a
 # super admin changes the staff list. Ishaan approves each flip.
 AROH_OPERATOR_SUPER_ADMIN="${AROH_OPERATOR_SUPER_ADMIN:-}"
+# Which staff person sees which customer (OPC-ID-9b, task 7018): off, report or
+# enforce. `report` changes no answer, and the Console logs ids. ⚠️ No `enforce`
+# before OPC-ID-9c is live: six routes of the console app reach the tenant first.
+# Ishaan approves each flip.
+AROH_OPERATOR_CUSTOMER_SCOPE="${AROH_OPERATOR_CUSTOMER_SCOPE:-}"
 # The deployment-key arm (task 5999): `on` lets deploy.sh step 5b mint the box
 # key and arm it. AROH_CC_ARM_ORG is the tenant org of the org key (Dewin).
 AROH_CC_DEPLOYMENT_KEY="${AROH_CC_DEPLOYMENT_KEY:-}"
@@ -189,6 +194,13 @@ case "$AROH_GITHUB_APP" in ""|on|off) ;; *) fail "AROH_GITHUB_APP must be on or 
 case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on or off" ;; esac
 case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
 case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
+# The customers of a person. The staff secret names nobody and has all customers.
+case "$AROH_OPERATOR_CUSTOMER_SCOPE" in ""|off|report|enforce) ;; *) fail "AROH_OPERATOR_CUSTOMER_SCOPE must be off, report or enforce" ;; esac
+if [ "$AROH_OPERATOR_CUSTOMER_SCOPE" = enforce ]; then
+  if [ "$AROH_OPERATOR_IDENTITY" != on ] || [ "$AROH_OPERATOR_PASSPHRASE_FALLBACK" = on ]; then
+    fail "AROH_OPERATOR_CUSTOMER_SCOPE=enforce needs AROH_OPERATOR_IDENTITY=on and AROH_OPERATOR_PASSPHRASE_FALLBACK=off"
+  fi
+fi
 case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
 # Never the landing alone (signin_and_joining.md §4.8). A member with no free
 # seat would read "Ask your admin for an invite", which is the wrong cause.
@@ -440,6 +452,7 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
   # The role super_admin (task 7017). Always written: `off` clears an old `on`.
   m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
+  m="$m,aroh-operator-customer-scope=${AROH_OPERATOR_CUSTOMER_SCOPE:-off}"
   # The named sign-in of the operator console (task 6968). Always written:
   # `off` and `none` clear an old value, and the render then writes a blank.
   m="$m,aroh-operator-identity=${AROH_OPERATOR_IDENTITY:-off}"

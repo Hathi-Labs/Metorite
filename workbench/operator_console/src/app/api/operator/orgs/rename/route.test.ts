@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const calls: string[] = [];
 
 const readOperatorSession = vi.fn();
+const readScope = vi.fn();
 const renameRegistryOrg = vi.fn();
 const renameTenantOrg = vi.fn();
 const tenantDoorConfigured = vi.fn();
@@ -27,6 +28,10 @@ vi.mock("@/lib/console", () => ({
   renameRegistryOrg: (...a: unknown[]) => {
     calls.push("registry");
     return renameRegistryOrg(...a);
+  },
+  readScope: (...a: unknown[]) => {
+    calls.push("scope");
+    return readScope(...a);
   },
   ConsoleUnconfigured: class ConsoleUnconfigured extends Error {},
 }));
@@ -73,6 +78,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   gate.mockResolvedValue({ ok: true, authToken: "cc_sess_test_token" });
   tenantDoorConfigured.mockReturnValue(true);
+  readScope.mockResolvedValue(ok({ scope: "all", customers: [], enforced: true }));
   sessionAs("editor");
   renameTenantOrg.mockResolvedValue(
     ok({ slug: "dewin", organization_id: "o-1", display_name: "Shaurrya Tele" }),
@@ -86,7 +92,7 @@ describe("the order", () => {
   it("rank, then tenant, then registry — exactly once each", async () => {
     const res = await POST(req(good()));
     expect(res.status).toBe(200);
-    expect(calls).toEqual(["session", "tenant", "registry"]);
+    expect(calls).toEqual(["session", "scope", "tenant", "registry"]);
     const body = (await res.json()) as {
       tenant: { display_name: string };
       registry: { name: string };
@@ -187,7 +193,7 @@ describe("auth", () => {
     );
     const res = await POST(req(good()));
     expect(res.status).toBe(200);
-    expect(calls).toEqual(["session", "tenant", "registry"]);
+    expect(calls).toEqual(["session", "scope", "tenant", "registry"]);
   });
 
   it("a refused session read is relayed and stops everything", async () => {
@@ -207,7 +213,7 @@ describe("a tenant refusal is relayed, and stops the Console", () => {
       });
       const res = await POST(req(good()));
       expect(res.status).toBe(status);
-      expect(calls).toEqual(["session", "tenant"]);
+      expect(calls).toEqual(["session", "scope", "tenant"]);
       const body = (await res.json()) as {
         tenant: { detail: string };
         refused_by: string;
@@ -260,4 +266,15 @@ describe("a Console failure after the tenant half", () => {
       expect(body.refused_by).toBeUndefined();
     });
   }
+});
+
+describe("a person with assigned customers", () => {
+  it("🔴 reaches no tenant for a customer outside", async () => {
+    readScope.mockImplementation(async (slug: string | null) =>
+      slug === null
+        ? ok({ scope: "assigned", customers: [], enforced: true })
+        : { status: 404, body: '{"detail":"no organization"}' });
+    expect((await POST(req(good()))).status).toBe(404);
+    expect(new Set(calls)).toEqual(new Set(["session", "scope"]));
+  });
 });

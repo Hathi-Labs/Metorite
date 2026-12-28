@@ -22,6 +22,7 @@ import { Acts, Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field, Filter, SelectField } from "../ui/Form";
 import { Bar } from "../ui/Layout";
+import { Stamp } from "../ui/Stamp";
 import { Status } from "../ui/Status";
 import { Cell, Name, Row, Table } from "../ui/Table";
 
@@ -30,10 +31,11 @@ const COLS = [
   { label: "Role" },
   { label: "State" },
   { label: "Sessions", num: true, tip: "Signed in now" },
+  { label: "Changed by" },
   { label: "Acts", quiet: true, num: true },
 ];
 
-type Open = { act: "add" } | { act: "role" | "deactivate"; row: StaffRow };
+type Open = { act: "add" } | { act: "role" | "deactivate" | "reactivate"; row: StaffRow };
 
 function RoleField({ value, held = value, onChange }: { value: string; held?: string; onChange: (v: string) => void }) {
   return (
@@ -83,9 +85,16 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
                 <Status tone={state.tone}>{state.text}</Status>
               </Cell>
               <Cell num>{r.live_sessions}</Cell>
+              <Cell>
+                <Stamp kind="operator" id={r.email} short />
+              </Cell>
               <Cell num>
-                {/* A row that is not active is sealed. It has no act. */}
-                {r.status === "active" && (
+                {/* A row that is not active is sealed. Its one act opens it again. */}
+                {r.status !== "active" ? (
+                  <Acts>
+                    <IconButton icon="resume" label={`Reactivate, ${r.email}`} onClick={() => setOpen({ act: "reactivate", row: r })} />
+                  </Acts>
+                ) : (
                   <Acts>
                     <IconButton icon="edit" label={`Change role, ${r.email}`} onClick={() => setOpen({ act: "role", row: r })} />
                     <IconButton
@@ -104,11 +113,12 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
       {open?.act === "add" && <Add rows={rows} done={done} onClose={close} />}
       {open?.act === "role" && <ChangeRole row={open.row} done={done} onClose={close} />}
       {open?.act === "deactivate" && <Deactivate row={open.row} done={done} onClose={close} />}
+      {open?.act === "reactivate" && <Reactivate row={open.row} done={done} onClose={close} />}
     </>
   );
 }
 
-type Form = { done: (got: Sent<unknown>) => string | null; onClose: () => void };
+export type Form = { done: (got: Sent<unknown>) => string | null; onClose: () => void };
 
 function Add({ rows, done, onClose }: Form & { rows: StaffRow[] }) {
   const [email, setEmail] = useState("");
@@ -138,7 +148,7 @@ function Add({ rows, done, onClose }: Form & { rows: StaffRow[] }) {
   );
 }
 
-function ReasonField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function ReasonField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
     <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={value} onChange={(e) => onChange(e.target.value)} />
   );
@@ -146,19 +156,39 @@ function ReasonField({ value, onChange }: { value: string; onChange: (v: string)
 
 /** ⚠️ A PATCH, and not the DELETE of the Console: a DELETE has no body to hold
  *  the reason, and a reason in the address would land in each access log. */
-function Deactivate({ row, done, onClose }: Form & { row: StaffRow }) {
+export function Deactivate({ row, done, onClose, word = "Deactivate" }: Form & { row: StaffRow; word?: string }) {
   const [reason, setReason] = useState("");
   return (
     <Dialog
-      title="Deactivate?"
+      title={`${word}?`}
       target={row.email}
-      line="Signs them out now. This page cannot undo it."
+      line="Signs them out now. The history stays."
       act={{
-        label: "Deactivate",
+        label: word,
         icon: "cancel",
         danger: true,
         run: async () =>
           done(await send(`/api/operator/operators/${row.id}`, "PATCH", { status: "deactivated", ...typedReason(reason) })),
+      }}
+      onClose={onClose}
+    >
+      <ReasonField value={reason} onChange={setReason} />
+    </Dialog>
+  );
+}
+
+export function Reactivate({ row, done, onClose, word = "Reactivate" }: Form & { row: StaffRow; word?: string }) {
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog
+      title={`${word}?`}
+      target={row.email}
+      line={`Only for the same person. They can sign in again, as ${capital(row.role)}.`}
+      act={{
+        label: word,
+        icon: "resume",
+        run: async () =>
+          done(await send(`/api/operator/operators/${row.id}`, "PATCH", { status: "active", ...typedReason(reason) })),
       }}
       onClose={onClose}
     >

@@ -15,8 +15,8 @@ Operator Console calls, so each guard and each record of those routes holds.
   history. It never prints the key.
 * Each act needs a reason, and it asks you to type the target again. ``add``
   can make an admin, and one wrong letter would name a stranger.
-* It reads the result back. "Add" for a deactivated address answers 200 and
-  changes nothing, and a revoke that found no key answers 200 too.
+* It reads the result back, because a 200 is not proof. A revoke that found no
+  key answers 200 too.
 
 Commands::
 

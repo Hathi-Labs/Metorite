@@ -23,6 +23,7 @@ import { Acts, Button, IconButton } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { Chip, Field, Filter } from "../../ui/Form";
 import { Bar, Notice } from "../../ui/Layout";
+import { Stamp } from "../../ui/Stamp";
 import { Status, Toned } from "../../ui/Status";
 import { Cell, GroupRow, Name, Row, Table } from "../../ui/Table";
 import { MoneyCell } from "../TierTable";
@@ -113,6 +114,7 @@ export default function ModelTable({
     { label: "Context", num: true, tip: "How much it reads at once, in tokens", sort: by("context") },
     { label: "We pay", num: true, sort: by("cheapest") },
     { label: "Used by" },
+    { label: "Changed by" },
     { label: "Acts", quiet: true },
   ];
 
@@ -166,6 +168,7 @@ export default function ModelTable({
                 <Cell />
                 <Cell />
                 <Cell muted>{k.createdAt && `Since ${dayText(k.createdAt)}`}</Cell>
+                <Cell />
                 <Cell num>
                   <IconButton icon="delete" danger label={`Remove key ${k.orgSlug}`} onClick={() => setOpen({ what: "drop", key: k })} />
                 </Cell>
@@ -219,6 +222,8 @@ function VendorLine({
           {f.tone ? <Toned tone={f.tone}>{f.text}</Toned> : f.text}
         </span>
       ))}
+      {/* A vendor with no key and no record of one has nobody to name. */}
+      <Stamp kind="provider_key" id={v.provider} quiet={!key} />
       <Acts>
         {(key || v.identity) && <IconButton icon="refresh" label="Check balances" busy={busy} onClick={onCheck} />}
         <IconButton icon="add" label={`Add models ${v.name}`} onClick={onAdd} />
@@ -264,6 +269,9 @@ function ModelLine({ r, onOpen, onRemove }: { r: ModelRow; onOpen: () => void; o
             ))
           )}
         </span>
+      </Cell>
+      <Cell>
+        <Stamp kind="model" id={m.id} short />
       </Cell>
       <Cell num>
         <Acts>

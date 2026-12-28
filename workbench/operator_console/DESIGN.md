@@ -27,7 +27,16 @@ all.
 | Line and text | `--border` `--border-strong` `--text` `--muted` `--faint` |
 | Semantic hue | `--accent` `--ok` `--warn` `--danger` |
 | Control | `--on` (ink on the accent) `--edge` (a border at 3 : 1) `--hover` `--scrim` |
-| Shape and type | `--r-sm` (a control) `--r` (a card) `--sans` `--mono` |
+| Fill | `--fill` `--fill-2` (a quiet control, a track) `--thumb` (the chosen part of a switch) `--line` (between two rows) |
+| Depth | `--depth` (a card) `--thumb-depth` `--glass-depth` (what floats) |
+| Glass | `--glass` `--glass-thick` `--glass-bar` `--glass-solid` `--glass-blur` `--wash` |
+| Shape and type | `--r-sm` (a control) `--r` (an inner part) `--r-lg` (a card) `--sans` `--mono` |
+
+**Depth, not lines (task 7053).** A card is opaque, with `--depth` and no
+border. Glass is only on the menu, the top bar, a dialog, a drawer, the palette
+and an open menu. `--wash` is the one gradient, on the ground behind the menu.
+Reduced transparency and forced colours turn the glass and the wash off.
+`ui.test.ts` and `theme.test.ts` are the fences.
 
 **Each semantic hue carries two partners.** `--accent-soft` fills a background.
 `--accent-line` draws a border. Use them instead of `rgba()`.
@@ -94,6 +103,7 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 | `Danger` | The acts that take something away: closed, last, one line each |
 | `Drawer` | One row, read or edited, while the list stays in place |
 | `Field`, `SelectField`, `TextField` | One labelled control |
+| `Choice`, `Picker` | One of a few with a line each, and some of many with a search |
 | `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
 
 **Rules:**
@@ -116,9 +126,11 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 
 | Size | Use |
 |---|---|
-| 24px | A money figure |
-| 20px | The page title |
-| 16px | The title of a dialog, and a fact |
+| 40px | A figure of the Usage tab |
+| 32px | A money figure |
+| 24px | The page title |
+| 20px | A fact, and the title of a dialog |
+| 16px | The title of a card, and a tab |
 | 14px | Body |
 | 13px | A label, a heading of a table, a note |
 

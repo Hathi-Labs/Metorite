@@ -7,6 +7,9 @@
 //
 // ⚠️ Pure functions only. `activityWords.test.ts` is the fence.
 
+/** The shared key names nobody, so a person must see that at once. */
+export const SHARED_TOKEN_WORDS = "Shared token";
+
 export const ACTION_WORDS: Record<string, string> = {
   refused: "Refused",
   "org.provision": "Created a customer",
@@ -75,6 +78,8 @@ export const ACTION_WORDS: Record<string, string> = {
   "operator.update": "Changed an operator",
   "operator.bootstrap": "Added the first admin",
   "operator.first_super_admin": "Made the first super admin",
+  "operator.scope": "Changed the customers of an operator",
+  "operator.named_usage": "Changed who may see named use",
   "operator.breakglass": "Used the emergency key",
   "operator.key_limited": "Refused many wrong emergency keys",
   "registry.resolve": "Looked up a customer's box",
@@ -104,6 +109,9 @@ export function actionWords(code: string, detail?: unknown): string {
   // A second create of a customer who is there. It made nobody.
   if (code === "org.provision" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
     return "Sent a customer's create again, and nothing changed";
+  }
+  if (code === "operator.add" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
+    return "Added an operator again, and nothing changed";
   }
   // With the flag of the role on, the first person of an empty list gets it.
   if (code === "operator.bootstrap" && (detail as { role?: unknown } | null | undefined)?.role === "super_admin") {

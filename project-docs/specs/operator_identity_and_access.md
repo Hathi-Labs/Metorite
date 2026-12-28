@@ -843,8 +843,8 @@ point of the log. A control that only the powerful can read is not a control.
 
 | Route | Who | What it does |
 |---|---|---|
-| `POST /operators` | `admin` | Adds an email and a role. The person becomes real on their first successful directory sign-in |
-| `PATCH /operators/{id}` | `admin` | Changes a role, or sets status to `suspended` |
+| `POST /operators` | `admin` | Adds an email and a role. The person becomes real on their first successful directory sign-in. A person who is on the list and not active gets **409** "Reactivate" |
+| `PATCH /operators/{id}` | `admin` | Changes a role, or sets the status to `active`, `suspended` or `deactivated`. Each change of the status from or to a closed one ends the sessions |
 | `DELETE /operators/{id}` | `admin` | **Deactivates. It never deletes the row** |
 
 **Four guards, each with its own test:**

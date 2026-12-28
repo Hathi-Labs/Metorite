@@ -24,6 +24,8 @@
 -- Console's OWN ladder, `apply_migrations.sh` does not replay it into the
 -- tenant database, and `gen_tenant_migration.py` does not scan it. There is
 -- deliberately no `organization_id` here. A column with one would be the bug.
+-- (049 adds the one exception, `operator_customer`: the link between a staff
+-- person and the customers that this person may see.)
 --
 -- ⚠️ NO `control_audit` CHANGE. `actor` is already TEXT and already holds an
 -- EMAIL under the deployment-key scheme (main.py:1365), and CP-2g's purge

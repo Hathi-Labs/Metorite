@@ -13,10 +13,26 @@ export type StaffRow = {
   status: string;
   has_signed_in: boolean;
   live_sessions: number;
+  /** Absent from a Console of before OPC-ID-9b. */
+  customer_scope?: string;
+  /** Null when the reader may not see them. */
+  customers?: Customer[] | null;
+};
+export type Customer = { slug: string; name: string };
+
+/** The answer of `GET /operators`. The Console says what the reader may do.
+ *  With `super_admin` off, the screen of before the role stays (D277). */
+export type StaffList = {
+  operators: StaffRow[];
+  me?: string | null;
+  super_admin?: boolean;
+  may_write?: boolean;
+  may_scope?: boolean;
+  scope_enforced?: boolean;
 };
 
-/** The choices of the picker. ⚠️ `super_admin` is not one of them: the Console
- *  refuses it while its flag is off. OPC-ID-9c adds the choice (D277). */
+/** The choices of the picker while the role `super_admin` is off. The Console
+ *  refuses that role then. `staffEdit.ts` holds the choices for when it is on. */
 export const ROLES = ["viewer", "editor", "admin"] as const;
 
 /** The choices for a person who holds *held*. A role that the picker does not
@@ -55,14 +71,13 @@ export function filterStaff(rows: StaffRow[], query: string): StaffRow[] {
   return q ? rows.filter((r) => `${r.email} ${capital(r.role)} ${staffState(r).text}`.toLowerCase().includes(q)) : rows;
 }
 
-/** Why "Add" cannot run. The Console ignores a second add of the same address
- *  and answers 200, so a deactivated person would look added and stay locked
- *  out. */
+/** Why "Add" cannot run, before the call. The Console answers 409 for a person
+ *  who is not active, and it ignores a second add of an active one. */
 export function addBlocked(rows: StaffRow[], email: string): string | null {
   const want = email.trim().toLowerCase();
   const had = rows.find((r) => r.email.toLowerCase() === want);
   if (!had) return null;
-  return had.status === "active" ? "Already on the list" : `Already here, ${had.status}`;
+  return had.status === "active" ? "Already on the list" : `Already here, ${had.status}. Use Reactivate`;
 }
 
 /** The refusal of the Console, word for word. Two answers hold no sentence, so

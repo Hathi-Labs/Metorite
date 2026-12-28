@@ -16,6 +16,7 @@ against a real Postgres and skips loudly when none is configured.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -36,7 +37,7 @@ from customer_console.credits import (
     LEDGER_REASON_USAGE,
     quantize_credits,
 )
-from customer_console.operator_activity import BREAKGLASS_USE
+from customer_console.operator_activity import BREAKGLASS_USE, STAMP_ACTIONS
 
 __all__ = [
     "activate_subscription",
@@ -4262,6 +4263,7 @@ def cross_org_summary(conn: Connection) -> list[dict[str, Any]]:
             )
         summary.append(
             {
+                "id": org_id,
                 "slug": o["slug"],
                 "name": o["name"],
                 "status": o["status"],
@@ -5052,7 +5054,8 @@ def lock_staff_list(conn: Connection) -> None:
     So two admins who demote each other at once would both pass.
 
     ⚠️ **The order, for each writer of an ``operator`` row:** this lock first,
-    then the row ``FOR UPDATE``, then the sessions. Read the writer and the old
+    then the row ``FOR NO KEY UPDATE``, then the sessions. The write of a scope
+    goes on with the customers (:func:`lock_customers`) and then the links. Read the writer and the old
     role AFTER this lock. It ends with the transaction, and it takes no other
     lock. A sign-in takes it only for the first row of an empty list.
     """
@@ -5249,7 +5252,8 @@ def operator_by_id(
     row = (
         conn.execute(
             text(
-                "SELECT id, email, role, status, directory_subject, created_at "
+                "SELECT id, email, role, status, directory_subject, created_at, "
+                "customer_scope, named_usage "
                 "FROM operator WHERE id = CAST(:id AS UUID)"
                 + (" FOR NO KEY UPDATE" if for_update else "")
             ),
@@ -5273,6 +5277,7 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
             text(
                 """
             SELECT o.id, o.email, o.role, o.status, o.created_at,
+                   o.customer_scope, o.named_usage,
                    o.directory_subject IS NOT NULL AS has_signed_in,
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
@@ -5314,6 +5319,155 @@ def operator_set_status(conn: Connection, *, operator_id: str, status: str) -> N
 
 
 # ── Operator elevation (CP-12e) ─────────────────────────────────────────────
+
+
+# ── The customers of a person (OPC-ID-9b, task 7018) ────────────────────────
+#
+# Spec: ``operator_signin_and_record.md`` §11.4.
+
+#: Does the person *op* hold the customer *o*? One text for each reader.
+_IN_SCOPE_SQL = (
+    "(op.customer_scope = 'all' OR EXISTS (SELECT 1 FROM operator_customer c "
+    "WHERE c.operator_id = op.id AND c.organization_id = o.id))"
+)
+
+
+def organization_in_scope(
+    conn: Connection, *, slug: str, operator_id: str | None
+) -> dict[str, Any] | None:
+    """The customer of *slug*, and ``in_scope`` for this person. ONE statement, so
+    no change can come between the two answers.
+
+    ``None`` for *operator_id* means that no scope binds: the flag is off, or the
+    call has the shared key. A person whose row is gone holds nothing.
+    """
+    if operator_id is None:
+        sql = "SELECT id, TRUE AS in_scope FROM organization WHERE slug = :slug"
+    else:
+        sql = (
+            f"SELECT o.id, COALESCE((SELECT {_IN_SCOPE_SQL} FROM operator op "
+            "WHERE op.id = CAST(:op AS UUID)), FALSE) AS in_scope "
+            "FROM organization o WHERE o.slug = :slug"
+        )
+    row = conn.execute(text(sql), {"slug": slug, "op": operator_id}).mappings().first()
+    return dict(row) if row else None
+
+
+def operator_customer_scope(conn: Connection, operator_id: str) -> str | None:
+    """``all`` or ``assigned``, or ``None`` when no such person exists."""
+    return conn.execute(
+        text("SELECT customer_scope FROM operator WHERE id = CAST(:id AS UUID)"),
+        {"id": operator_id},
+    ).scalar()
+
+
+def operator_customers(conn: Connection, operator_id: str) -> list[dict[str, Any]]:
+    """The customers that this person was given, by name. Empty with ``all``."""
+    rows = conn.execute(
+        text(
+            "SELECT o.id, o.slug, o.name FROM operator_customer c "
+            "JOIN organization o ON o.id = c.organization_id "
+            "WHERE c.operator_id = CAST(:id AS UUID) ORDER BY o.name, o.slug"
+        ),
+        {"id": operator_id},
+    ).mappings()
+    return [dict(r) for r in rows]
+
+
+def operator_customers_by_person(conn: Connection) -> dict[str, list[dict[str, str]]]:
+    """The given customers of each person, by the id of the person."""
+    rows = conn.execute(
+        text(
+            "SELECT c.operator_id, o.slug, o.name FROM operator_customer c "
+            "JOIN organization o ON o.id = c.organization_id ORDER BY o.name, o.slug"
+        )
+    ).mappings()
+    given: dict[str, list[dict[str, str]]] = {}
+    for r in rows:
+        given.setdefault(str(r["operator_id"]), []).append({"slug": r["slug"], "name": r["name"]})
+    return given
+
+
+def lock_customers(conn: Connection, slugs: Collection[str]) -> list[dict[str, Any]]:
+    """The customers of *slugs*, held ``FOR SHARE`` until the commit.
+
+    Two holders pass each other. The purge of a customer does not: it takes the
+    same row ``FOR NO KEY UPDATE`` before its deletes. ``FOR KEY SHARE`` lets it pass. ⚠️ The order of the id is the
+    order of the locks. A slug that a purge took away during the wait is no longer
+    in the answer, because Postgres reads the row again after the lock.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT id, slug FROM organization WHERE slug = ANY(CAST(:slugs AS text[])) "
+            "ORDER BY id FOR SHARE"
+        ),
+        {"slugs": sorted(slugs)},
+    ).mappings()
+    return [dict(r) for r in rows]
+
+
+def operator_set_scope(
+    conn: Connection,
+    *,
+    operator_id: str,
+    scope: str,
+    organization_ids: Collection[str],
+    added_by: str | None,
+) -> None:
+    """Write the scope and make the links equal to *organization_ids*.
+
+    ⚠️ The caller holds the staff list, the row of the person and each customer.
+    A link that stays keeps the person who added it.
+    """
+    ids = sorted(organization_ids)
+    conn.execute(
+        text(
+            "UPDATE operator SET customer_scope = :scope, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "scope": scope},
+    )
+    conn.execute(
+        text(
+            "DELETE FROM operator_customer WHERE operator_id = CAST(:id AS UUID) "
+            "AND organization_id <> ALL(CAST(:ids AS uuid[]))"
+        ),
+        {"id": operator_id, "ids": ids},
+    )
+    conn.execute(
+        text(
+            "INSERT INTO operator_customer (operator_id, organization_id, added_by) "
+            "SELECT CAST(:id AS UUID), o, CAST(:by AS UUID) "
+            "FROM unnest(CAST(:ids AS uuid[])) AS o ON CONFLICT DO NOTHING"
+        ),
+        {"id": operator_id, "ids": ids, "by": added_by},
+    )
+
+
+def operator_set_named_usage(conn: Connection, *, operator_id: str, allowed: bool) -> None:
+    """Give or take the right to read the named use of a customer."""
+    conn.execute(
+        text(
+            "UPDATE operator SET named_usage = :allowed, updated_at = now() "
+            "WHERE id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "allowed": allowed},
+    )
+
+
+def operator_named_usage(
+    conn: Connection, *, operator_id: str, organization_id: str
+) -> dict[str, Any] | None:
+    """What ``operators.named_usage_allowed`` judges, in one read."""
+    row = conn.execute(
+        text(
+            f"SELECT op.role, op.status, op.named_usage, {_IN_SCOPE_SQL} AS in_scope "
+            "FROM operator op JOIN organization o ON o.id = CAST(:org AS UUID) "
+            "WHERE op.id = CAST(:id AS UUID)"
+        ),
+        {"id": operator_id, "org": organization_id},
+    ).mappings().first()
+    return dict(row) if row else None
 
 
 def operator_elevation_open(
@@ -5393,6 +5547,10 @@ def activity_page(
     actor: str | None = None,
     action: str | None = None,
     org_slug: str | None = None,
+    target_kind: str | None = None,
+    target_id: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """One page of ``control_audit``, newest first, across ALL organizations.
 
@@ -5418,7 +5576,8 @@ def activity_page(
     known and measured limitation (H-7).
 
     ⚠️ **The uses of the shared key are left out** unless *action* names them
-    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`).
+    (:data:`~customer_console.operator_activity.BREAKGLASS_USE`), or
+    *target_kind* is ``route``, the kind of their target.
     :func:`breakglass_uses` counts them.
     """
     rows = (
@@ -5430,6 +5589,8 @@ def activity_page(
                    a.action,
                    a.detail,
                    a.created_at,
+                   a.target_kind,
+                   a.target_id,
                    o.slug AS org_slug,
                    o.name AS org_name
               FROM control_audit a
@@ -5437,9 +5598,18 @@ def activity_page(
              WHERE (CAST(:actor AS TEXT) IS NULL OR a.actor = CAST(:actor AS TEXT))
                AND (CAST(:action AS TEXT) IS NULL
                     OR a.action = CAST(:action AS TEXT))
-               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden)
+               AND (CAST(:action AS TEXT) IS NOT NULL OR a.action <> :hidden
+                    OR CAST(:target_kind AS TEXT) = 'route')
                AND (CAST(:org_slug AS TEXT) IS NULL
                     OR o.slug = CAST(:org_slug AS TEXT))
+               AND (CAST(:target_kind AS TEXT) IS NULL
+                    OR a.target_kind = CAST(:target_kind AS TEXT))
+               AND (CAST(:target_id AS TEXT) IS NULL
+                    OR a.target_id = CAST(:target_id AS TEXT))
+               AND (CAST(:since AS TIMESTAMPTZ) IS NULL
+                    OR a.created_at >= CAST(:since AS TIMESTAMPTZ))
+               AND (CAST(:until AS TIMESTAMPTZ) IS NULL
+                    OR a.created_at < CAST(:until AS TIMESTAMPTZ))
                AND (CAST(:cursor_ts AS TIMESTAMPTZ) IS NULL
                     OR (a.created_at, a.id)
                        < (CAST(:cursor_ts AS TIMESTAMPTZ),
@@ -5453,6 +5623,10 @@ def activity_page(
                 "action": action,
                 "hidden": BREAKGLASS_USE,
                 "org_slug": org_slug,
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "since": since,
+                "until": until,
                 "cursor_ts": cursor_created_at,
                 "cursor_id": cursor_id,
                 "limit": limit,
@@ -5461,6 +5635,60 @@ def activity_page(
         .mappings()
         .all()
     )
+    return [dict(r) for r in rows]
+
+
+def last_changes(
+    conn: Connection, *, targets: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The newest CHANGE of each target, from ``control_audit_target_idx``.
+
+    Spec: ``operator_signin_and_record.md`` §6. A target with no record gives no
+    row. Four rows look like a change and are none, so the read passes over them:
+
+    * an act that :data:`~customer_console.operator_activity.STAMP_ACTIONS`
+      does not name for that kind: a refusal, a try call, a sign-in;
+    * a write that found the same values (``changed`` is false);
+    * a revoke that found nothing to revoke (``revoked`` is false or 0);
+    * a rename to the same name.
+
+    ⚠️ **The own vendor key of one customer is no change of OUR key.** Both rows
+    hold the same target, so only the empty ``organization_id`` tells them apart.
+    """
+    if not targets:
+        return []
+    acts = [(k, a) for k in sorted({k for k, _ in targets}) for a in sorted(STAMP_ACTIONS[k])]
+    rows = conn.execute(
+        text(
+            """
+            SELECT t.kind AS target_kind, t.id AS target_id,
+                   last.actor, last.actor_kind, last.action, last.created_at
+              FROM unnest(CAST(:kinds AS TEXT[]), CAST(:ids AS TEXT[])) AS t(kind, id)
+             CROSS JOIN LATERAL (
+                   SELECT a.actor, a.actor_kind, a.action, a.created_at
+                     FROM control_audit a
+                    WHERE a.target_kind = t.kind
+                      AND a.target_id = t.id
+                      AND (t.kind, a.action) IN (
+                          SELECT * FROM unnest(CAST(:act_kinds AS TEXT[]),
+                                               CAST(:acts AS TEXT[])))
+                      AND (t.kind <> 'provider_key' OR a.organization_id IS NULL)
+                      AND COALESCE(a.detail->>'changed', '') <> 'false'
+                      AND COALESCE(a.detail->>'revoked', '') NOT IN ('false', '0')
+                      AND (a.action <> 'org.rename'
+                           OR a.detail->>'name' IS DISTINCT FROM a.detail->>'previous_name')
+                    ORDER BY a.created_at DESC, a.id DESC
+                    LIMIT 1
+                   ) AS last
+            """
+        ),
+        {
+            "kinds": [k for k, _ in targets],
+            "ids": [i for _, i in targets],
+            "act_kinds": [k for k, _ in acts],
+            "acts": [a for _, a in acts],
+        },
+    ).mappings()
     return [dict(r) for r in rows]
 
 

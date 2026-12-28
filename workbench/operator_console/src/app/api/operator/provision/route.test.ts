@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const calls: string[] = [];
 
 const readOperatorSession = vi.fn();
+const readScope = vi.fn();
 const provisionOrg = vi.fn();
 const checkTenantProvision = vi.fn();
 const provisionTenantOrg = vi.fn();
@@ -31,6 +32,10 @@ vi.mock("@/lib/console", () => ({
   provisionOrg: (...a: unknown[]) => {
     calls.push("registry");
     return provisionOrg(...a);
+  },
+  readScope: (...a: unknown[]) => {
+    calls.push("scope");
+    return readScope(...a);
   },
   ConsoleUnconfigured: class ConsoleUnconfigured extends Error {},
 }));
@@ -85,7 +90,7 @@ const answers = (status: number, body: unknown) => ({
 const session = (role: string) =>
   answers(200, { method: "session", actor: "op@x.test", role });
 
-const HAPPY = ["session", "check", "registry", "tenant"];
+const HAPPY = ["session", "scope", "check", "registry", "tenant"];
 
 beforeEach(() => {
   calls.length = 0;
@@ -98,6 +103,7 @@ beforeEach(() => {
   vi.stubEnv("OPERATOR_CONSOLE_STAFF_SECRET", "rig-secret");
   gate.mockResolvedValue({ ok: true, authToken: "cc_sess_caller" });
   tenantDoorConfigured.mockReturnValue(true);
+  readScope.mockResolvedValue(answers(200, { scope: "all", customers: [], enforced: true }));
   readOperatorSession.mockResolvedValue(session("editor"));
   checkTenantProvision.mockResolvedValue(answers(200, { eligible: true }));
   provisionOrg.mockResolvedValue(answers(200, CREATED));
@@ -192,7 +198,7 @@ describe("with the flag on", () => {
         "This address already belongs to another company. This create changed nothing.",
       refused_by: "tenant",
     });
-    expect(calls).toEqual(["session", "check"]);
+    expect(calls).toEqual(["session", "scope", "check"]);
   });
 
   it("shows the refusal of a second owner, and writes nothing", async () => {
@@ -206,7 +212,7 @@ describe("with the flag on", () => {
     const res = await post();
     expect(res.status).toBe(409);
     expect((await res.json()).error).toBe(`${message} This create changed nothing.`);
-    expect(calls).toEqual(["session", "check"]);
+    expect(calls).toEqual(["session", "scope", "check"]);
   });
 
   for (const status of [200, 404, 502]) {
@@ -215,7 +221,7 @@ describe("with the flag on", () => {
       const res = await post();
       expect(res.status).toBe(status === 404 ? 404 : 502);
       expect((await res.json()).error).toBe(`${UNREADABLE} This create changed nothing.`);
-      expect(calls).toEqual(["session", "check"]);
+      expect(calls).toEqual(["session", "scope", "check"]);
     });
   }
 
@@ -227,7 +233,7 @@ describe("with the flag on", () => {
     it(`never reads ${name} of the check as "eligible"`, async () => {
       mock();
       expect((await post()).status).not.toBe(200);
-      expect(calls).toEqual(["session", "check"]);
+      expect(calls).toEqual(["session", "scope", "check"]);
     });
   }
 
@@ -236,7 +242,7 @@ describe("with the flag on", () => {
     const res = await post();
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ detail: "is cancelled" });
-    expect(calls).toEqual(["session", "check", "registry"]);
+    expect(calls).toEqual(["session", "scope", "check", "registry"]);
   });
 
   it("reads `created: false` of the app as made, because the sweep can win", async () => {
@@ -335,5 +341,16 @@ describe("a customer of another server", () => {
     vi.stubEnv("OPERATOR_CONSOLE_DEFAULT_DEPLOYMENT_LABEL", "other-box");
     provisionOrg.mockResolvedValue(answers(404, { detail: "unknown deployment" }));
     expect((await post()).status).toBe(404);
+  });
+});
+
+describe("a person with assigned customers", () => {
+  it("🔴 reaches no tenant for a customer outside", async () => {
+    readScope.mockImplementation(async (slug: string | null) =>
+      slug === null
+        ? answers(200, { scope: "assigned", customers: [], enforced: true })
+        : { status: 404, body: '{"detail":"no organization"}' });
+    expect((await post()).status).toBe(403);
+    expect(new Set(calls)).toEqual(new Set(["session", "scope"]));
   });
 });

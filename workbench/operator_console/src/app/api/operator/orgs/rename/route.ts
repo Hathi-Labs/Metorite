@@ -39,6 +39,7 @@ import {
   registryRenameFailure,
   storedName,
 } from "@/lib/orgRename";
+import { scopeRefusal } from "@/lib/scopeGate";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 
@@ -89,6 +90,10 @@ export async function POST(request: Request): Promise<Response> {
     }
     const refusal = mayRename(who);
     if (refusal !== null) return own(403, { error: refusal });
+
+    // The scope of the person, before the tenant plane.
+    const outside = await scopeRefusal(slug, d);
+    if (outside !== null) return outside;
 
     // 2 — the tenant plane.
     const tenant = await renameTenantOrg(slug, name);

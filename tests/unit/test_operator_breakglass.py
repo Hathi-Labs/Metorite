@@ -617,11 +617,12 @@ def test_the_script_revokes_a_key(rescue, client, eng):
 
 
 def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
-    """Each of these answers 200 on the route, and changes nothing."""
+    """An add of a deactivated person is a 409. A revoke that finds no key is a
+    200 that changes nothing."""
     email, _ = _person(eng, "admin", status="deactivated")
     code, _, err = rescue("add", "--email", email, "--role", "admin", typed=email)
     assert (code, _state(eng, email)) == (2, ("admin", "deactivated"))
-    assert "reactivate" in err
+    assert "is deactivated" in err and "Reactivate" in err
 
     slug = _org(eng)
     gone = "cc_live_" + "0" * 12
