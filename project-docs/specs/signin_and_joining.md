@@ -380,7 +380,7 @@ and the gateway checks its signature.
 - **A customer of another server** gets the Console write only, and the answer says so. The tenant door of this console reaches one gateway.
 - **The sweep stays as the repair.** It shares one function with the door, `create_placed_org` (`auth/console_resolve.py`).
 - **Each deployment names the new act.** `organization_provision` is an opt-in act. Aroh names it in `GATEWAY_OPERATOR_ACTS` (`deploy/gcp/env/app.env.template:124`).
-- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org writes nothing. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
+- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org changes nothing. By an operator it leaves one record that says so (task 7024), and by a box it leaves none. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
 - **The customer page** shows who joined and who waits, from the billing registry. An owner reads as joined from the create, before the first sign-in.
 
 SGN-9 is not built. Its rule stays the plan:
