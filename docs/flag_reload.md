@@ -3337,7 +3337,7 @@ job spends credits.
 
 `USAGE_PRESENCE_ORGS` records which modules each member uses
 (`operator_usage_analytics.md` §5.1 and §5.2, USG-2). For a listed org, the app
-shell sends the module on the screen once a minute, and one job for each hour
+shell sends the module on the screen once a minute. One job for each hour
 writes the daily totals. The rows hold ids, counts and keys of a closed list.
 They hold no URL, no title and no name.
 
