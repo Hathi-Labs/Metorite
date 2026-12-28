@@ -4,8 +4,8 @@
 
 **Status: PLAN, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `dd6258663f`.** Task **6967** (OPC-ID-0), epic 2253. No slice is built.
-Ishaan said yes to the 5 recommendations of §9 on 2026-12-28. One address is
-open: the first admin of the Aroh console.
+Ishaan said yes to the 5 recommendations of §9 on 2026-12-28, and he named
+the 2 admins of the Aroh console. He approved the build on the same day.
 
 **Reviewed.** An Opus review of 2026-12-28 found 6 blockers in the first
 text. §8.3 lists the repair of each one.
@@ -688,14 +688,24 @@ Google sign-in. §5.4 says which, before and after OPC-ID-8.
 record is answer `79d72818` on task 6967. Each recommendation is now the
 decision.
 
-**The second admin, 2026-12-28.** Ishaan named `ishaan.pilar@dewin.in` as the
-second admin of the Aroh console. He said it in chat, and task 6967 holds the
-record.
+**The 2 admins of the Aroh console, 2026-12-28.** Ishaan named them in chat,
+and task 6967 holds the record.
 
-**Open: the first admin.** Two admins are two addresses, so the address of
-the first admin is open. No agent selects that person, and no agent writes a
-role. Ishaan gives the address before step 2 of §3.3. No build slice needs
-it.
+| Order | Address | Role |
+|---|---|---|
+| First | `vijay.v@dewin.in` | admin |
+| Second | `ishaan.pilar@dewin.in` | admin |
+
+This is a decision only. The role write stays a step of the flip (§9.1), and
+it needs Ishaan's yes on the task.
+
+**The build, 2026-12-28.** Ishaan approved the build of the slices of §7. Each
+slice ships dark. A flag flip, a production act and a role write each need a
+yes on the task from the owner of that product.
+
+**The roles.** Ishaan asked for one super admin and for staff assigned to
+customers, on both consoles. Slice OPC-ID-9 owns that plan. It is not in this
+file yet.
 
 ### 9.1 The owner-gated steps, and who does each
 
