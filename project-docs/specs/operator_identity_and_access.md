@@ -14,6 +14,11 @@ the target.
 no Supabase, so a box can check a Google ID token against Google's keys. §4.1a
 holds it. It ships dark: `OPERATOR_TOKEN_SOURCE` defaults to `supabase`.
 
+**◐ OPC-ID-1, the code half, BUILT 2026-12-28** (task 6968). The deploy config
+of Aroh now holds each sign-in value, so a release keeps a flip. A correct staff
+secret clears an old session cookie. It ships dark: no `.conf` sets a value. The
+state of each box and the flip are open, and the owner holds them.
+
 ⛔ **CP-12i added a SECOND admission mode on 2026-09-02 (D71).** The owner
 assigns operators Gmail and outside addresses, so the Workspace directory
 cannot describe the staff. §4.1b holds the mode, the email fallback and the
@@ -638,7 +643,10 @@ and it reads `apps/services/customer_console/.env`. The Next app reads its own.
 | **`OPERATOR_SIGNIN_PROVIDER`** | ✅ | ✅ | `operators.signin_provider` · `identity.ts::signinProvider` |
 | `OPERATOR_SUPABASE_URL` | ✅ | ✅ | `operator_signin` · `login/page.tsx` |
 | **`OPERATOR_SUPABASE_ANON_KEY`** | ✅ | ✅ **BOTH since CP-12j** | `operator_signin` · `lib/otp.ts::emailCodeConfig` |
-| `OPERATOR_GOOGLE_HD` | ✅ | — | `operators.staff_directory_id` |
+| `OPERATOR_GOOGLE_HD` | ✅ | ✅ a hint only | `operators.staff_directory_id` · `lib/googleSignin.ts` |
+| **`OPERATOR_TOKEN_SOURCE`** | ✅ | ✅ **BOTH** | `operator_signin.token_source` · `lib/googleSignin.ts` |
+| **`OPERATOR_GOOGLE_CLIENT_ID`** | ✅ | ✅ **BOTH** | `operator_google` · `lib/googleSignin.ts` |
+| `OPERATOR_GOOGLE_CLIENT_SECRET` | — | ✅ | `lib/googleSignin.ts` |
 | `OPERATOR_STAFF_DOMAINS` | ✅ | — | `operators` |
 | `OPERATOR_BOOTSTRAP_EMAIL` | ✅ | — | `operators` |
 | `OPERATOR_CONSOLE_ORIGIN` | — | ✅ | `login/page.tsx` |
@@ -661,7 +669,9 @@ unset value prints "Sign-in is not configured on this deployment" in place of
 the button. So the Next app needs THREE values before the flag flip. H-56 step
 1 named none of them until 2026-09-01.
 
-Fence: none. This is a deployment fact, and no test can see the box.
+Fence: none for the box. This is a deployment fact, and no test can see the box.
+For the Aroh templates and the Hostinger examples, the fence is
+`tests/unit/test_aroh_operator_signin_settings.py` (OPC-ID-1).
 `HANDOFF.md` H-54 carries the owner's copy of the table, and §10 G2 names the
 gate.
 
