@@ -12,11 +12,13 @@ and no default exists for either. ``STAFF`` comes from a proved session only
 makes the session). No request field and no header can set it. A member who
 uses the address of a staff person stays ``MEMBER``.
 
-Fences: ``tests/unit/test_operator_record.py`` reads each call and each INSERT.
+Fences: ``tests/unit/test_operator_record_source.py`` reads each call and each
+INSERT. ``tests/unit/test_operator_record.py`` proves the behaviour (R8).
 """
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -24,7 +26,14 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-__all__ = ["TARGET_KINDS", "Actor", "ActorKind", "write_audit"]
+__all__ = [
+    "ADDRESS_REMOVED",
+    "TARGET_KINDS",
+    "Actor",
+    "ActorKind",
+    "without_addresses",
+    "write_audit",
+]
 
 #: * ``staff``: a person with a ``cc_sess_`` session.
 #: * ``breakglass``: the shared key, which names nobody.
@@ -60,6 +69,32 @@ TARGET_KINDS: frozenset[str] = frozenset({
 #: A btree refuses an entry over about 2,700 bytes, and the INSERT would fail.
 #: 512 characters are at most 2,048 bytes in UTF-8.
 _TARGET_ID_MAX = 512
+
+#: The word that stands where an address stood.
+ADDRESS_REMOVED = "[address]"
+
+#: The SHAPE of an address: a local part, ``@``, and a domain with a dot whose
+#: last label starts with a letter. So ``vertex/claude@2024`` and
+#: ``hello@1.0.0`` stay. The classes say what ENDS a part, because ``\w`` does
+#: not match the vowel signs of a Hindi address.
+_LOCAL = r"[^\s@<>\"'(),;:\[\]{}|/\\=]+"
+_LABEL = r"[^\s@<>\"'(),;:\[\]{}|/\\=.?&#!*`]+"
+_DOMAIN = rf"@(?:{_LABEL}\.)+(?=[^\W\d_]){_LABEL}"
+#: Each run of words is ONE possessive match, domain or not, so no character is
+#: read twice for each start. A search for the address only is quadratic, and
+#: the text of a refusal can quote a very long input.
+_ADDRESS = re.compile(
+    rf"(?:\"[^\"\n]+\"(?=@)|{_LOCAL}+(?:'{_LOCAL}+)*+)(?P<domain>{_DOMAIN})?"
+)
+
+
+def without_addresses(value: str) -> str:
+    """*value* with :data:`ADDRESS_REMOVED` in place of each address.
+
+    The ONE rule for "is this an address" in the free text of a record. The
+    refusal record and the purge both use it.
+    """
+    return _ADDRESS.sub(lambda m: ADDRESS_REMOVED if m["domain"] else m[0], value)
 
 
 @dataclass(frozen=True)

@@ -109,7 +109,7 @@ from customer_console import (
     vertex_identity,
 )
 from customer_console import router as router_mod
-from customer_console.audit import Actor
+from customer_console.audit import Actor, without_addresses
 from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
     BillingPurchaseCaller,
@@ -1518,6 +1518,10 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     our own `detail` string are enough to name the cause, and none of them is
     a secret.
 
+    ⚠️ **But our `detail` string can quote the caller**, for example the member
+    address at `make-owner`. This row names no organization, so no purge
+    reaches it. So `without_addresses` takes each address out before the write.
+
     ⚠️ **Its OWN connection.** The request's transaction is already rolling
     back — that is what a raised `HTTPException` does — so a row written on it
     would roll back with it and this whole function would be a no-op that
@@ -1539,10 +1543,12 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                         "refused",
                         {
                             "method": request.method,
-                            "path": request.url.path,
+                            "path": without_addresses(request.url.path),
                             "status": exc.status_code,
-                            # Our own message, never the caller's input.
-                            "why": str(exc.detail)[:500],
+                            # Our sentence, which can QUOTE the caller's input.
+                            # ⚠️ Clean it first and cut it second: half an
+                            # address has no address shape.
+                            "why": without_addresses(str(exc.detail))[:500],
                         },
                         actor=staff.audit_actor,
                         target_kind="route",
@@ -6730,48 +6736,49 @@ _AUDIT_TARGET_PURGE_SQL = (
     "AND (target_kind = 'member' OR target_id LIKE '%@%')"
 )
 
-_GONE = object()
+#: The top-level keys of ``detail`` whose value is free: the value before and
+#: after a change, and the words that a person typed.
+_AUDIT_FREE_KEYS: tuple[str, ...] = ("old", "new", "reason", "note", "why")
 
 
-def _without_addresses(value: Any) -> Any:
-    """*value* with no member address at any depth, or ``_GONE``.
+def _scrubbed(value: Any) -> Any:
+    """*value* with no member address at any depth.
 
-    It drops the whole string that holds an address, and an object key that
-    holds one. An absent value reads as scrubbed, a fake one reads as data.
+    A string keeps its other words, by :func:`audit.without_addresses`. An
+    object entry goes when its key is an address key, or holds an address: two
+    members under one replaced key would become one entry.
     """
     if isinstance(value, str):
-        return _GONE if "@" in value else value
+        return without_addresses(value)
     if isinstance(value, list):
-        return [kept for v in value if (kept := _without_addresses(v)) is not _GONE]
+        return [_scrubbed(v) for v in value]
     if isinstance(value, dict):
         return {
-            k: kept
+            k: _scrubbed(v)
             for k, v in value.items()
-            if k not in _AUDIT_EMAIL_KEYS
-            and "@" not in k
-            and (kept := _without_addresses(v)) is not _GONE
+            if k not in _AUDIT_EMAIL_KEYS and without_addresses(k) == k
         }
     return value
 
 
-def _scrub_old_and_new(conn, *, org_id: str) -> int:
-    """Take each address out of ``detail.old`` and ``detail.new``. Rows changed."""
+def _scrub_free_detail(conn, *, org_id: str) -> int:
+    """Take each address out of :data:`_AUDIT_FREE_KEYS`. Rows changed."""
     changed = 0
     for row in conn.execute(
         text(
             "SELECT id, detail FROM control_audit "
-            "WHERE organization_id = :i AND detail ?| ARRAY['old', 'new']"
+            "WHERE organization_id = :i AND detail ?| :keys"
         ),
-        {"i": org_id},
+        {"i": org_id, "keys": list(_AUDIT_FREE_KEYS)},
     ).all():
-        both = {k: v for k, v in row.detail.items() if k in ("old", "new")}
-        clean = _without_addresses(both)
-        if clean == both:
+        clean = {
+            k: _scrubbed(v) if k in _AUDIT_FREE_KEYS else v for k, v in row.detail.items()
+        }
+        if clean == row.detail:
             continue
-        rest = {k: v for k, v in row.detail.items() if k not in both}
         conn.execute(
             text("UPDATE control_audit SET detail = CAST(:d AS jsonb) WHERE id = :id"),
-            {"d": json.dumps({**rest, **clean}), "id": row.id},
+            {"d": json.dumps(clean), "id": row.id},
         )
         changed += 1
     return changed
@@ -6845,7 +6852,7 @@ def purge_org_registry(req: OrgPurgeRequest, staff: Operator) -> dict[str, Any]:
             text(_AUDIT_DETAIL_STRIP_SQL),
             {"i": org_id, "keys": list(_AUDIT_EMAIL_KEYS)},
         ).rowcount
-        scrubbed["control_audit.detail"] += _scrub_old_and_new(conn, org_id=org_id)
+        scrubbed["control_audit.detail"] += _scrub_free_detail(conn, org_id=org_id)
         scrubbed["control_audit.actor"] = conn.execute(
             text(_AUDIT_ACTOR_PURGE_SQL), {"i": org_id, "p": _ACTOR_PURGED}
         ).rowcount

@@ -20,7 +20,8 @@
 -- ladder runs each file in a transaction, and CONCURRENTLY fails there.
 --
 -- ⚠️ The first CREATE INDEX blocks writes to `control_audit` while it scans.
--- The table is small, because one row is one act of a person.
+-- The table is small. A row is one act, or one minute of shared-key use of one
+-- route, however many calls that minute holds.
 --
 -- R1: 046 was the highest number on disk at build time. Check again at merge.
 --

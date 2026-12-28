@@ -9,8 +9,10 @@ from __future__ import annotations
 import ast
 import pathlib
 import re
+from typing import get_args
 
-from customer_console.audit import TARGET_KINDS
+import pytest
+from customer_console.audit import TARGET_KINDS, ActorKind
 
 _CC = (
     pathlib.Path(__file__).resolve().parents[2]
@@ -18,59 +20,229 @@ _CC = (
 )
 
 
-def _calls() -> list[tuple[str, ast.Call]]:
-    """Each call that leads to a record, in each module of the service."""
-    names = {"_audit", "_audit_try", "_record", "write_audit"}
-    return [
-        (f"{path.name}:{node.lineno}", node)
-        for path in sorted(_CC.glob("**/*.py"))
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id in names
-    ]
+#: The one writer, its import name in `main`, and the two that write for others.
+_WRITERS = frozenset({"_audit", "_audit_try", "_record", "write_audit"})
+
+#: The expressions that make an actor without `Actor(...)` at the call. Each one
+#: is spelled in full, so `req.audit_actor` is not one of them.
+ACTOR_HELPERS = frozenset({
+    "staff.audit_actor",  # auth.StaffIdentity.audit_actor
+    "request.state.staff.audit_actor",  # the same property
+    "SYSTEM_ACTOR",  # operator_breakglass, a constant
+})
+
+#: The functions that return an actor inside a tuple, and its place in it.
+ACTOR_IN_TUPLE = {"_admin_scheme_context": 1, "_tier_door_target": 1}
+
+#: The expressions that give a kind and are no literal: the one property of
+#: `auth.StaffIdentity`, from its own class and from the request.
+KIND_HELPERS = frozenset({"self.actor_kind", "request.state.staff.actor_kind"})
+
+_FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+class _Module:
+    """One source file, with the aliases that it gives to a name."""
+
+    def __init__(self, name: str, source: str) -> None:
+        self.name, self.tree = name, ast.parse(source)
+        self.alias: dict[str, str] = {}
+        self.parent: dict[ast.AST, ast.AST] = {}
+        for node in ast.walk(self.tree):
+            for child in ast.iter_child_nodes(node):
+                self.parent[child] = node
+            if isinstance(node, ast.ImportFrom):
+                self.alias.update({a.asname: a.name for a in node.names if a.asname})
+            elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Name | ast.Attribute):
+                said = self.said(node.value)
+                if said in _WRITERS | {"Actor"}:
+                    self.alias.update({t.id: said for t in node.targets if isinstance(t, ast.Name)})
+
+    def said(self, func: ast.expr) -> str | None:
+        """The real name of what a call names: bare, an attribute or an alias."""
+        if isinstance(func, ast.Attribute):
+            return func.attr
+        return self.alias.get(func.id, func.id) if isinstance(func, ast.Name) else None
+
+    def calls(self, names) -> list[ast.Call]:
+        return [n for n in ast.walk(self.tree)
+                if isinstance(n, ast.Call) and self.said(n.func) in names]
+
+    def function_of(self, node: ast.AST):
+        while node is not None and not isinstance(node, _FUNCTION):
+            node = self.parent.get(node)
+        return node
+
+    def is_actor(self, value: ast.expr | None, at: ast.AST) -> bool:
+        """True when *value* is an `Actor` that this fence can trace."""
+        if isinstance(value, ast.IfExp):
+            return self.is_actor(value.body, at) and self.is_actor(value.orelse, at)
+        if isinstance(value, ast.Call):
+            return self.said(value.func) == "Actor"
+        if value is None or ast.unparse(value) in ACTOR_HELPERS:
+            return value is not None
+        fn = self.function_of(at)
+        return isinstance(value, ast.Name) and fn is not None and self._is_bound(value.id, fn)
+
+    def _is_bound(self, name: str, fn) -> bool:
+        """A parameter `name: Actor`, and each assignment of the name is an actor."""
+        found = []
+        for arg in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]:
+            if arg.arg == name:
+                found.append(arg.annotation is not None and self.said(arg.annotation) == "Actor")
+        for node in ast.walk(fn):
+            if not (isinstance(node, ast.Name) and node.id == name
+                    and isinstance(node.ctx, ast.Store)):
+                continue
+            up = self.parent[node]
+            if isinstance(up, ast.Assign):
+                found.append(self.is_actor(up.value, up))
+            elif isinstance(up, ast.Tuple) and isinstance(self.parent[up], ast.Assign):
+                made = self.parent[up].value
+                found.append(isinstance(made, ast.Call)
+                             and ACTOR_IN_TUPLE.get(self.said(made.func)) == up.elts.index(node))
+            else:
+                found.append(False)
+        return bool(found) and all(found)
+
+
+def _modules() -> list[_Module]:
+    return [_Module(str(p.relative_to(_CC)), p.read_text(encoding="utf-8"))
+            for p in sorted(_CC.glob("**/*.py"))]
+
+
+def _takes_an_actor(modules: list[_Module]) -> dict[str, int | None]:
+    """Each function with a parameter `actor: Actor`, and its place in a call by
+    position. An actor passes through these before it reaches the writer."""
+    out: dict[str, int | None] = {}
+    for m in modules:
+        for fn in ast.walk(m.tree):
+            if not isinstance(fn, _FUNCTION):
+                continue
+            by_place = [*fn.args.posonlyargs, *fn.args.args]
+            for arg in [*by_place, *fn.args.kwonlyargs]:
+                if arg.arg == "actor" and arg.annotation and m.said(arg.annotation) == "Actor":
+                    out[fn.name] = by_place.index(arg) if arg in by_place else None
+    return out
+
+
+def _is_release_shortcut(m: _Module, call: ast.Call) -> bool:
+    """`app_releases._audit` takes no target and no actor: it computes them for
+    its callers, and its own call of `write_audit` is read like each other."""
+    return m.name == "app_releases.py" and ast.unparse(call.func) == "_audit"
+
+
+def _bad_targets(modules: list[_Module]) -> list[str]:
+    bad = []
+    for m in modules:
+        for call in m.calls(_WRITERS):
+            if _is_release_shortcut(m, call):
+                continue
+            where = f"{m.name}:{call.lineno}"
+            given = {k.arg: k.value for k in call.keywords}
+            kind = given.get("target_kind")
+            if kind is None or "target_id" not in given:
+                bad.append(f"{where} names no target")
+            elif isinstance(kind, ast.Constant):
+                if kind.value not in TARGET_KINDS:
+                    bad.append(f"{where} says {kind.value!r}, which TARGET_KINDS does not hold")
+            elif not (isinstance(kind, ast.Name) and kind.id == "target_kind"):
+                bad.append(f"{where} computes the kind, so nobody can check it")
+    return bad
+
+
+def _bad_actors(modules: list[_Module]) -> list[str]:
+    place = {"_audit": None, "write_audit": None, **_takes_an_actor(modules)}
+    bad = []
+    for m in modules:
+        for call in m.calls(place):
+            if _is_release_shortcut(m, call):
+                continue
+            value = next((k.value for k in call.keywords if k.arg == "actor"), None)
+            at = place[m.said(call.func)]
+            if value is None and at is not None and len(call.args) > at:
+                value = call.args[at]
+            if not m.is_actor(value, call):
+                said = "no actor" if value is None else ast.unparse(value)
+                bad.append(f"{m.name}:{call.lineno} passes {said}, which is not an Actor")
+    return bad
+
+
+def _bad_kinds(modules: list[_Module]) -> list[str]:
+    allowed = set(get_args(ActorKind))
+    bad = []
+    for m in modules:
+        for call in m.calls({"Actor"}):
+            kind = next((k.value for k in call.keywords if k.arg == "kind"), None)
+            if kind is None and len(call.args) == 2:
+                kind = call.args[1]
+            literal = isinstance(kind, ast.Constant) and kind.value in allowed
+            if not literal and (kind is None or ast.unparse(kind) not in KIND_HELPERS):
+                bad.append(f"{m.name}:{call.lineno} {ast.unparse(call)} has a kind from elsewhere")
+    return bad
 
 
 def test_each_call_names_a_target():
     """``_audit_refusals``, ``_audit_try`` and ``_record`` swallow each error, so
     a missing target there would lose the record with no sign of it."""
-    calls = _calls()
-    assert len(calls) >= 70, "the fence reads too few calls: did a writer change its name?"
-    bad = []
-    for where, call in calls:
-        # `app_releases._audit` takes no target: it computes one for its callers,
-        # and its own call of `write_audit` is in this list.
-        if where.startswith("app_releases.py") and call.func.id == "_audit":
-            continue
-        given = {k.arg: k.value for k in call.keywords}
-        kind = given.get("target_kind")
-        if kind is None or "target_id" not in given:
-            bad.append(f"{where} names no target")
-        elif isinstance(kind, ast.Constant):
-            if kind.value not in TARGET_KINDS:
-                bad.append(f"{where} says {kind.value!r}, which TARGET_KINDS does not hold")
-        elif not (isinstance(kind, ast.Name) and kind.id == "target_kind"):
-            bad.append(f"{where} computes the kind, so nobody can check it")
-    assert not bad, "\n".join(bad)
+    modules = _modules()
+    assert sum(len(m.calls(_WRITERS)) for m in modules) >= 70, (
+        "the fence reads too few calls: did a writer change its name?")
+    assert not (bad := _bad_targets(modules)), "\n".join(bad)
+
+
+def test_each_call_passes_an_actor_that_a_credential_made():
+    """A string, or a field of the request, is a name with no proof."""
+    modules = _modules()
+    assert {"write_audit", "_audit_try", "_record"} <= _takes_an_actor(modules).keys()
+    assert not (bad := _bad_actors(modules)), "\n".join(bad)
+
+
+def test_each_kind_is_a_word_that_the_source_spells():
+    modules = _modules()
+    assert sum(len(m.calls({"Actor"})) for m in modules) >= 15, "did `Actor` change its name?"
+    assert not (bad := _bad_kinds(modules)), "\n".join(bad)
+
+
+@pytest.mark.parametrize(("judge", "source"), [
+    (_bad_actors, "_audit(c, o, 'x', {}, actor=req.member_email, target_kind='org', target_id=o)"),
+    (_bad_actors, "_audit(c, o, 'x', {}, actor='operator', target_kind='org', target_id=o)"),
+    (_bad_actors, "_audit(c, o, 'x', {}, actor=req.audit_actor, target_kind='org', target_id=o)"),
+    (_bad_actors, "audit.write_audit(c, o, 'x', {}, actor=req.name)"),
+    (_bad_actors, "def f(actor: str):\n    _audit(c, o, 'x', {}, actor=actor)"),
+    (_bad_actors, "def f():\n    actor = req.member_email\n    _audit(c, o, 'x', {}, actor=actor)"),
+    (_bad_actors, "def f(actor: Actor):\n    pass\nf(actor=req.member_email)"),
+    (_bad_actors, "def f(x, actor: Actor):\n    pass\nf(1, 'operator')"),
+    (_bad_targets, "main._audit(c, o, 'x', {}, actor=staff.audit_actor)"),
+    (_bad_targets, "from a import write_audit as w\nw(c, o, 'x', {}, actor=staff.audit_actor)"),
+    (_bad_targets, "w = audit.write_audit\nw(c, o, 'x', {}, actor=staff.audit_actor)"),
+    (_bad_kinds, "Actor(x, some_variable)"),
+    (_bad_kinds, "Actor(x, req.actor_kind)"),
+    (_bad_kinds, "Actor(x, 'owner')"),
+    (_bad_kinds, "Actor(**given)"),
+    (_bad_kinds, "from customer_console.audit import Actor as A\nA(x, kind=k)"),
+])
+def test_the_fence_refuses(judge, source):
+    """Each shape that a reviewer found, or could write next."""
+    assert len(judge([_Module("main.py", source)])) == 1
 
 
 def test_the_word_staff_has_three_homes():
     """The session property, and the two rows of the sign-in that MAKES the
     session. A fourth home is a place that could forge a staff record."""
     homes = []
-    for path in sorted(_CC.glob("**/*.py")):
-        for fn in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for node in ast.walk(fn):
-                made = (
-                    isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == "Actor"
-                    and any(isinstance(a, ast.Constant) and a.value == "staff"
-                            for a in [*node.args, *(k.value for k in node.keywords)])
-                )
-                if made or (fn.name == "actor_kind" and isinstance(node, ast.Constant)
-                            and node.value == "staff"):
-                    homes.append(f"{path.name}:{fn.name}")
+    for m in _modules():
+        made = {
+            call for call in m.calls({"Actor"})
+            if any(isinstance(a, ast.Constant) and a.value == "staff"
+                   for a in [*call.args, *(k.value for k in call.keywords)])
+        }
+        for node in ast.walk(m.tree):
+            fn = m.function_of(node)
+            name = fn.name if fn else "(module)"
+            if node in made or (name == "actor_kind" and isinstance(node, ast.Constant)
+                                and node.value == "staff"):
+                homes.append(f"{m.name}:{name}")
     assert homes == ["auth.py:actor_kind", "main.py:operator_sign_in", "main.py:operator_sign_in"]
 
 

@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 pytest.importorskip("fastapi")
-from customer_console.audit import Actor, write_audit
+from customer_console.audit import Actor, without_addresses, write_audit
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
@@ -367,12 +367,55 @@ def test_a_purge_leaves_no_member_address(client, eng):
     assert rows[seat]["target_id"] is None and rows[seat]["detail"] == {"plan": "core"}
     assert rows[cut]["target_id"] is None
     assert rows[nested]["target_id"] == org_id
-    clean = {"plan": "core", "count": 2, "gone": None,
-             "people": ["keep", {"role": "owner"}], "seats": {"n": 1}}
+    clean = {"plan": "core", "note": "asked by [address]", "count": 2, "gone": None,
+             "people": ["[address]", "keep", {"by": "[address]", "role": "owner"}],
+             "seats": {"n": 1}}
     assert rows[nested]["detail"] == {"old": clean, "new": [clean], "reason": "kept"}
-    assert rows[bare]["detail"] == {"new": "active"}
+    assert rows[bare]["detail"] == {"old": "[address]", "new": "active"}
     assert rows[heir]["detail"] == {"released": 1}
     assert all(r["actor"] == email for r in rows.values())
+
+
+@needs_db
+def test_a_purge_keeps_a_model_name_and_cleans_the_typed_words(client, eng):
+    slug, org_id = _org(eng, status="deleted")
+    _, other_org = _org(eng)
+    email, session = _person(eng, "admin")
+    who = "leak-me@example.com"
+    model = {"old": "vertex/claude@2024", "new": {"vertex/claude@2024": 1, "app": "hello@1.0.0"}}
+    typed = {"reason": f"Refund for {who}, as agreed.", "note": who, "why": f"<{who}> asked",
+             "from": "active"}
+    kept = _seed(eng, org_id, email, "staff", target_kind="org", target_id=org_id, detail=model)
+    cleaned = _seed(eng, org_id, email, "staff", target_kind="org", target_id=org_id,
+                    detail=typed)
+    other = _seed(eng, other_org, email, "staff", target_kind="org", target_id=other_org,
+                  detail=typed)
+    receipt = _purge(client, session, slug)
+
+    detail = {str(r["id"]): r["detail"] for r in _rows(eng)}
+    assert detail[kept] == model
+    assert detail[cleaned] == {"reason": "Refund for [address], as agreed.",
+                               "note": "[address]", "why": "<[address]> asked",
+                               "from": "active"}
+    assert detail[other] == typed
+    assert receipt["scrubbed"]["control_audit.detail"] == 1
+
+
+@pytest.mark.parametrize(("given", "want"), [
+    ("ask a.b+c@mail.example.co.in.", "ask [address]."),
+    ("{'email': 'o'brien@example.com'}", "{'email': '[address]'}"),
+    ("actor=a@example.com;b@example.com", "actor=[address];[address]"),
+    ("a@example.com/b@example.com", "[address]/[address]"),
+    ('"john smith"@example.com left', "[address] left"),
+    ("प्रिया@उदाहरण.भारत है", "[address] है"),
+    ("/operators/a@example.com", "/operators/[address]"),
+    ("a@example.com.b@example.com", "[address]@example.com"),
+    ("x" * 300_000 + "@", "x" * 300_000 + "@"),
+    ("vertex/claude@2024", "vertex/claude@2024"),
+    ("hello@1.0.0 @ noon", "hello@1.0.0 @ noon"),
+])
+def test_the_shape_of_an_address(given, want):
+    assert without_addresses(given) == want
 
 
 # ── Done-when 20: a refused role check has a name ──────────────────────────
@@ -399,6 +442,37 @@ def test_the_refused_target_is_the_template_and_never_the_url(client, eng):
     [row] = _rows(eng)
     assert row["actor"] == email
     assert row["target_id"] == "PATCH /operators/{operator_id}"
+
+
+@needs_db
+@pytest.mark.parametrize("pad", [0, 460])
+def test_a_refusal_that_quotes_a_member_keeps_no_address(client, eng, pad):
+    """The row names no organization, so no purge could take the address out.
+    The pad puts the address across the cut at 500 characters."""
+    slug, _ = _org(eng)
+    email, session = _person(eng, "editor")
+    who = f"{'x' * pad}not-a-member@example.com"
+    r = client.post("/registry/members/make-owner", headers=session,
+                    json={"org_slug": slug, "member_email": who})
+    assert r.status_code == 409, r.text
+    assert who in r.json()["detail"], "the answer to the caller must not change"
+    [row] = _rows(eng)
+    assert (row["action"], row["actor"], row["organization_id"]) == ("refused", email, None)
+    assert "@" not in json.dumps([row["target_id"], row["detail"]])
+    assert row["detail"]["why"] == (
+        f"[address] is not an active or invited member of {slug}; nothing was changed")
+
+
+@needs_db
+def test_a_refusal_that_quotes_an_operator_keeps_no_address(client, eng):
+    known, _ = _person(eng, "viewer")
+    _, session = _person(eng, "admin")
+    r = client.post("/operators", headers=session, json={"email": known, "role": "editor"})
+    rows = _rows(eng, "action = 'refused'")
+    assert r.status_code == 409, r.text
+    [row] = rows
+    assert row["detail"]["why"].startswith("[address] already exists as 'viewer'")
+    assert "@" not in json.dumps(row["detail"])
 
 
 @needs_db
