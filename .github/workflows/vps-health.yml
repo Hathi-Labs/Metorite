@@ -267,12 +267,16 @@ jobs:
 
           # ── 2. The last closed slot shipped (CIV-21b, task 2219) ──────
           # The OLDEST commit on main that release does not hold. A squash
-          # merge's committer date is its merge time. A slot closes here 5 h
-          # after its start: its window in deploy.yml ends after 4.5 h, and the
-          # publish needs some minutes. It was 2.5 h until task 6921, and a
+          # merge's committer date is its merge time. A slot closes here 7 h
+          # after its start: its window in deploy.yml ends after 6.5 h, and the
+          # publish needs some minutes. It was 5 h until the windows grew by
+          # 2 h (task 6915). It was 2.5 h until task 6921, and a
           # slot can still ship then: the 21:30 slot of 12-24 shipped after
           # 4 h 36 min. A publish that waits longer for a machine can still
           # get a message too early. The fence reads the hours of the windows.
+          # ⚠️ The later close has a cost: when the next slot ships before this
+          # job runs again, no old commit waits, and the lost slot sends no
+          # message. The later the close, the more often that happens.
           # A commit that was 6 h old at the slot, and still waits after the
           # slot closed, means that the slot did not ship it: the slot shipped
           # nothing, or a green/main that was hours old. A healthy slot can
@@ -291,7 +295,7 @@ jobs:
           oldest="$(git log --format=%ct origin/release..origin/main | tail -n 1)"
           if [ -n "$oldest" ]; then
             lag=$(( (now - oldest) / 3600 ))
-            closed=$(( now - 18000 ))
+            closed=$(( now - 25200 ))
             day=$(( closed - closed % 86400 ))
             slot=$(( day - 86400 + 77400 ))
             # 05:30, 13:30 and 21:30 UTC, as seconds of the day.

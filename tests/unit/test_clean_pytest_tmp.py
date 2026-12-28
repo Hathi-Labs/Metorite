@@ -151,6 +151,26 @@ def test_a_program_that_uses_the_folder_keeps_it(tmp_path: Path, how: str, path:
     assert not other.exists(), "pytest-7 is not pytest-70"
 
 
+def test_a_program_that_it_cannot_read_hides_no_other(tmp_path: Path) -> None:
+    """The readlink of Ubuntu 26.04 stops at the first path that it cannot read (task 6958).
+
+    pr-check runs on 24.04, so this case brings a readlink that stops in the same way."""
+    base, stops = tmp_path / "base", tmp_path / "bin"
+    stops.mkdir()
+    (stops / "readlink").write_text(
+        '#!/bin/sh\ncase "$1" in -*) exec /usr/bin/readlink "$@" ;; esac\n'
+        '/usr/bin/readlink /nonexistent || exit 1\n', encoding="utf-8")
+    (stops / "readlink").chmod(0o755)
+    used, other = _folder(base, "pytest-70"), _folder(base, "pytest-7")
+    program = subprocess.Popen(["sleep", "60"], cwd=used / "test_a0")
+    try:
+        _clean(base, PATH=f"{stops}:{os.environ['PATH']}")
+    finally:
+        program.kill()
+        program.wait()
+    assert used.exists() and not other.exists()
+
+
 def test_only_the_run_folders_go(tmp_path: Path) -> None:
     outside = _folder(tmp_path / "outside", "pytest-5")
     base = tmp_path / "base"

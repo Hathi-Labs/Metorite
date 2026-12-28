@@ -141,10 +141,13 @@ class TestTheSurroundingFieldsAreUntouched:
         assert request.gstin is None
         assert request.billing_state is None
 
-    def test_core_seats_still_defaults_to_one_and_refuses_zero(self):
-        # The Console default. `gateway/routes/signup.py` now SENDS this rather
-        # than letting it apply silently — see that route's `_team_size`.
-        assert _request("acme").core_seats == 1
+    def test_core_seats_defaults_to_the_gateway_FIVE_and_refuses_zero(self):
+        # The Console default, for both arms of the door (SGN-6). It is a second
+        # copy of the gateway default, so this pins the two together.
+        from acb_common.settings import Settings
+
+        gateway = Settings.model_fields["signup_default_core_seats"].default
+        assert _request("acme").core_seats == gateway == 5
         with pytest.raises(ValidationError):
             ProvisionRequest(
                 slug="acme",

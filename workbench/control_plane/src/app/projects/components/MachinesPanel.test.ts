@@ -535,6 +535,15 @@ describe("the coding CLIs of a row (CLI-3a)", () => {
     expect(out).toContain("custom:mine 7.0");
     expect(out).not.toMatch(/up to date|latest|Update now/i);
   });
+  it("says that a CLI needs an update, only on the line of that CLI (CLI-4a)", () => {
+    const old = [{ agent: "claude", version: "2.1.300", needs_update: "2.1.326" }, { agent: "codex", version: "0.40.0" }];
+    const out = body(ready([row("a", { host_label: "X", clis: old })]));
+    expect(out).toContain("Claude Code 2.1.300. Needs an update: 2.1.326 or newer.");
+    expect(out).toContain(">Codex CLI 0.40.0<");
+    const unknown = body(ready([row("a", { host_label: "X", clis: [{ ...old[0], needs_update: "unknown" }] })]));
+    expect(unknown).toContain("Claude Code 2.1.300. Needs an update.<");
+    expect(body(ready([row("a", { host_label: "X", clis })]))).not.toContain("Needs an update");
+  });
   it("draws nothing with no key (the flag is off), a null or an empty list", () => {
     for (const over of [{}, { clis: null }, { clis: [] }]) {
       expect(body(ready([row("a", { host_label: "X", ...over })]))).not.toContain("data-machine-clis");

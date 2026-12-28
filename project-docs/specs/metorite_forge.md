@@ -150,7 +150,7 @@ The Foreman calls it once a minute, and when a job changes, at most once in 2 se
 | `instance` | 16 hex characters. The Foreman makes it new at each of its own starts |
 | `machine` | 32 hex characters, the hashed number of the machine (§6.1) |
 | `foreman_version` | At most 20 characters |
-| `agents` | At most 8 rows: the key of the CLI, its version, `signed_in` (yes, no or unknown) and `proof` |
+| `agents` | At most 8 rows: the key of the CLI, its version, `signed_in` (yes, no or unknown) and `proof`, and `needs_update` (§20.8), only when it has a value |
 | `folders` | At most 32 rows: a label that the person typed, and one project id. Never a path |
 | `jobs` | At most 64 rows: the start id, its state, its result word, the counts of sub-agents (running, done, failed) and the last commit hash |
 
@@ -957,8 +957,9 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | CLI-2 (6653) | `foreman agents update claude`: the vendor's updater, a check, and a return on a failure (§20.4) | 2 | HIGH | AGENT-SAFE | none | CLI-1 | none |
 | CLI-2b (6663) | The daily check in the Foreman, off by default (§20.7) | 2 | HIGH | AGENT-SAFE | none | CLI-2 | none |
 | CLI-3a (6676) | The machine row shows each reported CLI and its version. BUILT, dark, on `main` (`ae7ae35309`) (§20.5) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-1 | none |
-| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, merged as `8d499c2146`), CLI-3c the Foreman, CLI-3d the button and the chat (§20.6). FORGE-7b (`46d6e288e8`) starts the sync loop that the demo needs | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
-| CLI-4 (6655) | The model picker says "needs an update" (§20) | 2 | STANDARD | AGENT-SAFE | `FORGE_CLI_ORGS` | CLI-3 | none |
+| CLI-3 (6654) | "Update now" on the machine row, and the chat act. Three slices: CLI-3b the server (BUILT, dark, merged as `8d499c2146`), CLI-3c the Foreman (BUILT, off by default, merged as `add1b98acd`), CLI-3d the button and the chat (§20.6). FORGE-7b (`46d6e288e8`) starts the sync loop that the demo needs | 2 | HIGH | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_UPDATE_ORGS`, with `FORGE_CLI_ORGS` | CLI-2, CLI-3a | none |
+| CLI-4a (6655) | The server and the machine row take and show "needs an update" (§20.8) | 2 | STANDARD | AGENT-SAFE to build, OWNER-GATE to flip | `FORGE_CLI_ORGS` | CLI-3a | none |
+| CLI-4b (6655) | The Foreman reads "too old" from a failed start and reports it (§20.8) | 2 | STANDARD | AGENT-SAFE | none | CLI-4a on production | none |
 | FORGE-12 (5965) | The fix order: who may start it, and what its agent may reach | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-5 | none |
 | FORGE-13 (5966) | The clean room of the Foreman | 3 | HIGH | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-7 | none |
 | FORGE-14 (5967) | "Ask an agent" on a bug, and the result on the card | 3 | STANDARD | AGENT-SAFE | `FORGE_FIX_ORGS` | FORGE-9, FORGE-12 | none |
@@ -1785,8 +1786,9 @@ its version, such as "Claude Code 2.1.357".
 - The page names a known key, such as `claude`. It shows each other key as it is.
 - Each reader of a row is as before. `AGENT_ACCOUNT_PRIVACY_ORGS` does not hide
   `clis`, because a version is not account data.
-- The row makes no claim that a version is the newest one. Metorite has no
-  source for that. "Update now" is task 6654.
+- The row makes no claim that a version is the newest one. The words of §20.8
+  are not such a claim. The CLI itself refused to start. Metorite has no
+  source for the newest version. "Update now" is task 6654.
 - Known limit: the list is the last report of the Foreman. When the Foreman
   stops and another reporter keeps the machine online, the list stays.
 
@@ -1805,7 +1807,7 @@ then §16 items 3 and 4.
 ### 20.6 Update now (CLI-3, task 6654)
 
 **Status (2026-12-27): CLI-3b is BUILT, dark, and merged as `8d499c2146` (pull request 4957). CLI-3c
-is BUILT by the pull request that adds this line, from the branch `forge-cli3c`. Its setting is off by
+is BUILT and merged as `add1b98acd` (pull request 5233). Its setting is off by
 default, and only a fake Claude Code and a fake Metorite ran it. CLI-3d is not built.**
 
 An org admin opens the Machines panel and presses "Update now" on a coding CLI.
@@ -2198,6 +2200,74 @@ Known limits.
 
 Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 
+### 20.8 Needs an update (CLI-4, task 6655)
+
+**Status (2026-12-27): CLI-4a is BUILT, dark behind `FORGE_CLI_ORGS`, on the branch
+`forge-cli4a`. CLI-4b is not built, so no Foreman sends the value yet.**
+
+**Decision (owner, 2026-12-27, answer `7b2fa491-594f-47cd-9920-5a3835b70db4`): "report".**
+After a start fails because the coding CLI is too old, Metorite shows "needs an update".
+It reads the needed version from the error. There is no model list and no picker.
+
+**Scope.** Claude Code, and each job that ends `failed` on the machine. The words show
+on the CLI line of the machine row (§20.5).
+
+**Not in scope.** The task card, another CLI, the MCP tool, an automatic update and a
+refused start. The result of the job stays `failed`.
+
+**What counts as too old.** A failed job with one of these texts:
+
+1. `Claude Code X does not support this model; version Y or newer is required`
+2. `Claude Code X is older than the minimum version required by your organization's policy`
+3. `Claude Code Y or later is required for your organization`
+4. `your version of Claude Code (X) needs an update` with `(Y or higher) is required to continue`
+
+- Foreman tests the error of the result line and the whole kept stderr. It never tests
+  the text of the agent.
+- Y must be `N.N.N`. With no Y, the value is `unknown`. A Y that is not higher than the
+  installed version gives no mark.
+- A usage limit wins over this rule.
+- **Proof: `program text`.** The texts come from Claude Code 2.1.354 and 2.1.358. A run
+  of the real 2.1.358 against a fake API gave text 1. It stood in the `result` of a line
+  with `is_error: true`, after `API Error: 400 `. Nobody saw a real refusal. When the
+  vendor changes a text, the job reads `failed` as today.
+
+**The wire.** A row of `agents` may hold `needs_update`: `N.N.N` or `unknown`. Each
+number has at most 6 digits. Foreman sends the key only when it has a value. An old
+server answers 422 to it, so CLI-4a is on production before CLI-4b merges.
+
+**When it goes.** Foreman keeps one note for each CLI: the version that failed and the
+value. The mark goes when the installed version changes and is not below Y. It also goes
+when a later job of that CLI ends `done`.
+
+**The words.** "Claude Code 2.1.300. Needs an update: 2.1.326 or newer." With `unknown`:
+"Claude Code 2.1.300. Needs an update."
+
+**Known limit.** A background session (§11.9) keeps its error in a file of the vendor.
+Foreman tests its text only when that session reads `failed`. We did not see that case.
+
+| # | Slice | Criterion | Fence |
+|---|---|---|---|
+| N1 | 4a | The sync takes `needs_update` as `N.N.N`, `unknown` or absent. Other text, a control character or a longer value gets 422 | `tests/unit/test_foreman_wire.py` |
+| N2 | 4a | A report with no key gives the stored row and the read of today | `tests/unit/test_foreman_sync_r8.py`, `tests/unit/test_agent_box_health_r8.py` |
+| N3 | 4a | On a real database, the sync stores the value and the read gives it under `clis`. The next sync without the key clears it | `tests/unit/test_agent_box_health_r8.py` |
+| N4 | 4a | With `FORGE_CLI_ORGS` off, no key shows. A bad stored value reads as none | `tests/unit/test_forge_cli_versions.py` |
+| N5 | 4a | The line shows the two sentences, and the line of today with no value | `agentMachines.test.ts`, `MachinesPanel.test.ts` |
+| N6 | 4a | `list_agent_machines` still gives only `agent` and `version` | `tests/unit/test_forge_cli_versions.py` |
+| N7 | 4b | Each of the four texts gives the right value, from the result line and from stderr with later lines | A Foreman test |
+| N8 | 4b | The same words in the text of the agent give no mark | A Foreman test |
+| N9 | 4b | A usage limit, a lower Y and a Y that is not `N.N.N` give no mark | A Foreman test |
+| N10 | 4b | The next report after the failed job holds the value, and does not wait for the 5-minute read. The result stays `failed` | A Foreman test |
+| N11 | 4b | An update to Y or higher clears the mark, also after a restart. A later `done` job clears it | A Foreman test |
+| N12 | 4b | With no mark, the report has no key. No error text reaches the report | A Foreman test |
+| N13 | 4b | The pattern of the value is equal on both sides | A test that reads both files |
+
+Verify:
+
+- CLI-4a: `uv run pytest tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_cli_versions.py tests/unit/test_forge_cli_update.py tests/unit/test_agent_box_health_r8.py tests/unit/test_foreman_door.py tests/unit/test_mcp_edge_coverage.py -q`
+- CLI-4a, in `workbench/control_plane`: `npx tsc --noEmit && npx vitest run src/app/projects`
+- CLI-4b: `node --test apps/connectors/foreman/test/*.test.mjs`
+
 ## Changelog
 
 - 2026-12-10. FORGE-0 (task 5931): the first text.
@@ -2237,3 +2307,4 @@ Verify: `node --test apps/connectors/foreman/test/*.test.mjs`, then §16 item 5.
 - 2026-12-27. FORGE-8d-2 (task 6931): the PATH and the Node of the service leave out a link that an agent or another person can replace. §14.2 holds the criteria P1 to P6. The first text of the row named a repair by the installer, and no slice builds that.
 - 2026-12-27. CLI-3c (task 6654): the Foreman half of "Update now" is built, off by default. The owner answered CQ1: the person of a machine agrees on that machine first. The audit changed §20.6 in eight places. The update is a process of its own, a restart does not end it, and a stopped update reads `lost`. §20.7 and FORGE-8b read merged.
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
+- 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
