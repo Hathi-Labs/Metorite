@@ -401,7 +401,11 @@ class TestTheLineOfRecordChangesOnARealDatabase:
         _sql(v, "UPDATE workflow_versions SET serialized = jsonb_set(serialized, '{blocks}', "
                 f"{more}CAST(:b AS jsonb)) WHERE workflow_id = CAST(:wid AS uuid)",
              wid=wid, b=json.dumps([{"id": "web", "type": step}]))
+        _sql(v, "UPDATE workflow_runs SET started_at = now() - interval '29 days'")
         assert _sweep(v) == 0 and _states(v, wid) == {"cancelled": 2}
+        # The sweep of the losses reads 30 days, so the end counts and not the wait.
+        assert base._one(v, "SELECT min(started_at) > now() - interval '1 hour' AS new "
+                            "FROM workflow_runs").new
         assert {r.error for r in loss._rows(v, wid)} == {record_queue.STEPS_REASON}
         assert loss._told(v) == 2
         assert f"- {record_loss.SAID['new_steps']}: 2" in loss._tasks(v)[0].description
@@ -532,6 +536,19 @@ class TestTheLineOfRecordChangesOnARealDatabase:
         with cond._statements() as seen:
             assert _sweep(v) == 0
         assert seen == [] and _states(v, wid) == {"queued": 1}
+
+    def test_a_flag_that_goes_off_in_a_pass_ends_no_row(self, v, monkeypatch):  # noqa: F811
+        """Each trigger is then silent. That is no reason to end a change that waits."""
+        wid = self._wf(v)
+        self._wait_one(v, monkeypatch, 2)
+        real = record_queue._ask
+
+        async def ask(*a: Any) -> Any:
+            monkeypatch.setattr(get_settings(), "workflow_studio_write_orgs", "")
+            return await real(*a)
+
+        monkeypatch.setattr(record_queue, "_ask", ask)
+        assert _sweep(v) == 0 and _states(v, wid) == {"queued": 2}
 
     @pytest.mark.parametrize("plain", [True, False])
     def test_a_start_with_a_free_place_sends_no_statement_more(self, v, monkeypatch, plain):  # noqa: F811

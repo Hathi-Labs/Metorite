@@ -107,6 +107,7 @@ _OLD_SQL = (
 )
 _END_SQL = (
     "UPDATE workflow_runs r SET status = 'cancelled', error = :err, finished_at = now(), "
+    "started_at = CASE WHEN CAST(:lost AS boolean) THEN now() ELSE r.started_at END, "
     "trigger_payload = r.trigger_payload || CAST(:more AS jsonb) "
     f"WHERE r.workflow_id = CAST(:wid AS uuid) AND {_WAITING} "
     "AND (CAST(:id AS uuid) IS NULL OR r.id = CAST(:id AS uuid))"
@@ -187,11 +188,15 @@ async def _end(
     org: str, workflow_id: str, words: str, row_id: str | None = None, *, lost: str = "",
 ) -> None:
     """End one waiting row, or each one of the workflow, with plain *words*. Only a row with
-    the code *lost* is a lost match, and the owner gets the task of ``record_loss`` for it."""
+    the code *lost* is a lost match, and the owner gets the task of ``record_loss`` for it. The
+    flag can go off in the middle of a pass. Then no trigger answers, and the rows stay."""
+    if not studio_write_on(org):
+        return
     more = json.dumps({record_loss.WHY: lost} if lost else {})
     async with asyncio.timeout(ASK_MAX_S), _tenant_session(org) as db:
         await db.execute(text(_END_SQL), {
-            "wid": workflow_id, "id": row_id, "err": words, "more": more})
+            "wid": workflow_id, "id": row_id, "err": words, "more": more,
+            "lost": bool(lost)})
 
 
 async def _start(org: str, flow: Any, one: Any, serialized: dict[str, Any],
@@ -252,7 +257,7 @@ async def _advance(org: str, wid: str, end: float) -> int:
         return 0  # off: the changes wait
     free, started = record_write.OPEN_CARDS_MAX - int(line[0].taken), 0
     for one in line:
-        if free <= 0 or _clock() >= end:
+        if free <= 0 or _clock() >= end or not studio_write_on(org):
             break
         if _later.get(one.id, 0.0) > _clock():
             continue

@@ -469,7 +469,7 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 | A place is free, no other change waits, and the workflow is at the limit of 5a | It is lost, and the owner is told |
 | 100 changes wait already, or the row could not be written | It is lost, and the owner is told |
 
-4. **A taken place** is an open write card, or a run of a record change that can still make a card. Such a run is live, also after a yes, or its card is not written yet. It holds its place for at most 1 hour. The hour begins at its start or at its last answer.
+4. **A taken place** is an open write card, or a record run that can still make a card. Such a run is live, also after a yes, or its card is not written yet. It holds its place for at most 1 hour. The hour begins at its start or at its last answer.
 5. **The sweep** is `record_queue.scan`, in the org loop of `scan_due_waits`, after the answered cards. An organization off the flag has no statement, and its rows stay. The oldest change starts first. Each start counts for the limit of 5a.
 6. **The question comes again**, with the code of the door, for the present owner:
 
@@ -490,7 +490,7 @@ Verified against code on 2026-12-28. Task 6848. `routes/workflows/record_queue.p
 
 **The limits that stay.**
 
-- Two events at the same instant can both find the last place. So can an event between a yes and the next pass, for a workflow with two approvals. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
+- Two events at the same instant can both find the last place. So can an event or a pass that comes after a yes and before the run goes on, for a workflow with two approvals. The gate counts again under its lock, and the second run is a loss of 5f-3a until 5f-3c.
 - `start_run` allows two live runs of a workflow. So 5 free places can take three passes.
 - A row whose app is closed to the owner for 30 days becomes a loss. 5f-3a asks for the app again before it tells anybody.
 - The time of the next question is in the memory of one process. A second process can ask sooner.
