@@ -4353,6 +4353,88 @@ async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, pac
     return [view.shown(_record(r)) for r in rows]
 
 
+#: BRAIN-10c. The rows of one object that get their exact distance. In a mailbox of 57,366 vectors,
+#: the 80 nearest by the bits held 119 of the 120 exact hits (``find_engine.md`` §3.2).
+NEAREST_ROWS = 100
+#: ``near`` ranks each vector of ONE object by its bits (migration 867), and it opens no vector and no
+#: text. The row rule and the stored level are inside it, so 200 closed records hide no open one.
+#: Then only the rows of ``near`` get their exact distance and the md5 of their text of now.
+_NEAREST_SQL = (
+    "WITH near AS MATERIALIZED (SELECT v.record_id, v.field_key FROM studio_record_vectors v "
+    f"JOIN studio_object_fields f ON f.organization_id = {_BOUND_ORG} "
+    f"AND f.object_id = v.object_id AND f.key = v.field_key AND {_VECTOR_FIELD} "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.object_id = CAST(:oid AS uuid) "
+    f"AND v.field_key = ANY(CAST(:keys AS text[])) AND v.bits IS NOT NULL AND {_IN_PACKAGE}"
+    "{rule} ORDER BY v.bits <~> CAST(binary_quantize(CAST(:vec AS vector)) AS bit(1536)), "
+    f"v.record_id, v.field_key LIMIT {NEAREST_ROWS}), "
+    "far AS MATERIALIZED (SELECT n.record_id, n.field_key, e.content_md5, "
+    "e.embedding <=> CAST(:vec AS vector) AS far FROM near n CROSS JOIN LATERAL ("
+    "SELECT v.content_md5, v.embedding FROM studio_record_vectors v "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.object_id = CAST(:oid AS uuid) "
+    "AND v.record_id = n.record_id AND v.field_key = n.field_key LIMIT 1) AS e) "
+    "SELECT n.record_id::text, n.field_key, n.far FROM far n "
+    f"CROSS JOIN {_text_of('CAST(:oid AS uuid)', 'n.record_id', 'n.field_key')} "
+    "WHERE n.far <= :max_far AND n.content_md5 = md5(t.words) "
+    "ORDER BY n.far, n.record_id, n.field_key LIMIT :n"
+)
+_NEAREST_ALL_SQL = _NEAREST_SQL.replace("{rule}", "")
+_NEAREST_SCOPED_SQL = _NEAREST_SQL.replace(
+    "{rule}", " AND " + _ACCESS_ROW_SQL.replace("studio_records.id", "v.record_id"))
+_HAS_VECTOR_SQL = (
+    f"SELECT EXISTS (SELECT 1 FROM studio_record_vectors WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = ANY(CAST(:oids AS uuid[])) AND embedding IS NOT NULL)"
+)
+
+
+@dataclass(frozen=True)
+class NearRecord:
+    """BRAIN-10c. One record near a vector: the field that matched, and its cosine distance."""
+
+    record_id: str
+    key: str
+    distance: float
+
+
+async def has_vectors(db: Any, object_ids: Sequence[str]) -> bool:
+    """BRAIN-10c. True when one of the objects holds a vector. It reads no record."""
+    return bool(object_ids) and bool((await db.execute(
+        text(_HAS_VECTOR_SQL), {"oids": [_uuid(i, "object_id") for i in object_ids]})).scalar_one())
+
+
+async def nearest_records(db: Any, object_id: str, vector: Sequence[float], keys: Collection[str], *,
+                          package_id: str, viewer: Viewer, limit: int, max_distance: float,
+                          budget_s: float) -> list[NearRecord]:
+    """BRAIN-10c. At most *limit* records of one object that *viewer* reads, the nearest to
+    *vector* first, by the fields *keys* and no farther than *max_distance*. It gives ids only, and
+    :func:`read_records_by_id` gives the values.
+
+    A key that some record hides from the viewer is not asked (``_View.maybe_hidden``), because a
+    hit would tell its value. The row rule, the stored level and the md5 of the text of now are in
+    the one statement. It runs in a SAVEPOINT under *budget_s* seconds, as :func:`query_records`."""
+    who = _check_viewer(viewer)
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    vec = [float(x) for x in vector]
+    if len(vec) != VECTOR_DIMS or not all(map(math.isfinite, vec)) or not any(vec) or limit < 1:
+        return []
+    span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return []
+        asked = sorted(set(keys) - view.maybe_hidden() - view.restricted)
+        if not asked:
+            return []
+        # A record has at most one row for each key, so this holds *limit* records.
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "keys": asked, "vec": json.dumps(vec),
+                                 "max_far": float(max_distance), "n": limit * len(asked)}
+        sql = _scoped(_NEAREST_ALL_SQL, _NEAREST_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
+    best: dict[str, NearRecord] = {}
+    for rid, key, far in rows:
+        best.setdefault(str(rid), NearRecord(str(rid), str(key), float(far)))
+    return list(best.values())[:limit]
+
+
 async def update_record(db: Any, actor: str, object_id: str, record_id: str,
                         changes: Mapping[str, Any], *, package_id: str,
                         viewer: Viewer) -> Record | None:

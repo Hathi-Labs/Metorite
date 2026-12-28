@@ -1,0 +1,466 @@
+"""BRAIN-10c (task 6773): company search over Studio records by meaning, on a real database (R8).
+
+Spec: ``project-docs/specs/ai_studio_rows/BRAIN-10.md``, "Done when" 9 to 14. Code:
+``gateway/studio/search_meaning.py`` and ``objects_store.nearest_records``. The hermetic half is
+``test_studio_search_meaning.py``. The world is the one of ``test_studio_search_r8.py``: two
+organizations, real publishes and installs, and the app role with no BYPASSRLS. Each vector is
+fixed, so no test calls a vendor. The gate is ``TENANT_LADDER_DATABASE_URL``. Without it every test
+here SKIPS, and a skip is not a pass.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import time
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+
+from acb_common import get_settings
+from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.studio_access import SURFACE_SEARCH, Viewer
+from gateway.retrieval import sources
+from gateway.studio import objects_store, search, search_meaning
+from sqlalchemy import text
+
+from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
+    _DB_GATE,
+    app_engine,
+    promoted,
+)
+from tests.unit.test_studio_search_r8 import (  # noqa: F401
+    _COUNTER,
+    _MIDS,
+    ANA,
+    BEN,
+    OPS,
+    OWEN,
+    PUBLISHER,
+    TAG,
+    ZED,
+    _call,
+    _ids,
+    _install_ops,
+    _publish_doc,
+    _run,
+    _search,
+    _user,
+    _write,
+    world,
+)
+
+pytestmark = _DB_GATE
+
+#: The words of each search. No record holds one of them.
+WORDS = "machine loses water"
+TEXTS = {"title": "The pump leaks", "body": "Close the valve first"}
+OPT_IN = {"fields": ["title", "body"], "semantic": True}
+
+
+def _vec(near: float) -> list[float]:
+    """A vector with the cosine similarity *near* to the vector of :data:`WORDS`."""
+    return [near, math.sqrt(1 - near * near), *([0.0] * (objects_store.VECTOR_DIMS - 2))]
+
+
+@pytest.fixture
+def m(world, monkeypatch):  # noqa: F811
+    """The world with the search by meaning on, and a budget that a slow box meets."""
+    for key in ("studio_search_meaning_orgs", "studio_field_sensitivity_orgs"):
+        monkeypatch.setattr(get_settings(), key, "*")
+    monkeypatch.setattr(search, "BUDGET_S", 30.0)
+    return world
+
+
+def _doc(mid: str, *, search_of: Any = OPT_IN, memo: bool = False, hide: bool = False) -> dict[str, Any]:
+    """One object ``note``. With *memo*, a third text. With *hide*, the role ``clerk`` does not read
+    ``body``, and the role ``mate`` reads its own records only."""
+    note: dict[str, Any] = {
+        "name": "note", "label": "Note",
+        "fields": [{"key": k, "type": "text"} for k in ("title", "body", *(["memo"] if memo else []))]
+        + [{"key": "who", "type": "person", "hot": True}],
+        **({} if search_of is None else {"search": search_of})}
+    doc: dict[str, Any] = {
+        "studio": 1, "id": mid, "name": "Field notes", "purpose": "Keep notes.",
+        "objects": [note], "shell": {"search": ["note"]},
+        "actions": [{"id": "find", "uses": "object:note.list"}]}
+    if hide:
+        doc["roles"] = ["clerk", "mate"]
+        note["access"] = [{"role": "clerk", "read": "all", "hide": ["body"]},
+                          {"role": "mate", "read": {"where": "who = $me"}}]
+    return doc
+
+
+async def _live(org: str, owner: str, **kw: Any) -> str:
+    mid = f"c5a{TAG}-app{next(_COUNTER)}"
+    status, got = await _call("create_package", org, owner, payload=_doc(mid, **kw))
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    _MIDS[pid] = mid
+    status, got = await _call("publish", org, owner, pid, payload={})
+    assert status == 200, got
+    return pid
+
+
+async def _embed(org: str, pid: str, rid: str, **near: float) -> None:
+    """A vector for each field of *near*, by the one writer of the sweep."""
+    async with tenant_session(org) as db:
+        obj = await objects_store.get_object_by_name(db, "note", package_id=pid)
+        rec = await objects_store.get_record(db, obj.id, rid, package_id=pid, viewer=Viewer(
+            OWEN, surface="app"))
+    assert rec is not None
+    for key, value in near.items():
+        async with tenant_session(org) as db:
+            assert await objects_store.write_record_vector(
+                db, object_id=obj.id, record_id=rid, key=key, embedding=_vec(value),
+                content_md5=hashlib.md5(str(rec.data[key]).encode()).hexdigest())
+
+
+async def _note(m: Any, pid: str, data: Any = None, *, org: str = "", **near: float) -> str:
+    rid = await _write(org or m.a, OWEN, pid, "note", {**TEXTS, **(data or {})})
+    await _embed(org or m.a, pid, rid, **near)
+    return rid
+
+
+class Asked:
+    """The embed of the turn. It counts each wait, and it can fail or do a step in the wait."""
+
+    def __init__(self, vector: Any = None, step: Any = None) -> None:
+        self.words: list[str] = []
+        self.vector, self.step = _vec(1.0) if vector is None else vector, step
+
+    async def __call__(self, words: str) -> Any:
+        self.words.append(words)
+        if self.step is not None:
+            await self.step()
+        return self.vector or None
+
+
+async def _mean(org: str, email: str, asked: Any = None, k: int = 10) -> list[sources.Hit]:
+    token = bind_tenant(org)
+    try:
+        return await sources.REGISTRY["studio"].find(
+            _user(org, email), WORDS, k, vector=asked or Asked())
+    finally:
+        release_tenant(token)
+
+
+def _set(m: Any, sql: str, **binds: Any) -> None:
+    with m.p.admin_engine.begin() as c:
+        assert c.execute(text(sql), binds).rowcount
+
+
+# ── 9. A paraphrase, and words with no relation ─────────────────────────────
+
+
+def test_r8_a_paraphrase_finds_the_record_and_other_words_find_nothing(m) -> None:
+    """Mutation: drop ``far <= :max_far`` -> the far record comes too."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        near = await _note(m, pid, title=0.5, body=0.8)
+        await _note(m, pid, {"title": "Lunch menu"}, title=0.29)
+        words = await _search(m.a, OWEN, WORDS)
+        return pid, near, words, await _mean(m.a, OWEN), await _mean(
+            m.a, OWEN, Asked([0.0, 0.0, 1.0, *([0.0] * (objects_store.VECTOR_DIMS - 3))]))
+
+    pid, near, words, hits, other = _run(m, go)
+    assert words == [] and other == []
+    [hit] = hits
+    assert (hit.app, hit.kind, hit.id) == ("studio", "studio", f"{pid}/note/{near}")
+    assert hit.title == TEXTS["title"] and hit.snippet == TEXTS["body"]
+
+
+def test_r8_the_nearest_record_of_all_apps_is_first(m) -> None:
+    """Mutation: no sort in ``_near`` -> the app that is read first wins."""
+    async def go() -> Any:
+        one, two = [await _live(m.a, OWEN) for _ in range(2)]
+        return [await _note(m, one, title=0.9), await _note(m, two, title=0.7),
+                await _note(m, one, title=0.5)], await _mean(m.a, OWEN), await _mean(m.a, OWEN, k=1)
+
+    ids, hits, first = _run(m, go)
+    assert [h.id.rsplit("/", 1)[1] for h in hits] == ids
+    assert [h.id.rsplit("/", 1)[1] for h in first] == ids[:1]
+
+
+# ── 10 and 11. The rights of the member ─────────────────────────────────────
+
+
+async def _shared(m: Any, monkeypatch: Any, role: str) -> str:
+    """An app that Ana runs through an install, with the role *role*."""
+    monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", "*")
+    pid = await _live(m.a, OWEN, hide=True)
+    await _install_ops(m.a, OWEN, pid)
+    _set(m, "UPDATE package_install SET role_map = CAST(:r AS jsonb) WHERE app_id = CAST(:p AS uuid)",
+         r=json.dumps({role: [ANA]}), p=pid)
+    return pid
+
+
+def test_r8_a_row_rule_gives_the_own_records_also_behind_200_nearer_ones(m, monkeypatch) -> None:
+    """Mutation: the plain statement for a row-bound scope -> 5 records of Ben."""
+    async def go() -> Any:
+        pid = await _shared(m, monkeypatch, "mate")
+        mine = await _note(m, pid, {"who": ANA}, title=0.4)
+        first = await _note(m, pid, {"who": BEN}, title=0.99)
+        # 200 more records of Ben, each nearer than the one of Ana.
+        _set(m, "WITH r AS (INSERT INTO studio_records (organization_id, object_id, data, created_by, "
+                "updated_by) SELECT organization_id, object_id, data, created_by, updated_by "
+                "FROM studio_records, generate_series(1, 200) WHERE id = CAST(:r AS uuid) "
+                "RETURNING organization_id, object_id, id) INSERT INTO studio_record_vectors "
+                "(organization_id, object_id, record_id, field_key, content_md5, embedding, embedded_at) "
+                "SELECT r.organization_id, r.object_id, r.id, v.field_key, v.content_md5, v.embedding, "
+                "now() FROM r, studio_record_vectors v WHERE v.record_id = CAST(:r AS uuid)", r=first)
+        return mine, await _mean(m.a, ANA), await _mean(m.a, OWEN), await _mean(m.a, BEN)
+
+    mine, ana, owen, ben = _run(m, go)
+    assert _ids(ana) == {mine}
+    assert len(owen) == search.PER_PACKAGE and mine not in _ids(owen)
+    assert ben == []
+
+
+def test_r8_a_match_on_a_field_that_the_role_hides_gives_no_hit(m, monkeypatch) -> None:
+    """Mutation: ask the keys with no ``maybe_hidden`` -> the hit of ``body`` is counted here."""
+    asked: list[Any] = []
+    real = objects_store.nearest_records
+
+    async def spy(*a: Any, **kw: Any) -> Any:
+        asked.append(await real(*a, **kw))
+        return asked[-1]
+
+    async def go() -> Any:
+        pid = await _shared(m, monkeypatch, "clerk")
+        await _note(m, pid, body=0.95)
+        seen = await _note(m, pid, title=0.6)
+        monkeypatch.setattr(objects_store, "nearest_records", spy)
+        return seen, await _mean(m.a, ANA), await _mean(m.a, OWEN)
+
+    seen, ana, owen = _run(m, go)
+    assert _ids(ana) == {seen} and TEXTS["body"] not in repr(ana)
+    assert [[(n.record_id, n.key) for n in one] for one in asked[:1]] == [[(seen, "title")]]
+    assert len(owen) == 2
+
+
+def test_r8_a_level_closes_the_field_and_an_unknown_level_too(m) -> None:
+    """The vector is still there, as before the next sweep. The surface closes the field, and so does
+    the statement: on the surface ``app`` the owner may read a personal field. Mutation: drop
+    ``_VECTOR_FIELD`` of ``_NEAREST_SQL`` -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _note(m, pid, title=0.9)
+        out = [len(await _mean(m.a, OWEN))]
+        for level in ("personal", "secret-9"):
+            _set(m, "UPDATE studio_object_fields f SET spec = jsonb_set(spec, '{sensitivity}', "
+                    "to_jsonb(CAST(:v AS text))) FROM studio_objects o WHERE o.id = f.object_id "
+                    "AND o.package_id = CAST(:p AS uuid) AND f.key = 'title'", v=level, p=pid)
+            out.append(len(await _mean(m.a, OWEN)))
+            async with tenant_session(m.a) as db:
+                obj = await objects_store.get_object_by_name(db, "note", package_id=pid)
+                out.append(len(await objects_store.nearest_records(
+                    db, obj.id, _vec(1.0), ["title"], package_id=pid, limit=5, max_distance=0.7,
+                    viewer=Viewer(OWEN, surface="app"), budget_s=9)))
+        return out
+
+    assert _run(m, go) == [1, 0, 0, 0, 0]
+
+
+# ── 12. No hit ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("why", ["stale", "gone", "paused", "archived", "uninstalled", "flag", "failed"])
+def test_r8_no_hit_of(m, monkeypatch, why) -> None:
+    """Mutations: no md5 test -> "stale" and "gone". No ``archived`` test in ``_candidates`` ->
+    "archived". No ``embedding IS NOT NULL`` in ``_HAS_VECTOR_SQL`` -> "failed" waits."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _install_ops(m.a, OWEN, pid)
+        rid = await _note(m, pid, title=0.9)
+        before = [await _mean(m.a, who) for who in (OWEN, ANA)]
+        if why == "stale":
+            _set(m, "UPDATE studio_records SET data = jsonb_set(data, '{title}', '\"New\"') "
+                    "WHERE id = CAST(:r AS uuid)", r=rid)
+        elif why == "gone":
+            _set(m, "UPDATE studio_records SET data = data - 'title' WHERE id = CAST(:r AS uuid)", r=rid)
+        elif why == "paused":
+            _set(m, "UPDATE apps SET paused_at = now(), paused_by = owner_email "
+                    "WHERE id = CAST(:p AS uuid)", p=pid)
+        elif why == "archived":
+            _set(m, "UPDATE apps SET status = 'archived' WHERE id = CAST(:p AS uuid)", p=pid)
+        elif why == "uninstalled":
+            _set(m, "DELETE FROM package_install WHERE app_id = CAST(:p AS uuid)", p=pid)
+        elif why == "flag":
+            monkeypatch.setattr(get_settings(), "studio_search_meaning_orgs", m.b)
+        else:
+            _set(m, "UPDATE studio_record_vectors SET embedding = NULL, embedded_at = NULL "
+                    "WHERE record_id = CAST(:r AS uuid)", r=rid)
+        asked = Asked()
+        return before, await _mean(m.a, OWEN, asked), await _mean(m.a, ANA, asked), asked.words
+
+    before, owen, ana, waited = _run(m, go)
+    assert [len(hits) for hits in before] == [1, 1]
+    assert ana == []
+    # The owner of an app needs no install.
+    assert len(owen) == (1 if why == "uninstalled" else 0)
+    if why in ("paused", "archived", "flag", "failed"):
+        assert waited == []  # no vector to search, so no wait for the embed
+
+
+@pytest.mark.parametrize("step", ["pause", "raise", "flag"])
+def test_r8_a_change_in_the_wait_for_the_vector_closes_the_record(m, monkeypatch, step) -> None:
+    """Mutation: keep the apps of the first read -> "pause" is red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _note(m, pid, title=0.9)
+
+        async def change() -> None:
+            if step == "pause":
+                _set(m, "UPDATE apps SET paused_at = now(), paused_by = owner_email "
+                        "WHERE id = CAST(:p AS uuid)", p=pid)
+            elif step == "flag":
+                monkeypatch.setattr(get_settings(), "studio_search_meaning_orgs", "")
+            else:
+                async with tenant_session(m.a) as db:
+                    obj = await objects_store.get_object_by_name(db, "note", package_id=pid)
+                    assert await objects_store.set_field_level(
+                        db, obj.id, "title", "personal")
+
+        asked = Asked(step=change)
+        return await _mean(m.a, OWEN, asked), asked.words
+
+    hits, waited = _run(m, go)
+    assert waited == [WORDS] and hits == []
+
+
+def test_r8_another_org_and_a_member_with_no_app_get_no_hit(m) -> None:
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        rid = await _note(m, pid, title=0.9)
+        async with tenant_session(m.a) as db:
+            oid = (await objects_store.get_object_by_name(db, "note", package_id=pid)).id
+        near = {"package_id": pid, "viewer": Viewer(OWEN, surface=SURFACE_SEARCH), "limit": 5,
+                "max_distance": 0.7, "budget_s": 9}
+        out = []
+        for org in (m.a, m.b):
+            async with tenant_session(org) as db:
+                out.append([n.record_id for n in await objects_store.nearest_records(
+                    db, oid, _vec(1.0), ["title"], **near)])
+        asked = Asked()
+        return rid, out, await _mean(m.b, ZED, asked), await _mean(m.a, BEN, asked), asked.words
+
+    rid, (mine, other), zed, ben, waited = _run(m, go)
+    assert mine == [rid] and other == [] and zed == [] and ben == [] and waited == []
+
+
+def test_r8_an_older_install_shows_the_fields_of_its_own_version(m) -> None:
+    """Version 2 adds ``memo`` to the search. Mutation: no ``project`` in ``_open_object`` -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _install_ops(m.a, OWEN, pid)
+        await _publish_doc(m.a, OWEN, pid, _doc(_MIDS[pid], memo=True, search_of={
+            "fields": ["title", "memo"], "semantic": True}))
+        await _note(m, pid, {"memo": "SECRET-MEMO"}, memo=0.95)
+        return await _mean(m.a, ANA), await _mean(m.a, OWEN)
+
+    ana, owen = _run(m, go)
+    assert ana == [] and [h.snippet.startswith("SECRET-MEMO") for h in owen] == [True]
+
+
+def test_r8_an_object_with_no_opt_in_is_not_read(m) -> None:
+    """A row can live for one tick after the opt-in goes. Mutation: ask ``_names`` in place of
+    ``_objects`` -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _note(m, pid, title=0.9)
+        before = await _mean(m.a, OWEN)
+        await _publish_doc(m.a, OWEN, pid, _doc(_MIDS[pid], search_of=None))
+        return before, await _mean(m.a, OWEN)
+
+    before, after = _run(m, go)
+    assert len(before) == 1 and after == []
+
+
+def test_r8_the_bits_come_from_the_vector_and_the_exact_distance_decides(m, monkeypatch) -> None:
+    """The bits rank, and the distance of the whole vector gives the order. The writer names no
+    ``bits``. Mutation: answer in the order of ``near`` -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        ids = [await _note(m, pid, title=near) for near in (0.5, 0.9, 0.7)]
+        async with tenant_session(m.a) as db:
+            same = (await db.execute(text(
+                "SELECT count(*) FROM studio_record_vectors WHERE record_id = ANY(CAST(:r AS uuid[])) "
+                "AND bits = CAST(binary_quantize(embedding) AS bit(1536))"), {"r": ids})).scalar_one()
+        return ids, same, await _mean(m.a, OWEN)
+
+    ids, same, hits = _run(m, go)
+    assert same == 3
+    assert [h.id.rsplit("/", 1)[1] for h in hits] == [ids[1], ids[2], ids[0]]
+
+
+# ── 13 and 14. The time ─────────────────────────────────────────────────────
+
+
+def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) -> None:
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _note(m, pid, title=0.9)
+        real = objects_store._NEAREST_ALL_SQL
+        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real.replace(
+            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(9)) IS NOT NULL AND n.far <= :max_far"))
+        began = time.monotonic()
+        monkeypatch.setattr(search, "BUDGET_S", 1.0)
+        late = await _mean(m.a, OWEN)
+        spent = time.monotonic() - began
+        monkeypatch.setattr(search, "BUDGET_S", 30.0)
+        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real)
+        return late, spent, await _mean(m.a, OWEN)
+
+    late, spent, after = _run(m, go)
+    assert late == [] and spent < 8 and len(after) == 1
+
+
+def test_r8_the_read_of_50000_rows_scans_no_whole_table(m) -> None:
+    """The planner chooses, with real statistics. 50,000 rows of another object stand beside the one
+    that is asked. They hold no vector, so the test stays small (a vector takes 6 KB). The time of
+    50,000 real vectors is in the row of the spec. Only the lookup of the nearest rows names
+    ``embedding``, so the scan opens no vector."""
+    scan = objects_store._NEAREST_ALL_SQL.split("far AS MATERIALIZED")[0]
+    assert "embedding" not in scan and "words" not in scan
+    async def go() -> Any:
+        pid, big = await _live(m.a, OWEN), await _live(m.a, OWEN)
+        rid, seed = await _note(m, pid, title=0.9), await _note(m, big, title=0.9)
+        _set(m, "WITH r AS (INSERT INTO studio_records (organization_id, object_id, data, created_by, "
+                "updated_by) SELECT organization_id, object_id, data, created_by, updated_by "
+                "FROM studio_records, generate_series(1, 50000) WHERE id = CAST(:r AS uuid) "
+                "RETURNING organization_id, object_id, id) INSERT INTO studio_record_vectors "
+                "(organization_id, object_id, record_id, field_key, content_md5, failures) "
+                "SELECT organization_id, object_id, id, 'title', md5('x'), 3 FROM r", r=seed)
+        with m.p.admin_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.execute(text("ANALYZE studio_records, studio_record_vectors"))
+        plans = []
+        async with tenant_session(m.a) as db:
+            oid = (await objects_store.get_object_by_name(db, "note", package_id=pid)).id
+            for sql, more in ((objects_store._NEAREST_ALL_SQL, {}),
+                              (objects_store._NEAREST_SCOPED_SQL, {"akeys": ["who"], "me": ANA})):
+                plans.append((await db.execute(text(f"EXPLAIN (FORMAT JSON) {sql}"), {
+                    "oid": oid, "pid": pid, "keys": ["title"], "vec": json.dumps(_vec(1.0)),
+                    "max_far": 0.7, "n": 5, **more})).scalar_one())
+        return rid, plans, await _mean(m.a, OWEN)
+
+    def scans(node: Any) -> list[tuple[str, str]]:
+        mine = [(node["Node Type"], node["Relation Name"])] if "Relation Name" in node else []
+        return mine + [s for child in node.get("Plans", ()) for s in scans(child)]
+
+    rid, plans, hits = _run(m, go)
+    for plan in plans:
+        doc = json.loads(plan) if isinstance(plan, str) else plan
+        found = scans(doc[0]["Plan"])
+        assert {t for _, t in found} >= {"studio_records", "studio_record_vectors"}, found
+        assert [s for s in found if s[0] == "Seq Scan" and s[1] in (
+            "studio_records", "studio_record_vectors", "studio_record_hot")] == [], doc
+    assert rid in _ids(hits)
+
+
+def test_the_distance_limit_is_the_floor_of_email() -> None:
+    from gateway.routes.email.transport.search import VECTOR_MIN_SIM
+
+    assert pytest.approx(1 - VECTOR_MIN_SIM) == search_meaning.MAX_DISTANCE
