@@ -185,6 +185,7 @@ who gave the role the first time. If you did not expect that line, do this case.
    | It names a setting that starts with `OPERATOR_` | The Console answered 503. A setting is empty, unknown or against another one | The setting in the text |
    | "The customer console is not configured" | The console app has no address of the Console | `CUSTOMER_CONSOLE_URL` of the console app |
    | "You are not on the operator registry" | The Console answered 403 | The next paragraph |
+   | "not a platform operator" | The Console answered 401. It did not trust the sign-in token | `OPERATOR_GOOGLE_CLIENT_ID`: the Console and the console app must hold the same value |
 
    A 403 names no setting, and the text is the same for each cause. If a person
    who is active in **Team**, **Staff** gets it, check these settings of the Console:
@@ -271,8 +272,21 @@ the date and the task here. Until then, done-when 13 of the spec is open.
 limit is one for the whole box, not one for each person. The Console listens on
 127.0.0.1 only, so each call has the same address.
 
+**A wrong staff secret** has the same limit in the console app: the sixth in a
+minute answers 429. The app has no database, so it writes a log line only. Read
+the log of `acb-operator-console`:
+
+- `operator.staff_secret_refused`: one for each wrong secret.
+- `operator.staff_secret_limited`: one for each wrong secret over the limit.
+- `operator.staff_cookie_refused`: a wrong secret in the cookie, at most one in
+  a minute. An old cookie after a change of the secret does this too.
+
+A correct staff secret always passes. So the limit is an alarm and not a wall,
+and the secret must be long and random.
+
 A key of another class, such as `cc_live_` or `cc_depl_`, does not count. It
-answers 401. So a box with a wrong setting does not raise this alarm.
+answers 401. So a box with a wrong setting does not raise this alarm. If the
+shared key itself starts that way, a wrong key with the same start counts.
 
 **A correct key always passes.** The Console compares the key before it looks at
 the limit. So a person who guesses cannot stop you.

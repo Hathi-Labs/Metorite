@@ -11,7 +11,7 @@
  *     and the person in front of it must be told which.
  *  3. Signing out REVOKES the row before it clears the cookie.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const jar = new Map<string, string>();
 const setCalls: { name: string; value: string; options: unknown }[] = [];
@@ -46,12 +46,14 @@ vi.mock("@/lib/console", async (importOriginal) => {
 
 import { DELETE, POST } from "./route";
 import { gate } from "@/lib/route";
+import { staffSession } from "@/lib/session";
 import {
   IDENTITY_FLAG,
   PASSPHRASE_FALLBACK_FLAG,
   SESSION_COOKIE,
 } from "@/lib/identity";
 import { STAFF_COOKIE } from "@/lib/staff";
+import { resetStaffLimit } from "@/lib/staffLimit";
 
 const SESSION = "cc_sess_deadbeef_thesecret";
 const SECRET = "interim-passphrase";
@@ -71,6 +73,7 @@ beforeEach(() => {
   exchangeSession.mockReset();
   revokeSession.mockReset();
   vi.unstubAllEnvs();
+  resetStaffLimit();
 });
 
 describe("POST on the session path", () => {
@@ -175,6 +178,95 @@ describe("POST on the interim path", () => {
     const res = await post({ access_token: "supabase-token" });
     expect(res.status).toBe(401);
     expect(exchangeSession).not.toHaveBeenCalled();
+  });
+
+  // OPC-ID-2b (task 7021). The Console never sees a guess at this door.
+  describe("the limit on wrong secrets", () => {
+    let now = 0;
+    let lines: string[] = [];
+
+    beforeEach(() => {
+      now = 1_000;
+      lines = [];
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.spyOn(console, "warn").mockImplementation((...a) => void lines.push(a.join(" ")));
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const guess = async (secret: string) => (await post({ secret })).status;
+
+    it("🔴 the sixth in a minute answers 429, and a correct secret still passes", async () => {
+      const codes = [];
+      for (let i = 0; i < 8; i++) codes.push(await guess(`nope-${i}`));
+      expect(codes).toEqual([401, 401, 401, 401, 401, 429, 429, 429]);
+
+      const late = await post({ secret: "nope" });
+      expect(late.headers.get("retry-after")).toBe("60");
+      expect(await late.json()).toEqual({
+        error: "Too many wrong passphrases. Wait one minute.",
+      });
+      expect(jar.size).toBe(0);
+
+      expect(await guess(SECRET)).toBe(200);
+      expect(jar.get(STAFF_COOKIE)).toBe(SECRET);
+    });
+
+    it("writes one line for each refusal, and no line holds a secret", async () => {
+      for (let i = 0; i < 6; i++) await guess(`nope-${i}`);
+      await guess(SECRET);
+      expect(lines).toEqual([
+        ...Array(5).fill("operator.staff_secret_refused"),
+        "operator.staff_secret_limited",
+      ]);
+    });
+
+    it("opens again one minute after the last counted secret", async () => {
+      for (let i = 0; i < 5; i++) await guess("nope");
+      now += 30_000;
+      // Over the limit does not count, so a loop cannot hold it shut.
+      expect(await guess("nope")).toBe(429);
+      now += 29_999;
+      expect(await guess("nope")).toBe(429);
+      now += 1;
+      expect(await guess("nope")).toBe(401);
+    });
+
+    it("an empty secret is not a guess", async () => {
+      for (const body of [{}, { secret: "" }, { secret: "  " }]) {
+        for (let i = 0; i < 6; i++) expect((await post(body)).status).toBe(401);
+      }
+      expect(lines).toEqual([]);
+      expect(await guess("nope")).toBe(401);
+    });
+
+    it("binds the back door too, with the same bucket", async () => {
+      vi.stubEnv(IDENTITY_FLAG, "1");
+      vi.stubEnv(PASSPHRASE_FALLBACK_FLAG, "1");
+      for (let i = 0; i < 5; i++) expect(await guess("nope")).toBe(401);
+      expect(await guess("nope")).toBe(429);
+      expect(await guess(SECRET)).toBe(200);
+    });
+
+    it("a guess in the staff cookie leaves a line, once a minute, and does not count", async () => {
+      jar.set(STAFF_COOKIE, "nope");
+      for (let i = 0; i < 9; i++) {
+        expect(await gate()).toMatchObject({ ok: false });
+        expect((await staffSession()).ok).toBe(false);
+      }
+      expect(lines).toEqual(["operator.staff_cookie_refused"]);
+      now += 60_000;
+      await gate();
+      expect(lines).toHaveLength(2);
+      expect(await guess("nope")).toBe(401);
+
+      // No cookie and the correct cookie leave nothing.
+      now += 60_000;
+      jar.clear();
+      await gate();
+      jar.set(STAFF_COOKIE, SECRET);
+      expect(await gate()).toEqual({ ok: true });
+      expect(lines).toHaveLength(3);
+    });
   });
 
   // OPC-ID-1, gap M15: the gate reads the session cookie first, so an old one

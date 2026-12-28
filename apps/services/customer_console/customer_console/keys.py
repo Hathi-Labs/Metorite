@@ -179,14 +179,18 @@ def is_discount_code(stored_prefix: str) -> bool:
     return _names_env(stored_prefix, ENV_DISCOUNT)
 
 
-def names_another_scheme(token: str) -> bool:
+def names_another_scheme(token: str, *, than: str = "") -> bool:
     """True when *token* starts as one of the ``cc_<env>_`` credentials above.
 
     It reads the START only, so a malformed key counts too: a box that sends
     half a deployment key made an error, and it did not guess the operator key.
+
+    *than* is the key that the door expects. If a person set that key to a value
+    with such a start, a token with the SAME start can be a guess of it, so the
+    answer is False (task 7021).
     """
     return any(
-        _names_env(token, env)
+        _names_env(token, env) and not _names_env(than, env)
         for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION)
     )
 

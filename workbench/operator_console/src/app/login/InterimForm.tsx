@@ -12,8 +12,8 @@ import s from "./login.module.css";
 //
 // ⚠️ **This is F1, F2, F5 and F6 all at once, and it is still what runs.** One
 // passphrase admits everybody, the cookie holds the passphrase itself, removing
-// one person means changing the secret for the whole team, and nothing slows a
-// guess. It stays only until the owner finishes H-54 and flips
+// one person means changing the secret for the whole team, and the limit on a
+// guess (`lib/staffLimit.ts`) raises an alarm and stops nobody. It stays only until the owner finishes H-54 and flips
 // `OPERATOR_IDENTITY_ENABLED`. Deleting it before that would lock the team out
 // of a live console — the order is in H-56.
 

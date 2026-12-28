@@ -367,6 +367,23 @@ def test_a_key_of_another_class_is_not_a_guess(client, eng, clock):
 # ── The lock of the state. The hook runs the second call INSIDE the first ──
 
 
+@pytest.mark.parametrize("env", ["live", "depl", "disc"])
+def test_a_guess_counts_when_the_shared_key_has_that_start(client, eng, clock, monkeypatch, env):
+    """Task 7021. A person can set the shared key to any value."""
+    def shaped(scheme: str, letter: str) -> dict[str, str]:
+        return _auth("_".join(["cc", scheme, "0" * 12, letter * 20]))
+
+    monkeypatch.setenv("CUSTOMER_CONSOLE_OPERATOR_TOKEN",
+                       shaped(env, "k")["Authorization"].removeprefix("Bearer "))
+    codes = [client.get("/orgs", headers=shaped(env, "s")).status_code for _ in range(8)]
+    assert codes == [401] * 5 + [429] * 3
+    assert len(_rows(eng, LIMITED)) == 1
+    assert client.get("/orgs", headers=shaped(env, "k")).status_code == 200
+    # The key of a third class is still an error of a box, and no guess.
+    other = "disc" if env != "disc" else "live"
+    assert client.get("/orgs", headers=shaped(other, "s")).status_code == 401
+
+
 def _second_call(run, into: list):
     """A hook that starts *run* on a thread, one time, and lets it try.
 
@@ -629,7 +646,7 @@ def test_the_script_does_not_call_a_no_op_done(rescue, client, eng):
     assert code == 2 and "no live key" in err
 
 
-@pytest.mark.parametrize("fault", ["500", "timeout"])
+@pytest.mark.parametrize("fault", ["500", "timeout", "a page", "a list", "no list"])
 @pytest.mark.parametrize("command", ["add", "promote", "reactivate"])
 def test_an_accepted_write_with_no_read_back_is_not_refused(
     rescue, client, eng, monkeypatch, command, fault
@@ -647,6 +664,9 @@ def test_an_accepted_write_with_no_read_back_is_not_refused(
         if method == "GET" and wrote:
             if fault == "timeout":
                 raise httpx.ReadTimeout("slow")
+            if fault != "500":  # a 200 that the Console did not write (task 7021)
+                return httpx.Response(200, text={
+                    "a page": "<html>wait</html>", "a list": "[]", "no list": "{}"}[fault])
             return httpx.Response(500, text="boom")
         answer = real(method, path, **kw)
         if method != "GET":

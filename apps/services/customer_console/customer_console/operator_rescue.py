@@ -90,11 +90,24 @@ def _call(client: httpx.Client, method: str, path: str, **body: Any) -> dict[str
         except (ValueError, AttributeError):
             why = r.text[:300]
         raise RescueRefused(f"{method} {path}: {r.status_code} {why}")
-    return r.json()
+    try:
+        got = r.json()
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        # A proxy can answer 200 with a page. The write can have landed.
+        raise RescueRefused(
+            f"{method} {path}: 200, and the body is not the answer of the Console. "
+            "Read the state before you try again"
+        )
+    return got
 
 
 def _staff(client: httpx.Client) -> list[dict[str, Any]]:
-    return _call(client, "GET", "/operators")["operators"]
+    rows = _call(client, "GET", "/operators").get("operators")
+    if not isinstance(rows, list):
+        raise RescueRefused("GET /operators: 200, and the body holds no staff list")
+    return rows
 
 
 def _pick(rows: list[dict[str, Any]], email: str) -> dict[str, Any]:
