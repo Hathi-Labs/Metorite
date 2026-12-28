@@ -6,7 +6,9 @@ Spec: ``project-docs/specs/proactive_reach.md`` §11.5. The SQL runs in
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from acb_common.db import bind_tenant, release_tenant
@@ -196,8 +198,10 @@ async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatc
     me = SimpleNamespace(organization_id=ORG, email="me@org.test")
     for mine in (True, False):
         monkeypatch.setattr(mail_push, "own_mailbox", _own(mine))
+        monkeypatch.setattr(rules, "_tenant_session", contextlib.nullcontext)
+        monkeypatch.setattr(rules, "auto_run_on", AsyncMock(return_value=False))
         got = await rules.notify_channels("acc", me)  # type: ignore[arg-type]
-        assert got == {"available": True, "linked": False, "own_mailbox": mine,
+        assert got == {"available": True, "linked": False, "own_mailbox": mine, "auto_run": not mine,
                        "push_available": mine, "push_device": mine}
 
 

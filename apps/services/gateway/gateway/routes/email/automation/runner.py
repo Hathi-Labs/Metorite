@@ -36,6 +36,7 @@ from gateway.routes.email.automation.actions import (  # noqa: F401
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.engine import (
     _MOVE_ACTIONS,
+    UNANSWERED,
     LLMUnavailable,
     _email_payload_from_id,
     _is_conversation_status_rule,
@@ -1406,7 +1407,9 @@ async def run_rules_on_message(
             matches = await classify_matches(
                 db, req.account_id, row, email,
                 multi_rule=multi_rule, resolve=True, provider=provider,
-            ) or [match]
+            )
+            if not matches or not (_filing(matches) or tells_only(match["rule"])):
+                matches = [match, *matches]
         except LLMUnavailable:
             # §10.4.8 EM-T5b-2 item 6: a missing SECOND answer is the same as
             # a missing first one. Apply nothing and stamp nothing, so the
@@ -1451,6 +1454,16 @@ async def run_rules_on_message(
     return answer
 
 
+def _suppressed_reason(why: Any) -> str:
+    """The History line of a match that did not run."""
+    if why == mark_done.HELD_SUPPRESSION:
+        return mark_done.HELD_SKIP_REASON
+    if why == UNANSWERED:
+        return "No notification was sent, because the AI gave no answer for this rule."
+    return ("Suppressed: part of a conversation — the thread's status is the "
+            "classification.")
+
+
 async def _apply_and_log_match(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     match: dict[str, Any], apply: bool, about: str, forms: SignatureForms,
@@ -1489,10 +1502,7 @@ async def _apply_and_log_match(
             "rname": rule.get("name"), "mid": str(r.id),
             "pmid": pmid, "tid": r.thread_id,
             "subj": r.subject or "", "frm": frm.get("email", ""),
-            "reason": (mark_done.HELD_SKIP_REASON
-                       if match["suppressed"] == mark_done.HELD_SUPPRESSION
-                       else "Suppressed: part of a conversation — the thread's "
-                            "status is the classification.")}))
+            "reason": _suppressed_reason(match["suppressed"])}))
         return None
     pin: SenderPin | None = None
     action_errors: list[dict[str, str]] = []
@@ -2373,7 +2383,7 @@ async def _run_rules_job(
                 asked = [] if skipped else await ask_rule_match(plan.match)
                 # Task 6997: a rule that only tells the member runs beside the
                 # rule that wins, and beside the status of a conversation.
-                told = await ask_tells(plan.tells)
+                told = await ask_tells(plan.tells, filed=skipped or bool(asked))
                 # Block S (EM-T4a-2 PR-B2): only when the job asks the
                 # thread status. The ask runs with NO block open after it.
                 if rz.status_ask_needed(plan, r, asked):

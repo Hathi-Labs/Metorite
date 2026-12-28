@@ -131,6 +131,22 @@ async def test_a_status_rule_with_only_a_notice_stays_the_status_rule() -> None:
     assert not e.tells_only(_rule("empty"))
 
 
+async def test_with_the_ai_down_the_mail_is_still_filed(box, monkeypatch) -> None:
+    async def down(*a: Any, **kw: Any) -> Any:
+        raise e.LLMUnavailable("no credits")
+
+    box.rules = [RECEIPT, TELL, TELL_AI]
+    monkeypatch.setattr(e, "_llm_pick_rules", down)
+    plan = await e.read_classification(None, "acc", ROW, EMAIL)
+    assert [m["rule"]["id"] for m in await e.ask_rule_match(plan.match)] == ["receipt"]
+    got = await e.ask_tells(plan.tells, filed=True)
+    assert [(m["rule"]["id"], m.get("suppressed")) for m in got] == [
+        ("tell", None), ("tell-ai", e.UNANSWERED)]
+    assert "the AI gave no answer" in runner._suppressed_reason(e.UNANSWERED)
+    with pytest.raises(e.LLMUnavailable):  # nothing files it, so a later run asks again
+        await e.ask_tells(plan.tells)
+
+
 async def test_a_run_over_past_mail_asks_no_rule_that_tells(box) -> None:
     box.rules, box.fits = [TELL_AI], {"tell-ai"}
     assert await e._match_email_to_rule(None, "acc", EMAIL, tells=False) is None

@@ -145,7 +145,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
         (EA, "create_rule"):
-            "4bcd8e9094c01cff8410f00a4d0e548500d113e8161bcb32f08c19b9f214b160",
+            "11a288e3ea767d1d4b623f8aa616e5bb01316729a5c2d8b580ad354692a63101",
         (EA, "delete_knowledge"):
             "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
         (EA, "delete_rule"):
@@ -179,7 +179,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
         (EA, "create_rule"):
-            "2d9c214a1d171fe2239d4f9059300b6fddaad3ced36c7873c10bc43ac7650f7b",
+            "1dec519f6b6ce9ec75e3b1d97dd622554af8e16e8083739b3d85f894991fd0a8",
         (EA, "delete_knowledge"):
             "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
         (EA, "delete_rule"):
