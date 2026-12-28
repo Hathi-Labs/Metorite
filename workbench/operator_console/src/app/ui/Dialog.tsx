@@ -98,7 +98,8 @@ export function Dialog({
     opened.current = performance.now();
   }, []);
   const onEnter = (e: KeyboardEvent) => {
-    if (e.key !== "Enter") return;
+    // In a text area Enter is a new line, and it submits nothing.
+    if (e.key !== "Enter" || (e.target as Element).tagName === "TEXTAREA") return;
     const slip = e.repeat || performance.now() - opened.current < 400;
     const field = (e.target as Element).tagName === "INPUT";
     if (slip || (field && (asking || (act?.danger && typed === undefined)))) e.preventDefault();
