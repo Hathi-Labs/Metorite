@@ -518,7 +518,20 @@ The limits of MIQ-9t:
 7. A batch of 1 place reads new mail first.
 8. Above 50 % of the daily calls, a mail that waits and is older than 24 hours is not read.
 9. A mail that waits in Junk, a mail of another mailbox and a mail in `skip_ids` get no place.
-10. The third read takes less than 100 ms on 56,000 mails, with and without statistics. **Advisory: no test measures it.** The times come with the code of this slice.
+10. The third read takes less than 100 ms on 56,000 mails, with and without statistics. **Advisory: measured on 2026-12-28, with no fence.** One mailbox of 56,000 unread mails with short texts, on the scratch database, with JIT off. A filter skips 60 % of the mails. The first time is the first read after a change of the data, and the range is the next 4 reads. The last column is `EXPLAIN ANALYZE`.
+
+    | Mails with a clock that is over | Statistics | The third read | Execution time |
+    |---|---|---|---|
+    | 0 | No | 747 ms, then 17 to 18 ms | 14 ms |
+    | 0 | Yes | 33 ms, then 10 to 14 ms | 9 ms |
+    | 2 | No | 39 ms, then 20 to 24 ms | 18 ms |
+    | 2 | Yes | 32 ms, then 14 to 15 ms | 14 ms |
+    | 3,000 | No | 41 ms, then 20 to 24 ms | 22 ms |
+    | 3,000 | Yes | 38 ms, then 14 to 18 ms | 13 ms |
+    | All 56,000 | No | 96 ms, then 69 to 78 ms | 100 ms |
+    | All 56,000 | Yes | 87 ms, then 69 to 74 ms | 67 ms |
+
+    The 747 ms is the first read of the whole test, right after the import of the rows. The read of new mail took 64 to 136 ms on the same data. So the third read adds about 10 to 25 ms to a batch. When a batch holds each pending mail, the job does not send it.
 11. The log line `email.insights.batch` gives `waited`, the number of the read mails whose clock is over. It is a count only.
 12. The choice "off" stops a mail that waits, before the batch and during it (task 6933). The mail keeps its clock and its tries, and a later "on" reads it.
 
