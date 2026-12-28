@@ -21,7 +21,7 @@ export const code = (path: string): string =>
 function target(from: string, spec: string): string | null {
   const base = spec.startsWith("@/") ? join(SRC, spec.slice(2)) : spec.startsWith(".") ? resolve(dirname(from), spec) : null;
   if (!base) return null;
-  return [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find((p) => /\.tsx?$/.test(p) && existsSync(p)) ?? null;
+  return [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts"), join(base, "index.tsx")].find((p) => /\.tsx?$/.test(p) && existsSync(p)) ?? null;
 }
 
 type Decl = { text: string; uses: Set<string> };

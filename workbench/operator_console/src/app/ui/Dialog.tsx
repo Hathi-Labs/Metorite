@@ -5,7 +5,7 @@
 // Mount it to open it: `{open && <Dialog … onClose={() => setOpen(false)} />}`.
 // So each opening starts with empty fields and no old error.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import type { IconName } from "@/lib/icons";
 import { typedMatches } from "@/lib/confirm";
@@ -71,7 +71,7 @@ export function Dialog({
   const off = Boolean(act?.blocked) || (typed !== undefined && !typedMatches(name, typed));
 
   async function submit() {
-    if (!act || busy || off) return;
+    if (!act || busy || off || asking) return;
     setBusy(true);
     setError(null);
     let said: string | null;
@@ -82,9 +82,27 @@ export function Dialog({
     }
     setBusy(false);
     if (said === null) onClose();
-    else if (said === "stay") setTouched(false);
+    else if (said === "stay") {
+      setTouched(false);
+      setAsking(false);
+    }
     else setError(said.trim() || "Refused, with no reason given.");
   }
+
+  // 🔴 Enter may never run an act that nobody read. The Enter that opened the
+  // dialog can repeat, or come twice, and the focus is in the first field by
+  // then. And in a hard act only the button confirms, unless the person typed
+  // the name of the target.
+  const opened = useRef(0);
+  useEffect(() => {
+    opened.current = performance.now();
+  }, []);
+  const onEnter = (e: KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    const slip = e.repeat || performance.now() - opened.current < 400;
+    const field = (e.target as Element).tagName === "INPUT";
+    if (slip || (field && (asking || (act?.danger && typed === undefined)))) e.preventDefault();
+  };
 
   // The button was off during the write, so the focus fell out of the form.
   // Put it back, or the keyboard has no place after a refusal.
@@ -100,6 +118,7 @@ export function Dialog({
     <dialog ref={ref} className={s.dialog} aria-label={target ? `${title} ${target}` : title}>
       <form
         onInput={() => setTouched(true)}
+        onKeyDown={onEnter}
         onSubmit={(e) => {
           e.preventDefault();
           // A dialog inside a form of the page must not submit that form too.

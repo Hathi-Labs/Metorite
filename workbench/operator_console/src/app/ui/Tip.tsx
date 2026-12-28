@@ -42,14 +42,15 @@ export default function Tip() {
     document.addEventListener("focusin", show);
     document.addEventListener("focusout", hide);
     document.addEventListener("click", hide);
-    document.addEventListener("keydown", key);
+    // On the way down: an open dialog keeps its Escape to itself.
+    document.addEventListener("keydown", key, true);
     window.addEventListener("scroll", hide, true);
     return () => {
       document.removeEventListener("mouseover", show);
       document.removeEventListener("focusin", show);
       document.removeEventListener("focusout", hide);
       document.removeEventListener("click", hide);
-      document.removeEventListener("keydown", key);
+      document.removeEventListener("keydown", key, true);
       window.removeEventListener("scroll", hide, true);
     };
   }, []);
