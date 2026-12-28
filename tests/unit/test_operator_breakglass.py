@@ -543,10 +543,10 @@ def rescue(client):
 
     client.headers.update(KEY)
 
-    def run(*argv: str, typed: str) -> tuple[int, str, str]:
+    def run(*argv: str, typed: str, reason: str = "Google is down") -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         code = operator_rescue.main(
-            [*argv, "--reason", "Google is down"],
+            [*argv, "--reason", reason],
             client=client, ask=lambda _q: typed, out=out, err=err,
         )
         return code, out.getvalue(), err.getvalue()
@@ -693,6 +693,19 @@ def test_the_script_takes_an_exact_prefix_and_repeats_nothing_else(rescue, eng, 
     assert code == 2 and "not a key prefix" in err
     assert secret.lower() not in (out + err).lower() and prefix not in out + err
     assert _rows(eng, "key.revoke") == []
+
+
+def test_the_script_prints_no_key_that_a_person_typed(rescue, eng):
+    """Task 7040. A person copies these lines to the task."""
+    key = f"cc_live_{'0a' * 6}_{'Ab-_' * 10}Cd9"
+    slug = _org(eng)
+    code, out, err = rescue("suspend", "--org", slug, typed=slug, reason=f"Found {key} in chat")
+    assert code == 0, err
+    assert f"suspend: {slug} went from active to suspended. Reason: Found [key] in chat" in out
+    # The Console quotes the customer back in its 404.
+    code, said, err = rescue("suspend", "--org", key, typed=key, reason="x")
+    assert code == 2 and "no organization '[key]'" in err
+    assert "Ab-_Ab-_" not in out + said + err
 
 
 def test_the_script_needs_the_key_from_the_environment(monkeypatch, capsys):

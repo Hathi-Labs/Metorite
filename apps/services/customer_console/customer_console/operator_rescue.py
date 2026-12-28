@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from customer_console.keys import is_org_key_prefix
+from customer_console.keys import is_org_key_prefix, without_keys
 from customer_console.operator_roles import rank
 from customer_console.operators import ROLES, SUPER_ADMIN, normalise_email
 
@@ -88,7 +88,7 @@ def _call(client: httpx.Client, method: str, path: str, **body: Any) -> dict[str
         try:
             why = r.json().get("detail")
         except (ValueError, AttributeError):
-            why = r.text[:300]
+            why = without_keys(r.text)[:300]
         raise RescueRefused(f"{method} {path}: {r.status_code} {why}")
     return r.json()
 
@@ -226,13 +226,15 @@ def main(
     def for_the_task(what: str) -> None:
         # The record of an `add` holds no reason, so the task must hold it.
         print("Now write on the task: who ran this, when, and why:", file=out)
-        print(f"  {args.command}: {what}. Reason: {args.reason.strip()}", file=out)
+        # ⚠️ A person copies this line, so it holds no key (task 7040).
+        line = f"  {args.command}: {what}. Reason: {args.reason.strip()}"
+        print(without_keys(line), file=out)
         print("Then change the shared key (docs/operator_break_glass.md).", file=out)
 
     try:
         done = _run(args, client if client is not None else _client(), ask)
     except RescueRefused as exc:
-        print(f"refused: {exc}", file=err)
+        print(without_keys(f"refused: {exc}"), file=err)
         return 2
     except ReadBackFailed as exc:
         # Only the three staff acts read back, so there is an address.

@@ -191,10 +191,11 @@ def _member(client, org: dict, name: str) -> str:
     return email
 
 
-def _set_app(client, org: dict, *, enabled: bool = True, seats: int = 2):
+def _set_app(client, org: dict, *, enabled: bool = True, seats: int = 2,
+             reason: str = "pilot for task 1105"):
     return client.post("/orgs/apps", headers=OP, json={
         "org_slug": org["slug"], "app": "aroh", "enabled": enabled,
-        "seats": seats, "reason": "pilot for task 1105",
+        "seats": seats, "reason": reason,
     })
 
 
@@ -370,6 +371,24 @@ class TestTheOperatorDoor:
             "org_slug": org["slug"], "app": "aroh", "enabled": True, "seats": 1,
             "reason": "why not", "deployment_label": "elsewhere"})
         assert r.status_code == 422
+
+    def test_a_key_in_the_reason_reaches_no_record_and_no_grant(self, client, db):
+        """Task 7040."""
+        org = _org(client)
+        secret = "Ab-_" * 10 + "Cd9"
+        r = _set_app(client, org, reason=f" Found cc_live_{'0a' * 6}_{secret} and {secret} ")
+        assert r.status_code == 200, r.text
+        with db.begin() as conn:
+            said = dict(conn.execute(
+                text("SELECT action, detail->>'reason' FROM control_audit "
+                     "WHERE organization_id = :o AND action IN ('app.set', 'seat.count')"),
+                {"o": org["id"]}).all())
+            grants = conn.execute(
+                text("SELECT reason FROM seat_grant WHERE organization_id = :o"),
+                {"o": org["id"]}).scalars().all()
+        assert said == dict.fromkeys(("app.set", "seat.count"), "Found [key] and [key]")
+        assert "operator: Found [key] and [key]" in grants
+        assert not [g for g in grants if secret in (g or "")]
 
     def test_a_locked_org_cannot_change_its_seats(self, client, db):
         org = _org(client)

@@ -36,16 +36,19 @@ from gateway.routes.email.automation.actions import (  # noqa: F401
 from gateway.routes.email.automation.assistant import _load_assistant_about
 from gateway.routes.email.automation.engine import (
     _MOVE_ACTIONS,
+    UNANSWERED,
     LLMUnavailable,
     _email_payload_from_id,
     _is_conversation_status_rule,
     _match_email_to_rule,
     _match_email_to_rules_multi,
     ask_rule_match,
+    ask_tells,
     classify_matches,
     email_dict_from_row,
     read_classification,
     resolve_classification,
+    tells_only,
 )
 from gateway.routes.email.automation.identity import (
     resolve_org_domains,
@@ -1404,7 +1407,9 @@ async def run_rules_on_message(
             matches = await classify_matches(
                 db, req.account_id, row, email,
                 multi_rule=multi_rule, resolve=True, provider=provider,
-            ) or [match]
+            )
+            if not matches or not (_filing(matches) or tells_only(match["rule"])):
+                matches = [match, *matches]
         except LLMUnavailable:
             # §10.4.8 EM-T5b-2 item 6: a missing SECOND answer is the same as
             # a missing first one. Apply nothing and stamp nothing, so the
@@ -1449,6 +1454,16 @@ async def run_rules_on_message(
     return answer
 
 
+def _suppressed_reason(why: Any) -> str:
+    """The History line of a match that did not run."""
+    if why == mark_done.HELD_SUPPRESSION:
+        return mark_done.HELD_SKIP_REASON
+    if why == UNANSWERED:
+        return "No notification was sent, because the AI gave no answer for this rule."
+    return ("Suppressed: part of a conversation — the thread's status is the "
+            "classification.")
+
+
 async def _apply_and_log_match(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     match: dict[str, Any], apply: bool, about: str, forms: SignatureForms,
@@ -1487,10 +1502,7 @@ async def _apply_and_log_match(
             "rname": rule.get("name"), "mid": str(r.id),
             "pmid": pmid, "tid": r.thread_id,
             "subj": r.subject or "", "frm": frm.get("email", ""),
-            "reason": (mark_done.HELD_SKIP_REASON
-                       if match["suppressed"] == mark_done.HELD_SUPPRESSION
-                       else "Suppressed: part of a conversation — the thread's "
-                            "status is the classification.")}))
+            "reason": _suppressed_reason(match["suppressed"])}))
         return None
     pin: SenderPin | None = None
     action_errors: list[dict[str, str]] = []
@@ -1577,6 +1589,9 @@ async def _apply_and_log_match(
         if (status == "APPLIED"
                 and sole_match and match.get("source") == "ai" and sender
                 and rule.get("id")
+                # A pin on a rule that only tells would ring for each mail of
+                # the sender (task 6997).
+                and not tells_only(rule)
                 and not _is_conversation_status_rule(rule)
                 and _is_auto_learnable_rule(rule)):
             pin = SenderPin(
@@ -1640,12 +1655,15 @@ async def _apply_matches(
     pin: SenderPin | None = None
     if matches:
         for match in matches:
-            pin = await _apply_and_log_match(
+            taught = await _apply_and_log_match(
                 db, provider, r, frm, email, match, apply,
                 about, forms, account_user, account_id,
-                sole_match=len(matches) == 1, run=run,
+                sole_match=len(_filing(matches)) == 1, run=run,
             )
+            pin = pin or taught
         if run is not None:
+            if run.cold is not None:
+                await _maybe_block_cold(run, provider, r, email)
             await run.recheck_hold(provider)
         elif apply and not dry_run and not held:
             await mark_done.recheck_after_io(
@@ -1961,8 +1979,10 @@ async def _process_past_emails_job(
                         matches = await _match_email_to_rules_multi(
                             db, account_id, email, message_id=str(r.id))
                     else:
+                        # A run over past mail never tells (RE-5).
                         m = await _match_email_to_rule(
-                            db, account_id, email, message_id=str(r.id))
+                            db, account_id, email, message_id=str(r.id),
+                            tells=False)
                         matches = [m] if m else []
                 except LLMUnavailable as exc:
                     # Classifier down — don't stamp the watermark on mail it
@@ -2098,6 +2118,11 @@ def _acting(matches: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
             and not proposes_only(m["rule"])]
 
 
+def _filing(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The matches that are not of a rule that only tells (task 6997)."""
+    return [m for m in matches if not tells_only(m["rule"])]
+
+
 async def _plan_split(
     db: Any, provider: Any, account_id: str, r: Any, email: dict[str, str],
     matches: list[dict[str, Any]], *, apply: bool, cold_blocker: str | None,
@@ -2110,7 +2135,8 @@ async def _plan_split(
     about its sender (PR 5, item 9). *cold_blocker* is None when that check
     must not run."""
     acting = _acting(matches) if apply else []
-    cold_on = apply and not matches and (cold_blocker or "OFF") != "OFF"
+    # A rule that only tells the member files no mail, so the check still runs.
+    cold_on = apply and not _filing(matches) and (cold_blocker or "OFF") != "OFF"
     if not (acting or cold_on) or await mark_done.thread_is_held(
             db, account_id, r.thread_id):
         return None
@@ -2355,6 +2381,9 @@ async def _run_rules_job(
                     plan.first, status, account_id=account_id, job="runner")
                 # Multi-rule applies every match; otherwise the single best.
                 asked = [] if skipped else await ask_rule_match(plan.match)
+                # Task 6997: a rule that only tells the member runs beside the
+                # rule that wins, and beside the status of a conversation.
+                told = await ask_tells(plan.tells, filed=skipped or bool(asked))
                 # Block S (EM-T4a-2 PR-B2): only when the job asks the
                 # thread status. The ask runs with NO block open after it.
                 if rz.status_ask_needed(plan, r, asked):
@@ -2384,6 +2413,7 @@ async def _run_rules_job(
                         db, account_id, r, plan, asked, status=status)
                     moved = await rz.read_moved_out(
                         db, provider, account_id, r.thread_id, matches)
+                    matches = [*matches, *told]
                     apply = (not dry_run) and provider is not None
                     # A skip has no per-message match, so it logs no "No
                     # rule matched" line and never runs the cold blocker

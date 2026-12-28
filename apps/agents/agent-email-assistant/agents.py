@@ -5720,8 +5720,8 @@ async def get_sender_categories(account_id: str) -> str:
 _RULE_ENGINE_TYPES = frozenset({
     "ARCHIVE", "LABEL", "MARK_READ", "STAR", "MARK_SPAM", "TRASH",
     "MOVE_FOLDER", "REPLY", "DRAFT_EMAIL", "FORWARD", "CALL_WEBHOOK",
-    # WS-59 RE-5: "Tell me on WhatsApp" tells the mailbox owner only, so it
-    # is not outward.
+    # "Notify me" tells the mailbox owner only, by a web push or on WhatsApp
+    # (WS-59 RE-5, task 6997), so it is not outward.
     "NOTIFY_ME",
 })
 _OUTWARD_RULE_TYPES = frozenset({"FORWARD", "CALL_WEBHOOK"})
@@ -6157,6 +6157,8 @@ def _rule_acts(actions: Any) -> str:
             continue
         a_type = a.get("type")
         word = _RULE_ACT_WORDS.get(a_type) or f"does {_card_name(a_type)}"
+        if a_type == "NOTIFY_ME" and str(a.get("label") or "").strip().lower() == "push":
+            word = "sends you a notification"
         if a.get("label") and a_type in ("LABEL", "MOVE_FOLDER"):
             if a.get("label_ai"):
                 word += f' with a label that the AI picks from "{_card_name(a.get("label"))}"'
@@ -6229,6 +6231,42 @@ def _rule_card_fits(listing: str) -> bool:
     """True when the card can show *listing* whole. ``request_confirmation``
     cuts ``context`` at :data:`_CARD_CONTEXT_LIMIT` with no marker."""
     return len(listing) <= _CARD_CONTEXT_LIMIT
+
+
+async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> str | None:
+    """Why a new "Notify me" cannot reach the member yet, or None (task 6997).
+
+    A rule that can never ring must not save in silence. A gateway that gives
+    no answer blocks nothing: History then says why a mail did not ring."""
+    wanted = {"push" if str(a.get("label") or "").strip().lower() == "push" else "whatsapp"
+              for a in actions or [] if a.get("type") == "NOTIFY_ME"}
+    if not wanted:
+        return None
+    try:
+        got = await _get("/email/rules/notify-channels", {"account_id": account_id})
+    except GatewayError:
+        return None
+    if not isinstance(got, dict):
+        return None
+    if "push" in wanted and got.get("own_mailbox") is False:
+        return (f"{unchanged} This is a shared mailbox. A notification works only in a "
+                "mailbox of the user's own.")
+    if got.get("auto_run") is False:
+        return (f"{unchanged} The rules of this mailbox do not run on new mail yet. Tell the "
+                "user to turn on \"Run rules automatically on new mail\" first.")
+    if "push" in wanted and got.get("push_device") is False:
+        if got.get("push_available") is False:
+            return f"{unchanged} Notifications are not on for this organization yet."
+        return (f"{unchanged} Tell the user to turn on notifications in My Profile first, on "
+                "the phone or browser that they use. Then create the rule again.")
+    if "whatsapp" in wanted and got.get("linked") is False:
+        first = ("WhatsApp messages are not on for this organization yet."
+                 if got.get("available") is False
+                 else "Tell the user to link WhatsApp in My Profile first.")
+        other = (" Or offer a notification on the phone or browser: label \"push\"."
+                 if got.get("push_available") else "")
+        return f"{unchanged} {first}{other}"
+    return None
 
 
 async def _inward_rule_card(
@@ -6506,8 +6544,10 @@ async def create_rule(
     Actions:
         action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
                      MOVE_FOLDER | REPLY | FORWARD | DRAFT_EMAIL | CALL_WEBHOOK |
-                     NOTIFY_ME ("Tell me on WhatsApp"; label is "normal" or
-                     "urgent").
+                     NOTIFY_ME (tells the user only. label "push" sends a
+                     notification to their phone or browser, and is the
+                     choice for "notify me". label "normal" or "urgent"
+                     sends WhatsApp, only when the user names WhatsApp).
         label: label/folder name for LABEL / MOVE_FOLDER.
         forward_to: recipient for a FORWARD action.
         draft_subject / draft_content: subject + body for REPLY / DRAFT_EMAIL
@@ -6580,6 +6620,9 @@ async def create_rule(
         "actions": actions,
     }
     unchanged = f"The rule '{name}' was not created."
+    refusal = await _notify_not_ready(account_id, actions, unchanged)
+    if refusal:
+        return refusal
     refusal = await _outward_rule_refusal(
         "Create a rule that sends mail out of the mailbox?", [rule], unchanged,
     )
@@ -6928,8 +6971,10 @@ async def update_rule(
         automated: true = act automatically; false = propose for approval.
         run_on_threads: also act on replies in a thread, not only new mail.
         add_action_type: ARCHIVE | LABEL | MARK_READ | STAR | MARK_SPAM | TRASH |
-                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD.
+                         MOVE_FOLDER | DRAFT_EMAIL | REPLY | FORWARD | NOTIFY_ME.
         add_action_label: label/folder for an added LABEL / MOVE_FOLDER action.
+            For NOTIFY_ME: "push" for a notification ("notify me"), or
+            "normal" or "urgent" for WhatsApp.
         remove_action_types: remove each action of these types, e.g. ["ARCHIVE"].
         actions: the WHOLE new action list, which replaces every action. Each
             item is {type, label?, delay_minutes?, label_ai?}. Use it to change
@@ -7033,6 +7078,13 @@ async def update_rule(
     # model to pause a rule that warns the member (a NOTIFY_ME alert).
     pause_only = _pause_asks_no_card(enabled, widens)
     unchanged = f"The rule '{rule.get('name')}' was not changed."
+    if add_action_type or actions is not None:
+        had = {str(a.get("label") or "") for a in old_actions if a.get("type") == "NOTIFY_ME"}
+        refusal = await _notify_not_ready(
+            account_id, [a for a in rule.get("actions") or [] if str(a.get("label") or "") not in had],
+            unchanged)
+        if refusal:
+            return refusal
     carded = False
     # A change that removes the last outward action asks the inward card,
     # because the outward card asks nothing for a rule that sends nothing.
