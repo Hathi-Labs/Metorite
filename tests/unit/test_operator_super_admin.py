@@ -441,8 +441,9 @@ def test_a_person_whom_the_first_write_switched_off_adds_nobody(client, person, 
     assert b_adds().status_code == 401
 
 
-def test_the_writer_is_read_again_after_the_lock(client, eng, person):
-    """The deterministic half: the role goes away while the add waits."""
+@pytest.mark.parametrize("change", ["role = 'viewer'", "status = 'deactivated'"])
+def test_the_writer_is_read_again_after_the_lock(client, eng, person, change):
+    """The deterministic half: the role or the access goes away while the add waits."""
     from customer_console import store
 
     a = person("admin")
@@ -457,7 +458,7 @@ def test_the_writer_is_read_again_after_the_lock(client, eng, person):
                     "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).scalar_one():
                 assert time.monotonic() < deadline and not late.done(), "the add took no lock"
                 time.sleep(0.05)
-            conn.execute(text("UPDATE operator SET role = 'viewer' WHERE id = CAST(:i AS UUID)"), {"i": a.id})
+            conn.execute(text(f"UPDATE operator SET {change} WHERE id = CAST(:i AS UUID)"), {"i": a.id})
         assert late.result(timeout=HANG_S).status_code == 403
     with eng.begin() as conn:
         assert conn.execute(text("SELECT count(*) FROM operator WHERE email = 'late@staff.example'")
