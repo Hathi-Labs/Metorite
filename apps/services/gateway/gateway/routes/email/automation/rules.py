@@ -1183,6 +1183,7 @@ async def notify_channels(
     from gateway.reach import requests as reach_requests
 
     org = str(getattr(user, "organization_id", None) or "")
+    account_id = await resolve_account_filter(None, account_id, user.email or "anonymous")
     available, linked = await reach_requests.reach_status(org, user.email)
     push_available, push_device = await mail_push.status(org, user.email)
     own = account_id is None or await mail_push.own_mailbox(org, user.email, account_id)
