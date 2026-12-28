@@ -43,10 +43,15 @@ export const HONEST_LINE =
 export type PublishResult =
   | { kind: "published"; version: number; created: string[]; fieldsAdded: number; opened?: string[] }
   | { kind: "stale"; message: string }
-  | { kind: "problems"; message: string; problems: Problem[] }
+  | { kind: "problems"; message: string; problems: Problem[]; move?: DataMove }
+  /** Another install holds the app, so a version waits for the press of the owner (STU-MCP S3d). */
+  | { kind: "prepared"; backupId: string }
   | { kind: "busy"; message: string }
   | { kind: "unknown"; message: string }
   | { kind: "failed"; message: string };
+
+/** What a publish that moves the data takes out of the live app (STU-MCP S2b). Each name is the full one. */
+export interface DataMove { tables: string[]; fields: { table: string; field: string }[] }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
@@ -62,6 +67,17 @@ export function syncProblems(body: unknown): Problem[] {
     const said = typeof p.message === "string" && p.message ? p.message : "This part does not fit the stored records.";
     return { severity: "error" as const, path, message: said };
   });
+}
+
+/** The tables and the fields that a refused sync names as gone. */
+export function moveOf(body: unknown): DataMove {
+  const detail = isObject(body) && isObject(body.detail) ? body.detail : {};
+  const rows = Array.isArray(detail.problems) ? detail.problems.filter(isObject) : [];
+  const name = (v: unknown): string => (typeof v === "string" ? v : "");
+  return {
+    tables: rows.filter((p) => p.kind === "object_removed").map((p) => name(p.object)).filter(Boolean),
+    fields: rows.filter((p) => p.kind === "field_removed").map((p) => ({ table: name(p.object), field: name(p.field) })).filter((f) => f.field),
+  };
 }
 
 /** The code files that the member saw when the box opened. `known` false means the page has no read. */
@@ -134,7 +150,7 @@ export async function publishDraft(
     if (detail.reason === "files_unnamed") return { kind: "failed", message: PUBLISH_FILES_UNNAMED };
     if (detail.code === "objects_out_of_sync") {
       const problems = syncProblems(body);
-      return { kind: "problems", problems, message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };
+      return { kind: "problems", problems, move: moveOf(body), message: `The records of the live app do not fit this draft. Nothing was published. ${problems.length === 1 ? "The problem is" : "The problems are"} in the Problems panel.` };
     }
     return { kind: "stale", message: PUBLISH_STALE };
   }
@@ -146,6 +162,11 @@ export async function publishDraft(
   }
   if (res.status === 503) return { kind: "busy", message: PUBLISH_BUSY };
   if (!res.ok) return { kind: "failed", message: PUBLISH_FAILED };
+  return publishedOf(pkg, body);
+}
+
+/** The answer of a publish that went live. */
+export function publishedOf(pkg: string, body: unknown): PublishResult {
   const v = isObject(body) && isObject(body.version) ? body.version : {};
   const sync = isObject(body) && isObject(body.sync) ? body.sync : {};
   // The app page of this package reads the new version, so it never draws the screen of the old one.

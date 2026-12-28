@@ -2163,15 +2163,20 @@ def _computed_key(rule: Rule) -> str:
     return _formula_key(rule) if rule.kind == FORMULA else _rollup_key(rule)
 
 
+def _fresh_computed(old: Sequence[Rule], new: Sequence[Rule]) -> list[Rule]:
+    """The formulas, the roll-ups and the lookups of *new* that *old* does not hold as they are."""
+    kinds = (FORMULA, ROLLUP, LOOKUP)
+    kept = {(r.kind, _computed_key(r)) for r in old if r.kind in kinds}
+    return [r for r in new if r.kind in kinds and (r.kind, _computed_key(r)) not in kept]
+
+
 async def _check_formulas_first(db: Any, oid: str, old: Sequence[Rule],
                                 new: Sequence[Rule]) -> None:
     """A new or changed formula or roll-up needs an object with no record (C7a,
     C7b). There is no backfill, and a stored result that the rule did not
     compute is worse than a refusal. A rule that stays as it is, and a removed
     one, pass: a removed rule leaves its stored values as plain values."""
-    kinds = (FORMULA, ROLLUP, LOOKUP)
-    kept = {(r.kind, _computed_key(r)) for r in old if r.kind in kinds}
-    fresh = [r for r in new if r.kind in kinds and (r.kind, _computed_key(r)) not in kept]
+    fresh = _fresh_computed(old, new)
     if fresh and (await db.execute(text(_HAS_RECORDS_SQL), {"oid": oid})).scalar_one():
         raise ConstraintError(
             fresh[0].name, f"Rule `{fresh[0].name}`: declare before the first record. This "
@@ -3007,6 +3012,73 @@ async def removed_parts(db: Any, package_id: str, objects: Any) -> list[SyncProb
         objects = []
     _, problems = await _plan_sync(db, rows, objects)
     return [p for p in problems if p.kind in REMOVED_KINDS]
+
+
+#: STU-MCP S2b. The kinds that a migration can carry (S3b). Each other kind stays a refusal.
+SHAPE_KINDS = frozenset({OBJECT_REMOVED, FIELD_REMOVED, FIELD_CHANGED, REQUIRED_OVER_RECORDS})
+
+
+@dataclass(frozen=True)
+class DataChanges:
+    """What a manifest changes in the live tables of its app (STU-MCP S2b).
+
+    ``added`` holds ``(object, None)`` for each new table and ``(object, key)`` for each new
+    field of a live table. ``shape`` holds the problems that a migration can carry, and
+    ``refused`` holds the ones that each publish refuses. A ledger (``append_only``) takes no
+    shape change, so its problems are in ``refused``. ``labels`` names each table for a member."""
+
+    added: tuple[tuple[str, str | None], ...] = ()
+    shape: tuple[SyncProblem, ...] = ()
+    refused: tuple[SyncProblem, ...] = ()
+    labels: dict[str, str] = dc_field(default_factory=dict)
+
+
+async def data_changes(db: Any, package_id: str, objects: Any, *,
+                       reads: Sequence[FieldRead] = (), exports: object = None) -> DataChanges:
+    """Compare *objects* of a draft with the live tables of the package, with the one plan of
+    :func:`sync_objects`. It reads only and takes no lock. An app with no live table changes
+    none. A new or changed formula, roll-up or lookup over records is in ``shape`` too, although
+    the plan of a publish finds it only in the write phase. When a migration is needed,
+    ``refused`` also holds what :func:`move_guard` never lets one do with a sensitive field."""
+    rows = await list_objects(db, _uuid(package_id, "package_id"))
+    if not rows:
+        return DataChanges()
+    if isinstance(objects, str | bytes | Mapping) or not isinstance(objects, Sequence):
+        objects = []
+    items, problems = await _plan_sync(db, rows, objects, reads=reads, exports=exports)
+    ledgers = {r.name for r in rows if r.append_only}
+    added: list[tuple[str, str | None]] = []
+    computed: list[SyncProblem] = []
+    for item in items:
+        if item.row is None:
+            added.append((item.name, None))
+        else:
+            fresh = _fresh_computed(item.row.constraints, item.rules)
+            if fresh and (await db.execute(
+                    text(_HAS_RECORDS_SQL), {"oid": item.row.id})).scalar_one():
+                computed += [SyncProblem(
+                    RULES_REFUSED, item.name, field=str(r.target), rule=r.name,
+                    message=f"Rule `{r.name}` of `{item.name}` is new or changed, and the table "
+                    "holds records. A migration computes the results of each record again.")
+                    for r in fresh]
+            old = {f.key for f in item.row.fields}
+            added += [(item.name, f.key) for f in item.fields if f.key not in old]
+    carried = [p for p in (*(q for q in problems if q.kind in SHAPE_KINDS), *computed)
+               if p.object not in ledgers]
+    refused = [p for p in (*problems, *computed) if p not in carried]
+    if carried and len(items) == len(objects):
+        for table, key, said in move_guard(rows, objects, {}).problems:
+            refused.append(SyncProblem(SENSITIVITY_REFUSED, table, field=key, message=for_person(said)))
+            carried = [p for p in carried if (p.object, p.field) != (table, key)]
+    # The label of the live table wins, because the member knows it.
+    labels = {**{i.name: i.label or i.name for i in items}, **{r.name: r.label or r.name for r in rows}}
+    return DataChanges(tuple(added), tuple(carried), tuple(refused), labels)
+
+
+def for_person(message: str) -> str:
+    """The words of :func:`move_guard` for a member who is in Studio already (STU-MCP S2b).
+    The last sentence sends an agent to its member, so it goes."""
+    return message.split(" The member can ", 1)[0]
 
 
 def _plan_rollup_parent(item: _Item, problems: list[SyncProblem]) -> None:

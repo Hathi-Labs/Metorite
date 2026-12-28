@@ -1353,7 +1353,8 @@ async def list_packages(
     ``admin`` is true (J4). Any other caller gets the same list as without the
     scope, and ``admin`` is false. BRAIN-1: with ``scope=seen`` and the org on
     ``STUDIO_APP_INDEX_ORGS``, ``installed`` also holds the apps that the caller
-    sees through an install. With the flag off it is the plain list."""
+    sees through an install. With the flag off it is the plain list. STU-MCP S2b:
+    ``can_replace`` is true for a person while the overwrite is open for the org."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     async with _tenant_session() as db:
@@ -1365,6 +1366,9 @@ async def list_packages(
         installed = await _installed_out(db, user) if scope == "seen" else {}
     out: dict[str, Any] = {"packages": [_summary_out(f) for f in found]}
     out |= installed
+    if user.agent is None and flags.mcp_publish_allowed(user.organization_id):
+        # STU-MCP S2b: the zip upload may replace an app of this list.
+        out["can_replace"] = True
     if scope == "org":
         out["admin"] = False
     return out
@@ -2076,7 +2080,8 @@ async def check_draft_tree(
     the stored ``tree_sha`` is 409 ``draft_changed``. The join and the checks
     are those of ``PUT /tree`` (:func:`_join_checked`). Answers ``ok``,
     ``problems`` (each ``{file, line, path, message}``), ``other_paths`` and
-    ``record_actions``. ``replace`` is the key of ``PUT /tree`` (STU-MCP S2). Only the owner checks, and each other caller gets the
+    ``record_actions``. ``replace`` is the key of ``PUT /tree`` (STU-MCP S2). With it, a person
+    also gets ``base`` and ``changes`` (S2b, :func:`_replace_changes`). Only the owner checks, and each other caller gets the
     one 404 body. The session reads and never writes."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
@@ -2094,7 +2099,7 @@ async def check_draft_tree(
             base, changes = _check_body(body)
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder, _kept, keep_id = _saved_folder(current, changes, replace)
+            folder, kept, keep_id = _saved_folder(current, changes, replace)
             _manifest, files, problems = _join_checked(folder, record, stored=current.files,
                                                        keep_id=keep_id)
             problems = problems or _module_problems(files, current.files)
@@ -2102,9 +2107,35 @@ async def check_draft_tree(
                 refused = await store.tree_code_refusal(
                     db, user.email, files, current.files, whole=replace, studio_held=held)
                 problems = _code_problems(refused, files, current.files)
-    return await _check_out(folder, problems, record, files, manifest=_manifest,
-                            code_first=code_first_on(user.organization_id),
-                            maps=maps_on(user.organization_id))
+            more = ({} if not replace or user.agent is not None or _manifest is None
+                    else {"base": current.tree_sha,
+                          "changes": await _replace_changes(db, pid, current, _manifest, files, kept)})
+    out = await _check_out(folder, problems, record, files, manifest=_manifest,
+                           code_first=code_first_on(user.organization_id),
+                           maps=maps_on(user.organization_id))
+    return {**out, **more}
+
+
+async def _replace_changes(db: Any, pid: str, current: store.DraftTree, manifest: dict[str, Any],
+                           files: Mapping[str, str], kept: Sequence[str]) -> dict[str, Any]:
+    """What an overwrite does, for the member who reads it before the press (STU-MCP S2b,
+    §6.9). ``files`` compares the draft with what the save would store. ``data`` compares the
+    live tables with the new manifest: ``shape`` needs a migration, and each publish refuses
+    ``refused``. It writes nothing. Each list is whole, because the member decides on it."""
+    found = store.folder_changes(current, manifest, files)
+    data = await objects_store.data_changes(
+        db, pid, manifest.get("objects") or [], exports=manifest.get("exports"),
+        reads=field_reads(manifest.get("views"), manifest.get("actions")))
+
+    def said(problems: Sequence[objects_store.SyncProblem]) -> list[dict[str, Any]]:
+        return [{"kind": p.kind, "object": p.object, "field": p.field, "message": p.message}
+                for p in problems]
+
+    return {"files": {"added": found.added, "changed": found.changed, "removed": found.removed,
+                      "kept": list(kept)},
+            "data": {"added": [{"object": o, "field": f} for o, f in data.added],
+                     "shape": said(data.shape), "refused": said(data.refused),
+                     "labels": data.labels}}
 
 
 @router.post("/folder/check")
@@ -2863,6 +2894,9 @@ async def _move_job(user: UserContext, pid: str, tree: str, notes: str, origin: 
     except data_backups.Lost:
         return  # another call took the job, or the backup went
     except Exception as exc:
+        if user.agent is None and isinstance(exc, objects_store.MoveRefused):
+            for p in exc.problems:
+                p["message"] = objects_store.for_person(p["message"])
         failed = _job_failed(exc, "migration", MOVE_SLOW, "nothing was published", backup_id)
     finally:
         release_background(token)
@@ -2973,7 +3007,8 @@ async def publish(
     ``tree_sha`` in place of the two hashes, and then the checks of the page
     run first (:func:`_tree_checks`). An outside agent (``user.agent``) must
     send it, and its org must be on ``STUDIO_MCP_PUBLISH_ORGS``, or the answer
-    is 404. For a person the flag changes nothing."""
+    is 404. For a person the flag changes nothing. S2b: a person may name the draft of a
+    migration (``backup_id``) with the two hashes."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     if user.agent is not None and not flags.mcp_publish_allowed(user.organization_id):
@@ -2993,6 +3028,10 @@ async def publish(
     origin = _origin(body.get("origin"))
     tree = _based_on(body.get("tree_sha"), "$.tree_sha")
     move = _migration_sent(user, body)
+    if tree is None and move is not None and expected is not None and user.agent is None:
+        # STU-MCP S2b: the Publish box holds the two hashes of the draft that the member read.
+        # They make its ``tree_sha``, and the job compares it under the lock.
+        tree, expected, files_expected = tree_sha(expected, files_expected), None, None
     if tree is None and move is not None:
         raise _unprocessable(BACKUP_NAMES_TREE, [
             {"path": "$.tree_sha", "message": BACKUP_NAMES_TREE}])

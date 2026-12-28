@@ -795,13 +795,18 @@ async def list_backups(package_id: str,
                        user: UserContext = Depends(handover_user)) -> dict[str, Any]:
     """The backups of an app of the caller, the newest first. ``can_restore`` says
     whether the restore is open for the org. A prepared version older than the live one
-    has no ``prepared_version``: a later publish took its place, so no press can publish it."""
+    has no ``prepared_version``: a later publish took its place, so no press can publish it.
+    S2b: ``used`` says that a migration used the backup, and ``staged`` counts the records that
+    an agent sent for it, so the Publish box of the page takes the backup that holds them."""
     pid = _package_id(package_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
         live = await store.live_version(db, pid) or 0
-    return {"backups": [_waits(b, live) for b in rows],
+        staged = await data_migrate.staged_counts(db, [b.id for b in rows if b.used_at is None])
+    return {"live_version": live, "backups": [
+                {**_waits(b, live), "used": b.used_at is not None, "staged": staged.get(b.id, 0)}
+                for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 
 
