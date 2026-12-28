@@ -96,6 +96,16 @@ describe("the facts", () => {
     expect(words(null)).toEqual(["Credits below zero"]);
     expect(words(USE({ balance: "-20" }))).toEqual(["Below zero, still served"]);
   });
+  it("🔴 an active plan with no payment on record says so beside its price", () => {
+    expect(planFact(ORG({ provider: null, current_period_end: null }))).toEqual({
+      value: "₹12,500 / month", small: "Not paid", tone: null,
+    });
+  });
+  it("says credits below zero one time, with or without the usage read", () => {
+    const words = (use: OrgUsageRow | null) => needs(ORG({ credit_balance: "-20" }), NOW, use).map((n) => n.text);
+    expect(words(null)).toEqual(["Credits below zero"]);
+    expect(words(USE({ balance: "-20" }))).toEqual(["Below zero, still served"]);
+  });
   it("names the day that matters next", () => {
     expect(dateFact(ORG(), NOW)).toEqual({ label: "Renews", value: "15 Jan", small: null });
     expect(dateFact(ORG({ status: "trial", trial_ends_at: "2026-12-30T00:00:00Z", current_period_end: null }), NOW)).toEqual({ label: "Ends", value: "30 Dec", small: null });
