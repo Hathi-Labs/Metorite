@@ -52,12 +52,14 @@ describe("every table is wrapped", () => {
     expect(css).toMatch(/\.scroll \{ position: relative; overflow-x: auto; \}/);
   });
 
-  it("finds the tables at all, so an empty sweep cannot pass", () => {
-    // 🔴 Without this, deleting the glob makes the suite green.
-    expect(files.length).toBeGreaterThanOrEqual(9);
+  it("finds the shared table, so an empty sweep cannot pass", () => {
+    // 🔴 The old boards leave one by one, so their count is no floor. The
+    // shared table stays.
+    expect(tsxFiles(APP).filter((f) => code(f).includes("<table"))).toContain(SHARED);
   });
 
-  it.each(files.map((f) => [f.slice(f.indexOf("app")), f]))(
+  // vitest refuses an empty `each`, and the last old board will leave.
+  if (files.length) it.each(files.map((f) => [f.slice(f.indexOf("app")), f]))(
     "%s keeps its table inside .tablewrap",
     (_label, path) => {
       const src = code(path as string);
