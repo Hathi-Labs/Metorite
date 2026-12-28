@@ -499,14 +499,14 @@ def test_a_publish_that_lowers_a_level_names_each_field_that_opens_for_a_copy():
     """BRAIN-9e. The store held a level on `qty` until this publish, so no copy worked. Mutation:
     ``newly_open`` judges the live version with the levels of after the sync -> red."""
     live, after = _marks("title", level="personal"), _marks("title", "qty")
-    said = app_exports.newly_open([live], after, _held(live), _held(live, levels=[("item", "qty")]))
+    said = app_exports.newly_open(live, [], after, _held(live), _held(live, levels=[("item", "qty")]))
     # `title` alone was marked before, and the level of `qty` is no part of that entry.
     assert said == {"exported": [["item", "qty"]], "copied": [["item", "qty"]]}
     both = _held(live, _marks("title", "qty"), levels=[("item", "qty")])
-    assert app_exports.newly_open([live], after, _held(live, _marks("title", "qty")), both)["copied"] == [
+    assert app_exports.newly_open(live, [], after, _held(live, _marks("title", "qty")), both)["copied"] == [
         ["item", "qty"], ["item", "title"]]
     same = _marks("title", "qty")
-    said = app_exports.newly_open([same], same, _held(same), _held(same, levels=[("item", "qty")]))
+    said = app_exports.newly_open(same, [], same, _held(same), _held(same, levels=[("item", "qty")]))
     assert said == {"copied": [["item", "qty"], ["item", "title"]]}
 
 
@@ -514,8 +514,24 @@ def test_a_level_of_the_new_version_stops_the_copy_before_the_store_holds_it():
     """BRAIN-9e. A restore answers before the sync, so the store holds no level yet. Mutation:
     ``newly_open`` drops the levels of *after* -> red."""
     live, after = _marks("title", "qty"), _marks("title", level="personal")
-    assert app_exports.newly_open([live], after, _held(live)) == {
+    assert app_exports.newly_open(live, [], after, _held(live)) == {
         "copy_blocked": [["item", "qty", "level", "stops"]]}
+
+
+def test_an_older_install_gives_what_its_own_version_and_the_live_one_allow():
+    """Task 6942. The door asks both. Mutations: ``_install_gives`` leaves out the installed version, or
+    the cut of ``as_installed`` -> one case red each."""
+    after = _marks("title", "qty")
+    def exported(live, *installed):
+        return app_exports.newly_open(live, installed, after, _held(after)).get("exported")
+    assert exported(after, after) is None and exported(after) is None
+    # The table of the install has another access than the live one, so the door refuses it.
+    other = {**after, "objects": [{**after["objects"][0], "access": [{"role": "hr", "read": "all"}]}]}
+    assert exported(after, other) == [["item", "qty"], ["item", "title"]]
+    # A stored version that no check of today saw: it gives a field that it protects.
+    assert exported(after, {**_marks("title", level="personal"), "exports": after["exports"]}) == [["item", "qty"]]
+    # No live version, and a manifest that is no document: each gives nothing, so each field is new.
+    assert exported(None, after) == exported(after, None) == [["item", "qty"], ["item", "title"]]
 
 
 def test_only_the_operator_writes_the_flag():

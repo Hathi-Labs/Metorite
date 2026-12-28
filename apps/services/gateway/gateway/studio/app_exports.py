@@ -48,7 +48,7 @@ from acb_common.studio_manifest import (
     exported_fields,
 )
 from acb_common.studio_rules import stored_rules
-from acb_common.studio_sensitivity import LevelObject, package_levels, raw_levels
+from acb_common.studio_sensitivity import LevelObject, as_installed, package_levels, raw_levels
 
 from gateway.package_host import resolve
 from gateway.package_host import viewer as _viewer
@@ -123,16 +123,26 @@ def _names(manifest: Mapping[str, Any]) -> list[str]:
                               if isinstance(e, Mapping) and isinstance(e.get("object"), str)))
 
 
-def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, Any],
+def _install_gives(live: Mapping[str, Any] | None, installed: Sequence[Any]) -> list[Mapping[str, Any]]:
+    """Task 6942. What each version of *installed* gives other apps now, as the door reads it. The door asks
+    the exports, the fields and the levels of the installed version. It also refuses a table whose ``access``
+    is not the one of *live* (``as_installed``). So each version stands twice here, and a field counts as
+    open only with both. A manifest that is no document gives nothing."""
+    return [doc for m in (raw if isinstance(raw, Mapping) else {} for raw in installed)
+            for doc in (m, {**(as_installed(live, m) or {}), "exports": m.get("exports")})]
+
+
+def newly_open(live: Mapping[str, Any] | None, installed: Sequence[Any], after: Mapping[str, Any],
                history: CopyTerms, was: CopyTerms | None = None) -> dict[str, list[list[str]]]:
     """BRAIN-9d and BRAIN-9f. What *after* opens to other apps, in the shape of an answer. A publish
     and a restore both answer it, and a key with no row is absent.
 
-    ``exported``: each object and field that other apps can read, and could not with one of *before*.
-    *before* holds the live version FIRST, and then each version of an install that moves to *after*.
-    None is "no version". ``copied``: the same for a copy, by the rule of the door
+    ``exported``: each object and field that other apps can read, and could not with *live* or
+    with one of *installed*. *live* is the live version, and None is "no version". *installed* is the raw
+    manifest of each install that moves to *after*, and :func:`_install_gives` reads it as the door does.
+    ``copied``: the same for a copy, by the rule of the door
     (``CopyTerms.allows``). *history* is ``packages_store.copy_history`` without *after*. *was* is the
-    same, read before the sync of *after* changed a level, and it judges *before*. None is *history*.
+    same, read before the sync of *after* changed a level, and it judges the old versions. None is *history*.
 
     ``copy_blocked`` (BRAIN-9e): each field that stops a copy of a marked entry of *after*, as
     ``[object, field, cause, effect]``. The cause is that of ``CopyTerms.blocks``. The effect is
@@ -141,6 +151,7 @@ def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, A
 
     Pure. ⚠️ Run it in a thread, as :func:`_open_now`."""
     was = history if was is None else was
+    before = [live, *_install_gives(live, installed)]
     own = raw_levels(after) if _names(after) else {}
     # The store gets the levels of a prepared version at the press only.
     now = dataclasses.replace(
@@ -154,11 +165,10 @@ def newly_open(before: Sequence[Mapping[str, Any] | None], after: Mapping[str, A
         return {(n, k) for n in names for k in exported_fields(manifest, n, said) or ()}
 
     def opened(old: CopyTerms | None, copies: CopyTerms | None) -> list[list[str]]:
-        held = set.intersection(*(given(m, old) for m in before)) if before else set()
+        held = set.intersection(*(given(m, old) for m in before))
         return [list(row) for row in sorted(given(after, copies) - held)]
 
     def effect(name: str) -> str:
-        live = before[0] if before else None
         return "stops" if live and was.allows(live.get("exports"), name) else "waits"
 
     blocked = [[name, key, cause, effect(name)] for name in sorted(_names(after))

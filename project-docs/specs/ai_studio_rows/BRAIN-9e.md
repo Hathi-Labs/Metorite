@@ -27,7 +27,7 @@ Task: 6872
 
 ## Limits
 
-- The install card of the chat (`studio_install`), the publish of the chat (`studio_publish`) and the answer of an outside publish do not say `copy_blocked`. An outside publish names no field in `copied` while the door refuses it (BRAIN-9f).
+- The install card of the chat (`studio_install`) and the answer of an outside publish do not say `copy_blocked`. The publish of the chat says it since BRAIN-9g. An outside publish names no field in `copied` while the door refuses it (BRAIN-9f).
 - The publish says the line each time while the mark gives no copy, not only the first time.
 - A field keeps the name that the server wrote, so no label can hide it.
 
