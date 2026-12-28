@@ -12,8 +12,8 @@ refused them. This module asks ``acb_stt.stt_access()`` first, and it holds the 
 ⚠️ The member scope goes around the question only. Around the whole job, it would
 change who pays for the notes and the speaker names.
 
-* The meeting bot has no member. The owner of the meeting is the payer, and a
-  meeting with no owner asks nothing.
+* The meeting bot has no session. The payer is the owner of the meeting, and for an
+  old meeting with no owner it is the member who sent the bot.
 
 Fences: ``tests/unit/test_notes_stt_gate_r8.py`` and
 ``tests/unit/test_stt_lifecycle_gate.py``.
@@ -112,12 +112,12 @@ async def refuse_closed_captions(org: str | None, member: str | None) -> None:
         raise HTTPException(status_code=403, detail=WORDS_NO_CAPTIONS)
 
 
-async def closed_for_the_bot(org: str, owner: str | None) -> bool:
+async def closed_for_the_bot(org: str, payer: str | None) -> bool:
     """True only when the Console says that the org of a bot meeting is closed.
 
-    The worker has no member, so the caller reads *owner* from the meeting. Call it
-    with no open database session. An owner who left the org asks nothing. The worker
+    The worker has no session, so the caller reads *payer* from the meeting. Call it
+    with no open database session. A payer who left the org asks nothing. The worker
     asks each 30 seconds, so the next question is the retry."""
-    payer = str(owner or "").strip()
+    payer = str(payer or "").strip()
     return (lifecycle_gate_on(org) and await _is_here(org, payer)
             and await _ask(payer) is SttAccess.CLOSED)

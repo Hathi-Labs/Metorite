@@ -312,9 +312,12 @@ async def test_the_setting_answers_first(world, gate, monkeypatch):  # noqa: F81
 @pytest.mark.parametrize("change", [
     "UPDATE app_user SET status = 'suspended' WHERE email = :e",
     "UPDATE meeting SET owner_email = :other WHERE id = CAST(:m AS uuid)",
+    "WITH gone AS (DELETE FROM meeting_bot WHERE meeting_id = CAST(:m AS uuid)) "
     "UPDATE meeting SET owner_email = NULL WHERE id = CAST(:m AS uuid)",
-    "UPDATE meeting SET owner_email = '' WHERE id = CAST(:m AS uuid)",
-], ids=["left", "other-org", "no-owner", "empty-owner"])
+    "WITH other AS (UPDATE meeting_bot SET requested_by = :other "
+    "WHERE meeting_id = CAST(:m AS uuid)) "
+    "UPDATE meeting SET owner_email = NULL WHERE id = CAST(:m AS uuid)",
+], ids=["left", "other-org", "no-owner-no-bot", "sender-of-other-org"])
 async def test_no_payer_asks_nothing_and_streams(world, gate, monkeypatch, change):  # noqa: F811
     # The setting belongs to the owner, so each other owner gets it here too.
     async def on(*_a: Any) -> tuple[bool, str]:
@@ -325,6 +328,23 @@ async def test_no_payer_asks_nothing_and_streams(world, gate, monkeypatch, chang
     _admin(world, change, **{k: v for k, v in params.items() if f":{k}" in change})
     gate.answers = [CLOSED]
     assert await _wanted(world, monkeypatch) == WANTED and gate.asked == []
+
+
+@pytest.mark.parametrize("owner", ["NULL", "''", "' '"])
+async def test_an_old_meeting_takes_who_sent_the_bot(world, gate, monkeypatch, owner):  # noqa: F811
+    async def on(*_a: Any) -> tuple[bool, str]:
+        return True, "wanted"
+
+    monkeypatch.setattr(live, "live_wanted", on)
+    m = world.b["meeting"]
+    _admin(world, f"UPDATE meeting SET owner_email = {owner} WHERE id = CAST(:m AS uuid)", m=m)
+    _admin(world, "INSERT INTO meeting_bot (meeting_id, organization_id, provider, meeting_url, "
+           "status, requested_by, created_at) SELECT id, organization_id, 'selfhosted', "
+           "'https://meet.google.com/abc-defg-hij', 'done', :a, now() - interval '1 day' "
+           "FROM meeting WHERE id = CAST(:m AS uuid)", m=m, a=OWNER_A)
+    gate.answers = [CLOSED]
+    assert await _wanted(world, monkeypatch) == NO_CAPTIONS
+    assert [a[0] for a in gate.asked] == [OWNER_B]
 
 
 async def test_a_failure_in_the_check_streams(world, gate, monkeypatch):  # noqa: F811

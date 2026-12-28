@@ -273,8 +273,14 @@ _MEETING_ORG_SQL = (
     "SELECT organization_id FROM public.notes_meeting_org(CAST(:m AS uuid))"
 )
 
-#: Who pays for the captions of a bot meeting (task 6836). The bot has no member.
-_MEETING_OWNER_SQL = "SELECT owner_email FROM meeting WHERE id = CAST(:m AS uuid)"
+#: Who pays for the captions of a bot meeting (task 6836). An old meeting with no
+#: owner takes the member who sent the bot, as its recording does.
+_BOT_PAYER_SQL = (
+    "SELECT COALESCE(NULLIF(btrim(m.owner_email), ''), "
+    "(SELECT b.requested_by FROM meeting_bot b WHERE b.meeting_id = m.id "
+    "ORDER BY b.created_at DESC LIMIT 1)) "
+    "FROM meeting m WHERE m.id = CAST(:m AS uuid)"
+)
 
 #: The D-1 answer of task 4126: an id that does not resolve streams.
 _UNKNOWN = (True, "unknown")
@@ -354,8 +360,8 @@ async def read_live_wanted(
     meeting_id: str,
     authorization: str | None = Header(default=None),
 ) -> LiveWanted:
-    """Should the meeting-bot worker stream this meeting. One boolean and a
-    settings-derived sentence, behind the bot token (task 4126).
+    """Should the meeting-bot worker stream this meeting. One boolean and one
+    sentence, behind the bot token (task 4126).
 
     The route is in ``main.PUBLIC_ROUTES`` and in ``core.router``'s
     ``exempt`` list, as its two siblings are. ``_check_bot_auth`` is the one
@@ -390,13 +396,13 @@ async def read_live_wanted(
         try:
             org = await _meeting_org(mid)
             if org is not None:
-                owner = None
+                payer = None
                 async with _tenant_session(org) as db:
                     wanted, reason = await live_wanted(mid, db)
                     if wanted and lifecycle_gate_on(org):
-                        owner = (await db.execute(
-                            text(_MEETING_OWNER_SQL), {"m": mid})).scalar()
-                if owner and await closed_for_the_bot(org, owner):
+                        payer = (await db.execute(
+                            text(_BOT_PAYER_SQL), {"m": mid})).scalar()
+                if payer and await closed_for_the_bot(org, payer):
                     wanted, reason = False, WORDS_NO_CAPTIONS
         except Exception as exc:
             _log.warning("notes.live_wanted_resolve_failed", error=str(exc)[:200])

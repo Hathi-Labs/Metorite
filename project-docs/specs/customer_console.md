@@ -9743,8 +9743,8 @@ count of the meeting owners that the Console does not resolve to one organizatio
 Transcription works for them today, and it would stop.
 
 **The payer in Notes.** `meeting.owner_email`. An old row with no owner takes the
-member who started the job. The bot path has no such member, so a meeting with no
-owner asks nothing there. On the recording and bot paths, a payer who left the
+member who started the job. For the bot captions, it takes
+the member who sent the newest bot of the meeting. On the recording and bot paths, a payer who left the
 organization (`my_day_loop.departed`) gives `unknown`.
 
 **Done when (2a).** With the flag off, nothing asks the Console and nothing changes.
@@ -9769,11 +9769,11 @@ has no hard limit, so a shorter time could pay the vendor twice. Before that tim
 dead run and starts one new run.
 
 **Done when (3).** `live/wanted` answers 200 with `wanted: false` when all of these are
-true: the flag holds the org of the meeting, the setting wants captions, the owner of the
-meeting is an active member of that org, and the Console answers `closed`. The route asks
-once for each request, for the owner, with no open database session.
+true: the flag holds the org of the meeting, the setting wants captions, the payer is an active
+member of that org, and the Console answers `closed`. The route asks once for each
+request, for the payer, with no open database session.
 
-- In each other case the answer does not change: flag off, no owner, an owner who left, a
+- In each other case the answer does not change: flag off, no payer, a payer who left, a
   failed membership read, `open` and `unknown`. A failure answers true, never a 500.
 - With the flag off, or when the setting already answers false, the route asks nothing.
 - The worker does not change. It opens no stream, and it closes an open one at its next
