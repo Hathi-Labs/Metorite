@@ -52,6 +52,11 @@ from webauthn.helpers import (
     parse_authentication_credential_json,
     parse_registration_credential_json,
 )
+from webauthn.helpers.cose import COSEAlgorithmIdentifier
+from webauthn.helpers.decode_credential_public_key import (
+    DecodedEC2PublicKey,
+    DecodedRSAPublicKey,
+)
 from webauthn.helpers.structs import (
     AttestationConveyancePreference,
     AuthenticationCredential,
@@ -77,6 +82,7 @@ from customer_console.operator_passkey_config import SigninConfig
 __all__ = [
     "CHALLENGE_LIFE_S",
     "FRESH_SESSION",
+    "KEY_ALGORITHMS",
     "MAX_PASSKEYS",
     "Added",
     "Refused",
@@ -97,6 +103,16 @@ MAX_PASSKEYS = 5
 FRESH_SESSION = timedelta(minutes=10)
 CHALLENGE_LIFE_S = 300
 
+#: What a new passkey may sign with, and nothing else: ES256, and RS256 for Windows
+#: Hello. No EdDSA, because the loader does not check that the key is a point.
+KEY_ALGORITHMS = [
+    COSEAlgorithmIdentifier.ECDSA_SHA_256,
+    COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256,
+]
+#: The name of P-256 in ``cryptography``, and the size of an RSA key.
+_P256 = "secp256r1"
+_RSA_BITS = range(2048, 8192 + 1)
+
 #: The random user id of WebAuthn. It says nothing about the person.
 _HANDLE_BYTES = 32
 #: The limit of WebAuthn, and of the table.
@@ -113,7 +129,7 @@ class Refused:
     why: str
     #: The person has :data:`MAX_PASSKEYS` passkeys.
     full: bool = False
-    #: The class of the error that the library raised.
+    #: The class of the error that the library raised, or some fixed words.
     fault: str | None = None
 
 
@@ -186,7 +202,8 @@ def _by_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused
         session = _live_session(conn, prefix, secret)  # again, after the wait
     except operator_sessions.SessionRejected:
         return Refused(None, "state")
-    assert person is not None
+    if person is None:  # a foreign key holds the row, so this does not come
+        return Refused(None, "state")
     email = str(person["email"])
     if datetime.now(UTC) - session["issued_at"] > FRESH_SESSION:
         return Refused(email, "state")
@@ -196,14 +213,15 @@ def _by_session(conn: Connection, prefix: str, secret: str) -> _Caller | Refused
         # A person with no passkey sets the first one up with a code and a ticket.
         return Refused(email, "state")
     if len(passkeys) >= MAX_PASSKEYS:
-        return Refused(email, "state", full=True)
+        return Refused(email, "state", full=True, fault="the limit of passkeys")
     return _Caller(person, passkeys, first=False)
 
 
 def _live_session(conn: Connection, prefix: str, secret: str) -> dict[str, Any]:
     row = store.operator_session_by_prefix(conn, prefix)
     operator_sessions.verify(row, secret=secret, now=datetime.now(UTC))
-    assert row is not None  # `verify` refuses it
+    if row is None:  # `verify` refused it already
+        raise operator_sessions.SessionRejected("invalid session")
     return row
 
 
@@ -231,6 +249,7 @@ def enrol_options(config: SigninConfig, token: str) -> dict[str, Any] | Refused:
                 resident_key=ResidentKeyRequirement.REQUIRED,
                 user_verification=UserVerificationRequirement.REQUIRED,
             ),
+            supported_pub_key_algs=KEY_ALGORITHMS,
             exclude_credentials=[
                 PublicKeyCredentialDescriptor(
                     id=bytes(row["credential_id"]),
@@ -306,6 +325,27 @@ def enrol(
     return Added(made)
 
 
+def _is_good_key(public_key: bytes) -> bool:
+    """ES256 on P-256, or RS256 with a key of 2048 to 8192 bits. It raises for a key
+    that does not load.
+
+    ⚠️ The library reads the algorithm and the numbers of a new key, and it does not
+    load the key before a sign-in. It has no smallest size. A short RSA key is one
+    that a stranger can forge. So this loads the key with the two calls of the
+    library's own sign-in check, and reads the size from the loaded key.
+    """
+    said = decode_credential_public_key(public_key)
+    key: Any = decoded_public_key_to_cryptography(said)
+    if isinstance(said, DecodedEC2PublicKey):
+        return said.alg == COSEAlgorithmIdentifier.ECDSA_SHA_256 and key.curve.name == _P256
+    if isinstance(said, DecodedRSAPublicKey):
+        return (
+            said.alg == COSEAlgorithmIdentifier.RSASSA_PKCS1_v1_5_SHA_256
+            and key.key_size in _RSA_BITS
+        )
+    return False
+
+
 def _check_new(
     config: SigninConfig, credential: dict[str, Any], challenge: bytes
 ) -> dict[str, Any] | str:
@@ -314,9 +354,6 @@ def _check_new(
     ⚠️ EACH error refuses. The answer comes from outside, and the library can
     raise an error that is not its own for a value that nobody expected.
 
-    ⚠️ The library does not LOAD the new public key here, but only at a sign-in. A
-    key that does not load would then be a passkey that never signs in. So this
-    loads it one time, with the two calls of the library's own sign-in check.
     """
     try:
         said = parse_registration_credential_json(credential)
@@ -326,12 +363,13 @@ def _check_new(
             expected_rp_id=config.rp_id,
             expected_origin=config.origin,
             require_user_verification=True,
+            supported_pub_key_algs=KEY_ALGORITHMS,
         )
-        decoded_public_key_to_cryptography(
-            decode_credential_public_key(good.credential_public_key)
-        )
+        good_key = _is_good_key(good.credential_public_key)
     except Exception as exc:
         return type(exc).__name__
+    if not good_key:
+        return "a key that is not permitted"
     if len(good.credential_id) > _CREDENTIAL_ID_BYTES:
         return "a credential id that is too long"
     return {
@@ -441,6 +479,8 @@ def _check_known(
 
     def verify(stored: int) -> tuple[int, bool] | str:
         try:
+            if not _is_good_key(bytes(passkey["public_key"])):  # a later change of the list
+                return "a key that is not permitted"
             good = verify_authentication_response(
                 credential=said,
                 expected_challenge=challenge,
@@ -508,7 +548,8 @@ def _staff_record(conn: Connection, action: str, detail: dict[str, Any], email: 
 
 def after_refusal(refused: Refused, step: str, client: str) -> None:
     """The part of a refusal that comes after the answer: one log line, and for a
-    person whom we know one record.
+    person whom we know one record. The limit of passkeys is no refused sign-in, so
+    it writes the line only.
 
     Routes 3 and 4 have no limit of calls. So the holder of a dead ticket or of an
     old session gets one record a minute for each reason, and each call its line.
@@ -520,7 +561,7 @@ def after_refusal(refused: Refused, step: str, client: str) -> None:
         refused.fault or "-",
         client,
     )
-    if refused.known is not None:
+    if refused.known is not None and not refused.full:
         enrols = step in ("register", "register-options")
         operator_code._note(
             "operator.signin_refused",

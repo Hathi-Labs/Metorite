@@ -15,7 +15,8 @@ from typing import Any
 
 import cbor2
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 
 ORIGIN = "https://operator.example.test"
@@ -25,13 +26,15 @@ _UP, _UV, _BE, _BS, _AT = 0x01, 0x04, 0x08, 0x10, 0x40
 class SoftKey:
     """One passkey on one device."""
 
-    def __init__(self, *, id_bytes: int = 32, synced: bool = False, rsa_bits: int = 0) -> None:
+    def __init__(self, *, id_bytes: int = 32, synced: bool = False, rsa_bits: int = 0,
+                 eddsa: bool = False) -> None:
         self.id = secrets.token_bytes(id_bytes)
         self.count = 0
         self.handle = b""
         self.synced = synced
         self._key: Any = (
             rsa.generate_private_key(65537, rsa_bits) if rsa_bits
+            else ed25519.Ed25519PrivateKey.generate() if eddsa
             else ec.generate_private_key(ec.SECP256R1())
         )
 
@@ -40,10 +43,12 @@ class SoftKey:
         verified: bool = True, challenge: str | None = None, kind: str = "webauthn.create",
         cose: dict[int, Any] | None = None,
     ) -> dict[str, Any]:
-        """The answer to creation options. *cose* changes parts of the public key."""
+        """The answer to creation options. *cose* changes parts of the public key.
+        A part with the value ``None`` goes away."""
         self.handle = base64url_to_bytes(options["user"]["id"])
         client = self._client(kind, challenge or options["challenge"], origin)
-        key = cbor2.dumps(cbor2.loads(self._cose()) | (cose or {}))
+        parts = cbor2.loads(self.public_key()) | (cose or {})
+        key = cbor2.dumps({k: v for k, v in parts.items() if v is not None})
         attested = bytes(16) + struct.pack(">H", len(self.id)) + self.id + key
         data = self._data(rp_id or options["rp"]["id"], verified, _AT) + attested
         whole = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": data})
@@ -54,7 +59,7 @@ class SoftKey:
             # A browser sends these three too. The library reads none of them.
             "authenticatorData": bytes_to_base64url(data),
             "publicKey": bytes_to_base64url(key),
-            "publicKeyAlgorithm": -7,
+            "publicKeyAlgorithm": parts[3],
         })
 
     def get(
@@ -87,7 +92,11 @@ class SoftKey:
         flags = _UP | more | (_UV if verified else 0) | ((_BE | _BS) if self.synced else 0)
         return hashlib.sha256(rp_id.encode()).digest() + struct.pack(">BI", flags, count)
 
-    def _cose(self) -> bytes:
+    def public_key(self) -> bytes:
+        """The public key in the form of COSE, as a device sends it."""
+        if isinstance(self._key, ed25519.Ed25519PrivateKey):
+            raw = self._key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+            return cbor2.dumps({1: 1, 3: -8, -1: 6, -2: raw})
         numbers = self._key.public_key().public_numbers()
         if isinstance(self._key, rsa.RSAPrivateKey):
             size = self._key.key_size // 8
@@ -97,6 +106,8 @@ class SoftKey:
                             -3: numbers.y.to_bytes(32, "big")})
 
     def _sign(self, data: bytes) -> bytes:
+        if isinstance(self._key, ed25519.Ed25519PrivateKey):
+            return self._key.sign(data)
         if isinstance(self._key, rsa.RSAPrivateKey):
             return self._key.sign(data, padding.PKCS1v15(), hashes.SHA256())
         return self._key.sign(data, ec.ECDSA(hashes.SHA256()))

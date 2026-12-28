@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 pytest.importorskip("fastapi")
 from customer_console import (
@@ -354,6 +355,8 @@ def test_a_ticket_row_that_goes_during_the_wait_is_refused(client, eng, mail, pa
         assert conn.execute(text("DELETE FROM operator_setup_ticket")).rowcount == 1
         act.commit()
         assert _said(racing.result(30)) == NOT_ACCEPTED
+    # The holder of a row that is gone is nobody, so no record names the person.
+    assert _records(eng, "operator.signin_refused") == []
     assert _passkeys(eng) == [] and _sessions(eng) == 0
 
 
@@ -654,6 +657,73 @@ def test_a_public_key_that_does_not_load_is_refused(client, eng, mail, bits, cos
     assert _enrol(client, header, SoftKey()).status_code == 200
 
 
+def test_the_options_offer_two_algorithms(client, eng, mail) -> None:
+    """ES256 and RS256, and nothing else."""
+    options = _new_options(client, _ticket(client, mail, _add(eng)))
+    assert options["pubKeyCredParams"] == [
+        {"type": "public-key", "alg": -7}, {"type": "public-key", "alg": -257}]
+
+
+def _modulus(bits: int) -> bytes:
+    """An odd number of *bits* bits. No device signs with it."""
+    return ((1 << bits) - 1).to_bytes((bits + 7) // 8, "big")
+
+
+#: Point 2 of the generator of P-384, as COSE has it: a true point.
+_P384 = ec.derive_private_key(2, ec.SECP384R1()).public_key().public_numbers()
+
+#: An Ed25519 key that is the identity point. One fixed signature is good for it.
+_IDENTITY = b"\x01" + bytes(31)
+
+
+@pytest.mark.parametrize(("kind", "cose"), [
+    ("eddsa", {}), ("eddsa", {-2: _IDENTITY}), ("eddsa", {-2: b"\x02" + bytes(31)}),
+    ("eddsa", {3: -7}), ("eddsa", {3: -257}),
+    ("rsa", {-1: _modulus(512)}), ("rsa", {-1: _modulus(1023)}), ("rsa", {-1: _modulus(2047)}),
+    ("rsa", {-1: _modulus(8193)}), ("rsa", {-1: _modulus(30_000)}),
+    ("rsa", {3: -7}), ("rsa", {3: -37}), ("rsa", {3: -258}),
+    ("ec", {3: -257}), ("ec", {3: -35}), ("ec", {3: -8}),
+    ("ec", {-1: 2, -2: _P384.x.to_bytes(48, "big"), -3: _P384.y.to_bytes(48, "big")}),
+], ids=["EdDSA", "the identity point", "no point", "EdDSA as ES256", "EdDSA as RS256",
+        "RSA 512", "RSA 1023", "RSA 2047", "RSA 8193", "RSA 30000",
+        "RSA as ES256", "PS256", "RS384", "EC as RS256", "EC as ES384", "EC as EdDSA",
+        "P-384 as ES256"])
+def test_a_key_that_is_not_es256_or_rs256_is_refused(client, eng, mail, kind, cose) -> None:
+    """Each of these could be a key that somebody forges, or one that never works."""
+    person = _add(eng)
+    header = _ticket(client, mail, person)
+    device = SoftKey(rsa_bits=2048 if kind == "rsa" else 0, eddsa=kind == "eddsa")
+    said = device.create(_new_options(client, header), cose=cose)
+    del said["response"]["authenticatorData"], said["response"]["publicKey"]  # a short body
+    answer = client.post(NEW, headers=header, json={"credential": said})
+    assert _said(answer) == NOT_ACCEPTED
+    assert _passkeys(eng) == [] and _sessions(eng) == 0 and _whys(eng) == ["passkey"]
+    assert _enrol(client, header, SoftKey()).status_code == 200
+
+
+@pytest.mark.parametrize("bits", [0, 2048, 3072], ids=["ES256", "RSA 2048", "RSA 3072"])
+def test_a_key_of_es256_or_rs256_works(client, eng, mail, bits) -> None:
+    person = _set_up(client, eng, mail, rsa_bits=bits)
+    assert _sign_in(client, person.device).status_code == 200
+
+
+def test_the_largest_rsa_key_has_8192_bits(client, eng, mail) -> None:
+    person = _add(eng)
+    said = _enrol(client, _ticket(client, mail, person), SoftKey(rsa_bits=2048),
+                  cose={-1: _modulus(8192)})
+    assert said.status_code == 200
+
+
+@pytest.mark.parametrize("weak", [{"eddsa": True}, {"rsa_bits": 1024}], ids=["EdDSA", "RSA 1024"])
+def test_a_stored_key_that_is_not_on_the_list_signs_nobody_in(client, eng, mail, weak) -> None:
+    """No route stores one. The case guards a later change of the list."""
+    person, other = _set_up(client, eng, mail), SoftKey(**weak)
+    other.id, other.handle = person.device.id, person.device.handle
+    _set(eng, "UPDATE operator_passkey SET public_key = :k", k=other.public_key())
+    assert _said(_sign_in(client, other)) == NOT_ACCEPTED
+    assert _whys(eng) == ["passkey"]
+
+
 def test_an_unknown_and_a_removed_passkey_are_refused(client, eng, mail) -> None:
     person = _set_up(client, eng, mail)
     assert _said(_sign_in(client, SoftKey(), handle=person.device.handle)) == NOT_ACCEPTED
@@ -781,7 +851,7 @@ def test_a_session_of_a_person_with_no_live_passkey_adds_none(client, eng, mail)
     assert _said(client.post(NEW_OPTIONS, headers=person.header)) == NOT_ACCEPTED
 
 
-def test_the_sixth_passkey_answers_409(client, eng, mail) -> None:
+def test_the_sixth_passkey_answers_409(client, eng, mail, caplog) -> None:
     """On both routes: an answer to options of before the fifth one is too late."""
     person = _set_up(client, eng, mail)
     other = _bearer(_sign_in(client, person.device).json()["token"])
@@ -791,6 +861,10 @@ def test_the_sixth_passkey_answers_409(client, eng, mail) -> None:
     for said in (client.post(NEW_OPTIONS, headers=person.header),
                  client.post(NEW, headers=other, json={"credential": late})):
         assert said.status_code == 409 and "5 passkeys" in said.json()["detail"]
+    lines = [r.getMessage() for r in caplog.records if "signin_refused" in r.getMessage()]
+    assert lines == [f"operator.signin_refused step={step} why=state fault=the limit of passkeys "
+                     "client=shared" for step in ("register-options", "register")]
+    assert _whys(eng) == [], "a limit is no refused sign-in, so it writes no record"
     assert len(_passkeys(eng)) == operator_passkey.MAX_PASSKEYS == 5
     _set(eng, "UPDATE operator_passkey SET removed_at = now() WHERE credential_id <> :c",
          c=person.device.id)
@@ -1085,6 +1159,8 @@ def test_the_passkey_module_calls_the_library(monkeypatch) -> None:
                   and getattr(n.func, "id", None) == name]
         given = {k.arg: ast.unparse(k.value) for k in call.keywords}
         assert given["require_user_verification"] == "True"
+        if name == "verify_registration_response":
+            assert given["supported_pub_key_algs"] == "KEY_ALGORITHMS"
         assert (given["expected_origin"], given["expected_rp_id"]) == (
             "config.origin", "config.rp_id")
 

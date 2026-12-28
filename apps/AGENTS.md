@@ -61,7 +61,7 @@ under `project-docs/specs/`.
     - A session of the new sign-in comes from `_open_session` only, after a correct answer of an authenticator. A set-up ticket makes the FIRST passkey and nothing else. A code admits nobody who has a live passkey.
     - ⚠️ `operator_sessions.verify` refuses a session with an empty `auth_method` when the word of the setting is not `off`. A missing part ends no session that a passkey made.
     - Lock the `operator` row first, then read the ticket or the session again. A refusal returns a value and commits, so the challenge stays used. Never raise it inside the transaction.
-    - The set-up loads the new public key one time, with the library's own decoder. A key that does not load is refused, or the person would hold a passkey that never signs in.
+    - A new passkey is ES256 on P-256, or RS256 with 2048 to 8192 bits (`KEY_ALGORITHMS`, `_is_good_key`). The library has no smallest size, so the set-up loads the key and reads it. The sign-in checks the stored key again. Do not add EdDSA: the loader does not check the point.
     - Routes 3 and 4 write at most one refusal record a minute, for each person and reason. Each call writes its log line.
     - A challenge works one time, for one flow, ticket or session, for 5 minutes. A person has at most 5 live passkeys, and only a session of at most 10 minutes adds one.
     - `store._HAS_SIGNED_IN` says who signed in before: a directory sign-in or a LIVE passkey. The staff list and `operators.guard_super_admin_gift` read it. Do not read `directory_subject` for that question.

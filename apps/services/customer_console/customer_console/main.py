@@ -2529,11 +2529,9 @@ def _passkey_answer(
             "id": str(made["id"]), "label": made["label"],
             "created_at": _iso(made["created_at"]), "last_used_at": _iso(made["last_used_at"]),
         }})
-    if said.full:
-        return JSONResponse({"detail": _PASSKEYS_FULL}, status_code=409)
     return JSONResponse(
-        {"detail": _SIGNIN_REFUSED},
-        status_code=401,
+        {"detail": _PASSKEYS_FULL if said.full else _SIGNIN_REFUSED},
+        status_code=409 if said.full else 401,
         background=BackgroundTask(operator_passkey.after_refusal, said, step, client),
     )
 

@@ -403,7 +403,7 @@ or incomplete setting, each one answers 503 (§5).
 | 3, 4 | 401 | A ticket of a person who has a live passkey, is not active, or has a closed window |
 | 3, 4 | 409 | The person holds 5 passkeys. Route 4 answers it when the fifth one came after route 3 |
 | 4 | 401 `not accepted` | The library refuses the answer, or the challenge is old, used or of another flow. Also a challenge that another ticket or another session asked for |
-| 4 | 401 `not accepted` | The new public key does not load with the library, or somebody has the credential id already. The ticket stays good |
+| 4 | 401 `not accepted` | The new public key does not load, or §11.1 does not permit it, or somebody has the credential id already. The ticket stays good |
 | 5, 6 | 429 | The limit of the client address, or the box limit (§8.3) |
 | 6 | 401 `not accepted` | An unknown passkey, a removed passkey, an inactive person, a refused answer, an old or used challenge, a user handle that is not the person's |
 | 8 | 409 | The passkey is the last one of the person |
@@ -729,6 +729,9 @@ of calls. So the holder of a dead ticket, or of a session older than 10
 minutes, could fill the record. The mark counts for each person and each word
 of `why`. Each call still writes its log line. The test is PK
 `test_a_dead_ticket_and_an_old_session_write_one_record_a_minute`.
+
+**The 409 at 5 passkeys writes its log line, and no record.** It is a limit and
+no refused sign-in.
 
 **A stranger writes no record.** A request for an address that is not staff
 writes one log line, `operator.signin_refused`, with no address in it. So the
@@ -1174,7 +1177,9 @@ OPC-PK-2a-i reads the 5 needs.
 | The key on the device | A discoverable passkey is necessary | Route 5 then needs no address |
 | Attestation | `none` | Choice C-6 |
 | The user id | `operator.passkey_user_handle`, random | The address is not a good id, by the WebAuthn standard |
-| The new public key | The Console loads it one time at set-up, with the decoder of the library | The library loads it only at a sign-in. A key that does not load would be a passkey that never signs in |
+| The algorithms | ES256 (-7) and RS256 (-257). The options offer both, and the check takes no other one | Each platform has ES256, and Windows Hello uses RS256. No EdDSA: the loader of the library does not check that the key is a point, and a false point has a signature that anybody can make |
+| The new public key | The Console loads it one time at set-up, with the decoder of the library. ES256 takes P-256 only. RS256 takes 2048 to 8192 bits. The algorithm must fit the kind of key | The library has no smallest size, and it loads the key only at a sign-in. A stranger can forge a short RSA key |
+| A stored key at a sign-in | The same rule again | It guards a later change of the list |
 | The exclude list at set-up | The live passkeys of the person | One device does not get 2 passkeys |
 | The counter | The Console stores it and gives it to the library at each check | A counter of 0 passes. Many synced passkeys report 0 |
 | A lower counter | The library refuses. The Console answers 401 and writes `operator.signin_refused` with `counter` | An admin decides on a reset. The Console removes nothing by itself |
@@ -1508,7 +1513,7 @@ More, from the second audit:
 87. A session older than 10 minutes adds no passkey. The sixth passkey answers 409.
 88. With the setting `on` and a part missing, a session with an empty `auth_method` answers 401. A passkey session stays valid.
 89. Route 3 locks the `operator` row first. Each route takes its locks in the order of §3.4.
-115. A public key that does not load gives 401, and no row: PK `test_a_public_key_that_does_not_load_is_refused`.
+115. A public key that does not load, or that §11.1 does not permit, gives 401 and no row. A sign-in refuses such a stored key too. PK: `test_a_public_key_that_does_not_load_is_refused`, `test_a_key_that_is_not_es256_or_rs256_is_refused`, `test_a_stored_key_that_is_not_on_the_list_signs_nobody_in`.
 116. Five calls of a dead ticket in one minute give one record: PK `test_a_dead_ticket_and_an_old_session_write_one_record_a_minute`.
 
 **OPC-PK-2a-ii**
