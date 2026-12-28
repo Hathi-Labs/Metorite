@@ -985,8 +985,9 @@ def test_the_sender_needs_only_the_standard_library_and_httpx() -> None:
     assert "os" not in roots, "OPC-PK-1b reads the settings, and not the sender"
 
 
-#: The files of the Console that may import the sender. OPC-PK-1b adds the first.
-_PERMITTED_IMPORTERS: set[str] = set()
+#: The files of the Console that may import the sender. This one builds the
+#: ``MailConfig`` from the settings, and it sends for ``operator_code``.
+_PERMITTED_IMPORTERS: set[str] = {"operator_passkey_config.py"}
 
 
 def _imports_the_sender(source: str) -> bool:

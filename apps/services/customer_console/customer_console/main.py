@@ -57,7 +57,15 @@ import re
 import time
 import urllib.parse
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Iterator
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterator,
+)
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -80,10 +88,17 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
+from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import ClientDisconnect
+from starlette.routing import Match
+from starlette.types import Message, Scope
 
 from customer_console import (
     analytics,
@@ -97,7 +112,9 @@ from customer_console import (
     key_check,
     operator_activity,
     operator_breakglass,
+    operator_code,
     operator_elevation,
+    operator_passkey_config,
     operator_roles,
     operator_sessions,
     operator_signin,
@@ -2161,6 +2178,12 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
     which the code, the tests and the UI never did; the split discloses
     only what the signed-in human is told anyway.
     """
+    # ⚠️ With `OPERATOR_PASSKEY_SIGNIN` on, this door is SHUT for each token
+    # (`operator_passkey_signin.md` §4.2). Else a token of Google or Supabase
+    # goes round the passkey.
+    if operator_passkey_config.signin_word() != "off":
+        _signin_config()  # a wrong word or a missing part answers 503
+        raise HTTPException(status_code=403, detail="signin_moved")
     try:
         identity = operator_signin.verify_signin_token(req.access_token)
     except operator_signin.SigninUnconfigured as exc:
@@ -2215,6 +2238,7 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                 # A refusal means the registry already holds a row, so the
                 # normal path applies and `admit` below refuses on the
                 # registry check.
+                # `bootstrap` takes the lock of the staff list for an empty list.
                 with suppress(operators.BootstrapRefused):
                     if operators.bootstrap(conn) is not None:
                         # Who came in, and which address got the row. The same
@@ -2278,6 +2302,222 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
             "role": operator.role,
         },
     }
+
+
+# ── The sign-in with a code by mail (OPC-PK-1b, task 7028) ──────────────────
+#
+# Spec: operator_passkey_signin.md §4. The two steps are in `operator_code`,
+# and the settings are in `operator_passkey_config`.
+
+
+class _PasskeySigninRoute(APIRoute):
+    """A route that does not EXIST while ``OPERATOR_PASSKEY_SIGNIN`` is off.
+
+    It then matches nothing. So a box with the setting off answers as it did
+    before the route was here: 404 for each method, with no read of the body.
+
+    It also answers two errors itself, with one fixed body for each. The 422 of
+    FastAPI repeats the input, and the error line of SQLAlchemy holds each
+    parameter. Here that is an address, a code or a flow id.
+
+    A stranger can call it, so it reads at most :data:`SIGNIN_BODY_BYTES`. A
+    longer body, and a body that no parser takes, get the same 422.
+    """
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if operator_passkey_config.signin_word() == "off":
+            return Match.NONE, {}
+        return super().matches(scope)
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        inner = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            refusal = JSONResponse({"detail": _SIGNIN_NOT_VALID}, status_code=422)
+            body = await _small_body(request)
+            if body is None:
+                # The server then stops reading the rest of it.
+                refusal.headers["Connection"] = "close"
+                return refusal
+            unread = [body]
+
+            async def receive() -> Message:
+                if unread:
+                    return {"type": "http.request", "body": unread.pop(), "more_body": False}
+                return await request.receive()
+
+            try:
+                return await inner(Request(request.scope, receive))
+            except RequestValidationError:
+                return refusal
+            except StarletteHTTPException as exc:
+                # Deep JSON, a very long number and a byte that is not UTF-8.
+                # FastAPI raises the class of Starlette for them. No step of these
+                # routes raises a 400 of its own.
+                if exc.status_code == 400:
+                    return refusal
+                raise
+            except SQLAlchemyError as exc:
+                operator_code.log_fault(exc)
+                return JSONResponse({"detail": _SIGNIN_BROKEN}, status_code=503)
+
+        return handler
+
+
+#: The most bytes of a body. An address of 320 characters, a flow id of 200 and a
+#: code are far under it, also when JSON escapes each character.
+SIGNIN_BODY_BYTES = 4096
+
+
+async def _small_body(request: Request) -> bytes | None:
+    """The body, or ``None`` when it is too long or the caller went away. It stops
+    at the limit, so a long body never fills the memory."""
+    said = request.headers.get("content-length", "")
+    if said.isdecimal() and (len(said) > 9 or int(said) > SIGNIN_BODY_BYTES):
+        return None
+    body = bytearray()
+    try:
+        async for part in request.stream():
+            body += part
+            if len(body) > SIGNIN_BODY_BYTES:
+                return None
+    except ClientDisconnect:
+        return None
+    return bytes(body)
+
+
+def _signin_config() -> operator_passkey_config.SigninConfig:
+    """The settings of the sign-in, or **503** with the name of the bad one."""
+    try:
+        return operator_passkey_config.signin_config()
+    except operator_passkey_config.SigninNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
+@dataclass(frozen=True)
+class _SigninCall:
+    """One call that passed the settings and the limit of its client address."""
+
+    config: operator_passkey_config.SigninConfig
+    client: str
+
+
+def _signin_door(step: operator_code.Step) -> Callable[[Request], _SigninCall]:
+    """The first two checks of a sign-in route.
+
+    FastAPI runs them before it checks the FIELDS of the body, so a call with a
+    wrong field counts too. A body that is too long, or that is not JSON, answers
+    422 before them. It counts in no limit, and it reads no row.
+    """
+
+    def door(request: Request) -> _SigninCall:
+        config = _signin_config()
+        client = operator_code.client_group(request)
+        if not operator_code.call_allowed(step, client):
+            raise HTTPException(
+                status_code=429, detail=_SIGNIN_WAIT, headers={"Retry-After": "60"}
+            )
+        return _SigninCall(config, client)
+
+    return door
+
+
+#: One text for each 429, so it does not say which limit it was.
+_SIGNIN_WAIT = "Too many requests. Wait, then try again."
+#: The one text of a 422. It repeats nothing of the body.
+_SIGNIN_NOT_VALID = "the request is not valid"
+#: The one text of a database fault, for each address.
+_SIGNIN_BROKEN = "the sign-in does not work now"
+
+
+class _SigninAddress(BaseModel):
+    """422 for a body with no address. The answer is the same for each person."""
+
+    email: str = Field(max_length=320)
+
+    @field_validator("email")
+    @classmethod
+    def _one_address(cls, value: str) -> str:
+        value = value.strip()
+        name, _, domain = value.rpartition("@")
+        # A control character or a lone surrogate would fail in the database.
+        if not name or not domain or not value.isprintable() or " " in value:
+            raise ValueError("this is not an address")
+        return value
+
+
+class SigninCodeRequest(_SigninAddress):
+    #: The random id that the console app gave this browser. ⚠️ Necessary: a
+    #: code with no flow id works for nobody (§4.1).
+    flow: str = Field(min_length=1, max_length=200)
+
+
+class SigninCodeCheck(_SigninAddress):
+    #: A missing code or flow id is a REFUSED TRY (401), and not a 422.
+    code: str | None = None
+    flow: str | None = None
+
+
+def request_signin_code(
+    req: SigninCodeRequest,
+    call: Annotated[_SigninCall, Depends(_signin_door("code"))],
+) -> JSONResponse:
+    """Route 1. The same 202 for each address, staff or not.
+
+    ⚠️ **Deliberately UNAUTHENTICATED**, as ``POST /operators/session``. What
+    guards it is the limits, and the mail goes to the address of the staff row.
+    """
+    asked = operator_code.ask(call.config, email=req.email, flow=req.flow)
+    after = BackgroundTask(operator_code.run_after_ask, call.config, asked, call.client)
+    if not asked.allowed:
+        return _signin_wait(operator_code.SEND_WINDOW_S, after)
+    return JSONResponse({"ok": True}, status_code=202, background=after)
+
+
+def verify_signin_code(
+    req: SigninCodeCheck,
+    call: Annotated[_SigninCall, Depends(_signin_door("verify"))],
+) -> JSONResponse:
+    """Route 2. A correct code gives a SET-UP TICKET, and never a session.
+
+    ⚠️ **Deliberately UNAUTHENTICATED.** What guards it is the code. Each
+    refusal has one body, and the log says why.
+    """
+    checked = operator_code.check(
+        call.config, email=req.email, code=(req.code or "").strip(), flow=req.flow or ""
+    )
+    after = BackgroundTask(operator_code.after_check, checked, call.client)
+    if checked.ticket is not None:
+        return JSONResponse(
+            {"setup_token": checked.ticket, "expires_at": _iso(checked.expires_at)},
+            background=after,
+        )
+    if checked.limited == "try":
+        return _signin_wait(operator_code.VERIFY_WINDOW_S, after)
+    return JSONResponse({"detail": "not accepted"}, status_code=401, background=after)
+
+
+def _signin_wait(seconds: int, after: BackgroundTask) -> JSONResponse:
+    return JSONResponse(
+        {"detail": _SIGNIN_WAIT},
+        status_code=429,
+        headers={"Retry-After": str(seconds)},
+        background=after,
+    )
+
+
+for _path, _endpoint in (
+    ("/operators/signin/code", request_signin_code),
+    ("/operators/signin/code/verify", verify_signin_code),
+):
+    app.router.add_api_route(
+        _path,
+        _endpoint,
+        methods=["POST"],
+        response_model=None,
+        route_class_override=_PasskeySigninRoute,
+        include_in_schema=False,  # the schema of a box does not change either
+    )
 
 
 @app.delete("/operators/session")
@@ -2546,6 +2786,16 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
 
     with get_engine().begin() as conn:
         writer = _staff_writer(conn, staff)
+        if operator_passkey_config.signin_word() != "off" and store.operator_count(conn) == 0:
+            # R-6: only the bootstrap address starts an empty list, also for the
+            # shared key and for the `add` act of `operator_rescue`.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the staff list is empty, and only the address in "
+                    "OPERATOR_BOOTSTRAP_EMAIL can start it. That person signs in with a code"
+                ),
+            )
         try:
             # Again, because the flag can go off while this call waits.
             operators.guard_known_role(req.role)
@@ -2647,9 +2897,18 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         revoked = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
+            address = operator_code.address_hash(str(target["email"]))
             if req.status != "active":
                 # The same transaction. This is the fix for spec §2's F5.
+                # The order of the calls is the lock order of `store`.
+                store.operator_window_close(conn, operator_id)
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
+            elif target["status"] != "active":
+                # Only a CHANGE to `active` opens the set-up window. A PATCH
+                # that leaves the status as it was opens nothing.
+                store.operator_window_open(conn, operator_id)
+                store.operator_signin_stop(conn, operator_id, address_hash=address)
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row
