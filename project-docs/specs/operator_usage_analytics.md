@@ -280,7 +280,10 @@ person. The row stays until the person goes. It is the evidence for a forget.
 
 **The forget of a person.** When `usage_push_member` holds the person, the purge
 writes one row in `usage_forget` (`organization_id`, `email`, `created_at`). It
-does so in its own transaction, before the deletes. A person who was never sent
+does so in the transaction of the purge, before the deletes. So a purge that
+rolls back leaves no forget. The purge first locks the `app_user` row with `FOR
+UPDATE`, and then it reads `usage_push_member`. So the job cannot add the person
+between the read and the delete. A person who was never sent
 gets no row, so no address stays for nothing.
 
 - The job sends it to `POST /registry/usage/forget`, also when the push flag is
@@ -313,8 +316,12 @@ with the organization.
 | `usage_company_active` | org, day: active in 1, 7 and 30 days | Kept |
 
 The door computes the two company tables again after each push. Our own staff
-are out of each count. The door deletes rows of that org that are older than
-13 months.
+are out of each count.
+
+**The 13 months do not depend on a push.** The Console deletes the older rows of
+`usage_person_day` for all organizations, on its own schedule, once a day. A push
+that stopped or a flag that is off changes nothing. It is one more sweeper
+in `_lifespan` (`cc/main.py`), beside `_tier_change_sweeper`.
 
 ## 6. Access
 
@@ -488,6 +495,9 @@ Each rule is advisory until its slice builds the test.
 | A forget that fails stops the pushes of the org | the same file | USG-3 |
 | A person who was never sent leaves no address | the same file | USG-3 |
 | A purged person has no named row in the Console, also after a push in flight | the same file | USG-3 |
+| A purge and a first send at the same time leave a forget row | the same file | USG-3 |
+| A purge that rolls back leaves no forget row | the same file | USG-3 |
+| Named rows go after 13 months, also for an org with no push | the same file | USG-3 |
 | Each usage route is in `MATRIX`, with a scope class | `tests/unit/test_operator_scope_matrix.py` | 7018, USG-3 to USG-5 |
 | The shared passphrase gets 403 on each named read | `tests/unit/test_usage_named.py` | USG-4 |
 | Each opening of a named page is in Activity | the same file | USG-4 |
