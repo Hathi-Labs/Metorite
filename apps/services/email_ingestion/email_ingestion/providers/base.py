@@ -1028,6 +1028,13 @@ class BaseEmailProvider(ABC):
     #: ``import_reads_all`` leaves it empty.
     import_folders: frozenset[str] = frozenset()
 
+    #: The mailbox that the last :meth:`import_batches` read for each name of
+    #: ``import_folders``, when the stored id of a mail names its mailbox. Only
+    #: IMAP does (``<mailbox>:<uid>``, task 4100). A server can have two Sent
+    #: folders over time, and both are ``sent`` here. So a Hard resync deletes
+    #: a mail only when its id names the mailbox that is read now.
+    import_mailboxes: dict[str, str] | None = None
+
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
     #: with ``getattr``.

@@ -25,6 +25,7 @@ call. Fence: ``tests/unit/test_email_hard_resync_r8.py``.
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import aclosing
 from datetime import datetime, timedelta
@@ -94,6 +95,12 @@ _ROW = """SELECT id, email_address, provider, credentials_encrypted, sync_enable
        FROM email_accounts
        WHERE id = CAST(:id AS uuid)"""
 
+#: The mailbox that a stored IMAP id names, as ``imap.split_imap_message_id``
+#: reads it: a bare UID is INBOX, and ``<mailbox>:<uid>`` names its mailbox. An
+#: id of another form gives NULL, so that mail stays.
+_MAILBOX_OF_ID = """CASE WHEN em.provider_message_id ~ '^[0-9]+$' THEN 'INBOX'
+                   ELSE substring(em.provider_message_id from '^(.+):[0-9]+$') END"""
+
 #: The mail that goes. It reads ``em``. ⚠️ Each line keeps a mail that may not
 #: come back, so do not take one away.
 _GOES = f"""em.account_id = CAST(:id AS uuid)
@@ -101,7 +108,10 @@ _GOES = f"""em.account_id = CAST(:id AS uuid)
          AND em.received_at < CAST(:before AS timestamptz)
          AND {storage.KEPT_FOLDERS_SQL}
          AND (CAST(:all_folders AS boolean)
-              OR LOWER(COALESCE(em.folder, '')) = ANY(CAST(:folders AS text[])))"""
+              OR LOWER(COALESCE(em.folder, '')) = ANY(CAST(:folders AS text[])))
+         AND (CAST(:mailboxes AS jsonb) IS NULL
+              OR {_MAILBOX_OF_ID} = CAST(:mailboxes AS jsonb)
+                                    ->> LOWER(COALESCE(em.folder, '')))"""
 
 #: A rule run that waits for an answer closes with its mail, as
 #: ``persist._DROP_OTHER_MAIL`` does. Else a yes would act on an empty mail.
@@ -243,7 +253,9 @@ async def _replace(
         plan = plan_of(row)
         scope = {"id": account_id, "start": plan.floor + EDGE, "before": plan.before,
                  "all_folders": provider.import_reads_all,
-                 "folders": sorted(provider.import_folders)}
+                 "folders": sorted(provider.import_folders),
+                 "mailboxes": None if provider.import_mailboxes is None
+                 else json.dumps(provider.import_mailboxes)}
         await db.execute(_CLOSE_RUNS, scope)
         gone = (await db.execute(_DELETE, scope)).rowcount
         await db.execute(_START_AGAIN, {

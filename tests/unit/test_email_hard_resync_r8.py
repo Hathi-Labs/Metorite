@@ -79,6 +79,7 @@ class _Box(_Mailbox):
 
     import_reads_all = False
     import_folders = frozenset({"inbox"})
+    import_mailboxes = None
 
     def __init__(self, mail: dict[str, Any], *, signs_in: bool | None = True,
                  fails_at: int | None = None, **kw: Any) -> None:
@@ -294,7 +295,7 @@ async def test_a_hard_resync_after_a_pause_loses_no_mail(
         _set(m, created_at=_ago(320))
         make = _mailbox_at(m, provider, gmail, _dates(*held, *pause))
         for n, d in enumerate(held):
-            _put(m, f"held-{n}", _dates(d)[0])
+            _put(m, str(n + 1) if provider == "imap" else f"held-{n}", _dates(d)[0])
         _set(m, last_synced_at=_ago(gap))
         await _hard(m, monkeypatch, make())
         gmail.stale_history = False  # the new cursor is fresh
@@ -508,12 +509,60 @@ async def test_imap_mail_of_a_folder_that_is_not_read_stays(
         server.refused = {"Sent"}
     try:
         _set(m, provider="imap")
-        for folder in ("inbox", "sent", "Projects", "trash"):
-            _put(m, f"old-{folder}", _ago(8), folder)
+        for pid, folder in (("901", "inbox"), ("Sent:902", "sent"),
+                            ("Projects:903", "Projects"), ("Trash:904", "trash")):
+            _put(m, pid, _ago(8), folder)
         await _hard(m, monkeypatch, _imap_box(server))
-        stay = {"old-Projects", "old-trash"} | (
-            {"old-sent"} if sent == "refused" else set())
+        stay = {"Projects:903", "Trash:904"} | (
+            {"Sent:902"} if sent == "refused" else set())
         assert set(_stored(m)) == stay
+    finally:
+        _drop(m)
+
+
+async def test_imap_mail_of_another_sent_folder_stays(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """The Sent folder of the server was another one before. The rows of both
+    say ``sent``, and only the id names the mailbox. The import reads the one
+    with the flag, so the mail of the other one stays. So does each row whose
+    id and folder do not name the same mailbox."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    server = DatedImap(_dates(5), **{"Sent": _dates(6), "Sent Items": _dates(8)})
+    server.flags["Sent"] = "\\Sent"
+    unsure = {"Sent Items:1": "sent", "sent:7": "sent", "77": "sent",
+              "Sent:78": "inbox", "Sent:x": "sent", "odd": "inbox",
+              "Sent:9:1": "sent"}
+    try:
+        _set(m, provider="imap")
+        _put(m, "1", _ago(5))
+        _put(m, "Sent:1", _ago(6), "sent")
+        for pid, folder in unsure.items():
+            _put(m, pid, _ago(8), folder)
+        await _hard(m, monkeypatch, _imap_box(server))
+        assert set(_stored(m)) == set(unsure)
+        await _loop(m, monkeypatch, lambda: _imap_box(server))
+        assert set(_stored(m)) == set(unsure) | {"1", "Sent:1"}
+    finally:
+        _drop(m)
+
+
+async def test_a_busy_sent_folder_deletes_nothing(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """The server says "not now" for Sent. The act must not go on with the
+    Inbox alone, because the import would end with no Sent mail."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    server = DatedImap(_dates(5), Sent=_dates(6))
+    server.flags["Sent"] = "\\Sent"
+    server.refused, server.refusal = {"Sent"}, b"[INUSE] Mailbox is busy"
+    try:
+        _set(m, provider="imap")
+        _put(m, "1", _ago(5))
+        _put(m, "Sent:1", _ago(6), "sent")
+        before = _row(m)
+        assert await _refused(m, monkeypatch, _imap_box(server)) == hard_resync.NO_ANSWER
+        assert set(_stored(m)) == {"1", "Sent:1"} and _row(m) == before
     finally:
         _drop(m)
 

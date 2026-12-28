@@ -1064,8 +1064,10 @@ class IMAPProvider(BaseEmailProvider):
         size = max(size, 1)
 
         self.import_folders = frozenset()
+        self.import_mailboxes = {}
         pending = await self._in_imap(_plan_import, floor, top)
         self.import_folders = frozenset(p.canon.lower() for p in pending)
+        self.import_mailboxes = {p.canon.lower(): p.mailbox for p in pending}
         if on_estimate is not None:
             await on_estimate(len(pending))
 
