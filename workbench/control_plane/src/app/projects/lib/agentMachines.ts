@@ -95,10 +95,13 @@ export interface MachineAccount {
 /**
  * CLI-3a (task 6676, `metorite_forge.md` §20.5): one coding CLI of a machine.
  * `agent` is the key of the Foreman adapter. `null`: no version reported.
+ * `needs_update` (CLI-4a, §20.8): the CLI refused to start because it is too
+ * old. The version that it needs, or "unknown". No key: no such refusal.
  */
 export interface MachineCli {
   agent: string;
   version: string | null;
+  needs_update?: string;
 }
 
 /**
@@ -270,6 +273,9 @@ const CLI_LABELS: ReadonlyMap<string, string> = new Map([
   ["opencode", "OpenCode"],
 ]);
 
+/** The shape of `needs_update`. It is the pattern of the server (`CLI_NEEDS_UPDATE_PATTERN`). */
+const NEEDS_UPDATE = /^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$/;
+
 /** The CLIs of one row: each item with a key, one time for each key. No list reads `null`. */
 function parseClis(raw: unknown): MachineCli[] | null {
   if (!Array.isArray(raw)) return null;
@@ -279,7 +285,12 @@ function parseClis(raw: unknown): MachineCli[] | null {
     const r = item as Record<string, unknown>;
     const agent = str(r.agent);
     if (agent === null || out.some((c) => c.agent === agent)) continue;
-    out.push({ agent, version: str(r.version) });
+    const needs = str(r.needs_update);
+    out.push({
+      agent,
+      version: str(r.version),
+      ...(needs !== null && NEEDS_UPDATE.test(needs) ? { needs_update: needs } : {}),
+    });
   }
   return out;
 }
@@ -355,10 +366,17 @@ export const MACHINES_READ_FAILED = "The machines could not be read. Try again i
 export const MACHINE_NOT_REPORTED = "Not reported";
 export const MACHINE_CLIS_TITLE = "Coding CLIs";
 
-/** "Claude Code 2.1.357". An unknown key shows as it is. No claim that a version is the newest. */
+/**
+ * "Claude Code 2.1.357". An unknown key shows as it is. No claim that a version is the newest.
+ * CLI-4a adds "Needs an update", because the CLI itself refused to start (§20.8).
+ */
 export function cliWords(cli: MachineCli): string {
   const name = CLI_LABELS.get(cli.agent) ?? cli.agent;
-  return cli.version === null ? `${name}, version not reported` : `${name} ${cli.version}`;
+  const line = cli.version === null ? `${name}, version not reported` : `${name} ${cli.version}`;
+  if (cli.needs_update === undefined) return line;
+  return cli.needs_update === "unknown"
+    ? `${line}. Needs an update.`
+    : `${line}. Needs an update: ${cli.needs_update} or newer.`;
 }
 
 /** "Machines (3)": the words of the button. Without a count, a failed read says only "Machines". */
