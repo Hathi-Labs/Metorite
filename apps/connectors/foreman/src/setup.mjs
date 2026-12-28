@@ -15,17 +15,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readHidden, readLine } from './connect.mjs';
+import { readHidden, readLine, Stopped } from './connect.mjs';
 import { APP_URL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
-import { boundFolders } from './bindings.mjs';
 import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
 import { appStatus, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { LINGER, serviceHome, serviceStatus, uninstallService } from './service.mjs';
-import { bindings, commandFolders, copies, homeDir, testOn } from './store.mjs';
+import { allowedFolders, bindings, commandFolders, copies, homeDir, testOn } from './store.mjs';
 import { adminCheck } from './tree.mjs';
+import { isOff } from './watch.mjs';
 
 const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: foreman uninstall';
 
@@ -149,7 +149,7 @@ function typedFolder(c, text) {
 /** The short name that Metorite shows: the one that the folder has, or a free one from the name of the folder. @param {string} folder */
 function freeLabel(folder) {
   const has = bindings().find((b) => b.folder === realOr(folder));
-  if (has) return has.label; // an order that waits names it
+  if (has && has.organizationId === savedOrganization()) return has.label; // an order that waits names it
   const used = new Set(bindings().map((b) => b.label));
   const base = path.basename(folder).trim().slice(0, WIRE.FOLDER_LABEL_MAX - 4).trim();
   const name = LABEL_OK(base) ? base : 'project';
@@ -190,7 +190,9 @@ async function offerLinger(c) {
   if (!loginctl) return void c.say(LINGER);
   const now = run(['show-user', String(c.uid), '--property=Linger']);
   if (now && now.status === 0 && /^Linger=yes$/m.test(String(now.stdout))) return;
-  const answer = await c.line('When you log out, Linux ends the agents. Keep them running after you log out? Press Enter for yes, or type n for no: ');
+  // The service is there now, so Ctrl+C at this last question is a no.
+  const answer = await c.line('When you log out, Linux ends the agents. Keep them running after you log out? Press Enter for yes, or type n for no: ')
+    .catch((e) => { if (e instanceof Stopped) return null; throw e; });
   if (answer === null || !(yes(answer) || !answer.trim())) return void c.say(LINGER);
   const r = run(['--no-ask-password', 'enable-linger', String(c.uid)]);
   if (r && !r.error && r.status === 0) return void c.say('Agents now keep running after you log out.');
@@ -243,9 +245,11 @@ export async function install({ from, ...o }) {
   foreman(['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
   await offerLinger(c);
   const org = savedOrganization();
-  const bound = org !== null && boundFolders(org).some((f) => projectId === null || f.projectId === projectId);
+  const allowed = allowedFolders();
+  // An older sign-in names no organization. Then each folder counts, as in `foreman watch --status`.
+  const bound = bindings().some((b) => allowed.includes(b.folder) && (org === null || b.organizationId === org) && (projectId === null || b.projectId === projectId));
   c.say(bound ? `
-Metorite Foreman is installed, and agents can start on this machine. In Metorite, open a task and press "Ask an agent".
+Metorite Foreman is installed${isOff() ? `, and it starts no agent, because watching is off. To turn it on, run: ${type} watch --on` : ', and agents can start on this machine. In Metorite, open a task and press "Ask an agent".'}
 To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"
 To remove Foreman later, run: ${type} uninstall` : `
 Metorite Foreman is installed. One step is left: choose a folder where agents may work. Run:

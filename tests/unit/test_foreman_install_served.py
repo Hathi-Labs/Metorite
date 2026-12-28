@@ -405,6 +405,7 @@ def test_root_gets_nothing(box: _Machine) -> None:
     box.fake("id", "#!/bin/bash\necho 0\n")
     rc, out = box.run()
     assert rc == 1 and "useradd" not in out, "a system with no useradd gets no step that fails"
+    assert "Nothing was installed. Run it as an ordinary user." in out, "and it still says what to do"
     for tool in ("useradd", "loginctl"):
         box.fake(tool, "#!/bin/bash\nexit 1\n")
     for answer in ("echo 0", "exit 1"):  # no answer is no proof of an ordinary user

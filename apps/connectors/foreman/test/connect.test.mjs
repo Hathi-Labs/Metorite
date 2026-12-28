@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { filesWith, forge, MACHINE, ME, newToken } from './forge-helpers.mjs';
 import { FOREMAN, WIN } from './helpers.mjs';
-import { connect, connectCode, readCode, readHidden, readLine } from '../src/connect.mjs';
+import { connect, connectCode, readCode, readHidden, readLine, Stopped } from '../src/connect.mjs';
 import { connectionFile, connectionInfo, forgetConnection, hasRunner, loadRunner, loadToken, mcpConfig, metoriteUrl, redact, runnerFile, saveConnection, savePair, saveRunner } from '../src/connection.mjs';
 
 const HEADERS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'headers.mjs');
@@ -127,8 +127,10 @@ world('a setup code that is wrong in any part changes nothing: both tokens or no
   await no(`${f.token}.${runner}.`, /not a complete setup code/);
   await no(`${f.token}.${runner.slice(0, -4)}`, /not a complete setup code/);
   assert.equal(f.calls().length, calls, 'a wrong shape makes no call');
-  await no(`${other}.${runner}.${PROJECT}`, /did not accept/);
-  await no(`${f.token}.${other}.${PROJECT}`, /did not accept/);
+  // A dead half never names `foreman connect`: that command takes no code, and with --runner it makes a mixed pair.
+  const anew = /^Metorite did not accept what you pasted\. In Metorite, set up this machine again and copy the new code\. Foreman saved nothing\.$/;
+  await no(`${other}.${runner}.${PROJECT}`, anew);
+  await no(`${f.token}.${other}.${PROJECT}`, anew);
   await no(`${runner}.${f.token}.${PROJECT}`, /./); // the wrong order
   f.set({ who: { scopes: ['projects:read'] } });
   await no(`${f.token}.${runner}.${PROJECT}`, /may not read and change tasks/);
@@ -148,6 +150,16 @@ test('a write that fails or stops leaves no half pair that can start an agent', 
       try { assert.throws(() => savePair(pair), /full/); } finally { fs.renameSync = real; }
       assert.deepEqual([connectionInfo(), hasRunner()], [null, false]);
       assert.ok(at.every(([, signedIn]) => !signedIn), 'the sign-in is the last write, so a stop before it is "not connected"');
+    }
+    for (const bad of files) { // the delete of one old file fails: the old sign-in never stays alone
+      old();
+      const [unlink, rm] = [fs.unlinkSync, fs.rmSync];
+      const stop = (real) => (file, ...more) => { if (file === bad) throw new Error('held'); return real(file, ...more); };
+      Object.assign(fs, { unlinkSync: stop(unlink), rmSync: stop(rm) });
+      try { assert.throws(() => savePair(pair), /held/); } finally { Object.assign(fs, { unlinkSync: unlink, rmSync: rm }); }
+      const whole = bad === connectionFile();
+      assert.deepEqual([connectionInfo() !== null, hasRunner()], [whole, true], 'the whole old pair, or no sign-in');
+      forgetConnection();
     }
     old();
     const was = files.map((x) => fs.readFileSync(x, 'utf8'));
@@ -178,6 +190,18 @@ test('an Enter from before a visible question does not answer it', async () => {
   assert.ok(seen.join().indexOf('raw false') < seen.join().indexOf('Which? '), 'the question shows after the drop');
   input.write('~/app\r');
   assert.equal(await asked, '~/app');
+});
+
+test('Ctrl+C stops at a visible question, also just before it shows', async () => {
+  const tty = (key) => { let raws = 0; const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: (on) => { input.raw = on; raws += 1; if (raws === 1 && key) input.write(key); } }); return input; };
+  const early = tty('\u0003');
+  await assert.rejects(readLine('Which? ', early, new PassThrough()), Stopped);
+  assert.equal(early.raw, false, 'the terminal is normal again');
+  const late = tty('');
+  const asked = readLine('Which? ', late, new PassThrough());
+  setTimeout(() => late.write('\u0003'), 300);
+  await assert.rejects(asked, Stopped);
+  assert.equal(late.raw, false);
 });
 
 world('the code prompt takes the two tokens of an older dialog too', async (f) => {

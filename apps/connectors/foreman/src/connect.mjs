@@ -81,6 +81,11 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
   });
 }
 
+/** A person pressed Ctrl+C at a visible question of the installer. */
+export class Stopped extends Error {
+  constructor() { super('You stopped the installation before its end. To finish it, run the install command again.'); }
+}
+
 /**
  * Drop the keys that a person pressed before a visible question, such as a second Enter after the hidden prompt.
  * Else that Enter answers a question that the person did not see yet. True when one of them was Ctrl+C.
@@ -100,15 +105,15 @@ async function dropTyped(input) {
 }
 
 /**
- * Read one line that a person sees, or null when the terminal closes or the person stops it. Never for a token.
+ * Read one line that a person sees, or null when the terminal closes. Ctrl+C throws `Stopped`. Never for a token.
  * @param {string} prompt @param {any} [input] @param {any} [output] @returns {Promise<string|null>}
  */
 export async function readLine(prompt, input = process.stdin, output = process.stderr) {
-  if (input.isTTY && await dropTyped(input)) return null;
-  return new Promise((resolve) => {
+  if (input.isTTY && await dropTyped(input)) throw new Stopped();
+  return new Promise((resolve, reject) => {
     const rl = readline.createInterface({ input, output, terminal: Boolean(input.isTTY) });
     rl.once('close', () => resolve(null));
-    rl.once('SIGINT', () => { output.write('\n'); rl.close(); });
+    rl.once('SIGINT', () => { output.write('\n'); reject(new Stopped()); rl.close(); });
     rl.question(prompt, (text) => { resolve(text); rl.close(); });
   });
 }
@@ -188,6 +193,14 @@ async function checkRunner(token) {
   if (!runner) throw new Error('This token can do more than the sync, so it is not a runner token. Make a new box token with Machine reporter on. Foreman saved nothing.');
 }
 
+/** A refused half of a code. The usual sentence names `foreman connect`, and that takes no code and can make a mixed pair. @param {unknown} e @returns {never} */
+function newCode(e) {
+  if (e instanceof MetoriteError && ['signin', 'revoked', 'refused'].includes(e.kind)) {
+    throw new Error('Metorite did not accept what you pasted. In Metorite, set up this machine again and copy the new code. Foreman saved nothing.');
+  }
+  throw e;
+}
+
 /**
  * `foreman connect --code` (FORGE-8f): both tokens and the project from ONE paste. It saves both tokens or none.
  *
@@ -200,9 +213,9 @@ export async function connectCode({ readSecret = readHidden } = {}) {
   const alone = TOKEN_RE.test(text);
   const code = alone ? { agent: text, runner: '', projectId: null } : readCode(text);
   if (!code) throw new Error('That is not a complete setup code. In Metorite, press Copy beside the code, then run this command again. Foreman saved nothing.');
-  const who = await checkAgent(code.agent);
+  const who = await checkAgent(code.agent).catch(newCode);
   const runner = alone ? await askRunner(readSecret) : code.runner;
-  await checkRunner(runner);
+  await checkRunner(runner).catch(newCode);
   savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId });
   return { email: who.email, machine: who.machine, projectId: code.projectId };
 }

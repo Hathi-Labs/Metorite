@@ -131,8 +131,11 @@ export function savePair({ token, runner, email, machine, organizationId }) {
   const savedAt = new Date().toISOString();
   const second = { version: 1, kind: 'runner', savedAt, ...sealed(runner, BAD_RUNNER) };
   const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), savedAt, ...sealed(token, BAD_STORE) };
-  forgetConnection(); // the old two go first, so an old token never stands beside a new one
+  // The old two go first, so an old token never stands beside a new one. The sign-in goes before the runner token:
+  // a sign-in alone can start an agent in the old way. When it does not go, the old pair stays whole.
+  fs.rmSync(connectionFile(), { force: true });
   try {
+    forgetRunner();
     writeJson(runnerFile(), second);
     writeJson(connectionFile(), first);
   } catch (e) { forgetConnection(); throw e; }
@@ -213,7 +216,7 @@ function openToken(file, timeoutMs, kind, none, bad) {
 export function forgetConnection() {
   let had = false;
   let failed = null;
-  for (const file of [runnerFile(), connectionFile()]) {
+  for (const file of [connectionFile(), runnerFile()]) { // the sign-in first: alone, it can start an agent in the old way
     try { fs.unlinkSync(file); had = true; } catch (e) { if (e.code !== 'ENOENT') failed = e; }
   }
   if (failed) throw failed;

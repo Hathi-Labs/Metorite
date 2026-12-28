@@ -128,8 +128,9 @@ describe("the steps (D8 to D11)", () => {
     const setup = readFileSync(join(foreman, "setup.mjs"), "utf8");
     // FORGE-8f-1: one prompt takes the setup code, or the first of these two tokens. Then the second prompt comes.
     expect(setup).toContain("foreman(['connect', '--code'], first)");
-    expect(prompts.indexOf("await connect({ readSecret: async () => text })")).toBeGreaterThan(0);
-    expect(prompts.indexOf("await connect({ readSecret: async () => text })")).toBeLessThan(prompts.indexOf("await connectRunner({ readSecret })"));
+    const agent = prompts.indexOf("await checkAgent(code.agent)");
+    expect(agent).toBeGreaterThan(0);
+    expect(prompts.indexOf("alone ? await askRunner(readSecret) : code.runner")).toBeGreaterThan(agent);
     expect(setup).toContain("type n and press Enter to give a new setup code");
     expect(words(steps())).toContain("When it asks for the setup code, paste this token.");
     expect(words(steps())).toContain("type n and press Enter");

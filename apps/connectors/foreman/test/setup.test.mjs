@@ -9,12 +9,15 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { FOREMAN, WIN } from './helpers.mjs';
+import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { plan } from '../src/screen/desktop.mjs';
 import { installService, serviceHome, UNIT, LABEL } from '../src/service.mjs';
 import { install, uninstall, uninstallCommand } from '../src/setup.mjs';
 import { LINGER } from '../src/service.mjs';
 import { allowFolder, allowedFolders, bindings, commandFolders, saveBindings, saveCopy } from '../src/store.mjs';
+
+import { isOff } from '../src/watch.mjs';
 
 process.env.FOREMAN_TEST = '1';
 const FIRST = `mbt_${'A'.repeat(43)}`;
@@ -45,7 +48,7 @@ async function world(platform, body) {
     platform, home, uid: 501, node: '/opt/n ode/node', env: { PATH: bin, GH_TOKEN: STRAY, SystemRoot: 'C:\\Windows', USERNAME: 'me' },
     find: (n) => (n === m.missing ? null : n === 'foreman' ? m.found : path.join(bin, n)),
     ask: async (q) => { m.asked.push(q); return m.answer; },
-    line: async (q) => { m.shown.push(q); return m.lines.length ? m.lines.shift() : ''; },
+    line: async (q) => { m.shown.push(q); const t = m.lines.length ? m.lines.shift() : ''; if (t instanceof Error) throw t; return t; },
     cwd: root,
     say: (t) => m.said.push(t),
     stopScreen: async () => { m.sys.push('screen'); return false; },
@@ -326,6 +329,41 @@ test('F2 a folder that is refused comes back as a question, three times at most'
   assert.deepEqual(allows(m), []);
 }));
 
+test('F2 Ctrl+C at a question stops the install before the service', { skip }, () => world('linux', async ({ root, m, o }) => {
+  const from = program(root);
+  for (const at of [[new Stopped()], [root, new Stopped()]]) {
+    m.kids.length = 0; m.answer = 'n'; m.lines = at;
+    await assert.rejects(install({ ...o, from }), /^Error: You stopped the installation before its end\. To finish it, run the install command again\.$/);
+    assert.ok(!lines(m).some((l) => l.startsWith('allow') || l === 'service install'));
+  }
+}));
+
+test('F2 the last text is true for another organization, an older sign-in and a watch that is off', { skip }, () => world('linux', async ({ root, state, m, o }) => {
+  const from = program(root);
+  const [work, twin] = ['work', 'twin'].map((n) => { const d = path.join(root, n); fs.mkdirSync(d); return allowFolder(d); });
+  const other = ORG_ID.replace('9999', '8888');
+  // The label of another organization can be a label of this one too, so it is not kept.
+  saveBindings([{ folder: work, projectId: PROJECT, label: 'app', organizationId: other }, { folder: twin, projectId: PROJECT, label: 'app', organizationId: ORG_ID }]);
+  m.lines = [work, ''];
+  await install({ ...o, from });
+  assert.equal(allows(m)[0].at(-1), 'work');
+  // A binding of another organization alone is not ready.
+  saveBindings([{ folder: work, projectId: PROJECT, label: 'app', organizationId: other }]);
+  m.answer = '';
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /One step is left/);
+  // An older sign-in names no organization.
+  saveConnection({ token: FIRST, email: 'a@example.com', machine: 'box' });
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /agents can start on this machine/);
+  fs.mkdirSync(path.join(state, 'watch'), { recursive: true });
+  fs.writeFileSync(path.join(state, 'watch', 'off'), '');
+  assert.ok(isOff());
+  await install({ ...o, from });
+  assert.match(m.said.at(-1), /starts no agent, because watching is off\. To turn it on, run: .*foreman.* watch --on\n/);
+  assert.doesNotMatch(m.said.at(-1), /agents can start/);
+}));
+
 test('F2 a code at the folder question goes into no argument and no output', { skip }, () => world('linux', async ({ root, m, o }) => {
   m.lines = [`${STRAY}.${RUNNER}.${PROJECT}`, 'y'];
   await install({ ...o, from: program(root) });
@@ -351,7 +389,7 @@ test('F3 on Linux the installer offers to keep agents after a logout, for this p
   assert.equal((await go('')).on, true);
   assert.match(m.shown[0], /^When you log out, Linux ends the agents\./);
   assert.match((await go('y')).said, /Agents now keep running after you log out\./);
-  for (const no of ['n', 'x', null]) { const r = await go(no); assert.equal(r.on, false); assert.ok(r.said.includes(LINGER)); }
+  for (const no of ['n', 'x', null, new Stopped()]) { const r = await go(no); assert.equal(r.on, false); assert.ok(r.said.includes(LINGER)); }
   assert.match((await go('', { lingerOk: false })).said, /Ask an administrator to run: loginctl enable-linger ana$/m);
   await go('', { linger: 'yes' });
   assert.deepEqual(m.shown, [], 'it is on already');
