@@ -7503,6 +7503,10 @@ D278 (2026-12-28, Ishaan, in chat, recorded on task 7027). Owning spec: **`specs
 
 **Who decided, and for what.** Ishaan decided it for the Aroh console on 2026-12-28. The amendment of D70 and D71 for the Metorite console waits for Vijay's word on task 7027. Until Vijay answers, no slice changes how a person signs in to the Metorite console.
 
+**The state of the question on 2026-12-28, 23:05 IST.** Ishaan answered the first copy of the question: "Yes: D278 amends D70 and D71 for both consoles" (answer 5c963222). That decides it for the Aroh console. The question is open again for Vijay, for the Metorite console (question a8ec8c06). Vijay did not answer yet.
+
+**The mail key.** Ishaan said on task 7031 that no new mail key is made (answer 3453b81c). The Console sends through the Resend account that the box uses already. `specs/operator_passkey_signin.md` §18.4 holds his words, and what they do not give.
+
 Ishaan's words:
 
 ```text

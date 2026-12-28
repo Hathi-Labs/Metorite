@@ -5,7 +5,8 @@
 **Status: PLAN, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Task **7027** (OPC-PK-0), epic 2253. No slice is on `main`.
 
-**OPC-PK-1a is in build on branch `opc-pk-1a-7028`.** This spec merges before it.
+**OPC-PK-1a passed its verify on branch `opc-pk-1a-7028`, draft pull request 5305.**
+OPC-PK-1b is in build on branch `opc-pk-1b-7028`. This spec merges before both.
 The board holds the state of each slice, so read the task and not this line.
 
 **Decided by Ishaan for Aroh on 2026-12-28 (D278).** The amendment of D70 and
@@ -490,7 +491,7 @@ it. The default is off.
 | `OPERATOR_CODE_SECRET` | The secret key of the code hash, 32 characters or more | It is not set, or it is too short |
 | `OPERATOR_MAIL_TRANSPORT` | `resend` or `smtp` | It is not set, or it is another word |
 | `OPERATOR_MAIL_FROM` | One sender address | It is not set, or it is not one address |
-| `OPERATOR_MAIL_RESEND_KEY` | The key, for `resend` | The transport is `resend` and the key is not set |
+| `OPERATOR_MAIL_RESEND_KEY` | The key, for `resend`. It is the Resend key that the box has already (§5.4). No new key is made | The transport is `resend` and the key is not set |
 | `OPERATOR_MAIL_SMTP_HOST`, `OPERATOR_MAIL_SMTP_PORT` | The relay, for `smtp` | The transport is `smtp` and one of them is not set |
 | `OPERATOR_ALLOW_EMAIL_OTP` | Not set | It is on. Two code systems on one box is an error |
 | `OPERATOR_BOOTSTRAP_EMAIL` | The first admin | Never. With no value, nobody starts an empty list |
@@ -534,7 +535,8 @@ Ishaan's answer to question P-10.
 - **Aroh.** Each value is one `AROH_OPERATOR_*` setting of the deploy config. `operator_setting` in `deploy/gcp/render_env.sh` renders it into both env templates. The two secrets come from the secret store, with the prefix of the stack.
 - **The lock-out check of `render_env.sh`.** Today it needs the Google parts. OPC-PK-2c changes it: with passkey sign-in on, it needs each part of §5.1 and the fallback.
 - **Two more checks, in `deploy/gcp/infra.sh`.** Near lines 259 to 266, it refuses a first admin outside the staff domains. Near lines 267 to 280, it refuses the named sign-in with no Google parts. OPC-PK-2c changes both for a config with passkey sign-in on. Check the line numbers again at dispatch.
-- **The store secrets.** The secret list of `infra.sh` names `operator-google-id` and `operator-google-secret`. OPC-PK-2c adds the code secret and the mail key to that list. OPC-PK-3a removes the 2 Google names.
+- **The store secrets.** The secret list of `infra.sh` names `operator-google-id` and `operator-google-secret`. OPC-PK-2c adds the code secret to that list. OPC-PK-3a removes the 2 Google names.
+- **The mail key is the Resend key of the box (Ishaan, answer 3453b81c, §18.4).** The secret `resend-api-key` is in the list of `infra.sh` already, and it feeds the customer app. OPC-PK-2c renders the same secret into the env of the Console, as `OPERATOR_MAIL_RESEND_KEY`. It makes no new secret.
 - **Metorite.** `deploy/hostinger/customer_console.env.example` and `operator_console.env.example` name each value.
 - **The client address.** OPC-PK-2d adds `header_up X-Real-IP {remote_host}` to the operator site of both Caddy files (§8.3). It is an owner gate (§16).
 - **The local stack.** OPC-PK-2b gives `scripts/dev_up.sh` each value of §5 for `localhost`, and a local mail sink (§14).
@@ -856,7 +858,7 @@ A rule is advisory until its slice merges.
 
 | File | Short name | Slice |
 |---|---|---|
-| `tests/unit/test_otp_rules_seam.py` | SEAM | OPC-PK-1a |
+| `tests/unit/test_otp_rules_seam.py` | SEAM | OPC-PK-1a. OPC-PK-1b owes the 2 cases of T25 |
 | `tests/unit/test_operator_mail.py` | MAIL | OPC-PK-1a |
 | `tests/unit/test_operator_code_signin_r8.py` | CODE | OPC-PK-1b |
 | `tests/unit/test_operator_passkey_settings.py` | SET | OPC-PK-1b |
@@ -893,7 +895,7 @@ CODE and PK run on a real Postgres (R8). Show each test red first.
 | T22 | A stolen session adds a passkey | The fresh session rule | PK `test_an_old_session_adds_no_passkey`, `test_an_old_session_removes_no_passkey` |
 | T23 | A secret in a log or a record | The rule of §7 | PK `test_no_record_and_no_log_line_holds_a_code_a_challenge_or_a_token` |
 | T24 | A wrong setting opens the door, or closes it with no message | 503, and the name of the setting | SET `test_an_unknown_value_answers_503`, `test_each_missing_part_answers_503_and_names_it`, `test_no_503_body_holds_a_value` |
-| T25 | The numbers of the two planes differ | One seam | SEAM `test_both_planes_read_one_set_of_numbers`, `test_the_console_defines_no_number_of_its_own` |
+| T25 | The numbers of the two planes differ | One seam | SEAM `test_both_planes_read_one_set_of_numbers`, `test_the_console_defines_no_number_of_its_own`. OPC-PK-1b owes both, because `CC/operator_code.py` does not exist before it |
 | T26 | The Console reads the tenant database | No import of `acb_auth` | SEAM `test_the_console_does_not_import_acb_auth`. It reads the syntax tree |
 | T27 | Hand-written cryptography | The library does each check | PK `test_the_passkey_module_calls_the_library`. It reads the imports of `CC/operator_passkey.py` |
 | T28 | A private key or a secret in the passkey table | A fixed column list | PK `test_the_passkey_table_holds_public_data_only` |
@@ -1230,7 +1232,7 @@ parts. So the plan has 10 slices.
 | **OPC-PK-2d** | Not made | `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_caddy_auth_gate.py`, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Vijay's `CADDY-AUTH-APPROVED` line. The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
 | **OPC-PK-3a** | 7030 | Remove the direct Google token source of AROH-5: its button, the 2 routes, the module, the settings. The Supabase path stays | `OC/app/api/operator/google/`, `OC/lib/googleSignin.ts`, `OC/app/login/page.tsx`, `CC/operator_google.py`, `CC/operator_signin.py`, the 4 deploy files, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh` | None | None | PATHS, `tests/unit/test_operator_signin.py` | HIGH (identity, the deploy path) | The check of §13.4: Vijay confirms that the live token source of the Metorite console is not `google`. The flip on Aroh production, and Ishaan's yes |
 | **OPC-PK-3b** | Not made | Remove the Supabase path of the operator console: the provider button, the mail form of D71.3, `OPERATOR_SUPABASE_*`, `OPERATOR_SIGNIN_PROVIDER`, `OPERATOR_ALLOW_EMAIL_OTP`, `OPERATOR_DIRECTORY_SIGNIN` | `OC/lib/otp.ts`, `OC/app/login/EmailCodeForm.tsx`, `OC/app/login/callback/`, `CC/operator_signin.py`, `CC/operators.py` | None | None | PATHS | HIGH | The check of §13.4: the setting is on at each box. Vijay's word on task 7027 |
-| **OPC-PK-4** | 7031 | The docs, a fixed host and a real certificate for the test stack, and the walk there | `docs/operator_break_glass.md`, `workbench/operator_console/README.md`, `apps/AGENTS.md`, this file's status, `operator_identity_and_access.md` | None | The flip on the test stack only | The walk of §15.1 | STANDARD for the docs. The flip and the host are owner gates | OPC-PK-2c and OPC-PK-2d |
+| **OPC-PK-4** | 7031 | The docs, a fixed host and a real certificate for the test stack, and the walk there. The mail of the walk uses the Resend key that the box has already: no new key, and no copy of the production key with no clear word of Ishaan (§18.4) | `docs/operator_break_glass.md`, `workbench/operator_console/README.md`, `apps/AGENTS.md`, this file's status, `operator_identity_and_access.md` | None | The flip on the test stack only | The walk of §15.1 | STANDARD for the docs. The flip and the host are owner gates | OPC-PK-2c and OPC-PK-2d |
 
 **The gate label of each slice.** The label says who can build and merge it.
 
@@ -1284,6 +1286,7 @@ More, from the second audit:
 98. `uv run mypy` gives 0 errors on the 2 new modules.
 99. The mypy error count does not rise over `main` for these files: `email_otp.py`, `gateway/routes/email_otp.py`, and the 3 live test files.
 100. Each name that moved to the seam has an explicit re-export in `email_otp.py`.
+109. OPC-PK-1a owes no case of T25. Those 2 cases need `CC/operator_code.py`, so line 108 of OPC-PK-1b holds them.
 101. `MailConfig` refuses white space at an end of a key, a user or a password. It refuses an encoded word, and a field of a wrong type.
 102. `send_text_mail` raises only `MailRefused`, `MailSendFailed` or `MailNotConfigured`.
 103. The failure log line holds the transport and a safe reason in its message text.
@@ -1326,6 +1329,7 @@ More, from the second audit:
 105. The config builder converts each env value. The port is a number before `MailConfig` gets it.
 106. The first test send proves that Resend accepts a quoted display name in `from`.
 107. The file of OPC-PK-1b is in the permitted importers of `operator_mail`, and the fence passes.
+108. SEAM has the 2 cases of T25, and both pass: `test_both_planes_read_one_set_of_numbers` and `test_the_console_defines_no_number_of_its_own`.
 
 **OPC-PK-2a-i**
 
@@ -1583,9 +1587,9 @@ person can change one before its slice builds.
 
 | # | The question | Who |
 |---|---|---|
-| P-1 | Do D70 and D71 change for the Metorite console too, as D278 says for Aroh? | Vijay, on task 7027 |
-| P-2 | Which sender address, and which mail account, sends the code on Aroh? The plan needs a Resend domain or a relay | Ishaan |
-| P-3 | Does the Aroh test stack have a mail key? The repo cannot say (§18.3) | Ishaan |
+| P-1 | Do D70 and D71 change for the Metorite console too, as D278 says for Aroh? | **Answered for Aroh** by Ishaan (answer 5c963222, 2026-12-28, 23:05 IST): "Yes: D278 amends D70 and D71 for both consoles". **Open for the Metorite console:** the question waits for Vijay (question a8ec8c06). Vijay did not answer yet |
+| P-2 | Which sender address, and which mail account, sends the code on Aroh? The plan needs a Resend domain or a relay | **Ishaan answered the mail account for Aroh** (answer 3453b81c, §18.4): the Resend account that the box uses already. **The sender address is open:** Ishaan |
+| P-3 | Does the Aroh test stack have a mail key? The repo cannot say (§18.3) | **Answered in part** (answer 3453b81c, §18.4): no new key. If the test stack has no key, the walk goes to production. That walk needs Ishaan's yes |
 | P-4 | Who are the 2 admins of Aroh, and which address is the first? Task 6967 names `vijay.v@dewin.in` and `ishaan.pilar@dewin.in`. They must be 2 different people with 2 devices | Ishaan |
 | P-5 | Is 72 hours the right window? The number is a constant of the code (C-25) | Ishaan |
 | P-6 | Does a person get a mail when somebody adds or resets a passkey of that person? | Ishaan |
@@ -1595,7 +1599,7 @@ person can change one before its slice builds.
 | P-10 | Can the Aroh test stack get a fixed host and `aroh-tls=acme`? WebAuthn does not run with a certificate warning | Ishaan |
 | P-11 | Who can run the rescue script on `aroh-prod-1`? The box gives no SSH today, so the passphrase is the only emergency way | Ishaan |
 | P-12 | What are the 4 live values of the Metorite console: the passkey setting, the token source, the mode and the identity flag? OPC-PK-3a needs "not `google`" | Vijay |
-| P-13 | Which fixed sender and which mail account send the code on Metorite? | Vijay |
+| P-13 | Which fixed sender and which mail account send the code on Metorite? | Vijay. Open. Ishaan's answer 3453b81c wants the same system on Metorite, and Vijay owns that box |
 | P-14 | Does Vijay approve the new hash of `deploy/hostinger/caddy/Caddyfile`? OPC-PK-2d adds one `header_up` line to the operator site. He writes the `CADDY-AUTH-APPROVED` line | Vijay |
 | P-15 | Which DNS mode has `operator.metorite.com`: direct, or a Cloudflare proxy? With a proxy, Caddy sees Cloudflare's address | Vijay |
 | P-16 | Which DNS mode has `operator.aroh.si`, and the host of the test stack? | Ishaan |
@@ -1611,3 +1615,45 @@ person can change one before its slice builds.
 
 **The repo cannot say if the secret has a value.** A secret store holds it,
 and this plan read no secret store.
+
+### 18.4 Ishaan's answers of 2026-12-28, 23:05 IST
+
+**The mail key (answer 3453b81c, on task 7031).** His words, as written:
+
+```text
+I don't think we need to create a separate recent code. RO already uses a
+recent code. Let's use the same system for RO's operator console and for
+metadata's operator console if it's using some same system. Use the same
+thing. Don't use a separate recent new key. I think this is okay, and if
+it's not able to proceed without it, let's skip the test key and direct go
+to production with the RO's actual recent authentication key that we are
+already using
+```
+
+**This is a reading of the coordinator, and not his words.** "recent" is
+Resend. "RO" is Aroh. "metadata" is Metorite.
+
+**What the reading decides.**
+
+1. No new mail key is made.
+2. The operator console sends through the Resend account that the box uses already.
+3. OPC-PK-2c renders the secret `resend-api-key` of the box into the env of the Console (§5.4).
+4. If the test stack cannot send, the walk can go to Aroh production with the key of that box.
+
+**What stays open.**
+
+- The sender address on Aroh (P-2).
+- The same question for the Metorite console (P-13). Vijay owns that box.
+
+**What his words do not give.** They name no commit, no release and no flip.
+
+- A walk on Aroh production needs Ishaan's yes on the exact commit.
+- The release of that commit needs his yes.
+- The flip of `OPERATOR_PASSKEY_SIGNIN` needs his yes.
+- Nobody copies the production key to the test stack with no clear word of Ishaan.
+
+**D70 and D71 (answer 5c963222, on the first copy of P-1).** Ishaan said:
+"Yes: D278 amends D70 and D71 for both consoles". That decides it for the
+Aroh console. For the Metorite console, the question is open again for Vijay
+(question a8ec8c06). Vijay did not answer yet, so no slice changes the sign-in
+of the Metorite console.
