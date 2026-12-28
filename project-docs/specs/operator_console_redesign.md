@@ -293,7 +293,7 @@ money rule.
 | **OPC-2, customers** (task 6963). Built 2026-12-28 on `opc/redesign`, not on `main` | The Customers table, the customer page, People, Public forms | `app/page.tsx`, `app/customers/`, `app/forms/` | HIGH |
 | **OPC-3, AI** (task 6964). Built 2026-12-28 on `opc/redesign`, not on `main` | The tier table and its drawer, the models by vendor, the credit price | `app/ai/`, and the old `tiers`, `pricing`, `models`, `providers` | HIGH |
 | **OPC-4, money and team** (task 6965). Built 2026-12-28 on `opc/redesign`, not on `main` | Money, Activity, Staff, sign-in | `app/money/`, `app/team/`, `app/login/` | HIGH |
-| **OPC-5, join** (task 6966) | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
+| **OPC-5, join** (task 6966). In check 2026-12-28. The old styles are gone | Delete the old styles. Walk each page on both brands, and each act of §5. Captures for Ishaan. One pull request to `main` | All | HIGH |
 
 **Order.** OPC-1 is first and alone. OPC-2, OPC-3 and OPC-4 then run at the same
 time, one agent and one worktree each. OPC-5 is last.

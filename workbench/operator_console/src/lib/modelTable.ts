@@ -2,6 +2,7 @@
 // under it (operator_console_redesign.md §4.1). `modelTable.test.ts` is the
 // fence, because this app has no React renderer in its suite.
 
+import { istTime } from "./activity";
 import type { AiCatalog, CatalogModel, FeedModel, ModelKind, ProviderAccount, Tier, VendorFeed, VendorHealth } from "./contract";
 import { driftFor, feedById } from "./feed";
 import { type SortKey, matchesQuery, retirementOf, sortModels, statusOf } from "./modelSearch";
@@ -31,21 +32,9 @@ export function jobText(kinds: ModelKind[]): string {
   return t ? t[0].toUpperCase() + t.slice(1) : "";
 }
 
-const IST = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Kolkata",
-  day: "numeric",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
 /** "27 Dec, 14:00", in India. The same on the server and in the browser. */
 export function istWhen(iso: string | null): string | null {
-  const at = iso ? new Date(iso) : null;
-  if (!at || Number.isNaN(at.getTime())) return null;
-  const p = Object.fromEntries(IST.formatToParts(at).map((x) => [x.type, x.value]));
-  return `${p.day} ${p.month}, ${p.hour}:${p.minute}`;
+  return !iso ? null : istTime(iso, new Date());
 }
 
 /** "9 Jan 2027". The date alone, from an ISO string. */
