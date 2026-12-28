@@ -188,8 +188,9 @@ class _Slow(_Call):
 
 @pytest.fixture
 def short(monkeypatch):
-    """The default time is 0.3 seconds."""
+    """The default time is 0.3 seconds, and a refusal reads on for 0.3 more."""
     monkeypatch.setattr(body_limit, "BASE_SECONDS", 0.3)
+    monkeypatch.setattr(body_limit, "DRAIN_SECONDS", 0.3)
 
 
 class TestTheTime:
@@ -201,7 +202,7 @@ class TestTheTime:
     def test_the_time_is_for_the_whole_body(self, short):
         """Each byte comes well inside the time, and that does not help."""
         assert _Slow.gap < body_limit.BASE_SECONDS / 3
-        assert _Slow("/x", 10_000).run(BodyLimit(_reads_all)).taken < 20
+        assert _Slow("/x", 200).run(BodyLimit(_reads_all)).read < 20
 
     def test_a_silent_caller_is_refused_too(self, short, monkeypatch):
         monkeypatch.setattr(_Slow, "gap", 30)
