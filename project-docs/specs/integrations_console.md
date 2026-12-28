@@ -2898,7 +2898,12 @@ needs a change of this table first.
 - A connection with `more_access` keeps its tools. Only the refused operation
   gets the line.
 - `connect.connect_href` builds the link, and `api_tools._connect_link` gives it.
-  In WhatsApp the link is a full address, because a path opens nothing there.
+  In WhatsApp the link is a full address of the brand with `org=`, because a
+  path opens nothing there. The page then opens in the account of that org.
+- A 401 of the API marks no row, so the console shows no sign-in for it. That
+  refusal keeps the text of before and gives no link.
+- The page shows the "Ask an admin" words with no check of
+  `API_CONNECTIONS_ORGS`, because that member cannot read the switch.
 - **Today a member without `integrations:manage` gets no line at all.** Each
   grant asks for that right (D-API-3), so the chat never names the connection
   to that member. The "ask an admin" words wait for a wider grant.

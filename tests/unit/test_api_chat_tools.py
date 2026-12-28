@@ -46,6 +46,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import re
 import structlog
 
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
@@ -592,6 +593,7 @@ async def test_flow5_a_missing_scope_keeps_the_tools_and_only_its_op_gets_the_li
     refused = str((await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
                                op="list_contacts")).result)
     assert api_tools.MORE_ACCESS_TEXT in refused and _LINK in refused
+    assert "an admin must connect" not in refused  # this member IS that admin
     assert world.wire.sent == []
     works = str((await _call(agent, api_tools.READ_TOOL, connection="zoho_books",
                              op="list_invoices")).result)
@@ -603,31 +605,42 @@ async def test_flow5_a_missing_scope_keeps_the_tools_and_only_its_op_gets_the_li
     assert "/integrations" not in refused
 
 
-async def test_flow5_a_sign_in_that_dies_in_the_run_gives_the_link(world, monkeypatch) -> None:
-    """The brief said that the connection works, and the API then answers 401."""
+async def test_flow5_only_a_refusal_that_the_console_shows_gives_the_link(world, monkeypatch) -> None:
+    """A 401 of the API marks no row, so the dialog would offer no sign-in."""
     from fastapi import HTTPException
 
     _reconnect_flag(monkeypatch)
     binding = api_tools.Binding(org=f.ORG_A, member=f.ADMIN, has=build_access(f.ADMIN_PERMS).has)
-    for detail in ({"code": "needs_reconnect"}, {"code": "upstream_error", "status": 401}):
-        fix = api_tools.sign_in_fix(HTTPException(409, detail), "zoho_books", binding)
+    for code in ("needs_reconnect", "operations_changed", "connection_incomplete"):
+        fix = api_tools.sign_in_fix(HTTPException(409, {"code": code}), "zoho_books", binding)
         assert _LINK in fix and api_tools.MORE_ACCESS_TEXT not in fix
     # No other failure gets the link, and no unknown name does.
-    assert api_tools.sign_in_fix(HTTPException(502, {"code": "upstream_error", "status": 500}),
-                                 "zoho_books", binding) == ""
+    for status in (401, 500):
+        dead = HTTPException(502, {"code": "upstream_error", "status": status})
+        assert api_tools.sign_in_fix(dead, "zoho_books", binding) == ""
     assert api_tools.sign_in_fix(HTTPException(409, {"code": "needs_reconnect"}),
                                  "x](https://evil.example)", binding) == ""
 
 
-async def test_flow5_whatsapp_gets_a_full_address(world, monkeypatch) -> None:
-    from acb_skills.whatsapp_ui import whatsapp_run
-    from gateway.routes.whatsapp_channel.views import APP_URL
+@pytest.mark.parametrize("host", ["app.metorite.com", "app.brand-two.example", ""])
+async def test_flow5_whatsapp_gets_a_full_address_of_this_org_and_brand(
+        world, monkeypatch, host) -> None:
+    """With or without the native WhatsApp UI, because the channel decides.
+    ``org=`` opens the page in the account of THIS org (WAC-10d)."""
+    from acb_common.assistant_profile import profile_channel
+    from acb_skills import whatsapp_ui
 
+    monkeypatch.setattr(whatsapp_ui, "link_host", lambda: host)
     _reconnect_flag(monkeypatch)
     _put(world, "token_refused")
-    with whatsapp_run(_AGENT, org=f.ORG_A):
+    with profile_channel("whatsapp", writes=False):
         await _attach()
-    assert f"{APP_URL}{_HREF}" in _brief() and "](" not in _brief()
+    brief = _brief()
+    assert "](" not in brief
+    if host:
+        assert f"https://{host}{_HREF}&org={f.ORG_A}" in brief
+    else:  # a brand with no web address yet
+        assert "/integrations" not in brief and "Zoho Books" in brief
 
 
 async def test_flow5_off_keeps_each_text(world, monkeypatch) -> None:
@@ -648,6 +661,14 @@ def test_flow5_only_an_api_with_a_console_sign_in_has_a_link() -> None:
     assert f.connect.connect_href("salesforce") == "/integrations?view=apis&connect=salesforce"
     for other in ("acme_erp", "", None, "zoho_books&x=1"):
         assert f.connect.connect_href(other) == ""
+    # The page opens the link for the same APIs: ``hasConsent`` of the console.
+    root = Path(__file__).resolve().parents[2]
+    acts = (root / "workbench/control_plane/src/app/integrations/lib/connectionActs.ts"
+            ).read_text(encoding="utf-8")
+    body = re.search(r"function hasConsent\([^)]*\): boolean \{\n(.*?)\n\}", acts, re.S)
+    names = re.findall(r"provider === (\w+)", body.group(1))
+    page = {re.search(rf'const {n} = "api:(\w+)"', acts).group(1) for n in names}
+    assert page == f.connect.CONSOLE_SIGN_IN
 
 
 # ── 10 and 11: the text and the brief ───────────────────────────────────────

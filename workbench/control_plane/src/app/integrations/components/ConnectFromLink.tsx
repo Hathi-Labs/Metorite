@@ -38,7 +38,8 @@ export default function ConnectFromLink({
   const pathname = usePathname();
   const search = useSearchParams();
   const ask = connectAsk(search);
-  const [shown, setShown] = useState<{ provider: string; step: "open" | "ask_admin" } | null>(null);
+  const view = search.get("view");
+  const [shown, setShown] = useState<{ provider: string; step: "open" | "ask_admin"; view: string | null } | null>(null);
   const [seen, setSeen] = useState<string | null>(null);
 
   // Read only for the link, and while its dialog is open.
@@ -52,7 +53,7 @@ export default function ConnectFromLink({
   const key = ask && step !== "wait" && step !== "failed" ? search.toString() : null;
   if (key !== null && key !== seen) {
     setSeen(key);
-    setShown(ask && (step === "open" || step === "ask_admin") ? { provider: ask, step } : null);
+    setShown(ask && (step === "open" || step === "ask_admin") ? { provider: ask, step, view } : null);
   } else if (ask === null && seen !== null) {
     // The same link works again after the address dropped it.
     setSeen(null);
@@ -70,6 +71,8 @@ export default function ConnectFromLink({
     );
   }
   if (shown?.step === "ask_admin") {
+    // The words belong to the view of the link. `agents` is where the page sends a member without the feature.
+    if (canManage || (view !== shown.view && view !== "agents")) return null;
     return (
       <p role="status" className="shrink-0 border-b border-border px-4 py-2 text-xs text-foreground" data-connect-ask="">
         {sourceName(shown.provider)}: {ASK_ADMIN_LINE}
@@ -77,6 +80,8 @@ export default function ConnectFromLink({
     );
   }
   if (shown?.step !== "open" || !canManage) return null;
+  // The dialog waits for the Zoho Books status, so its row never reads "Connect" first.
+  if (books.data === undefined && !books.error) return null;
   // Salesforce opens on its form only while it asks for a sign-in. A live one shows its state.
   const sf = salesforce.data;
   const live = sf ? connectionAct(sf, "Salesforce", sf.status !== null)?.kind === "manage" : false;

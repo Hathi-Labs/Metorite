@@ -273,6 +273,8 @@ def note_refusal(exc: Any = None) -> None:
 MANAGE = "integrations:manage"
 #: FLOW-5: the first sentence of a refusal of an op whose scope is missing.
 MORE_ACCESS_TEXT = "Only this operation needs new access. The other operations still work."
+#: FLOW-5: the start of the sentence that carries the link.
+_CAN_CONNECT = "This member can connect it. Give this link:"
 
 
 def _connect_link(binding: Binding, label: str, href: str) -> str:
@@ -281,35 +283,39 @@ def _connect_link(binding: Binding, label: str, href: str) -> str:
     "" while ``API_RECONNECT_ORGS`` does not hold the org, for a member
     without :data:`MANAGE` (the folded check, so a shared chat needs it of
     each member), and with no *href*. The chat draws a path of the app.
-    WhatsApp opens a full address only."""
+    WhatsApp opens a full address only, so a WhatsApp run gets the address of
+    this brand with ``org=`` (``whatsapp_ui.safe_link``). The page then opens
+    in the member's account of THIS org, and never connects another one."""
     from acb_common.api_connections_flag import api_reconnect_allowed
 
     if not href or not api_reconnect_allowed(binding.org) or not binding.has(MANAGE):
         return ""
-    from acb_skills.whatsapp_ui import current_run
+    from acb_common.assistant_profile import channel
 
-    if current_run() is not None:
-        from gateway.routes.whatsapp_channel.views import APP_URL
+    if channel() == "whatsapp":
+        from acb_skills.whatsapp_ui import link_host, safe_link
 
-        return f"{APP_URL}{href}"
+        return safe_link(f"https://{link_host()}{href}", org=binding.org) or ""
     return f"[Connect {label} again]({href})"
 
 
 def sign_in_fix(exc: Any, connection: object, binding: Binding) -> str:
     """The sentence of FLOW-5 for a refusal that a new sign-in repairs, or "".
     It goes in the ``fix`` of ``outside_failures.failure_text``, so the seam
-    keeps the text of the failure."""
+    keeps the text of the failure. A 401 of the API marks no row, so the
+    console still shows the connection as working. It gives no link."""
     from acb_common.api_connections_flag import api_reconnect_allowed
 
     failure = failure_of(exc)
-    if failure is None or failure.kind != "needs_sign_in" or not api_reconnect_allowed(binding.org):
+    if (failure is None or _parts(exc)[1] not in _RECONNECT
+            or not api_reconnect_allowed(binding.org)):
         return ""
     from gateway.connections.api import connect
 
     link = _connect_link(binding, connection_name(connection), connect.connect_href(connection))
     return " ".join(part for part in (
         MORE_ACCESS_TEXT if _parts(exc)[2].get("reason") == connect.REASON_MISSING_SCOPE else "",
-        f"This member can connect it. Give this link: {link}" if link else "") if part)
+        f"{_CAN_CONNECT} {link}" if link else "") if part)
 
 
 def _note_line(binding: Binding, found: Any) -> str:
@@ -352,7 +358,8 @@ def refusal_text(exc: Any, *, connection: object = "", sign_in: str = "") -> str
     if failure is not None:
         fix = (_FIX_ARGUMENTS if failure.kind == "refused" and failure.status in _FIXABLE
                else sign_in if failure.kind == "needs_sign_in" else "")
-        return failure_text(connection_name(connection), failure, fix=fix)
+        return failure_text(connection_name(connection), failure, fix=fix,
+                            member_can_fix=_CAN_CONNECT in fix)
     if code == "bad_summary":
         return _bad_summary_text(extra)
     return FAILED_TEXT
