@@ -1038,3 +1038,13 @@ class TestAMoveThatGmailRefuses:
         assert out.copied == []
         assert [(x.name, x.reason) for x in out.left_out] == [
             ("File as sent", rule_copy.LEFT_OUT_FOLDER_NOT_IN_TARGET)]
+
+
+def test_a_push_rule_never_goes_to_a_shared_mailbox() -> None:
+    """Task 6997: it could never ring there."""
+    rule = {"name": "Bank", "enabled": True, "actions": [{"type": "NOTIFY_ME", "label": "Push"}]}
+    reason = rule_copy._left_out_reason
+    assert reason(rule, set(), False) is None
+    assert reason(rule, set(), False, target_is_own=False) == rule_copy.LEFT_OUT_NOTIFY_NOT_OWN
+    wa = {**rule, "actions": [{"type": "NOTIFY_ME", "label": "normal"}]}
+    assert reason(wa, set(), False, target_is_own=False) is None
