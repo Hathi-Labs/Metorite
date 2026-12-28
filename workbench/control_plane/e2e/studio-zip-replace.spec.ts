@@ -202,7 +202,7 @@ test.describe("a zip replaces an app", () => {
   });
 
   test("with no change of the data there is no backup, and the draft opens", async ({ page }) => {
-    const w = await install(page, { changes: { ...CHANGES, data: { added: [], shape: [], refused: [] } } });
+    const w = await install(page, { changes: { ...CHANGES, data: { ...CHANGES.data, added: [], shape: [] } } });
     await chooseApp(page);
     await expect(panel(page).locator("[data-replace-data]")).toHaveCount(0);
     await press(page).click();
