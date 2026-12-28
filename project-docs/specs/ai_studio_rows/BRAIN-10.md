@@ -97,10 +97,13 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 
 - **Two steps.** Migration 867 adds `studio_record_vectors.bits`, which Postgres computes from the vector. The read ranks each vector of one object by its bits. Then it takes the exact distance of the nearest 100 rows only (`NEAREST_ROWS`), and it compares their md5 with the text of now.
 - **Why the bits.** Production took 0.81 s to read 5,000 vectors of mail, and an organization can hold 50,000 here. On a test database, 50,000 vectors of one object took 444 ms with the exact distance alone and 29 ms with the bits. The bits read 2,500 pages, and the vectors 320,000.
+- **The time of the real read**, with a warm cache and 25,000 vectors of one object: 28 ms for an owner, and 70 ms for a member with a row rule on half of the records. Nobody measured it on a cold cache.
 - **The rights.** The row rule and the stored level are inside the ranking. So closed records take no place of an open one. The viewer has the surface `search`. No key of `maybe_hidden()` is asked.
-- **Two yeses.** The version that the member runs must opt the object in. The live version must do it too, because the sweep follows the live one.
+- **Two yeses.** The version that the member runs must opt the object in. The sweep keeps vectors only for what the live version opts in. So after a live version leaves the search, an older install has hits until the next ticks delete the rows.
 - **The apps are read two times**, before and after the wait for the vector. A pause, a raise of a level or a flip of the flag in the wait gives no hit.
 - **An archived app gives no hit to its owner.** The search by words still finds its records, as before.
+- **A late object** removes its own hits only. One nearest read takes at most half of the time left, and the read of the values has its own 0.3 s. The log line says `timeout`.
+- **A long text is never the title of a hit.** It is the snippet, which company search cuts.
 - **The order.** The hits of all apps are in the order of the distance, with at most 5 of one app. Company search joins them with the word hits by rank, as for Email.
 - **The distance limit is 0.70** (`MAX_DISTANCE`). It is the floor of 0.30 of Email, which has the same model. ⚠️ Nobody has measured it on Studio texts, because that needs calls to the vendor. See "Before the flip".
 
@@ -110,6 +113,8 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 - Text that went to the vendor before a raise of the level cannot come back.
 - A migration of an app embeds its records again.
 - The bits are an approximation. In a mailbox of 57,366 vectors, the 80 nearest by the bits held 119 of the 120 exact hits (`find_engine.md` §3.2).
+- The bits rank before the md5 test. So after a bulk edit, 100 stale rows that are nearer can hide the good ones until the sweep runs.
+- A late read of Studio shows in the log only. The answer of company search still says that the search by meaning ran.
 - The first edit after a quiet time is found by meaning after the next tick. The next edits wait for about 12 minutes at most.
 - An organization with more than 20,000 records in the search waits longer. The cursor of an object stays while its texts wait, so each page can take 12 minutes. The objects of one owner share one small request and take turns.
 - So with one busy object of three pages, an edit can wait for about 36 minutes. With two busy objects of one owner, a test measured 58 minutes. More objects or late scans make it longer.

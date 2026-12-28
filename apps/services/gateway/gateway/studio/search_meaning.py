@@ -19,14 +19,16 @@ app that is paused or uninstalled during the embed gives no hit. No session is o
 meaning takes no place. The hits of all apps are in the order of the distance.
 
 **Time.** *budget_s* is the time until the caller cancels this search, and it holds the wait for
-the embed too. Each of the two reads takes at most ``search.BUDGET_S`` of it. A late or failed
-statement gives no hit of its object, and the word hits stay.
+the embed too. Each of the two reads takes at most ``search.BUDGET_S`` of it. The nearest read of
+one object takes at most half of the time left for all, and the read of the values has its own
+:data:`READ_S`. So a late or failed statement removes the hits of its object only.
 
 Fences: ``tests/unit/test_studio_search_meaning.py`` and ``test_studio_search_meaning_r8.py`` (R8).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -35,6 +37,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.studio_access import SURFACE_SEARCH, Viewer
 from acb_common.studio_flags import search_meaning_on
+from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
 
 from gateway.db import tenant_session as _tenant_session
 from gateway.studio import objects_store, search
@@ -46,8 +49,10 @@ _log = get_logger("gateway.studio.search_meaning")
 #: (``VECTOR_MIN_SIM``), which has the same model. The nearest record to any words is always
 #: there, so without a limit words with no relation find a record.
 MAX_DISTANCE = 0.70
-#: Seconds at the end of the time of the caller, for the last read and the commit.
+#: Seconds at the end of the time of the caller, for the commit.
 RESERVE_S = 0.3
+#: Seconds that only the read of the values can use. A late nearest read cannot take them.
+READ_S = 0.3
 
 
 @dataclass(frozen=True)
@@ -97,9 +102,10 @@ async def _spots(db: Any, member: str, org: str | None, until: float) -> list[_S
 
 async def _near(db: Any, spots: list[_Spot], vector: list[float], total: int,
                 until: float) -> list[tuple[_Spot, objects_store.NearRecord]]:
-    """The nearest records of all *spots*, at most ``PER_PACKAGE`` of one app and *total* in all."""
+    """The nearest records of all *spots*, at most ``PER_PACKAGE`` of one app and *total* in all.
+    A spot that is not the last one gets half of the time left, so it cannot stop the next ones."""
     near: list[tuple[_Spot, objects_store.NearRecord]] = []
-    for spot in spots:
+    for i, spot in enumerate(spots, 1):
         left = until - time.monotonic()
         if left <= 0:
             break
@@ -108,10 +114,11 @@ async def _near(db: Any, spots: list[_Spot], vector: list[float], total: int,
                 near += [(spot, n) for n in await objects_store.nearest_records(
                     db, spot.obj.id, vector, spot.keys, package_id=spot.package.id,
                     viewer=spot.who, limit=search.PER_PACKAGE, max_distance=MAX_DISTANCE,
-                    budget_s=left)]
+                    budget_s=left if i == len(spots) else left / 2)]
         except Exception as exc:  # one object never fails the search
             search._stop_if_cancelled(exc)
-            _log.warning("studio.search_meaning.near_failed", error=type(exc).__name__)
+            _log.warning("studio.search_meaning.near_failed", error=type(exc).__name__,
+                         timeout=getattr(exc, "code", None) == QUERY_TIMEOUT)
     taken: dict[str, int] = {}
     out = []
     for spot, n in sorted(near, key=lambda pair: pair[1].distance):
@@ -140,7 +147,8 @@ async def _read(db: Any, near: list[tuple[_Spot, objects_store.NearRecord]],
                     db, oid, list(keys), package_id=spot.package.id, viewer=spot.who, budget_s=left)
         except Exception as exc:
             search._stop_if_cancelled(exc)
-            _log.warning("studio.search_meaning.read_failed", error=type(exc).__name__)
+            _log.warning("studio.search_meaning.read_failed", error=type(exc).__name__,
+                         timeout=getattr(exc, "code", None) == QUERY_TIMEOUT)
             continue
         titles = [f.key for f in search._text_fields(spot.obj)]
         for rec in records:
@@ -150,8 +158,12 @@ async def _read(db: Any, near: list[tuple[_Spot, objects_store.NearRecord]],
             if not search._flat(rec.data.get(matched)):
                 continue
             # The title, then the text that matched, then the other texts.
-            shown = list(dict.fromkeys([*titles[:1], matched, *titles[1:]]))
-            found[(oid, str(rec.id))] = search._found(spot.package, spot.obj, rec, shown)
+            title = next((k for k in titles if search._flat(rec.data.get(k))), None)
+            hit = search._found(spot.package, spot.obj, rec, list(dict.fromkeys(
+                [*([title] if title else []), matched, *titles])))
+            if title is None:  # only a long text shows, and it can hold 20,000 characters
+                hit = dataclasses.replace(hit, title="", snippet=hit.title)
+            found[(oid, str(rec.id))] = hit
     order = [(spot.obj.id, n.record_id) for spot, n in near]
     return [found[key] for key in order if key in found]
 
@@ -185,5 +197,5 @@ async def search_by_meaning(
         return []
     until = clock()
     async with _tenant_session() as db:
-        spots = await _spots(db, member, org, until)
-        return await _read(db, await _near(db, spots, found, total, until), until)
+        spots = await _spots(db, member, org, until - READ_S)
+        return await _read(db, await _near(db, spots, found, total, until - READ_S), until)

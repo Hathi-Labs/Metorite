@@ -74,12 +74,13 @@ def m(world, monkeypatch):  # noqa: F811
     return world
 
 
-def _doc(mid: str, *, search_of: Any = OPT_IN, memo: bool = False, hide: bool = False) -> dict[str, Any]:
-    """One object ``note``. With *memo*, a third text. With *hide*, the role ``clerk`` does not read
-    ``body``, and the role ``mate`` reads its own records only."""
+def _doc(mid: str, *, search_of: Any = OPT_IN, memo: bool = False, hide: bool = False,
+         long: bool = False) -> dict[str, Any]:
+    """One object ``note``. With *memo*, a third text. With *long*, ``body`` is a long text.
+    With *hide*, the role ``clerk`` does not read ``body``, and the role ``mate`` reads its own records only."""
     note: dict[str, Any] = {
         "name": "note", "label": "Note",
-        "fields": [{"key": k, "type": "text"} for k in ("title", "body", *(["memo"] if memo else []))]
+        "fields": [{"key": k, "type": "longText" if long and k == "body" else "text"} for k in ("title", "body", *(["memo"] if memo else []))]
         + [{"key": "who", "type": "person", "hot": True}],
         **({} if search_of is None else {"search": search_of})}
     doc: dict[str, Any] = {
@@ -427,6 +428,39 @@ def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) 
 
     late, spent, after = _run(m, go)
     assert late == [] and spent < 8 and len(after) == 1
+
+
+@pytest.mark.parametrize("late", [0, 1])
+def test_r8_a_late_object_keeps_the_hits_of_the_others(m, monkeypatch, late) -> None:
+    """Mutation: give each nearest read all the time left, or no ``READ_S`` -> red."""
+    async def go() -> Any:
+        pids = [await _live(m.a, OWEN) for _ in range(2)]
+        ids = [await _note(m, pid, title=0.9) for pid in pids]
+        async with tenant_session(m.a) as db:
+            slow = (await objects_store.get_object_by_name(db, "note", package_id=pids[late])).id
+        monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", objects_store._NEAREST_ALL_SQL.replace(
+            "WHERE n.far <= :max_far", f"WHERE (SELECT CASE WHEN CAST(:oid AS uuid) = '{slow}' "
+            "THEN pg_sleep(20) IS NOT NULL ELSE true END) AND n.far <= :max_far"))
+        monkeypatch.setattr(search, "BUDGET_S", 4.0)
+        return ids[1 - late], await _mean(m.a, OWEN)
+
+    other, hits = _run(m, go)
+    assert _ids(hits) == {other}
+
+
+def test_r8_a_long_text_is_the_snippet_and_not_the_title(m) -> None:
+    """A record with no title, and a match on a text of 20,000 characters. Mutation: no ``replace`` in
+    ``_read`` -> the whole text is the title."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN, long=True)
+        await _note(m, pid, {"title": None, "body": "valve " * 3300}, body=0.9)
+        await _note(m, pid, {"body": "valve " * 3300}, body=0.8)
+        return await _mean(m.a, OWEN)
+
+    bare, named = _run(m, go)
+    assert bare.title == "(untitled)" and named.title == TEXTS["title"]
+    for hit in (bare, named):
+        assert hit.snippet.startswith("valve valve") and len(hit.snippet) <= sources.SNIPPET_CHARS
 
 
 def test_r8_the_read_of_50000_rows_scans_no_whole_table(m) -> None:
