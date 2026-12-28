@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   alreadyThere,
+  madeTitle,
   mayProvision,
   mintedKeyFrom,
   provisionBothPlanes,
@@ -200,10 +201,18 @@ describe("the app's half of the answer", () => {
     expect(tenantOutcomeFrom("not json")).toBe(null);
   });
 
-  it("knows a repeat only from an explicit false", () => {
+  it("knows a repeat from `created`, or from an older answer with no key", () => {
+    const key = { prefix: "cc_live_a", token: "notarealsecret" };
+    const title = (v: unknown) => madeTitle(JSON.stringify(v));
     expect(alreadyThere('{"created":false}')).toBe(true);
-    expect(alreadyThere('{"created":true}')).toBe(false);
+    expect(alreadyThere('{"created":true,"slug":"a"}')).toBe(false);
     expect(alreadyThere("{}")).toBe(false);
+    expect(title({ created: true, slug: "a" })).toBe("Customer created");
+    expect(title({ created: false, slug: "a", key })).toBe("Already a customer");
+    // An older Console says no `created` (task 7014).
+    expect(title({ slug: "a" })).toBe("Already a customer");
+    expect(title({ slug: "a", key })).toBe("Customer saved");
+    expect(madeTitle("<html>")).toBe("Customer saved");
   });
 });
 
