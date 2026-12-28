@@ -1396,11 +1396,11 @@ async def promote_invited_member(*, email: str) -> None:
     before this existed, which is the fail-closed direction.
 
     Idempotent by construction: a second sign-in finds no ``invited`` shadow row
-    and does nothing. Multi-org note: a person invited to MORE than one org is
-    refused upstream by the Console's multi-org arm (``WorkspaceChooserRequired``)
-    before this runs, so the loop below promotes at most the single admitted
-    org in practice; promoting every ``invited`` row for an ADMITTED sign-in
-    would also be correct, which is why no count guard is needed.
+    and does nothing. Multi-org note: ``app_user`` holds one row for an address,
+    and ``provision_member`` refuses an address of another org. So the loop below
+    promotes at most one org. ⚠️ The Console's multi-org arm is no guard here:
+    since task 7052 it admits a person who is active in one org and only invited
+    to another.
 
     R11: the email is the AUTHENTICATED session's (the route's ``UserContext``),
     never a body field; the org comes from the exempt shadow the invite itself

@@ -392,6 +392,34 @@ class TestAnUnacceptedInvitationIsNotASecondOrganization:
         r = _add(client, member_key, member_email="n@x.example", actor_email=who)
         assert r.status_code == 409, r.text
 
+    def test_an_invitation_that_ended_does_not_block_another_invitation(
+        self, client, db, member_key
+    ):
+        """B invites A's new colleague and takes it back. The person can still
+        make the first sign-in in A, and it does not touch B's row."""
+        a, b = _new_org(client), _new_org(client)
+        who = f"new-{uuid.uuid4().hex[:6]}@x.example"
+        for org in (a, b):
+            assert _add(client, member_key, member_email=who,
+                        actor_email=org["owner"]).status_code == 200
+        assert _remove(client, member_key, member_email=who,
+                       actor_email=b["owner"]).status_code == 200
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=who)
+        assert [o["organization_id"] for o in r.json()["organizations"]] == [a["id"]]
+        assert _status(db, org_id=a["id"], email=who) == "active"
+        assert _status(db, org_id=b["id"], email=who) == "removed"
+
+    def test_a_joined_person_whom_a_removed_still_has_two_rows(
+        self, client, db, member_key, attacked
+    ):
+        """A known gap, pinned: the spec note of task 7052 names it. The rule
+        must not read a removal of a JOINED person as an ended invitation."""
+        a, b = attacked
+        _set_status(db, org_id=a["id"], email=a["owner"], status="removed")
+        r = _resolve(client, _key(db, deployment_id=_deployment_id(db)), email=a["owner"])
+        assert {o["organization_id"] for o in r.json()["organizations"]} == {a["id"], b["id"]}
+        assert _status(db, org_id=b["id"], email=a["owner"]) == "invited"
+
     def test_a_deleted_own_org_does_not_hide_the_invitation(
         self, client, db, member_key, attacked
     ):

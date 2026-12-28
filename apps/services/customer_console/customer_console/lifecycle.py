@@ -206,24 +206,28 @@ def drop_unaccepted(orgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     one answered 409. So one customer could stop the admin writes, the AI calls
     and the sign-in of a member of another customer.
 
-    A row is unaccepted when its status is ``invited``. It is also unaccepted
-    when it is ``removed`` or ``suspended`` and has no ``joined_at``: the
-    invitation ended before the first sign-in, which is the act that stamps it.
+    Two rows go, and each one only beside a better row in an organization that
+    can sign in:
 
-    🔴 **It drops a row only beside an ``active`` membership in an organization
-    that can sign in.** It never picks between two organizations that the
-    person joined, so those still reach the 409. With no active membership,
-    nothing changes: an invitee still resolves the organization that invited
-    them, and two invitations alone still refuse.
+    * An invitation that ENDED: ``removed`` or ``suspended`` with no
+      ``joined_at``, which the first sign-in stamps. It goes beside a row that
+      is ``active`` or ``invited``.
+    * An ``invited`` row. It goes beside an ``active`` row only.
+
+    🔴 **It never picks between two organizations that the person joined**, and
+    never between two open invitations. Those still reach the 409. With no
+    better row, nothing changes, so an invitee still resolves the organization
+    that invited them.
     """
-    if not any(
-        o["membership_status"] == "active" and capabilities_of(str(o["status"])).can_sign_in
-        for o in orgs
-    ):
-        return orgs
-    return [
-        o
-        for o in orgs
-        if o["membership_status"] == "active"
-        or (o["membership_status"] != "invited" and o["joined_at"] is not None)
-    ]
+    better = {
+        o["membership_status"] for o in orgs if capabilities_of(str(o["status"])).can_sign_in
+    }
+
+    def stays(o: dict[str, Any]) -> bool:
+        if o["membership_status"] == "invited":
+            return "active" not in better
+        if o["membership_status"] in ("removed", "suspended") and o["joined_at"] is None:
+            return not better & {"active", "invited"}
+        return True
+
+    return [o for o in orgs if stays(o)]

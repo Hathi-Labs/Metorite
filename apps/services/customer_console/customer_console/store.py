@@ -3173,7 +3173,7 @@ def deployment_visible_orgs(
       projection is plain ``TEXT`` with a ``lower(email)`` index and needs the
       opposite care; that half is CP-2b's deployment side, not this one.)
     * ``org_membership.status`` hides ONE thing: an invitation that the person
-      never accepted, beside an active membership of theirs (task 7052,
+      never accepted, beside a better row of theirs (task 7052,
       :func:`lifecycle.drop_unaccepted`). Every other status stays visible,
       ``removed`` included. Clause 4 states the criterion as *holds a
       membership*, and clause 5 names no case "membership was removed".

@@ -3352,18 +3352,27 @@ clause 5 enumerates three invisible cases, none of which is "membership was
 removed", so a `removed` member still resolves; and `deployment.status`
 (`active|draining|retired`) does not affect its keys.
 
-**Dated 2026-12-29 (task 7052).** The first finding is decided for ONE case. An
-invitation that the person never accepted is hidden beside an active membership
-of that person. `lifecycle.drop_unaccepted` holds the rule, and
-`store.deployment_visible_orgs` and `store.app_visible_orgs` both apply it.
+**Dated 2026-12-29 (task 7052).** The first finding is decided for ONE case: an
+invitation that the person never accepted. `lifecycle.drop_unaccepted` holds the
+rule, and `store.deployment_visible_orgs` and `store.app_visible_orgs` apply it.
 
-- A row is unaccepted when it is `invited`. It is also unaccepted when it is
-  `removed` or `suspended` and has no `joined_at`.
-- Two organizations that the person joined still answer 409. The Console never
-  picks one.
-- With no active membership, nothing changes.
-- An active membership in a `deleted` organization hides nothing.
-- Until the person leaves the first organization, the invitation stays pending.
+- An `invited` row goes beside an `active` row in an organization that can sign in.
+- A `removed` or `suspended` row with no `joined_at` is an invitation that ended.
+  It goes beside an `active` or an `invited` row.
+- Two organizations that the person joined still answer 409. So do two open
+  invitations. The Console never picks one.
+
+**Three gaps stay open, and each one is older than this rule.**
+
+- Two open invitations. Customer B can still block a person whom customer A
+  invited and who did not sign in yet.
+- A person whom A removed after they joined. The `removed` row still counts on a
+  Metorite box, so the person cannot enter B without an operator.
+- 🔴 A stale `active` row. When the removal in A does not reach the Console, a
+  person who now works in B acts for A and bills A. Before this rule, the row of
+  B gave a 409 there. The landing refuses a new sign-in in that state, and an open
+  session has no check. The repair is slice 2 of the seat surface: carry the
+  organization of the session to the Console, and validate it.
 
 Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
 (`test_customer_console_member_write.py`) and
@@ -8152,8 +8161,8 @@ slice's honesty:
   entire seat surface** — a switch org A neither owns nor can see, with no UI
   anywhere explaining why. No data crosses; the damage is availability, and the
   actor is outside the affected tenant.
-  **Closed 2026-12-29 (task 7052):** an unaccepted invitation no longer counts
-  beside an active membership. The dated note in CP-2b holds the rule.
+  **Closed 2026-12-29 (task 7052) for a person who is `active` in A.** The dated
+  note in CP-2b holds the rule and the gaps that stay open.
 - **The tenant/registry org mismatch is the same root.** The org this read and
   these writes resolve is the REGISTRY's (placement ∩ membership), never the
   tenant org the caller is signed into. Where those differ, an actor reads and

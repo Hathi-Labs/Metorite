@@ -7391,9 +7391,9 @@ def _resolve_for_deployment(req: ResolveRequest, caller: DeploymentCaller) -> di
 
             # ── A removed or suspended member burns no seat (2026-10-15) ────
             # `deployment_visible_orgs` hides an unaccepted invitation only
-            # (task 7052), so a removed person still reaches this branch. Without this read their next sign-in took a NEW Core
-            # seat, right after the remove door released their old one. The
-            # status is read AFTER the promotion above, so a just-activated
+            # (task 7052), so a removed person still reaches this branch.
+            # Without this read their next sign-in took a NEW Core seat, right
+            # after the remove door released their old one. The status is read AFTER the promotion above, so a just-activated
             # invitee reads `active` and is seated as before.
             #
             # ⚠️ This changes the SEAT only, never the admission. The tenant
