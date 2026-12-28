@@ -413,8 +413,6 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-signin-landing=${AROH_SIGNIN_LANDING:-off}"
   # The waiting card (task 6956). Always written: `off` clears an old `on`.
   m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
-  # The role super_admin (task 7017). Always written: `off` clears an old `on`.
-  m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"
@@ -435,6 +433,8 @@ vm_metadata() {  # SQL_IP [REF]
   # The operator org aliases (task 6417). Always written: `none` clears an
   # old list, and the render then writes an empty map.
   m="$m,aroh-operator-org-aliases=${AROH_OPERATOR_ORG_ALIASES:-none}"
+  # The role super_admin (task 7017). Always written: `off` clears an old `on`.
+  m="$m,aroh-operator-super-admin=${AROH_OPERATOR_SUPER_ADMIN:-off}"
   # The named sign-in of the operator console (task 6968). Always written:
   # `off` and `none` clear an old value, and the render then writes a blank.
   m="$m,aroh-operator-identity=${AROH_OPERATOR_IDENTITY:-off}"
