@@ -1,248 +1,175 @@
 "use client";
 
-// The customer roster's table (WS-31).
+// The list of customers. The page reads, and this component looks: a server
+// component cannot hold the text of a filter.
 //
-// 🔴 **Split out of `page.tsx` to make it searchable.** The page is a server
-// component — it must be, because the read uses the caller's own session — and
-// a server component cannot hold a text box's state. So the read stays there
-// and the LOOKING happens here.
-//
-// ⚠️ Every judgement is imported from `@/lib/roster`, never written inline.
-// This app's suite carries no React renderer, so logic in JSX is untested by
-// construction; `roster.test.ts` is the fence for all of it.
+// ⚠️ Every judgement comes from `lib/roster.ts`, and `roster.test.ts` is its
+// fence. This suite has no renderer, so a rule in JSX has no test.
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
-import Explain from "./Explain";
-import { categoricalBox, providerGlyph } from "@/lib/categorical";
-import { formatPaise, seatsTotals, statusHelp, type OrgRow } from "@/lib/format";
+import { creditsOf } from "@/lib/fleet";
+import { formatDay, seatsTotals, statusHelp, type OrgRow } from "@/lib/format";
+import { statusWords } from "@/lib/lifecycle";
 import { daysLeftLabel, formatCr, formatInr, type CustomerMoney } from "@/lib/money";
-import { attentionFlags, filterRoster, sortRoster, type RosterFilter } from "@/lib/roster";
-import { chipClass, lifecycleTone } from "@/lib/tone";
+import {
+  attentionFlags,
+  filterRoster,
+  moneyNote,
+  nextDate,
+  nextSort,
+  sortBy,
+  sortRoster,
+  type RosterFilter,
+  type Sort,
+  type SortKey,
+} from "@/lib/roster";
+import { lifecycleTone, type StatusTone } from "@/lib/tone";
 import { runwayTone } from "@/lib/usage";
+import { Chip, Filter } from "./ui/Form";
+import { Bar } from "./ui/Layout";
+import { Status, Toned } from "./ui/Status";
+import { Cell, Name, Row, Table } from "./ui/Table";
 
-/** A subscription state worth a word under the status chip. */
-const SUBSCRIPTION_WORDS: Record<string, string> = {
-  past_due: "payment overdue",
-  unpaid: "unpaid",
-  canceled: "subscription cancelled",
-  incomplete: "payment not finished",
-};
-
-function SeatsCell({ org }: { org: OrgRow }) {
-  const totals = seatsTotals(org.seats);
-  if (!totals) return <span className="muted">—</span>;
-  const pct =
-    totals.purchased > 0
-      ? Math.min(100, Math.round((totals.assigned / totals.purchased) * 100))
-      : 0;
-  return (
-    <div className="seatcell">
-      <div>
-        {totals.assigned} of {totals.purchased} used
-        {totals.oversubscribed && (
-          <span className="warnbadge" title="More seats assigned than purchased">
-            over
-          </span>
-        )}
-      </div>
-      <div className="bar" aria-hidden="true">
-        <i style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  );
-}
-
-const FILTERS: { key: RosterFilter; label: string }[] = [
-  { key: "attention", label: "Needs attention" },
-  { key: "all", label: "All" },
-  { key: "active", label: "Active" },
-  { key: "trial", label: "Trial" },
+/** Alerts lead, and a chip with nobody in it does not show. */
+const FILTERS: { key: RosterFilter; label: string; always?: boolean }[] = [
+  { key: "attention", label: "Alerts" },
+  { key: "all", label: "All", always: true },
+  { key: "active", label: "Active", always: true },
+  { key: "trial", label: "Trial", always: true },
   { key: "suspended", label: "Suspended" },
+  { key: "deleted", label: "Deleted" },
 ];
 
+const COLS: { key: SortKey; label: string; num?: boolean; tip?: string }[] = [
+  { key: "name", label: "Customer" },
+  { key: "status", label: "Status" },
+  { key: "alert", label: "Alert" },
+  { key: "seats", label: "Seats", num: true, tip: "Used / bought" },
+  { key: "credits", label: "Credits left", num: true },
+  { key: "charged", label: "We charged, 30d", num: true, tip: "Seats and bought credits. Free credits are not in it." },
+  { key: "profit", label: "Profit, 30d", num: true, tip: "What we charged, less the AI cost" },
+  { key: "renews", label: "Renews", num: true, tip: "Or the day the trial ends" },
+];
+
+const tone = (t: StatusTone) => (t === "danger" || t === "warn" ? t : null);
+
 export default function CustomerTable({
-  rows,
+  orgs,
   money,
+  drawsSince,
+  windowDays,
+  add,
 }: {
-  rows: OrgRow[];
-  /** WS-50: each customer's money for the last 30 days, by slug. A missing or
-   *  null entry means the usage read did not include them: unknown, not zero. */
+  orgs: OrgRow[];
+  /** The money of each customer, by slug. A missing or null entry means that
+   *  the usage read did not include them: not known, and never zero. */
   money: Record<string, CustomerMoney | null>;
+  drawsSince: string | null;
+  windowDays: number;
+  /** The main button. */
+  add: ReactNode;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<RosterFilter>("all");
+  const [picked, setPicked] = useState<RosterFilter>("all");
+  const [sort, setSort] = useState<Sort | null>(null);
+  // One `now` for each row, or two rows could disagree about "Ends today".
+  const [now] = useState(() => new Date());
 
-  // One `now` for the whole render. Recomputing it per row would let two rows
-  // in the same table disagree about what "ends today" means.
-  const now = useMemo(() => new Date(), []);
-
-  const counts = useMemo(
-    () =>
-      Object.fromEntries(
-        FILTERS.map((f) => [f.key, filterRoster(rows, "", f.key, now).length]),
-      ) as Record<RosterFilter, number>,
-    [rows, now],
+  const count = useMemo(
+    () => (key: RosterFilter) => filterRoster(orgs, "", key, now).length,
+    [orgs, now],
   );
-
-  const shown = useMemo(
-    () => sortRoster(filterRoster(rows, query, filter, now), now),
-    [rows, query, filter, now],
-  );
+  const chips = FILTERS.filter((f) => f.always || count(f.key) > 0);
+  // A chip can lose its last customer after a write. All then takes its place.
+  const filter = chips.some((c) => c.key === picked) ? picked : "all";
+  const rows = useMemo(() => {
+    const found = filterRoster(orgs, query, filter, now);
+    return sort ? sortBy(found, money, sort, now) : sortRoster(found, now);
+  }, [orgs, money, query, filter, sort, now]);
+  const note = filter === "deleted" ? null : moneyNote(rows.map((o) => money[o.slug] ?? null), drawsSince, windowDays, now);
 
   return (
     <>
-      <div className="toolbar">
-        <input
-          type="search"
-          className="search"
-          placeholder="Search by name or slug…"
-          aria-label="Search customers"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <div className="segmented" role="group" aria-label="Filter customers">
-          {FILTERS.map((f) => (
-            <button
-              key={f.key}
-              type="button"
-              aria-pressed={filter === f.key}
-              onClick={() => setFilter(f.key)}
-            >
-              {f.label}
-              <span className="count">{counts[f.key]}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {shown.length === 0 ? (
-        <p className="muted" style={{ marginTop: 16 }}>
-          No customer matches {query ? `“${query}”` : "this filter"}.
-        </p>
-      ) : (
-        <div className="tablewrap">
-          {/* ⚠️ A wide table must scroll INSIDE its own box. Without this the
-            table widens the document and the whole page scrolls
-            sideways, which moves the nav and every other panel with
-            it. Measured at 390px on 2026-09-20. */}
-          <table>
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th>Status</th>
-                <th>
-                  Seats a month
-                  <Explain term="seats" />
-                </th>
-                <th>
-                  We charged, 30 d
-                  <Explain term="weCharged" />
-                </th>
-                <th>
-                  AI cost, 30 d
-                  <Explain term="aiCost" />
-                </th>
-                <th>
-                  Profit, 30 d
-                  <Explain term="profit" />
-                </th>
-                <th>
-                  Credits left
-                  <Explain term="creditsLeft" />
-                </th>
-                <th>Seats used</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((o) => {
-                const flags = attentionFlags(o, now);
-                const m = money[o.slug] ?? null;
-                const loss = m?.profit.value != null && m.profit.value < 0;
-                const sub = o.subscription_status ? SUBSCRIPTION_WORDS[o.subscription_status] : undefined;
-                return (
-                  <tr key={o.slug}>
-                    <td>
-                      <div className="orgcell">
-                        <span
-                          className={categoricalBox(o.name)}
-                          aria-hidden="true"
-                        >
-                          {providerGlyph(o.name)}
-                        </span>
-                        <div>
-                          <a href={`/customers/${encodeURIComponent(o.slug)}`}>
-                            {o.name}
-                          </a>
-                          <div className="muted small">{o.slug}</div>
-                          {flags.length > 0 && (
-                            <div className="cell-flags" style={{ marginTop: 5 }}>
-                              {flags.map((f) => (
-                                <span key={f.kind} className={chipClass(f.tone)}>
-                                  {f.label}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span
-                        className={chipClass(lifecycleTone(o.status))}
-                        title={statusHelp(o.status)}
-                      >
-                        {o.status.replace("_", " ")}
-                      </span>
-                      {sub && <div className="warn-t small">{sub}</div>}
-                    </td>
-                    <td className="mono">{formatPaise(o.mrr_paise)}</td>
-                    {m ? (
-                      <>
-                        <td className="mono">
-                          {formatInr(m.charged.value)}
-                          <Explain term="weCharged" detail={m.charged.how} notes={m.estimateNotes} />
-                        </td>
-                        <td className="mono">
-                          {formatInr(m.aiCost.value)}
-                          <Explain term="aiCost" detail={m.aiCost.how} />
-                        </td>
-                        <td className="mono">
-                          {loss ? (
-                            <span className={chipClass("danger")}>{formatInr(m.profit.value)}</span>
-                          ) : (
-                            formatInr(m.profit.value)
-                          )}
-                          {m.profit.estimated && <span className="est">est.</span>}
-                        </td>
-                        <td>
-                          <span className="mono">{formatCr(m.creditsLeft)}</span>
-                          <div className="small">
-                            <span className={chipClass(runwayTone(m.daysLeft.days))}>
-                              {daysLeftLabel(m.daysLeft)}
-                            </span>
-                            <Explain term="daysLeft" detail={m.daysLeft.how} />
-                          </div>
-                        </td>
-                      </>
-                    ) : (
-                      <>
-                        <td className="muted" colSpan={3}>
-                          not in the usage read
-                        </td>
-                        <td className="mono">{formatCr(Number(o.credit_balance) || 0)}</td>
-                      </>
-                    )}
-                    <td>
-                      <SeatsCell org={o} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <Bar>
+        <Filter value={query} onChange={setQuery} label="Filter customers" />
+        {chips.map((c) => (
+          <Chip key={c.key} on={filter === c.key} count={count(c.key)} onClick={() => setPicked(c.key)}>
+            {c.label}
+          </Chip>
+        ))}
+        {add}
+      </Bar>
+      <Table
+        label="Customers"
+        cols={COLS.map((c) => ({
+          label: c.label,
+          num: c.num,
+          tip: c.tip,
+          sort: { dir: sort?.key === c.key ? sort.dir : null, onSort: () => setSort((s) => nextSort(s, c.key)) },
+        }))}
+        empty={rows.length > 0 ? null : orgs.length === 0 ? "No customers" : "No match"}
+        foot={
+          rows.length > 0 && (
+            <>
+              <span>
+                {rows.length} / {count(filter)}
+              </span>
+              {note && <span>{note}</span>}
+            </>
+          )
+        }
+      >
+        {rows.map((o) => (
+          <CustomerRow key={o.slug} org={o} money={money[o.slug] ?? null} now={now} />
+        ))}
+      </Table>
     </>
+  );
+}
+
+function CustomerRow({ org, money: m, now }: { org: OrgRow; money: CustomerMoney | null; now: Date }) {
+  const href = `/customers/${encodeURIComponent(org.slug)}`;
+  const flags = attentionFlags(org, now);
+  const seats = seatsTotals(org.seats);
+  // Null is "not known", and never 0.
+  const left = creditsOf({ org, money: m });
+  const days = m ? daysLeftLabel(m.daysLeft) : null;
+  const next = nextDate(org);
+  const profit = m?.profit.value ?? null;
+  const estimate = m?.profit.estimated ? "Estimate" : undefined;
+  return (
+    <Row href={href}>
+      <Cell tip={org.slug}>
+        <Name href={href}>{org.name}</Name>
+      </Cell>
+      <Cell tip={statusHelp(org.status) || undefined}>
+        <Status tone={org.status === "deleted" ? "off" : lifecycleTone(org.status)}>{statusWords(org)}</Status>
+      </Cell>
+      {/* The worst one shows, and the tip holds the rest. */}
+      <Cell tip={flags.length > 1 ? flags.map((f) => f.label).join(". ") : undefined}>
+        {flags[0] && (
+          <Toned tone={tone(flags[0].tone) ?? "muted"}>
+            {flags[0].label}
+            {flags.length > 1 ? ` +${flags.length - 1}` : ""}
+          </Toned>
+        )}
+      </Cell>
+      <Cell num tone={seats?.oversubscribed ? "warn" : null}>
+        {seats ? `${seats.assigned} / ${seats.purchased}` : "—"}
+      </Cell>
+      <Cell num tone={left !== null && left < 0 ? "danger" : m ? tone(runwayTone(m.daysLeft.days)) : null} tip={days ?? undefined}>
+        {left === null ? "—" : formatCr(left)}
+      </Cell>
+      <Cell num muted={!m} tip={m ? (m.charged.estimated ? "Estimate" : undefined) : "Not known"}>
+        {formatInr(m?.charged.value ?? null)}
+      </Cell>
+      <Cell num muted={!m} tone={profit !== null && profit < 0 ? "danger" : null} tip={m ? estimate : "Not known"}>
+        {formatInr(profit)}
+      </Cell>
+      <Cell num tip={next.iso ? next.label : undefined}>
+        {next.iso ? formatDay(next.iso, now) : "—"}
+      </Cell>
+    </Row>
   );
 }
