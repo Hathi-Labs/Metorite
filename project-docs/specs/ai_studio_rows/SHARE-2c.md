@@ -17,7 +17,8 @@ This row has five parts. **The flag goes on only when all five are on each box.*
   - Each row holds names only, and no value. A name that fails its pattern is `untrusted_text`.
   - `tools/list` shows the three keys with the migration flag on or off. The description says what each one means, and that the agent tells the member.
   - It has no flag of its own. The gateway sends these lists only for an organization with sensitive fields, so `STUDIO_FIELD_SENSITIVITY_ORGS` keeps it dark.
-  - A repeat of a publish that is live already names no list. `revealed` also names no field that opens only for a member with two roles. The publish card of the page and of Mira says it.
+  - A repeat of a plain publish names no list. A repeat of a publish that migrates gives the stored answer, with its lists.
+  - `revealed` names no field that opens only for a member with two roles. The publish card of the page and of Mira says it, and the tool description says it for an agent.
 
 **What a publish names (2c-2b).** It compares who can read each sensitive field before and after. So it names a new `reveal`, a `hide` that goes, and an object that turns open. A first publish with a `personal` field in an open object gets the line too. The stored levels count, because a manifest can leave a level out. A computed field opens only for a role that sees each value that fills it, as at the door.
 

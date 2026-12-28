@@ -10650,7 +10650,8 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
         "Each field that this version newly lets other Studio apps keep a copy of. With state"
         " prepared, that starts at the press. Tell the member about them."), strict=True)}
 
-# S3b-2. No one is required: an answer holds them only after a call with backup_id.
+# S3b-2. No one is required: an answer holds them only after a call with backup_id. The three keys of
+# `_OPENED_PARTS` come also after a plain publish that opened something (SHARE-2c-2d).
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
     "state": {"type": "string", "enum": ["running", "done", "refused", "prepared"]},
     "migrated": {"type": "array", "items": _object({
@@ -10922,7 +10923,9 @@ STUDIO_PUBLISH = Tool(
         " now, and the role * is each member who reaches the app. lowered names each field"
         " that is less protected now. chat_readers names each one that a role can now read in"
         " the AI chat too, and the role + is a member with more than one role. Tell the member"
-        " about each one. A repeat of a call names none of them."
+        " about each one. When this publish opened nothing, or the draft was live already,"
+        " they are absent or empty. A member with more than one role can read more than"
+        " revealed names."
         " This tool installs and shares nothing.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,

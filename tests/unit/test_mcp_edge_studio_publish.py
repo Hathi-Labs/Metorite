@@ -324,6 +324,20 @@ def test_the_description_says_what_a_publish_opens() -> None:
     words = tools.STUDIO_PUBLISH.description
     assert all(f"{key} names each" in words for key in OPENED)
     assert "Tell the member about each one." in words and "backup" not in words
+    # A repeat of a publish that migrates gives the lists, so no text says that a repeat has none.
+    assert "the draft was live already, they are absent or empty" in words and "repeat" not in words
+    assert "more than one role can read more than revealed names" in words
+
+
+async def test_a_repeat_of_a_migration_names_what_it_opened(edge, migrate):  # noqa: F811
+    """The first call answers ``running`` with empty lists, and the same call again has them."""
+    edge.gateway.answers[("POST", VERSIONS)] = (201, {"state": "running", "backup_id": BID})
+    first = _structured(await _tool("studio_publish", MOVE))
+    assert first["state"] == "running" and not any(first[key] for key in OPENED)
+    edge.gateway.answers[("POST", VERSIONS)] = (201, {
+        **LIVE, "state": "done", "sync": {**LIVE["sync"], "revealed": [["pay", "hr", "iban"]]}})
+    again = _structured(await _tool("studio_publish", MOVE))
+    assert again["revealed"] == [{"object": "pay", "role": "hr", "field": "iban"}]
 
 
 @pytest.fixture
