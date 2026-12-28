@@ -25,7 +25,6 @@ call. Fence: ``tests/unit/test_email_hard_resync_r8.py``.
 
 from __future__ import annotations
 
-import json
 import logging
 from contextlib import aclosing
 from datetime import datetime, timedelta
@@ -270,10 +269,7 @@ async def run(account_id: str, organization_id: str) -> int:
             if row is None or said:
                 raise HardResyncRefused(said or GONE)
 
-            from acb_llm.key_store import get_key_store
-            store = get_key_store()
-            provider = scheduler.build_provider(
-                row.provider, json.loads(store.decrypt(row.credentials_encrypted)))
+            provider, store = scheduler.open_provider(row)
             try:
                 if not await provider.authenticate():
                     raise HardResyncRefused(NO_SIGN_IN)

@@ -2322,6 +2322,19 @@ async def _record_cycle_failure(
                              {"id": account_id, "creds": creds_blob})
 
 
+def open_provider(row: Any) -> tuple[Any, Any]:
+    """The provider of one account row, and the store that opened its sign-in.
+
+    The one place of this package that opens ``credentials_encrypted``. It is
+    sealed with the master key of the deployment, so ``decrypt`` takes no
+    organization. The caller read *row* inside ``tenant_session``, under RLS."""
+    from acb_llm.key_store import get_key_store
+
+    store = get_key_store()
+    creds = json.loads(store.decrypt(row.credentials_encrypted))
+    return build_provider(row.provider, creds), store
+
+
 async def _sync_cycle(
     account_id: str, *, organization_id: str | None = None,
     deep: bool | None = None, since: datetime | None = None,
@@ -2462,13 +2475,9 @@ async def _sync_cycle(
         provider_name = row.provider
 
         # ── (b) the provider, with no session open ──────────────────────────
-        from acb_llm.key_store import get_key_store
-        store = get_key_store()
-        creds = json.loads(store.decrypt(row.credentials_encrypted))
-
-        # Instantiate provider (raises ValueError for an unknown provider,
-        # surfaced as a sync failure by the outer handler).
-        provider = build_provider(provider_name, creds)
+        # An unknown provider raises ValueError, surfaced as a sync failure
+        # by the outer handler.
+        provider, store = open_provider(row)
         # A cycle runs in the background, so it paces its Gmail calls. The
         # call of a member builds no cycle, so it never waits (EM-G4b-f3).
         provider.quota_mailbox = _lock_key(account_id)
