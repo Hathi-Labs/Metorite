@@ -153,6 +153,26 @@ Fences: `tests/unit/test_customer_console_clean_start.py` (R8),
 `tests/unit/test_aroh_operator_clean_start_setting.py`, `cleanStart.test.ts` and
 `countsFrom.test.ts`.
 
+## 3b. How a new company starts (OPC-9, task 7055)
+
+Ishaan, 2026-12-29: "New companies can start with 5,000 credits and trial till
+31 March 2027." This is for Aroh. Metorite keeps its values, and Vijay decides
+those.
+
+- Two settings of the deployment hold the start: `CUSTOMER_CONSOLE_STARTER_CREDITS`
+  and `CUSTOMER_CONSOLE_TRIAL_ENDS_ON`. Blank keeps 500 credits and 14 days.
+- The console form and the self sign-up use the same create act, so both get them.
+- The trial holds the whole fixed day in India. When that day is over, the normal
+  14 days apply with no act by anybody.
+- A company that joins near the fixed day gets a short trial. The end date is a
+  display date, and nothing stops on it.
+- A bad value gives the normal start, and a log line names it.
+- The two limits of the free credits stay: one grant for each owner email, and 20
+  grants in 24 hours.
+- A repeat of a create, and a customer that exists, change nothing.
+
+Fences: `test_customer_console_new_company_start.py` and `test_aroh_new_company_start_setting.py`.
+
 ## 4. The slices
 
 Every slice is **AGENT-SAFE**. None flips a flag, moves money or writes a live

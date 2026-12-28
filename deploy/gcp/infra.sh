@@ -118,6 +118,11 @@ AROH_OPERATOR_USAGE="${AROH_OPERATOR_USAGE:-}"
 # The clean start of customers (OPC-8, task 7048): on or off. `on` renders
 # OPERATOR_CLEAN_START=1 for the Customer Console. Ishaan approves each flip.
 AROH_OPERATOR_CLEAN_START="${AROH_OPERATOR_CLEAN_START:-}"
+# How a new company starts (OPC-9, task 7055): the free credits, and the last
+# day of the trial such as 2027-03-31. Blank or `none` keeps the normal start.
+# This is a money setting. Ishaan approves each value.
+AROH_START_CREDITS="${AROH_START_CREDITS:-}"
+AROH_TRIAL_ENDS_ON="${AROH_TRIAL_ENDS_ON:-}"
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Each one
 # renders into the env of the Customer Console, of the console app, or of both,
 # so a release keeps it. Unset is the behaviour of today: the staff secret.
@@ -189,6 +194,8 @@ case "$AROH_SELF_SIGNUP" in ""|on|off) ;; *) fail "AROH_SELF_SIGNUP must be on o
 case "$AROH_SIGNIN_LANDING" in ""|on|off) ;; *) fail "AROH_SIGNIN_LANDING must be on or off" ;; esac
 case "$AROH_OPERATOR_USAGE" in ""|on|off) ;; *) fail "AROH_OPERATOR_USAGE must be on or off" ;; esac
 case "$AROH_OPERATOR_CLEAN_START" in ""|on|off) ;; *) fail "AROH_OPERATOR_CLEAN_START must be on or off" ;; esac
+[[ "$AROH_START_CREDITS" =~ ^(none|[1-9][0-9]{0,4})?$ ]] || fail "AROH_START_CREDITS must be a whole number from 1 to 99999, or none"
+[[ "$AROH_TRIAL_ENDS_ON" =~ ^(none|20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]))?$ ]] || fail "AROH_TRIAL_ENDS_ON must be a date such as 2027-03-31, or none"
 case "$AROH_SEAT_WAITING" in ""|on|off) ;; *) fail "AROH_SEAT_WAITING must be on or off" ;; esac
 # Never the landing alone (signin_and_joining.md §4.8). A member with no free
 # seat would read "Ask your admin for an invite", which is the wrong cause.
@@ -410,6 +417,8 @@ vm_metadata() {  # SQL_IP [REF]
   m="$m,aroh-seat-waiting=${AROH_SEAT_WAITING:-off}"
   m="$m,aroh-operator-usage=${AROH_OPERATOR_USAGE:-off}"
   m="$m,aroh-operator-clean-start=${AROH_OPERATOR_CLEAN_START:-off}"
+  m="$m,aroh-start-credits=${AROH_START_CREDITS:-none}"
+  m="$m,aroh-trial-ends-on=${AROH_TRIAL_ENDS_ON:-none}"
   # The CRM and Knowledge orgs (task 5936). Always written, for the same
   # reason: `none` clears an old list, and the render then turns both off.
   m="$m,aroh-crm-orgs=${AROH_CRM_ORGS:-none}"

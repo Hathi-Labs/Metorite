@@ -1652,6 +1652,33 @@ def _starter_credits() -> Decimal:
 STARTER_CREDITS_MAX = Decimal("1000000")
 
 
+#: The furthest fixed trial end that a setting may name. A typo such as 2072
+#: must not give a new company a trial of 45 years.
+TRIAL_FIXED_MAX_DAYS = 730
+
+
+def _fixed_trial_end(now: datetime) -> datetime | None:
+    """The fixed trial end of a NEW organization, or None for the normal length.
+
+    `CUSTOMER_CONSOLE_TRIAL_ENDS_ON` is a date such as 2027-03-31 (task 7055).
+    The trial holds that whole day in India, as the clean start does. When the
+    day is over, the normal length applies again with no act by anybody. Blank
+    is the default. A value that is not a date, or that is more than two years
+    away, also gives the normal length, and a log line names it.
+    """
+    raw = os.environ.get("CUSTOMER_CONSOLE_TRIAL_ENDS_ON", "").strip()
+    if not raw:
+        return None
+    try:
+        end = clean_start.trial_end(date.fromisoformat(raw))
+        if end > now + timedelta(days=TRIAL_FIXED_MAX_DAYS):
+            raise ValueError(raw)
+    except (ValueError, OverflowError):
+        _log.warning("console.trial_ends_on_ignored value=%r", raw)
+        return None
+    return end if end > now else None
+
+
 def _starter_daily_cap() -> int:
     """Most starter grants in any 24 hours. Default 20; 0 means no cap.
 
@@ -6648,12 +6675,14 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                 """
                 INSERT INTO org_subscription (organization_id, status,
                                               trial_ends_at)
-                VALUES (:org, 'trial', now() + interval '14 days')
+                VALUES (:org, 'trial',
+                        COALESCE(CAST(:fixed_end AS timestamptz),
+                                 now() + interval '14 days'))
                 ON CONFLICT (organization_id) DO NOTHING
                 RETURNING organization_id
                 """
             ),
-            {"org": org_id},
+            {"org": org_id, "fixed_end": _fixed_trial_end(datetime.now(UTC))},
         ).first()
 
         # 🔴 **Starter credits for every NEW organization** (owner decision,
