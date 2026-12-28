@@ -88,7 +88,7 @@ def _call(client: httpx.Client, method: str, path: str, **body: Any) -> dict[str
         try:
             why = r.json().get("detail")
         except (ValueError, AttributeError):
-            why = r.text[:300]
+            why = without_keys(r.text)[:300]
         raise RescueRefused(f"{method} {path}: {r.status_code} {why}")
     return r.json()
 

@@ -84,8 +84,8 @@ SECRET_FIELDS: frozenset[str] = frozenset({
 #: goes too, and not only a whole key. Any other field can hold a long model name,
 #: and such a name has the shape of a secret half.
 _TYPED_FIELDS: frozenset[str] = frozenset({
-    "form", "form_id", "label", "name", "note", "path", "previous_name", "reason",
-    "reference", "why",
+    "description", "form", "form_id", "label", "name", "note", "path", "previous_name",
+    "reason", "reference", "why",
 })
 
 #: A btree refuses an entry over about 2,700 bytes, and the INSERT would fail.
@@ -156,8 +156,9 @@ def _without_keys_of_ours(value: Any, *, field: str | None = None) -> Any:
         return without_keys(value) if field in _TYPED_FIELDS else without_whole_keys(value)
     if isinstance(value, Mapping):
         return {
+            # A map inside a typed field is typed too.
             without_whole_keys(k) if isinstance(k, str) else k:
-                _without_keys_of_ours(v, field=k)
+                _without_keys_of_ours(v, field=field if field in _TYPED_FIELDS else k)
             for k, v in value.items()
         }
     if isinstance(value, list | tuple):

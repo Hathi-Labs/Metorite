@@ -1737,6 +1737,22 @@ def test_a_refusal_that_cuts_the_typed_text_keeps_no_part_of_a_secret(client, en
 
 
 @needs_db
+def test_a_refusal_of_a_model_or_a_criterion_keeps_no_part_of_a_secret(client, eng):
+    """Two more doors that cut the typed text."""
+    secret = split_key(mint_key().token)[1]
+    for path, body, want in (
+        ("/catalog/providers/deepseek/adopt", {"models": [{"id": secret}]}, "'[key]' is not in"),
+        ("/catalog/decide/try", {"state": "s", "questions": {"q": {
+            "type": "choice", "instructions": "i", "criteria": {secret: "x" * 4001}}}},
+         "criterion '[key]' takes at most"),
+    ):
+        r = client.post(path, headers=KEY, json=body)
+        assert r.status_code == 400, r.text
+        assert want in _rows(eng, "action = 'refused'")[-1]["detail"]["why"]
+    assert secret[:20] not in json.dumps([r["detail"] for r in _rows(eng)])
+
+
+@needs_db
 def test_the_secret_half_in_a_label_a_note_or_a_reference_reaches_no_record(client, eng):
     slug, _ = _org(eng)
     token = mint_key().token
@@ -1769,7 +1785,7 @@ def test_the_writer_removes_a_whole_key_from_each_field(eng):
     name can look like the secret half alone."""
     token = mint_key().token
     model = "Meta-Llama-4-Maverick-17B-128E-Instruct-FP8-Turbo"
-    prefix = split_key(token)[0]
+    prefix, secret = split_key(token)
     with eng.begin() as conn:
         write_audit(
             conn, None, "seed",
@@ -1777,12 +1793,23 @@ def test_the_writer_removes_a_whole_key_from_each_field(eng):
              "prefix": prefix},
             actor=Actor("system", "system"), target_id=f"{'x' * 480}{token}")
         write_audit(conn, None, "seed2", {}, actor=Actor("system", "system"), target_id=model)
+        write_audit(
+            conn, None, "seed3",
+            {"name": secret, "previous_name": secret, "description": secret,
+             "reason": {"code": [secret]}, token: 1},
+            # The cut at 512 leaves 22 characters of the key.
+            actor=Actor("system", "system"), target_id=f"{'x' * 490}{token}")
     # One transaction gives both rows one time, so read each by its name.
     [first], [second] = _rows(eng, "action = 'seed'"), _rows(eng, "action = 'seed2'")
     assert first["detail"] == {
         "label": 'a\n[key]\n"b"', "deep": [{"x": "[key]"}], "model": model, "prefix": prefix}
     assert first["target_id"] == f"{'x' * 480}[key]"
     assert second["target_id"] == model
+    [third] = _rows(eng, "action = 'seed3'")
+    assert third["detail"] == {
+        "name": "[key]", "previous_name": "[key]", "description": "[key]",
+        "reason": {"code": ["[key]"]}, "[key]": 1}
+    assert third["target_id"] == f"{'x' * 490}[key]"
     _no_part_of(token, eng)
 
 

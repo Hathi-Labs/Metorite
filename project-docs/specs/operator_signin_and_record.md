@@ -395,14 +395,17 @@ paths with two masks:
 
 - `write_audit` removes a whole key from each field of each record. A field with
   typed words loses the secret half alone too: a reason, a label, a note, a
-  reference, a name and the sentence of a refusal. Any other field keeps text of
-  that shape, because a long model name looks the same.
+  reference, a name, a description and the sentence of a refusal. Any other
+  field keeps text of that shape, because a long model name looks the same. An
+  address field is one of them.
 - A door masks the words itself when another table keeps them, or when it cuts
   them. Elevation and the seat count do it.
-- A link with an id of 43 characters or more loses that id, for example a link to
-  a Google document.
+- In a typed field, each run of 43 characters or more with small and capital
+  letters becomes `[key]`. So a link to a Google document loses its id, and a
+  long model name in the sentence of a refusal goes too.
 - The answer to the caller keeps the typed text, and a 422 does too. Only the
-  person who typed the text reads it.
+  person who typed the text reads it. One exception: a refusal that cuts the
+  typed text masks it before the cut, so its answer shows `[key]`.
 
 ### 4.3 The door of the gateway
 
