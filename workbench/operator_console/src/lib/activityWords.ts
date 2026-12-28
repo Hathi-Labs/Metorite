@@ -10,7 +10,8 @@
 export const ACTION_WORDS: Record<string, string> = {
   refused: "Refused",
   "org.provision": "Created a customer",
-  "org.lifecycle": "Changed account access",
+  "org.lifecycle": "Suspended, cancelled, or another state",
+  "org.rename": "Renamed a customer",
   "org.purge": "Purged a customer's data",
   "org.form_close_asked": "Asked to close a public web form",
   "org.form_closed": "Closed a public web form",
@@ -25,6 +26,7 @@ export const ACTION_WORDS: Record<string, string> = {
   "seat.tier_schedule": "Scheduled a lower seat tier",
   "seat.tier_cancel": "Cancelled a scheduled seat tier",
   "seat.tier_blocked": "Could not lower a seat tier, because the tier is full",
+  "seat.tier_dropped": "Dropped a waiting seat tier change, because the seat had changed",
   "seat.release": "Released a seat",
   "seat.count": "Changed the seat count",
   "app.set": "Changed a customer's Aroh seats",
@@ -32,6 +34,8 @@ export const ACTION_WORDS: Record<string, string> = {
   "app.connect": "Connected Aroh",
   "app.disconnect": "Disconnected Aroh",
   "member.add": "Added a member",
+  "member.make_owner": "Made a member the owner",
+  "member.remove": "Removed a member",
   "key.issue": "Issued an API key",
   "key.revoke": "Revoked an API key",
   "discount.issue": "Created a discount code",
@@ -53,9 +57,16 @@ export const ACTION_WORDS: Record<string, string> = {
   "catalog.credit_price": "Changed the credit price",
   "provider.credential.install": "Installed a vendor key",
   "provider.credential.revoke": "Removed a vendor key",
+  "provider.credential.move": "Moved a vendor key",
   "operator.elevate": "Raised own access for a while",
+  "operator.elevate_close": "Ended own raised access",
   "operator.signin": "Signed in",
+  "operator.signout": "Signed out",
   "operator.add": "Added an operator",
+  "catalog.chat_try": "Tried a chat model",
+  "catalog.decide_try": "Tried a decision model",
+  "catalog.transcribe_try": "Tried a speech model",
+  "catalog.vision_try": "Tried a vision model",
   "catalog.feed_sync": "Fetched the vendor price list",
   "provider.health.check": "Checked the vendor balances",
   "operator.update": "Changed an operator",
@@ -71,8 +82,18 @@ export const ACTION_WORDS: Record<string, string> = {
   "router.unmeasured_quantity": "Served a call with no measured size",
 };
 
+const LIFECYCLE_WORDS: Record<string, string> = {
+  active: "Made active",
+  suspended: "Suspended",
+  cancelled: "Cancelled",
+  deleted: "Deleted",
+};
+
 /** A code in words, or the code itself when it is new. */
-export function actionWords(code: string): string {
+export function actionWords(code: string, detail?: unknown): string {
+  // One code for four acts. A person looks for "Suspended", so say that.
+  const to = code === "org.lifecycle" ? (detail as { to?: unknown } | null | undefined)?.to : null;
+  if (typeof to === "string" && Object.hasOwn(LIFECYCLE_WORDS, to)) return LIFECYCLE_WORDS[to];
   return ACTION_WORDS[code] ?? code;
 }
 

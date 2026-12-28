@@ -207,20 +207,43 @@ export function formatPaise(paise: number): string {
   return INR.format(paise / 100);
 }
 
-// A short "core 1/2, sales 0/3" seat digest for the list — assigned/purchased
-// per plan, in the order the Console returned them (catalog order).
-export function seatsDigest(seats: SeatRow[]): string {
-  if (seats.length === 0) return "—";
-  return seats
-    .map((s) => `${s.plan_slug} ${s.assigned}/${s.purchased}`)
-    .join(", ");
-}
-
 // A trial-expiry / date field for display: the ISO string's date part, or "—"
 // when the column is null (never a coerced sentinel date).
 export function formatDate(iso: string | null): string {
   if (!iso) return "—";
   return iso.slice(0, 10);
+}
+
+const IST = "Asia/Kolkata";
+const HALF_A_YEAR_PLUS = 300 * 86_400_000;
+/** The parts of an instant in India. The zone and the locale are fixed, so the
+ *  server and the browser write the same letters (`formatDateTime` below). */
+const istParts = (at: number): Record<string, string> =>
+  Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: IST, day: "numeric", month: "short", year: "numeric",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    })
+      .formatToParts(at)
+      .map((p) => [p.type, p.value]),
+  );
+
+/** "15 Jan", or "15 Jan 2031" when the year is not clear from today. */
+export function formatDay(iso: string | null | undefined, now: Date, year = false): string {
+  const at = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(at)) return "—";
+  const p = istParts(at);
+  // en-GB writes "Sept". Each month has three letters here.
+  const day = `${p.day} ${p.month.slice(0, 3)}`;
+  return year || Math.abs(at - now.getTime()) > HALF_A_YEAR_PLUS ? `${day} ${p.year}` : day;
+}
+
+/** "27 Dec, 14:00", in India. */
+export function formatWhen(iso: string | null | undefined, now: Date): string {
+  const at = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(at)) return "—";
+  const p = istParts(at);
+  return `${formatDay(iso, now)}, ${p.hour}:${p.minute}`;
 }
 
 /** An ISO instant as "2026-09-20 14:05 UTC", or "—".
@@ -257,56 +280,56 @@ export function formatDateTime(iso: string | null): string {
 // organization off trial: `hathilabs` sat at `subscription=active` +
 // `organization=trial` with no button able to change it.
 //
-// The display label lives HERE rather than in the button, so a new target
-// cannot arrive with the button silently calling it "Resume access".
+// The label lives HERE rather than at the icon, so a new target cannot arrive
+// with an icon that silently says "Resume".
 //
 // CP-2g added the offboarding edges: cancel opens the export window from any
 // live state, delete (offered from `cancelled` ONLY — the graph's rule) ends
 // it. The PURGE in `deleted` is deliberately NOT an edge here — it destroys
 // data rather than moving state, so it is its own act with its own typed
-// confirmation (`Actions.tsx`'s DangerPanel).
+// confirmation (`lifecycle.ts`, `headActs`).
 export function lifecycleActions(status: string): { label: string; target: string }[] {
   if (status === "suspended") {
     return [
-      { label: "Resume access", target: "active" },
-      { label: "Cancel account (export window)", target: "cancelled" },
+      { label: "Resume", target: "active" },
+      { label: "Cancel account", target: "cancelled" },
     ];
   }
   if (status === "cancelled") {
     return [
-      { label: "Reinstate account", target: "active" },
-      { label: "Mark deleted (ends export window)", target: "deleted" },
+      { label: "Reinstate", target: "active" },
+      { label: "Mark deleted", target: "deleted" },
     ];
   }
   if (status === "deleted") return [];
   if (status === "trial" || status === "past_due") {
     return [
-      { label: status === "trial" ? "End the trial" : "Mark account active", target: "active" },
-      { label: "Suspend access", target: "suspended" },
-      { label: "Cancel account (export window)", target: "cancelled" },
+      { label: status === "trial" ? "End trial" : "Mark active", target: "active" },
+      { label: "Suspend", target: "suspended" },
+      { label: "Cancel account", target: "cancelled" },
     ];
   }
   return [
-    { label: "Suspend access", target: "suspended" },
-    { label: "Cancel account (export window)", target: "cancelled" },
+    { label: "Suspend", target: "suspended" },
+    { label: "Cancel account", target: "cancelled" },
   ];
 }
 
 // A purged organization's tombstone slug (CP-2g): `<slug>-purged-<hex6>`.
-// ONE home on this side — `Actions.tsx` imports it to suppress the
-// DangerPanel; the Console door's `_TOMBSTONE_RE` (customer_console/main.py)
+// ONE home on this side — `lifecycle.ts` reads it to leave out the
+// purge; the Console door's `_TOMBSTONE_RE` (customer_console/main.py)
 // is the other-language twin and the real fence (it 409s a tombstone
 // server-side). Fenced in `format.test.ts`.
 export const TOMBSTONE_RE = /-purged-[0-9a-f]{6}$/;
 
 /** WS-50: what each credit-ledger reason means, in plain words. */
 export const LEDGER_REASON_WORDS: Record<string, string> = {
-  usage: "Spent on AI",
-  hold: "Held for a running AI call",
+  usage: "AI use",
+  hold: "Held for a call",
   release: "Hold returned",
-  grant: "Free credits added",
-  manual: "Paid credits added (bank transfer)",
-  purchase: "Bought in the app",
+  grant: "Free",
+  manual: "Paid by bank",
+  purchase: "Bought",
   adjustment: "Correction",
   discount_redemption: "Promotion code",
 };
@@ -316,13 +339,13 @@ export function subscriptionWords(status: string | null): string {
   switch (status) {
     case null:
     case undefined:
-      return "No paid plan";
+      return "No plan";
     case "active":
-      return "Paid, active";
+      return "Paid";
     case "trialing":
       return "Trial";
     case "past_due":
-      return "Payment overdue";
+      return "Overdue";
     case "canceled":
     case "cancelled":
       return "Cancelled";
@@ -341,7 +364,7 @@ export function subscriptionWords(status: string | null): string {
  * but it is not a customer, so it must not sit in the roster or inflate the
  * headline count. Partitioned on the SLUG shape, not on `status`: an org at
  * `deleted` that has NOT been purged yet must stay visible, because the
- * DangerPanel it needs is on its detail page.
+ * purge it needs is on its detail page.
  */
 export function partitionRoster<T extends { slug: string }>(
   rows: T[],
@@ -352,31 +375,21 @@ export function partitionRoster<T extends { slug: string }>(
   };
 }
 
-// The nudge that closes the gap between the two statuses, or `null`.
-//
-// `organization.status` (the lifecycle) and `org_subscription.status` (the
-// billing truth) move independently and legitimately diverge — that is why both
-// are on the wire. The one pairing that is almost always an unfinished job is a
-// PAID subscription under a `trial` lifecycle: the operator activated the plan
-// and had no way to know a second act existed. Measured 2026-08-23.
-export function lifecycleHint(
-  orgStatus: string,
-  subscriptionStatus: string | null,
-): string | null {
-  if (orgStatus === "trial" && subscriptionStatus === "active") {
-    return (
-      "Their paid plan is active, but the account itself is still marked " +
-      "trial. Use “End the trial” on the Access & keys tab to finish it."
-    );
-  }
-  return null;
-}
-
 // Whether a customer can be sold a subscription right now — a fresh/trial org
 // with no active subscription. Advisory: the Console 409s a re-activation of an
 // already-active subscription regardless.
 export function canActivate(subscriptionStatus: string | null): boolean {
   return subscriptionStatus !== "active";
+}
+
+/**
+ * The seats that ONE price can explain, or null. A price per seat is the revenue
+ * of a month divided by these seats. With seats on two plans that price is false:
+ * the free pilot seats of a second tier would lower it (PLN-5b).
+ */
+export function seatsOnOnePlan(seats: SeatRow[]): number | null {
+  const held = seats.filter((s) => s.purchased > 0);
+  return held.length === 1 ? held[0].purchased : null;
 }
 
 // Overall seats across plans — SEAT counts, never money (the no-summing rule at
@@ -420,36 +433,25 @@ export function trialHint(iso: string | null, now: Date): string | null {
   return `ended ${-d} days ago`;
 }
 
-// Plain-language meaning of an org lifecycle status, shown beside the pill so
-// the operator never has to guess. Unknown statuses get a neutral line rather
-// than an invented meaning.
+// What a status means, in at most ten words: the tip of the status. Unknown
+// statuses get nothing rather than an invented meaning.
 export function statusHelp(status: string): string {
   switch (status) {
     case "active":
-      return "Fully operational — members can sign in and use the app.";
+      return "Sign-in and AI work.";
     case "trial":
-      return `Trying ${productName()} for free. Activate a paid plan once they subscribe.`;
+      return `Trying ${productName()} for free.`;
     case "suspended":
       // ⚠️ Matches lifecycle.py's truth table: suspended keeps LOGIN working
       // (so they can pay) while locking features. "Blocks sign-in" was the
       // exact misread the backend's own module note warns about.
-      return (
-        "Sign-in still works so they can pay. AI and seat changes are " +
-        "locked until you resume them."
-      );
+      return "Sign-in still works so they can pay. AI is locked.";
     case "past_due":
-      return "Payment is overdue — access continues while you follow up.";
+      return "The payment is overdue. Access continues.";
     case "cancelled":
-      return (
-        "Cancelled — the export window is open: sign-in works, features are " +
-        "locked, data is retained. Reinstate or, when the window ends, mark " +
-        "deleted."
-      );
+      return "They can sign in to export. Data is kept.";
     case "deleted":
-      return (
-        "Deleted — sign-in refused, export window over. Data still exists " +
-        "until you run the purge below."
-      );
+      return "No sign-in. Data stays until the purge.";
     default:
       return "";
   }
@@ -480,24 +482,10 @@ export function plansNotice(
   status: number,
   planCount: number,
 ): string | null {
-  if (status === 401 || status === 403) {
-    return (
-      `The Customer Console refused this console's operator token for the ` +
-      `price list (${status}). Nothing can be activated until it accepts it.`
-    );
-  }
-  if (status === 503) {
-    return "The Customer Console is not configured to serve the price list (503).";
-  }
-  if (status !== 200) {
-    return `The Customer Console returned ${status} for the price list.`;
-  }
-  if (planCount === 0) {
-    return (
-      "The Customer Console returned an empty price list — no plan is active " +
-      "in the catalog, so there is nothing to activate on."
-    );
-  }
+  if (status === 401 || status === 403) return `The price list was refused (${status}).`;
+  if (status === 503) return "The price list is not configured (503).";
+  if (status !== 200) return `The price list did not load (${status}).`;
+  if (planCount === 0) return "The price list is empty.";
   return null;
 }
 
@@ -558,11 +546,11 @@ export function readCreditLots(body: unknown): CreditLot[] | undefined {
 
 /** Plain words for a lot's source. An operator should not read a slug. */
 export const LOT_SOURCE_LABEL: Record<string, string> = {
-  purchase: "Bought (paid)",
-  trial: "Free trial",
-  promo: "Promotion (free)",
-  refund: "Refund (free)",
-  grant: "Free grant",
+  purchase: "Bought",
+  trial: "Trial",
+  promo: "Promotion",
+  refund: "Refund",
+  grant: "Free",
 };
 
 // ── Money, rendered ──────────────────────────────────────────────────────

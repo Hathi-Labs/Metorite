@@ -55,11 +55,14 @@ PUBLIC_FILES = [
     OC / "app" / "layout.tsx",
     OC / "app" / "login" / "page.tsx",
     OC / "app" / "login" / "InterimForm.tsx",
-    OC / "app" / "Header.tsx",
+    OC / "app" / "ui" / "Sidebar.tsx",
     OC / "app" / "page.tsx",
     OC / "lib" / "format.ts",
     OC / "app" / "NewCustomer.tsx",
-    OC / "app" / "customers" / "[slug]" / "Actions.tsx",
+    OC / "app" / "customers" / "[slug]" / "page.tsx",
+    OC / "app" / "customers" / "[slug]" / "HeadActs.tsx",
+    OC / "app" / "customers" / "[slug]" / "People.tsx",
+    OC / "app" / "forms" / "CloseForm.tsx",
     ROOT / "apps" / "services" / "orchestrator" / "orchestrator" / "declarative.py",
 ]
 

@@ -341,7 +341,6 @@
       "workbench/control_plane/src/lib/theme/conformance.test.ts",
       "workbench/control_plane/src/lib/theme/themes.test.ts",
       "workbench/operator_console/src/lib/actionrow.test.ts",
-      "workbench/operator_console/src/lib/facetrow.test.ts",
       "workbench/operator_console/src/lib/fetch_catch.test.ts",
       "workbench/operator_console/src/lib/formrow.test.ts",
       "workbench/operator_console/src/lib/tablewrap.test.ts",
