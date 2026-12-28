@@ -246,7 +246,7 @@ class TestFences:
         body = main.read_text(encoding="utf-8")
         assert body.count("store.cross_org_summary(") == 1
         # The one caller is the Operator-gated list route.
-        marker = "def list_organizations(_: Operator)"
+        marker = "def list_organizations(staff: Operator)"
         assert marker in body
         after = body.split(marker, 1)[1]
         # The call appears after the route signature, within the app.
