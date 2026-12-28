@@ -143,9 +143,9 @@ copies.
    The Models page once drew eight of them. Every card offered a filled
    accent slab beside a 28px quiet one. Measured 2026-09-21. *Advisory
    — no test counts them. `DESIGN.md` §8 is where a person checks.*
-8. **One name per act.** `src/lib/words.ts` holds the Models page vocabulary,
-   and `words.test.ts` is the fence. That page carried four different "Add"
-   buttons, and one of them added no model.
+8. **One name per act.** The old Models page had four different "Add" buttons,
+   and one of them added no model. *Advisory — `words.test.ts` checked the
+   components that OPC-3 deleted, and it left with them.*
 
 ## 8. Before you open a pull request
 

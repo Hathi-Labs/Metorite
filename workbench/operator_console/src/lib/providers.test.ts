@@ -23,6 +23,7 @@ import redirects from "./redirects.json";
 
 import {
   type ProviderAccount,
+  reportsCost,
   armedProviders,
 
   groupByProvider,
@@ -268,5 +269,12 @@ describe("the words of a key", () => {
     expect(KEY).toContain("The old key stops when this one saves.");
     expect(TABLE).toContain("Remove key");
     expect(`${KEY}${TABLE}`).not.toMatch(/another key/i);
+  });
+});
+
+describe("a vendor that states the cost of each call", () => {
+  it("needs no price from us, so no page asks for one", () => {
+    // The steps of the AI/ML API say to leave its price empty.
+    expect(["openrouter", " AimlApi ", "deepseek"].map(reportsCost)).toEqual([true, true, false]);
   });
 });

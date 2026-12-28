@@ -34,17 +34,20 @@ const LOOSE = 5;
 export default function TierTable({
   catalog,
   armed,
+  broke,
   start,
   empty = "No tiers",
 }: {
   catalog: AiCatalog;
   /** The vendors that can answer now. */
   armed: string[];
+  /** The vendors whose account is empty. */
+  broke: string[];
   /** The tier to open at once, from the address. */
   start?: string;
   empty?: string;
 }) {
-  const groups = useMemo(() => tierRows(catalog, armed), [catalog, armed]);
+  const groups = useMemo(() => tierRows(catalog, armed, broke), [catalog, armed, broke]);
   const all = groups.flatMap((g) => g.rows);
   const [alerts, setAlerts] = useState(false);
   const [loose, setLoose] = useState(false);
@@ -102,7 +105,7 @@ export default function TierTable({
           ];
         })}
       </Table>
-      {row && <TierDrawer key={row.key} row={row} catalog={catalog} armed={armed} onClose={close} />}
+      {row && <TierDrawer key={row.key} row={row} catalog={catalog} armed={armed} broke={broke} onClose={close} />}
     </>
   );
 }

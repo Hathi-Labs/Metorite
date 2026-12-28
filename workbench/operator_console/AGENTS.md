@@ -150,15 +150,21 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   shows them. `src/lib/seatTiers.ts` holds the rules and the words. After such a
   write the page reads `GET /billing/summary` again, and it does not reload.
   `POST /catalog/decide/try` joined them on 2026-09-23 (CP-13b). It is the
-  "Try a decision" panel on `/ai`, and it never calls the customer door.
+  "Test" button in the drawer of the Decisions tier on `/ai`, and it never calls the customer door.
   `POST /catalog/transcribe/try` and `POST /catalog/vision/try` joined them on
-  2026-11-08 (VOX-4). They are the "Try speech to text" and "Try image
-  analysis" panels on `/ai`. They send a multipart body through
+  2026-11-08 (VOX-4). They are the "Test" buttons of the Speech to
+  text tier and the Read images tier. They send a multipart body through
   `callConsoleForm`, and they never call the customer door. `src/lib/voiceTry.ts`
   holds the limits, and `voiceTry.test.ts` reads `main.py` to fence them.
   ⛔ `GET`/`POST /orgs/apps` and `/apps/connection*` (CP-APP, task 1105) left
   this app on 2026-12-28 (OPC-1). The "Aroh" tab and the "Connect Aroh" page
   are gone. The Console keeps the routes and the tables.
+- **The AI pages (OPC-3).** `src/app/ai/` holds the tier table, its drawer and
+  the models by vendor. The rules are in `src/lib/`. `tierTable.ts` holds the
+  words of a tier row, and `tierSave.ts` holds the one Save. `modelTable.ts`
+  holds the vendor rows, and `modelForm.ts` holds the facts of a model. A test
+  with the same name fences each one. One Save can send three writes. It names
+  the write that failed and the write that landed.
 - **The shell and the shared parts (OPC-1).** `src/lib/nav.ts` holds the four
   menu entries, and the menu, the tabs and the quick search read it.
   `src/lib/redirects.json` sends each old address to its new page. `src/app/ui/`

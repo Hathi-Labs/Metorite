@@ -144,7 +144,7 @@ export function readTryResult(body: unknown): TryResult | null {
  *  `vendor_cost_usd` quantizes to eight and a rounded figure would hide a
  *  one-token call. */
 export function costText(usd: string | null): string {
-  if (usd === null) return "not priced";
+  if (usd === null) return "Not known";
   return `$${usd}`;
 }
 

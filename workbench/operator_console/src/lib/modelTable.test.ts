@@ -148,6 +148,7 @@ describe("times and ages", () => {
     expect(istWhen("2026-12-27T19:00:00Z")).toBe("28 Dec, 00:30");
     expect(istWhen(null)).toBeNull();
     expect(dayText("2027-01-09")).toBe("9 Jan 2027");
+    expect(dayText("2026-09-20")).toBe("20 Sep 2026");
   });
 
   it("warns past a week, and names a list that nobody fetched", () => {

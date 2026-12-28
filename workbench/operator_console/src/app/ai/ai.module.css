@@ -27,7 +27,7 @@
 .start { margin-right: auto; }
 .check { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.more summary { display: inline-flex; align-items: center; min-height: 28px; color: var(--muted); cursor: pointer; }
+.more summary { width: fit-content; padding: 4px 0; color: var(--muted); cursor: pointer; }
 .more summary:hover { color: var(--text); }
 .more[open] summary { margin-bottom: 12px; }
 .more ol { display: grid; gap: 4px; margin: 0; padding-left: 20px; }
@@ -38,6 +38,8 @@
 .criteria { display: grid; grid-template-columns: 1fr 2fr 32px; gap: 8px; align-items: end; }
 
 /* ── The rows of the tables ────────────────────────────────────────────── */
+/* A long list wraps, so the acts stay on the screen at 1280 px. */
+.uses { display: inline-block; min-width: 160px; white-space: normal; }
 .uses a:hover { text-decoration: underline; }
 /* A vendor row is as wide as its table. On a phone the table scrolls, and the
    vendor with its buttons stays in view. */
@@ -56,8 +58,11 @@
 .pick small { grid-column: 2 / -1; color: var(--muted); font-size: 13px; }
 
 @media (max-width: 900px) {
-  .setup a, .check, .more summary, .links a { min-height: 44px; }
+  .setup a, .check, .links a { min-height: 44px; }
+  .more summary { padding: 12px 0; }
   .links a { display: inline-flex; align-items: center; }
+  .setup { align-items: start; }
+  .setup h2 { line-height: 44px; }
   .setup ul { display: grid; }
   .criteria { grid-template-columns: 1fr 2fr 44px; }
 }

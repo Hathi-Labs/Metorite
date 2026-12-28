@@ -60,9 +60,10 @@ export function tierName(t: Pick<Tier, "slug" | "label">): string {
 }
 
 /** The id of a model with no vendor: "deepseek/deepseek-v4-pro" is
- *  "deepseek-v4-pro". The whole id is in the tip and in the drawer. */
+ *  "deepseek-v4-pro". Only the first part goes. In "sarvam/saaras:v3/translit"
+ *  the last part is a mode, and it does not name the model. */
 export function shortModel(id: string): string {
-  return id.slice(id.lastIndexOf("/") + 1) || id;
+  return id.slice(id.indexOf("/") + 1) || id;
 }
 
 /** The jobs of a tier. A tier with no model still has its own job, so its row
@@ -120,8 +121,14 @@ export function priceStates(row: TierPriceRow, price: CreditPrice | null): State
   return out;
 }
 
+/** The chain, with the vendors whose account is empty. A key that is live says
+ *  nothing about the money behind it. */
+export type ServeContext = ChainContext & { empty?: string[] };
+
+const broke = (model: string, ctx: ServeContext): boolean => (ctx.empty ?? []).includes(providerOf(model));
+
 /** Each state of one row, worst first. The table shows the first one. */
-export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, ctx: ChainContext, credit: CreditPrice | null): State[] {
+export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, ctx: ServeContext, credit: CreditPrice | null): State[] {
   if (job.chain.length === 0) {
     // A person can pick a chat tier. With no model, each call to it fails.
     return tier.registered && tier.customerVisible && job.task === "chat"
@@ -129,6 +136,9 @@ export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, c
       : [{ word: "Off", tone: "off", tip: "It has no model." }];
   }
   const chain = chainStates(chainProblems(job, ctx));
+  if (job.chain.some((s) => broke(s.model, ctx))) {
+    chain.unshift({ word: "No credit", tone: "danger", tip: "The account of a vendor is empty." });
+  }
   const own: State[] = [];
   if (!tier.registered || !tier.task) {
     own.push({ word: "Not registered", tone: "warn", tip: "It answers, and it cannot have a price." });
@@ -145,12 +155,12 @@ export function statesOf(tier: Tier, job: TierJob, price: TierPriceRow | null, c
 }
 
 /** Why each model of a chain cannot answer, or null for a good one. */
-export function chainNodes(job: TierJob, ctx: ChainContext): ChainNode[] {
+export function chainNodes(job: TierJob, ctx: ServeContext): ChainNode[] {
   return orderedChain(job).map((step) => {
     // One step at a time, so a reason names its own model. "No backup" is a
     // fact about the chain and not about a model, so only a danger counts.
     const bad = chainStates(chainProblems({ ...job, chain: [step] }, ctx)).find((s) => s.tone === "danger");
-    return { label: shortModel(step.model), bad: bad?.word ?? null };
+    return { label: shortModel(step.model), bad: bad?.word ?? (broke(step.model, ctx) ? "No credit" : null) };
   });
 }
 
@@ -254,8 +264,8 @@ export type TierRow = {
 };
 
 /** One row for each tier and job, in the order of the screen. */
-export function tierRows(cat: AiCatalog, armed: string[]): { group: Group; rows: TierRow[] }[] {
-  const ctx: ChainContext = { models: cat.models, armed };
+export function tierRows(cat: AiCatalog, armed: string[], empty: string[] = []): { group: Group; rows: TierRow[] }[] {
+  const ctx: ServeContext = { models: cat.models, armed, empty };
   const price = pricer(cat);
   const labels = new Map(cat.tasks.map((t) => [t.slug, t.label]));
   const rows = cat.tiers.flatMap((tier) =>

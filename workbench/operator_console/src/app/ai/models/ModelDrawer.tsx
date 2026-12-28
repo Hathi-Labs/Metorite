@@ -12,7 +12,7 @@ import type { CatalogModel, FeedModel } from "@/lib/contract";
 import { canFillFromFeed, driftFor } from "@/lib/feed";
 import { type Box, type ModelDraft, type ModelErrors, modelBody, modelDraft, modelErrors, withFeed } from "@/lib/modelForm";
 import { send } from "@/lib/send";
-import { shortModel } from "@/lib/tierTable";
+import { plain, shortModel } from "@/lib/tierTable";
 import { wrapsMidnight } from "@/lib/window";
 import { Button } from "../../ui/Button";
 import { Drawer } from "../../ui/Drawer";
@@ -94,7 +94,7 @@ export default function ModelDrawer({ m, feedRow, onClose }: { m: CatalogModel; 
           )}
         </div>
         {drift.length > 0 && (
-          <Toned tone="warn">Vendor now: {drift.map((x) => `$${x.upstream} ${x.label}`).join(", ")}</Toned>
+          <Toned tone="warn">Vendor now: {drift.map((x) => `$${plain(x.upstream)} ${x.label}`).join(", ")}</Toned>
         )}
         <div className={s.fields}>
           {box("in", "In", "Not known")}

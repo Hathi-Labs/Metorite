@@ -166,7 +166,7 @@ export default function ModelTable({
                 <Cell />
                 <Cell muted>{k.createdAt && `Since ${dayText(k.createdAt)}`}</Cell>
                 <Cell num>
-                  <IconButton icon="delete" danger label={`Remove key, ${k.orgSlug}`} onClick={() => setOpen({ what: "drop", key: k })} />
+                  <IconButton icon="delete" danger label={`Remove key ${k.orgSlug}`} onClick={() => setOpen({ what: "drop", key: k })} />
                 </Cell>
               </Row>
             ))}
@@ -220,10 +220,10 @@ function VendorLine({
       ))}
       <Acts>
         {(key || v.identity) && <IconButton icon="refresh" label="Check balances" busy={busy} onClick={onCheck} />}
-        <IconButton icon="add" label={`Add models, ${v.name}`} onClick={onAdd} />
+        <IconButton icon="add" label={`Add models ${v.name}`} onClick={onAdd} />
         {/* A vendor with no key to install has no key acts. */}
-        {(key || !v.identity) && <IconButton icon="key" label={key ? `Replace key, ${v.name}` : `Add key, ${v.name}`} onClick={onKey} />}
-        {key && <IconButton icon="delete" danger label={`Remove key, ${v.name}`} onClick={() => onDrop(key)} />}
+        {(key || !v.identity) && <IconButton icon="key" label={key ? `Replace key ${v.name}` : `Add key ${v.name}`} onClick={onKey} />}
+        {key && <IconButton icon="delete" danger label={`Remove key ${v.name}`} onClick={() => onDrop(key)} />}
       </Acts>
     </div>
   );

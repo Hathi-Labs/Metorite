@@ -38,11 +38,13 @@ export default function TierDrawer({
   row,
   catalog,
   armed,
+  broke,
   onClose,
 }: {
   row: TierRow;
   catalog: AiCatalog;
   armed: string[];
+  broke: string[];
   onClose: () => void;
 }) {
   const router = useRouter();
@@ -59,7 +61,7 @@ export default function TierDrawer({
     setSaid({ errors: {}, refused: null });
   };
 
-  const ctx = { models: catalog.models, armed };
+  const ctx = { models: catalog.models, armed, empty: broke };
   const shown: TierJob = { ...job, chain: d.chain.map((model, i) => ({ model, rank: i + 1 })) };
   const nodes = chainNodes(shown, ctx);
   const states = d.chain.length > 0 ? chainStates(chainProblems(shown, ctx)) : [];
@@ -285,7 +287,13 @@ function Price({ row, catalog, d, set, errors }: { row: TierPriceRow; catalog: A
               [
                 "Margin",
                 legs ? (
-                  legsText(legs)
+                  Object.values(legs).some((x) => x !== null && x < 0) ? (
+                    <Toned key="m" tone="danger">
+                      {legsText(legs)}
+                    </Toned>
+                  ) : (
+                    legsText(legs)
+                  )
                 ) : planned === null ? (
                   <Toned key="m" tone="muted">
                     Unknown

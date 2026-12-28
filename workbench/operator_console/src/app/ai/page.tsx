@@ -55,6 +55,7 @@ export default async function AiPage({ searchParams }: { searchParams: Search })
       <TierTable
         catalog={catalog.data}
         armed={armed}
+        broke={health.data.filter((h) => h.status === "out").map((h) => h.provider)}
         start={typeof q.tier === "string" ? q.tier : undefined}
         empty={live ? undefined : "Not loaded"}
       />

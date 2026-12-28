@@ -9,7 +9,7 @@ import { healthLabel, healthTone } from "./providerHealth";
 import { type ProviderGroup, groupByProvider, groupStatus, identityLabel, reportsCost } from "./providers";
 import { KNOWN_PROVIDERS } from "./providerGuides";
 import { providerOf } from "./readiness";
-import { type Money, type Use, payText, usedBy } from "./tierTable";
+import { type Money, type Use, payText, plain, usedBy } from "./tierTable";
 import type { StatusTone } from "./tone";
 
 // ── The words of a cell ─────────────────────────────────────────────────────
@@ -52,7 +52,9 @@ export function istWhen(iso: string | null): string | null {
 export function dayText(iso: string): string {
   const at = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(at.getTime())) return iso;
-  return at.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  // The month alone from the locale. "en-GB" writes "Sept" in one runtime and
+  // "Sep" in another, and the page then differs from its own server text.
+  return `${at.getUTCDate()} ${at.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })} ${at.getUTCFullYear()}`;
 }
 
 // ── One model ───────────────────────────────────────────────────────────────
@@ -88,7 +90,7 @@ export function modelRow(m: CatalogModel, cat: AiCatalog, armed: string[], feed:
         ? { text: "Per call", tone: "muted", tip: "The vendor states the cost of each call." }
         : { text: "Unknown", tone: "warn", tip: "Nobody entered the vendor price." }
       : drift.length > 0
-        ? { text, tone: "warn", tip: `Vendor now: ${drift.map((d) => `${d.label} $${d.upstream}, not $${d.ours}`).join("; ")}` }
+        ? { text, tone: "warn", tip: `Vendor now: ${drift.map((d) => `${d.label} $${plain(d.upstream)}, not $${plain(d.ours)}`).join("; ")}` }
         : { text, tone: null, tip: m.offpeakStartUtc ? "The full-price hours. It is cheaper at night." : undefined };
   const end = retirementOf(feed?.deprecatedOn ?? null, today);
   return {

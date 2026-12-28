@@ -96,7 +96,7 @@ describe("the answer", () => {
   });
 
   it("says 'not priced' rather than a zero when the profile holds no price", () => {
-    expect(costText(null)).toBe("not priced");
+    expect(costText(null)).toBe("Not known");
     expect(costText("0.00001310")).toBe("$0.00001310");
   });
 

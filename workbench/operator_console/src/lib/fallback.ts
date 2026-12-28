@@ -167,7 +167,7 @@ export function chainProblems(job: TierJob, ctx: ChainContext): Problem[] {
 // ── The one instruction at the top of the tiers page ────────────────────────
 
 /** `tier` is the first tier that the step is about, so a link can open it. */
-export type NextStep = { title: string; detail: string; tone: Tone; tier?: string };
+export type NextStep = { title: string; tone: Tone; tier?: string };
 
 /** The ONE thing to do next, in plain words.
  *
@@ -185,25 +185,19 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
   if (set.length === 0) {
     return {
       title: "Set up your first tier",
-      detail:
-        "A tier is a speed and quality setting a customer picks — Fast, " +
-        "Balanced or Powerful. Until one points at a model, every AI request " +
-        "fails.",
       tone: "danger",
     };
   }
 
+  const tiersOf = (rows: { job: TierJob }[]) => {
+    const n = new Set(rows.map((x) => x.job.tier)).size;
+    return `${n} ${n === 1 ? "tier" : "tiers"}`;
+  };
   const judged = set.map((j) => ({ job: j, problems: chainProblems(j, ctx) }));
   const broken = judged.filter((x) => x.problems.some((p) => p.tone === "danger"));
   if (broken.length > 0) {
-    const n = broken.length;
     return {
-      title: `Fix ${n} ${n === 1 ? "job that will fail" : "jobs that will fail"}`,
-      detail:
-        `${n === 1 ? "One job points" : "Some jobs point"} at a model we ` +
-        "cannot call — no key, or the model cannot do that work. The first " +
-        "customer request fails. " +
-        broken[0].problems[0].detail,
+      title: `Fix ${tiersOf(broken)}`,
       tone: "danger",
       tier: broken[0].job.tier,
     };
@@ -211,13 +205,9 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
 
   const bare = judged.filter((x) => x.problems.length > 0);
   if (bare.length > 0) {
-    const n = bare.length;
     return {
-      title: `Add a backup to ${n} ${n === 1 ? "job" : "jobs"}`,
-      detail:
-        "These work today and have nowhere to go when the provider is down " +
-        "or busy. A backup from a DIFFERENT provider is the one that helps — " +
-        "the provider is the thing that goes down, not the model.",
+      // From a DIFFERENT vendor. The vendor is what goes down, not the model.
+      title: `Add a backup to ${tiersOf(bare)}`,
       tone: "warn",
       tier: bare[0].job.tier,
     };
@@ -236,21 +226,12 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
   if (unbound.length > 0) {
     return {
       title: `${set.length} ${set.length === 1 ? "job" : "jobs"} set, ${unbound.length} ${unbound.length === 1 ? "tier" : "tiers"} still empty`,
-      detail:
-        "Everything that is set can serve customers, and each has somewhere " +
-        "to go if its first choice stops answering. The empty ones sell " +
-        `nothing until they point at a model: ${unbound
-          .map((t) => t.slug)
-          .join(", ")}.`,
       tone: "ok",
     };
   }
 
   return {
     title: "Every tier has a backup",
-    detail:
-      `${set.length} ${set.length === 1 ? "job" : "jobs"} can serve customers, ` +
-      "and each has somewhere to go if its first choice stops answering.",
     tone: "ok",
   };
 }

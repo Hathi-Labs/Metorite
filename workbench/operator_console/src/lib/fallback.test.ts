@@ -78,7 +78,6 @@ const job = (task: string, ...models: string[]): TierJob => ({
 });
 
 describe("the order the Router would try", () => {
-
   it("breaks a rank tie the same way every render", () => {
     // ⚠️ An unstable tiebreak makes the drawn order change between two renders
     // of identical data, which reads as somebody having edited the chain.
@@ -162,7 +161,6 @@ describe("the words on the chip", () => {
     const both = tierNextStep([bound, empty], CTX);
     expect(both.title).not.toContain("Every tier");
     expect(both.title).toContain("1 tier still empty");
-    expect(both.detail).toContain("tier-image");
     // ⚠️ Still `ok`. An unsold job is not a fault, it just may not hide.
     expect(both.tone).toBe("ok");
 
@@ -193,19 +191,19 @@ describe("the one instruction", () => {
     ];
     const step = tierNextStep(tiers, CTX);
     expect(step.tone).toBe("danger");
-    expect(step.title).toContain("will fail");
+    expect(step.title).toBe("Fix 1 tier");
   });
 
-  it("names WHY it will fail, not just how many", () => {
+  it("names the tier to open", () => {
     const step = tierNextStep([tier("b", job("chat", "deepseek/r1"))], CTX);
-    expect(step.detail).toContain("deepseek");
+    expect(step.tier).toBe("b");
   });
 
-  it("asks for a backup from a DIFFERENT provider, in those words", () => {
+  it("two models of one vendor still need a backup", () => {
     const tiers = [tier("a", job("chat", "anthropic/haiku", "anthropic/sonnet"))];
     const step = tierNextStep(tiers, CTX);
     expect(step.tone).toBe("warn");
-    expect(step.detail).toContain("DIFFERENT provider");
+    expect(step.title).toBe("Add a backup to 1 tier");
   });
 
   it("says so plainly when everything is healthy", () => {
@@ -228,7 +226,7 @@ describe("the one instruction", () => {
     ];
     for (const c of cases) {
       const s = tierNextStep(c, CTX);
-      const text = `${s.title} ${s.detail}`.toLowerCase();
+      const text = s.title.toLowerCase();
       for (const w of jargon) expect(text).not.toContain(w);
     }
   });

@@ -1,7 +1,6 @@
 // Our provider accounts — display logic (CP-10 slice 4, rebuilt WS-31).
 //
-// Extracted from `app/providers/ProviderAdmin.tsx` so it can be tested: this
-// console's suite is `lib/*.test.ts` and carries no React renderer.
+// It is here and not in a component, so it can be tested: this console's suite is `lib/*.test.ts` and carries no React renderer.
 //
 // What is worth testing here is what an operator CONCLUDES from the page. Two
 // wrong conclusions cost real money:
@@ -196,7 +195,9 @@ export function groupByProvider(
  * can still answer without a cost, and that call falls back to the computed
  * path exactly as before. So this SOFTENS a warning. It never hides a fact.
  */
-const COST_REPORTING = new Set(["openrouter"]);
+// The AI/ML API states `usd_spent` on each call (`handlers.py`), and its setup
+// step says to leave the price empty. So no page may ask for that price.
+const COST_REPORTING = new Set(["openrouter", "aimlapi"]);
 
 /** Does this vendor tell us what a call cost? */
 export function reportsCost(provider: string): boolean {

@@ -95,7 +95,8 @@ describe("the rows", () => {
   it("shows no tier id and no vendor id", () => {
     expect(tierName({ slug: "tier-stt", label: "stt" })).toBe("Speech to text");
     expect(tierName({ slug: "tier-new_thing", label: "" })).toBe("New thing");
-    expect(shortModel("assemblyai/universal-3-5-pro/hi,en")).toBe("hi,en");
+    expect(shortModel("deepseek/v4")).toBe("v4");
+    expect(shortModel("assemblyai/universal-3-5-pro/hi,en")).toBe("universal-3-5-pro/hi,en");
   });
 });
 
@@ -111,6 +112,12 @@ describe("the state", () => {
       { label: "v4", bad: "No key" },
       { label: "gpt", bad: null },
     ]);
+  });
+
+  it("🔴 a vendor with an empty account cannot serve, with a live key or not", () => {
+    const row = tierRows(cat(), ARMED, ["deepseek"])[0].rows[0];
+    expect(row.states[0].word).toBe("No credit");
+    expect(row.nodes.map((n) => n.bad)).toEqual(["No credit", null]);
   });
 
   it("🔴 backups from one vendor are no backup", () => {

@@ -7,6 +7,7 @@ import { staffSession } from "@/lib/session";
 import { Notice } from "../../ui/Layout";
 import Page, { Unconfigured } from "../../ui/Page";
 import { SectionTabs } from "../../ui/Tabs";
+import CreditPrice from "../CreditPrice";
 import ModelTable from "./ModelTable";
 
 export const dynamic = "force-dynamic";
@@ -39,12 +40,19 @@ export default async function ModelsPage({ searchParams }: { searchParams: Searc
     catalog.data.machineIdentityVendors,
   );
 
+  const live = catalog.origin === "live" || catalog.origin === "sample";
+
   // One banner for two reads. A key read that failed is the louder one.
   const worst = accounts.origin === "error" && catalog.origin !== "error" ? accounts : catalog;
 
   return (
     <Page title="AI" origin={worst.origin} note={worst.note ?? catalog.note ?? accounts.note}>
-      <SectionTabs section="ai" current="/ai/models" faults={{ "/ai/models": faultMark(health.data) }} />
+      <SectionTabs
+        section="ai"
+        current="/ai/models"
+        faults={{ "/ai/models": faultMark(health.data) }}
+        end={live && <CreditPrice price={catalog.data.creditPrice} />}
+      />
       {/* ⚠️ Never silent. A vendor with no balance beside it looks healthy. */}
       {(health.origin === "error" || health.origin === "missing") && (
         <Notice tone={health.origin === "error" ? "danger" : "info"}>{health.note ?? "Vendor balances did not load."}</Notice>
