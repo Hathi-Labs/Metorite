@@ -55,7 +55,7 @@ export function Drawer({
             <h2>{title}</h2>
             {sub && <span className={s["text-muted"]}>{sub}</span>}
           </div>
-          <IconButton icon="close" label="Close" onClick={shut} disabled={busy} />
+          <IconButton icon="close" label="Close" onClick={shut} />
         </header>
         <div className={s.drawerBody}>{children}</div>
         {asking && dirty && !busy ? (
