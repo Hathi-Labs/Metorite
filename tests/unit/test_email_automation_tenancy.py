@@ -2416,7 +2416,8 @@ async def test_the_conversation_read_stays_out_of_on(mode, monkeypatch, decide_e
     monkeypatch.setattr(replyzero_mod, "_thread_is_conversation", conversation)
     monkeypatch.setattr(replyzero_mod, "read_status_first", AsyncMock(
         return_value=replyzero_mod.StatusFirst(rules={})))
-    monkeypatch.setattr(engine_mod, "read_rule_match", AsyncMock(return_value=None))
+    monkeypatch.setattr(engine_mod, "read_rule_match", AsyncMock(
+        return_value=SimpleNamespace(has_tells=False)))
     email = {"from": "billing@vendor-b1.test", "subject": "Invoice 42"}
 
     plan = await engine_mod.read_classification(
