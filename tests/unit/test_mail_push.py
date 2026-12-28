@@ -7,7 +7,6 @@ Spec: ``project-docs/specs/proactive_reach.md`` §11.5. The SQL runs in
 from __future__ import annotations
 
 import contextlib
-import uuid
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -17,6 +16,7 @@ from gateway.reach import interrupt_push, mail_push, push_channel, push_message,
 from gateway.routes.email.automation import rules
 from gateway.routes.email.automation.actions import _apply_rule_actions
 
+ACC = "22222222-2222-2222-2222-222222222222"
 ORG = "11111111-1111-4111-8111-111111111111"
 MID = "22222222-2222-4222-8222-222222222222"
 
@@ -122,7 +122,7 @@ def test_the_generator_drops_it_when_no_channel_is_there():
 
 def _own(answer: bool) -> Any:
     async def own_mailbox(org: str, member: str, account_id: str) -> bool:
-        assert (org, member, account_id) == (ORG, "me@org.test", "acc")
+        assert (org, member, account_id) == (ORG, "me@org.test", ACC)
         return answer
     return own_mailbox
 
@@ -163,7 +163,7 @@ def _channels(monkeypatch: Any, whatsapp: tuple[bool, bool], push: tuple[bool, b
 async def test_the_generator_is_offered_only_a_channel_that_can_deliver(
         monkeypatch, whatsapp, push, offered):
     asked = _channels(monkeypatch, whatsapp, push, [{"type": "NOTIFY_ME"}])
-    specs, error = await rules._generate_for(_user(), "notify me", "acc")
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
     assert asked == [offered] and len(specs) == 1 and error is None
 
 
@@ -174,13 +174,13 @@ async def test_the_generator_is_offered_only_a_channel_that_can_deliver(
 async def test_a_notify_rule_that_cannot_ring_is_not_saved_in_silence(
         monkeypatch, whatsapp, push, word):
     _channels(monkeypatch, whatsapp, push, [{"type": "NOTIFY_ME"}])
-    specs, error = await rules._generate_for(_user(), "notify me", "acc")
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
     assert specs == [] and "Nothing was saved" in error and word in error
 
 
 async def test_a_rule_with_no_notify_still_saves_with_no_channel(monkeypatch):
     _channels(monkeypatch, (False, False), (True, False), [{"type": "STAR"}])
-    specs, error = await rules._generate_for(_user(), "star it", "acc")
+    specs, error = await rules._generate_for(_user(), "star it", ACC)
     assert len(specs) == 1 and error is None
 
 
@@ -201,13 +201,13 @@ async def test_the_rules_ui_reads_both_channels_of_the_session_member(monkeypatc
         monkeypatch.setattr(mail_push, "own_mailbox", _own(mine))
         monkeypatch.setattr(rules, "_tenant_session", contextlib.nullcontext)
         monkeypatch.setattr(rules, "auto_run_on", AsyncMock(return_value=False))
-        got = await rules.notify_channels(str(uuid.uuid4()), me)  # type: ignore[arg-type]
+        got = await rules.notify_channels(ACC, me)  # type: ignore[arg-type]
         assert got == {"available": True, "linked": False, "own_mailbox": mine, "auto_run": not mine,
                        "push_available": mine, "push_device": mine}
 
 
 async def test_a_shared_mailbox_saves_no_rule_that_can_never_ring(monkeypatch):
     asked = _channels(monkeypatch, (False, False), (True, True), [{"type": "NOTIFY_ME"}], own=False)
-    specs, error = await rules._generate_for(_user(), "notify me", "acc")
+    specs, error = await rules._generate_for(_user(), "notify me", ACC)
     assert asked == [{"notify_me": False, "push": True}]
     assert specs == [] and "shared mailbox" in error
