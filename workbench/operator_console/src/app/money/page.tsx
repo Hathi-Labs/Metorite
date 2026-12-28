@@ -4,6 +4,7 @@ import { ConsoleUnconfigured, listOrganizations, orgUsage, usageDaily } from "@/
 import { dayBars, fleetFacts, fleetMoney, moneyHref, rowMarks, spikeWords } from "@/lib/fleet";
 import { partitionRoster, type OrgList, type OrgRow } from "@/lib/format";
 import { formatCr, formatInr, formatPct } from "@/lib/money";
+import { countsFromLine } from "@/lib/countsFrom";
 import { consoleQuery, rangeFrom } from "@/lib/range";
 import { readProviderSpend } from "@/lib/read";
 import { staffSession } from "@/lib/session";
@@ -192,7 +193,9 @@ export default async function MoneyPage({
           ]}
         />
         {/* A read that failed draws no table: the banner above says why. */}
-        {spend && (spend.origin === "live" || spend.origin === "sample") && <ByVendor spend={spend.data} />}
+        {spend && (spend.origin === "live" || spend.origin === "sample") && (
+          <ByVendor spend={spend.data} allDates={!range.older && countsFromLine(roster, "/money", range, now) !== null} />
+        )}
         {!spend && ok && (
           <ByCustomer rows={fleet.rows} deleted={fleetMoney(purged, usage, now).rows} marks={marks} price={price} now={now} />
         )}

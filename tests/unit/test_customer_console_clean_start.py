@@ -520,6 +520,7 @@ class TestTheRun:
             ({"counts_from": "2020-01-01"}, 400),
             ({"trial_ends_on": "2020-01-01"}, 400),
             ({"trial_ends_on": "9999-12-31"}, 400),
+            ({"trial_ends_on": (today() + timedelta(days=732)).isoformat()}, 400),
             ({"credits": "-1"}, 422),
             ({"org_slugs": []}, 422),
             ({"run": ""}, 422),
@@ -624,6 +625,34 @@ class TestTheStartDate:
         assert was["lastSeen"] and now["lastSeen"] == was["lastSeen"]
         assert (was["silent"], now["silent"]) == (False, False)
         assert (now["calls"], D(now["credits"]), D(now["costUsd"])) == (0, 0, 0)
+
+    def test_no_count_of_the_fleet_read_holds_an_older_row(self, db, client, make):
+        """One old row for each count, so a count that loses the cut shows here."""
+        from customer_console import store
+        from sqlalchemy import text
+
+        org = make("active", lots=[("grant", "900")])
+        for change in (
+            "refusal_reason = 'insufficient_credits'",
+            "metering_fault = 'usage_unreadable', prompt_tokens = 70",
+            "metering_fault = 'client_left'",
+            "prompt_tokens = 9",
+        ):
+            ref = use(db, org, "1", ago=timedelta(days=2))
+            with db.begin() as c:
+                c.execute(
+                    text(f"UPDATE usage_event SET {change} WHERE request_id = :r"), {"r": ref}
+                )
+        run(client, org)
+        with db.begin() as c:
+            new, old = (
+                store.usage_by_org(c, slug=org["slug"], older=o)["rows"][0] for o in (False, True)
+            )
+        same = {"slug", "name", "last_seen"}
+        assert {k: new[k] for k in same} == {k: old[k] for k in same}
+        counts = set(new) - same
+        assert {k for k in counts if new[k] != 0} == set()
+        assert {k for k in counts if old[k] == 0} == set()
 
     def test_the_unbilled_total_counts_from_the_start(self, db, client, make):
         from customer_console import store
