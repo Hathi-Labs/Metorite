@@ -141,7 +141,7 @@ function read(answer: ConsoleResult): { record: string; token: string } | null {
 }
 
 /** The answer, or null when it does not come in time. */
-async function inTime<T>(call: Promise<T>): Promise<T | null> {
+export async function inTime<T>(call: Promise<T>): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((done) => {
     timer = setTimeout(() => done(null), DEADLINE_MS);

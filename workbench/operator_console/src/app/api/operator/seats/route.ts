@@ -42,6 +42,7 @@ import {
 import { brand } from "@/lib/brand";
 import {
   askTicket,
+  inTime,
   refusedTicket,
   withTicket,
   type Ticket,
@@ -146,8 +147,8 @@ export async function POST(request: Request): Promise<Response> {
     // 2 — the tenant plane. The door is idempotent, so a gateway that does
     // not answer (a throw or a 5xx) gets one retry. After that the result is
     // UNKNOWN: the gateway may have made the member, or a second press may
-    // rely on this seat. So the seat stays, and only a clear 4xx refusal
-    // gives it back.
+    // rely on this seat. So the seat stays, and only a clear 4xx refusal,
+    // or a ticket that the gateway refused at each try, gives it back.
     const callDoor = async (ticket: Ticket): Promise<{ status: number; body: string }> => {
       try {
         return await withTicket(ticket, (...door) => addTenantMember(slug, email, ...door));
@@ -184,11 +185,14 @@ export async function POST(request: Request): Promise<Response> {
     if (tenant.status !== 200) {
       let given: string;
       if (tookSeat) {
-        const back = await releaseSeat({ org_slug: slug, plan_slug: plan, email }, d);
+        // The Console can be the part that is down, and then this call fails too.
+        const back = await inTime(
+          releaseSeat({ org_slug: slug, plan_slug: plan, email }, d),
+        ).catch(() => null);
         given =
-          back.status === 200
+          back?.status === 200
             ? " The seat was given back."
-            : ` The seat could not be given back (${back.status}). Release it below.`;
+            : ` The seat could not be given back (${back?.status ?? "no answer"}). Release it below.`;
       } else {
         given = " They keep the seat they already held.";
       }

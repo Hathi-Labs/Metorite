@@ -291,6 +291,15 @@ describe("a lost answer of the gateway", () => {
     expect(closes().map((c) => c?.result)).toEqual(["failed", "failed"]);
   });
 
+  it("says that the seat is still taken when the Console is down for the give-back", async () => {
+    says[ACTS.member_add.door] = { status: 503, body: { detail: { reason: "ticket_no_answer" } } };
+    says[ASK] = [ok({ record: "rec-1", ticket: "tick-1" }), "lost"];
+    says["POST /billing/seats/release"] = "lost";
+    const res = await run("member_add");
+    expect(res.status).toBe(502);
+    expect(await res.text()).toContain("could not be given back (no answer). Release it below.");
+  });
+
   it("a seat stays when the second try is lost after a refused ticket", async () => {
     says[ACTS.member_add.door] = [
       { status: 503, body: { detail: { reason: "ticket_no_answer" } } },
