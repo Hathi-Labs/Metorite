@@ -8,7 +8,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
 import Activity from "@/app/team/Activity";
 
-import { SHARED_TOKEN, actIcon, activityQuery, actorChoices, actorWords, detailWords, istTime } from "./activity";
+import { SHARED_TOKEN, actIcon, activityQuery, actorChoices, actorWords, detailWords, emergencyKeyWarning, istTime } from "./activity";
 import { ACTION_WORDS } from "./activityWords";
 import { ICONS } from "./icons";
 import { SRC, code } from "./walk.testkit";
@@ -53,6 +53,22 @@ describe("the detail of an act", () => {
   });
 });
 
+describe("the red line of the emergency key", () => {
+  it("says how many times, to a person who signed in by name", () => {
+    expect(emergencyKeyWarning(true, 3)).toBe("The emergency key was used 3 times in the last 7 days.");
+    expect(emergencyKeyWarning(true, 1)).toBe("The emergency key was used 1 time in the last 7 days.");
+  });
+  it("is not there with no use, or before the read", () => {
+    expect(emergencyKeyWarning(true, 0)).toBeNull();
+    expect(emergencyKeyWarning(true, null)).toBeNull();
+  });
+  it("🔴 is not there for a reader on the shared key", () => {
+    expect(emergencyKeyWarning(false, 3)).toBeNull();
+    // The page asks the session, and it does not guess.
+    expect(code(join(SRC, "app/team/page.tsx"))).toContain("named={session.authToken !== undefined}");
+  });
+});
+
 describe("the filters", () => {
   it("offer our staff, the names in the log, and the shared token", () => {
     expect(actorChoices(["b@x"], [{ actor: "a@y" }, { actor: "b@x" }, { actor: SHARED_TOKEN }], "")).toEqual(["a@y", "b@x", SHARED_TOKEN]);
@@ -67,7 +83,7 @@ describe("the filters", () => {
   });
   it("say which list did not load, and nothing when all did", () => {
     const draw = (missing: string[]) =>
-      renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing })).replace(/<!-- -->/g, "");
+      renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing, named: true })).replace(/<!-- -->/g, "");
     expect(draw(["staff", "customers"])).toContain("Filters not loaded: staff, customers");
     expect(draw([])).not.toContain("not loaded");
     const page = code(join(SRC, "app/team/page.tsx"));

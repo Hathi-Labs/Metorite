@@ -73,6 +73,9 @@ const ICON: Record<string, IconName> = {
   "operator.update": "edit",
   "operator.elevate": "unlock",
   "operator.signout": "signOut",
+  "operator.bootstrap": "add",
+  "operator.breakglass": "key",
+  "operator.key_limited": "key",
 };
 
 /** A code that is not in the list takes the icon of its family. */
@@ -109,6 +112,17 @@ export function actIcon(action: string, detail: unknown): IconName {
 export const SHARED_TOKEN = "breakglass";
 
 export const actorWords = (actor: string): string => (actor === SHARED_TOKEN ? "Shared token" : actor);
+
+/** The red line above the log, or null for no line.
+ *
+ *  🔴 Only a person who signed in by name sees it. A box with no named sign-in
+ *  uses the shared key for each call, so there the line would always be on and
+ *  would name the reader's own work. The Console counts at most one use of a
+ *  route in a minute. */
+export function emergencyKeyWarning(named: boolean, uses: number | null): string | null {
+  if (!named || !uses) return null;
+  return `The emergency key was used ${uses} ${uses === 1 ? "time" : "times"} in the last 7 days.`;
+}
 
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/;
 

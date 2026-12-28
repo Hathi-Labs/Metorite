@@ -34,6 +34,7 @@ __all__ = [
     "is_discount_code",
     "is_operator_session",
     "mint_key",
+    "names_another_scheme",
     "split_key",
     "verify_secret",
 ]
@@ -131,6 +132,18 @@ def is_discount_code(stored_prefix: str) -> bool:
     readers, and the shared half is :func:`_names_env`.
     """
     return _names_env(stored_prefix, ENV_DISCOUNT)
+
+
+def names_another_scheme(token: str) -> bool:
+    """True when *token* starts as one of the ``cc_<env>_`` credentials above.
+
+    It reads the START only, so a malformed key counts too: a box that sends
+    half a deployment key made an error, and it did not guess the operator key.
+    """
+    return any(
+        _names_env(token, env)
+        for env in (_ENV_LIVE, ENV_DEPLOYMENT, ENV_DISCOUNT, ENV_SESSION)
+    )
 
 
 def hash_secret(secret: str) -> str:

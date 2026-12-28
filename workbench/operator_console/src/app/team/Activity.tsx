@@ -16,6 +16,7 @@ import {
   actorChoices,
   actorWords,
   detailWords,
+  emergencyKeyWarning,
   istTime,
   type ActivityRow,
 } from "@/lib/activity";
@@ -34,6 +35,7 @@ export default function Activity({
   staff,
   orgs,
   missing,
+  named,
 }: {
   /** Only the acts that happened, read from the log and not from a list. */
   actions: string[];
@@ -41,6 +43,8 @@ export default function Activity({
   orgs: { slug: string; name: string }[];
   /** The filters whose list did not load. */
   missing: string[];
+  /** True when the reader signed in by name, and not with the shared key. */
+  named: boolean;
 }) {
   /** `null`: the first page did not arrive yet. Never show that as "none". */
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
@@ -50,6 +54,8 @@ export default function Activity({
   const [actor, setActor] = useState("");
   const [action, setAction] = useState("");
   const [org, setOrg] = useState("");
+  /** The uses of the shared key. `null`: not read yet, so no line. */
+  const [uses, setUses] = useState<number | null>(null);
   const turn = useRef(0);
 
   const load = useCallback(
@@ -70,9 +76,15 @@ export default function Activity({
           );
           return;
         }
-        const body = JSON.parse(raw) as { activity: ActivityRow[]; next_cursor: string | null };
+        const body = JSON.parse(raw) as {
+          activity: ActivityRow[];
+          next_cursor: string | null;
+          breakglass_uses_7d?: number | null;
+        };
         setRows((had) => (next && had ? [...had, ...body.activity] : body.activity));
         setCursor(body.next_cursor);
+        // Only the first page counts them.
+        if (!next) setUses(body.breakglass_uses_7d ?? null);
       } catch {
         if (mine === turn.current) setError("The Console did not answer. Try again.");
       } finally {
@@ -91,10 +103,12 @@ export default function Activity({
   }, [load]);
 
   const now = new Date();
+  const alarm = emergencyKeyWarning(named, uses);
   const words = [...actions].sort((a, b) => actionWords(a).localeCompare(actionWords(b)));
 
   return (
     <>
+      {alarm && <Notice tone="danger">{alarm}</Notice>}
       <Bar>
         <select className={s.pick} aria-label="Person" value={actor} onChange={(e) => setActor(e.target.value)}>
           <option value="">Everyone</option>

@@ -2019,7 +2019,19 @@ def operator_sign_in(req: SigninRequest, request: Request) -> dict[str, Any]:
                 # normal path applies and `admit` below refuses on the
                 # registry check.
                 with suppress(operators.BootstrapRefused):
-                    operators.bootstrap(conn)
+                    if operators.bootstrap(conn) is not None:
+                        # Who came in, and which address got the row. The same
+                        # transaction: a refusal below takes both back.
+                        _audit(
+                            conn,
+                            None,
+                            "operator.bootstrap",
+                            {
+                                "email": operators.bootstrap_email(),
+                                "role": operators.bootstrap_role(),
+                            },
+                            actor=identity.email,
+                        )
                 row = store.operator_by_email(conn, identity.email)
 
             operator = operators.admit(
@@ -2416,6 +2428,14 @@ def read_activity(
             action=action,
             org_slug=org_slug,
         )
+        # The red line of Team, Activity. It answers for the box, and only the
+        # first page draws it. The page of one customer does not, and the count
+        # scans the table, so that read skips it.
+        uses = (
+            store.breakglass_uses(conn, days=operator_activity.BREAKGLASS_USE_DAYS)
+            if mark is None and org_slug is None
+            else None
+        )
 
     # A cursor is offered only on a FULL page. A short page is the end of the
     # trail, and handing back a cursor there sends every client one more
@@ -2439,6 +2459,7 @@ def read_activity(
             for r in rows
         ],
         "next_cursor": next_cursor,
+        "breakglass_uses_7d": uses,
     }
 
 

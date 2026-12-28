@@ -48,6 +48,8 @@ export default async function ActivityPage() {
     <Page title="Team" origin="live">
       <SectionTabs section="team" current="/team" />
       <Activity
+        // Only a session of a person carries a token of its own (`session.ts`).
+        named={session.authToken !== undefined}
         actions={actions ?? []}
         staff={staff ?? []}
         orgs={[...named(roster), ...named(purged, ", deleted")]}
