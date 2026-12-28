@@ -389,6 +389,17 @@ The deployment-key tool wrote nothing (M13). OPC-ID-4b adds the record.
 prefix and the label. The fence of OPC-ID-4a fails on a record that holds a
 field named `key`, `secret` or `token`.
 
+**A person can also paste a key into a free field.** Task 7040 closed these
+paths with two masks:
+
+- A door that takes free words removes the key and its secret half with
+  `keys.without_keys`. The refusal record, elevation, form takedown, seat count
+  and the app door do it.
+- `write_audit` removes a whole key from each field of each record. It leaves
+  the secret half alone, because a long model name has the same shape.
+- The answer to the caller keeps the typed text, and a 422 does too. Only the
+  person who typed the text reads it.
+
 ### 4.3 The door of the gateway
 
 The door has 9 acts (`gw/routes/operator.py:219-222`). Seven change the
@@ -654,7 +665,8 @@ own rows (§4.2).
     a real database. A row with no old value records its named field, and its
     case reads that field. §4.2 lists the eight rows.
 23. A price record holds the old price and the new price as numbers.
-24. No record holds a field named `key`, `secret` or `token`.
+24. No record holds a field named `key`, `secret` or `token`. No record holds a
+    whole key that a person typed in another field (task 7040).
 25. A suspend, a resume, a cancel and a mark-deleted with a blank reason or no
     reason answer 400. The request field stays optional, so the answer is not 422.
 26. The apply of a seat tier change holds `detail.asked_by`.

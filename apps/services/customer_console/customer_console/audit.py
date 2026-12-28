@@ -28,6 +28,8 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from customer_console.keys import without_whole_keys
+
 __all__ = [
     "ADDRESS_REMOVED",
     "SECRET_FIELDS",
@@ -210,6 +212,11 @@ def write_audit(
     Raises ``ValueError`` for an operator act that names no target. ⚠️ Some
     callers swallow each error, so there the row would go missing with no
     refusal. The source fence is what covers those calls.
+
+    ⚠️ A whole key of ours never lands here, whichever field holds it (task
+    7040). This is the last net. A door that takes free words from a person
+    masks them itself with ``keys.without_keys``, which knows the secret half
+    alone too.
     """
     if actor.kind in _OPERATOR_KINDS and not target_kind:
         raise ValueError(f"the record of {action!r} by {actor.kind} names no target_kind")
@@ -226,7 +233,11 @@ def write_audit(
             "kind": actor.kind,
             "action": action,
             "target_kind": target_kind,
-            "target_id": None if target_id is None else str(target_id)[:_TARGET_ID_MAX],
-            "detail": json.dumps(dict(detail)),
+            # Mask first and cut second: half a key can miss the shape.
+            "target_id": (
+                None if target_id is None
+                else without_whole_keys(str(target_id))[:_TARGET_ID_MAX]
+            ),
+            "detail": without_whole_keys(json.dumps(dict(detail))),
         },
     )
