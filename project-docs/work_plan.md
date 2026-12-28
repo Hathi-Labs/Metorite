@@ -5875,7 +5875,7 @@ Fence: `src/app/studio/build/page.test.ts`, `lib/studio/startBuild.test.ts` and 
 Owner decision, 2026-11-07, in chat. Owner spec: `specs/ci_velocity.md` §CIV-21 (WS-CIV). Metorite: task 2210. It supersedes D145 point 5 ("once a day") and the time in D178 point 1. Every other point of D145 and D178 stands.
 
 1. **Three slots a day.** Production moves at 05:30, 13:30 and 21:30 UTC. That is 11:00, 19:00 and 03:00 IST. `deploy.yml` has one cron for each slot, and the home box's timer has one `OnCalendar` line for each slot.
-2. **Each slot has a window.** A window opens 30 min before its slot: 21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. The windows do not overlap. A nightly run that reaches the release outside each window waits for the next slot. A person's rerun is not held.
+2. **Each slot has a window.** A window opens 30 min before its slot: 21:00 to 02:00, 05:00 to 10:00 and 13:00 to 18:00 UTC. The windows do not overlap. A nightly run that reaches the release outside each window waits for the next slot. A person's rerun is not held. **Amended 2026-12-27 (owner, on task 6915):** each window closes 2 hours later, at 04:00, 12:00 and 20:00 UTC (09:30, 17:30 and 01:30 IST). GitHub gives 20 jobs at once, and 4 of 9 slots shipped nothing because their windows closed first. The clock check of a release must pass before the close. The restart comes later, because two more jobs wait for a machine, and it can come an hour or more later.
 3. **The box script has a narrower guard.** It dispatches only from 21:00 to 01:00, 05:00 to 09:00 and 13:00 to 17:00 UTC. The tests take about 40 min, so a dispatch at the end of a guard still reaches its window.
 4. **A slot ships once.** A nightly run does not publish when another nightly run published since the window of the current slot opened. That is the latest of 05:00, 13:00 and 21:00 UTC that is not after now. When the API fails, the run still ships and warns, as in D178.
 5. **The names stay.** The input `nightly`, the run name "deploy (nightly)", the step id `once` and the unit `metorite-nightly-release` keep their names (R6 expand and contract).
@@ -8268,7 +8268,9 @@ expanding a real deployment key's capability set beyond `{resolve}`** (§8 gate
 to the public internet; the capability growth (`{resolve, provision}`) is
 (f)'s issuance class applied to a wider credential and is CP-2c's proposed
 answer to D43-2's open sub-question. Building the flow against fixtures,
-minting wide keys in tests and fencing both flag positions is agent-safe ·
+minting wide keys in tests and fencing both flag positions is agent-safe.
+The capability `domain_join` is the same class (SGN-4b, `signin_and_joining.md`
+§4.4). The owner adds it by hand to a live key, and the demo of SGN-4 needs it ·
 **(i) the `decide` vendor: TypeSafe, directly or through AI/ML API — the
 account, its live key, and the first real tenant content sent to it** (§8 gate
 9, **new 2026-09-23 with CP-13**, D75, **widened 2026-09-24 by CP-13h**, D75
