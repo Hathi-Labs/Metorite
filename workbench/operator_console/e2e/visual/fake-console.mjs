@@ -58,14 +58,19 @@ function usageOf(query) {
   const today = back === undefined || back >= 0;
   const counts = !today ? [null, null, null] : empty ? [0, 0, 0] : knownFrom ? [11, 11, 11] : [span > 30 ? 16 : 14, 11, 14];
   if (days.length === 0) counts[0] = null;
+  // The window before this one: a little less, so the tab draws its change.
+  const past = iso(last) < iso(Date.now());
+  if (past && counts[0]) counts[0] -= 3;
+  if (past) for (const d of days) d.people = Math.max(0, d.people - 1);
+  const calls = (n) => (past ? Math.round(n * 0.86) : n);
   return [200, {
     windowDays: span, people: counts[0], people7: counts[1], people30: counts[2], knownFrom, days,
     modules: empty || days.length === 0 ? [] : [
-      { module: "chat", people: 8, calls: 1840 }, { module: "projects", people: 6, calls: 611 },
-      { module: "custom-app", people: 4, calls: 204 }, { module: "crm", people: 1, calls: 96 },
-      { module: "email", people: 0, calls: 2310 },
-      { module: "workflows", people: 0, calls: 58 },
-      { module: null, people: 2, calls: 41 },
+      { module: "chat", people: 8, calls: calls(1840) }, { module: "projects", people: 6, calls: calls(611) },
+      { module: "custom-app", people: 4, calls: calls(204) }, { module: "crm", people: 1, calls: calls(96) },
+      { module: "email", people: 0, calls: calls(2310) },
+      { module: "workflows", people: 0, calls: calls(58) },
+      { module: null, people: 2, calls: calls(41) },
     ],
   }];
 }

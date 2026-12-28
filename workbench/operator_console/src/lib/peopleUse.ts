@@ -4,6 +4,7 @@
 // and a person can work all day with none. Pure functions, and
 // `peopleUse.test.ts` is the fence.
 
+import type { IconName } from "./icons";
 import type { UsageRange } from "./range";
 import { appWords } from "./usage";
 
@@ -24,7 +25,12 @@ export type PeopleUse = {
   /** `module` is a key of the Console's closed list. Null is Unknown. The calls
    *  hold automatic work too, so a module can have calls and 0 people. */
   modules: { module: string | null; people: number; calls: number }[];
+  /** The figures of the window before. Null when a day of it is not known. */
+  before?: Totals | null;
 };
+
+/** The three figures of one window. */
+export type Totals = { people: number; perDay: number; calls: number };
 
 /** The Console does not serve the read: its switch is off, or it is older than
  *  the route. Each other failure is a failed read, and the page must say so. */
@@ -67,22 +73,62 @@ function sinceOf(use: PeopleUse, people: People, first: string): string | null {
 export const knownSince = (use: PeopleUse, range: UsageRange, today: string): string | null =>
   sinceOf(use, use.people, range.from ?? daysBefore(today, range.days - 1));
 
-export type Figure = { label: string; people: People; since: string | null };
+/** The figures of one window, or null when it has no known day. */
+export function totals(use: PeopleUse): Totals | null {
+  if (use.people === null) return null;
+  const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
+  return {
+    people: use.people,
+    perDay: use.days.length ? sum(use.days.map((d) => d.people)) / use.days.length : 0,
+    calls: sum(use.modules.map((m) => m.calls)),
+  };
+}
 
-/** The figures of the tab: 7 days, 30 days, and the period when it is another. */
-export function peopleFigures(use: PeopleUse, range: UsageRange, today: string): Figure[] {
-  const out: Figure[] = [
-    { label: "Last 7 days", people: use.people7, since: sinceOf(use, use.people7, daysBefore(today, 6)) },
-    { label: "Last 30 days", people: use.people30, since: sinceOf(use, use.people30, daysBefore(today, 29)) },
+/** 🔴 The window before counts only when each day of it is known. A part of a
+ *  window would show a growth that did not happen. */
+export const totalsBefore = (use: PeopleUse | null, from: string): Totals | null =>
+  use === null || (use.knownFrom !== null && use.knownFrom > from) ? null : totals(use);
+
+export type Figure = {
+  key: keyof Totals;
+  label: string;
+  value: string;
+  tip: string;
+  /** Null: nothing to compare with. `tip` holds both counts. */
+  change: { way: "up" | "down" | "same"; words: string; tip: string } | null;
+};
+
+const whole = (n: number): string => n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
+/** An average keeps one digit under 10, so 1.4 people is not 1. */
+const average = (n: number): string => n.toLocaleString("en-IN", { maximumFractionDigits: n < 10 ? 1 : 0 });
+
+/** The three figures of the period, each with its count of the period before. */
+export function figures(use: PeopleUse, days: number): Figure[] {
+  const now = totals(use);
+  const make = (key: keyof Totals, label: string, tip: string, show: (n: number) => string): Figure => {
+    const was = now && use.before ? use.before[key] : null;
+    const [a, b] = [now ? show(now[key]) : "Not known", was === null ? null : show(was)];
+    return {
+      key,
+      label,
+      tip,
+      value: a,
+      change:
+        now === null || was === null || b === null
+          ? null
+          : {
+              // The words decide, so "5.6, was 5.6" never shows an arrow.
+              way: a === b ? "same" : now[key] > was ? "up" : "down",
+              words: a === b ? "Same as before" : `was ${b}`,
+              tip: `The ${days} days before: ${b}. Today is not over`,
+            },
+    };
+  };
+  return [
+    make("people", "People who used AI", "Different people who started AI", whole),
+    make("perDay", "People per day", "The average of each day", average),
+    make("calls", "AI calls", "By people and automatic", whole),
   ];
-  if (range.key !== "7d" && range.key !== "30d") {
-    out.push({
-      label: range.label.charAt(0).toUpperCase() + range.label.slice(1),
-      people: use.people,
-      since: knownSince(use, range, today),
-    });
-  }
-  return out;
 }
 
 // Only the names that the key does not spell.
@@ -98,6 +144,16 @@ const NAMES: Record<string, string> = {
 export function moduleWords(key: string | null): string {
   return key === null ? "Unknown" : (NAMES[key] ?? appWords(key));
 }
+
+const PICTURES: Record<string, IconName> = {
+  chat: "chat", "team-chats": "chat", whatsapp: "chat", projects: "projects", "custom-app": "apps", studio: "apps",
+  crm: "crm", people: "team", email: "email", workflows: "workflows", calendar: "calendar", tasks: "tasks", notes: "notes",
+  artifacts: "files", knowledge: "book", memory: "book", agents: "ai",
+};
+
+/** Decoration. The name stands beside it. */
+export const moduleIcon = (key: string | null): IconName =>
+  key !== null && Object.hasOwn(PICTURES, key) ? PICTURES[key] : "other";
 
 /** "1 person", "4 people". */
 export const peopleWords = (n: number): string => `${n.toLocaleString("en-IN")} ${n === 1 ? "person" : "people"}`;

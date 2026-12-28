@@ -119,6 +119,13 @@ export function consoleQuery(r: UsageRange): string {
     : `days=${r.days}`;
 }
 
+/** The window of the same length that ends the day before this one starts. */
+export function rangeBefore(r: UsageRange, now: Date): { from: string; to: string; days: number } {
+  const start = toUtcDate(r.from ?? todayIst(now)).getTime() - (r.from ? 0 : (r.days - 1) * 86_400_000);
+  const day = (n: number) => isoOf(new Date(start - n * 86_400_000));
+  return { from: day(r.days), to: day(1), days: r.days };
+}
+
 /** A page link for a preset, keeping any other parameters (such as a tab). */
 export function presetHref(path: string, key: RangeKey, keep: Record<string, string> = {}): string {
   const q = new URLSearchParams({ ...keep, ...(key === "30d" ? {} : { range: key }) });
