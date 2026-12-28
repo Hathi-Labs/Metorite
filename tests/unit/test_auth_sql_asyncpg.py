@@ -49,6 +49,7 @@ pytest.importorskip("asyncpg")
 
 from acb_auth import access as A
 from acb_auth import console_resolve as C
+from acb_auth import domain_join as D
 from acb_auth import email_otp as O
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -395,6 +396,15 @@ def _cases() -> list[tuple[str, str, dict]]:
             {"identifier": WHO, "token": "hash"},
         ),
         ("email_otp._INVALIDATE_SQL", O._INVALIDATE_SQL, {"identifier": WHO}),
+        # The join by a mail domain (SGN-4c).
+        ("access._DOMAIN_IS_OPEN_SQL", A._DOMAIN_IS_OPEN_SQL, {"org": ORG, "domain": "a.example"}),
+        ("access._ACCESS_REQUEST_STATUS_SQL", A._ACCESS_REQUEST_STATUS_SQL,
+         {"email": WHO}),
+        ("domain_join._BARRED_SQL", D._BARRED_SQL, {"org": ORG, "email": WHO}),
+        ("domain_join._JOINS_TODAY_SQL", D._JOINS_TODAY_SQL, {"org": ORG, "by": "domain"}),
+        ("domain_join._COMPANY_SQL", D._COMPANY_SQL, {"org": ORG}),
+        ("domain_join._UNFINISHED_SQL", D._UNFINISHED_SQL,
+         {"org": ORG, "email": WHO, "by": "domain", "days": 7}),
     ]
 
 
@@ -445,7 +455,8 @@ def test_every_SQL_constant_in_these_modules_is_covered():
     """
     covered = {name.split("/")[0] for name, _, _ in _cases()}
     missing: list[str] = []
-    for module, short in ((A, "access"), (C, "console_resolve"), (O, "email_otp")):
+    for module, short in ((A, "access"), (C, "console_resolve"), (O, "email_otp"),
+                          (D, "domain_join")):
         for attr in dir(module):
             if not attr.endswith("_SQL") or not attr.startswith("_"):
                 continue
