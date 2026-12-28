@@ -148,7 +148,7 @@ describe("the filters", () => {
     expect(one("tier_rate:tier-fast/chat")).toBe("Tier price: Quick");
     expect(one("tier_rate:tier-fast/decide")).toBe("Tier price: Fast, decide");
     expect(one("org:0b6f2a11-bbbb")).toBe("Customer: Kaveri");
-    expect(one("model:deepseek/deepseek-v4-pro")).toBe("Model: deepseek-v4-pro");
+    expect(one("model:deepseek/deepseek-v4-pro")).toBe("Model: deepseek/deepseek-v4-pro");
     expect(one("provider_key:deepseek")).toBe("Vendor key: DeepSeek");
     const page = renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing: [], named: true, start: "tier:tier-old" }));
     expect(page).toContain('<option value="tier:tier-old" selected="">');

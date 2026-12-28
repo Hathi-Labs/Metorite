@@ -8,7 +8,7 @@ import { todayIst } from "./range";
 import { refusalTitle } from "./refusal";
 import type { Tier } from "./contract";
 import { identityLabel } from "./providers";
-import { shortModel, tierName } from "./tierTable";
+import { tierName } from "./tierTable";
 import { type Target, KIND_WORDS, targetFrom, targetKey } from "./stamp";
 
 export type ActivityRow = {
@@ -200,7 +200,6 @@ function targetWords(t: Target, org: string | null): string {
   if (t.kind === "org") return org ?? t.id.slice(0, 8);
   if (t.kind === "credit_price") return "all";
   if (t.kind === "provider_key") return identityLabel(t.id);
-  if (t.kind === "model") return shortModel(t.id);
   if (t.kind === "tier") return tierName({ slug: t.id, label: t.id });
   if (t.kind === "tier_rate") {
     const [slug, task] = t.id.split("/");

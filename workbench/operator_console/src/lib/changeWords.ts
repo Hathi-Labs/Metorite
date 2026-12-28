@@ -6,7 +6,7 @@
 //
 // ⚠️ Pure functions only. `changeWords.test.ts` is the fence.
 
-import { shortModel } from "./tierTable";
+import { marginPctOf } from "./priceRows";
 
 /** A field of the Console, as a person calls it. Another one shows its own
  *  name with spaces. */
@@ -49,10 +49,18 @@ const trim = (v: string): string => (/^-?\d+\.\d+$/.test(v) ? v.replace(/0+$/, "
 function value(name: string, v: unknown): string {
   if (v === null || v === undefined || v === "") return "none";
   if (typeof v === "boolean") return v ? "yes" : "no";
-  if (Array.isArray(v)) return v.length === 0 ? "none" : v.map((x) => (name === "chain" ? shortModel(String(x)) : String(x))).join(", ");
+  // 🔴 A model keeps its whole id. The same model of two vendors has one short
+  // name, so a change of the vendor would read as no change.
+  if (Array.isArray(v)) return v.length === 0 ? "none" : v.map(String).join(", ");
   if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k} ${value(k, x)}`).join(", ") || "none";
+  // The drawer shows both as percents: a price of 2 times the cost keeps 50%.
+  if (name === "margin_multiplier" && marginPctOf(String(v))) return `${marginPctOf(String(v))}%`;
+  if (name === "margin_floor" && Number.isFinite(Number(v))) return `${Math.round(Number(v) * 100)}%`;
   return trim(String(v));
 }
+
+/** The most models of one "Refresh prices" that the row names. */
+const NAMED = 3;
 
 type Sides = { old: Record<string, unknown>; new: Record<string, unknown> };
 
@@ -83,8 +91,16 @@ export function splitChange(
     delete rest.to;
   }
   if (names.length === 0) return { said: ["Nothing changed"], rest };
+  // "Refresh prices" records one object for each model, up to 50 of them.
+  const models = names.filter((n) => !Object.hasOwn(FIELD, n) && (isRow(sides.new[n]) || isRow(sides.old[n])));
+  const others = names.filter((n) => !models.includes(n));
+  const more = models.length - NAMED;
+  const listed = `${models.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
   return {
-    said: names.map((n) => `${field(n)} ${value(n, show(sides.old[n]))} to ${value(n, show(sides.new[n]))}`),
+    said: [
+      ...(models.length > 0 ? [`Changed ${models.length} model${models.length === 1 ? "" : "s"}: ${listed}`] : []),
+      ...others.map((n) => `${field(n)} ${value(n, show(sides.old[n]))} to ${value(n, show(sides.new[n]))}`),
+    ],
     rest,
   };
 }

@@ -27,9 +27,23 @@ describe("a change in words", () => {
   it("🔴 never cuts a long list of models", () => {
     const chain = Array.from({ length: 6 }, (_, i) => `vendor/a-model-with-a-long-name-${i}`);
     const said = words({ old: { chain: [] }, new: { chain } });
-    expect(said).toMatch(/^Models none to a-model-with-a-long-name-0, /);
+    expect(said).toMatch(/^Models none to vendor\/a-model-with-a-long-name-0, /);
     expect(said).toContain("a-model-with-a-long-name-5");
     expect(said).not.toMatch(/[{}[\]"…]/);
+  });
+  it("🔴 shows a change of the vendor of the same model", () => {
+    const [a, b] = ["vertex_ai/gemini-3.5-flash", "gemini/gemini-3.5-flash"];
+    expect(words({ old: { chain: [a, b] }, new: { chain: [b, a] } })).toBe(`Models ${a}, ${b} to ${b}, ${a}`);
+  });
+  it("says the profit goal as the drawer does", () => {
+    expect(words({ old: { margin_multiplier: "2.0000", margin_floor: null }, new: { margin_multiplier: "2.5", margin_floor: "0.45" } })).toBe(
+      "Profit goal 50% to 60% · Warn below none to 45%",
+    );
+  });
+  it("counts the models of a price refresh, and names three", () => {
+    const at = (n: number, p: string) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`v/m-${i}`, { vendor_input_per_1m_usd: p }]));
+    expect(words({ source: "litellm", old: at(5, "1"), new: at(5, "2") })).toBe("Changed 5 models: v/m-0, v/m-1, v/m-2 and 2 more · source: litellm");
+    expect(words({ old: { "v/m-0": null }, new: at(1, "2") })).toBe("Changed 1 model: v/m-0");
   });
   it("tells no value from zero, and a time in India", () => {
     expect(words({ old: { credits_per_unit: null }, new: { credits_per_unit: "0" } })).toBe("Price none to 0");

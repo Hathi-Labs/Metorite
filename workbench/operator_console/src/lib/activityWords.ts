@@ -108,6 +108,9 @@ export function actionWords(code: string, detail?: unknown): string {
   if (code === "org.provision" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
     return "Sent a customer's create again, and nothing changed";
   }
+  if (code === "operator.add" && (detail as { changed?: unknown } | null | undefined)?.changed === false) {
+    return "Added an operator again, and nothing changed";
+  }
   // With the flag of the role on, the first person of an empty list gets it.
   if (code === "operator.bootstrap" && (detail as { role?: unknown } | null | undefined)?.role === "super_admin") {
     return "Added the first super admin";
