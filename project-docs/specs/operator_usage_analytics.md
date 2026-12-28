@@ -4,8 +4,8 @@
 
 **Status: ACTIVE, 2026-12-28. Verified against code on 2026-12-28, at `main`
 `32b2d9c487`.** Epic task **7032**, spec task 7033. Decision **D279**. Ishaan
-approved the plan and the build on 2026-12-28. Nothing is built yet. The board
-holds the state of each slice.
+approved the plan and the build on 2026-12-28. USG-1 is built and dark. The
+board holds the state of each slice.
 
 **This file owns** the record of module use, its daily totals, the push to the
 Console, and the Usage pages of the operator console.
@@ -71,7 +71,19 @@ staff. Staff are the addresses in the Console table `operator`, in any state.
 
 **AI use is not proof of an active person.** `usage_event.member_proven` is TRUE
 when the caller verified the member (migration 045). A background job can work
-for a proved member. So a page from AI rows says "Used AI", never "Active".
+for a proved member: `job_member_scope` binds the owner of a mailbox or a workflow
+as proved. So a page from AI rows says "Used AI", never "Active".
+
+**A person used AI only when the person started it.** The Console reads that from
+the name in `usage_event.agent`. A chat agent has a name with no dot, or a name
+that starts with `agent:`. Our automatic work has a name with a dot, such as
+`email.automation`. A call of a custom app counts as started by the person.
+Automatic work counts in the calls, and never as a person. Some buttons, such as
+an AI draft in Email, carry the name of automatic work. So the number is low
+until USG-3.
+
+**A day with no proof is not known.** `member_proven` is NULL before migration
+045. The page says "Not known" for such a day, and never 0.
 
 **Each percentage has its count beside it.**
 
@@ -355,7 +367,7 @@ All words and parts come from `operator_console_redesign.md`. The four menu
 entries stay. Metorite and Aroh use one code path.
 
 1. **Customer page, tab Usage.** USG-1: people who used AI, by day, and AI use
-   by module, with "not proved" as its own row. USG-3: active people for a day,
+   by module, with all calls beside the people. USG-3: active people for a day,
    a week and a month, modules, minutes, acts. USG-4: departments, roles, people.
 2. **Person drawer (USG-4).** Modules, days, minutes, last seen.
 3. **Customers, tab Usage (USG-5).** One row for each customer in the scope.
@@ -423,8 +435,9 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 
 **Done when.**
 
-1. The read answers, for each day, the distinct proved members with a served AI
-   row. It answers the calls with no proved member as their own number.
+1. The read answers, for each day, the distinct proved members who started a
+   served AI call. Automatic work adds to the calls only. A day with no proof on
+   any row is `null`, and never 0.
 2. It answers no address and no name. A test reads the whole answer.
 3. Staff addresses are out of the counts.
 4. A row of `app:acme-payroll` shows as `custom-app`, and an unknown word shows
