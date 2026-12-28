@@ -1,9 +1,11 @@
 // The rows of the Activity log: the icon, the time and the detail of an act.
 // The words of an act are in `activityWords.ts`.
 
-import { describeDetail } from "./activityWords";
+import { SHARED_TOKEN_WORDS, describeDetail } from "./activityWords";
 import type { IconName } from "./icons";
+import { todayIst } from "./range";
 import { refusalTitle } from "./refusal";
+import { type Target, KIND_WORDS, targetFrom, targetKey } from "./stamp";
 
 export type ActivityRow = {
   id: string;
@@ -13,6 +15,9 @@ export type ActivityRow = {
   created_at: string | null;
   org_slug: string | null;
   org_name: string | null;
+  /** The thing that the act changed. Null on a row from before the record of it. */
+  target_kind?: string | null;
+  target_id?: string | null;
 };
 
 // ── The time, in India ──────────────────────────────────────────────────────
@@ -112,7 +117,7 @@ export function actIcon(action: string, detail: unknown): IconName {
  *  see that row at once. */
 export const SHARED_TOKEN = "breakglass";
 
-export const actorWords = (actor: string): string => (actor === SHARED_TOKEN ? "Shared token" : actor);
+export const actorWords = (actor: string): string => (actor === SHARED_TOKEN ? SHARED_TOKEN_WORDS : actor);
 
 /** The red line above the log, or null for no line.
  *
@@ -151,14 +156,75 @@ export function actorChoices(staff: string[], rows: Pick<ActivityRow, "actor">[]
   return [...[...names].sort((a, b) => a.localeCompare(b)), SHARED_TOKEN];
 }
 
+/** The targets of the target filter: the ones that the loaded rows hold, and
+ *  the chosen one. A stamp opens the log on one target, and its rows can be
+ *  gone after another filter. */
+export function targetChoices(
+  rows: Pick<ActivityRow, "target_kind" | "target_id" | "org_name">[],
+  now: string,
+): { value: string; label: string }[] {
+  const found = new Map<string, string>();
+  const add = (t: Target, org: string | null) => found.set(targetKey(t), `${KIND_WORDS[t.kind]}: ${targetWords(t, org)}`);
+  const chosen = targetFrom(now);
+  if (chosen?.id) add(chosen as Target, null);
+  for (const r of rows) {
+    const t = targetFrom(`${r.target_kind}:${r.target_id ?? ""}`);
+    if (t?.id) add(t as Target, r.org_name);
+  }
+  return [...found].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** A customer has a long id, so its name stands there when a row holds it. */
+const targetWords = (t: Target, org: string | null): string =>
+  t.kind === "org" ? (org ?? t.id.slice(0, 8)) : t.kind === "credit_price" ? "all" : t.id;
+
+// ── The dates ───────────────────────────────────────────────────────────────
+
+export const WHEN = { "": "Any time", today: "Today", "7d": "Last 7 days", "30d": "Last 30 days", custom: "Dates" } as const;
+export type When = { key: keyof typeof WHEN; from: string; to: string };
+
+const nextDay = (iso: string, days: number): string =>
+  new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/** The start of an India day. A half-typed year, such as 0002, is no day. */
+const starts = (day: string): string => (/^20\d{2}-\d{2}-\d{2}$/.test(day) ? `${day}T00:00:00+05:30` : "");
+
+/** The window that the Console takes: from the start of the first India day to
+ *  the start of the day AFTER the last one, because `until` is not included. */
+export function whenWindow(w: When, now: Date): { since: string; until: string } {
+  if (w.key === "") return { since: "", until: "" };
+  if (w.key === "custom") {
+    return { since: starts(w.from), until: starts(w.to) && starts(nextDay(w.to, 1)) };
+  }
+  const back = { today: 0, "7d": 6, "30d": 29 }[w.key];
+  return { since: starts(nextDay(todayIst(now), -back)), until: "" };
+}
+
+/** One end of the dates moved. The other end follows, so the first day is
+ *  never after the last one and a wrong pair never reads as "No acts". */
+export function moveDate(w: When, end: "from" | "to", day: string): When {
+  const next = { ...w, [end]: day };
+  if (starts(next.from) && starts(next.to) && next.from > next.to) return { ...next, from: day, to: day };
+  return next;
+}
+
+export type Filters = { actor: string; action: string; org: string; target: string; when: When };
+
 /** The query of one page. ⚠️ The Console matches each filter exactly, and it
  *  answers an unknown name with no rows, not with an error. */
-export function activityQuery(f: { actor: string; action: string; org: string }, cursor: string | null): string {
+export function activityQuery(f: Filters, cursor: string | null, now: Date): string {
+  const target = targetFrom(f.target);
+  const { since, until } = whenWindow(f.when, now);
   const q = new URLSearchParams();
-  if (f.actor) q.set("actor", f.actor);
-  if (f.action) q.set("action", f.action);
-  if (f.org) q.set("org_slug", f.org);
-  if (cursor) q.set("cursor", cursor);
+  const set = (name: string, value: string | null | undefined) => value && q.set(name, value);
+  set("actor", f.actor);
+  set("action", f.action);
+  set("org_slug", f.org);
+  set("target_kind", target?.kind);
+  set("target_id", target?.id);
+  set("since", since);
+  set("until", until);
+  set("cursor", cursor);
   const s = q.toString();
   return s ? `/api/operator/activity?${s}` : "/api/operator/activity";
 }

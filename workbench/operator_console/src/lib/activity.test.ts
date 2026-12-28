@@ -8,7 +8,19 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 
 import Activity from "@/app/team/Activity";
 
-import { SHARED_TOKEN, actIcon, activityQuery, actorChoices, actorWords, detailWords, emergencyKeyWarning, istTime } from "./activity";
+import {
+  SHARED_TOKEN,
+  actIcon,
+  activityQuery,
+  actorChoices,
+  actorWords,
+  detailWords,
+  emergencyKeyWarning,
+  istTime,
+  moveDate,
+  targetChoices,
+  whenWindow,
+} from "./activity";
 import { ACTION_WORDS } from "./activityWords";
 import { ICONS } from "./icons";
 import { SRC, code } from "./walk.testkit";
@@ -77,9 +89,57 @@ describe("the filters", () => {
     expect(actorWords(SHARED_TOKEN)).toBe("Shared token");
   });
   it("send only what is set, under the names that the route lets through", () => {
-    expect(activityQuery({ actor: "", action: "", org: "" }, null)).toBe("/api/operator/activity");
-    const q = new URL(activityQuery({ actor: "a+b@x", action: "key.issue", org: "acme" }, "c1"), "http://x").searchParams;
-    expect(Object.fromEntries(q)).toEqual({ actor: "a+b@x", action: "key.issue", org_slug: "acme", cursor: "c1" });
+    const none = { actor: "", action: "", org: "", target: "", when: { key: "", from: "", to: "" } } as const;
+    expect(activityQuery(none, null, NOW)).toBe("/api/operator/activity");
+    const all = { actor: "a+b@x", action: "key.issue", org: "acme", target: "model:v/x:free", when: { key: "custom", from: "2026-12-01", to: "2026-12-31" } } as const;
+    const q = new URL(activityQuery(all, "c1", NOW), "http://x").searchParams;
+    expect(Object.fromEntries(q)).toEqual({
+      actor: "a+b@x",
+      action: "key.issue",
+      org_slug: "acme",
+      target_kind: "model",
+      target_id: "v/x:free",
+      since: "2026-12-01T00:00:00+05:30",
+      until: "2027-01-01T00:00:00+05:30",
+      cursor: "c1",
+    });
+    // The allowlist of the route holds each name, or the filter does nothing.
+    const route = code(join(SRC, "app/api/operator/activity/route.ts"));
+    for (const name of q.keys()) expect(route, name).toContain(`"${name}"`);
+    expect(new URL(activityQuery({ ...none, target: "tier" }, null, NOW), "http://x").search).toBe("?target_kind=tier");
+  });
+  it("cut the days in India", () => {
+    // 20:00 UTC on the 27th is the 28th in India.
+    const late = new Date("2026-12-27T20:00:00Z");
+    const w = (key: "today" | "7d" | "30d") => whenWindow({ key, from: "", to: "" }, late).since;
+    expect(w("today")).toBe("2026-12-28T00:00:00+05:30");
+    expect(w("7d")).toBe("2026-12-22T00:00:00+05:30");
+    expect(w("30d")).toBe("2026-11-29T00:00:00+05:30");
+    expect(whenWindow({ key: "custom", from: "0002-12-01", to: "" }, late)).toEqual({ since: "", until: "" });
+  });
+  it("never hold a first day after the last day", () => {
+    const w = { key: "custom", from: "2026-12-10", to: "2026-12-12" } as const;
+    expect(moveDate(w, "from", "2026-12-20")).toMatchObject({ from: "2026-12-20", to: "2026-12-20" });
+    expect(moveDate(w, "to", "2026-12-01")).toMatchObject({ from: "2026-12-01", to: "2026-12-01" });
+    expect(moveDate(w, "to", "2026-12-15")).toMatchObject({ from: "2026-12-10", to: "2026-12-15" });
+    expect(moveDate(w, "to", "")).toMatchObject({ from: "2026-12-10", to: "" });
+  });
+  it("offer the targets of the rows, and the one that a stamp opened", () => {
+    const rows = [
+      { target_kind: "org", target_id: "0b6f2a11-aaaa", org_name: "Northwind" },
+      { target_kind: "tier", target_id: "tier-fast", org_name: null },
+      { target_kind: null, target_id: null, org_name: null },
+      { target_kind: "new_kind", target_id: "x", org_name: null },
+    ];
+    expect(targetChoices(rows, "tier:tier-old")).toEqual([
+      { value: "org:0b6f2a11-aaaa", label: "Customer: Northwind" },
+      { value: "tier:tier-fast", label: "Tier: tier-fast" },
+      { value: "tier:tier-old", label: "Tier: tier-old" },
+    ]);
+    expect(targetChoices(rows, "org:0b6f2a11-aaaa")[0].label).toBe("Customer: Northwind");
+    expect(targetChoices([], "tier")).toEqual([]);
+    const page = renderToStaticMarkup(createElement(Activity, { actions: [], staff: [], orgs: [], missing: [], named: true, start: "tier:tier-old" }));
+    expect(page).toContain('<option value="tier:tier-old" selected="">');
   });
   it("say which list did not load, and nothing when all did", () => {
     const draw = (missing: string[]) =>

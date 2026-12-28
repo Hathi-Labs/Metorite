@@ -4,8 +4,10 @@ import { servingProviders } from "@/lib/providers";
 import { faultMark } from "@/lib/providerHealth";
 import { readAccounts, readAiCatalog, readProviderHealth } from "@/lib/read";
 import { staffSession } from "@/lib/session";
+import { readStamps } from "@/lib/stamps";
 import { Notice } from "../../ui/Layout";
 import Page, { Unconfigured } from "../../ui/Page";
+import { Stamps } from "../../ui/Stamp";
 import { SectionTabs } from "../../ui/Tabs";
 import CreditPrice from "../CreditPrice";
 import ModelTable from "./ModelTable";
@@ -45,7 +47,17 @@ export default async function ModelsPage({ searchParams }: { searchParams: Searc
   // One banner for two reads. A key read that failed is the louder one.
   const worst = accounts.origin === "error" && catalog.origin !== "error" ? accounts : catalog;
 
-  return (
+  const vendors = [...accounts.data.map((a) => a.provider), ...catalog.data.models.map((m) => m.provider)];
+  const stamps = await readStamps(
+    [
+      { kind: "credit_price", id: "global" },
+      ...vendors.map((id) => ({ kind: "provider_key", id })),
+      ...catalog.data.models.map((m) => ({ kind: "model", id: m.id })),
+    ],
+    deps,
+  );
+
+  const page = (
     <Page title="AI" origin={worst.origin} note={worst.note ?? catalog.note ?? accounts.note}>
       <SectionTabs
         section="ai"
@@ -70,4 +82,5 @@ export default async function ModelsPage({ searchParams }: { searchParams: Searc
       />
     </Page>
   );
+  return <Stamps data={stamps}>{page}</Stamps>;
 }

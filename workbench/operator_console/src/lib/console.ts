@@ -497,6 +497,10 @@ export const readActivity = (query: string, d?: Deps) =>
     d ?? {},
   );
 
+/** The newest change of each target (`operator_signin_and_record.md` §6). */
+export const lastChanges = (query: string, d?: Deps) =>
+  callConsole(`/activity/last?${query}`, { method: "GET" }, d ?? {});
+
 export const activityActions = (d?: Deps) =>
   callConsole("/activity/actions", { method: "GET" }, d ?? {});
 

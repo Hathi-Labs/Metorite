@@ -7,6 +7,9 @@
 //
 // ⚠️ Pure functions only. `activityWords.test.ts` is the fence.
 
+/** The shared key names nobody, so a person must see that at once. */
+export const SHARED_TOKEN_WORDS = "Shared token";
+
 export const ACTION_WORDS: Record<string, string> = {
   refused: "Refused",
   "org.provision": "Created a customer",

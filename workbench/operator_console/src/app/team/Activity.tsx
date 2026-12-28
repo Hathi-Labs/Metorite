@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   SHARED_TOKEN,
+  WHEN,
   activityQuery,
   actIcon,
   actorChoices,
@@ -18,10 +19,14 @@ import {
   detailWords,
   emergencyKeyWarning,
   istTime,
+  moveDate,
+  targetChoices,
   type ActivityRow,
+  type When,
 } from "@/lib/activity";
 import { actionWords } from "@/lib/activityWords";
 import { refusalText } from "@/lib/send";
+import { KIND_WORDS } from "@/lib/stamp";
 import { Button, IconButton } from "../ui/Button";
 import { Bar, Did, Notice } from "../ui/Layout";
 import { Status, Toned } from "../ui/Status";
@@ -36,6 +41,7 @@ export default function Activity({
   orgs,
   missing,
   named,
+  start = "",
 }: {
   /** Only the acts that happened, read from the log and not from a list. */
   actions: string[];
@@ -45,6 +51,8 @@ export default function Activity({
   missing: string[];
   /** True when the reader signed in by name, and not with the shared key. */
   named: boolean;
+  /** The target of the address, such as "tier:tier-fast": a stamp opened it. */
+  start?: string;
 }) {
   /** `null`: the first page did not arrive yet. Never show that as "none". */
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
@@ -54,6 +62,8 @@ export default function Activity({
   const [actor, setActor] = useState("");
   const [action, setAction] = useState("");
   const [org, setOrg] = useState("");
+  const [target, setTarget] = useState(start);
+  const [when, setWhen] = useState<When>({ key: "", from: "", to: "" });
   /** The uses of the shared key. `null`: not read yet, so no line. */
   const [uses, setUses] = useState<number | null>(null);
   const turn = useRef(0);
@@ -66,7 +76,7 @@ export default function Activity({
       setBusy(true);
       setError(null);
       try {
-        const res = await fetch(activityQuery({ actor, action, org }, next));
+        const res = await fetch(activityQuery({ actor, action, org, target, when }, next, new Date()));
         const raw = await res.text();
         if (mine !== turn.current) return;
         if (!res.ok) {
@@ -91,7 +101,7 @@ export default function Activity({
         if (mine === turn.current) setBusy(false);
       }
     },
-    [actor, action, org],
+    [actor, action, org, target, when],
   );
 
   // A new filter starts at the newest row. The old rows and the old cursor
@@ -104,6 +114,8 @@ export default function Activity({
 
   const now = new Date();
   const alarm = emergencyKeyWarning(named, uses);
+  const things = targetChoices(rows ?? [], target);
+  const kinds = Object.entries(KIND_WORDS).sort((a, b) => a[1].localeCompare(b[1]));
   const words = [...actions].sort((a, b) => actionWords(a).localeCompare(actionWords(b)));
 
   return (
@@ -134,6 +146,49 @@ export default function Activity({
             </option>
           ))}
         </select>
+        <select className={s.pick} aria-label="Target" value={target} onChange={(e) => setTarget(e.target.value)}>
+          <option value="">All targets</option>
+          {things.length > 0 && (
+            <optgroup label="One">
+              {things.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          <optgroup label="All of a kind">
+            {kinds.map(([kind, name]) => (
+              <option key={kind} value={kind}>
+                {name}
+              </option>
+            ))}
+          </optgroup>
+        </select>
+        <select
+          className={s.pick}
+          aria-label="Dates"
+          value={when.key}
+          onChange={(e) => setWhen({ key: e.target.value as When["key"], from: "", to: "" })}
+        >
+          {Object.entries(WHEN).map(([key, name]) => (
+            <option key={key} value={key}>
+              {name}
+            </option>
+          ))}
+        </select>
+        {when.key === "custom" &&
+          (["from", "to"] as const).map((end) => (
+            <input
+              key={end}
+              className={s.date}
+              type="date"
+              aria-label={end === "from" ? "First day" : "Last day"}
+              data-tip={end === "from" ? "First day" : "Last day"}
+              value={when[end]}
+              onChange={(e) => setWhen(moveDate(when, end, e.target.value))}
+            />
+          ))}
         <IconButton icon="refresh" label="Newest" onClick={() => void load(null)} busy={busy} />
         {missing.length > 0 && <Toned tone="warn">Filters not loaded: {missing.join(", ")}</Toned>}
       </Bar>

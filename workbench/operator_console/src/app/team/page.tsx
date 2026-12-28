@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { ConsoleUnconfigured, activityActions, listOperators, listOrganizations } from "@/lib/console";
 import { partitionRoster } from "@/lib/format";
 import { staffSession } from "@/lib/session";
+import { targetFrom } from "@/lib/stamp";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
 import Activity from "./Activity";
@@ -27,11 +28,16 @@ async function choices<T>(read: Promise<{ status: number; body: string }>, pick:
   }
 }
 
-export default async function ActivityPage() {
+type Search = Promise<Record<string, string | string[] | undefined>>;
+
+// `?target=tier:tier-fast` opens the log on one thing. A stamp links there.
+export default async function ActivityPage({ searchParams }: { searchParams: Search }) {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
   if (!session.ok) redirect("/login");
 
+  const { target } = await searchParams;
+  const start = typeof target === "string" && targetFrom(target) ? target : "";
   const deps = { authToken: session.authToken };
   const [actions, staff, orgs] = await Promise.all([
     choices(activityActions(deps), (b: { actions: string[] }) => b.actions),
@@ -50,6 +56,7 @@ export default async function ActivityPage() {
       <Activity
         // Only a session of a person carries a token of its own (`session.ts`).
         named={session.authToken !== undefined}
+        start={start}
         actions={actions ?? []}
         staff={staff ?? []}
         orgs={[...named(roster), ...named(purged, ", deleted")]}

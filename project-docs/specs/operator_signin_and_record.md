@@ -559,10 +559,13 @@ names a person who only tried.
 
 **The stamp.** "Changed by Priya, 3 days ago". One press opens Team, Activity
 with a filter on that target. The row shows the old value, the new value and
-the reason. A target with no record says "No record before 2026-12-28".
+the reason. A target with no record says "No record before 28 Dec 2026", the
+date form of the console. In a table the heading says "Changed by", so a cell
+says "Priya, 3 days ago" or "No record". A read that failed says "Not known".
 
 **Activity gets 4 filters:** the person, the customer, the target and the
-dates. Today it has the person, the action and the customer.
+dates. The filter on the action stays beside them, because a refusal is found
+with it. The dates are India days.
 
 ---
 

@@ -17,6 +17,8 @@ export type SeatRow = {
 };
 
 export type OrgRow = {
+  /** Absent from a Console before the "Changed by" stamp. */
+  id?: string;
   slug: string;
   name: string;
   status: string;

@@ -16,6 +16,7 @@ import { send } from "@/lib/send";
 import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Form";
+import { Stamp } from "../ui/Stamp";
 import { Toned } from "../ui/Status";
 import s from "./ai.module.css";
 
@@ -59,6 +60,7 @@ export default function CreditPrice({ price, open: start = false }: { price: Pri
       ) : (
         <Toned tone="danger">No credit price</Toned>
       )}
+      {price && <Stamp kind="credit_price" id="global" />}
       <IconButton icon="edit" label="Edit credit price" onClick={show} />
       {open && (
         <Dialog

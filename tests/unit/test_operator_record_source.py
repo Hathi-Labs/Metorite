@@ -13,6 +13,7 @@ from typing import get_args
 
 import pytest
 from customer_console.audit import SECRET_FIELDS, TARGET_KINDS, ActorKind
+from customer_console.operator_activity import STAMP_ACTIONS, UNSTAMPED_ACTIONS
 
 _CC = (
     pathlib.Path(__file__).resolve().parents[2]
@@ -305,6 +306,34 @@ def test_each_call_names_a_target():
     assert sum(len(m.calls(_WRITERS)) for m in modules) >= 70, (
         "the fence reads too few calls: did a writer change its name?")
     assert not (bad := _bad_targets(modules)), "\n".join(bad)
+
+
+def _unsorted_acts(modules: list[_Module]) -> list[str]:
+    """The acts on a stamped kind that neither list of the stamp holds."""
+    bad = []
+    for m in modules:
+        for call in m.calls(_WRITERS):
+            kind = next((k.value for k in call.keywords if k.arg == "target_kind"), None)
+            if not isinstance(kind, ast.Constant) or kind.value not in STAMP_ACTIONS:
+                continue
+            # `"a" if x else "b"` spells two acts. A try call that
+            # passes its act to `_audit_try` spells none here.
+            acts = {n.value for arg in call.args for n in ast.walk(arg)
+                    if not isinstance(arg, ast.Dict | ast.Call) and isinstance(n, ast.Constant)
+                    and isinstance(n.value, str) and re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", n.value)}
+            for act in sorted(acts - STAMP_ACTIONS[kind.value] - UNSTAMPED_ACTIONS):
+                bad.append(f"{m.name}:{call.lineno} writes {act!r} on {kind.value!r}. Put it in "
+                           "STAMP_ACTIONS if it changes the thing, or in UNSTAMPED_ACTIONS.")
+    return bad
+
+
+def test_each_act_on_a_stamped_kind_is_sorted():
+    """OPC-ID-5, done-when 28. A new act must say if it sets "Changed by"."""
+    assert STAMP_ACTIONS.keys() <= TARGET_KINDS
+    assert not frozenset().union(*STAMP_ACTIONS.values()) & UNSTAMPED_ACTIONS
+    assert not (bad := _unsorted_acts(_modules())), "\n".join(bad)
+    probe = _Module("main.py", "_audit(c, o, 'org.probe', {}, actor=a, target_kind='org', target_id=o)")
+    assert len(_unsorted_acts([probe])) == 1
 
 
 def test_each_call_passes_an_actor_that_a_credential_made():
