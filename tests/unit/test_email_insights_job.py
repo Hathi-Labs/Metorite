@@ -4652,6 +4652,16 @@ class TestAMailThatWaitedBehindABacklog:
         # The oldest clocks are in, and the late mail comes last.
         assert set(waits[:2]) <= set(got) and set(got[len(got) - read[2]:]) <= set(lates)
 
+    async def test_a_mail_that_both_reads_find_comes_once(self, m):
+        """6: here the oldest clock is on the OLDEST mail, so the order of new mail
+        and the third read start with the same mails."""
+        mids = self._waited(m, 12)
+        for i, mid in enumerate(mids[::-1]):
+            _age_busy(m.p.admin_engine, mid, 60 - i)
+        stats = await self._run(m)
+        assert self._read(m) == [*mids[::-1][2:10], *mids[::-1][:2]]
+        assert stats.read == stats.fields()["waited"] == 10
+
     async def test_a_small_batch_reads_new_mail_first(self, m):
         """7: and the late mail keeps its places before this kind."""
         old, waited = self._many(m, 3, late=False), self._waited(m, 3)
