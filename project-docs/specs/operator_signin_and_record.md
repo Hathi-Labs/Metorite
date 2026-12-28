@@ -18,7 +18,10 @@ text. §8.3 lists the repair of each one.
 **This file owns** the plan that turns named sign-in on for each console, the
 shape of one record, and the end of the shared key.
 `operator_identity_and_access.md` keeps the identity model, the roles and the
-decisions D64, D70, D71 and D72. This plan reopens none of them.
+decisions D64, D70, D71 and D72. Sections 1 to 10 reopen none of them.
+Section 11 changes D64.3, D70.2 and D71.6. The owner amended them in D277 on
+2026-12-28.
+
 `operator_console_redesign.md` keeps the Team pages. `signin_and_joining.md`
 keeps who makes a member.
 
@@ -69,7 +72,7 @@ sign in with `@dewin.in`. Decision 1 of §9 asks him to confirm this reading.
 
 | Not in this plan | Why |
 |---|---|
-| A new role, or a change of a role | `cc/operator_roles.py` owns the roles. §2.3 lists 2 differences for task 6964 |
+| A new role, or a change of a role, in sections 1 to 10 | `cc/operator_roles.py` owns the roles. Section 11 adds `super_admin`. §2.3 lists 2 differences for task 6964 |
 | A menu entry | The redesign gives the record a place: Team, with the tabs Activity and Staff |
 | Approval by a second admin (DEF-1) | `operator_identity_and_access.md` §9.1 owns it. Its trigger fired, and the owner has not decided |
 | A record store outside the database (DEF-6) | Its trigger is the first outside audit |
@@ -334,7 +337,7 @@ fields. An act with "None" has a full record today.
 | Add or edit a model | `catalog.capability` | Model, task | The old values |
 | Remove a model | `catalog.capability_removed` | Model, task | None |
 | Refresh prices | `catalog.feed_sync` | Counts | The price of each changed model |
-| Refresh prices on a timer (`_feed_sync_once` in `cc/main.py`) | None | Nothing. It writes one log line | It changes vendor prices with no record. The timer is off by default (`CUSTOMER_CONSOLE_FEED_SYNC_HOURS`). No slice yet. A later slice decides |
+| Refresh prices on a timer (`_feed_autosync` calls `_feed_sync_once`, in `cc/main.py`) | None | Nothing. It writes one log line | It writes only the list-price table `vendor_price_feed` and its log `feed_sync_log`. It changes no price that a customer pays. It writes no record. The timer is off by default (`CUSTOMER_CONSOLE_FEED_SYNC_HOURS`). No slice yet. A later slice decides |
 | Add or replace a vendor key | `provider.credential.install` | Vendor, label | The old label. Never the key |
 | Remove a vendor key | `provider.credential.revoke` | Vendor | The label. A reason |
 | Add an operator | `operator.add` | Address, role | M11 |
@@ -353,11 +356,12 @@ name again in `cc/main.py` at build time.
 | OPC-ID-4a, money | 6972 | 9 rows: the paid plan, the credits, the order of a tier's models, the tier price, the profit goal, the credit price, the vendor price, a model, and "Refresh prices" by a person |
 | OPC-ID-4b, people, keys and customers | 7024 | 13 rows: create a customer, release a seat, change a seat tier, cancel the change, make owner, delete a person, the 4 lifecycle moves in one row, purge, issue and revoke an API key, add and remove a vendor key, change an operator |
 
-**Seven rows of OPC-ID-4b have no old value to compare.** Each one records the
+**Eight rows of OPC-ID-4b have no old value to compare.** Each one records the
 field that its gap names, and not `old` and `new`:
 
 - Create a customer: the name and the seats.
 - Release a seat: the mark for no change.
+- Change a seat tier: `detail.asked_by`.
 - Delete a person: the mode.
 - Purge the data: the reason.
 - Issue an API key: the maker.
@@ -555,13 +559,14 @@ a setting on Aroh, because a release writes the env files again (§2.1).
 
 **Three slices have a flag:** OPC-ID-1, OPC-ID-6 (with its flip OPC-ID-6f) and
 OPC-ID-8. Each flip is a later act, with its own yes.
-**The other slices have no flag:** OPC-ID-2, OPC-ID-3, OPC-ID-4a, OPC-ID-4b,
-OPC-ID-5 and OPC-ID-7. They are additive, and they are live at the release after the merge.
+**The other slices have no flag:** OPC-ID-2, OPC-ID-2b, OPC-ID-3, OPC-ID-4a,
+OPC-ID-4b, OPC-ID-5 and OPC-ID-7. They are additive, and they are live at the release after the merge.
 
 | Slice | Task | What a person gets | Tier | Flag | Test | Rollback |
 |---|---|---|---|---|---|---|
 | **OPC-ID-1** | 6968 | Names on the Aroh console. The deploy config holds each value, a staff-secret sign-in clears an old session, then the settings | HIGH | `OPERATOR_IDENTITY_ENABLED` | The walk of §8.1 on the test stack, then on production | On Aroh: the setting off, `infra.sh configure`, then a release of a newer commit (§5.4) |
 | **OPC-ID-2** | 6969 | The alarm, the red line, the limit, the runbook and its script, a record for the bootstrap | HIGH | None. It adds records | `tests/unit/test_operator_breakglass.py` (new), R8 | Revert the pull request |
+| **OPC-ID-2b** | 7021 | A limit on a wrong staff secret in the console app, and a log line for it | HIGH | None. It adds a limit | `oc` vitest | Revert the pull request |
 | **Demo A** | 6970 | Ishaan signs in with Google. He adds one operator. Activity shows his name | | | A walk on `operator.aroh.si` | |
 | **OPC-ID-3** | 6971 | One shape for each record: the migration, `_audit`, `actor_kind`, the purge fix, a record for a role refusal | HIGH | None. Additive | `tests/unit/test_operator_record.py` (new), R8 | The columns can stay empty. Revert the code |
 | **OPC-ID-4a** | 6972 | The old value and the new value on the 9 money rows of §4.2 | HIGH | None. Additive | The same file. One case for each row | Revert the pull request |
@@ -609,6 +614,11 @@ owner holds them. Each code slice here serves both consoles. §9 decision 5.
 14. The script adds, promotes and reactivates an operator, suspends a customer
     and revokes a key. Each act writes a `breakglass` record.
 
+**OPC-ID-2b**
+
+14a. The sixth wrong staff secret in a minute answers 429. A correct secret
+     still passes.
+
 **OPC-ID-3**
 
 15. The migration adds 3 columns and one index, and old code runs with it.
@@ -628,7 +638,8 @@ OPC-ID-4a has 23 and 24, and OPC-ID-4b has 25 and 26. Each half has 22 for its
 own rows (§4.2).
 
 22. Each row of the half has a case that reads `detail.old` and `detail.new` from
-    a real database. The seven rows with no old value read their named field.
+    a real database. A row with no old value records its named field, and its
+    case reads that field. §4.2 lists the eight rows.
 23. A price record holds the old price and the new price as numbers.
 24. No record holds a field named `key`, `secret` or `token`.
 25. A suspend, a resume, a cancel and a mark-deleted with a blank reason or no
@@ -772,8 +783,8 @@ the two groups. A flag flip, a production act and a role write each need a yes
 on the task from the owner of that product.
 
 **The roles.** Ishaan asked for one super admin and for staff assigned to
-customers, on both consoles. §11 holds that plan (OPC-ID-9, task 7016). Its
-build waits for his answer to §11.9.
+customers, on both consoles. §11 holds that plan (OPC-ID-9, task 7016).
+Section 11.9 records his answer.
 
 ### 9.1 The owner-gated steps, and who does each
 
@@ -1058,12 +1069,12 @@ brands. No part takes a colour outside the tokens.
 
 | Decision | State |
 |---|---|
-| D64.3: "Three roles", and "`admin` is the only role that administers operators" (`OIA:361`) | **Conflict.** The plan makes 4 roles and moves that act to `super_admin`. The owner of D64 must amend it (§11.9, question 4) |
-| D71.6: the security boundary is who may write a staff row, and the spec keeps that write for `admin` (`OIA:358`) | **Conflict in one word.** The writer becomes `super_admin`, which is narrower. The owner of D71 must amend it (question 4) |
+| D64.3: "Three roles", and "`admin` is the only role that administers operators" (`OIA:361`) | **Amended by D277, 2026-12-28.** The conflict was a fourth role, and `super_admin` as the administrator of operators |
+| D71.6: the security boundary is who may write a staff row, and the spec keeps that write for `admin` (`OIA:358`) | **Amended by D277, 2026-12-28.** The conflict was one word: the writer is now `super_admin`, which is narrower |
 | D71.5: the bootstrap is one-time (`OIA:357`) | It stands. The bootstrap changes only the role that it gives |
 | D70: Google sign-in and the staff domain | It stands, with no change |
 | D72: the role alone decides, and elevation is off. "Revisit at the first operator who is not an owner" | It stands. Its trigger fires when the first employee gets a row. The owner of D72 decides if elevation goes on again (question 4) |
-| D70.2: "This console reaches EVERY customer organization" (`OIA:351`) | **Conflict.** The scope narrows it for a person with `assigned`. The owner of D70 must amend it (question 4) |
+| D70.2: "This console reaches EVERY customer organization" (`OIA:351`) | **Amended by D277, 2026-12-28.** The conflict was the scope, which narrows it for a person with `assigned` |
 | DEF-1: approval by a second admin | Not in this plan. Its default approver, "any other admin", needs a second look after this |
 
 ### 11.7 The slices
