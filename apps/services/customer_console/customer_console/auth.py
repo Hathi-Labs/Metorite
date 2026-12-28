@@ -954,9 +954,10 @@ def _caller_for_member(
             )
             visible = _drop_closed_orgs(placed)
             # 🔴 This read still returns a removed person, unlike the app read
-            # below (it hides an unaccepted invitation only). So when the drop leaves one organization, check
-            # it here. If not, a person who was removed from that live
-            # organization would spend its credits, where they got 409 before.
+            # below. It hides an unaccepted invitation only. So when the drop
+            # leaves one organization, check it here. If not, a person who was
+            # removed from that live organization would spend its credits, where
+            # they got 409 before.
             if (
                 len(placed) > len(visible) == 1
                 and store.membership_status(

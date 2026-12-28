@@ -140,11 +140,10 @@ registry AND whose email holds a membership in exactly ONE organization placed o
 that box**. Repair round 1, 2026-08-24: the read's 403 and multi-org 409 were
 rendering as "the seat plane did not answer" — a refusal drawn as an outage, for
 what is in fact most admins — and a byte-identical twin write pair was deleted.
-**The honest residual belongs to slice 2**: a multi-org actor is permanently 409,
-and since `deployment_visible_orgs` does not consult membership STATUS, an admin
-of org B inviting org A's owner's address switches org A's seat surface off,
-cross-tenant. Slices 2-5 remain: **the SESSION-org thread (slice 2, which fixes
-the 409, the cross-tenant switch-off and the registry-vs-tenant org mismatch)**,
+**The honest residual belongs to slice 2**: a person who JOINED two organizations
+is permanently 409. An invitation alone no longer does that (task 7052, the dated
+note in CP-2b). Slices 2-5 remain: **the SESSION-org thread (slice 2, which fixes
+the 409 and the registry-vs-tenant org mismatch)**,
 the waiting card, Awaiting-seat, the blocked count, buy-more-files-a-request, and
 remove-releases/suspend-does-not. Still DARK
 by construction — no live key holds `seat_admin`; granting it and landing the
@@ -3362,17 +3361,20 @@ rule, and `store.deployment_visible_orgs` and `store.app_visible_orgs` apply it.
 - Two organizations that the person joined still answer 409. So do two open
   invitations. The Console never picks one.
 
-**Three gaps stay open, and each one is older than this rule.**
+**Three gaps stay open.** The first two are older than this rule.
 
 - Two open invitations. Customer B can still block a person whom customer A
-  invited and who did not sign in yet.
+  invited and who did not sign in yet. On an Aroh box the first resolve accepts
+  the invitation, and only while `CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED`
+  is on.
 - A person whom A removed after they joined. The `removed` row still counts on a
   Metorite box, so the person cannot enter B without an operator.
 - 🔴 A stale `active` row. When the removal in A does not reach the Console, a
   person who now works in B acts for A and bills A. Before this rule, the row of
-  B gave a 409 there. The landing refuses a new sign-in in that state, and an open
-  session has no check. The repair is slice 2 of the seat surface: carry the
-  organization of the session to the Console, and validate it.
+  B gave a 409 there, so this wrong bill is new. With `SIGNIN_LANDING_ENABLED` on,
+  the landing refuses a new sign-in in that state. An open session has no check.
+  Task 7058 is the repair: the box says where the person works, and the Console
+  compares.
 
 Fences: `TestAnUnacceptedInvitationIsNotASecondOrganization`
 (`test_customer_console_member_write.py`) and
@@ -6334,7 +6336,7 @@ second dispatcher, not a new auth scheme.
   silently resurrected; the response reports `created` and the CURRENT `status`
   so the caller can tell the two apart. *(Residual, named: re-inviting a
   `removed` colleague leaves the Console row `removed`. They still resolve —
-  `deployment_visible_orgs` does not consult `status` — and they are still
+  `deployment_visible_orgs` hides an unaccepted invitation only — and they are still
   seat-assignable, so the word is stale rather than load-bearing. A status-write
   door is a separate ticket.)*
 - **No seat is burned here.** The membership row is not a seat: **Core-seat burn
@@ -7631,8 +7633,8 @@ door.** Two facts about the code as it stands:
      by an upstream tier. This is an **ADDED read** on the resolved
      `(org_id, identity_id)` (the precedent is the resolve path's own
      `SELECT role, status FROM org_membership`, `main.py:1103-1109`), because
-     `deployment_visible_orgs` returns **neither** `role` nor `status` — its join
-     does not consult them (`store.py:720-724`) — so the join answers *which org*
+     `deployment_visible_orgs` returns no `role`, and its `status` only hides an
+     unaccepted invitation (task 7052) — so the join answers *which org*
      but never *what standing*, and the standing is the whole point of this clause;
   4. the **target** member holds a membership in the SAME org (reject unknown /
      cross-org emails — do NOT `ensure_identity`-create a global identity for an
