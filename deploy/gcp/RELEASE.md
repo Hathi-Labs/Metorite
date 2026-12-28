@@ -327,6 +327,10 @@ minutes. Post on the task 15 minutes before it.
 approves the flip. Only a render reads the setting, so `configure` alone
 changes nothing on the box.
 
+`AROH_SEAT_WAITING` goes with it (task 6956). It renders `SEAT_WAITING_ORGS`, so
+a member with no free seat sees the waiting card. `infra.sh` refuses the landing
+without it. The live release must hold SGN-7 and its migration 866.
+
 ⚠️ Write `AROH_CONF=gcp.prod.conf` in each command. Without it, the command
 acts on the test VM. Use a checkout of the newest main: `configure` writes the
 whole conf file and `startup.sh`, not one key.
@@ -341,15 +345,15 @@ whole conf file and `startup.sh`, not one key.
 
 **On:**
 
-1. Set `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`, with a pull request. It
-   changes `test_no_box_has_it_on_yet` too.
+1. Set `AROH_SEAT_WAITING=on` and `AROH_SIGNIN_LANDING=on` in `gcp.prod.conf`,
+   with a pull request. It changes `test_no_box_has_it_on_yet` too.
 2. Write the metadata: `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <live sha>`.
 3. Release a NEW commit. A release of the live sha stops with
    `state=unchanged` before the render, so it does not change the flag. Keep
    the sha of its `AROH-SWITCH from=` line: that folder has the flag off.
 4. Check that this release printed `AROH-CC-KEY ... state=armed`. If not, the
    render kept the landing off.
-5. Read `SIGNIN_LANDING_ENABLED` in the output of
+5. Read `SIGNIN_LANDING_ENABLED` and `SEAT_WAITING_ORGS` in the output of
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh flags`. It shows the
    gateway side. After a sign-in, a `signin.landed` line proves both sides:
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh logs 30m acb-gateway`.
@@ -360,7 +364,8 @@ whole conf file and `startup.sh`, not one key.
    ⚠️ A second rollback goes back to the folder with the landing on. Do this
    only while the folder from before the flip is the one that a rollback takes.
 2. Read the new `AROH-LIVE` line. Its sha must be the sha from before the flip.
-3. Set `AROH_SIGNIN_LANDING=off` in `gcp.prod.conf`, and run
+3. Set `AROH_SIGNIN_LANDING=off` in `gcp.prod.conf`, keep `AROH_SEAT_WAITING=on`
+   (alone it changes nothing), and run
    `AROH_CONF=gcp.prod.conf bash deploy/gcp/infra.sh configure <sha of step 2>`.
    With the sha of the flip release, the next boot deploys that release again.
 4. Merge the `off` edit. Without it, the next `configure` writes `on` again.

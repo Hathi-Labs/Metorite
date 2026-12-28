@@ -385,6 +385,11 @@ if [ "$signin_landing" = true ] && [ "$cc_router_depl" != true ]; then
   signin_landing=false
   note "aroh-signin-landing is on, but the deployment-key arm is not armed. The landing stays off, because it refuses everybody on a box with no key."
 fi
+# The waiting card (SGN-7, task 6956). `on` renders SEAT_WAITING_ORGS=*, for
+# every org of the box. A missing key is off. It acts on the landing path only,
+# so alone it changes nothing. The gateway is its one reader.
+seat_waiting="$(md_key instance/attributes/aroh-seat-waiting)" || exit 1
+case "${seat_waiting:-off}" in on) seat_waiting_orgs="*" ;; off) seat_waiting_orgs="" ;; *) fail "aroh-seat-waiting must be on or off" ;; esac
 # CRM and Knowledge (task 5936): ON only for the org ids that the metadata
 # names. No list is OFF. The gateway reads "*" as every org, and org_ids
 # refuses it, so this path never turns either on for every org.
@@ -599,6 +604,7 @@ declare -A var=(
   [CHAT_SUMMARY_ORGS]="$chat_summary_orgs"
   [TEAM_CHATS_OFF_ORGS]="$team_chats_off_orgs"
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
+  [SEAT_WAITING_ORGS]="${seat_waiting_orgs:-}"
   [VERTEX_PROJECT]="$vertex_project"
   [VERTEX_LOCATION]="$vertex_location"
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
