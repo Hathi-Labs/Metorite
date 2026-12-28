@@ -271,6 +271,7 @@ class TestTheSeamIsStructural:
     def test_the_landing_promotes_only_after_the_console_admits(self):
         """SGN-1: the landing is the second caller of the one promotion. It
         returns on a refusal before it, and it reads the status after it."""
+        import ast
         import inspect
 
         from acb_auth import landing
@@ -278,8 +279,18 @@ class TestTheSeamIsStructural:
         src = inspect.getsource(landing.resolve_landing)
         refuse = src.index("if not decision.admit:")
         call = src.index("await _made_active(")
-        assert refuse < src.index("return _refused(decision.code", refuse) < call
+        assert refuse < src.index("return await _refused_member(", refuse) < call
         assert "promote_invited_member(" not in src
+
+        # SGN-7: that helper can only refuse. Each way out of it is `_refused`,
+        # it does not fall through, and `_refused` never admits.
+        (helper,) = ast.parse(inspect.getsource(landing._refused_member)).body
+        ways_out = [n.value for n in ast.walk(helper) if isinstance(n, ast.Return)]
+        assert ways_out and isinstance(helper.body[-1], ast.Return)
+        assert {ast.unparse(getattr(w, "func", w)) for w in ways_out} == {"_refused"}
+        assert "promote" not in ast.unparse(helper) and "_made_active" not in ast.unparse(helper)
+        assert landing._refused(None, "x").admit is False
+        assert landing._refused("seat-waiting", "x").admit is False
 
         step = inspect.getsource(landing._made_active)
         promote = step.index("await promote_invited_member(")

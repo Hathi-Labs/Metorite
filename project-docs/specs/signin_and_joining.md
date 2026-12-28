@@ -8,6 +8,10 @@ flip is an owner act, after the report of §4.8. Verified against code on
 
 SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
 
+Vijay approved SGN-7 (task 6620) on 2026-12-27, on task 6610: question 3,
+"Approve all". It is built dark behind `SEAT_WAITING_ORGS`, and no box has the
+flag on. The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
+
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
 not start before its answer.
@@ -140,16 +144,24 @@ stops one early claimer from taking each later colleague with no choice
 surface, and not only in the shell (CP-2h). A joiner with no seat is written
 as `invited`, so the Members list does not count that person as a member.
 
-- The person sees one card on the sign-in page: "Acme Labs has no free seat. We told your admin." It has **Check again** and **Sign out**.
-- Each owner and admin sees "1 person waits for a seat", with **Add seats** and **Free a seat**.
+- The person sees one card on the sign-in page: "Your company has no free seat for you yet. Your admins can see that you wait." It has **Check again** and **Sign out**. For the email code it names the limit of 3 codes in an hour. One line tells a person who is the only admin to contact support.
+- Each owner and admin sees "1 person waits for a seat", with **Add seats** and **Free a seat**. The row of that person says "Waits for a seat" on the Seats tab. On the Members tab it also says from when.
 - After an admin adds or frees a seat, the person presses **Check again**. That runs the landing again, and the Console gives the seat.
 - An admin can also give the seat by hand, with **Assign** on the Seats tab. That act is built (`gw/routes/seats.py:221`, SC-2a), and it stays.
 - A member whose seat an admin released sees the same card at the next sign-in (D-SEAT-3).
 - Nobody buys a seat by code (D19.3).
 
 This changes one line of D-SEAT-2 of `customer_console.md` CP-2h. D-SEAT-2
-says "admit the member" and shows the card inside the shell. This plan holds
-the person at the sign-in page. §6 question 3 asks for that change.
+said "admit the member" and showed the card inside the shell. The card now
+holds the person at the sign-in page. The answer to §6 question 3 approved that
+change.
+
+**Four readings that SGN-7 uses.**
+
+- **G1. Free a seat is Remove.** The Console has no Assign and no release for a Core seat, because membership is the Core seat. So **Free a seat** opens the Members tab, and the text tells the admin to remove a member who holds a seat on the same plan. Assign works for each other tier. The DELETE of a member releases the seat at the Console. A PATCH to `removed` does not.
+- **G3. The card names no company and no person.** The page has no session, and anybody can type its URL. So the card holds fixed words, for each tier.
+- **G4. Only a full pool gives the card.** That is the 409 `seat_cap_exceeded` of the Console. A `not_allocated` answer stays `AccessDenied`, because a free seat does not admit that person. A suspended or deleted company gives no card. A `past_due` company with a full pool gives it, because the seat is the true cause.
+- **R4. The count can hold a person of another company.** On a 409 the Console names no company, so the landing cannot compare it with the company of the member row. A person whom the Console lists in another, full company then shows in this count. The report of §4.8 lists such people before a flip.
 
 ### 3.3 A colleague with another domain
 
@@ -206,7 +218,7 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 - **One function decides.** `resolve_landing` in `packages/acb_auth/acb_auth/`, called only from `POST /signin/resolve` (`apps/services/gateway/gateway/routes/signin.py`). It returns one of the cases of §3.0. It replaces no client: it calls `resolve_for_signin` for the Console step.
 - **Two steps, in this order.** The tenant step reads the person row and the domain list. The seat step calls the Console through `acb_auth/console_resolve.py` only. Each case that opens a company runs the seat step: cases 1, 2, 3 and 6.
 - **Each Console answer of today still holds.** A refusal for the lifecycle of the org (suspended, unpaid, deleted) refuses the sign-in, for each case. "No free seat" gives the waiting card. An outage follows the rule of today (`console_resolve.py:2510-2571`).
-- **A new answer code.** Today `resolve_for_signin` folds "no free seat" into the source `console-error` with the code `AccessDenied`, with three other answers (`console_resolve.py:2550-2571`). Its comment says that a new code is a decision for the owner. SGN-7 adds the code `seat-waiting`, after §6 question 3.
+- **A new answer code.** Today `resolve_for_signin` folds "no free seat" into the source `console-error` with the code `AccessDenied`, with three other answers (`console_resolve.py:2550-2571`). Its comment says that a new code is a decision for the owner. SGN-7 adds the code `seat-waiting`, for an org that `SEAT_WAITING_ORGS` lists. The landing writes the waiting row before it answers. When that write fails, the answer is `ConsoleUnavailable`, because the card must be true.
 - **A gateway with no Console wiring refuses.** That is the F5 rule of today (`gw/routes/signin.py:83-126`), and it stays. One exception is new: a box with `ACB_ENV=dev` lets the tenant step decide alone. A test proves that any other value refuses. So a production box that loses its Console key admits nobody, and it logs that.
 - **Aroh gets the Console step with the flag.** Today Aroh's control plane never calls the resolve (`deploy/gcp/env/workbench.env.local.template:54`). With `SIGNIN_LANDING_ENABLED` on, it does. §4.8 lists what that changes for Aroh's members.
 - **One flag, read on both sides.** `SIGNIN_LANDING_ENABLED` is read by the control plane (`auth.ts`, in place of the test at `:368`) and by the gateway (`settings.py`). When only one side has it, the gateway answers the old shape and the control plane keeps the old path. The test covers the four combinations.
@@ -307,8 +319,8 @@ and the gateway checks its signature.
 - **A company that exists keeps its count.** No slice writes a grant for it.
 - **The hard cap stays (D19.3).** The Console alone gives a seat: at sign-in, or by an admin's Assign. No code buys a seat.
 - **Each way to `active` meets the same gate.** An admin's status change, an approved request and a join each write a row. None of them gives a seat. The person gets the seat, or the waiting card, at the next sign-in.
-- **A released seat ends entry at the next resolve (D-SEAT-3).** The plan does not change that, and it does not end an open session. The resolve cache can still admit that member for 15 minutes, and for up to 24 hours in a Console outage (`console_resolve.py:2515-2527`).
-- **A waiting list.** A small tenant table holds who saw the waiting card and from when. It feeds the admin's count, and it tells "waits for a seat" from "not signed in yet" on the Members list. The landing clears the row when the person gets in. It is a new table, and the member row does not change.
+- **A released seat ends entry at the next resolve (D-SEAT-3).** The plan does not change that, and it does not end an open session. The resolve cache can still admit that member for 15 minutes, and for up to 24 hours in a Console outage (`console_resolve.py:2515-2527`). With `SEAT_WAITING_ORGS` on, a 409 forgets the cached admission. So a later outage does not admit a person whom the Console refused.
+- **A waiting list.** A small tenant table holds who saw the waiting card and from when. It feeds the admin's count, and it tells "waits for a seat" from "not signed in yet" on the Members list. The landing clears the row when the person gets in. It is a new table, and the member row does not change. **Built by SGN-7:** `seat_waiting` holds the org, the person, `waiting_since` and `last_seen_at`, under FORCE RLS, and no address. `packages/acb_auth/acb_auth/seat_waiting.py` is its one reader and writer. A suspend and a removal clear the row too. `GET /admin/members/waiting` gives the count from the tenant plane, because the Console refuses most admins.
 
 ### 4.6 The operator console
 
@@ -332,7 +344,7 @@ waits for the person who decides (§7).
 | Flip | The effect on a company that exists |
 |---|---|
 | `SIGNIN_LANDING_ENABLED` | Each `invited` row becomes `active` at that person's next sign-in, when the company has a free seat |
-| The same, on Aroh | The Console seat step starts at each sign-in. A member with no seat takes a free one. A member of a company with no free seat gets the waiting card, and cannot sign in |
+| The same, on Aroh | The Console seat step starts at each sign-in. A member with no seat takes a free one. A member with no seat, in a company with no free seat, cannot sign in. A member who holds a seat still signs in. With `SEAT_WAITING_ORGS` off for that company, the refusal says "Ask your admin for an invite". With it on, the person gets the waiting card |
 | The same, on Aroh | The Console lifecycle rule starts. A company that the Console holds as suspended or deleted cannot sign in |
 | The same, on Aroh | A member whom the Console lists in no org gets no company. The Console answers "no org" for that address |
 | The same | A Microsoft sign-in with no `xms_edov` is refused. That person signs in with Google or the email code |
@@ -340,8 +352,15 @@ waits for the person who decides (§7).
 | The same, on Aroh | A member whom the Console holds as removed or suspended is refused, although the tenant row is active |
 | The same | A paused or removed person sees the new screens |
 | The same | A session that was open before the flip holds no proof of its address. `/auth/me` still names the company of a paused, removed or invited row to that session. To close this, end the older sessions at the flip |
+| `SEAT_WAITING_ORGS` for a company | Alone, it changes nothing for a person. With `SIGNIN_LANDING_ENABLED` on, a member with no free seat gets the waiting card. The admins see the count on the Seats tab, and the mark on the Members list. A 409 also forgets the older admission of that person, so a Console outage does not admit them |
 | `DOMAIN_JOIN_ORGS` for a company | Nothing, until the owner of that company turns the join on |
 | The next release after SGN-9 merges | On Aroh, the operator acts `member_add` and `member_make_owner` stop. An operator can no longer add a member or make an owner by hand |
+
+**The order of the two seat flags.** On Aroh, `SIGNIN_LANDING_ENABLED` and
+`SEAT_WAITING_ORGS` go on together, or `SEAT_WAITING_ORGS` goes on first. Never
+turn `SIGNIN_LANDING_ENABLED` on alone. A member with no seat, in
+a full company, would then read a refusal that names the wrong cause. To turn
+them off, turn `SEAT_WAITING_ORGS` off last.
 
 **No flip before the report is clean.** SGN-1 ships one read-only report,
 `scripts/signin_landing_report.py`. It lists these things:

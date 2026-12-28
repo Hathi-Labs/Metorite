@@ -257,6 +257,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # PAR-8b (chat_parity.md section 6.4): the orgs whose main assistant holds the
     # five Home tools. They join each request, so only the owner writes it.
     "HOME_TOOLS_ORGS",
+    # SGN-7 (signin_and_joining.md §7): the orgs whose person with no free seat
+    # reads the waiting card. It changes a sign-in, so only the operator writes it.
+    "SEAT_WAITING_ORGS",
     # WS-67 RX-1: the orgs where a chat that read outside mail keeps the writes
     # that a card shows. It moves a guard, so only the operator writes it.
     "HELD_CARD_WRITES_ORGS",

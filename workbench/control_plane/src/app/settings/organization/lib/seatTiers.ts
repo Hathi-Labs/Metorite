@@ -28,6 +28,7 @@ import {
   type SeatTier,
   type TierChange,
 } from "./seatRoster";
+import { WAITS_LABEL } from "./seatWaiting";
 
 /** The two tier lists of the overview. A missing or malformed list is empty. */
 export function readSeatTiers(payload: SeatOverviewPayload | null): {
@@ -56,8 +57,9 @@ export function tierOf(row: SeatRow, tiers: readonly SeatTier[]): SeatTier | nul
 }
 
 /** The words of the badge on a row. */
-export function seatBadge(row: SeatRow, tiers: readonly SeatTier[]): string {
-  if (!isSeated(row)) return "Unassigned";
+export function seatBadge(row: SeatRow, tiers: readonly SeatTier[], waits = false): string {
+  // SGN-7: a person who waits has no main seat, and "Unassigned" hides why.
+  if (!isSeated(row)) return waits ? WAITS_LABEL : "Unassigned";
   return (isTiered(tiers) && tierOf(row, tiers)?.display_name) || "Seated";
 }
 

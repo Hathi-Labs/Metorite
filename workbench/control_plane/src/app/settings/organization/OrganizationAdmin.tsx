@@ -45,7 +45,7 @@
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import FilterPills from "@/components/FilterPills";
 import Tabs from "@/components/Tabs";
@@ -76,6 +76,15 @@ import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
 import { orgTabFromSearch } from "./lib/orgTab";
+import {
+  NOBODY_WAITS,
+  fetchWaiting,
+  waitingSince,
+  waitingTitle,
+  waitsFor,
+  type SeatWaiting,
+  WAITING_HOLD_MS,
+} from "./lib/seatWaiting";
 import { USAGE_CAPABILITY } from "./lib/usageTable";
 import { useUsageReport } from "./lib/useUsageReport";
 import { hasCapability } from "@/lib/access";
@@ -129,6 +138,8 @@ const PURGE_LABELS: Record<string, string> = {
   team_chat_readers: "team chat read right",
   // FO-77: the phone in a WhatsApp group that an admin matched to the member.
   team_chat_matches: "WhatsApp group match",
+  // SGN-7: the member waited for a seat.
+  seat_waiting: "seat waiting record",
   room_participations: "room membership",
   app_grants: "app grant",
   app_tool_grants: "remembered tool approval",
@@ -267,6 +278,10 @@ export default function OrganizationAdmin() {
    */
   const [removed, setRemoved] = useState<Member[]>([]);
   const [requests, setRequests] = useState<AccessRequest[]>([]);
+  /** SGN-7: who waits for a seat. A failed read keeps the last answer. */
+  const [seatWaiting, setSeatWaiting] = useState<SeatWaiting>(NOBODY_WAITS);
+  /** True after the first waiting read settled, or after its limit. */
+  const [waitingSettled, setWaitingSettled] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -360,7 +375,28 @@ export default function OrganizationAdmin() {
    */
   const viewerEmail = access.email;
 
+  /** The number of the newest waiting read. The answer of an older one is dropped. */
+  const waitingRead = useRef(0);
+  /**
+   * SGN-7: the waiting list, read apart from the roster. It goes to the tenant
+   * plane by its own route, so a slow or a failed read must not hold the
+   * members back. `fetchWaiting` never throws.
+   */
+  const loadWaiting = useCallback(async () => {
+    const mine = (waitingRead.current += 1);
+    const answer = await fetchWaiting();
+    if (answer && mine === waitingRead.current) setSeatWaiting(answer);
+    setWaitingSettled(true);
+  }, []);
+  // The notice stands above the seat rows, and a row there can release a seat at
+  // once. So those rows wait for the first answer, and never longer than this.
+  useEffect(() => {
+    const t = setTimeout(() => setWaitingSettled(true), WAITING_HOLD_MS);
+    return () => clearTimeout(t);
+  }, []);
+
   const load = useCallback(async () => {
+    void loadWaiting();
     try {
       // The fetch goes first so no setState runs synchronously in the mount
       // effect — clearing the error afterwards is equivalent and avoids a
@@ -398,7 +434,7 @@ export default function OrganizationAdmin() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadWaiting]);
 
   useEffect(() => {
     // Wrapped rather than called directly: the effect must not reach a
@@ -655,7 +691,10 @@ export default function OrganizationAdmin() {
             id: "seats",
             label: "Seat assignments",
             icon: "UserCheck",
-            note: "Who holds a paid seat, and who is unassigned",
+            count: seatWaiting.count || undefined,
+            note: seatWaiting.count
+              ? waitingTitle(seatWaiting.count)
+              : "Who holds a paid seat, and who is unassigned",
           },
           {
             id: "branding",
@@ -766,7 +805,16 @@ export default function OrganizationAdmin() {
           // so the two tabs cannot show different people, and refetches it after
           // a write via `load` — an assign that changed nothing visible would be
           // indistinguishable from one that failed silently.
-          <SeatsTab members={members} loading={loading} onChanged={load} />
+          <SeatsTab
+            members={members}
+            loading={loading || !waitingSettled}
+            onChanged={load}
+            waiting={seatWaiting}
+            onOpenMembers={() => {
+              setFilter("all");
+              setTab("members");
+            }}
+          />
         ) : loading ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <Icon name="Loader2" size={14} className="animate-spin" /> Loading members…
@@ -786,6 +834,8 @@ export default function OrganizationAdmin() {
               <MemberRow
                 key={m.email}
                 member={m}
+                waitsForSeat={waitsFor(seatWaiting, m.email)}
+                waitsSince={waitingSince(seatWaiting, m.email)}
                 roles={roles}
                 viewerEmail={viewerEmail}
                 setStatus={setStatus}
@@ -847,6 +897,8 @@ export default function OrganizationAdmin() {
  */
 function MemberRow({
   member,
+  waitsForSeat,
+  waitsSince,
   roles,
   viewerEmail,
   setStatus,
@@ -854,6 +906,10 @@ function MemberRow({
   onPurge,
 }: {
   member: Member;
+  /** SGN-7: this member signed in, and no seat was free for them. */
+  waitsForSeat: boolean;
+  /** The ISO time from which they wait, or "". */
+  waitsSince: string;
   roles: Role[];
   /** The signed-in member's address, from `/auth/me`. */
   viewerEmail: string;
@@ -899,22 +955,32 @@ function MemberRow({
       <div className="flex items-center gap-1.5">
         <span
           className={`h-1.5 w-1.5 rounded-full ${
-            member.status === "active"
+            member.status === "active" && !waitsForSeat
               ? "bg-success"
-              : member.status === "invited"
+              : member.status === "invited" || waitsForSeat
                 ? "bg-warning"
                 : "bg-muted"
           }`}
         />
         <span
-          className={`text-[11px] ${STATUS_STYLES[member.status]}`}
+          className={`text-[11px] ${waitsForSeat ? "text-warning" : STATUS_STYLES[member.status]}`}
           title={
-            member.status === "invited"
+            waitsForSeat
+              ? "They signed in, and no seat on their plan was free."
+              : member.status === "invited"
               ? "Their row exists but is not active — they still see the same dead-end screen as a stranger. Activate them."
               : undefined
           }
         >
-          {STATUS_LABELS[member.status]}
+          {/* "never signed in" is not true of a person who waits. */}
+          {waitsForSeat ? "waits for a seat" : STATUS_LABELS[member.status]}
+          {/* Its own line: on one line it pushes the name out of a phone row. */}
+          {waitsForSeat && waitsSince ? (
+            <>
+              {" "}
+              <span className="block text-[10px] text-muted-foreground">since {when(waitsSince)}</span>
+            </>
+          ) : null}
         </span>
       </div>
 

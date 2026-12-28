@@ -8010,10 +8010,11 @@ shared deployment is the single-tenant assumption wearing a new hat.
   coupling invite to purchase would block team setup on a payment round-trip.
 - **First sign-in (D-SEAT-2).** Keep auto-allocation when a seat is free
   (today's behaviour — zero-friction for the ordinary case). When none is
-  free, ADMIT the member but hold them at a full-screen “waiting for a seat”
-  card — the org-less card's sibling: “<org> has no free seat for you. Your
-  admin can assign one from Settings → Organization.” Never a raw 409, never
-  a sign-in error. Their roster row reads **Awaiting seat**.
+  free, no session starts, and the person waits on the sign-in page with one
+  card (`signin_and_joining.md` §3.2, SGN-7, dark behind `SEAT_WAITING_ORGS`).
+  Vijay approved this on task 6610,
+  question 3, 2026-12-27. It replaces “admit the member”. Never a raw 409.
+  The Members list marks the row “waits for a seat”.
 - **The Seats tab.** Counts always on top, verbatim from the Console; roster
   states: Seated · Unassigned · Awaiting seat (invited, not yet signed in);
   Assign / Release per row; cap 409 renders the Console's buy-more sentence
