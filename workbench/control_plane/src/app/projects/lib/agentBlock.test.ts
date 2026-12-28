@@ -46,7 +46,7 @@ import {
   writeLastPlace,
 } from "./agentBlock";
 import { BLOCK_COPY, STARTERS } from "./agentBlockCopy";
-import { ASK_COPY, type AskOutcome, bulkDescription, bulkLimitText, outcomeLine, startFailure } from "./askAgent";
+import { ASK_COPY, type AskOutcome, MAX_INSTRUCTION, bulkDescription, bulkLimitText, outcomeLine, startFailure } from "./askAgent";
 import { type AgentActivity, type AgentResultFile, type AgentResultLink, type AgentRun, HANDOFF_MARKER } from "./agentRuns";
 import { appViewerKind } from "./preview";
 
@@ -320,9 +320,16 @@ describe("the Starting state", () => {
       a: [act(1, { body: "Fix it" }), act(2, { body: "How?" }, { type: "elicitation" }), act(3, { body: "Fast" }, { in_reply_to: "x2" })],
     };
     const read = async (id: string) => old[id];
-    expect(await wordsToSend(from("b"), read)).toBe("Question: How?\nMy answer: Fast\n\nFix it");
+    expect(await wordsToSend(from("b"), read)).toBe("My answer: Fast\nQuestion: How?\n\nFix it");
     expect(await wordsToSend([act(1, { body: "Work on this task" })], read)).toBe("");
     expect(await wordsToSend([act(1, { body: " Do it " })], read)).toBe("Do it");
+    // At the cap, the question and the instruction lose their end, and the answer stays whole.
+    const long = (question: string, answer: string) =>
+      wordsToSend([act(1, { body: "Do it" }), act(2, { body: question }, { type: "elicitation" }), act(3, { body: answer }, { in_reply_to: "x2" })], read);
+    const cut = await long("q".repeat(MAX_INSTRUCTION), "Fast");
+    expect(cut).toHaveLength(MAX_INSTRUCTION);
+    expect(cut).toMatch(/^My answer: Fast\nQuestion: q+$/);
+    expect(await long("How?", "a".repeat(MAX_INSTRUCTION))).toBe("a".repeat(MAX_INSTRUCTION));
     // A server prompt that names no session gives no words at all.
     expect(await wordsToSend([act(1, { body: "Go on", system: true })], read)).toBe("");
     expect(await wordsToSend([act(1, { body: HANDOFF_MARKER })], read)).toBe("");

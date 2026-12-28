@@ -89,7 +89,7 @@ const connection = (id: string, name: string, place: Row = {}): Row => ({
 });
 /** A machine with a Foreman: the seat shows, and its agent token is hidden behind it. */
 const MACHINE = [
-  { ...connection(SEAT, "VJ PC"), scopes: ["box:runner"] },
+  { ...connection(SEAT, "VJ PC", { projects: ["p-1"] }), scopes: ["box:runner"] },
   connection(AGENT, "VJ PC", { offer: false, order: 9, same_as: SEAT }),
 ];
 const theRun = (over: Row = {}): Row => ({
@@ -129,6 +129,25 @@ function answerOf(url: string): Row | number {
   return 404;
 }
 
+/**
+ * A write, as the gateway takes it (`_MOVES` of `agent_runs.py`). A stop of a
+ * session only asks: `stopping` ends with an act of the agent. A release ends it.
+ */
+function writeOf(url: string, body: Row): Row | number {
+  const key = url.includes(`agent-runs/${NEXT}/`) ? "next" : "run";
+  if (url.endsWith("/release")) {
+    if (!["created", "in_progress", "awaiting", "stopping", "released"].includes(String(world[key].status))) return 409;
+    world[key] = { ...world[key], status: "released", state: "released" };
+    return { run: world[key], released: true };
+  }
+  if (url.endsWith("/activities") && body.signal === "stop") {
+    if (!["created", "in_progress", "awaiting"].includes(String(world[key].status))) return 409;
+    world[key] = { ...world[key], status: "stopping", state: "stopping" };
+    return { created: true, activity: { id: "stop", seq: 99, type: "prompt", content: { body: body.body }, signal: "stop" }, run: world[key] };
+  }
+  return url.endsWith("/restart-silent") ? world.press : 404;
+}
+
 const slots = () => hooks.slots;
 /** The tree of the newest render, for a press. */
 let tree: ReactElement | null = null;
@@ -159,8 +178,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     calls.push(String(url));
     if (init?.method === "POST") sent.push({ url: String(url), body: JSON.parse(String(init.body)) });
-    if (String(init?.body).includes('"signal":"stop"')) world.next = { ...world.next, status: "stopped" };
-    const said = init?.method === "POST" ? world.press : answerOf(String(url));
+    const said = init?.method === "POST" ? writeOf(String(url), sent.at(-1)!.body as Row) : answerOf(String(url));
     if (typeof said === "number") return Response.json({ detail: "No." }, { status: said });
     return "refused" in said ? Response.json({ detail: said.refused }, { status: 409 }) : Response.json(said);
   });
@@ -206,11 +224,11 @@ describe("an agent that stopped, on its task (FORGE-10d)", () => {
 
 /** The machine of the agent is silent, and another machine starts now. */
 const TWO = [
-  { ...connection(SEAT, "VJ PC", { starts: "offline", starts_text: "Not connected since 28 Dec", order: 1 }), scopes: ["box:runner"] },
+  { ...connection(SEAT, "VJ PC", { starts: "offline", starts_text: "Not connected since 28 Dec", order: 1, projects: ["p-1"] }), scopes: ["box:runner"] },
   connection(AGENT, "VJ PC", { offer: false, order: 9, same_as: SEAT }),
-  { ...connection(OTHER, "metorite-home"), scopes: ["box:runner"] },
+  { ...connection(OTHER, "metorite-home", { projects: ["p-1"] }), scopes: ["box:runner"] },
   connection("editor", "Claude Code on Ingenuity", { starts: "when_open", starts_text: "Waits until you open it", order: 2 }),
-  { ...connection("seat-3", "old-server", { starts: "offline", starts_text: "Not connected since 8 Dec", order: 3 }), scopes: ["box:runner"] },
+  { ...connection("seat-3", "old-server", { starts: "offline", starts_text: "Not connected since 8 Dec", order: 3, projects: ["p-1"] }), scopes: ["box:runner"] },
 ];
 const SEEN = new Date(new Date().setHours(14, 5, 0, 0)).toISOString();
 const silentRow = (over: Row = {}): Row => ({
@@ -411,7 +429,7 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     ripe.forEach((t) => t.fn());
     return openCard();
   }
-  const starting = () => elementOf((el) => el.type === AgentStarting, tree)!.props as { onTryAgain: () => void; onChange: () => void };
+  const starting = () => elementOf((el) => el.type === AgentStarting, tree)!.props as Record<"onTryAgain" | "onChange" | "onCancel", () => void>;
 
   // Mutations caught: the 90 seconds hold for a machine that is off, and no timer ends the 24 hours.
   it("waits with no error for 24 hours, and then offers Try again", async () => {
@@ -433,10 +451,32 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
       await after(ms);
       starting()[press]();
       const html = await openCard();
-      expect(html).toContain("Question: Which seal?\nMy answer: Rubber\nBuy two\n\nFix the seal of the pump</textarea>");
+      expect(html).toContain("My answer: Rubber\nBuy two\nQuestion: Which seal?\n\nFix the seal of the pump</textarea>");
       expect(html).not.toContain("HAND-OFF");
+      expect(world.next.status).toBe("released");
     },
   );
+
+  // Mutation caught: Cancel asks for a stop, and no agent is there to stop.
+  it("Cancel ends the wait at once and shows the Ask line", async () => {
+    await pressSilentSeat();
+    starting().onCancel();
+    const html = await openCard();
+    expect(html).toContain('data-agent-block="ask"');
+    expect(html).not.toContain("Stopping");
+    expect(world.next.status).toBe("released");
+  });
+
+  // Mutation caught: a press on an old screen ends an agent that started a moment ago.
+  it.each(["onCancel", "onTryAgain"] as const)("%s ends no agent that took the task in that moment", async (press) => {
+    await pressSilentSeat();
+    await after(25 * HOUR);
+    world.next = { ...world.next, status: "in_progress", state: "working" };
+    sent.length = 0;
+    starting()[press]();
+    expect(await openCard()).toContain("Claude Code works on it");
+    expect(sent).toEqual([]);
+  });
 
   it("stops nothing when the saved answer cannot be read", async () => {
     await pressSilentSeat();
@@ -476,11 +516,30 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     expect(html).toContain(`old-box is not ready. One step is left: ${step}.`);
   });
 
-  it("takes an absent fact as not known, and says nothing", async () => {
-    world.connections = TWO;
-    const html = await openCard();
-    expect(html).toContain(`data-silent-start="${OTHER}"`);
-    expect(html).not.toContain("is not ready");
+  /** A machine whose program never called. The server sends no `projects` for it. */
+  const UNKNOWN = connection("unknown", "plain-box", { order: 0 });
+  const SIGNED_OUT = facts("cli", "cli-box", { projects: ["p-1"], agent_left: "signed_out", order: 2 });
+  const NO_FOLDER = facts("dir", "dir-box", { projects: [], order: 1 });
+
+  // Mutations caught: an unknown machine counts as ready, and a machine that the server refuses goes first.
+  it.each([
+    ["good", [UNKNOWN, NO_FOLDER, SIGNED_OUT, facts("good", "new-box", READY)]],
+    ["cli", [UNKNOWN, NO_FOLDER, SIGNED_OUT]],
+    ["dir", [UNKNOWN, NO_FOLDER]],
+    ["unknown", [UNKNOWN]],
+  ])("is %s", async (first, others) => {
+    world.connections = [TWO[0], ...others];
+    expect(await openCard()).toContain(`data-silent-start="${first}"`);
+  });
+
+  it("offers no unknown machine beside a ready one, and says nothing of an unknown one alone", async () => {
+    world.connections = [TWO[0], UNKNOWN, NO_FOLDER, facts("good", "new-box", READY)];
+    await openCard();
+    expect(silentPart().targets.map((p) => p.id).sort()).toEqual(["dir", "good", SEAT]);
+    world.connections = [TWO[0], UNKNOWN];
+    forgetPlaces();
+    hooks.slots = [];
+    expect(await openCard()).not.toContain("is not ready");
   });
 
   // Mutation caught: the places of the first read stay, so the silent machine "Starts right away".

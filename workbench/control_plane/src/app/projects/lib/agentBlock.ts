@@ -19,7 +19,7 @@ import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 import type { AgentActivity, AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
 import { answerWords, handedFrom, isOpenRun, isServerPrompt } from "./agentRuns";
 import { offeredPlaces, placeOf } from "./agentPlaces";
-import { askableConnections, cleanInstruction } from "./askAgent";
+import { MAX_INSTRUCTION, askableConnections, cleanInstruction } from "./askAgent";
 import { BLOCK_COPY } from "./agentBlockCopy";
 import { placeText } from "./agentPlace";
 import { readableSize } from "./preview";
@@ -351,14 +351,19 @@ export async function wordsToSend(
   let answer = answerWords(activities);
   for (let i = 0, before = handedFrom(activities); before && i < MAX_BACK; i += 1, before = handedFrom(activities)) {
     activities = await read(before);
-    answer ||= answerWords(activities);
+    answer ??= answerWords(activities);
   }
   const first = activities.find(
     (a) => a.type === "prompt" && !a.in_reply_to && a.signal !== "stop" && !isServerPrompt(a) && a.content.body?.trim(),
   );
   const wish = first?.content.body?.trim() ?? "";
-  // The answer comes first, because a long text loses its end.
-  return [answer, wish === BLOCK_COPY.defaultBody ? "" : wish].filter(Boolean).join("\n\n");
+  const own = wish === BLOCK_COPY.defaultBody ? "" : wish;
+  if (!answer) return own;
+  // A long text loses its end, so the answer comes first, and the question can lose its end.
+  const said = `My answer: ${answer.answer}`;
+  if (said.length > MAX_INSTRUCTION) return answer.answer.slice(0, MAX_INSTRUCTION);
+  const asked = answer.question ? `${said}\nQuestion: ${answer.question}` : said;
+  return [asked, own].filter(Boolean).join("\n\n").slice(0, MAX_INSTRUCTION);
 }
 
 /* ── Results ─────────────────────────────────────────────────────────────── */

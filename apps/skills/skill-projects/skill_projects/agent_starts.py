@@ -938,11 +938,22 @@ def _step_left(place: _Place, project_id: str) -> str:
             else "install Claude Code on it and sign in")
 
 
+def _rank(place: _Place, project_id: str) -> int:
+    """How well a press on *place* works, the best first (``stoppedAgents.ts``
+    ``targetRank``). 0: ready. 1: a CLI is missing or signed out, so the agent waits
+    for that step. 2: no folder, so the server refuses. 3: not known."""
+    if place.projects is None:
+        return 3
+    left = _step_left(place, project_id)
+    return 0 if not left else 2 if "folder" in left else 1
+
+
 async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
                          project_id: str) -> _Place | str:
     """The machine of the new agent, or the question. It must start now: a new agent
     that waits for a silent machine is a choice that the member makes on the task.
-    With no name from the member, a machine with no step left comes first."""
+    With no name from the member, the best one of :func:`_rank` comes first. With a
+    ready machine, one that names no folders at all can start nothing."""
     machines = [p for p in places if p.starts in (_NOW, _OFFLINE)]
     if not machines:
         return NO_PLACE
@@ -953,8 +964,15 @@ async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
                 "member for another machine. On the task, the member can also pick the silent "
                 "one. The agent then starts when that machine comes back within 24 hours, "
                 "and not later.")
-    ready = [p for p in machines if p.starts == _NOW and not _step_left(p, project_id)]
-    return await _pick_place(wanted, machines if wanted else ready or machines)
+    ranks = {p.id: _rank(p, project_id) for p in machines
+             if p.starts == _NOW and p.id != str(row.get("seat_connection_id"))}
+    best = min(ranks.values(), default=0)
+    at = await _pick_place(
+        wanted, [p for p in machines if ranks.get(p.id) == best]
+        if ranks and not wanted else machines)
+    if isinstance(at, _Place) and best == 0 and ranks.get(at.id) == 3:
+        return CANNOT_START
+    return at
 
 
 @_annotate(read_only=False, destructive=False, idempotent=False, open_world=True, card_write=True)

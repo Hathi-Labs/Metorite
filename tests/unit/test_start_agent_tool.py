@@ -78,6 +78,8 @@ this file holds one test for each way past the card.
   ``test_a_silent_job_never_goes_to_a_machine_that_does_not_start_now``.
 * M33. ``_silent_target``: take the first machine, ready or not. Or ``_with_twins``
   drops the facts. ``test_a_silent_job_goes_to_a_ready_machine_first``.
+* M35. ``_rank``: an unknown machine reads as ready.
+  ``test_an_unknown_machine_comes_last_and_never_beside_a_ready_one``.
 * M34. ``ORDER_TTL_HOURS``: another limit, with the old texts.
   ``test_each_text_names_the_limit_of_the_server``.
 """
@@ -1479,6 +1481,25 @@ def test_the_silent_card_says_what_is_missing(monkeypatch, facts, step, place) -
     _run(_restart_silent(place=place))
     assert f"That machine is not ready. One step is left: {step}." in asked[0]["context"]
     assert _posts(gw)[0][1] == {"connection_id": HOME}
+
+
+def test_an_unknown_machine_comes_last_and_never_beside_a_ready_one(monkeypatch) -> None:
+    """M35. ``_rank``, as the card orders them. A machine that names no folders has no
+    program that starts an agent, or its read failed."""
+    steps = [facts for facts, _step in STEPS]
+    rows = [_machine(NEVER, "new-box", projects=[PROJ]), _machine(READ, "cli", **steps[1]),
+            _machine(LAPTOP, "dir", **steps[0]), [_conn(HOME, "metorite-home")]]
+    approve(monkeypatch)
+    for best in range(len(rows)):
+        # The server sends the best one last here, so the order of the list decides nothing.
+        places = [p for row in reversed(rows[best:]) for p in row]
+        gw = Gateway(monkeypatch, places=[*places, SILENT_PLACES[1]])
+        _run(_restart_silent())
+        assert _posts(gw)[0][1] == {"connection_id": rows[best][0]["id"]}
+    asked = approve(monkeypatch)
+    gw = Gateway(monkeypatch, places=[*rows[0], *rows[3], SILENT_PLACES[1]])
+    assert _run(_restart_silent(place="metorite-home")) == st.CANNOT_START
+    assert asked == [] and writes(gw.calls) == []
 
 
 def test_the_steps_of_the_chat_are_those_of_the_app() -> None:

@@ -798,14 +798,33 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   }
 
 
+  /**
+   * End a start that no agent took. A Stop waits for an act of the agent, and
+   * none is there, so the block would read "Stopping" for ever. A release ends
+   * it at once, and no machine takes it then. True when it ended. False when it
+   * failed, or when an agent took it in this moment. Then the block shows that agent.
+   */
+  async function giveUpStart(): Promise<boolean> {
+    let taken = false;
+    const ok = await write(
+      async () => {
+        taken = (await agentRunsApi.get(shownRunId)).run.status !== "created";
+        if (!taken) await agentRunsApi.release(shownRunId);
+      },
+      "stale",
+      "Could not stop the agent.",
+    );
+    return ok && !taken;
+  }
+
   /** Both ends of a session: a long one has its first words and its answer on two pages. */
   async function allOf(id: string) {
     const [first, last] = await Promise.all([agentRunsApi.get(id), agentRunsApi.get(id, undefined, "newest")]);
     return mergeActivities(first.activities, last.activities);
   }
 
-  /** Try again and Change: stop the session that did not start, then ask anew
-   * with the words of the member. The words come first, so a failed read stops nothing. */
+  /** Try again and Change: give up the session that did not start, then ask anew
+   * with the words of the member. The words come first, so a failed read ends nothing. */
   async function startOver(picking: boolean) {
     setBusy(true);
     setError(null);
@@ -819,12 +838,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
       setBusy(false);
     }
     if (runRef.current?.id !== shownRunId) return;
-    const ok = await write(
-      () => agentRunsApi.post(shownRunId, stopPayload()),
-      "stopping",
-      "Could not stop the agent.",
-    );
-    if (ok) setSeed({ text, picking, n: (seed?.n ?? 0) + 1 });
+    if (await giveUpStart()) setSeed({ text, picking, n: (seed?.n ?? 0) + 1 });
   }
 
   /** No agent is there to read a message, or nobody knows if one is. */
@@ -1007,7 +1021,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           view={startingView(live, place, machine ?? who, startingNow)}
           busy={busy}
           canChange={(placesState.places?.length ?? 0) > 1}
-          onCancel={() => void stop()}
+          onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
           status={live.status}

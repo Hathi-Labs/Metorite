@@ -128,7 +128,7 @@ export function useSilentAgent({
   const mine = choice.runId === runId ? choice : { runId, place: null, picking: false };
 
   const silent = silentOf(notice.read, runId);
-  const targets = silent ? silentTargets(places, silent.seatId) : [];
+  const targets = silent ? silentTargets(places, silent.seatId, projectId) : [];
   const target = silent ? silentTarget(targets, silent.seatId, projectId, mine.place) : null;
 
   // The places are older than this news: the silent machine can still read

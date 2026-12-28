@@ -162,10 +162,29 @@ export function silentMachine(agent: SilentAgent, places: readonly BlockPlace[] 
 /**
  * The machines of the picker, in the order of the server: each one that starts
  * now, and the silent one, where the new agent waits. An editor takes no such
- * start, and the server refuses another machine that is off.
+ * start, and the server refuses another machine that is off. With a ready
+ * machine in the list, one that names no folders at all stays out: the server
+ * read the folders, so that one has no program that starts an agent.
  */
-export function silentTargets(places: readonly BlockPlace[] | null | undefined, seatId: string): BlockPlace[] {
-  return (places ?? []).filter((p) => p.starts === "now" || (p.id === seatId && p.starts === "offline"));
+export function silentTargets(
+  places: readonly BlockPlace[] | null | undefined, seatId: string, projectId: string,
+): BlockPlace[] {
+  const all = (places ?? []).filter((p) => p.starts === "now" || (p.id === seatId && p.starts === "offline"));
+  const ready = all.some((p) => p.id !== seatId && targetRank(p, projectId) === 0);
+  return ready ? all.filter((p) => p.id === seatId || targetRank(p, projectId) < 3) : all;
+}
+
+/**
+ * How well a press on a machine works, the best first. 0: it is ready. 1: a CLI
+ * is missing or signed out. The server takes the press, and the agent waits
+ * for that step. 2: no folder. The server refuses until a person chooses one.
+ * 3: not known. The server refuses it when no program there starts an agent.
+ * The chat tool has the same order (`agent_starts.py` `_rank`).
+ */
+function targetRank(p: BlockPlace, projectId: string): 0 | 1 | 2 | 3 {
+  if (!Array.isArray(p.projects)) return 3;
+  const left = targetStepLeft(p, projectId);
+  return left === null ? 0 : left === "folder" ? 2 : 1;
 }
 
 /** What is missing on a machine that starts now, before it can do a task of this project. Null: nothing, or not known. */
@@ -175,15 +194,16 @@ export function targetStepLeft(target: BlockPlace | null, projectId: string): St
 
 /**
  * The choice of the person while it stands, else a machine that starts now, and
- * the silent one last. A machine with no step left comes before the others.
+ * the silent one last. The order of the others is `targetRank`.
  */
 export function silentTarget(
   targets: readonly BlockPlace[], seatId: string, projectId: string, chosen?: string | null,
 ): BlockPlace | null {
-  const now = targets.filter((p) => p.starts === "now" && p.id !== seatId);
+  const now = targets
+    .filter((p) => p.starts === "now" && p.id !== seatId)
+    .sort((a, b) => targetRank(a, projectId) - targetRank(b, projectId));
   return (
     targets.find((p) => p.id === chosen) ??
-    now.find((p) => targetStepLeft(p, projectId) === null) ??
     now[0] ??
     targets[0] ??
     null

@@ -1352,13 +1352,13 @@ function pickedLabels(prompt: AgentActivity, elicitation: AgentActivity): string
   return (prompt.content.selected ?? []).map((id) => options.find((o) => o.id === id)?.label ?? id).filter(Boolean);
 }
 
-/** The newest question and its answer, in words for a new agent, or "" with no answer. */
-export function answerWords(activities: readonly AgentActivity[]): string {
+/** The newest question and its answer, in words for a new agent, or null with no answer. */
+export function answerWords(activities: readonly AgentActivity[]): { question: string; answer: string } | null {
   const question = latestElicitation(activities);
   const answer = question && answerTo(activities, question);
-  if (!question || !answer) return "";
+  if (!question || !answer) return null;
   const said = [pickedLabels(answer, question).join(", "), answer.content.body?.trim()].filter(Boolean).join("\n");
-  return said ? `Question: ${question.content.body?.trim() || "(no text)"}\nMy answer: ${said}` : "";
+  return said ? { question: question.content.body?.trim() ?? "", answer: said } : null;
 }
 
 /** The first words of the server prompt of a new session (`HANDOFF_MARKER` of the gateway). An id follows. */
