@@ -50,7 +50,7 @@ Metorite console, the change of D70 and D71 waits for Vijay's word on task
 2. No page shows who is staff.
 3. A person gets no page of the console before the first passkey.
 4. Nobody resets the own passkeys.
-5. One code path serves both brands. A brand gives 5 settings.
+5. One code path serves both brands. A brand gives settings only.
 6. The shared passphrase stays as the emergency way in, until Ishaan says that it goes.
 
 ## The ladder
