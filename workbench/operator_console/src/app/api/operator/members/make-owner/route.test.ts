@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const calls: string[] = [];
 
 const readOperatorSession = vi.fn();
+const readScope = vi.fn();
 const makeRegistryOwner = vi.fn();
 const makeTenantOwner = vi.fn();
 const checkTenantOwner = vi.fn();
@@ -28,6 +29,10 @@ vi.mock("@/lib/console", () => ({
   makeRegistryOwner: (...a: unknown[]) => {
     calls.push("registry");
     return makeRegistryOwner(...a);
+  },
+  readScope: (...a: unknown[]) => {
+    calls.push("scope");
+    return readScope(...a);
   },
   ConsoleUnconfigured: class ConsoleUnconfigured extends Error {},
 }));
@@ -80,6 +85,7 @@ beforeEach(() => {
   }
   gate.mockResolvedValue({ ok: true, authToken: "cc_sess_caller" });
   tenantDoorConfigured.mockReturnValue(true);
+  readScope.mockResolvedValue(ok({ scope: "all", customers: [], enforced: true }));
   readOperatorSession.mockResolvedValue(session("editor"));
   makeRegistryOwner.mockResolvedValue(ok({ changed: true, role: "owner" }));
   makeTenantOwner.mockResolvedValue(ok({ changed: true, roles: ["owner", "admin"] }));
@@ -90,7 +96,7 @@ describe("POST /api/operator/members/make-owner", () => {
   it("checks the tenant, writes the Console, then the tenant, and returns both", async () => {
     const res = await POST(req(good));
     expect(res.status).toBe(200);
-    expect(calls).toEqual(["session", "check", "registry", "tenant"]);
+    expect(calls).toEqual(["session", "scope", "check", "registry", "tenant"]);
     expect(checkTenantOwner).toHaveBeenCalledWith("acme", EMAIL);
     expect(makeRegistryOwner).toHaveBeenCalledWith(
       { org_slug: "acme", member_email: EMAIL },
@@ -137,7 +143,7 @@ describe("POST /api/operator/members/make-owner", () => {
     });
     const res = await POST(req(good));
     expect(res.status).toBe(409);
-    expect(calls).toEqual(["session", "check", "registry"]);
+    expect(calls).toEqual(["session", "scope", "check", "registry"]);
   });
 
   for (const [status, detail] of [
@@ -152,7 +158,7 @@ describe("POST /api/operator/members/make-owner", () => {
       });
       const res = await POST(req(good));
       expect(res.status).toBe(status);
-      expect(calls).toEqual(["session", "check"]);
+      expect(calls).toEqual(["session", "scope", "check"]);
       expect(makeRegistryOwner).not.toHaveBeenCalled();
       const body = await res.json();
       expect(body.refused_by).toBe("tenant");
@@ -165,7 +171,7 @@ describe("POST /api/operator/members/make-owner", () => {
     checkTenantOwner.mockRejectedValue(new Error("ECONNREFUSED"));
     const res = await POST(req(good));
     expect(res.status).toBe(502);
-    expect(calls).toEqual(["session", "check"]);
+    expect(calls).toEqual(["session", "scope", "check"]);
   });
 
   it("names the split when the tenant write fails after the check passed", async () => {
@@ -191,5 +197,16 @@ describe("POST /api/operator/members/make-owner", () => {
     const body = await res.json();
     expect(body.refused_by).toBe("tenant");
     expect(body.split).toBe(true);
+  });
+});
+
+describe("a person with assigned customers", () => {
+  it("🔴 reaches no tenant for a customer outside", async () => {
+    readScope.mockImplementation(async (slug: string | null) =>
+      slug === null
+        ? ok({ scope: "assigned", customers: [], enforced: true })
+        : { status: 404, body: '{"detail":"no organization"}' });
+    expect((await POST(req(good))).status).toBe(404);
+    expect(new Set(calls)).toEqual(new Set(["session", "scope"]));
   });
 });

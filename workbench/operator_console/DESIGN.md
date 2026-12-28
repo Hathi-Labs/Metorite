@@ -103,6 +103,7 @@ target is `project-docs/specs/operator_console_redesign.md` §4.4.
 | `Danger` | The acts that take something away: closed, last, one line each |
 | `Drawer` | One row, read or edited, while the list stays in place |
 | `Field`, `SelectField`, `TextField` | One labelled control |
+| `Choice`, `Picker` | One of a few with a line each, and some of many with a search |
 | `BarChart`, `Chain`, `Period` | A chart by day, a model with its backups, a date range |
 
 **Rules:**

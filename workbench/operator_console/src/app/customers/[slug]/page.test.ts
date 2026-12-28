@@ -84,6 +84,30 @@ const page = async (tab: string) =>
     params: Promise.resolve({ slug: "kite" }), searchParams: Promise.resolve({ tab }),
   }));
 
+describe("a customer that this person may not see", () => {
+  // The list is 403 for a person with assigned customers (OPC-ID-9c).
+  const refuse = (scope: number) => {
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/orgs") return new Response('{"detail":"not for you"}', { status: 403 });
+      if (path === "/orgs/scope") return new Response('{"detail":"no organization"}', { status: scope });
+      return real(url);
+    });
+  };
+  const said = async () =>
+    (await page("overview")).filter((e) => e.props.tone).map((e) => [e.props.tone, [e.props.children].flat().join("")]);
+
+  it("🔴 reads the same as no such customer", async () => {
+    refuse(404);
+    expect(await said()).toEqual([["warn", "No customer “kite”."]]);
+  });
+  it("another refusal of the list stays an error", async () => {
+    refuse(200);
+    expect((await said()).map(([tone]) => tone)).toEqual(["danger"]);
+  });
+});
+
 describe("the customer page", () => {
   it("hands the seats, the tiers and the roster of the summary read to the People tab", async () => {
     const people = (await page("people")).find((e) => e.type === People)!;

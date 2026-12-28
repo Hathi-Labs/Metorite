@@ -13,10 +13,26 @@ export type StaffRow = {
   status: string;
   has_signed_in: boolean;
   live_sessions: number;
+  /** Absent from a Console of before OPC-ID-9b. */
+  customer_scope?: string;
+  /** Null when the reader may not see them. */
+  customers?: Customer[] | null;
+};
+export type Customer = { slug: string; name: string };
+
+/** The answer of `GET /operators`. The Console says what the reader may do.
+ *  With `super_admin` off, the screen of before the role stays (D277). */
+export type StaffList = {
+  operators: StaffRow[];
+  me?: string | null;
+  super_admin?: boolean;
+  may_write?: boolean;
+  may_scope?: boolean;
+  scope_enforced?: boolean;
 };
 
-/** The choices of the picker. ⚠️ `super_admin` is not one of them: the Console
- *  refuses it while its flag is off. OPC-ID-9c adds the choice (D277). */
+/** The choices of the picker while the role `super_admin` is off. The Console
+ *  refuses that role then. `staffEdit.ts` holds the choices for when it is on. */
 export const ROLES = ["viewer", "editor", "admin"] as const;
 
 /** The choices for a person who holds *held*. A role that the picker does not

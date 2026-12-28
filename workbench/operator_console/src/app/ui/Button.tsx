@@ -78,7 +78,8 @@ export function Button({
 }: {
   children: ReactNode;
   icon?: IconName;
-  kind?: "main" | "plain" | "danger";
+  /** `away`: red words at the start of a foot, for the act that a dialog confirms. */
+  kind?: "main" | "plain" | "danger" | "away";
   type?: "button" | "submit";
   onClick?: MouseEventHandler<HTMLButtonElement>;
   href?: string;
@@ -90,7 +91,7 @@ export function Button({
   /** Push it to the end of its row. */
   end?: boolean;
 }) {
-  const cls = [s.btn, kind === "main" && s.main, kind === "danger" && s.fill, end && s.end]
+  const cls = [s.btn, kind === "main" && s.main, kind === "danger" && s.fill, kind === "away" && s.away, end && s.end]
     .filter(Boolean)
     .join(" ");
   const inner = (

@@ -16,6 +16,7 @@ import {
   orgUsage,
   readActivity,
   readOperatorSession,
+  readScope,
   usageBreakdown,
   usageDaily,
   usagePeople,
@@ -144,7 +145,12 @@ export async function loadCustomer(
   // 🔴 A proxy can answer 200 with a page of its own. That is a failed read, and
   // it must not crash the page.
   const orgs = got(list, (b) => listOf<OrgList["organizations"][number]>((b as Partial<OrgList> | null)?.organizations));
-  if (orgs.error !== null) return { customer: null, error: orgs.error };
+  if (orgs.error !== null) {
+    // The list is not for a person with assigned customers. A customer outside
+    // then reads the same as no such customer (OPC-ID-9c).
+    const seen = list.status === 403 ? await readScope(slug, d).catch(() => null) : null;
+    return { customer: null, error: seen?.status === 404 ? null : orgs.error };
+  }
   const org = orgs.value.find((o) => o?.slug === slug);
   if (!org) return { customer: null, error: null };
 

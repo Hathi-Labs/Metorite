@@ -17,6 +17,9 @@ export const ICONS = {
   tier: "M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4",
   credits: `${RING}M9 8h6M9 11h6M9 8c5 0 5 6 0 6l4 4`,
   seat: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8",
+  // The roles. A super admin takes the crown of `owner`, and an editor the pencil.
+  admin: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z",
+  viewer: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6",
   form: "M6 2h9l5 5v15H6ZM14 2v6h6M9 13h6M9 17h6",
   // The modules of the app, on the Usage tab (`moduleIcon` in peopleUse.ts).
   chat: "M21 12a8 8 0 0 1-11.8 7L4 20.5l1.5-4.7A8 8 0 1 1 21 12",

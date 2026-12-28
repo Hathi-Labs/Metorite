@@ -1663,6 +1663,10 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
         # No `staff` means the caller never got past authentication, or is not
         # staff at all. Either way this is not an operator action.
         if staff is not None:
+            # A refused staff write says which role it tried to give. ⚠️ A role that
+            # we know, and never the text of the caller. The path names the person.
+            role = getattr(request.state, "tried_role", None)
+            tried = {"role": role} if role in operators.ROLES else {}
             try:
                 with get_engine().begin() as conn:
                     _audit(
@@ -1673,6 +1677,7 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                             "method": request.method,
                             "path": without_addresses(request.url.path),
                             "status": exc.status_code,
+                            **tried,
                             # Our sentence, which can QUOTE the caller's input.
                             # ⚠️ Clean it first and cut it second: half an
                             # address has no address shape.
@@ -2421,6 +2426,25 @@ def _admin_refusal(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status, detail=str(exc))
 
 
+def _read_staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
+    """Who asks, from the row of now. ⚠️ A write takes :func:`_staff_writer`."""
+    me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
+    return operators.StaffWriter(
+        role=str(me["role"]) if me and me["status"] == "active" else None,
+        shared_key=not staff.is_session,
+        active_super_admins=store.operator_active_super_admin_count(conn),
+        super_admin_on=operators.super_admin_enabled(),
+    )
+
+
+def _allowed(guard: Callable[[operators.StaffWriter], None], writer: operators.StaffWriter) -> bool:
+    try:
+        guard(writer)
+    except operators.StaffWriteForbidden:
+        return False
+    return True
+
+
 def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
     """Take the lock of the staff list, and say who writes. **403** when not allowed.
 
@@ -2429,13 +2453,7 @@ def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
     (:func:`patch_operator_scope`) is a staff write too.
     """
     store.lock_staff_list(conn)
-    me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
-    writer = operators.StaffWriter(
-        role=str(me["role"]) if me and me["status"] == "active" else None,
-        shared_key=not staff.is_session,
-        active_super_admins=store.operator_active_super_admin_count(conn),
-        super_admin_on=operators.super_admin_enabled(),
-    )
+    writer = _read_staff_writer(conn, staff)
     try:
         operators.guard_staff_writer(writer)
     except operators.StaffWriteForbidden as exc:
@@ -2449,10 +2467,22 @@ def list_operators(staff: Operator) -> dict[str, Any]:
 
     Readable by a `viewer` on purpose. Who holds power over our customers is
     exactly the thing the team should be able to see without asking.
+
+    ⚠️ ``customers`` and ``named_usage`` are null, unless the reader gives customers
+    or the row is their own (OPC-ID-9c). The ``may_*`` fields only say what the screen
+    offers. Each write asks the same guards again, after the lock.
     """
     with get_engine().begin() as conn:
         rows = store.operator_list(conn)
+        writer = _read_staff_writer(conn, staff)
+        may_scope = _allowed(operators.guard_scope_writer, writer)
+        given = store.operator_customers_by_person(conn)
     return {
+        "me": staff.operator_id,
+        "super_admin": writer.super_admin_on,
+        "may_write": _allowed(operators.guard_staff_writer, writer),
+        "may_scope": may_scope,
+        "scope_enforced": operators.customer_scope_mode() == operators.SCOPE_ENFORCE,
         "operators": [
             {
                 "id": str(r["id"]),
@@ -2461,6 +2491,13 @@ def list_operators(staff: Operator) -> dict[str, Any]:
                 "status": r["status"],
                 "has_signed_in": bool(r["has_signed_in"]),
                 "live_sessions": int(r["live_sessions"]),
+                "customer_scope": r["customer_scope"],
+                # Who may see which customer is for the person who gives them.
+                **(
+                    {"customers": given.get(str(r["id"]), []), "named_usage": bool(r["named_usage"])}
+                    if may_scope or str(r["id"]) == staff.operator_id
+                    else {"customers": None, "named_usage": None}
+                ),
             }
             for r in rows
         ]
@@ -2468,7 +2505,7 @@ def list_operators(staff: Operator) -> dict[str, Any]:
 
 
 @app.post("/operators")
-def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
+def add_operator(req: OperatorAddRequest, staff: Operator, request: Request) -> dict[str, Any]:
     """Add a platform operator. Idempotent on the email.
 
     The person becomes real on their FIRST successful directory sign-in —
@@ -2479,6 +2516,7 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
     **409** for a person who is on the list and not active: "Reactivate".
     """
     email = operators.normalise_email(req.email)
+    request.state.tried_role = req.role
     try:
         operators.guard_known_role(req.role)
     except operators.AdminRefused as exc:
@@ -2547,13 +2585,16 @@ def add_operator(req: OperatorAddRequest, staff: Operator) -> dict[str, Any]:
 # window. Measured, not guessed. Fence:
 # `test_operator_elevation.py::test_the_elevate_routes_are_not_swallowed`.
 @app.patch("/operators/{operator_id}")
-def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator) -> dict[str, Any]:
+def patch_operator(
+    operator_id: str, req: OperatorPatchRequest, staff: Operator, request: Request
+) -> dict[str, Any]:
     """Change an operator's role, their status, or both.
 
     ⚠️ **One transaction.** The status change and the session revocation that
     must follow it are the same act. Two transactions would leave a window in
     which the row reads `deactivated` and a session still works.
     """
+    request.state.tried_role = req.role
     if req.role is None and req.status is None:
         raise HTTPException(status_code=400, detail="nothing to change")
     if req.role == operators.SUPER_ADMIN:
@@ -2762,7 +2803,7 @@ def _require_named_usage(conn: Any, staff: StaffIdentity, org_id: str) -> None:
 
 
 @app.delete("/operators/{operator_id}")
-def deactivate_operator(operator_id: str, staff: Operator) -> dict[str, Any]:
+def deactivate_operator(operator_id: str, staff: Operator, request: Request) -> dict[str, Any]:
     """Deactivate an operator. **It never deletes the row.**
 
     D63 — deactivation SEALS. The row stays so the person's `control_audit`
@@ -2772,7 +2813,7 @@ def deactivate_operator(operator_id: str, staff: Operator) -> dict[str, Any]:
     The HTTP verb is `DELETE` because that is what an operator means by it.
     What it does is written here so nobody has to guess.
     """
-    return patch_operator(operator_id, OperatorPatchRequest(status="deactivated"), staff)
+    return patch_operator(operator_id, OperatorPatchRequest(status="deactivated"), staff, request)
 
 
 # ── CP-12f: the Activity surface (D64.5, done-whens 25-26) ─────────────────

@@ -191,6 +191,7 @@
 .main:hover { background: var(--accent); color: var(--on); }
 .fill,
 .fill:hover { background: var(--danger); color: var(--panel); }
+.away { margin-right: auto; background: none; color: var(--danger); }
 .main:hover:not(:disabled),
 .fill:hover:not(:disabled) { opacity: 0.9; }
 .btn:disabled { opacity: 0.5; cursor: default; }

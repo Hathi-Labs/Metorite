@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
 const readOperatorSession = vi.fn();
+const readScope = vi.fn();
 const recordFormTakedown = vi.fn();
 const findTenantForm = vi.fn();
 const readTenantForm = vi.fn();
@@ -23,6 +24,7 @@ const gate = vi.fn();
 
 vi.mock("@/lib/console", () => ({
   readOperatorSession: (...a: unknown[]) => (calls.push("session"), readOperatorSession(...a)),
+  readScope: (...a: unknown[]) => (calls.push("scope"), readScope(...a)),
   recordFormTakedown: (...a: { step: string }[]) => (calls.push(`row:${a[0].step}`), recordFormTakedown(...a)),
   ConsoleUnconfigured: class ConsoleUnconfigured extends Error {},
 }));
@@ -51,12 +53,15 @@ const as = (role: string) =>
   readOperatorSession.mockResolvedValue(ok({ method: "session", actor: "op@hathilabs.com", role }));
 const form = (up: boolean) => ok({ slug: "dewin", form_id: "f-1", form: "Launch", status: up ? "live" : "closed", up });
 
+const ALL = ok({ scope: "all", customers: [], enforced: true });
+
 beforeEach(() => {
   calls.length = 0;
   vi.resetAllMocks();
   gate.mockResolvedValue({ ok: true, authToken: "cc_sess_test" });
   tenantDoorConfigured.mockReturnValue(true);
   as("admin");
+  readScope.mockResolvedValue(ALL);
   findTenantForm.mockResolvedValue(ok({ slug: "dewin", organization: "Dewin", form_id: "f-1", form: "Launch", status: "live" }));
   readTenantForm.mockResolvedValue(form(true));
   closeTenantForm.mockResolvedValue(ok({ slug: "dewin", form_id: "f-1", already_closed: false }));
@@ -68,7 +73,7 @@ describe("the close", () => {
     const res = await close(req(body));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ form: "Launch", already_closed: false, recorded: true });
-    expect(calls).toEqual(["session", "state", "row:asked", "close", "row:closed"]);
+    expect(calls).toEqual(["session", "scope", "state", "row:asked", "close", "row:closed"]);
     expect(closeTenantForm).toHaveBeenCalledWith("dewin", "f-1", "a fake bank page", "op@hathilabs.com");
     for (const step of ["asked", "closed"]) expect(recordFormTakedown).toHaveBeenCalledWith(row(step), { authToken: "cc_sess_test" });
   });
@@ -88,7 +93,7 @@ describe("the close", () => {
     readTenantForm.mockResolvedValue(form(false));
     const res = await close(req(body));
     expect(await res.json()).toMatchObject({ already_closed: true });
-    expect(calls).toEqual(["session", "state"]);
+    expect(calls).toEqual(["session", "scope", "state"]);
   });
   it("a form that another operator closed a moment ago gets no second end row", async () => {
     closeTenantForm.mockResolvedValue(ok({ already_closed: true }));
@@ -119,7 +124,7 @@ describe("a lost answer of the gateway", () => {
       readTenantForm.mockResolvedValueOnce(form(true)).mockResolvedValueOnce(form(false));
       const res = await close(req(body));
       expect(res.status).toBe(200);
-      expect(calls).toEqual(["session", "state", "row:asked", "close", "state", "row:closed"]);
+      expect(calls).toEqual(["session", "scope", "state", "row:asked", "close", "state", "row:closed"]);
     });
     it(`${name}, and the form is up: it says so`, async () => {
       fault();
@@ -173,7 +178,7 @@ describe("who and what", () => {
     const res = await close(req(body));
     expect(res.status).toBe(404);
     expect((await res.json()).error).toContain("Nothing was changed");
-    expect(calls).toEqual(["session", "state"]);
+    expect(calls).toEqual(["session", "scope", "state"]);
   });
 });
 
@@ -181,10 +186,32 @@ describe("the find and the state", () => {
   it("relay what the gateway says, and change nothing", async () => {
     expect(await (await find(req({ link: "https://forms.metorite.com/f/x" }))).json()).toMatchObject({ slug: "dewin", form: "Launch" });
     expect(await (await state(req(body))).json()).toMatchObject({ up: true });
-    expect(calls).toEqual(["session", "find", "session", "state"]);
+    expect(calls).toEqual(["session", "find", "scope", "session", "scope", "state"]);
     findTenantForm.mockResolvedValue({ status: 404, body: '{"detail":"No form is open at this link."}' });
     expect((await find(req({ link: "x" }))).status).toBe(404);
     expect((await find(req({}))).status).toBe(400);
     expect((await state(req({ org_slug: "x" }))).status).toBe(400);
+  });
+});
+
+describe("a person with assigned customers", () => {
+  const NO = { status: 404, body: '{"detail":"no organization \'dewin\'"}' };
+  const outside = () => {
+    const own = ok({ scope: "assigned", customers: [], enforced: true });
+    readScope.mockImplementation(async (slug: string | null) => (slug === null ? own : NO));
+  };
+  it("🔴 reads and closes no form of another customer", async () => {
+    outside();
+    for (const r of [await state(req(body)), await close(req(body))]) expect(r.status).toBe(404);
+    expect(calls.filter((c) => c !== "session" && c !== "scope")).toEqual([]);
+  });
+  it("🔴 reads the same words for the link of another customer as for no form", async () => {
+    outside();
+    const hidden = await find(req({ link: "https://x.test/f/abc123" }));
+    expect(hidden.status).toBe(404);
+    const words = await hidden.json();
+    findTenantForm.mockResolvedValue({ status: 404, body: '{"detail":"No form is open at this link."}' });
+    const none = await find(req({ link: "https://x.test/f/abc123" }));
+    expect([none.status, await none.json()]).toEqual([404, words]);
   });
 });

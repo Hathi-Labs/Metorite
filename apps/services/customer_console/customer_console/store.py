@@ -5277,6 +5277,7 @@ def operator_list(conn: Connection) -> list[dict[str, Any]]:
             text(
                 """
             SELECT o.id, o.email, o.role, o.status, o.created_at,
+                   o.customer_scope, o.named_usage,
                    o.directory_subject IS NOT NULL AS has_signed_in,
                    (SELECT count(*) FROM operator_session s
                      WHERE s.operator_id = o.id
@@ -5371,6 +5372,20 @@ def operator_customers(conn: Connection, operator_id: str) -> list[dict[str, Any
         {"id": operator_id},
     ).mappings()
     return [dict(r) for r in rows]
+
+
+def operator_customers_by_person(conn: Connection) -> dict[str, list[dict[str, str]]]:
+    """The given customers of each person, by the id of the person."""
+    rows = conn.execute(
+        text(
+            "SELECT c.operator_id, o.slug, o.name FROM operator_customer c "
+            "JOIN organization o ON o.id = c.organization_id ORDER BY o.name, o.slug"
+        )
+    ).mappings()
+    given: dict[str, list[dict[str, str]]] = {}
+    for r in rows:
+        given.setdefault(str(r["operator_id"]), []).append({"slug": r["slug"], "name": r["name"]})
+    return given
 
 
 def lock_customers(conn: Connection, slugs: Collection[str]) -> list[dict[str, Any]]:

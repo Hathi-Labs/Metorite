@@ -4,7 +4,7 @@
 // person. The Console decides on each one, and its refusal shows word for word.
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { REASON_MAX, typedReason } from "@/lib/reason";
 import { send, type Sent } from "@/lib/send";
@@ -118,15 +118,28 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
   );
 }
 
-type Form = { done: (got: Sent<unknown>) => string | null; onClose: () => void };
+export type Form = { done: (got: Sent<unknown>) => string | null; onClose: () => void };
 
-function Add({ rows, done, onClose }: Form & { rows: StaffRow[] }) {
+export function Add({
+  rows,
+  done,
+  onClose,
+  title = "Add staff",
+  line = "No mail is sent. Tell them to sign in.",
+  pick,
+}: Form & {
+  rows: StaffRow[];
+  title?: string;
+  line?: string;
+  /** Another control for the role, such as the one with four choices. */
+  pick?: (role: string, set: (v: string) => void) => ReactNode;
+}) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<string>("viewer");
   return (
     <Dialog
-      title="Add staff"
-      line="No mail is sent. Tell them to sign in."
+      title={title}
+      line={line}
       act={{
         label: "Add",
         icon: "add",
@@ -143,12 +156,12 @@ function Add({ rows, done, onClose }: Form & { rows: StaffRow[] }) {
         value={email}
         onChange={(e) => setEmail(e.target.value)}
       />
-      <RoleField value={role} onChange={setRole} />
+      {pick ? pick(role, setRole) : <RoleField value={role} onChange={setRole} />}
     </Dialog>
   );
 }
 
-function ReasonField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function ReasonField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   return (
     <Field label="Reason" hint="Optional. The log keeps it." maxLength={REASON_MAX} value={value} onChange={(e) => onChange(e.target.value)} />
   );
@@ -156,15 +169,15 @@ function ReasonField({ value, onChange }: { value: string; onChange: (v: string)
 
 /** ⚠️ A PATCH, and not the DELETE of the Console: a DELETE has no body to hold
  *  the reason, and a reason in the address would land in each access log. */
-function Deactivate({ row, done, onClose }: Form & { row: StaffRow }) {
+export function Deactivate({ row, done, onClose, word = "Deactivate" }: Form & { row: StaffRow; word?: string }) {
   const [reason, setReason] = useState("");
   return (
     <Dialog
-      title="Deactivate?"
+      title={`${word}?`}
       target={row.email}
       line="Signs them out now. The history stays."
       act={{
-        label: "Deactivate",
+        label: word,
         icon: "cancel",
         danger: true,
         run: async () =>
@@ -177,15 +190,15 @@ function Deactivate({ row, done, onClose }: Form & { row: StaffRow }) {
   );
 }
 
-function Reactivate({ row, done, onClose }: Form & { row: StaffRow }) {
+export function Reactivate({ row, done, onClose, word = "Reactivate" }: Form & { row: StaffRow; word?: string }) {
   const [reason, setReason] = useState("");
   return (
     <Dialog
-      title="Reactivate?"
+      title={`${word}?`}
       target={row.email}
       line={`Only for the same person. They can sign in again, as ${capital(row.role)}.`}
       act={{
-        label: "Reactivate",
+        label: word,
         icon: "resume",
         run: async () =>
           done(await send(`/api/operator/operators/${row.id}`, "PATCH", { status: "active", ...typedReason(reason) })),

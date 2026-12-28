@@ -921,3 +921,62 @@ def test_the_customers_are_locked_in_the_order_of_the_id(eng, org):
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
     assert "tests/unit/test_operator_scope_r8.py" in r8_lists.must_run()
+
+
+# ── The staff list of the screens (OPC-ID-9c, task 7019) ───────────────────
+
+
+def _staff_list(client, who) -> tuple[dict, dict[str, dict]]:
+    r = client.get("/operators", headers=_auth(who))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    return body, {o["id"]: o for o in body["operators"]}
+
+
+def test_the_staff_list_shows_the_customers_to_the_person_who_gives_them(client, person, org, on):
+    a = org()
+    top, who, other = person("super_admin"), person("viewer", a, named=True), person("admin")
+    body, rows = _staff_list(client, top)
+    assert (body["me"], body["super_admin"], body["may_write"], body["may_scope"]) == (top.id, True, True, True)
+    assert rows[who.id]["customer_scope"] == "assigned" and rows[who.id]["named_usage"] is True
+    assert rows[who.id]["customers"] == [{"slug": a.slug, "name": f"Name {a.slug}"}]
+    # Another reader sees that there is a limit, and never which customers.
+    body, rows = _staff_list(client, other)
+    assert (body["may_write"], body["may_scope"]) == (False, False)
+    assert rows[who.id]["customer_scope"] == "assigned"
+    assert rows[who.id]["customers"] is None and rows[who.id]["named_usage"] is None
+    assert a.slug not in json.dumps(body)
+    # The own row is no secret.
+    assert [c["slug"] for c in _staff_list(client, who)[1][who.id]["customers"]] == [a.slug]
+
+
+def test_the_staff_list_says_what_the_reader_may_do(client, person, monkeypatch):
+    admin, viewer = person("admin"), person("viewer")
+    may = lambda who: tuple(_staff_list(client, who)[0][k] for k in ("super_admin", "may_write", "may_scope"))  # noqa: E731
+    assert may(admin) == (False, True, False) and may(viewer) == (False, False, False)
+    assert may(KEY) == (False, True, False) and _staff_list(client, KEY)[0]["me"] is None
+    monkeypatch.setenv(SUPER, "1")
+    # No super admin yet: an admin makes the first one, and the shared key writes nothing.
+    assert may(admin) == (True, True, False) and may(KEY) == (True, False, False)
+    person("super_admin")
+    assert may(admin) == (True, False, False)
+
+
+@pytest.mark.parametrize(("mode", "enforced"), [("", False), ("report", False), ("enforce", True)])
+def test_the_staff_list_says_if_the_scope_binds(client, person, monkeypatch, mode, enforced):
+    monkeypatch.setenv(FLAG, mode)
+    assert _staff_list(client, person("admin"))[0]["scope_enforced"] is enforced
+
+
+def test_the_record_of_a_refused_staff_write_holds_the_role_and_no_address(client, eng, person, on):
+    top, who, admin = person("super_admin"), person("viewer"), person("admin")
+    assert client.patch(f"/operators/{who.id}", headers=admin.auth, json={"role": "admin"}).status_code == 403
+    new = f"n{uuid.uuid4().hex[:8]}@staff.example"
+    assert client.post("/operators", headers=admin.auth, json={"email": new, "role": "super_admin"}).status_code == 403
+    # The text of the caller is not a role.
+    assert client.patch(f"/operators/{who.id}", headers=top.auth, json={"role": "boss secret"}).status_code == 409
+    said = [r["detail"] for r in _rows(eng, "refused")]
+    assert [d.get("role") for d in said] == ["admin", "super_admin", None]
+    assert who.id in said[0]["path"]
+    text_ = json.dumps(said)
+    assert "@" not in text_

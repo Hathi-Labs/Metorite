@@ -1213,9 +1213,27 @@ brands. No part takes a colour outside the tokens.
 **Two notes for OPC-ID-9c (task 7019), from the review of OPC-ID-9a.**
 
 - The hint of the role `admin` starts with "Also staff". With the flag on, that
-  is wrong while a super admin exists.
+  is wrong while a super admin exists. **Built:** the four choices have their own
+  lines.
 - The record of a refused staff write holds the path and the reason. Add the role
   that the person tried to give and the id of the target. Never add the address.
+  **Built:** the path holds the id. `detail.role` holds the role, and only one of
+  the four known values.
+
+**Built by OPC-ID-9c.** `GET /operators` says who reads it (`me`), what that
+person may do (`may_write`, `may_scope`), and if the scope binds
+(`scope_enforced`). The customers of a person go to the one who gives them, and
+to the person. Another reader sees only that a limit exists. With
+`OPERATOR_SUPER_ADMIN` off, the old screen stays.
+
+A Save is two writes. The customers go first. For a super admin who gets a lower
+role, the role goes first. The drawer says which part is saved when the second
+write fails.
+
+**Not in this slice.** The page of a customer reads the list. So a person with
+`assigned` opens an own customer only after part B of OPC-ID-9b. The
+button "New customer" is still on screen for that person, and the Console refuses
+the act. No screen gives `named_usage` yet.
 
 ### 11.6 The decisions that this touches
 
@@ -1239,7 +1257,7 @@ with one code path for both brands. A migration number is taken at build time
 |---|---|---|---|---|
 | OPC-ID-9a | 7017 | The role `super_admin`: the migration of the CHECK, each exact test of `admin` of §11.3, the `MATRIX` rows, the two guards with the lock, the 3 cases of the first super admin, the rule for the shared key, `detail.old` and `detail.new` | `OPERATOR_SUPER_ADMIN`, default off | With the flag on, an admin gets 403 on each staff write. The last super admin gets 409. The shared key gets 403 on a staff write. A role change records the old and the new role. With the flag off, the value `super_admin` gets 400 |
 | OPC-ID-9b | 7018 | The scope: the column, the link table, `_org_id` with the staff identity, `GET /orgs/scope`, each row of §11.4, the right `named_usage`. **Part A is built.** Part B: the filtered lists and totals, and the refused row. The ticket check moved to OPC-ID-6 | `OPERATOR_CUSTOMER_SCOPE`: `off`, `report`, `enforce` | On a real database, a person with 1 customer gets 404 for each other customer on all 33 routes. No list, total or record holds a word of the other customer |
-| OPC-ID-9c | 7019 | The screens of §11.5, the new shared parts, the "not found" page, the 6 console routes that call `GET /orgs/scope` first | The same 2 flags | A walk on the local stack in both brands, with captures. A person with `assigned` types the address of another customer and sees "not found" |
+| OPC-ID-9c | 7019 | The screens of §11.5, the new shared parts, the "not found" page, the 6 console routes that call `GET /orgs/scope` first. **Built, dark** | The same 2 flags | A walk on the local stack in both brands, with captures. A person with `assigned` types the address of another customer and sees "not found" |
 | Demo D | 7020 | The walk on Aroh production with real staff rows | Both flags on, after Ishaan's yes | Ishaan gives a role and 1 customer to a person, and that person sees only that customer |
 
 With `OPERATOR_SUPER_ADMIN` off, an admin administers staff as today. So the
@@ -1259,7 +1277,7 @@ slice merges with no change for a person.
 | The shared key writes no staff row while the flag is on | The same file |
 | Each writer of a staff row takes the lock, and the staff rows of `MATRIX` stay at `admin` | `tests/unit/test_operator_role_matrix_source.py` |
 | The deploy settings refuse the flag beside the staff secret | `tests/unit/test_aroh_operator_super_admin_setting.py` |
-| A console route that calls the tenant door calls `GET /orgs/scope` first | `OC/lib/tenantDoor.order.test.ts` |
+| A console route that calls the tenant door calls `GET /orgs/scope` first. Purge, remove a member and seats ask the Console in their own first call | `OC/lib/tenantDoor.order.test.ts` |
 
 **The order.** OPC-ID-9a needs OPC-ID-1 (named sign-in). OPC-ID-9b needs
 OPC-ID-3, because both change the writer of the record. OPC-ID-9c is after

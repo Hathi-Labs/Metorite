@@ -29,6 +29,7 @@ import {
 } from "@/lib/formClose";
 import { DOOR_UNCONFIGURED, formCaller, own } from "@/lib/formGate";
 import { gate, json, readJsonBody } from "@/lib/route";
+import { scopeRefusal } from "@/lib/scopeGate";
 import { closeTenantForm, readTenantForm, TenantDoorUnconfigured } from "@/lib/tenantDoor";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +56,9 @@ export async function POST(request: Request): Promise<Response> {
     const parsed = readCloseRequest(await readJsonBody(request));
     if (!parsed.ok) return own(400, parsed.error);
     const { slug, formId, reason } = parsed.req;
+
+    const outside = await scopeRefusal(slug, caller.deps);
+    if (outside !== null) return outside;
 
     // 2 — what the form is now.
     const first = await readTenantForm(slug, formId);

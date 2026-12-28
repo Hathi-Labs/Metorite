@@ -1,4 +1,4 @@
-/* Team: the activity log. */
+/* Team: the activity log, and the staff. */
 .pick { max-width: 220px; }
 .date { height: 32px; padding: 0 8px; border: 1px solid var(--edge); border-radius: var(--r-sm); background: var(--panel); }
 /* A refusal is never cut, so a long detail wraps. */
@@ -9,6 +9,14 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* Staff: the role, and the drawer of a person. */
+.role { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
+.role svg { color: var(--muted); }
+.you { margin-left: 8px; color: var(--muted); font-size: 13px; }
+.part { display: grid; gap: 8px; justify-items: start; }
+.part > fieldset { width: 100%; }
+.plain { min-width: 0; margin: 0; padding: 0; border: 0; }
+.refused { color: var(--danger); overflow-wrap: anywhere; }
 .older { display: flex; margin-top: 12px; }
 @media (max-width: 900px) {
   /* Two in a row, so the log starts higher. */

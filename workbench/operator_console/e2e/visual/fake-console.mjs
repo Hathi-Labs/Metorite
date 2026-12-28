@@ -88,6 +88,28 @@ const LEDGER = { entries: [
   { delta: "-182.5", reason: "usage", ref: null, created_at: "2026-12-14T06:00:00Z" },
 ] };
 
+// STAFF_ROLES=1: the staff list with the role super admin on (OPC-ID-9c).
+const person = (id, name, role, more = {}) => ({
+  id, email: `${name}@example.com`, role, status: "active", has_signed_in: true, live_sessions: 1,
+  customer_scope: "all", customers: [], named_usage: false, ...more,
+});
+const some = (...slugs) => ({ customer_scope: "assigned", customers: slugs.map((slug) => ({ slug, name: slug[0].toUpperCase() + slug.slice(1) })) });
+const STAFF_ROLES = {
+  me: "1", super_admin: true, may_write: true, may_scope: true, scope_enforced: process.env.STAFF_ROLES === "enforce",
+  operators: [
+    person("1", "asha", "super_admin"),
+    person("2", "dev", "viewer", some("kite", "acme", "nimbus")),
+    person("3", "mira", "admin"),
+    person("4", "ravi", "editor", { ...some("kite"), has_signed_in: false }),
+    person("5", "old", "editor", { status: "deactivated" }),
+  ],
+};
+
+const LAST = ["asha", "dev", "mira", "ravi"].map((name, i) => ({
+  target_kind: "operator", target_id: `${name}@example.com`, action: "operator.update", detail: {},
+  actor: "asha@example.com", actor_kind: "operator", created_at: new Date(Date.now() - (i + 1) * 26 * 3_600_000).toISOString(),
+}));
+
 const byPath = new Map([
   ["/billing/catalog", { plans: [{ slug: "core", name: "Core", kind: "seat", price_paise: 50000, sort_order: 1 }] }],
   ["/credits/ledger", LEDGER],
@@ -100,9 +122,10 @@ const byPath = new Map([
   ["/providers/credentials", FIX["providers/credentials?include_revoked=true"]],
   ["/orgs", { ...FIX["orgs"], organizations: [...USAGE_ORGS, ...FIX["orgs"].organizations] }],
   ["/activity/actions", { actions: ["refused", "key.issue", "catalog.profile"] }],
+  ["/activity/last", { last: LAST }],
   ["/activity", { activity: [], next_cursor: null }],
   // Made-up staff: one of each state that the list shows.
-  ["/operators", { operators: [
+  ["/operators", process.env.STAFF_ROLES ? STAFF_ROLES : { operators: [
     { id: "1", email: "asha@example.com", role: "admin", status: "active", has_signed_in: true, live_sessions: 1 },
     { id: "2", email: "dev@example.com", role: "viewer", status: "active", has_signed_in: false, live_sessions: 0 },
     { id: "3", email: "old@example.com", role: "editor", status: "deactivated", has_signed_in: true, live_sessions: 0 },

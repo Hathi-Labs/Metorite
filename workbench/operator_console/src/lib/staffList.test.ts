@@ -26,8 +26,8 @@ describe("each role says what it may do", () => {
   });
 });
 
-// OPC-ID-9a (D277). The Console holds the role before the picker offers it.
-describe("the role super_admin, before the picker has it", () => {
+// OPC-ID-9a (D277). `staffEdit.test.ts` holds the choices for when it is on.
+describe("the role super_admin, while its flag is off", () => {
   it("is no choice for a new person, or for a person with another role", () => {
     expect(ROLES).toEqual(["viewer", "editor", "admin"]);
     for (const held of ROLES) expect(roleChoices(held)).toEqual([...ROLES]);

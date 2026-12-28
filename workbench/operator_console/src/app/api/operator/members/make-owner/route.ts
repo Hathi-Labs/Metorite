@@ -46,6 +46,7 @@ import {
 import { brand } from "@/lib/brand";
 import { mayMakeOwner, readMakeOwnerRequest } from "@/lib/makeOwner";
 import { OWN_REFUSAL } from "@/lib/memberRemove";
+import { scopeRefusal } from "@/lib/scopeGate";
 import { readWhoami } from "@/lib/whoami";
 import { gate, json, readJsonBody, relay } from "@/lib/route";
 
@@ -111,6 +112,10 @@ export async function POST(request: Request): Promise<Response> {
     }
     const refusal = mayMakeOwner(who);
     if (refusal !== null) return own(403, { error: refusal });
+
+    // The scope of the person. The check below returns facts of the tenant.
+    const outside = await scopeRefusal(slug, d);
+    if (outside !== null) return outside;
 
     // 2 — the tenant check. A refusal stops here, with nothing written.
     let check;

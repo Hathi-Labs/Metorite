@@ -388,6 +388,19 @@ export const updateOperator = (id: string, body: unknown, d?: Deps) =>
     d ?? {},
   );
 
+/** The customers of one person: the whole list each time (OPC-ID-9b). */
+export const updateOperatorScope = (id: string, body: unknown, d?: Deps) =>
+  callConsole(`/operators/${encodeURIComponent(id)}/scope`, { method: "PATCH", body }, d ?? {});
+
+/** Which customers may the caller see? With a slug: 200, or the 404 of an
+ *  unknown customer. `scopeGate.ts` is the one place that judges it. */
+export const readScope = (orgSlug: string | null, d: Deps) =>
+  callConsole(
+    `/orgs/scope${orgSlug === null ? "" : `?org_slug=${encodeURIComponent(orgSlug)}`}`,
+    { method: "GET" },
+    d,
+  );
+
 // The elevation window (CP-12e). Opening one is always for the CALLER, so
 // there is no operator id to pass — the Console reads it from the session.
 // Who am I signed in as (GET /operators/session). Viewer-level; the
