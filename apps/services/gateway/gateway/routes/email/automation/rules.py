@@ -226,7 +226,14 @@ async def list_rules(
         account_id = await resolve_account_filter(
             db, account_id, user.email or "anonymous", required=True)
         await _assert_account_owner(db, account_id, user.email or "anonymous", level="send")
-        return {"rules": await _load_rules(db, account_id)}
+        rules = await _load_rules(db, account_id)
+        if any(r["expires_at"] for r in rules):
+            from gateway.reminders.loop import member_day
+
+            zone = (await member_day(db, user.email or "anonymous")).tz
+            for r in rules:
+                r["ends_on"] = rule_once.last_day(r["expires_at"], zone)
+        return {"rules": rules}
 
 
 # Default inbox-zero rule set. Each preset carries a provider-agnostic
@@ -905,6 +912,28 @@ _GEN_PUSH_TEXT = (
 )
 
 
+def _gen_once_text(today: date) -> str:
+    """The words of the generator prompt about one-time rules (task 7002)."""
+    return (
+        '"one_time" is true when the user waits for ONE email: \'once\', \'the next '
+        "time', 'the next email', 'when X replies', 'when the invoice arrives'. It is "
+        "false for 'always', 'every time', 'whenever', 'each', and for any description "
+        "of a kind of mail with no such word. When you are not sure, use false.\n"
+        '"expires_on" is the last day of the rule as YYYY-MM-DD, only when the user '
+        "names an end such as 'until Friday' or 'this week'. Today is "
+        f"{today.isoformat()}, a {today.strftime('%A')}. Else leave it out.\n"
+    )
+
+
+def _gen_day(value: Any) -> date | None:
+    """``expires_on`` of a generated rule. A day that passed, or no day, is None."""
+    try:
+        day = date.fromisoformat(str(value or "").strip())
+    except ValueError:
+        return None
+    return day if day >= datetime.now(UTC).date() else None
+
+
 async def _push_available(user: Any, account_id: str) -> tuple[bool, bool, bool]:
     """``(available, device, own)`` of the "Notify me" push for *user* on the
     mailbox *account_id* (task 6997). Only the owner's own mailbox can ring."""
@@ -993,6 +1022,7 @@ async def _llm_generate_rules(prompt: str, *,
             'in plain English, or empty if purely static>", "from_pattern": '
             '"<sender substring/email, or empty>", "subject_pattern": "<subject '
             'substring, or empty>", "conditional_operator": "AND"|"OR", '
+            '"one_time": true|false, "expires_on": "<YYYY-MM-DD, or empty>", '
             '"actions": [{"type": "<ACTION>", "label": "<label or folder, if '
             'LABEL/MOVE_FOLDER>", "to_address": "<for FORWARD>", "subject": '
             '"<optional>", "content": "<optional draft text; leave empty to let '
@@ -1000,6 +1030,7 @@ async def _llm_generate_rules(prompt: str, *,
             f"ACTION must be one of: {action_names}.\n"
             + (_GEN_NOTIFY_ME_TEXT if notify_me else "")
             + (_GEN_PUSH_TEXT if push else "")
+            + _gen_once_text(datetime.now(UTC).date())
             + "Rules of thumb: 'label X as Y' → LABEL with label Y; 'archive' → "
             "ARCHIVE; 'forward to a@b.com' → FORWARD to_address a@b.com; 'draft a "
             "reply' → DRAFT_EMAIL; 'reply with …' → REPLY content. Prefer an AI "
@@ -1076,6 +1107,7 @@ def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
         if not actions:
             continue
         op = str(spec.get("conditional_operator", "AND")).upper()
+        day = _gen_day(spec.get("expires_on"))
         out.append({
             "name": str(spec["name"]).strip()[:60],
             "instructions": (str(spec.get("instructions") or "")).strip() or None,
@@ -1083,6 +1115,8 @@ def _normalize_generated_rules(data: Any) -> list[dict[str, Any]]:
             "subject_pattern": (str(spec.get("subject_pattern") or "")).strip() or None,
             "conditional_operator": "OR" if op == "OR" else "AND",
             "actions": actions,
+            **({"one_time": True} if spec.get("one_time") is True else {}),
+            **({"expires_on": day.isoformat()} if day else {}),
         })
     return out
 
@@ -1322,12 +1356,21 @@ async def update_rule(
         ), {"rid": rule_id, "uid": user.email or "anonymous"})).fetchone()
         if not owner:
             raise HTTPException(status_code=404, detail="Rule not found")
+        ends_sent = "expires_on" in req.model_fields_set
+        if req.expires_on is not None and owner.expires_at is not None:
+            # The stored day again is no change. An ended rule then still saves.
+            from gateway.reminders.loop import member_day
+
+            zone = (await member_day(db, user.email or "anonymous")).tz
+            if rule_once.last_day(owner.expires_at, zone) == req.expires_on.isoformat():
+                ends_sent = False
         state = rule_once.after_patch(
             {"enabled": owner.enabled, "one_time": owner.one_time,
              "expires_at": owner.expires_at},
             enabled=req.enabled, enabled_was=req.enabled_was, one_time=req.one_time,
-            ends=await _end_of_rule(db, req, user.email or "anonymous"),
-            ends_sent="expires_on" in req.model_fields_set)
+            ends=(await _end_of_rule(db, req, user.email or "anonymous")
+                  if ends_sent else None),
+            ends_sent=ends_sent)
         rule_once.refuse({**req.model_dump(), **state})
         await db.execute(text(
             """UPDATE email_rules SET
@@ -1340,6 +1383,7 @@ async def update_rule(
                  armed_at = CASE WHEN :armed THEN now() ELSE armed_at END,
                  used_message_id = CASE WHEN :clear THEN NULL ELSE used_message_id END,
                  used_at = CASE WHEN :clear THEN NULL ELSE used_at END,
+                 claimed_by = CASE WHEN :clear THEN NULL ELSE claimed_by END,
                  updated_at = now()
                WHERE id = :rid"""
         ), {"rid": rule_id, "name": req.name, "instr": req.instructions,

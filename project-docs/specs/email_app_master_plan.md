@@ -28174,24 +28174,26 @@ One expand-only migration, with the next free number at build time. An old row r
 | `email_rules.armed_at` | timestamptz, null | When a one-time rule was made or turned on again |
 | `email_rules.used_message_id` | uuid, null, no foreign key | The mail that holds the claim |
 | `email_rules.used_at` | timestamptz, null | When it was claimed |
+| `email_rules.claimed_by` | text, null | The run that holds the claim: `job:<id>` or `hand:<id>` |
 | `reach_outbox.not_before` | timestamptz, null | A planned push waits until this time |
 
 ### 27.3 The run
 
 1. **The states.** Free: `used_message_id` is null. Claimed: it is set and the rule is on. Done: it is set and the rule is off.
-2. **The claim.** `_apply_and_log_match` claims right before the acts. The claim is one conditional UPDATE in a block of its own, so it commits before the act. It needs a rule that is on, one-time, free and not expired. A run of the job that starts the same mail again keeps its claim. With no database connection, the job leaves the mail for the next cycle.
+2. **The claim.** `_apply_and_log_match` claims right before the acts. The claim is one conditional UPDATE in a block of its own, so it commits before the act. It needs a rule that is on, one-time, free and not expired. Two runs can hold the same mail, so a claim names its run. While another run may still act on that mail, the job leaves the mail for a later cycle. After 10 minutes the job takes over a claim of the job. With no database connection, the job also leaves the mail.
 3. **No claim.** No act runs. History gets a SKIPPED row: "Another email used this one-time rule." The manual run of one mail answers `applied: false`.
-4. **Done.** The rule turns off with the audit row when an act ran, or when an act may have run (`RUN_NOT_ENDED`). The code never reads the status APPLIED for this. When another run holds the act (`left_out`), the code changes nothing.
-5. **The give-back.** In each other case the same block clears the claim, so the rule waits for the next mail. Both updates name the claiming mail, so a rule that was armed again meanwhile does not change.
-6. **A stale claim** is older than one hour. With an audit row that holds `RUN_NOT_ENDED`, or a push row for that rule and mail, the rule becomes done. Else it becomes free.
+4. **Done.** The rule turns off with the audit row when an act ran, or when an act may have run. A webhook that timed out or answered with a redirect may have run. So may a draft that timed out. The code never reads the status APPLIED for this. When another run holds the act (`left_out`), the code changes nothing.
+5. **The give-back.** In each other case the same block clears the claim, so the rule waits for the next mail. The end names the mail, and the give-back names the run. So no run frees the claim of another run, and a rule that was armed again meanwhile does not change.
+6. **A stale claim** is older than one hour. The rule becomes done with an audit row that holds `RUN_NOT_ENDED`, or with a push row for that rule and mail. It also becomes done after a run by hand, because that run writes no mark. A deleted mail makes the rule done too. Else it becomes free.
 7. **An old mail never uses the rule.** A run that acts gives a one-time rule only mail that arrived at `armed_at` or later.
 8. **The end date.** `engine.read_rule_match` leaves out an expired rule before the match. The automatic run turns expired rules off, and it settles stale claims.
 9. **The runs over old mail.** "Process past emails", Repair and the approval of a test row never use a one-time rule. The Test tab still shows it.
 10. **No lesson.** No door writes a sender pattern for a one-time rule. Its History rows do not count when another rule learns a sender.
 11. **Who cannot be one-time.** A rule with a `system_type`, a conversation-status rule and a rule that proposes (`automated` false). The save answers 422.
-12. **Quiet hours.** A "Notify me" push of a one-time rule waits. The plan writes the row with `not_before` at the end of the quiet hours. The daily count and the 4 hour limit both start there. A row before its `not_before` is in no batch, so it delays no reminder. A planned push counts as the act.
+12. **Quiet hours.** A "Notify me" push of a one-time rule waits. The plan writes the row with `not_before` at the end of the quiet hours. The daily count and the 4 hour limit both start there. A row before its `not_before` is in no batch, so it delays no reminder. A planned push counts as the act. A waiting push does not ring when its rule is deleted, or when its mail is in the trash. It still rings for a mail that is read, because another rule or another device can mark a mail read.
+13. **Beside the other rules.** A one-time rule that matches stops the cold-email check of that mail, because the member waits for it. The Test tab names one rule only, so it names the rule that files the mail first.
 
-**Known limit.** A process can stop after a label or a move, and before its final block. When that mail never runs again, a second mail can get the same act.
+**Known limit.** A process can stop after a label or a move, and before its final block. When that mail never runs again, a second mail can get the same act. While a stopped run holds the claim, at most one hour, another mail that matches gets no act.
 
 ### 27.4 The member's view
 

@@ -145,13 +145,13 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
         (EA, "create_rule"):
-            "11a288e3ea767d1d4b623f8aa616e5bb01316729a5c2d8b580ad354692a63101",
+            "05c0f0b34a380025cc836480d2d5e9fb26bae833566984d09f322f1ded0ae4d1",
         (EA, "delete_knowledge"):
             "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
         (EA, "delete_rule"):
-            "50513ab9f2cad1cc84a78de1773aaaa61823812a411da7c72047864312f9bb9e",
+            "4dcadb27ce5277cb3ce68d826d09030d98b1dcaa3913ed0148cc8ab5cff47af5",
         (EA, "install_default_rules"):
-            "681fd9395200009e0e7b30a5a7c387d17d5ad51dab32c1426e68bd624710e0ff",
+            "0411bc53caec7f63699ce0419fc3fdf9df61c1f4065122a3c671be9ac0a3b373",
         (EA, "list_accounts"):
             "f755d9d8ed1b92f1ce742d9abef2f0f789ab3e3a023e1a4a6615aa5f6b85b8a2",
         (EA, "mark_thread_done"):
@@ -179,13 +179,13 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
         (EA, "create_rule"):
-            "1dec519f6b6ce9ec75e3b1d97dd622554af8e16e8083739b3d85f894991fd0a8",
+            "284d7bed8a823fecf0a7552e9a9d304881d4703aca3f53b94df0f825b42577bc",
         (EA, "delete_knowledge"):
             "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
         (EA, "delete_rule"):
-            "ea73e8a76e8dc02300bbe8a148d49b66cb75a85fd8aeffd54bff6a92a7554292",
+            "c547c73fa137aa2379bd728e349b1c5293816005ca9400af65231d8babc12278",
         (EA, "install_default_rules"):
-            "9aa7308a17fea46d1c0e428aa5f6b04ddf37d0c5e6284dcbf969d6b2731db201",
+            "ea06192ac64a9d10ea16f77e83b9d060001b8465819e1380f529ca14577494bf",
         (EA, "list_accounts"):
             "4d64ac973019f7037b58960cf15fb5fcc340e4d11d3f53fbf26bf73eba32d06c",
         (EA, "mark_thread_done"):

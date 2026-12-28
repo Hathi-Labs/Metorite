@@ -1545,10 +1545,11 @@ async def _apply_and_log_match(
             actions = run.actions_of(rule)
             if actions is None:
                 if once:
-                    await mail.at_end(partial(rule_once.settle, rule_id=str(rule["id"]),
-                                              message_id=str(r.id), ran=True))
+                    await mail.at_end(partial(rule_once.done, rule_id=str(rule["id"]),
+                                              message_id=str(r.id)))
                 return None  # each action ran in the run that stopped
-        if once and not await rule_once.claim(rule, str(r.id), resume=run is not None):
+        held = await rule_once.claim(rule, str(r.id), job=run is not None) if once else ""
+        if held is None:
             match["not_run"] = rule_once.NOT_CLAIMED
             await mail.at_end(lambda own: log_execution(own, execution_row(
                 account_id, r, frm, match, pmid=mail.pmid, status="SKIPPED",
@@ -1573,11 +1574,13 @@ async def _apply_and_log_match(
         # permanent sender pattern. Partial success stays APPLIED — the errors
         # ride along in action_errors.
         status, gone_reason = run_status(actions_taken, action_errors)
-        if once:
-            await mail.at_end(partial(
-                rule_once.settle, rule_id=str(rule["id"]), message_id=str(r.id),
-                ran=(rule_once.may_have_run(actions_taken, action_errors)
-                     or (run is not None and str(rule["id"]) in run.stopped))))
+        if held:
+            if rule_once.may_have_run(actions_taken, action_errors) or (
+                    run is not None and str(rule["id"]) in run.stopped):
+                await mail.at_end(partial(rule_once.done, rule_id=str(rule["id"]),
+                                          message_id=str(r.id)))
+            elif not (run is not None and run.left_out):
+                await mail.at_end(partial(rule_once.free, rule_id=str(rule["id"]), held=held))
         # inbox-zero parity: when the AI (not a static/learned-pattern rule)
         # picks a rule, cache the sender→rule as a learned FROM pattern so future
         # mail from that sender short-circuits the LLM. Consistency-gated like

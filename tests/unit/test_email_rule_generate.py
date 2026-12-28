@@ -334,3 +334,24 @@ class TestTheBatchRouteOnARealDatabase:
             await t.batch(_TWO, email="mallory@em-t13a.test")
         assert exc.value.status_code == 404
         assert _rule_rows(t.admin, t.account_id) == []
+
+
+def test_a_generated_rule_can_be_one_time_and_can_end() -> None:
+    """Task 7002 (email_app_master_plan.md §27.5)."""
+    from datetime import UTC, date, datetime, timedelta
+
+    from gateway.routes.email.automation import rules
+
+    later = (datetime.now(UTC) + timedelta(days=5)).date().isoformat()
+
+    def made(**kw):
+        return rules._normalize_generated_rules(
+            [{"name": "R", "actions": [{"type": "STAR"}], **kw}])[0]
+    got = made(one_time=True, expires_on=later)
+    assert (got["one_time"], got["expires_on"]) == (True, later)
+    rules.GeneratedRuleSpec(**got)
+    # A doubt gives a standing rule, and a day that passed gives no end.
+    for odd in ({}, {"one_time": "yes", "expires_on": "Friday"}, {"expires_on": "2020-01-01"}):
+        assert not {"one_time", "expires_on"} & set(made(**odd))
+    words = rules._gen_once_text(date(2026, 12, 28))
+    assert "Today is 2026-12-28, a Monday" in words and "'when X replies'" in words

@@ -128,7 +128,8 @@ RULE_COPY_WRITTEN: tuple[str, ...] = ("id", "account_id", "name", "armed_at")
 #: fills ``organization_id``, and ``now()`` fills the two timestamps.
 #: A copy of a one-time rule is free: no mail used it (task 7002).
 RULE_COPY_SKIPPED: tuple[str, ...] = (
-    "organization_id", "created_at", "updated_at", "used_message_id", "used_at")
+    "organization_id", "created_at", "updated_at", "used_message_id", "used_at",
+    "claimed_by")
 
 #: The columns of ``email_actions`` that a copy takes from its source action.
 ACTION_COPY_COLUMNS: tuple[str, ...] = (

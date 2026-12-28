@@ -30,7 +30,7 @@ from gateway.routes.email.automation import (
     rules,
     runner,
 )
-from gateway.routes.email.automation.rule_run import RUN_NOT_ENDED
+from gateway.routes.email.automation.rule_run import NO_DATABASE, RUN_NOT_ENDED, RunWaits
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -128,20 +128,88 @@ def test_r8_two_workers_with_two_mails_give_one_claim(box) -> None:
 
     async def race() -> list[bool]:
         return await asyncio.gather(*(
-            rule_once.claim({"id": rid}, m, resume=True) for m in mids))
+            rule_once.claim({"id": rid}, m, job=True) for m in mids))
     got = _in_org(box, box.p.org_b, race)
-    assert sum(got) == 1
-    winner = mids[got.index(True)]
-    assert _state(box, rid).used == winner
-    again = [_in_org(box, box.p.org_b, lambda r=r: rule_once.claim({"id": rid}, winner, resume=r))
-             for r in (True, False)]
-    assert again == [True, False]  # only a job that starts the same mail again
+    [held] = [g for g in got if g]
+    assert _state(box, rid).used == mids[got.index(held)]
+
+
+@pytest.mark.parametrize("first", ["job", "hand"])
+def test_r8_two_runs_of_one_mail_never_share_a_claim(box, first) -> None:
+    rid, mid = _rule(box), _message(box)
+
+    async def claim(job: bool) -> Any:
+        return await rule_once.claim({"id": rid}, mid, job=job)
+
+    async def end(step: Any, *a: Any) -> None:
+        async with tenant_session(box.p.org_b) as db:
+            await step(db, *a)
+
+    def run(fn: Any) -> Any:
+        return _in_org(box, box.p.org_b, fn)
+    held = run(lambda: claim(first == "job"))
+    assert held.startswith(first)
+    with pytest.raises(RunWaits):
+        run(lambda: claim(True))  # the job takes the mail in its next cycle
+    assert run(lambda: claim(False)) is None
+    # A run that holds no claim never frees the claim of another run.
+    run(lambda: end(rule_once.free, rid, "job:other"))
+    assert _state(box, rid).used == mid
+
+    _sql(box, "UPDATE email_rules SET used_at = now() - interval '11 minutes' "
+              "WHERE id = CAST(:r AS uuid)", r=rid)
+    again = run(lambda: claim(True))
+    # A job that stopped starts again. A run by hand leaves no mark, so nobody
+    # knows what it did, and no job repeats it.
+    assert (again is not None) == (first == "job")
+    if again:
+        run(lambda: end(rule_once.free, rid, held))  # the old run frees nothing
+        assert _state(box, rid).used == mid
+        run(lambda: end(rule_once.done, rid, mid))  # but an act that ran counts
+        assert not _state(box, rid).enabled
+
+
+@pytest.mark.parametrize(("error", "ran"), [
+    ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test timeout"}, True),
+    ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test redirect 302"}, True),
+    ({"type": "CALL_WEBHOOK", "error": ""}, True),
+    ({"type": "CALL_WEBHOOK", "error": "All connection attempts failed"}, True),
+    ({"type": "CALL_WEBHOOK", "error": "webhook refused: x.test unresolvable"}, False),
+    ({"type": "DRAFT_EMAIL", "error": "The read operation timed out"}, True),
+    ({"type": "DRAFT_EMAIL", "error": RUN_NOT_ENDED}, True),
+    ({"type": "DRAFT_EMAIL", "error": "the model gave no draft"}, False),
+    ({"type": "LABEL", "error": NO_DATABASE}, False),
+    ({"type": "NOTIFY_ME", "error": mail_push.CAPPED}, False),
+    ({"type": "NOTIFY_ME", "error": mail_push.NO_DEVICE}, False)])
+def test_an_act_with_an_unknown_result_uses_the_rule(error, ran) -> None:
+    assert rule_once.may_have_run([], [error]) is ran
+
+
+@pytest.mark.parametrize("answer", [302, "timeout"])
+def test_r8_a_webhook_with_no_clean_answer_is_called_once(box, monkeypatch, answer) -> None:
+    from gateway import outbound_guard
+    from gateway.routes.email.automation import actions
+
+    calls = []
+
+    async def request(method: str, url: str, **kw: Any) -> None:
+        calls.append(kw["json"]["message_id"])
+        raise outbound_guard.OutboundRefused(
+            "x.test", "timeout" if answer == "timeout" else f"redirect {answer}")
+    monkeypatch.setattr(actions.outbound_guard, "request", request)
+    rid = _rule(box, action="CALL_WEBHOOK", label=None)
+    _sql(box, "UPDATE email_actions SET url = 'https://x.test/a' WHERE rule_id = CAST(:r AS uuid)",
+         r=rid)
+    _message(box)
+    _message(box, at=_utc(10, 9, 30))
+    _job(box)
+    assert len(calls) == 1 and not _state(box, rid).enabled
 
 
 def test_r8_the_loser_logs_a_skip_and_does_not_act(box, monkeypatch) -> None:
     _rule(box, action="LABEL", label="Bank")
     _message(box)
-    monkeypatch.setattr(rule_once, "claim", AsyncMock(return_value=False))
+    monkeypatch.setattr(rule_once, "claim", AsyncMock(return_value=None))
     _job(box)
     assert _log(box) == [("Once", "SKIPPED")]
 
@@ -184,10 +252,14 @@ def test_r8_an_old_mail_and_an_ended_rule_never_act(box) -> None:
     assert [_state(box, r).enabled for r in (late, ended, always)] == [True, False, False]
 
 
-@pytest.mark.parametrize("proof", ["nothing", "mark", "push"])
+@pytest.mark.parametrize("proof", ["nothing", "mark", "push", "hand", "deleted"])
 def test_r8_a_stale_claim_ends_or_becomes_free(box, proof) -> None:
     mid = _message(box)
     rid = _rule(box, used_message_id=mid, used_at=datetime.now(UTC) - timedelta(hours=2))
+    if proof == "hand":
+        _sql(box, "UPDATE email_rules SET claimed_by = 'hand:x' WHERE id = CAST(:r AS uuid)", r=rid)
+    if proof == "deleted":
+        _sql(box, "DELETE FROM email_messages WHERE id = CAST(:m AS uuid)", m=mid)
     if proof == "mark":
         _sql(box, "INSERT INTO email_executed_rules (account_id, rule_id, rule_name, message_id, "
                   "status, action_errors, organization_id) VALUES (CAST(:a AS uuid), "
@@ -232,6 +304,22 @@ def test_r8_a_push_in_quiet_hours_waits_for_the_morning(box, monkeypatch) -> Non
     assert _rows(box)[0].state == "sent" and len(_payloads(box, ALICE)) == 1
 
 
+@pytest.mark.parametrize("gone", ["trash", "rule"])
+def test_r8_a_waiting_push_of_a_mail_in_the_trash_never_rings(box, monkeypatch, gone) -> None:
+    rid, mid = _rule(box), _message(box, at=_utc(10, 22, 30))
+    monkeypatch.setattr(mail_push, "_now", lambda: _utc(10, 23))
+    _job(box)
+    _sql(box, "UPDATE reach_outbox SET not_before = now() - interval '1 minute' "
+              "WHERE dedupe_key LIKE 'mail:%'")
+    if gone == "trash":
+        _sql(box, "UPDATE email_messages SET folder = 'trash' WHERE id = CAST(:m AS uuid)", m=mid)
+    else:
+        _sql(box, "DELETE FROM email_rules WHERE id = CAST(:r AS uuid)", r=rid)
+    _ticks(box, _utc(11, 10))
+    _ticks(box, _utc(11, 10, 1))
+    assert _rows(box)[0].state != "sent" and _payloads(box, ALICE) == []
+
+
 # ── The routes ──────────────────────────────────────────────────────────────
 
 
@@ -272,6 +360,11 @@ def test_r8_the_save_the_end_date_and_the_second_turn(box) -> None:
     _sql(box, "UPDATE email_rules SET enabled = false, used_message_id = CAST(:m AS uuid), "
               "used_at = now(), expires_at = now() - interval '1 day' "
               "WHERE id = CAST(:r AS uuid)", m=mid, r=rid)
+    # A client that sends the stored day again still saves an ended rule.
+    stored = (datetime.now(UTC) - timedelta(days=1, seconds=1))
+    zone = _in_org(box, box.p.org_b, lambda: _zone(box))
+    last = date.fromisoformat(rule_once.last_day(stored, zone))
+    assert _save(box, rid, name="Ended", enabled=False, expires_on=last)["enabled"] is False
     # An editor that was open while the rule ended does not turn it on.
     assert _save(box, rid, enabled=True, enabled_was=True)["enabled"] is False
     assert _state(box, rid).used == mid
@@ -281,10 +374,25 @@ def test_r8_the_save_the_end_date_and_the_second_turn(box) -> None:
     assert again["armed_at"] > made["armed_at"] and _state(box, rid).used is None
 
 
+async def _zone(w: Any) -> Any:
+    from gateway.reminders.loop import member_day
+
+    async with tenant_session(w.p.org_b) as db:
+        return (await member_day(db, ALICE)).tz
+
+
+def test_r8_the_list_gives_the_last_day_of_the_member(box) -> None:
+    day = (datetime.now(UTC) + timedelta(days=5)).date()
+    _save(box, one_time=True, expires_on=day)
+    got = _in_org(box, box.p.org_b, lambda: rules.list_rules(box.account, _me(box)))
+    assert got["rules"][0]["ends_on"] == day.isoformat()
+
+
 @pytest.mark.parametrize("bad", [
     {"one_time": True, "automated": False}, {"one_time": True, "system_type": "RECEIPT"},
     {"one_time": True, "name": "Reply"}, {"expires_on": "2026-01-01"},
-    {"system_type": "RECEIPT", "expires_on": "2099-01-01"}])
+    {"expires_on": "9999-12-31"},
+    {"system_type": "RECEIPT", "expires_on": (datetime.now(UTC) + timedelta(days=9)).date()}])
 def test_r8_a_rule_that_cannot_run_once_is_refused(box, bad) -> None:
     with pytest.raises(HTTPException) as got:
         _save(box, **bad)

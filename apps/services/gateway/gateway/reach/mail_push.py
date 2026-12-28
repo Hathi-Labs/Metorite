@@ -103,6 +103,17 @@ def is_mail(key: str) -> bool:
     return key.startswith(KEY_PREFIX)
 
 
+#: True when a push must not ring: it waited for the morning, and its rule was
+#: deleted or its mail is in the trash now. A push that did not wait goes at once.
+_DROPPED_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM reach_outbox o JOIN email_messages em "
+    "ON em.id = CAST(:id AS uuid) WHERE o.dedupe_key = :k AND o.not_before IS NOT NULL "
+    "AND (lower(em.folder) IN ('trash', 'deleteditems', 'junk', 'spam') "
+    "OR NOT EXISTS (SELECT 1 FROM email_rules r WHERE r.id = CAST(:r AS uuid))) "
+    "AND o.organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid))"
+)
+
+
 def parse_key(key: str) -> str | None:
     """The message id of a mail push key, or None."""
     parts = key.split(":")
@@ -205,7 +216,8 @@ async def read_facts(db: Any, row: outbox.PushRow) -> Any:
     if not push_channel.push_on():
         return Facts("off")
     mail = (await db.execute(text(_MAIL_SQL), {"id": mid, "m": row.member})).first()
-    if mail is None:
+    if mail is None or (await db.execute(text(_DROPPED_SQL), {
+            "r": row.key.split(":")[2], "id": mid, "k": row.key})).scalar():
         return Facts("gone")
     org_name, hide = await reader_of(db, row.member)
     message = push_message.build_mail(
