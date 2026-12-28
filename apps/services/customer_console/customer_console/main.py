@@ -6332,7 +6332,8 @@ def _audit_provision(
     conn, req: ProvisionRequest, caller: DeploymentCaller | None, *,
     org_id: str, deployment_id: str, actor: Actor, changed: bool,
 ) -> None:
-    """The ``org.provision`` record. ``changed`` is false for a repeat.
+    """The ``org.provision`` record. A repeat holds ``changed: false``, and a
+    create holds no such field, as :func:`audit.changes` does it.
 
     ⚠️ The ACTOR distinguishes the two arms, and it is not decoration:
     `_audit`'s own contract is that a trail calling every act "operator"
@@ -6367,7 +6368,7 @@ def _audit_provision(
         "owner_email": req.owner_email,
         "deployment": req.deployment_label,
         "deployment_id": deployment_id,
-        "changed": changed,
+        **({} if changed else {"changed": False}),
     }
     if caller is not None:
         detail["key_prefix"] = caller.key_prefix
@@ -8259,7 +8260,7 @@ def release_seat(req: SeatWriteRequest, staff: Operator) -> dict[str, Any]:
                 "email": req.email,
                 "plan": req.plan_slug,
                 "released": released,
-                "changed": released,
+                **({} if released else {"changed": False}),
             },
             actor=staff.audit_actor,
             target_kind="member",
@@ -9483,7 +9484,7 @@ def release_seat_admin(
                 "email": req.member_email,
                 "plan": req.plan_slug,
                 "released": released,
-                "changed": released,
+                **({} if released else {"changed": False}),
             },
             actor=actor,
             target_kind="member",
@@ -9675,7 +9676,7 @@ def _release_app_seat(
             "email": req.member_email,
             "plan": app,
             "released": released,
-            "changed": released,
+            **({} if released else {"changed": False}),
         },
         actor=Actor(actor, "member"),
         target_kind="member",

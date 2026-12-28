@@ -1241,7 +1241,7 @@ def test_a_create_records_the_name_and_the_seats_and_a_repeat_says_no_change(cli
     assert again["created"] is False
     first, second = _details(eng, "org.provision")
     assert (first["slug"], first["owner_email"]) == (slug, owner)
-    assert (first["name"], first["seats"], first["changed"]) == ("Kite", 7, True)
+    assert (first["name"], first["seats"]) == ("Kite", 7) and "changed" not in first
     # The repeat sent another name and another count. It changed neither.
     assert second == {**first, "changed": False}
     assert {r["target_id"] for r in _rows(eng, "action = 'org.provision'")} == {org_id}
@@ -1259,7 +1259,7 @@ def test_a_repeat_by_a_box_writes_no_record(client, eng):
         r = client.post("/orgs/provision", headers=box, json=body)
         assert (r.status_code, r.json()["created"]) == (200, created), r.text
     [only] = _details(eng, "org.provision")
-    assert (only["name"], only["seats"], only["changed"]) == ("Kite", 5, True)
+    assert (only["name"], only["seats"]) == ("Kite", 5) and "changed" not in only
 
 
 @needs_db
@@ -1275,8 +1275,8 @@ def test_a_seat_release_that_frees_nothing_says_no_change(client, eng):
     r = client.post("/registry/seats/release", headers=_box_key(eng, SEAT_ADMIN_CAPABILITY),
                     json={"actor_email": owner, "member_email": email, "plan_slug": "pro"})
     assert r.status_code == 200, r.text
-    assert [(d["released"], d["changed"]) for d in _details(eng, "seat.release")] == [
-        (True, True), (False, False), (False, False)]
+    assert [(d["released"], d.get("changed")) for d in _details(eng, "seat.release")] == [
+        (True, None), (False, False), (False, False)]
 
 
 @needs_db
@@ -1299,8 +1299,8 @@ def test_an_app_seat_release_that_frees_nothing_says_no_change(client, eng):
         r = client.post("/registry/seats/release", headers={"Authorization": f"Bearer {token}"},
                         json={"actor_email": owner, "member_email": owner, "plan_slug": "aroh"})
         assert r.status_code == 200, r.text
-    assert [(d["released"], d["changed"]) for d in _details(eng, "seat.release")] == [
-        (True, True), (False, False)]
+    assert [(d["released"], d.get("changed")) for d in _details(eng, "seat.release")] == [
+        (True, None), (False, False)]
 
 
 TIER = "/registry/seats/tier"

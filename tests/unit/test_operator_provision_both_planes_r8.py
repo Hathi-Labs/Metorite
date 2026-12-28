@@ -757,7 +757,7 @@ async def test_two_creates_at_once_make_one_customer(world) -> None:
             f" (SELECT count(*) FROM llm_api_key WHERE organization_id = {org}),"
             f" (SELECT count(*) FROM org_subscription WHERE organization_id = {org}),"
             f" (SELECT count(*) FROM control_audit WHERE organization_id = {org}"
-            "   AND action = 'org.provision' AND detail->>'changed' = 'true'),"
+            "   AND action = 'org.provision' AND detail->>'changed' IS NULL),"
             f" (SELECT count(*) FROM control_audit WHERE organization_id = {org}"
             "   AND action = 'org.provision')", s=slug)
         assert counts == [(1, 1, 1, 1, 1, 1, 2)]
