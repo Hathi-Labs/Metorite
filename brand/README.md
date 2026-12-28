@@ -61,17 +61,17 @@ serves both themes.
 
 ## Another brand: the brand layer slots (AROH-3d, task 4568)
 
-A build with `BRAND=aroh` keeps the Metorite files above. It swaps four
-things through four slots. Each slot leaves a Metorite build unchanged.
+A build with `BRAND=aroh` keeps the Metorite files above. It swaps three
+things through three slots. Each slot leaves a Metorite build unchanged.
 AROH-10b (task 6046) widened the third slot from the accent to the look.
-AROH-10h (task 6080) added the fourth slot, the icon pack.
+The fourth slot, the icon pack of AROH-10h, left on 2026-12-28 (task 7015).
+Ishaan, 28 Dec 2026: "can we use the same icon packs Metorite uses on Aroh?"
 
 | Slot | Where the brand puts it | What reads it |
 |---|---|---|
 | Logo and mark | The masters go in this folder, as `aroh-logo.svg` (for light surfaces) and `aroh-logo-dark.svg` (for dark surfaces). | `components/ProductMark.tsx` draws the mark of the build. Every surface that shows our mark goes through it. |
 | Tab and home-screen icons | `workbench/control_plane/public/brand/<key>/`, with the Metorite names: `favicon.ico`, `icon.svg`, `apple-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` and the four `favicon-needs` and `favicon-reply` dot icons. | `next.config.ts` adds a `beforeFiles` rewrite from the Metorite path to each brand file that exists at build time. `src/lib/brandIcons.ts` holds the list. |
 | Look | The brand block between the `BRAND-LAYER-START` and `BRAND-LAYER-END` markers of each `globals.css` (the control plane and the operator console). It holds the colours, the font, the corners, the shadows, the gradients and the motion of the brand. | `layout.tsx` sets `data-brand` on `<html>` only for a brand that is not Metorite. |
-| Icon pack | The table `PHOSPHOR` in `workbench/control_plane/src/lib/icons.tsx`: one Phosphor glyph for each Lucide name that the app uses. | `resolveIcon()` in the same file. `components/Icon.tsx` draws each icon through it, and draws Fill by default. |
 
 Rules for the slots:
 
@@ -92,17 +92,10 @@ Rules for the slots:
   member who chose none.
 - A screen that differs for the look reads `arohLook()` in `lib/brand.ts`.
   It reads the brand in no second way. Advisory: no test holds this line.
-- The icon pack reads the literal `process.env.NEXT_PUBLIC_BRAND` in
-  `lib/icons.tsx`, and not `arohLook()`. The bundler then drops each Phosphor
-  glyph from a Metorite build. `lib/iconPack.test.ts` holds the two answers
-  equal for `aroh`, `metorite` and an empty value. It also fails on an icon
-  name in use with no row in `PHOSPHOR`.
-- Write the setting as `BRAND=aroh`, in lower case with no space. `brandKey`
-  also reads `Aroh`, and the icon pack does not. With `BRAND=Aroh` the look
-  is Aroh and the icons stay Lucide. Advisory: no test holds this line.
-- Only `lib/icons.tsx` names an icon library (rule 2 of
-  `lib/theme/conformance.test.ts`). A sandboxed frame draws Lucide in each
-  brand (`lib/iconPackFrames.test.ts`).
+- Each brand draws the same Lucide icons, in the same sizes and colour rules.
+  `workbench/control_plane/src/lib/icons.tsx` reads no brand. Fence:
+  `lib/iconPack.test.ts`. Only that file names an icon library (rule 2 of
+  `lib/theme/conformance.test.ts`).
 - Only `lib/brand.ts` names the `data-brand` attribute in code. No component
   reads the `AROH_LOOK` mirror. The same test fails on both.
 - The classes of the look (`aroh-banner`, `aroh-card` and the others) sit in
@@ -111,8 +104,7 @@ Rules for the slots:
   look. It has a contrast of 3 : 1 or more on its ground. A card edge reads
   `--border`. In the operator console, a field reads `--aroh-control-edge`.
   The same test holds each of them.
-- The icon tile is neutral, and it is never a tint of the accent. The glyph
-  reads `--aroh-tile-ink`. The active row reads `--aroh-active-ink` and
+- The brand block holds no icon colour. The active row reads `--aroh-active-ink` and
   `--aroh-active-weight`.
 - Under forced colours, the focus ring, the active bar and each selected
   state use `Highlight` and `HighlightText`. That block has no layer, and it
