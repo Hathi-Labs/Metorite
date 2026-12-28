@@ -3226,7 +3226,9 @@ def deployment_visible_orgs(
 def has_membership_row(
     conn: Connection, *, deployment_id: str, email: str, slug: str
 ) -> bool:
-    """Has this person ANY membership row in the org *slug* that is placed here?
+    """Has this person ANY membership row in the org *slug* that this box serves?
+
+    A Metorite box serves an org by its placement, and an app box by ``org_app``.
 
     Only :func:`auth.check_session_org` asks, after a mismatch. It reads the rows
     that :func:`lifecycle.drop_unaccepted` hides, the open invitation above all.
@@ -3238,8 +3240,11 @@ def has_membership_row(
               FROM user_identity ui
               JOIN org_membership m ON m.user_identity_id = ui.id
               JOIN organization o ON o.id = m.organization_id
-              JOIN org_placement p ON p.organization_id = o.id
-             WHERE ui.email = :email AND p.deployment_id = :dep AND o.slug = :slug
+             WHERE ui.email = :email AND o.slug = :slug
+               AND (EXISTS (SELECT 1 FROM org_placement p
+                            WHERE p.organization_id = o.id AND p.deployment_id = :dep)
+                    OR EXISTS (SELECT 1 FROM org_app a
+                               WHERE a.organization_id = o.id AND a.deployment_id = :dep))
              LIMIT 1
             """
         ),

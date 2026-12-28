@@ -225,6 +225,40 @@ async def test_a_mem0_search_names_the_member(memory, console):
     assert console.who() == [(ANA, "1")]
 
 
+async def test_a_mem0_search_runs_on_the_loop_that_owns_the_database_pool(
+        memory, monkeypatch, org_key_box):
+    """🔴 Task 7058. The Console client reads our directory through the one pool.
+
+    A pooled connection belongs to one loop. On a second loop it breaks the next
+    request that takes it. So Mem0's thread must not start a loop.
+    """
+    from acb_llm import routed
+
+    loops = []
+
+    async def on_a_loop(texts, *, timeout):
+        loops.append(asyncio.get_running_loop())
+        return [[0.1] * routed.EMBED_DIMS for _ in texts]
+
+    monkeypatch.setattr(routed, "embed_on_router", on_a_loop)
+    await memory.search("m", "what did we agree")
+    assert loops and set(loops) == {asyncio.get_running_loop()}
+
+
+async def test_the_sync_embedding_refuses_a_loop_and_an_unknown_thread():
+    from acb_llm import routed
+
+    with pytest.raises(RuntimeError, match="in_thread"):
+        await asyncio.to_thread(routed.embed_on_router_sync, ["a"])
+
+    async def on_the_loop():
+        routed._HOME_LOOP.set(asyncio.get_running_loop())
+        routed.embed_on_router_sync(["a"])
+
+    with pytest.raises(RuntimeError, match="event loop"):
+        await asyncio.create_task(on_the_loop())
+
+
 async def test_a_job_with_no_member_names_nobody(memory, gateway, org_key_box):
     """After a member used the client, an unbound call carries no member."""
     await _as(ANA, _add(memory, ANA))

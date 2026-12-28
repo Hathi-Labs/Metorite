@@ -3398,7 +3398,10 @@ Console compares.**
   only logs. The two planes can give one organization two slugs, and a refusal
   would then stop each AI call of that customer.
 - Each mismatch writes `deployment_key.session_org_mismatch`, with our
-  organization id and no person. `known` says if the person has the row.
+  organization id and no person. `known` says if the person has the row. The
+  values are in the message, because the journal shows no other field.
+- The read uses the one database pool, and a pooled connection belongs to its
+  event loop. So `routed.embed_on_router_sync` runs on the loop of its caller.
 - A box with no answer sends no header, and the Console decides alone. So an old
   box, an app box and a directory that is down keep their behaviour.
 
@@ -3407,7 +3410,7 @@ corrects the stale row. The sandbox record door has no check, because the admit
 fixed the organization already.
 
 **Before the flip:** read the log line for a week on the box. A line with
-`known: false` is an invitation that did not reach the Console, or a slug that
+`known=false` is an invitation that did not reach the Console, or a slug that
 needs an alias.
 
 Fences: `test_customer_console_session_org.py` (R8),

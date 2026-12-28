@@ -124,9 +124,14 @@ def _is_in(db, org, email) -> bool:
             {"o": org["id"], "e": email}).first() is not None
 
 
-def _lines(caplog) -> list:
-    return [r for r in caplog.records
-            if r.getMessage() == "deployment_key.session_org_mismatch"]
+def _lines(caplog) -> list[dict]:
+    """The values that a person reads in the journal, so from the TEXT.
+
+    The service has no log formatter. A value in ``extra`` never reaches the box.
+    """
+    return [dict(pair.split("=", 1) for pair in text.split()[1:])
+            for text in (r.getMessage() for r in caplog.records)
+            if text.startswith("deployment_key.session_org_mismatch ")]
 
 
 @needs_db
@@ -165,9 +170,9 @@ class TestTheStaleRow:
         with caplog.at_level("WARNING"), pytest.raises(HTTPException):
             _ai(key, person, b["slug"])
         [line] = _lines(caplog)
-        assert (line.door, line.known, line.refused) == ("ai", True, True)
-        assert line.organization_id == a["id"]
-        assert person not in repr(vars(line)) and b["slug"] not in repr(vars(line))
+        assert (line["door"], line["known"], line["refused"]) == ("ai", "true", "true")
+        assert line["organization_id"] == a["id"]
+        assert person not in caplog.text and b["slug"] not in caplog.text
 
 
 @needs_db
@@ -180,8 +185,8 @@ class TestAnOrganizationWhereThePersonHasNoRow:
             assert _ai(key, a["owner"], b["slug"]).organization_id == a["id"]
             who, r = _add(client, key, a["owner"], "no-such-org")
         assert r.status_code == 200 and _is_in(db, a, who)
-        assert [(x.door, x.known, x.refused) for x in _lines(caplog)] == [
-            ("ai", False, False), ("member", False, False)]
+        assert [(x["door"], x["known"], x["refused"]) for x in _lines(caplog)] == [
+            ("ai", "false", "false"), ("member", "false", "false")]
 
     def test_with_the_flag_on_it_is_409(self, client, db, key, monkeypatch):
         a, b = _org(client), _org(client)

@@ -3108,8 +3108,9 @@ SESSION_ORG_HEADER = "X-CC-Session-Org"
 #: waits this long at most.
 _SESSION_ORG_TTL_SECONDS = 60.0
 
-#: A slow directory must not hold a chat turn.
-_SESSION_ORG_TIMEOUT_SECONDS = 2.0
+#: A slow directory must not hold a chat turn. A memory search has 2 seconds in
+#: all, so this is shorter.
+_SESSION_ORG_TIMEOUT_SECONDS = 1.0
 
 _session_orgs: dict[str, tuple[float, str | None]] = {}
 

@@ -9638,6 +9638,10 @@ def _app_seat_context(
         )
 
     org = admissible[0]
+    check_session_org(
+        conn, org, caller.session_org, email=req.actor_email,
+        deployment_id=caller.deployment_id, key_prefix=caller.key_prefix, door="app_seat",
+    )
     org_id = org["organization_id"]
     target_id = _seat_admin_target(conn, org_id=org_id, member_email=req.member_email)
     if store.membership_status(conn, org_id=org_id, identity_id=target_id) in (

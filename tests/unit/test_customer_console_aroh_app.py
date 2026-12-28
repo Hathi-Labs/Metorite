@@ -877,6 +877,25 @@ class TestAnUnacceptedInvitationOnBothBoxes:
         assert _status(db, other, mine["owner"]) == "invited"
 
     @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
+    def test_a_box_that_names_the_other_org_gets_409_and_nobody_pays(
+            self, request, client, db, platform_credential, priced_card, pair, box_key):
+        """Task 7058. The box says that the person works in the other customer,
+        and the invitation of that customer is there. So our row is stale."""
+        key, (mine, other) = request.getfixturevalue(box_key), pair
+        r = client.post("/registry/members", headers=OP, json={
+            "org_slug": other["slug"], "member_email": mine["owner"]})
+        assert r.status_code == 200, r.text
+        before = _balance(db, mine), _balance(db, other)
+        client.headers["X-CC-Session-Org"] = other["slug"]
+        try:
+            ai = _chat(client, key, mine["owner"])
+            seat = _take(client, request.getfixturevalue("aroh_key"), mine["owner"])
+        finally:
+            del client.headers["X-CC-Session-Org"]
+        assert (ai.status_code, seat.status_code) == (409, 409), (ai.text, seat.text)
+        assert (_balance(db, mine), _balance(db, other)) == before
+
+    @pytest.mark.parametrize("box_key", ["aroh_key", "metorite_key"])
     def test_two_accepted_memberships_are_still_409(
             self, request, client, db, pair, box_key):
         key = request.getfixturevalue(box_key)

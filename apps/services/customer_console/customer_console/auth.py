@@ -917,6 +917,12 @@ def session_org_refuses(env: Mapping[str, str] | None = None) -> bool:
     return (source.get(SESSION_ORG_FLAG) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def names_another_org(org: Mapping[str, Any], said: str | None) -> str | None:
+    """The slug that the box sent, when it is not *org*. Else None."""
+    named = (said or "").strip().lower()
+    return None if named in ("", str(org["slug"]).lower()) else named
+
+
 def check_session_org(
     conn: Any,
     org: Mapping[str, Any],
@@ -948,19 +954,20 @@ def check_session_org(
 
     A box that sends no header is an old box or an app box, and it passes.
     """
-    named = (said or "").strip().lower()
-    if not named or named == str(org["slug"]).lower():
+    named = names_another_org(org, said)
+    if named is None:
         return
     known = store.has_membership_row(
         conn, deployment_id=deployment_id, email=email, slug=named
     )
     refuses = known or session_org_refuses()
     # The line names OUR organization by id, and no person. It never repeats the
-    # header, which is text from outside.
+    # header, which is text from outside. 🔴 The values are in the MESSAGE: this
+    # service has no formatter, so the journal does not show an `extra`.
     _log.warning(
-        "deployment_key.session_org_mismatch",
-        extra={"key_prefix": key_prefix, "door": door, "known": known,
-               "organization_id": str(org["organization_id"]), "refused": refuses},
+        "deployment_key.session_org_mismatch door=%s known=%s refused=%s "
+        "organization_id=%s key_prefix=%s",
+        door, str(known).lower(), str(refuses).lower(), org["organization_id"], key_prefix,
     )
     if refuses:
         raise HTTPException(
@@ -1074,7 +1081,8 @@ def _caller_for_member(
         )
 
     org = visible[0]
-    if x_cc_session_org:
+    # The compare is first, so a healthy call opens no second transaction.
+    if names_another_org(org, x_cc_session_org):
         with get_engine().begin() as conn:
             check_session_org(
                 conn, org, x_cc_session_org, email=member,
