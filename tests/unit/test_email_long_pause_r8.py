@@ -542,6 +542,28 @@ async def test_a_resync_with_no_folder_list_says_so(
         _drop(m)
 
 
+async def test_a_give_up_of_the_inbox_lets_no_import_skip_a_folder(
+        promoted, app_engine, monkeypatch):  # noqa: F811
+    """The loop gave up for another reason. The first failed folder list still
+    stops the import."""
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, since_days=300)
+    _set(m, initial_sync_done=False, import_phase="importing",
+         last_synced_at=None)
+    key = sched._lock_key(m.aid)
+    sched._catch_up_abandoned.add(key)
+    try:
+        box = _outlook(_FakeGraph({"inbox": _dates(5)}))
+        box.list_folders.side_effect = RuntimeError("no list")
+        res = await _resync(m, monkeypatch, box, from_loop=True)
+        assert "full list of your folders" in res["error"]
+        assert _row(m).import_phase != "done"
+    finally:
+        sched._catch_up_abandoned.discard(key)
+        sched._folder_list_misses.pop(key, None)
+        _drop(m)
+
+
 async def test_a_folder_that_never_answers_does_not_stop_the_import_for_good(
         promoted, app_engine, monkeypatch):  # noqa: F811
     """The first import waits for the list, and the loop counts its short
@@ -562,12 +584,14 @@ async def test_a_folder_that_never_answers_does_not_stop_the_import_for_good(
             assert _row(m).import_phase != "done" and _synced(m) is None
             res = await _resync(m, monkeypatch, broken(), from_loop=True)
             assert "full list of your folders" in res["error"]
-        assert key in sched._catch_up_abandoned
         await _sync(m, monkeypatch, broken(), from_loop=True)
         assert _row(m).import_phase == "done"
         assert set(_kept(m)) == {5, 90}
+        await _sync(m, monkeypatch, _outlook(graph), from_loop=True)
+        assert key not in sched._folder_list_misses
     finally:
         sched._catch_up_abandoned.discard(key)
+        sched._folder_list_misses.pop(key, None)
         _drop(m)
 
 

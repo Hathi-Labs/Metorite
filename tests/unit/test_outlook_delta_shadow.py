@@ -1372,3 +1372,32 @@ async def test_a_throttled_subtree_waits_only_in_a_sync(
     box = _provider()
     await (box._user_sweep_folder_list() if sync else box.list_folders())
     assert slept == waits
+
+
+async def test_the_waits_of_one_list_have_one_budget(wire, monkeypatch) -> None:
+    """The budget covers the second try of the whole list too."""
+    slept: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(outlook.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(outlook, "_LIST_WAIT_SECS", 2.5)
+    graph = wire(_Graph(user={f"uf-{n}": f"Folder {n}" for n in range(5)}))
+    for n in range(5):
+        graph.add_folder(f"uf-{n}-n", "Nested", parent=f"uf-{n}")
+        graph.child_fail.add(f"uf-{n}")
+    box = _provider()
+    plain, calls = box.list_folders, []
+
+    async def _busy_once() -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.HTTPStatusError(
+                "busy", request=httpx.Request("GET", "https://graph.test/"),
+                response=httpx.Response(503))
+        return await plain()
+
+    box.list_folders = _busy_once  # type: ignore[method-assign]
+    await box._user_sweep_folder_list()
+    assert slept == [1.0, 1.0, 0.5] and box._list_wait_left == 0.0

@@ -77,7 +77,7 @@ from email_ingestion.post_sync import (
     run_label_learn_hook,
     triage_once_per_cycle,
 )
-from email_ingestion.providers.base import ProviderRateLimited
+from email_ingestion.providers.base import USER_FOLDERS_NAME, ProviderRateLimited
 from email_ingestion.providers.factory import build_provider
 from email_ingestion.providers.gmail import forget_quota_mailbox
 from email_ingestion.reconcile import (
@@ -134,6 +134,9 @@ _catch_up_misses: dict[str, int] = {}
 #: no watermark and does not back the loop off. Only a complete cycle clears
 #: it, and a restart does too.
 _catch_up_abandoned: set[str] = set()
+#: The loop cycles in a row whose sweep could not list the user folders, for
+#: each mailbox (task 6952, ``_count_missing_folders``).
+_folder_list_misses: dict[str, int] = {}
 
 #: After this many short LOOP cycles in a row, the catch-up is abandoned and
 #: the watermark moves on, so one folder that always fails cannot stall the
@@ -1302,6 +1305,23 @@ def _watermark_outcome(
     logger.warning("sync.catch_up_abandoned account=%s folder=%s gap_secs=%d misses=%d",
                    account_id, folders, int(gap), misses)
     return _CatchUp(keep_null, _abandon_note(folders), False)
+
+
+def _count_missing_folders(
+    account_id: str, sync_result: Any, *, from_loop: bool,
+) -> None:
+    """Count the loop cycles in a row with user folders missing (task 6952).
+
+    An import waits for a full folder list. After ``CATCH_UP_MAX_MISSES`` such
+    cycles it goes on without the missing folders
+    (``take_short_folder_list``). The count is not the one of the abandon,
+    because a mailbox can reach that one for its inbox alone."""
+    key = _lock_key(account_id)
+    if USER_FOLDERS_NAME not in (
+            getattr(sync_result, "catch_up_folders", None) or []):
+        _folder_list_misses.pop(key, None)
+    elif from_loop:
+        _folder_list_misses[key] = _folder_list_misses.get(key, 0) + 1
 
 
 def _cycle_result(
@@ -2561,7 +2581,8 @@ async def _sync_cycle(
         # Outlook only (task 6952): a folder that never answers does not stop
         # the import for good.
         provider.take_short_folder_list = (
-            _lock_key(account_id) in _catch_up_abandoned)
+            _folder_list_misses.get(_lock_key(account_id), 0)
+            >= CATCH_UP_MAX_MISSES)
         floor = import_window.sync_floor(
             since=since, import_since=getattr(row, "import_since", None),
             max_days=max_days)
@@ -2647,6 +2668,7 @@ async def _sync_cycle(
             delta_shadow=delta_shadow,
         )
         _log_delta_shadow(account_id, sync_result)
+        _count_missing_folders(account_id, sync_result, from_loop=from_loop)
         import_error, resume_soon = _early_stop(
             account_id, sync_result, history_id, imported=imported,
             import_error=import_error, import_stop=import_stop)
