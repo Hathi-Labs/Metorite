@@ -28,6 +28,16 @@ Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
 
+SGN-5 is built dark behind `SIGNUP_DOMAIN_CLAIM_ENABLED`, and no box has the
+flag on. §7 holds the order of the flips. The claim is the last act of the
+sign-up, in its own transaction, and only for a company that this request made.
+A claim that fails leaves the company and an error line. The operator create
+makes no claim. The operator types the address of the owner, and nobody proved
+it, so the proof `founder_address` would be false. The owner turns the join on
+in Settings. The tests are `tests/unit/test_signup_domain_r8.py` (R8),
+`tests/unit/test_signup_domain_route.py`, `cp/app/signup/domainJoin.test.tsx`
+and `cp/e2e/signup-domain.spec.ts`.
+
 **SGN-6 (task 6619) is ACTIVE and built, 2026-12-27.** Vijay approved it on
 2026-12-27 with 3A (Q3): 5 seats on both products. Ishaan chose 3A for Aroh on
 2026-12-23. SGN-6 has no flag, so each release that holds it gives 5 seats to a
@@ -200,7 +210,7 @@ change.
 1. An operator opens the operator console and makes the customer: name, slug, the owner's address, the deployment. The seat field starts at 5.
 2. One act writes the Console org and the company in the app. The owner is an active member with the owner role, and holds a seat.
 3. The owner signs in, with a proof of the address. The landing is case 1.
-4. The owner turns on the join for the company domain in Settings. The operator can also set it in the create form (§6 question 1). Each colleague then signs in and gets case 6.
+4. The owner turns on the join for the company domain in Settings. The operator does not set it in the create form, because nobody proved the address that the operator types (SGN-5). Each colleague then signs in and gets case 6.
 5. **The operator makes no member.** The customer page shows who joined and who waits, read-only. It holds no "Assign seat to a person" and no "Make owner" (§6 question 4).
 
 An owner whose address already holds a row in another company cannot be the
@@ -559,7 +569,7 @@ names the effects of §4.8.
 |---|---|---|---|
 | `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
-| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment | The domain line on the new company form and on the operator create | The same |
+| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. ⚠️ **The seats go first too.** SGN-6 gives a new company 5 seats, so production serves SGN-6 and `SEAT_WAITING_ORGS` is `*` before this flip. Without them, a colleague with no free seat gets a plain refusal. No code checks that. ⚠️ **This flag makes risk 10 of §10 the default.** A second company on one domain claims it with no deliberate act, and the request queue of the first company then stops. The founder is not told, because the words would name another customer. Read risk 10 before the flip | The same |
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
