@@ -19259,8 +19259,9 @@ because the budget counts each screen request too.
 
 **The order costs little.** The 2 places for a mail whose wait is over (MIQ-9t, task 6916) add no
 model call for most mails, because each one only gets its read earlier. When the extraction refuses
-such a mail with 402, 403 or 429, each round costs a paid screen. The bound is 24 rounds a day for
-each mail and each process (`mail_intelligence.md` §5.1a).
+such a mail with 402, 403 or 429, each round costs a paid screen. While other new mail
+fills the batch, the bound is 24 rounds a day for each mail and each process. With less new mail,
+the job reads the mail in each cycle, as before (`mail_intelligence.md` §5.1a).
 
 **With all three domains.** Projects and Sales raise the pass rate. At an assumed 35 %, stage 2
 makes about 21 calls each day. EM-T14e and EM-T14f measure it again.

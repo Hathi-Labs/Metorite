@@ -501,7 +501,7 @@ The limits of a slow file:
 
 One read ends most of these waits. A slow file closes the mail (MIQ-9r). Each other counted fault adds a try and clears the clock.
 
-**The cost.** For most mails the slice makes no new model call, because the mail only gets its read earlier. A mail whose extraction is refused is the exception. Each round then pays for a screen, and for the extractions before the refusal. The bound is 24 rounds a day for each such mail and each process. The gateway runs as one process, and the backfill script is a second one. A restart costs one more round.
+**The cost.** For most mails the slice makes no new model call, because the mail only gets its read earlier. A mail whose extraction is refused is the exception. Each round then pays for a screen, and for the extractions before the refusal. While other new mail fills the other places, the bound is 24 rounds a day for each such mail and each process. ⚠️ With less new mail, the normal read takes the mail in each cycle, as before this slice. At one cycle each 300 s, that is up to 288 rounds a day. The daily calls stay the limit. The gateway runs as one process, and the backfill script is a second one. A restart costs one more round.
 
 The limits of MIQ-9t:
 
@@ -509,10 +509,11 @@ The limits of MIQ-9t:
 - After a try, the clock is empty. The mail then goes back to its place by date, and the second try can come weeks later.
 - ⚠️ A mail of yesterday that no batch reached is last too, because the backlog goes oldest first. This happens when the calls of a day were not enough. MIQ-9t does not change it.
 - A slow file that is in its pause can hold a place for 1 hour at a time.
-- A fault that does not run the clock, such as the status 403 for one file, adds no try. So the mail never leaves the queue by itself. It takes a place 1 time in each hour, and not in each cycle.
-- ⚠️ The bound is for one mail. The next mail takes the free place. When a refusal of the extraction hits more than 24 such mails of a mailbox, each cycle can pay for 2 screens, or 576 a day. The daily calls stay the limit.
+- A fault that does not run the clock, such as the status 403 for one file, adds no try. So the mail never leaves the queue by itself. Its place of the third read comes 1 time in each hour. The normal read can still take it in each cycle, when new mail does not fill the other places.
+- ⚠️ The bound is for one mail. The next mail takes the free place. When a refusal of the extraction hits more than 24 such mails of a mailbox, the third read alone can pay for 2 screens in each cycle, or 576 a day. The normal read can add up to 10 in all for each cycle. The daily calls stay the limit. With `email_llm_daily_calls` under 1, no such limit exists.
 - ⚠️ A provider can refuse each file of a mailbox, such as after a lost sign-in. Each mail that had its turn then waits up to 1 hour more after the repair. That is at most 24 mails of a mailbox, because each cycle takes 2.
-- When each pending mail fits in one batch, the job reads such a mail in each cycle, as before this slice.
+- When new mail with no clock does not fill the places of the normal read, the job reads such a mail in each cycle, as before this slice.
+- A refusal of the screen can also hit one mail only. That mail then keeps its place in each cycle, because it makes no entry. The refused call costs no paid screen.
 - ⚠️ The mail that the job reads first gives the date of an order. A waited mail can repeat an order of an older mail that is not read yet. The order then counts in the month of the waited mail. It still counts once.
 - A batch that stops early, at the daily cap or at `max_calls`, can stop before these mails.
 - 10 mails of today that wait still hold the backlog back, for at most 24 hours.
@@ -544,8 +545,8 @@ The limits of MIQ-9t:
     The 747 ms is the first read of the whole test, right after the import of the rows. The read of new mail took 64 to 136 ms on the same data. So the third read adds about 10 to 25 ms to a batch. When a batch holds each pending mail, the job does not send it.
 11. The log line `email.insights.batch` gives `waited`, the number of the read mails whose clock is over. It is a count only.
 12. The choice "off" stops a mail that waits, before the batch and during it (task 6933). The mail keeps its clock and its tries, and a later "on" reads it.
-13. 3 mails wait, and the provider refuses a file of 2 of them with 401, 403 or 429. The next batch reads the third. After 1 hour the 2 come back, with their clocks and with no try. After a good read their entries are gone.
-14. The same for a 402, 403 or 429 of the extraction. Each such mail costs 1 screen and 1 refused call in the hour, and not in each cycle.
+13. 3 mails wait with a backlog behind them, and the provider refuses a file of 2 of them with 401, 403 or 429. The next batch reads the third. After 1 hour the 2 come back, with their clocks and with no try. After a good read their entries are gone.
+14. The same for a 402, 403 or 429 of the extraction. While the backlog fills the other places, each such mail costs 1 screen and 1 refused call in the hour, and not in each cycle.
 15. A refusal of the screen, a cool-down and a busy reader make no entry. The next batch reads the same mails.
 16. The normal read keeps such a mail. A mail whose clock still runs makes no entry. The memory holds at most 1,000 mails, and one mailbox does not see the entries of another.
 
