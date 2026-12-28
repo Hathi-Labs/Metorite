@@ -1308,7 +1308,7 @@ def _watermark_outcome(
 
 
 def _count_missing_folders(
-    account_id: str, sync_result: Any, *, from_loop: bool,
+    account_id: str, sync_result: Any, *, counts: bool,
 ) -> None:
     """Count the loop cycles in a row with user folders missing (task 6952).
 
@@ -1320,7 +1320,7 @@ def _count_missing_folders(
     if USER_FOLDERS_NAME not in (
             getattr(sync_result, "catch_up_folders", None) or []):
         _folder_list_misses.pop(key, None)
-    elif from_loop:
+    elif counts:
         _folder_list_misses[key] = _folder_list_misses.get(key, 0) + 1
 
 
@@ -2668,10 +2668,13 @@ async def _sync_cycle(
             delta_shadow=delta_shadow,
         )
         _log_delta_shadow(account_id, sync_result)
-        _count_missing_folders(account_id, sync_result, from_loop=from_loop)
         import_error, resume_soon = _early_stop(
             account_id, sync_result, history_id, imported=imported,
             import_error=import_error, import_stop=import_stop)
+        # A cycle that resumes after a minute does not count, so the count
+        # needs the back-off of six real cycles.
+        _count_missing_folders(
+            account_id, sync_result, counts=from_loop and not resume_soon)
         # Fix rounds 3 and 4: whether phase (d) keeps the watermark, the note
         # of a short catch-up, and whether the loop backs off. Only a loop
         # cycle counts toward the abandon (``_watermark_outcome``).

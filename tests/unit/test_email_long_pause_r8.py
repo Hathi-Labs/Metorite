@@ -542,6 +542,23 @@ async def test_a_resync_with_no_folder_list_says_so(
         _drop(m)
 
 
+def test_a_cycle_that_resumes_soon_does_not_count():
+    """It comes back after a minute, so six of them are no proof."""
+    short = SimpleNamespace(catch_up_folders=[sched.USER_FOLDERS_NAME])
+    full = SimpleNamespace(catch_up_folders=[])
+    key = sched._lock_key("acc-count")
+    try:
+        sched._count_missing_folders("acc-count", short, counts=False)
+        assert key not in sched._folder_list_misses
+        sched._count_missing_folders("acc-count", short, counts=True)
+        sched._count_missing_folders("acc-count", short, counts=False)
+        assert sched._folder_list_misses[key] == 1
+        sched._count_missing_folders("acc-count", full, counts=False)
+        assert key not in sched._folder_list_misses
+    finally:
+        sched._folder_list_misses.pop(key, None)
+
+
 async def test_a_give_up_of_the_inbox_lets_no_import_skip_a_folder(
         promoted, app_engine, monkeypatch):  # noqa: F811
     """The loop gave up for another reason. The first failed folder list still

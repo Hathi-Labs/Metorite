@@ -2351,7 +2351,7 @@ class OutlookProvider(BaseEmailProvider):
         next cycle resumes the import, and a member act shows the error.
 
         A folder that never answers must not stop the import for good. After
-        ``CATCH_UP_MAX_MISSES`` short cycles, ``take_short_folder_list`` is
+        ``CATCH_UP_MAX_MISSES`` such cycles, ``take_short_folder_list`` is
         true, and the import reads the folders that the list gave."""
         folders, _ = await self._user_sweep_folder_list()
         if self._folders_missing() and self.take_short_folder_list:
