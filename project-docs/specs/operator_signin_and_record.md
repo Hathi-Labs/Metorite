@@ -1001,7 +1001,8 @@ check. The Metorite box has no such check, so its flip step is a person's check.
 
 **The order before the flag goes on.** Do it for each box, in this order:
 
-1. The passkey sign-in is live on that box.
+1. The passkey sign-in and OPC-ID-9c are live on that box. Before OPC-ID-9c, no
+   screen offers the role `super_admin`.
 2. Two admins have passkeys. They are two different people.
 3. Ishaan (Aroh) or the owner (Metorite) says yes to the removal of the
    passphrase.

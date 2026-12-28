@@ -390,6 +390,9 @@ fi
 # so alone it changes no sign-in. The gateway is its one reader.
 seat_waiting="$(md_key instance/attributes/aroh-seat-waiting)" || exit 1
 case "${seat_waiting:-off}" in on) seat_waiting_orgs="*" ;; off) seat_waiting_orgs="" ;; *) fail "aroh-seat-waiting must be on or off" ;; esac
+# The Usage pages of the operator console (USG-1, task 7034). A missing key is off.
+operator_usage="$(md_key instance/attributes/aroh-operator-usage)" || exit 1
+case "${operator_usage:-off}" in on) operator_usage=1 ;; off) operator_usage="" ;; *) fail "aroh-operator-usage must be on or off" ;; esac
 # The named sign-in of the operator console (OPC-ID-1, task 6968). Eight
 # metadata keys, always written by infra.sh, feed the env of the Customer
 # Console and of the console app. No key, `off` or `none` renders a blank, and
@@ -659,6 +662,7 @@ declare -A var=(
   [TEAM_CHATS_OFF_ORGS]="$team_chats_off_orgs"
   [BC_CONNECTOR_ORGS]="$bc_connector_orgs"
   [SEAT_WAITING_ORGS]="${seat_waiting_orgs:-}"
+  [OPERATOR_USAGE]="${operator_usage:-}"
   [OPERATOR_IDENTITY_ENABLED]="${operator_identity:-}"
   [OPERATOR_PASSPHRASE_FALLBACK]="${operator_fallback:-}"
   [OPERATOR_TOKEN_SOURCE]="${operator_token_source:-}"

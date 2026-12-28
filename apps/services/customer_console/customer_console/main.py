@@ -16025,6 +16025,88 @@ def admin_usage_breakdown(
     )
 
 
+# ── Aroh Usage, slice USG-1 (operator_usage_analytics.md) ───────────────────
+
+#: Opens the Usage reads. Default OFF.
+_OPERATOR_USAGE_ENV = "OPERATOR_USAGE"
+
+
+def _usage_served() -> None:
+    """404 with the closed word ``usage_off``, unless the switch is on.
+
+    The page tells that word apart from a customer that is not there, and from
+    a Console with no such route. Read on each call.
+    """
+    if os.environ.get(_OPERATOR_USAGE_ENV, "").strip().lower() not in _TRUTHY:
+        raise HTTPException(status_code=404, detail="usage_off")
+
+
+class AiPeopleDay(BaseModel):
+    day: str
+    people: int
+
+
+class AiPeopleModule(BaseModel):
+    #: A key of ``usage_keys.MODULE_KEYS``. None is Unknown.
+    module: str | None
+    people: int
+    #: Each served call of the module, by a person or automatic.
+    calls: int
+
+
+class AiPeopleView(BaseModel):
+    """⚠️ Counts only. Never add an address, a name or an id to this answer.
+
+    ⚠️ A count is None when its window has no known day, and never 0. Each count
+    and each list starts at ``knownFrom``, when that day is inside the window.
+    """
+
+    windowDays: int
+    people: int | None
+    people7: int | None
+    people30: int | None
+    #: The first full India day after the last day with no recorded proof. Tomorrow,
+    #: when a call of today has none. None when each day is known.
+    knownFrom: str | None
+    days: list[AiPeopleDay]
+    modules: list[AiPeopleModule]
+
+
+class UsageStatusView(BaseModel):
+    on: bool
+
+
+@app.get("/admin/usage/status")
+def admin_usage_status(_: Operator) -> UsageStatusView:
+    """Is the Usage tab served? No SQL, because each tab of a customer asks."""
+    _usage_served()
+    return UsageStatusView(on=True)
+
+
+@app.get("/admin/usage/people")
+def admin_usage_people(
+    _: Operator,
+    org_slug: str,
+    days: int = store.SPEND_WINDOW_DAYS,
+    start: Annotated[date | None, Query(alias="from")] = None,
+    end: Annotated[date | None, Query(alias="to")] = None,
+) -> AiPeopleView:
+    """How many people of one customer started AI, for each day and module."""
+    _usage_served()
+    days, lo, hi = _usage_window(days, start, end)
+    with get_engine().begin() as conn:
+        use = store.ai_people(conn, org_id=_org_id(conn, org_slug), days=days, start=lo, end=hi)
+    return AiPeopleView(
+        windowDays=days,
+        people=use["people"],
+        people7=use["people7"],
+        people30=use["people30"],
+        knownFrom=use["known_from"],
+        days=[AiPeopleDay(**d) for d in use["days"]],
+        modules=[AiPeopleModule(**m) for m in use["modules"]],
+    )
+
+
 @app.get("/my/tiers")
 def my_tiers(_: KeyCaller) -> CustomerTierView:
     """The tiers this customer may pick, with the words they read.

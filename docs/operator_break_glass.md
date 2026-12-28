@@ -157,6 +157,8 @@ on, also when the list holds no super admin.
 §11.3 holds the reasons.
 
 1. Make sure that the passkey sign-in is live, and that two admins have passkeys.
+   Make sure that OPC-ID-9c is live too. Before it, no screen offers the role
+   `super_admin`, so nobody can do step 5 there.
 2. Get the yes to remove the passphrase. Ishaan gives it for Aroh, and the owner
    gives it for Metorite.
 3. Turn the passphrase fallback off.
