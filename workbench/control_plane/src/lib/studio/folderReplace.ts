@@ -12,6 +12,7 @@
  *
  * Fence: `folderReplace.test.ts`.
  */
+import { productName } from "@/lib/brand";
 import { APP_FILE, folderCheckOf, uploadRefusal, type FolderCheck, type UploadRefusal } from "./folderUpload";
 import { MAX_POLLS, POLL_MS, listBackups, parseBackup, type DataBackup } from "./dataBackups";
 import { serverMessage } from "./draftSave";
@@ -255,10 +256,10 @@ export function agentReadme(pkg: string, name: string, backup: DataBackup, withh
     "## What is here", "",
     "- records/<table>.json holds each record of the live app, with its id.",
     "- files.json names each file, and files/ holds the bytes.",
-    ...hidden.map(([table, keys]) => `- ${table}: the sensitive fields ${keys.join(", ")} are not in the records. Metorite keeps their values.`),
+    ...hidden.map(([table, keys]) => `- ${table}: the sensitive fields ${keys.join(", ")} are not in the records. ${productName()} keeps their values.`),
     ...(left.length > 0 ? ["- files.json marks each file that this zip leaves out."] : []), "",
     "## How to move the data to the new version", "",
-    "Use the Metorite MCP. Nothing goes live before the last step.", "",
+    `Use the ${productName()} MCP. Nothing goes live before the last step.`, "",
     "1. Read the draft with studio_pull. It gives the tree_sha.",
     "2. A record that you do not send keeps its values, less the removed fields.",
     "3. Send the records that change with studio_import_data, with this backup_id and the tree_sha.",
@@ -305,10 +306,10 @@ export async function backupZip(
         const size = typeof f.size_bytes === "number" ? f.size_bytes : 0;
         const label = text(f.name) ?? id;
         const skip = async (): Promise<string | null> => {
-          if (f.withheld === true) return "It prints a sensitive value, so it stays in Metorite.";
+          if (f.withheld === true) return `It prints a sensitive value, so it stays in ${productName()}.`;
           if (held + size > limit) return "The zip is full.";
           const res = await fetchImpl(`${at}/files/${encodeURIComponent(id)}`).catch(() => null);
-          if (!res?.ok) return res?.status === 410 ? "Metorite lost its bytes." : "The download failed.";
+          if (!res?.ok) return res?.status === 410 ? `${productName()} lost its bytes.` : "The download failed.";
           const bytes = new Uint8Array(await res.arrayBuffer());
           held += bytes.length;
           out[`files/${zipName(table)}/${id}-${zipName(label)}`] = [bytes, { level: 0 }];

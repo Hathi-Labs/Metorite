@@ -118,7 +118,7 @@ const pause = (ms: number): Promise<void> => new Promise((go) => { setTimeout(go
 /** A refusal of the READ of a job, which says nothing about the job (task 6887): a sign-in, a closed switch, a
  * limit, or a key whose backup went. A 403 with a code is the end of the job itself. The twin of the rule in
  * `_bkp_restore` of `studio_tools.py`. */
-function lostRead(status: number, body: unknown): boolean {
+export function lostRead(status: number, body: unknown): boolean {
   const code = isObject(body) && isObject(body.detail) ? text(body.detail.code) : null;
   return code === "key_used" || [401, 404, 429].includes(status) || (status === 403 && code === null);
 }

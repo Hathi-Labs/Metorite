@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseBackup, type DataBackup } from "./dataBackups";
-import { MOVE_AGENT_NEW, MOVE_AGENT_STALE, MOVE_BUSY, MOVE_LIVE, moveLines, offerMove, pickBackup, publishWithData, type MoveOffer } from "./publishMove";
+import { MOVE_AGENT_NEW, MOVE_AGENT_STALE, MOVE_BUSY, MOVE_LIVE, MOVE_NO_ANSWER, MOVE_SWITCHED_OFF, moveLines, offerMove, pickBackup, publishWithData, type MoveOffer } from "./publishMove";
 import { moveOf } from "./publish";
 
 const row = (id: string, more: object = {}): DataBackup => parseBackup({ backup_id: id, app_version: 2, state: "ready", ...more }) as DataBackup;
@@ -11,7 +11,7 @@ const wait = async () => {};
 type Reply = [number, unknown];
 
 /** `lists` answers each read of the backups in turn, and the last one stays. */
-function server(versions: Reply[], opts: { made?: Reply; lists?: object[][]; live?: number } = {}) {
+function server(versions: Reply[], opts: { made?: Reply; lists?: object[][]; live?: number; can?: boolean } = {}) {
   const calls: { url: string; method: string; body: Record<string, unknown> | null }[] = [];
   const lists = [...(opts.lists ?? [[]])];
   const impl = (async (url: string, init?: RequestInit) => {
@@ -19,7 +19,7 @@ function server(versions: Reply[], opts: { made?: Reply; lists?: object[][]; liv
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
     const [status, body] = url.endsWith("/versions") ? versions.shift()!
       : method === "POST" ? opts.made ?? [202, { backup_id: "new", app_version: 2, state: "ready" }]
-      : [200, { can_restore: true, live_version: opts.live ?? 2, backups: (lists.length > 1 ? lists.shift()! : lists[0]).map((r) => ({ app_version: 2, state: "ready", ...r })) }];
+      : [200, { can_restore: opts.can ?? true, live_version: opts.live ?? 2, backups: (lists.length > 1 ? lists.shift()! : lists[0]).map((r) => ({ app_version: 2, state: "ready", ...r })) }];
     return new Response(JSON.stringify(body), { status });
   }) as unknown as typeof fetch;
   const used = () => calls.filter((c) => c.url.endsWith("/versions")).map((c) => c.body?.backup_id);
@@ -38,8 +38,8 @@ describe("the backup of the press", () => {
   });
   it("offers nothing while the organization cannot move data", async () => {
     const list = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
-    expect(await offerMove("p", OFFER, list({ backups: [] }))).toBe("gone");
-    expect(await offerMove("p", OFFER, list(null, 404))).toBe("gone");
+    expect(await offerMove("p", OFFER, list({ backups: [] }))).toBe("off");
+    expect(await offerMove("p", OFFER, list(null, 404))).toBe("off");
     expect(await offerMove("p", OFFER, list({ backups: [], can_restore: true, live_version: 2 }))).toEqual(OFFER);
   });
 });
@@ -116,6 +116,23 @@ describe("the press", () => {
     const s = server([no("staged_changed")], { lists });
     expect(await send(s, { ...OFFER, backup: { ...AGENT, removed: 1 } })).toMatchObject({ kind: "problems", message: MOVE_AGENT_NEW, move: { liveVersion: 2 } });
     expect(s.calls.at(-1)!.body?.seen).toEqual({ live_version: 2, staged: 2, staged_removed: 1 });
+  });
+  it("never says that nothing was published while the job may still run", async () => {
+    for (const status of [401, 404, 429]) {
+      const r = await send(server([[200, { state: "running" }], [status, { detail: "no" }]]));
+      expect(r).toEqual({ kind: "unknown", message: MOVE_NO_ANSWER, backupId: "new" });
+    }
+    // Before any job runs, the same answer is a refusal.
+    expect(await send(server([[404, { detail: "no" }]]))).toMatchObject({ kind: "failed" });
+  });
+  it("reads the list one time for the press before and for this press", async () => {
+    const s = server([[200, { state: "running" }], [201, { version: { version: 3 } }]], { lists: [[{ backup_id: "new" }]] });
+    expect(await send(s, { ...OFFER, resume: "new" })).toMatchObject({ kind: "published" });
+    expect(s.calls.filter((c) => c.method === "GET")).toHaveLength(1);
+    expect([s.used(), s.made()]).toEqual([["new", "new"], 0]);
+  });
+  it("has its own words when the organization cannot move data any more", async () => {
+    expect(await send(server([], { can: false }))).toEqual({ kind: "failed", message: MOVE_SWITCHED_OFF });
   });
   it("publishes nothing when the live version is not the one that the list was made for", async () => {
     const s = server([], { live: 3 });

@@ -191,7 +191,7 @@ export function ChangeList({ changes, renamed, right }: { changes: ReplaceChange
           )}
         </div>
       </ShowMore>
-      {renamed && <p className="break-words text-sm text-foreground" data-replace-name="">{`The app gets the name «${renamed}».`}</p>}
+      {renamed && <p className="break-words text-sm text-foreground" data-replace-name="">{`The app gets the name "${renamed}".`}</p>}
       {parts.length > 0 && (
         <ul className="flex flex-col gap-0.5 text-sm text-foreground" data-replace-new="">
           {parts.map((l) => <li key={l} className="break-words">{l}</li>)}
@@ -240,7 +240,7 @@ export function ReplaceDone({ app, backup, onOpen }: { app: ReplaceApp; backup: 
   return (
     <div role="status" className="flex flex-col gap-3" data-replace-done="">
       <p className="break-words text-sm text-foreground">
-        {`The draft of «${app.name}» is replaced. The live app and its records did not change.`}
+        {`The draft of "${app.name}" is replaced. The live app and its records did not change.`}
       </p>
       <p className="break-words text-sm text-foreground" data-replace-kept-until="">
         {`The backup is ready. It is in the Backups list of the app${backup.expiresAt ? ` until ${day(backup.expiresAt)}` : ""}.`}

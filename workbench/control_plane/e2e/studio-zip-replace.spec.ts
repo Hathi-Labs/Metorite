@@ -164,7 +164,7 @@ test.describe("a zip replaces an app", () => {
     await page.getByRole("button", { name: /^Publish/ }).first().click();
     const box = page.getByRole("dialog");
     await box.getByRole("button", { name: "Publish version 2" }).click();
-    await expect(box.locator("[data-publish-move]")).toContainText("The values of «city» go from «Visits».");
+    await expect(box.locator("[data-publish-move]")).toContainText('The values of "city" go from "Visits".');
     await box.getByRole("button", { name: "Back up the data and publish" }).click();
     await expect(box).toContainText("Published version 2.", { timeout: 30_000 });
     await expect(box).not.toContainText("No member can remove");
@@ -172,6 +172,7 @@ test.describe("a zip replaces an app", () => {
     expect(w.names().filter((c) => c === "POST /backups")).toHaveLength(1);
     expect(w.calls.filter((c) => c.call === "POST /versions").at(-1)?.body).toMatchObject({ backup_id: "bk-1", based_on: HASH, remove_objects: [] });
     await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
 
     await page.getByRole("button", { name: /^(More|Options|Actions).*Site visits/ }).click();
     await page.getByRole("menuitem", { name: "Backups" }).click();

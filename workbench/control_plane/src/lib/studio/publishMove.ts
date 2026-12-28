@@ -14,7 +14,7 @@
  * what the box named (`seen`), and the server compares it under the lock of the backup.
  * Pure of React. Fence: `publishMove.test.ts`.
  */
-import { MAX_POLLS, POLL_MS, listBackups, type BackupList, type DataBackup } from "./dataBackups";
+import { MAX_POLLS, POLL_MS, listBackups, lostRead, type BackupList, type DataBackup } from "./dataBackups";
 import { serverMessage, serverProblems } from "./draftSave";
 import { makeBackup } from "./folderReplace";
 import { cleanName } from "./manifestDiff";
@@ -39,6 +39,7 @@ export const MOVE_AGENT_NEW = "The records from your coding agent changed while 
 export const MOVE_AGENT_FIX = "Ask your coding agent to send records that fit, or change the draft.";
 export const MOVE_BUSY = "The records changed during the backup, so nothing was published. Press the button again in a moment.";
 export const MOVE_LIVE = "The live app changed while this box was open. Nothing was published. Press Publish again to see what goes now.";
+export const MOVE_SWITCHED_OFF = "Your organization cannot move the data of an app now, so nothing was published.";
 export const MOVE_OFF_UNKNOWN = "Studio could not read the result of the last press. It may have worked. Press the button again in a moment.";
 export const MOVE_OFF = "Studio could not read the backups of this app, so nothing was published. Press the button again in a moment.";
 
@@ -53,13 +54,13 @@ export function pickBackup(rows: readonly DataBackup[], liveVersion: number | nu
   return best ? { id: best.id, staged: best.staged, removed: best.stagedRemoved } : null;
 }
 
-/** `unread`: the list did not load. `gone`: no offer fits, because the live version changed or the switch is off. */
-export type Offered = MoveOffer | "unread" | "gone";
+/** `unread`: the list did not load. `off`: the organization cannot move data now. `gone`: the live version changed. */
+export type Offered = MoveOffer | "unread" | "off" | "gone";
 
 function offerOf(list: BackupList, move: DataMove): Offered {
   if (list.kind === "failed") return "unread";
-  if (list.kind === "off") return "gone";
-  if (!list.canRestore || list.liveVersion !== move.liveVersion) return "gone";
+  if (list.kind === "off" || !list.canRestore) return "off";
+  if (list.liveVersion !== move.liveVersion) return "gone";
   const backup = pickBackup(list.rows, list.liveVersion);
   const ignored = !backup?.staged && list.rows.some((b) => b.state === "ready" && !b.used && b.staged > 0);
   return { tables: move.tables, fields: move.fields, liveVersion: move.liveVersion, backup, ignored };
@@ -78,13 +79,13 @@ const sameRecords = (a: Picked | null, b: Picked | null): boolean =>
 export function moveLines(o: MoveOffer, labels: ReadonlyMap<string, string> = new Map()): string[] {
   const table = (name: string): string => cleanName(labels.get(name) ?? name);
   const fields = new Map<string, string[]>();
-  for (const f of o.fields) fields.set(f.table, [...(fields.get(f.table) ?? []), `«${cleanName(f.field)}»`]);
+  for (const f of o.fields) fields.set(f.table, [...(fields.get(f.table) ?? []), `"${cleanName(f.field)}"`]);
   const { staged = 0, removed = 0 } = o.backup ?? {};
   const sent = staged - removed;
   return [
     "You can publish this draft with a move of the data. Studio backs up the records and the files first, and it keeps the backup for 30 days.",
-    ...o.tables.map((t) => `The table «${table(t)}» and its records go from the live app.`),
-    ...[...fields].map(([t, keys]) => `The values of ${keys.join(", ")} go from «${table(t)}».`),
+    ...o.tables.map((t) => `The table "${table(t)}" and its records go from the live app.`),
+    ...[...fields].map(([t, keys]) => `The values of ${keys.join(", ")} go from "${table(t)}".`),
     ...(sent > 0 ? [`Your coding agent sent ${count(sent)} for this change, and the publish uses ${sent === 1 ? "it" : "them"}.`] : []),
     ...(removed > 0 ? [`Your coding agent asks to remove ${count(removed)}, and the publish removes ${removed === 1 ? "it" : "them"}.`] : []),
     ...(o.ignored ? ["Your coding agent sent records for an older version of the app. This publish does not use them."] : []),
@@ -126,26 +127,28 @@ export async function publishWithData(
   const { offer } = draft;
   const renew: PublishResult = { kind: "problems", problems: [], message: MOVE_AGENT_NEW, move: { tables: offer.tables, fields: offer.fields, liveVersion: offer.liveVersion } };
   /** The offer of now, or the end of the press. */
-  const again = async (): Promise<MoveOffer | PublishResult> => {
-    const now = await offerMove(pkg, offer, fetchImpl);
-    if (typeof now === "string") return { kind: "failed", message: now === "gone" ? MOVE_LIVE : MOVE_OFF };
+  const again = (list: BackupList): MoveOffer | PublishResult => {
+    const now = offerOf(list, offer);
+    if (typeof now === "string") return { kind: "failed", message: { gone: MOVE_LIVE, off: MOVE_SWITCHED_OFF, unread: MOVE_OFF }[now] };
     return sameRecords(now.backup, offer.backup) ? now : renew;
   };
   // The press before this one can have worked. Then its backup is used, and the server gives that result again.
-  // In each other case nothing went live, so this press starts from the list of now.
+  // In each other case nothing went live, so this press starts from the same list. A second read could be newer.
   let id: string | null = null;
+  const list = await listBackups(pkg, fetchImpl);
   if (offer.resume !== undefined) {
-    const list = await listBackups(pkg, fetchImpl);
     if (list.kind !== "rows") return { kind: "unknown", message: MOVE_OFF_UNKNOWN, backupId: offer.resume };
     if (list.rows.some((b) => b.id === offer.resume && b.used)) id = offer.resume;
   }
   if (id === null) {
-    const now = await again();
+    const now = again(list);
     if ("kind" in now) return now;
     id = now.backup?.id ?? null;
   }
   const agent = (offer.backup?.staged ?? 0) > 0;
   let fresh = false;
+  /** The server said that this job runs, so a lost read is no refusal of it. */
+  let ran = false;
   /** What the box named for the backup of this press. A new backup holds no record of an agent. */
   const named = () => ({
     live_version: offer.liveVersion, staged: fresh ? 0 : offer.backup?.staged ?? 0, staged_removed: fresh ? 0 : offer.backup?.removed ?? 0,
@@ -176,6 +179,7 @@ export async function publishWithData(
     if (res.status >= 500 && typeof detail.code === "string") return refused(res.status, detail, body, offer);
     if (res.status >= 500) return { kind: "unknown", message: MOVE_NO_ANSWER, backupId: id };
     if (!res.ok) {
+      if (ran && lostRead(res.status, body)) return { kind: "unknown", message: MOVE_NO_ANSWER, backupId: id };
       if (detail.code === "draft_changed") return { kind: "stale", message: PUBLISH_STALE };
       if (detail.code === "staged_changed") return renew;
       if (detail.code === "live_changed") return { kind: "failed", message: MOVE_LIVE };
@@ -183,7 +187,7 @@ export async function publishWithData(
         if (agent) return detail.code === "data_changed" ? { kind: "failed", message: MOVE_AGENT_STALE } : renew;
         if (fresh) return { kind: "failed", message: MOVE_BUSY };
         // The agent can send records during this press too.
-        const now = await again();
+        const now = again(await listBackups(pkg, fetchImpl));
         if ("kind" in now) return now;
         id = null;
         continue;
@@ -191,7 +195,7 @@ export async function publishWithData(
       return refused(res.status, detail, body, offer);
     }
     if (isObject(body) && body.state === "prepared") return { kind: "prepared", backupId: id };
-    if (isObject(body) && body.state === "running") { await wait(POLL_MS); continue; }
+    if (isObject(body) && body.state === "running") { ran = true; await wait(POLL_MS); continue; }
     return publishedOf(pkg, body);
   }
   return { kind: "unknown", message: MOVE_LONG, backupId: id ?? undefined };
