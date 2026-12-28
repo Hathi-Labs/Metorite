@@ -911,6 +911,9 @@ class AgentPlaceOut(BaseModel):
     # have a folder there. An agent starts only in such a project. Absent on
     # each other row. It holds no folder name.
     projects: list[str] | None = None
+    # FORGE-8f. On an own machine with a Foreman: why no agent can start there,
+    # `signed_out` or `agent_missing`. Absent when one can.
+    agent_left: str | None = None
 
 
 #: CLD-1. The keys of a place that leave the answer while the flag is off.
@@ -919,9 +922,9 @@ _GROUPED_KEYS = ("group", "kind", "state", "price")
 
 def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
     """CLD-1. With the flag off, a place reads as it did before. FORGE-8c and
-    FORGE-8f: ``same_as`` and ``projects`` are there only with a value."""
+    FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a value."""
     place = connection.get("place") or {}
-    for key in ("same_as", "projects"):
+    for key in ("same_as", "projects", "agent_left"):
         if place.get(key) is None:
             place.pop(key, None)
     if not grouped:
@@ -1157,7 +1160,12 @@ async def _seats_of(
                 email, list(seen), boxes, now - agent_places.RUN_WINDOW)
     except Exception as exc:
         _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
-    return {cid: agent_places.SeatUse(s.seen, agents.get(cid, frozenset()), s.projects)
+    # The same rule that gives a start order its CLI. A report with no list of
+    # CLIs says nothing, so nothing is left.
+    return {cid: agent_places.SeatUse(
+                s.seen, agents.get(cid, frozenset()), s.projects,
+                None if s.agents is None
+                else agent_run_starts.pick_agent(None, s.agents)[1] or None)
             for cid, s in seen.items()}
 
 

@@ -209,6 +209,30 @@ class TestAMachineWithAForeman:
         assert seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]["projects"] == []
         assert not any("projects" in p for p in places(rows).values()), "with no seats, as before"
 
+    def test_a_machine_says_why_no_agent_can_start(self) -> None:
+        """FORGE-8f. The key is there only with a reason, on the row of the seat."""
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER), box("a", "vj-pc", ago(minutes=1))]
+        got = seated(rows, {"s": ap.SeatUse(ago(minutes=1), agent_left="signed_out")})
+        assert got["s"]["agent_left"] == "signed_out"
+        assert "agent_left" not in got["a"]
+        assert "agent_left" not in seated(rows, {"s": ap.SeatUse(ago(minutes=1))})["s"]
+
+    def test_the_sign_ins_of_a_report_are_read_with_care(self) -> None:
+        """The report is of the machine. No list says nothing, and a row with no
+        word reads ``unknown``, which refuses no start."""
+        from gateway.routes.box_health import _agent_sign_ins
+        from gateway.routes.projects.agent_run_starts import pick_agent
+
+        def left(agents: object) -> str | None:
+            read = _agent_sign_ins(agents)
+            return None if read is None else pick_agent(None, read)[1]
+
+        assert left(None) is None and left("odd") is None
+        assert left([]) == "agent_missing" and left([7, {"signed_in": "yes"}]) == "agent_missing"
+        assert left([{"agent": "claude", "signed_in": "no"}]) == "signed_out"
+        assert left([{"agent": "claude"}]) == ""
+        assert left([{"agent": "codex", "signed_in": "no"}, {"agent": "claude", "signed_in": "yes"}]) == ""
+
     def test_a_reporter_with_no_foreman_is_never_offered(self) -> None:
         rows = [box("r", "vj-pc", ago(minutes=1), scopes=RUNNER)]
         assert shown(seated(rows, {})) == []

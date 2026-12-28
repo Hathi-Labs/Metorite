@@ -38,7 +38,7 @@ export function useBoxSeen(
   connectionId: string,
   rotate: boolean,
   isSeen?: (row: AgentConnection) => boolean,
-  onRow?: (row: AgentConnection) => void,
+  onRow?: (row: AgentConnection | null) => void,
 ): BoxSeenState {
   const [seen, setSeen] = useState<{ id: string; state: BoxSeenState } | null>(null);
   useEffect(

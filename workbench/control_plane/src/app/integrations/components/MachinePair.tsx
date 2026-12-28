@@ -35,7 +35,10 @@ import {
 } from "../lib/machinePair";
 import { CLOSE_ASK_BODY, NewAddressMark, TokenField, useTokenCloseGuard } from "./BoxConnect";
 import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
-import { CLOSE_ASK_BOTH, Command, Note, Step } from "./RunAgentsHere";
+import { Command, Note, Step } from "./RunAgentsHere";
+
+/** The question of the close, while two tokens show. */
+export const CLOSE_ASK_BOTH = "You will not see these tokens again. Close anyway?";
 
 const KINDS: readonly TokenKind[] = ["agent", "runner"];
 

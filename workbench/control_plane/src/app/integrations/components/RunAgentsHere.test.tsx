@@ -178,19 +178,32 @@ describe("the steps (FORGE-8f-2)", () => {
   });
 
   it("names the step that is left when the machine is there with no folder", () => {
-    const html = steps({ initialFolderLeft: true });
-    expect(html).toContain(rules.FOLDER_LEFT);
+    const html = steps({ initialLeft: "folder" });
+    expect(html).toContain("The machine is connected. One step is left: choose a folder on it.");
     expect(html).not.toContain("Waiting for the machine...");
     // Mutation: the words of a machine that did not connect, after the ten minutes.
     for (const state of ["timeout", "stopped"] as const) {
-      const ended = renderToStaticMarkup(createElement(BoxSeenStatus, { state, words: rules.FOLDER_LEFT_WORDS }));
+      const ended = renderToStaticMarkup(createElement(BoxSeenStatus, { state, words: rules.leftWords("folder") }));
       expect(ended).toContain("Agents can start after you choose a folder on the machine.");
       expect(ended).not.toMatch(/Still waiting|when it connects/);
     }
     const code = src("./RunAgentsHere.tsx");
-    expect(code).toContain("useCallback((row: AgentConnection) => setLeft(folderLeft(row, projectId)), [projectId])");
-    expect(code).toContain("words={folder ? FOLDER_LEFT_WORDS : MACHINE_SEEN_WORDS}");
+    expect(code).toContain("useCallback((row: AgentConnection | null) => setLeft(row ? stepLeft(row, projectId) : null), [projectId])");
+    expect(code).toContain("words={step ? leftWords(step) : MACHINE_SEEN_WORDS}");
     expect(commandsOf(html)[1]).toBe(`foreman allow "<folder>" --project ${PROJECT} --label "<short name>"`);
+  });
+
+  it("names the sign-in or the install when only that is left, with no folder command", () => {
+    // Mutation: show the folder command for each step.
+    for (const [left, text] of [
+      ["signed_out", "One step is left: sign in to Claude Code on it."],
+      ["agent_missing", "One step is left: install Claude Code on it and sign in."],
+    ] as const) {
+      const html = steps({ initialLeft: left });
+      expect(html).toContain(text);
+      expect(html).not.toContain("run-agents-folder-left");
+      expect(rules.leftWords(left).timeout).not.toMatch(/folder|Still waiting/);
+    }
   });
 
   it("asks for the folder and the commands on the machine, and holds no field for them", () => {

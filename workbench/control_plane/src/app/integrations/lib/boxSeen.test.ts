@@ -177,12 +177,25 @@ describe("a caller with its own sign (FORGE-8d-1)", () => {
 
   it("gives each own row that is not the sign to onRow, and never the last one (FORGE-8f)", async () => {
     // Mutation: call `onRow` before `isSeen`, or for a row of another connection.
-    const got: (string | null)[] = [];
+    const got: unknown[] = [];
     const fetchRows = answers([row({ id: "another", place })], [row({ last_used_at: T0 })], [row({ last_used_at: T1, place })]);
-    const { states } = start(fetchRows, { isSeen, onRow: (r) => got.push(r.last_used_at) });
+    const { states } = start(fetchRows, { isSeen, onRow: (r) => got.push(r && r.last_used_at) });
     await tick(2 * BOX_SEEN_EVERY_MS);
     expect(got).toEqual([T0]);
     expect(states).toEqual(["connected"]);
+  });
+
+  it("ends as stopped when the row was there and is gone, so a revoked machine never reads as connected", async () => {
+    // Mutation: drop `hadRow`. A new row that is not in the first list then stops the check.
+    const got: unknown[] = [];
+    const fetchRows = answers([], [row({ last_used_at: T0 })], []);
+    const { states } = start(fetchRows, { isSeen, onRow: (r) => got.push(r && r.last_used_at) });
+    await tick(BOX_SEEN_EVERY_MS);
+    expect(states).toEqual([]);
+    await tick(BOX_SEEN_EVERY_MS);
+    expect(got).toEqual([T0, null]);
+    expect(states).toEqual(["stopped"]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("stop() ends it, and the ten minutes hold", async () => {

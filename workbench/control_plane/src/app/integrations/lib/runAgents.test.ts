@@ -22,7 +22,6 @@ import {
   freeName,
   installCommand,
   machineNameProblem,
-  folderLeft,
   machineReady,
   machineSeen,
   makePair,
@@ -31,6 +30,7 @@ import {
   pairForms,
   pairingName,
   runAgentsReady,
+  stepLeft,
   type PairResult,
   systemOf,
 } from "./runAgents";
@@ -579,18 +579,23 @@ describe("the setup code and the tabs (FORGE-8f-2)", () => {
     for (const projects of [undefined, [], [other]]) expect(machineReady(row({ place: { ...place, projects } }), PROJECT)).toBe(false);
     expect(machineReady(row({ place: { ...place, starts: "offline", projects: [PROJECT] } }), PROJECT)).toBe(false);
     expect(machineReady(row({}), PROJECT)).toBe(false);
+    // Mutation: drop `agent_left`. Then "Ready" shows, and the start waits for a sign-in.
+    for (const agent_left of ["signed_out", "agent_missing", "a later word"])
+      expect(machineReady(row({ place: { ...place, projects: [PROJECT], agent_left } }), PROJECT)).toBe(false);
   });
 
-  it("says that the folder is left only when the machine calls and names no folder of this project", () => {
+  it("names the one step that is left on a machine that calls, the folder first", () => {
     // Mutation: `true`, `false`, or drop one of the three conditions.
     const place = { name: "x", detail: null, starts: "now", starts_text: "", offer: true, order: 0 };
-    const left = (over: object) => folderLeft(row({ place: { ...place, ...over } }), PROJECT);
-    expect(left({ projects: [] })).toBe(true);
-    expect(left({ projects: ["11111111-0000-4000-8000-000000000001"] })).toBe(true);
-    expect(left({ projects: [PROJECT] })).toBe(false);
-    expect(left({})).toBe(false); // an older gateway names no folders
-    expect(left({ starts: "offline", projects: [] })).toBe(false);
-    expect(folderLeft(row({}), PROJECT)).toBe(false);
+    const left = (over: object) => stepLeft(row({ place: { ...place, ...over } }), PROJECT);
+    expect(left({ projects: [] })).toBe("folder");
+    expect(left({ projects: ["11111111-0000-4000-8000-000000000001"], agent_left: "signed_out" })).toBe("folder");
+    expect(left({ projects: [PROJECT] })).toBe(null);
+    expect(left({ projects: [PROJECT], agent_left: "signed_out" })).toBe("signed_out");
+    expect(left({ projects: [PROJECT], agent_left: "agent_missing" })).toBe("agent_missing");
+    expect(left({})).toBe(null); // an older gateway names no folders
+    expect(left({ starts: "offline", projects: [] })).toBe(null);
+    expect(stepLeft(row({}), PROJECT)).toBe(null);
   });
 });
 

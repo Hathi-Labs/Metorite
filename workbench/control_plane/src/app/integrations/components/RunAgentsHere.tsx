@@ -31,25 +31,26 @@ import { useToast } from "@/components/ui/Toast";
 import { dayText, listMine, type AgentConnection } from "../lib/agents";
 import {
   DEFAULT_MACHINE_NAME,
-  FOLDER_LEFT_WORDS,
   MACHINE_NAME_MAX,
   MACHINE_SEEN_WORDS,
   REMOVE_COMMAND,
   SETUP_SYSTEMS,
   allowCommand,
   closedWords,
-  folderLeft,
   freeName,
   installCommand,
+  leftWords,
   machineNameProblem,
   machineReady,
   makePair,
   runAgentsReady,
   setupCode,
+  stepLeft,
   systemOf,
   type Leftover,
   type MachinePair,
   type SetupSystem,
+  type StepLeft,
 } from "../lib/runAgents";
 import { useCopy, useTokenCloseGuard } from "./BoxConnect";
 import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
@@ -138,7 +139,7 @@ export function RunAgentsSteps({
   onDone,
   holdRef,
   initialSystem,
-  initialFolderLeft = false,
+  initialLeft = null,
 }: {
   pair: MachinePair;
   projectId: string;
@@ -147,17 +148,17 @@ export function RunAgentsSteps({
   holdRef?: MutableRefObject<boolean>;
   /** For a render without a browser. */
   initialSystem?: SetupSystem;
-  initialFolderLeft?: boolean;
+  initialLeft?: StepLeft | null;
 }) {
   const [system, setSystem] = useState<SetupSystem>(
     () => initialSystem ?? systemOf(typeof navigator === "undefined" ? "" : navigator.userAgent),
   );
   const copied = useRef(false);
-  // The machine called, and it has no folder for the project yet.
-  const [left, setLeft] = useState(initialFolderLeft);
+  // The machine called, and one step is left before an agent can start.
+  const [left, setLeft] = useState<StepLeft | null>(initialLeft);
   // D12: the poll gets the id of the runner row and never a token.
   const ready = useCallback((row: AgentConnection) => machineReady(row, projectId), [projectId]);
-  const between = useCallback((row: AgentConnection) => setLeft(folderLeft(row, projectId)), [projectId]);
+  const between = useCallback((row: AgentConnection | null) => setLeft(row ? stepLeft(row, projectId) : null), [projectId]);
   const seen = useBoxSeen(pair.runner.connection_id, false, ready, between);
   useEffect(() => {
     if (holdRef) holdRef.current = !copied.current;
@@ -170,7 +171,7 @@ export function RunAgentsSteps({
     if (holdRef) holdRef.current = false;
   };
   const command = installCommand(SETUP_SYSTEMS.find((s) => s.id === system)?.os ?? "linux");
-  const folder = left && seen !== "connected";
+  const step = seen === "connected" ? null : left;
   return (
     <div data-testid="run-agents-steps" className="flex flex-col gap-4">
       <ol className="flex list-decimal flex-col gap-4 pl-5 text-sm text-foreground">
@@ -196,8 +197,8 @@ export function RunAgentsSteps({
         </Step>
       </ol>
       {/* One region that stays, so a screen reader hears each change. */}
-      <BoxSeenStatus state={seen} words={folder ? FOLDER_LEFT_WORDS : MACHINE_SEEN_WORDS} />
-      {folder ? (
+      <BoxSeenStatus state={seen} words={step ? leftWords(step) : MACHINE_SEEN_WORDS} />
+      {step === "folder" ? (
         <div data-testid="run-agents-folder-left" className="flex flex-col gap-1.5">
           <Command text={allowCommand(projectId)} label="Copy the folder command" />
           <Note>Put your folder and a short name in place of the examples. Add --commands at the end if agents may run commands there, such as tests.</Note>

@@ -425,21 +425,27 @@ export function machineSeen(row: AgentConnection): boolean {
   return row.place?.offer === true && row.place.starts === "now";
 }
 
-/**
- * An agent can start for this project (D11, amended by FORGE-8f). The machine
- * calls now, and it reports a folder for the project. The start needs exactly
- * this project (`agent_run_starts.py`), so a parent project does not count.
- */
+/** The start needs exactly this project (`agent_run_starts.py`), so a parent project does not count. */
+function hasFolder(row: AgentConnection, projectId: string): boolean {
+  return (row.place?.projects ?? []).some((id) => id.toLowerCase() === projectId.toLowerCase());
+}
+
+/** An agent can start for this project: the machine calls, a CLI there is signed in, and the project has a folder. */
 export function machineReady(row: AgentConnection, projectId: string): boolean {
-  return machineSeen(row) && (row.place?.projects ?? []).some((id) => id.toLowerCase() === projectId.toLowerCase());
+  return machineSeen(row) && hasFolder(row, projectId) && !row.place?.agent_left;
 }
 
-/** The machine is there, and only its folder is left. A gateway that names no folders gives no answer, so this says no. */
-export function folderLeft(row: AgentConnection, projectId: string): boolean {
-  return machineSeen(row) && Array.isArray(row.place?.projects) && !machineReady(row, projectId);
-}
+/** The one step that is left on a machine that calls. */
+export type StepLeft = "folder" | "signed_out" | "agent_missing";
 
-export const FOLDER_LEFT = "The machine is connected. One step is left: choose a folder on it.";
+/** The folder comes first, as in the installer. A gateway that names no folders gives no answer, so this says none. */
+export function stepLeft(row: AgentConnection, projectId: string): StepLeft | null {
+  if (!machineSeen(row) || !Array.isArray(row.place?.projects)) return null;
+  if (!hasFolder(row, projectId)) return "folder";
+  const left = row.place.agent_left;
+  if (!left) return null;
+  return left === "signed_out" ? "signed_out" : "agent_missing";
+}
 
 export const MACHINE_SEEN_WORDS: Record<BoxSeenState | "note", string> = {
   waiting: "Waiting for the machine...",
@@ -449,11 +455,19 @@ export const MACHINE_SEEN_WORDS: Record<BoxSeenState | "note", string> = {
   stopped: "The check stopped. You can close this dialog. The machine shows in the list when it connects.",
 };
 
-const FOLDER_CHECK_ENDED = "This dialog does not check any more. Agents can start after you choose a folder on the machine.";
-/** The words while only the folder is left. The machine is there, so no text says that it did not connect. */
-export const FOLDER_LEFT_WORDS: typeof MACHINE_SEEN_WORDS = {
-  ...MACHINE_SEEN_WORDS,
-  waiting: FOLDER_LEFT,
-  timeout: FOLDER_CHECK_ENDED,
-  stopped: FOLDER_CHECK_ENDED,
+const STEP_WORDS: Record<StepLeft, { step: string; after: string }> = {
+  folder: { step: "choose a folder on it", after: "you choose a folder on the machine" },
+  signed_out: { step: "sign in to Claude Code on it", after: "you sign in to Claude Code on the machine" },
+  agent_missing: { step: "install Claude Code on it and sign in", after: "you install Claude Code on the machine and sign in" },
 };
+
+/** The words while one step is left. The machine is there, so no text says that it did not connect. */
+export function leftWords(left: StepLeft): typeof MACHINE_SEEN_WORDS {
+  const ended = `This dialog does not check any more. Agents can start after ${STEP_WORDS[left].after}.`;
+  return {
+    ...MACHINE_SEEN_WORDS,
+    waiting: `The machine is connected. One step is left: ${STEP_WORDS[left].step}.`,
+    timeout: ended,
+    stopped: ended,
+  };
+}

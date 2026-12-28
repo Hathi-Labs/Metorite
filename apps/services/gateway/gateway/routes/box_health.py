@@ -1217,7 +1217,8 @@ async def is_seat(db: Any, seat: str) -> bool:
 #: tenant arm is FORCE RLS, and the member arm is the one of
 #: :data:`_MEMBER_SEAT_SQL`.
 _OWN_SEATS_SQL = (
-    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at, h.folders"
+    "SELECT CAST(h.connection_id AS text) AS connection_id, h.foreman_seen_at, h.folders,"
+    "       h.agents"
     "  FROM agent_box_health h"
     " WHERE h.connection_id = ANY(CAST(:ids AS uuid[]))"
     "   AND lower(h.member_email) = :me"
@@ -1226,11 +1227,22 @@ _OWN_SEATS_SQL = (
 
 
 class OwnSeat(NamedTuple):
-    """One own machine with a Foreman: its last sync, and the ids of the
-    projects that have a folder there (FORGE-8f)."""
+    """One own machine with a Foreman: its last sync, the ids of the projects
+    that have a folder there, and its CLIs with their sign-in (FORGE-8f).
+    *agents* is ``None`` when the report has no list."""
 
     seen: datetime
     projects: tuple[str, ...]
+    agents: tuple[dict[str, str], ...] | None = None
+
+
+def _agent_sign_ins(agents: Any) -> tuple[dict[str, str], ...] | None:
+    """The CLIs of a stored report, with the two keys that ``pick_agent`` reads.
+    A row without a sign-in word reads ``unknown``, which refuses no start."""
+    if not isinstance(agents, list):
+        return None
+    return tuple({"agent": a["agent"], "signed_in": str(a.get("signed_in") or "unknown")}
+                 for a in agents if isinstance(a, dict) and isinstance(a.get("agent"), str))
 
 
 def _folder_projects(folders: Any) -> tuple[str, ...]:
@@ -1248,7 +1260,8 @@ async def own_seats(me: str, connection_ids: list[str]) -> dict[str, OwnSeat]:
     async with _tenant_session() as db:
         rows = (await db.execute(text(_OWN_SEATS_SQL), {
             "ids": connection_ids, "me": me.strip().lower()})).fetchall()
-    return {row.connection_id: OwnSeat(row.foreman_seen_at, _folder_projects(row.folders))
+    return {row.connection_id: OwnSeat(row.foreman_seen_at, _folder_projects(row.folders),
+                                       _agent_sign_ins(row.agents))
             for row in rows}
 
 

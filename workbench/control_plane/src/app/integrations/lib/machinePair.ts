@@ -188,7 +188,7 @@ export function machineRow(pair: MachineRows, now: number = Date.now()): AgentCo
   };
 }
 
-/** The two tokens, with the labels that the setup dialog uses too (P4). */
+/** The two tokens (P4). The setup dialog shows one code that holds both, so a member meets these names first here. */
 export const TOKEN_LABEL = { agent: "Box token", runner: "Runner token" } as const;
 export type TokenKind = keyof typeof TOKEN_LABEL;
 

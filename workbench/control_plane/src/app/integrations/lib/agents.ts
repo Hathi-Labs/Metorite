@@ -183,6 +183,8 @@ export interface AgentPlace {
   same_as?: string;
   /** FORGE-8f: on an own machine with a Foreman, the ids of the projects with a folder there. `[]` is "no folder yet". */
   projects?: string[];
+  /** FORGE-8f: on an own machine with a Foreman, why no agent can start there. Absent when one can. */
+  agent_left?: string;
 }
 
 /**
