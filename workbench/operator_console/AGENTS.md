@@ -117,8 +117,10 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   page-side staff gate.
 - `src/app/api/operator/*` — the BFF routes; each gates on staff and relays the
   Console's status + body verbatim (a refusal stays a refusal).
-- `src/app/page.tsx` — customers list; `src/app/customers/[slug]/` — detail +
-  `Actions.tsx` (the client action forms); `src/app/login/` — interim sign-in.
+- `src/app/page.tsx` — the customers list. `src/app/customers/[slug]/` — one customer.
+  `load.ts` holds its reads. `HeadActs.tsx`, `SeatCount.tsx`, `Keys.tsx` and
+  `People.tsx` hold its acts. `src/app/forms/` takes a public form down.
+  `src/app/login/` — interim sign-in.
 - `src/app/login/page.tsx` — **ONE door at a time.** `usesSessions()` picks the
   path, and the gate refuses the interim cookie while `OPERATOR_IDENTITY_ENABLED`
   is on (`operator_identity_and_access.md` §8 done-when 29). So the identity
@@ -142,8 +144,7 @@ its routes* (D35.2), enforced by the deployment boundary, not a guard.
   `POST /registry/members/remove` and the gateway's member door joined them on
   2026-10-15 (owner request). They are the roster's Remove and Delete.
   `POST /registry/orgs/rename` and the gateway's rename door joined them on
-  2026-10-27 (CP-8). They are the "Organization name" panel on the Access
-  tab.
+  2026-10-27 (CP-8). They are the pencil beside the name of the customer.
   `POST /registry/seats/tier` and `POST /registry/seats/tier/cancel` joined them
   on 2026-12-25 (PLN-5b, `seat_plans.md` §11.2). They are "Change tier" and
   "Cancel change" in the roster, and only an org with two or more seat tiers

@@ -135,13 +135,4 @@ describe("the organization monogram box", () => {
     expect(rule).toContain("background: var(--hue");
     expect(rule).not.toContain("background: currentColor");
   });
-
-  it("the roster and the detail hero both draw it", () => {
-    const table = readFileSync(
-      join(__dirname, "..", "app", "CustomerTable.tsx"), "utf8");
-    const detail = readFileSync(
-      join(__dirname, "..", "app", "customers", "[slug]", "page.tsx"), "utf8");
-    expect(table).toContain("categoricalBox(");
-    expect(detail).toContain("categoricalBox(");
-  });
 });

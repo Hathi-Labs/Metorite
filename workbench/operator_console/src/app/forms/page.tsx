@@ -1,7 +1,6 @@
 import { redirect } from "next/navigation";
 
 import { staffSession } from "@/lib/session";
-import { Legacy } from "../ui/Legacy";
 import Page, { Unconfigured } from "../ui/Page";
 import { SectionTabs } from "../ui/Tabs";
 import CloseForm from "./CloseForm";
@@ -19,9 +18,7 @@ export default async function FormsPage() {
   return (
     <Page title="Customers" origin="live">
       <SectionTabs section="customers" current="/forms" />
-      <Legacy>
-        <CloseForm />
-      </Legacy>
+      <CloseForm />
     </Page>
   );
 }

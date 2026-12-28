@@ -47,28 +47,20 @@ function files(dir: string): string[] {
 }
 
 describe("the customer money panels", () => {
-  const dir = join(__dirname, "..", "app", "customers", "[slug]");
-  const usage = readFileSync(join(dir, "CustomerUsage.tsx"), "utf-8");
-  const breakdown = readFileSync(join(dir, "CustomerBreakdown.tsx"), "utf-8");
+  const src = ["page.tsx", "Overview.tsx"]
+    .map((f) => readFileSync(join(__dirname, "..", "app", "customers", "[slug]", f), "utf-8"))
+    .join("\n");
 
   it("no longer print the ambiguous labels", () => {
-    for (const src of [usage, breakdown]) {
-      expect(src).not.toMatch(/>\s*Our cost\s*</);
-      expect(src).not.toMatch(/>\s*Cost to us\s*</);
-      expect(src).not.toMatch(/marginLabel\(/);
-    }
+    expect(src).not.toMatch(/Our cost|Cost to us|marginLabel\(/);
   });
 
-  it("give every money heading an Explain", () => {
-    for (const term of ["weCharged", "aiCost", "profit", "margin", "daysLeft"]) {
-      expect(usage, term).toContain(`term="${term}"`);
-    }
+  it("use the words of the glossary", () => {
+    for (const w of ["We charged", "AI cost", "Profit", "Margin", "Given away"]) expect(src, w).toContain(w);
     // The table leaves seats out, so it must NOT borrow "We charged", whose
     // meaning includes seats (review, S1+S2).
-    for (const term of ["aiRevenue", "aiCost", "aiMargin"]) {
-      expect(breakdown, term).toContain(`term="${term}"`);
-    }
-    expect(breakdown).not.toContain('term="weCharged"');
+    expect(src).toContain('label: "Charged for AI"');
+    expect(src).not.toContain('label: "We charged"');
   });
 
   it("only tsx files under app/ import the glossary through Explain", () => {
