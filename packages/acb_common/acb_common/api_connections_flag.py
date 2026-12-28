@@ -20,7 +20,8 @@ it holds the org. It is empty by default, and its flip is owner-only.
 
 ``API_RECONNECT_ORGS`` (FLOW-4, §2.11) has the same grammar. With it, a
 reconnect of Zoho Books takes the organization of the row with no pick, and
-it keeps the grant of the row. ``API_CONNECTIONS_ORGS=*`` alone cannot keep
+it keeps the grant of the row. FLOW-5: the chat also gives an admin the link
+that opens the connect dialog. ``API_CONNECTIONS_ORGS=*`` alone cannot keep
 that change dark. It is empty by default, and a flip is ``enforcement-flip``.
 
 ``SANDBOX_DOOR_API_ORGS`` (SBX-2d, ``agent_sandbox.md`` §12.2) has the same

@@ -653,7 +653,7 @@ def test_once_ships_when_no_nightly_run_shipped(deploy: dict, tmp_path: pathlib.
     assert open_ == "open=true"
     assert "::warning" not in stdout and not summary
     # It reads the window of this slot, and never its own run.
-    assert any("created=>=2026-11-05T18:00:00Z" in c for c in calls)
+    assert any("created=>=2026-11-05T20:00:00Z" in c for c in calls)
     assert not any("/runs/500/" in c for c in calls)
 
 
@@ -744,10 +744,12 @@ def test_once_looks_back_to_the_window_open_of_this_slot(deploy: dict, tmp_path:
     _, _, _, calls = _run_once(deploy, tmp_path, now=now)
     runs = [c for c in calls if "/workflows/deploy.yml/runs?" in c]
     assert len(runs) == 2, "one list for the schedule, one for the dispatch"
-    # The list starts 3 h before the window opens (the gap), so a cron that
-    # GitHub started in the gap and that published inside the window shows.
+    # The list starts 1 h before the window opens, at the close of the window
+    # before it. So a cron that GitHub started in the gap and that published
+    # inside the window shows. A run of the slot before must not show: its
+    # late publish would make this slot stand down.
     import datetime as _dt
-    start = (_dt.datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ") - _dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = (_dt.datetime.strptime(since, "%Y-%m-%dT%H:%M:%SZ") - _dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert all(f"created=>={start}&" in c for c in runs), runs
 
 
@@ -784,12 +786,14 @@ def _git(cwd: pathlib.Path, *args: str, when: str | None = None) -> str:
 def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str | None = None,
                         merged: str | None = None, newest: str | None = None, waiting: int = 2,
                         hold: str = "", serving: str | None = None,
-                        moved: str | None = None) -> tuple[int, str, list[str]]:
+                        moved: str | None = None,
+                        log: list[tuple[str, str]] | None = None) -> tuple[int, str, list[str]]:
     """The step of the delivery job, in a clone whose main is 2 commits ahead
     of release, both 40 h old. `green` is "release", "main" or None (no ref).
     A curl stub gives no /version answer, so only the release check speaks.
     `serving` makes it answer: "release", "before" (its parent), "null" or a commit.
     `moved` is what the activity log says of `release`. None makes `gh` fail.
+    `log` replaces that log: (UTC time, "base", "before" or a commit) for each move.
     `now` and `merged` (UTC) set the clock of the step and the commit time.
     `newest` gives the last waiting commit its own time. `waiting` is their count."""
     import datetime as _dt
@@ -820,11 +824,13 @@ def _run_delivery_check(tmp_path: pathlib.Path, green: str | None, *, now: str |
         _git(work, "push", "-q", "origin", f"{tip}:refs/heads/green/main")
     bin_.mkdir()
     sha = {"release": base, "before": before}.get(str(serving), serving)
-    log = json.dumps([{"timestamp": moved, "after": base}, {"timestamp": "2026-01-02T00:00:00Z", "after": base},
-                      {"timestamp": "2026-01-01T00:00:00Z", "after": before}])
+    rows = [(moved, base), ("2026-01-02T00:00:00Z", base), ("2026-01-01T00:00:00Z", before)]
+    if log is not None:
+        rows = [(f"{at.replace(' ', 'T')}:00Z", {"base": base, "before": before}.get(to, to)) for at, to in log]
+    answered = json.dumps([{"timestamp": at, "after": to} for at, to in rows])
     asked = "repos/o/r/activity?ref=refs/heads/release&per_page=30"
     (bin_ / "gh").write_text(
-        f"#!/bin/sh\n[ \"$*\" = 'api {asked}' ] || exit 9\necho '{log}'\n" if moved else "#!/bin/sh\nexit 1\n",
+        f"#!/bin/sh\n[ \"$*\" = 'api {asked}' ] || exit 9\necho '{answered}'\n" if moved or log is not None else "#!/bin/sh\necho '{\"message\": \"Server Error\"}'\nexit 1\n",
         encoding="utf-8")
     (bin_ / "gh").chmod(0o755)
     answer = f"echo '{json.dumps({'sha': None if sha == 'null' else sha})}'" if serving else "exit 7"

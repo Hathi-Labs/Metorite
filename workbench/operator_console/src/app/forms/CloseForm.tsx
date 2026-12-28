@@ -1,6 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+// Paste a public link, see whose form it is, say why, and take it down (task
+// 5900). It holds no credential. The rules are in `lib/formClose.ts`.
+
+import { useRef, useState, type FormEvent } from "react";
+
+import { post, refusalOf } from "@/lib/answer";
+import { brand } from "@/lib/brand";
 import {
   answerLost,
   closeBlocked,
@@ -12,34 +18,23 @@ import {
   type Answer,
   type FoundForm,
 } from "@/lib/formClose";
-
-// The client half of /forms (task 5900): paste the link, look at whose form it
-// is, say why, close it. It holds no credential.
+import { statusWords } from "@/lib/lifecycle";
+import styles from "../customers.module.css";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { Field } from "../ui/Form";
+import { Notice } from "../ui/Layout";
+import { Cell, Name, Row, Table } from "../ui/Table";
 
 type Result = { ok: boolean; text: string } | null;
 /** The form that a link opened, with the link that opened it. */
 type Found = FoundForm & { link: string };
 
-async function post(path: string, body: unknown): Promise<Answer> {
-  // Must not throw: a dropped network is an answer, and the busy flag must clear.
-  try {
-    const res = await fetch(path, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    return { status: res.status, body: parseBody(await res.text()) };
-  } catch {
-    return { status: null, body: "no answer — the network dropped." };
-  }
+/** The answer as `formClose.ts` reads it: no status means that nobody knows. */
+async function call(path: string, body: unknown): Promise<Answer> {
+  const a = await post(path, body);
+  return a.status === undefined ? { status: null, body: refusalOf(a) } : { status: a.status, body: parseBody(a.text) };
 }
-
-const words = (a: Answer): string => {
-  const b = a.body as { error?: unknown; detail?: unknown } | string | null;
-  if (typeof b === "string") return b || "no answer";
-  const said = b?.error ?? b?.detail;
-  return typeof said === "string" ? said : JSON.stringify(b);
-};
 
 export default function CloseForm() {
   const [link, setLink] = useState("");
@@ -47,12 +42,12 @@ export default function CloseForm() {
   const [reason, setReason] = useState("");
   const [result, setResult] = useState<Result>(null);
   const [busy, setBusy] = useState(false);
-  const blocked = closeBlocked(reason);
+  const [closing, setClosing] = useState(false);
   // The newest link. An answer to an older one shows nothing.
   const newest = useRef("");
 
-  /** 🔴 Another link is another form. Nothing of the last one stays, so Close
-   *  can never act on a form that is not the one of the box. */
+  /** 🔴 Another link is another form. Nothing of the last one stays, so the act
+   *  can never reach a form that is not the one of the box. */
   function changeLink(next: string) {
     newest.current = next;
     setLink(next);
@@ -61,92 +56,96 @@ export default function CloseForm() {
     setResult(null);
   }
 
-  async function find(e: React.FormEvent) {
+  async function find(e: FormEvent) {
     e.preventDefault();
     const asked = link;
+    if (busy || !asked.trim()) return;
     setBusy(true);
     setFound(null);
     setResult(null);
-    const a = await post("/api/operator/forms/find", { link: asked });
+    const a = await call("/api/operator/forms/find", { link: asked });
     setBusy(false);
     if (newest.current !== asked) return;
     const form = a.status === 200 ? readFound(a.body) : null;
     if (form) setFound({ ...form, link: asked.trim() });
-    else setResult({ ok: false, text: words(a) });
+    else setResult({ ok: false, text: refusal(a) });
   }
 
-  async function close(e: React.FormEvent) {
-    e.preventDefault();
-    if (!found || blocked !== null) return;
+  async function close(): Promise<string | null> {
+    if (!found) return null;
     const target = { org_slug: found.slug, form_id: found.form_id };
-    setBusy(true);
-    const a = await post("/api/operator/forms/close", { ...target, reason });
+    const a = await call("/api/operator/forms/close", { ...target, reason });
     let state = null;
     if (answerLost(a)) {
-      const now = await post("/api/operator/forms/state", target);
+      // 🔴 A lost answer does not say if the form is down. Read what it is now.
+      const now = await call("/api/operator/forms/state", target);
       state = now.status === 200 ? readState(now.body) : null;
     }
     const said = closeSays(found, a, state);
-    if (said.ok) changeLink("");
+    if (!said.ok) return said.text;
+    changeLink("");
     setResult(said);
-    setBusy(false);
+    return null;
   }
 
   return (
     <>
-      <form className="panel" onSubmit={find}>
-        <h2 style={{ marginTop: 0 }}>Find the form</h2>
-        <label htmlFor="form-link">Public link</label>
-        <input
-          id="form-link"
+      <form className={styles.find} onSubmit={find}>
+        <Field
+          label="Public link"
           value={link}
-          disabled={busy}
-          placeholder="https://forms.metorite.com/f/…"
+          placeholder={`https://${brand().forms_host}/f/`}
           onChange={(e) => changeLink(e.target.value)}
         />
-        <button
-          type="submit"
-          title={link.trim() ? "See whose form this is." : "Paste the link first."}
-          disabled={busy || !link.trim()}
-        >
-          {busy && !found ? "Looking…" : "Find"}
-        </button>
+        <Button type="submit" icon="search" disabled={busy || !link.trim()}>
+          Find
+        </Button>
       </form>
+      <div className={styles.result}>
+        {result && <Notice tone={result.ok ? "ok" : "danger"}>{result.text}</Notice>}
+      </div>
       {found && (
-        <form className="panel" onSubmit={close}>
-          <h2 style={{ marginTop: 0 }}>{found.form || "A form with no name"}</h2>
-          <p className="muted" style={{ overflowWrap: "anywhere" }}>
-            A form of <strong>{found.organization}</strong> ({found.slug}). It is {found.status}.
-            <br />
-            {found.link}
-          </p>
-          <label htmlFor="form-reason">Why</label>
-          <input
-            id="form-reason"
+        <Table label="The form" cols={[{ label: "Form" }, { label: "Customer" }, { label: "State" }, { label: "Acts", quiet: true, num: true }]}>
+          <Row>
+            <Cell tip={found.link}>
+              <Name>{found.form || "No name"}</Name>
+            </Cell>
+            <Cell>
+              <a href={`/customers/${encodeURIComponent(found.slug)}`}>{found.organization || found.slug}</a>
+            </Cell>
+            <Cell>{statusWords({ slug: found.slug, status: found.status })}</Cell>
+            <Cell num>
+              <Button icon="cancel" onClick={() => setClosing(true)}>
+                Take down
+              </Button>
+            </Cell>
+          </Row>
+        </Table>
+      )}
+      {closing && found && (
+        <Dialog
+          title="Take the form down?"
+          target={`${found.form || "No name"}, ${found.organization}`}
+          line="Permanent. Nobody can open this form again."
+          act={{ label: "Take down", icon: "cancel", danger: true, blocked: closeBlocked(reason), run: close }}
+          onClose={() => setClosing(false)}
+        >
+          <Field
+            label="Reason"
+            hint="The company reads it."
             value={reason}
             maxLength={REASON_MAX}
-            disabled={busy}
             onChange={(e) => setReason(e.target.value)}
           />
-          <p className="muted small">
-            The customer&apos;s admins read this. The link stops for good, and nobody can open this
-            form again. Needs an admin.
-          </p>
-          <button
-            type="submit"
-            className="danger"
-            title={blocked ?? "Take this form off the public host."}
-            disabled={busy || blocked !== null}
-          >
-            {busy ? "Closing…" : "Close this form"}
-          </button>
-        </form>
-      )}
-      {result && (
-        <div className={`result ${result.ok ? "ok" : "err"}`} role="status">
-          {result.ok ? `✓ ${result.text}` : result.text}
-        </div>
+        </Dialog>
       )}
     </>
   );
 }
+
+const refusal = (a: Answer): string => {
+  const b = a.body as { error?: unknown; detail?: unknown } | string | null;
+  if (typeof b === "string") return b || "No answer.";
+  const said = b?.error ?? b?.detail;
+  return typeof said === "string" ? said : `The answer was ${a.status}.`;
+};

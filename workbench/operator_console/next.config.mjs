@@ -1,3 +1,10 @@
+import { readFileSync } from "node:fs";
+
+// The old addresses (operator_console_redesign.md §4.2). `nav.test.ts` reads
+// the same file, and it fails on a target with no page. Next adds the query of
+// the old address to the new one.
+const moved = JSON.parse(readFileSync(new URL("./src/lib/redirects.json", import.meta.url), "utf8"));
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Built beside the running build and swapped in on success — the same
@@ -14,6 +21,8 @@ const nextConfig = {
   // `BRAND`. Next inlines it at `next build`. Unset means Metorite
   // (`src/lib/brand.ts`).
   env: { NEXT_PUBLIC_BRAND: process.env.BRAND ?? process.env.NEXT_PUBLIC_BRAND ?? "" },
+  // 307, never 308: a browser keeps a permanent redirect for ever.
+  redirects: async () => moved.map(({ from, to }) => ({ source: from, destination: to, permanent: false })),
 };
 
 export default nextConfig;

@@ -187,7 +187,9 @@ export function inrLabel(
   // 🔴 `en-IN` on purpose: the product is priced in rupees for an Indian
   // market, so the local grouping (₹2,04,000) is the one the reader already
   // uses. This is DISPLAY only — nothing parses this string back.
-  return `₹${rounded.toLocaleString("en-IN")}`;
+  // A price per character is far under one paisa. The default keeps three
+  // digits after the point, and "₹0.001" for 0.00146 is a wrong price.
+  return `₹${rounded.toLocaleString("en-IN", { maximumFractionDigits: 12 })}`;
 }
 
 /** A priced card's rupee line — "≈ ₹2000 in / ₹6000 out per 1M", or "≈ ₹36
@@ -320,20 +322,6 @@ export function costBasis(row: {
   const measured = Math.max(0, Math.min(row.measuredCalls, row.costedCalls));
   if (measured === 0) return "estimated";
   return measured === row.costedCalls ? "measured" : "mixed";
-}
-
-/** The one-line explanation beside a margin figure. Empty when there is none. */
-export function costBasisLabel(basis: CostBasis): string {
-  switch (basis) {
-    case "measured":
-      return "measured — the vendor stated every cost";
-    case "mixed":
-      return "part measured, part from our own recorded prices";
-    case "estimated":
-      return "from our own recorded prices, not the vendor's";
-    case "none":
-      return "";
-  }
 }
 
 /** The margin box's starting value, from what the owner has actually set.

@@ -417,6 +417,17 @@ async def test_the_tool_says_why_a_copy_is_blocked(gw, card, rows, words) -> Non
         assert (await _call("prepared"))["ok"] is False
 
 
+def test_a_publish_of_the_chat_says_why_a_copy_is_blocked() -> None:
+    """Task 6942. The answer of ``studio_publish`` says the line of the Backups tool. Mutation: ``_opened``
+    drops ``copy_blocked`` -> red."""
+    rows = [["visit", "site", "older", "stops"], ["wage", "pay", "level", "waits"], ["visit", "site", "moon", "waits"],
+            ["visit"], ["visit", 3, "older", "waits"], None]
+    assert st._opened({"copy_blocked": rows})["opened"] == [
+        "New copies of the records in «visit» stop, because an older version also gave «site».",
+        "Other apps cannot keep a copy of the records in «wage», because this app now protects «pay»."]
+    assert st._opened({"copy_blocked": []}) == st._opened({"copy_blocked": "x"}) == {}
+
+
 def test_each_list_of_the_server_has_a_line_of_the_tool() -> None:
     """Task 6886. Two lanes gave the prepared version a new list, and the tool left it out with no word. So each
     key that ``backups.py`` puts in a ``sync`` is one that ``_bkp_change`` reads. Mutation: drop one -> red."""

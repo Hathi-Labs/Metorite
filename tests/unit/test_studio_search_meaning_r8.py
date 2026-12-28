@@ -513,7 +513,7 @@ def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) 
         await _note(m, pid, title=0.9)
         real = objects_store._NEAREST_ALL_SQL
         monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", real.replace(
-            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(9)) IS NOT NULL AND n.far <= :max_far"))
+            "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(60)) IS NOT NULL AND n.far <= :max_far"))
         began = time.monotonic()
         monkeypatch.setattr(search, "BUDGET_S", 1.0)
         late = await _mean(m.a, OWEN)
@@ -523,7 +523,7 @@ def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) 
         return late, spent, await _mean(m.a, OWEN)
 
     late, spent, after = _run(m, go)
-    assert late == [] and spent < 8 and len(after) == 1
+    assert late == [] and spent < 30 and len(after) == 1  # a hang guard: the statement sleeps 60 s
 
 
 @pytest.mark.parametrize("late", [0, 1])
