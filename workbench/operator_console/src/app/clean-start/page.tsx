@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { cleanStartAllowed } from "@/lib/cleanStartAllowed";
 import { ConsoleUnconfigured, listOrganizations } from "@/lib/console";
 import type { OrgList } from "@/lib/format";
 import { isDeleted } from "@/lib/roster";
@@ -19,13 +20,17 @@ export default async function CleanStartPage() {
   const gate = await staffSession();
   if (!gate.configured) return <Unconfigured />;
   if (!gate.ok) redirect("/login");
-  const { list, error } = await read({ authToken: gate.authToken });
+  const deps = { authToken: gate.authToken };
+  const { list, error } = await read(deps);
+  const allowed = list?.clean_start === true && (await cleanStartAllowed(deps));
   return (
     <Page back={BACK} origin="live">
       {error ? (
         <Notice tone="danger">{error}</Notice>
       ) : !list?.clean_start ? (
         <Notice tone="warn">Clean start is off on this Console.</Notice>
+      ) : !allowed ? (
+        <Notice tone="warn">Only an admin can run a clean start.</Notice>
       ) : (
         <CleanStart
           orgs={list.organizations

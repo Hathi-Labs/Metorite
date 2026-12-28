@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { cleanStartAllowed } from "@/lib/cleanStartAllowed";
 import { ConsoleUnconfigured, listOrganizations, orgUsage } from "@/lib/console";
 import { fleetMoney } from "@/lib/fleet";
 import type { OrgList, OrgRow } from "@/lib/format";
@@ -41,6 +42,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
   // A usage read that fails blanks only the money columns, never the list.
   const [list, usage] = await Promise.all([read(listOrganizations(deps)), read(orgUsage(30, deps, consoleQuery(range)))]);
   const orgs: OrgRow[] = list.body ? (list.body as OrgList).organizations : [];
+  const mayStart = (list.body as OrgList | null)?.clean_start === true && (await cleanStartAllowed(deps));
   const view = usage.body as Partial<OrgUsageView> | null;
   // One join for the list, the Money page and the customer page, so the three
   // never quote two profits for one customer.
@@ -65,7 +67,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
             windowDays={fleet.windowDays}
             add={
               <span key="add" className={s.adds}>
-                {(list.body as OrgList).clean_start && <a className={s.start} href="/clean-start">Clean start</a>}
+                {mayStart && <a className={s.start} href="/clean-start">Clean start</a>}
                 <NewCustomer
                   defaultDeploymentLabel={defaultDeploymentLabel()}
                   bothPlanes={provisionBothPlanes()}
