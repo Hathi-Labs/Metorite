@@ -7,7 +7,7 @@
 // source scan in `console.test.ts` fences it).
 //
 // This is the operator console's ONLY road to the tenant plane. It serves
-// four acts, and no others:
+// seven acts, and no others:
 //
 //   1. `purgeTenantOrg` destroys an organization's tenant data after the
 //      Console (the lifecycle authority) already holds it at `deleted`.
@@ -31,8 +31,14 @@
 //      `checkTenantOwner` asks the same door, in its no-write check mode,
 //      whether the act can run. The BFF asks it before any write.
 //
+//   7. `provisionTenantOrg` makes the company of ONE Console org, with its
+//      owner (SGN-8, task 6621, `signin_and_joining.md` §4.6). Before it, a
+//      customer that an operator made had no company in the app, and its owner
+//      could not get in (task 6592). `checkTenantProvision` asks the same
+//      door, in its no-write check mode, before the Console write.
+//
 // Everything else the console does stays Console-only (CP-8's "no
-// per-deployment round trip" rule). A seventh gateway act added here is a
+// per-deployment round trip" rule). An eighth gateway act added here is a
 // defect until a spec says otherwise.
 
 import type { ConsoleResult, FetchLike } from "./console";
@@ -225,6 +231,57 @@ async function callMakeOwner(
         Authorization: `Bearer ${env.internalToken}`,
         "X-Operator-Token": env.operatorToken,
       },
+    },
+  );
+  return { status: res.status, body: await res.text() };
+}
+
+// POST the company of ONE Console org onto the tenant plane (SGN-8). The same
+// two tokens as the acts above. The slug goes in the PATH, and the write sends
+// NO body: the gateway reads the name and the owner from the Console with its
+// own key. So this console names no person to the app. A repeat answers
+// `created: false` and writes nothing, so a retry is safe.
+//
+// Fails CLOSED when unconfigured, before any request.
+export const provisionTenantOrg = (
+  slug: string,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> => callProvision(slug, undefined, deps);
+
+// The same door in its check mode (`?check=true`). The Console org does not
+// exist yet, so this call says the name and the owner that the create will
+// use. It writes nothing. Only a 200 means that the create may go on.
+export const checkTenantProvision = (
+  slug: string,
+  form: { name: string; owner_email: string },
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike } = {},
+): Promise<ConsoleResult> =>
+  callProvision(slug, { name: form.name, owner_email: form.owner_email }, deps);
+
+async function callProvision(
+  slug: string,
+  check: { name: string; owner_email: string } | undefined,
+  deps: { env?: TenantDoorEnv; fetchImpl?: FetchLike },
+): Promise<ConsoleResult> {
+  const env = deps.env ?? readTenantDoorEnv();
+  if (!env.url || !env.internalToken || !env.operatorToken) {
+    throw new TenantDoorUnconfigured(
+      "the gateway URL, internal token and operator-door token must all be " +
+        "set server-side before the operator console can make a company",
+    );
+  }
+  const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  const res = await fetchImpl(
+    `${env.url}/internal/operator/organizations/${encodeURIComponent(slug)}` +
+      `/provision${check ? "?check=true" : ""}`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.internalToken}`,
+        "X-Operator-Token": env.operatorToken,
+        ...(check ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(check ? { body: JSON.stringify(check) } : {}),
     },
   );
   return { status: res.status, body: await res.text() };

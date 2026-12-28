@@ -41,14 +41,25 @@ function code(path: string): string {
 }
 
 describe("every table is wrapped", () => {
-  const files = tsxFiles(APP).filter((f) => code(f).includes("<table"));
+  // The shared `ui/Table.tsx` scrolls in its own box, checked below. The rest
+  // are the boards that OPC-2, OPC-3 and OPC-4 replace.
+  const SHARED = join(APP, "ui", "Table.tsx");
+  const files = tsxFiles(APP).filter((f) => f !== SHARED && code(f).includes("<table"));
 
-  it("finds the tables at all, so an empty sweep cannot pass", () => {
-    // 🔴 Without this, deleting the glob makes the suite green.
-    expect(files.length).toBeGreaterThanOrEqual(9);
+  it("the shared table scrolls inside its own box, in ui.module.css", () => {
+    expect(code(SHARED)).toMatch(/<div className=\{s\.scroll\}>\s*<table /);
+    const css = readFileSync(join(APP, "ui", "ui.module.css"), "utf8");
+    expect(css).toMatch(/\.scroll \{ position: relative; overflow-x: auto; \}/);
   });
 
-  it.each(files.map((f) => [f.slice(f.indexOf("app")), f]))(
+  it("finds the shared table, so an empty sweep cannot pass", () => {
+    // 🔴 The old boards leave one by one, so their count is no floor. The
+    // shared table stays.
+    expect(tsxFiles(APP).filter((f) => code(f).includes("<table"))).toContain(SHARED);
+  });
+
+  // vitest refuses an empty `each`, and the last old board will leave.
+  if (files.length) it.each(files.map((f) => [f.slice(f.indexOf("app")), f]))(
     "%s keeps its table inside .tablewrap",
     (_label, path) => {
       const src = code(path as string);
