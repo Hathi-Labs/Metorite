@@ -309,11 +309,12 @@ def fetch_answer_text(body: Mapping[str, Any]) -> str:
     return f"{_framed(_clean(dict(body)))}\n{note}"
 
 
-def fetch_refusal_text(outcome: Any, *, connection: object = "") -> str:
+def fetch_refusal_text(outcome: Any, *, connection: object = "", sign_in: str = "") -> str:
     """The fixed text of a fetch that gave no answer. A refusal of the route
     gives the text of its code, through ``api_tools.refusal_text``, with the
-    name of *connection*. It never passes on the text of an error, a host or
-    an argument value."""
+    name of *connection*. *sign_in* is the sentence of
+    ``api_tools.sign_in_fix`` (FLOW-5). It never passes on the text of an
+    error, a host or an argument value."""
     from gateway.datasets import fetch as df
 
     from orchestrator import api_tools
@@ -326,7 +327,7 @@ def fetch_refusal_text(outcome: Any, *, connection: object = "") -> str:
         return MAIL_SOURCE_TEXT
     if code == "no_fetch":
         return NO_FETCH_TEXT
-    return api_tools.refusal_text(outcome.http, connection=connection)
+    return api_tools.refusal_text(outcome.http, connection=connection, sign_in=sign_in)
 
 
 # ── The tools ───────────────────────────────────────────────────────────────
@@ -445,7 +446,9 @@ def build_fetch_tool(binding: Binding) -> Any:
                 _maf_mcp.note_call("error", failure="our_fault")
             else:
                 api_tools.note_refusal(outcome.http)
-            return fetch_refusal_text(outcome, connection=connection)
+            return fetch_refusal_text(
+                outcome, connection=connection,
+                sign_in=api_tools.sign_in_fix(outcome.http, connection, binding))
         _log.info("data.fetch", handle=outcome.body.get("dataset"),
                   rows=outcome.body.get("rows"), code=outcome.code)
         return fetch_answer_text(outcome.body)

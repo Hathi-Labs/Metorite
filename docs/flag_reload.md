@@ -258,11 +258,13 @@ until the owner approves the walk of S6 (D218).
 `API_RECONNECT_ORGS` makes a reconnect of Zoho Books one click
 (`api_connections.md` §2.11, FLOW-4). The callback takes the organization of
 the connection with no pick sheet, and the save keeps the grant of the
-connection. The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+connection. The chat says what a connection needs, and it gives an admin the
+link that opens the connect dialog (FLOW-5, `integrations_console.md`
+§3.11.5). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
-A reload applies a change at the next consent. ⚠️ The flip needs the console
+A reload applies a change at the next consent and the next chat message. ⚠️ The flip needs the console
 half of FLOW-4 first, because the pick sheet must name the old organization.
 The owner approves the flip after the preview (D218).
 
