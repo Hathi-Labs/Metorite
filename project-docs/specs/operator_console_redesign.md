@@ -213,7 +213,7 @@ From the `unslop` skill (Damir Sokolovsky, CC BY 4.0):
 | Edit, rename, change | Pencil | Give a seat | Person with a tick |
 | Add, create | Plus | Release a seat | Person with a minus |
 | Suspend | Pause | Remove a person | Person with a cross |
-| Resume | Play | Delete, remove a key or model | Bin |
+| Resume, reactivate | Play | Delete, remove a key or model | Bin |
 | Cancel, revoke, deactivate | Circle with a bar | Replace a key | Key |
 | Refresh | Round arrow | Make owner | Shield |
 | Start paid plan | Card | Sign out | Door with an arrow |

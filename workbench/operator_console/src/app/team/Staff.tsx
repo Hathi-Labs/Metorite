@@ -178,7 +178,7 @@ function Reactivate({ row, done, onClose }: Form & { row: StaffRow }) {
     <Dialog
       title="Reactivate?"
       target={row.email}
-      line={`They can sign in again, as ${capital(row.role)}.`}
+      line={`Only for the same person. They can sign in again, as ${capital(row.role)}.`}
       act={{
         label: "Reactivate",
         icon: "resume",

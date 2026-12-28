@@ -2484,9 +2484,12 @@ def patch_operator(operator_id: str, req: OperatorPatchRequest, staff: Operator)
         revoked = 0
         if req.status is not None:
             store.operator_set_status(conn, operator_id=operator_id, status=req.status)
-            if req.status != "active":
+            if req.status != "active" or target["status"] != "active":
                 # The same transaction. This is the fix for spec §2's F5.
+                # A reactivation closes them too (task 6977): a sign-in that ran
+                # during the deactivation can have made one after it.
                 revoked = store.operator_sessions_revoke_all(conn, operator_id)
+                store.operator_elevation_close(conn, operator_id)
 
         now = store.operator_by_id(conn, operator_id)
         assert now is not None  # the lock above holds the row
