@@ -1,13 +1,12 @@
 """Task 6645: the rules of an app hold in a chat that did not name the app.
 
 Spec: ``project-docs/specs/ai_studio_rows/BRAIN-1.md``, point 12. Code:
-``studio_manifest.skill_objects``, ``gateway/studio/app_index.py`` and
-``studio_tools._app_rules``. Hermetic: the fake gateway of
+``studio_manifest.skill_reads`` and ``studio_tools._app_rules``. Hermetic: the fake gateway of
 ``test_studio_record_tools.py`` checks each path against the real router.
 
 Mutations that turn a case red:
 
-* Q1. ``app_index._readable_objects``: drop the check of ``skill_objects``.
+* Q1. ``skill_reads``: count a create as a read.
 * Q2. ``_app_rules``: answer ``None, keys`` for each object.
 * Q3. ``studio_record_list``: call ``_app_rules`` only for a plain list.
 * Q4. ``studio_record_list``: drop ``ruled`` from the answer.
@@ -23,12 +22,10 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
-from acb_common.studio_manifest import skill_objects
+from acb_common.studio_manifest import skill_reads
 from acb_common.studio_templates import get_template
 from acb_skills import studio_tools as st
 from acb_skills.untrusted import MARKER_LINE_RE
-from gateway.package_host.viewer import InstalledApp
-from gateway.studio import app_index
 
 from tests.unit.test_studio_builder_tools import MEMBER
 from tests.unit.test_studio_record_tools import PID, Gateway, _Client
@@ -73,33 +70,32 @@ def gw(monkeypatch):
     return gateway
 
 
-def _row(manifest: dict[str, Any]) -> app_index.IndexRow:
-    row = app_index.index_row(InstalledApp(
-        id=PID, version=1, scope_kind=None, review_status=None, manifest=manifest), owned=True)
-    assert row is not None
-    return row
-
-
-def test_the_index_does_not_name_the_notes_of_the_hiring_app() -> None:
-    """The real manifest of the app that showed the fault. Mutation Q1 -> red."""
+async def test_the_hiring_app_gives_its_rules_before_an_interview_note(gw) -> None:
+    """The real manifest of the app that showed the fault. Mutation Q2 -> red."""
     manifest = get_template("recruiting")
     assert manifest is not None
-    assert "interview score" in manifest["skill"]["instructions"]
-    assert _row(manifest).objects == ("opening", "candidate")
-    # With no skill, the index has nothing to narrow by.
-    bare = {k: v for k, v in manifest.items() if k != "skill"}
-    assert _row(bare).objects == ("opening", "candidate", "candidate_note")
+    assert skill_reads(manifest) == {"candidate", "opening"}
+    gw.actions, gw.skill = manifest["actions"], manifest["skill"]
+    out = await st.studio_record_list(PID, "candidate_note")
+    assert out["ok"] is False and gw.posts == []
+    assert "Never read or tell an interview score, an offer amount" in out["app_rules"]
+    assert (await st.studio_record_list(PID, "candidate"))["ok"] is True
 
 
 @pytest.mark.parametrize("skill,used", [
     ({"actions": ["find"]}, {"visit"}),
     ({"actions": ["object:note.get", "find", 7, "gone"]}, {"note", "visit"}),
+    ({"actions": ["find", "object:note.create"]}, {"visit"}),  # mutation Q1 -> red
+    ({"actions": ["object:note.create"]}, set()),
     ({"actions": ["workflow:x"]}, None), ({"actions": []}, None), ({"actions": "find"}, None),
     ({}, None), (None, None), ("find", None)])
-def test_a_skill_that_names_no_object_narrows_nothing(skill, used) -> None:
-    assert skill_objects({"actions": ACTIONS, "skill": skill}) == used
-    assert skill_objects(None) is None and skill_objects({"skill": skill, "actions": "x"}) in (
-        None, {"note"})
+def test_the_objects_that_a_skill_reads(skill, used) -> None:
+    assert skill_reads({"actions": ACTIONS, "skill": skill}) == used
+
+
+@pytest.mark.parametrize("raw", [None, 7, [], {}, {"skill": {"actions": ["a"]}, "actions": "x"}])
+def test_a_bad_manifest_says_nothing(raw) -> None:
+    assert skill_reads(raw) is None
 
 
 @pytest.mark.parametrize("mode", OFF_SKILL)
@@ -111,17 +107,17 @@ async def test_an_object_outside_the_skill_gives_the_rules_and_no_record(gw, mod
     assert "nothing was read" in json.dumps(out["errors"])
 
 
-@pytest.mark.parametrize("asked", ["true", 1, None])
-async def test_only_a_true_value_counts_as_asked(gw, asked) -> None:
-    assert (await st.studio_record_list(PID, "note", asked=asked))["ok"] is False
+@pytest.mark.parametrize("said", ["true", 1, None])
+async def test_only_a_true_value_opens_the_read(gw, said) -> None:
+    assert (await st.studio_record_list(PID, "note", rules_read=said))["ok"] is False
     assert gw.posts == []
 
 
-async def test_a_record_that_the_member_asked_for_comes_with_the_rules(gw) -> None:
-    """No limit on the member: the read answers. Mutation Q4 -> red."""
-    out = await st.studio_record_list(PID, "note", asked=True)
+async def test_a_read_after_the_rules_comes_with_the_rules(gw) -> None:
+    """No limit on the member: the second call answers. Mutation Q4 -> red."""
+    out = await st.studio_record_list(PID, "note", rules_read=True)
     assert out["ok"] is True and "Install the press" in out["records"]
-    assert RULE in out["app_rules"] and "keep out" in out["app_rules_note"]
+    assert RULE in out["app_rules"] and "another app" in out["app_rules_note"]
 
 
 async def test_an_object_of_the_skill_reads_at_once_with_the_rules(gw) -> None:

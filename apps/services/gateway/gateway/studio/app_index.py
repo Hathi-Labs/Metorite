@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from acb_common.studio_manifest import parse_uses, skill_objects
+from acb_common.studio_manifest import parse_uses
 
 from gateway.studio import packages_store
 
@@ -46,8 +46,7 @@ _OBJECT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 @dataclass(frozen=True)
 class IndexRow:
     """One app of the index. ``purpose`` is empty when it may not show.
-    ``objects`` holds only the objects with a declared list action, and only
-    those of the skill when the skill names objects (task 6645)."""
+    ``objects`` holds only the objects with a declared list action."""
 
     id: str
     name: str
@@ -92,10 +91,7 @@ async def live_apps(
 
 def _readable_objects(manifest: Any) -> tuple[str, ...]:
     """The objects of *manifest* that a declared action lists, in the order of
-    the manifest. An action that the door would refuse names no object.
-
-    Task 6645: when the skill of the app names objects, only those count. The Hiring app
-    leaves its interview notes out of its skill, so the index does not name them."""
+    the manifest. An action that the door would refuse names no object."""
     if not isinstance(manifest, dict):
         return ()
     objects, actions = manifest.get("objects"), manifest.get("actions")
@@ -104,9 +100,6 @@ def _readable_objects(manifest: Any) -> tuple[str, ...]:
         ref = parse_uses(entry.get("uses")) if isinstance(entry, dict) else None
         if ref is not None and ref.source == "object" and ref.op in _READ_VERBS:
             read.add(str(ref.object))
-    used = skill_objects(manifest)
-    if used is not None:
-        read &= used
     names = [o.get("name") for o in (objects if isinstance(objects, list) else [])
              if isinstance(o, dict)]
     return tuple(dict.fromkeys(

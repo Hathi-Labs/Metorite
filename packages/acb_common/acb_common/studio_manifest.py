@@ -350,12 +350,12 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
-def skill_objects(manifest: object) -> frozenset[str] | None:
-    """The objects that the actions of the skill of *manifest* use, or None when the skill
-    names no object. None says nothing, so a caller then narrows nothing (BRAIN-1, task 6645).
+def skill_reads(manifest: object) -> frozenset[str] | None:
+    """The objects that the skill of *manifest* reads, or None when the skill names no object.
+    None says nothing, so a caller then stops nothing (BRAIN-1, task 6645).
 
-    An item is the id of a declared action, or an ``object:<name>.<verb>`` text. It reads a
-    stored manifest and never raises."""
+    An item is the id of a declared action, or an ``object:<name>.<verb>`` text. A create, an
+    update or a delete is no read. It takes a stored manifest and never raises."""
     skill = manifest.get("skill") if isinstance(manifest, Mapping) else None
     listed = skill.get("actions") if isinstance(skill, Mapping) else None
     declared = manifest.get("actions") if isinstance(manifest, Mapping) else None
@@ -363,7 +363,10 @@ def skill_objects(manifest: object) -> frozenset[str] | None:
             if isinstance(a, Mapping) and isinstance(a.get("id"), str)}
     refs = [parse_uses(uses.get(item, item)) for item in (listed if isinstance(listed, list) else [])
             if isinstance(item, str)]
-    return frozenset(str(r.object) for r in refs if r is not None and r.source == "object") or None
+    found = [r for r in refs if r is not None and r.source == "object"]
+    if not found:
+        return None
+    return frozenset(str(r.object) for r in found if r.op not in ("create", "update", "delete"))
 
 
 @dataclass(frozen=True)
