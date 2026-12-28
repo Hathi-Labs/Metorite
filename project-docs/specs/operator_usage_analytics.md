@@ -114,7 +114,8 @@ plus `custom-app`. On 2026-12-28 the ids are:
 |---|---|
 | `/` exactly | `home` |
 | `/studio/package-preview?pkg=<uuid>` | `custom-app`, with the id |
-| `/build/apps/<slug>` | `custom-app`, with no id. The slug is never sent |
+| `/build/apps/<slug>` exactly | `custom-app`, with no id. The slug is never sent |
+| `/build/apps/<slug>/edit` | `studio` |
 | `/studio/workflows`, `/workflows` | `workflows` |
 | `/studio`, each other `/build` path | `studio` |
 | `/settings/appearance` | `appearance` |
@@ -144,7 +145,12 @@ row again, on a real database.
 | `tool_connected` | `integration_connections` | `connected_by` | `created_at` |
 | `assistant_connected` | `agent_connection` | `member_email` | `created_at` |
 | `workflow_made` | `workflows` | `owner_email` | `created_at` |
-| `workflow_run` | `workflow_runs`, `trigger_kind` = `manual`, and no draft test and no safe test | `started_by` | `started_at` |
+| `workflow_run` | `workflow_runs`, `trigger_kind` = `manual`, and `run_mode` is not `safe` | `started_by` | `started_at` |
+
+**Only acts of this membership.** An act counts only when its time is not before
+`app_user.created_at` of the person. A purge keeps `app_audit`, `apps` and
+`workflows`. So without this rule, the acts from before a purge come back when
+the same address is invited again.
 
 **Two acts have no key.** An app that a person opens is a visit of `custom-app`,
 because no table records the open of a Studio app. A shared file has no key,
@@ -159,7 +165,8 @@ because no code writes `artifact_shares`.
   of a removed person does not count.
 - `tool_connected` misses a mailbox and a WhatsApp number. A reconnect can move
   the act to another person.
-- `workflow_run` misses a run that starts from the API.
+- `workflow_run` misses a run that starts from the API. It counts a test of a
+  draft, because no column marks one.
 - An address that matches no `app_user` row of the org is not a person.
 
 ### 4.3 The totals row
@@ -242,9 +249,17 @@ advisory lock for each org, so the two never run at the same time.
 
 **What changed.** The table `usage_push_mark` holds `organization_id`,
 `user_id`, `day` and `digest`. The digest is the SHA-256 of the sorted rows that
-the Console accepted. The job sends a person and day when the digest differs. A
-person with a mark and no rows now is sent with `rows: []`, and that clears the
-day in the Console. The job writes the mark only after a 200.
+the Console accepted.
+
+- The job looks at the last 34 India days only. It deletes each older mark.
+- It sends a person and day when the digest differs. A person with a mark and no
+  rows now is sent with `rows: []`, and that clears the day in the Console.
+- It writes a mark only after a 200, and never for a person that the Console
+  dropped. So a person whose membership comes later is sent again.
+
+**Who was ever sent.** The table `usage_push_member` holds `organization_id` and
+`user_id`. The job writes and commits the row before the first send of that
+person. The row stays until the person goes. It is the evidence for a forget.
 
 **The door:** `POST /registry/usage/days`, on the deployment key, capability
 `serve`. The operator arm is refused.
@@ -259,14 +274,14 @@ day in the Console. The job writes the mark only after a 200.
   a slug from a request.
 - `day` is not in the future, and not more than 35 days ago.
 - Each person must have a membership in that org. The Console drops the others
-  and answers their number, never their addresses.
+  and answers their positions in the list, never their addresses.
 - The Console replaces the rows of each person and day in one transaction. So
   the same push twice changes nothing.
 
-**The forget of a person.** The purge of a member writes one row in
-`usage_forget` (`organization_id`, `email`, `created_at`), in its own
-transaction. It writes the row on each box that is wired to a Console, with no
-look at a flag. A flag has no history.
+**The forget of a person.** When `usage_push_member` holds the person, the purge
+writes one row in `usage_forget` (`organization_id`, `email`, `created_at`). It
+does so in its own transaction, before the deletes. A person who was never sent
+gets no row, so no address stays for nothing.
 
 - The job sends it to `POST /registry/usage/forget`, also when the push flag is
   off. The seed hook makes the job when a row waits.
@@ -274,12 +289,20 @@ look at a flag. A flag has no history.
   of placement is the rule of the push.
 - The Console deletes each `usage_person_day` row of that person in that org,
   and answers 200 also when there is none. Company totals stay.
-- The job deletes the row only after a 200. The address stays no longer.
+- The job deletes the row only after a 200. **A forget that fails stops the
+  pushes of that org.** If not, a later forget would delete new rows of a person
+  who was invited again.
+- A row that waits more than 1 day gives an error log line each day, with the
+  org and the age, and no address. The row goes after 13 months at the latest,
+  because the Console holds no named row by then.
 
-The purge deletes the source rows, so a later push has no row of that person.
+**The three tenant tables of the push** have FORCE RLS. `usage_push_mark` and
+`usage_push_member` cascade from `app_user` and go in `_PURGE_DELETES`.
+`usage_forget` has no key to `app_user`, because it outlives the person. It goes
+with the organization.
 
 **An organization purge.** `_ORG_PURGE_DELETES` in `cc/main.py` gains
-`usage_person_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day`.
+`usage_person_day`. `_ORG_PURGE_KEEPS_TABLES` gains `usage_company_day` and `usage_company_active`.
 
 ### 5.4 The Console tables (USG-3)
 
@@ -416,7 +439,7 @@ All of them are AGENT-SAFE up to the merge, dark. Each flip is OWNER-GATE.
 ### USG-3
 
 **Files.** One migration in `infra/customer_console/`, one in `infra/postgres/`
-(`usage_push_mark`, `usage_forget`), `cc/usage_days.py` (new),
+(`usage_push_mark`, `usage_push_member`, `usage_forget`), `cc/usage_days.py` (new),
 `cc/main.py` (two doors and one read), `gw/usage_push.py`,
 `packages/acb_auth/acb_auth/console_resolve.py` (two client functions),
 `gw/routes/admin/members.py` (the forget row), `Usage.tsx`.
@@ -459,7 +482,11 @@ Each rule is advisory until its slice builds the test.
 | A slow or failed capture changes no page | `cp/lib/shell/usePresence.test.ts` | USG-2 |
 | The same push twice changes nothing | `tests/unit/test_usage_push_r8.py` | USG-3 |
 | A box cannot write an org that is not placed on it | the same file | USG-3 |
-| A person whose rows fall to none is cleared | the same file | USG-3 |
+| An act from before the membership does not count | `tests/unit/test_usage_totals_r8.py` | USG-2 |
+| A person whose rows fall to none is cleared | `tests/unit/test_usage_push_r8.py` | USG-3 |
+| A dropped person has no mark, and is sent again | the same file | USG-3 |
+| A forget that fails stops the pushes of the org | the same file | USG-3 |
+| A person who was never sent leaves no address | the same file | USG-3 |
 | A purged person has no named row in the Console, also after a push in flight | the same file | USG-3 |
 | Each usage route is in `MATRIX`, with a scope class | `tests/unit/test_operator_scope_matrix.py` | 7018, USG-3 to USG-5 |
 | The shared passphrase gets 403 on each named read | `tests/unit/test_usage_named.py` | USG-4 |
