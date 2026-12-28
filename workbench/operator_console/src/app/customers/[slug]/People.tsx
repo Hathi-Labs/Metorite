@@ -210,9 +210,8 @@ export default function People({ slug, plans, members, membersError, seats = [],
           </Button>
         )}
       </Bar>
-      {/* The regions are always there: a screen reader does not say a region
-          that arrives with its text. */}
-      <div role="status">
+      {/* Each Notice is its own live region, so nothing wraps them in a second. */}
+      <div>
         {said?.ok && <Notice tone="ok">{said.text}</Notice>}
         {plane?.stale && (
           <Notice tone="warn">

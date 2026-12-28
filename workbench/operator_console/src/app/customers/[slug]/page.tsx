@@ -17,6 +17,7 @@ import { isDeleted } from "@/lib/roster";
 import { seatCountPlans } from "@/lib/seatTiers";
 import { staffSession } from "@/lib/session";
 import { lifecycleTone } from "@/lib/tone";
+import { runwayTone } from "@/lib/usage";
 import styles from "../../customers.module.css";
 import { Card, Fact, Facts, Notice, PageHead, Stack } from "../../ui/Layout";
 import Page from "../../ui/Page";
@@ -77,6 +78,8 @@ export default async function CustomerPage({
   const need = needs(org, now);
   const left = money ? money.creditsLeft : Number(org.credit_balance) || 0;
   const profit = money?.profit ?? null;
+  // The list colours the credits by the same rule.
+  const runway = money ? runwayTone(money.daysLeft.days) : null;
 
   return (
     <Page back={BACK} origin="live">
@@ -119,7 +122,7 @@ export default async function CustomerPage({
         </Fact>
         <Fact
           label="Credits left"
-          tone={left < 0 ? "danger" : null}
+          tone={left < 0 ? "danger" : runway === "danger" || runway === "warn" ? runway : null}
           small={
             money === null
               ? null

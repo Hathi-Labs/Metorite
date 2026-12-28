@@ -8,13 +8,13 @@ import {
   APPLIES_NOW,
   brandTiers,
   changeFor,
-  emailReleaseWords,
   FULL_LATER,
   FULL_NOW,
   isTiered,
   planText,
   readSeatPicture,
   seatRequest,
+  seatLines,
   seatText,
   seatWords,
   tierMember,
@@ -143,15 +143,15 @@ describe("the line of a change that waits", () => {
   const before = Date.parse("2027-01-01T00:00:00Z");
   const after = Date.parse("2027-02-01T00:00:00Z");
   it("names the day with its year", () => {
-    expect(waitingLine(change(), ALL, before)).toBe("Moves to Standard on 2027-01-31.");
+    expect(waitingLine(change(), ALL, before)).toBe("Moves to Standard on 31 Jan 2027.");
   });
   it("says that a blocked change waits for a free seat", () => {
     expect(waitingLine(change({ blocked: true }), ALL, after)).toBe(
-      "Moves to Standard, due since 2027-01-31. Waits for a free seat.",
+      "Moves to Standard, due since 31 Jan 2027. Waits for a free seat.",
     );
   });
   it("says that a change is due when nothing is full", () => {
-    expect(waitingLine(change(), ALL, after)).toBe("Due to move to Standard since 2027-01-31.");
+    expect(waitingLine(change(), ALL, after)).toBe("Due to move to Standard since 31 Jan 2027.");
   });
   it("names a tier that the org holds no seat of, and survives a bad date", () => {
     expect(waitingLine(change({ to_tier: "pro", to_name: "Pro", effective_at: "?" }), [STD, MAX], 0))
@@ -196,7 +196,7 @@ describe("the words after a write", () => {
   it("says what a move did: now, later, blocked, or nothing", () => {
     expect(say(move, 200, moved({ changed: true })).text).toBe(`${ANA} is now on Standard.`);
     expect(say(move, 200, moved({ effective_at: "2027-01-31T00:00:00+00:00" })).text).toBe(
-      `${ANA} keeps Pro until 2027-01-31, and then moves to Standard.`,
+      `${ANA} keeps Pro until 31 Jan 2027, and then moves to Standard.`,
     );
     expect(say(move, 200, moved({ effective_at: "2026-01-31T00:00:00Z", blocked: true })).text).toBe(
       `${ANA} keeps Pro until a Standard seat is free.`,
@@ -238,21 +238,11 @@ describe("the words after a write", () => {
     expect(said).toContain("This request changed nothing");
     expect(said).not.toContain("did not change");
   });
-  it("says after a release by email what the Console released", () => {
-    const pro = { slug: "pro", name: "Pro" };
-    const by = (status: number | undefined, body: unknown, m: MemberRow | null) =>
-      emailReleaseWords(ANA, pro, { status, text: JSON.stringify(body) }, m, ALL);
-    expect(by(200, { released: true }, null)).toEqual({ ok: true, text: `${ANA}'s Pro seat is free again.` });
-    const none = `${ANA} held no Pro seat, so nothing changed.`;
-    expect(by(200, { released: false }, null)).toEqual({ ok: false, text: none });
-    expect(by(200, { released: false }, member([])).text).toBe(`${none} They hold no seat.`);
-    expect(by(200, { released: false }, member(["aroh", "core"])).text).toBe(`${none} They hold: Aroh, Standard.`);
-    // An old roster can still name the plan. The answer is newer.
-    expect(by(200, { released: false }, member(["pro"])).text).toBe(none);
-    for (const [status, body] of [[200, {}], [502, {}], [undefined, "x"]] as const) {
-      expect(by(status, body, null).text).toContain("did not confirm");
-    }
-    expect(by(404, { detail: "no such member" }, null)).toMatchObject({ ok: false });
+  it("says a release with one tier, and names no tier", () => {
+    const say1 = (body: unknown) =>
+      seatWords({ kind: "release" }, member(["core"]), { status: 200, text: JSON.stringify(body) }, [], null).text;
+    expect(say1({ released: true })).toBe(`${ANA} holds no seat now. They stay on the list.`);
+    expect(say1({ released: false })).toBe(`${ANA} held no seat any more.`);
   });
   it("relays each other refusal word for word", () => {
     const said = [
@@ -288,5 +278,18 @@ describe("the words after a write", () => {
     const text = `the app did not confirm that ${ANA} is a member: no answer. The seat stays.`;
     expect(say({ kind: "assign" }, 502, { error: text }).text).toContain("The seat stays");
     expect(say({ kind: "assign" }, 200, { assigned: true, seat: "allocated" }).text).toBe(`${ANA} now holds a seat.`);
+  });
+});
+
+describe("seatLines", () => {
+  const seat = (plan_slug: string, assigned: number, purchased: number, oversubscribed = false) =>
+    ({ plan_slug, assigned, purchased, available: Math.max(0, purchased - assigned), oversubscribed });
+  it("gives the Console's own counts, by name with more than one plan", () => {
+    expect(seatLines([seat("core", 21, 25)], [])).toEqual([{ text: "21 / 25 seats", over: false }]);
+    expect(seatLines([seat("core", 8, 9), seat("pro", 7, 6, true)], ALL)).toEqual([
+      { text: "Standard 8 / 9", over: false },
+      { text: "Pro 7 / 6", over: true },
+    ]);
+    expect(seatLines([], ALL)).toEqual([]);
   });
 });

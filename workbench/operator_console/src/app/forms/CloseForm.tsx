@@ -18,6 +18,7 @@ import {
   type Answer,
   type FoundForm,
 } from "@/lib/formClose";
+import { statusWords } from "@/lib/lifecycle";
 import styles from "../customers.module.css";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -100,7 +101,7 @@ export default function CloseForm() {
           Find
         </Button>
       </form>
-      <div className={styles.result} role="status">
+      <div className={styles.result}>
         {result && <Notice tone={result.ok ? "ok" : "danger"}>{result.text}</Notice>}
       </div>
       {found && (
@@ -112,7 +113,7 @@ export default function CloseForm() {
             <Cell>
               <a href={`/customers/${encodeURIComponent(found.slug)}`}>{found.organization || found.slug}</a>
             </Cell>
-            <Cell>{found.status}</Cell>
+            <Cell>{statusWords({ slug: found.slug, status: found.status })}</Cell>
             <Cell num>
               <Button icon="cancel" onClick={() => setClosing(true)}>
                 Take down
